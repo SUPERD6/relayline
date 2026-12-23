@@ -112,8 +112,11 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
         pl = e.get("payload") if isinstance(e, dict) else None
         if not isinstance(pl, dict):
             continue
-        if on := codex_log.command_on_its_own(e, st.setdefault("asked", {})):
-            tk.started(st, on[0], "command", wakes=False) if on[1] else tk.over(st, on[0])
+        for key, on in codex_log.runs_on(e, st.setdefault("asked", {})).items():
+            if not on:
+                tk.over(st, key)
+            elif key not in st["going"]:                # listed again and again: `now` is the turn that started it
+                tk.started(st, key, "command", wakes=False)
         kind, typ = e.get("type"), pl.get("type")
         item = pl.get("item") if isinstance(pl.get("item"), dict) else {}
         if kind == "event_msg" and typ in ("task_started", "turn_started"):

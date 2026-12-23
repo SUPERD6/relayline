@@ -87,7 +87,7 @@ class Reader:
         files  what it changed, as the tool wrote it (absolute, or from `cwd`);  cwd  the folder it last worked in
         why    "quota" | "error" when stopped, "cut" (see interrupted), "left" (see going)
         going  what it started that was not seen to end (`started`, `over`): a command in the background, a sub-agent, a
-               timer. When that ends the tool wakes the model, which goes on. So a turn that was "done" is given as
+               timer. When that ends the tool, if still open, wakes the model, which goes on. So a turn that was "done" is given as
                "open" with why "left" while something it started itself is among these (`last_turn`)
         ask    the person's last request (raw: the flow redacts it)
         marks  turn boundaries were seen at all (False = the format was not understood: no notice)
@@ -339,8 +339,8 @@ def over(st: dict, key: str) -> None:
 
 
 def woken(st: dict) -> None:
-    """The model was told that something ended, so it goes on: the turn that had ended with words is not over."""
-    if st["turn"] == "done":
+    """The model was told that something ended, so it goes on: the turn that had ended, however, is not over."""
+    if st["turn"] in ("done", "stopped", "interrupted"):
         st.update(turn="open", why="")
 
 

@@ -120,40 +120,72 @@ def turn_only_reads(entry: dict) -> bool | None:
 
 
 _RUNS = re.compile(r"\A(?:Chunk ID: .*\n)?Wall time: .*\nProcess (?:running with session ID (\d+)|exited with code)")
+_SCRIPT = re.compile(r"\AScript (?:running with cell ID (\S+)|\w+)\nWall time ")
 
 
-def command_on_its_own(entry: dict, asked: dict) -> tuple[str, bool] | None:
-    """(id, still running) of a command that went on after its call was answered (exec_command, unified exec), when this
-    line says one or the other. `asked`: call id -> command id, kept here from one line to the next: an answer that a
-    command ended does not say which. Seen with codex-cli 0.180.0 and a made-up model (2026-12-23): the turn ends while
-    it runs, nothing wakes the model later, `codex exec` ends it with itself. A model that runs commands from a script
-    prints what it likes: such a command is seen only when the whole result was printed."""
+def _results(text: str) -> list[dict]:
+    """The results of exec_command that a script printed, each whole and as JSON, alone or in a list."""
+    found = []
+    for line in (x for x in text.splitlines() if x[:1] in ("{", "[") and '"wall_time_seconds"' in x):
+        try:
+            got = loads_deep_safe(line)
+        except ValueError:
+            continue
+        found += [x for x in (got if isinstance(got, list) else [got]) if isinstance(x, dict) and "wall_time_seconds" in x]
+    return found
+
+
+def _asks_about(pl: dict) -> str | None:
+    """The id of the command or script this call waits for or writes to."""
+    key = {"write_stdin": "session_id", "wait": "cell_id"}.get(pl.get("name")) if isinstance(pl.get("name"), str) else None
+    try:
+        got = loads_deep_safe(pl["arguments"])[key] if key else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return None if got is None else f"cell {got}" if key == "cell_id" else str(got)
+
+
+def runs_on(entry: dict, asked: dict) -> dict[str, bool]:
+    """{id: still running} of the commands that go on after their call was answered (exec_command, unified exec), and of
+    the scripts that start them ("cell N"), as far as this line tells. `asked`: call id -> the id it asks about, kept
+    here from one line to the next: the answer that says one ended does not say which.
+    Seen with codex-cli 0.180.0 and a made-up model (2026-12-23): the turn ends while they run, nothing wakes the model
+    later, `codex exec` ends them with itself. Before each request to the model a `world_state` line lists the commands
+    that run and names with null one that is gone. The answers are read as well: they come first, only they tell of a
+    script, and an older version may not write that list. The words of a stopped script ("terminated") were seen, those of
+    a failed one were not: any but "running" is taken as its end."""
     pl = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
-    kind, item = pl.get("type"), pl.get("item") if isinstance(pl.get("item"), dict) else {}
+    kind, item, call = pl.get("type"), pl.get("item") if isinstance(pl.get("item"), dict) else {}, pl.get("call_id")
+    if entry.get("type") == "world_state":
+        listed = pl["state"].get("command_sessions") if isinstance(pl.get("state"), dict) else None
+        listed = listed if isinstance(listed, dict) else {}
+        each = listed["sessions"] if isinstance(listed.get("sessions"), dict) else {}
+        says = {k: "exited" if v is None else str(v.get("status")).lower() if isinstance(v, dict) else "" for k, v in each.items()}
+        told = {str(k): v == "running" for k, v in says.items() if v in ("running", "exited")}
+        if isinstance(listed.get("omitted"), int):      # the list was cut short
+            told["others"] = listed["omitted"] > 0
+        return told
     if kind == "exec_command_end" or kind == "item_completed" and item.get("type") == "CommandExecution":
         done = pl.get("process_id") or item.get("process_id")
-        return (str(done), False) if done else None
-    if kind == "function_call" and pl.get("name") == "write_stdin":
-        try:
-            asked[pl.get("call_id")] = str(loads_deep_safe(pl["arguments"])["session_id"])
-        except (ValueError, KeyError, TypeError):
-            pass
+        return {str(done): False} if done else {}
+    if not isinstance(call, str):
+        return {}
+    if kind == "function_call" and (about := _asks_about(pl)):
+        asked[call] = about
     if kind not in ("function_call_output", "custom_tool_call_output"):
-        return None
-    out, of = pl.get("output"), asked.pop(pl.get("call_id"), None)
-    for text in [out] if isinstance(out, str) else [x.get("text") for x in out or [] if isinstance(x, dict)]:
-        if not isinstance(text, str):
-            continue
-        if m := _RUNS.match(text):
-            return (m[1], True) if m[1] else (of, False) if of else None
-        for line in (x for x in text.splitlines() if x.startswith("{") and '"session_id"' in x):
-            try:
-                got = loads_deep_safe(line)
-            except ValueError:
-                continue
-            if isinstance(got, dict) and "output" in got and type(got.get("session_id")) is int:
-                return str(got["session_id"]), got.get("exit_code") is None
-    return None
+        return {}
+    out, of, told = pl.get("output"), asked.pop(call, None), {}
+    texts = [out] if isinstance(out, str) else [x.get("text") for x in out if isinstance(x, dict)] if isinstance(out, list) else []
+    for n, text in enumerate(x for x in texts if isinstance(x, str)):
+        m = _RUNS.match(text) or _SCRIPT.match(text) if not n else None
+        if m and m[1]:
+            told[m[1] if m.re is _RUNS else f"cell {m[1]}"] = True
+        elif m and of and (m.re is _SCRIPT) == of.startswith("cell "):
+            told[of] = False
+        for got in _results(text):
+            if type(got.get("session_id")) is int:
+                told[str(got["session_id"])] = got.get("exit_code") is None
+    return told
 
 
 def last_model(lines: list[str]) -> str:

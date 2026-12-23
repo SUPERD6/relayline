@@ -1,6 +1,7 @@
 """A turn that ended with words while something it had started runs on: when that ends the tool wakes the model, which goes
 on. The records have the shape the real programs wrote with a made-up model (Claude Code 2.1.357, Antigravity CLI 1.6.3,
 codex-cli 0.180.0, 2026-12-23)."""
+import itertools
 import json
 import unittest
 
@@ -12,6 +13,7 @@ from test_takeover_antigravity import ASK, CID, EDIT, RUN, result, step, user
 from ccx import takeover as tk
 
 CHILD = "81afe36c-2600-41ac-941e-b312b14fd6ed"
+COUNT = itertools.count()
 SAYS = "I wait for the tests, then I write b.py."
 
 
@@ -20,10 +22,11 @@ def words(text=SAYS):
 
 
 def call(name, answer, **args):
+    n = f"t{next(COUNT)}"
     return [{"type": "assistant", "message": {"role": "assistant", "content": [
-                {"type": "tool_use", "id": "t1", "name": name, "input": args}]}},
+                {"type": "tool_use", "id": n, "name": name, "input": args}]}},
             {"type": "user", "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}, "toolUseResult": answer}]
+                {"type": "tool_result", "tool_use_id": n, "content": "ok"}]}, "toolUseResult": answer}]
 
 
 def note(key, status="completed", **more):
@@ -38,11 +41,15 @@ def went_off(prompt="go on", **more):
 
 BACK = call("Bash", {"stdout": "", "interrupted": False, "backgroundTaskId": "b1"}, command="make test", run_in_background=True)
 SUB = call("Agent", {"isAsync": True, "status": "async_launched", "agentId": "a1", "prompt": "do it"}, prompt="do it")
+STOPPED = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}
 WAKE = call("ScheduleWakeup", {"scheduledFor": 1798049820000, "clampedDelaySeconds": 60}, delaySeconds=60, prompt="go on")
 
 
-def cron(again):
-    return call("CronCreate", {"id": "c1", "humanSchedule": "* * * * *", "recurring": again}, cron="* * * * *", prompt="look")
+STOP = {"scheduledFor": 0, "clampedDelaySeconds": 0, "stopped": True, "cancelledWakeups": 1}
+
+
+def cron(again, key="c1"):
+    return call("CronCreate", {"id": key, "humanSchedule": "* * * * *", "recurring": again}, cron="* * * * *", prompt="look")
 
 
 def system(content, sender, high=True, i=9):
@@ -102,6 +109,8 @@ class TestRunsOn(Base):
         killed = call("TaskStop", {"message": "Successfully stopped task: b1 (make test)", "task_id": "b1"}, task_id="b1")
         seen = call("TaskOutput", {"retrieval_status": "success", "task": {"task_id": "b1", "status": "completed"}}, task_id="b1")
         midway = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": note("b1")["message"]["content"]}}
+        queued = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "go on", "commandMode": "prompt"}}
+        mate = call("Agent", {"status": "teammate_spawned", "teammate_id": "m@t", "agent_id": "m@t"}, prompt="do it")
         watch = call("Monitor", {"taskId": "m1", "timeoutMs": 60000, "persistent": False}, command="tail -f x")
         self.told("claude",
                   ("open", "left", ["command"], [*TOOL, *BACK, words()]),
@@ -116,7 +125,18 @@ class TestRunsOn(Base):
                   ("open", "left", ["timer"], [*TOOL, *cron(True), words(), went_off("look"), words()]),
                   ("done", "", [], [*TOOL, *cron(False), words(), went_off("look"), words()]),
                   ("done", "", [], [*TOOL, *cron(True), *call("CronDelete", {"id": "c1"}, id="c1"), words()]),
-                  ("done", "", [], [*TOOL, *WAKE, *call("ScheduleWakeup", {}, stop=True), words()]),
+                  ("open", "", ["timer"], [*TOOL, *cron(True), words(), went_off("look")]),
+                  ("open", "left", ["timer"], [*TOOL, *cron(True), *call("CronDelete", "Error: No scheduled job", id="c1"), words()]),
+                  ("open", "left", ["timer"], [*TOOL, *cron(False), *cron(False, "c2"), words(), went_off("look"), words()]),   # one of two
+                  ("done", "", [], [*TOOL, *WAKE, *call("ScheduleWakeup", STOP, stop=True), words()]),
+                  ("open", "left", ["timer"], [*TOOL, *WAKE, *call("ScheduleWakeup", "Error: x", stop=True), words()]),
+                  ("open", "left", ["timer"], [*TOOL, *cron(True), *WAKE, words(), went_off(wakeupSource="loop_wakeup"), words()]),
+                  ("open", "left", ["timer"], [*TOOL, *WAKE, queued, words()]),
+                  ("open", "left", ["agent"], [*TOOL, *mate, words()]),
+                  # it had stopped, on its limit or by the person, and is woken all the same
+                  ("open", "", [], [*TOOL, *BACK, QUOTA_CLAUDE, note("b1")]),
+                  ("open", "", [], [*TOOL, *BACK, STOPPED, note("b1")]),
+                  ("open", "", [], [*TOOL, *WAKE, STOPPED, went_off(wakeupSource="loop_wakeup")]),
                   ("done", "", [], [*BACK, words(), note("b1"), words("all done")]),
                   ("done", "", [], [*BACK, midway, words("all done")]),
                   ("done", "", [], [*BACK, *killed, words()]), ("done", "", [], [*BACK, *seen, words()]),
@@ -139,6 +159,13 @@ class TestRunsOn(Base):
         again = (step(("send_message", {"Recipient": CHILD, "Message": "more"}), i=5), came(f'Message sent to "{CHILD}".', 6))
         kill = (step(("manage_task", {"Action": "kill", "TaskId": f"{CID}/task-2"}), i=3), came(f'Task "{CID}/task-2" cancelled.', 4))
         alarm = background()
+        said = system("a.py done, going on with b.py", CHILD)
+        gone = came("Successfully killed 1 subagent(s) and their descendants.\nKilled roles: r", 5)
+        until = [(step(EDIT), result(), step(("schedule", {"DurationSeconds": 25, "Prompt": "go on", "TimerCondition": x}), RUN),
+                  came(f"Tool is running as a background task with task id: {CID}/task-4", 4, "RUNNING", False),
+                  came(f"Tool is running as a background task with task id: {CID}/task-5", 5, "RUNNING", False), step(text=SAYS),
+                  ended(5), step(text="ok")) for x in ("any", f"{CID}/task-5", "never", CHILD)]
+        every = (step(EDIT), result(), step(("schedule", {"CronExpression": "* * * * *", "Prompt": "go on"})), alarm, step(text=SAYS))
         self.told("antigravity",
                   ("open", "left", ["command"], SLOW),
                   ("open", "left", ["agent"], (step(EDIT, SENT), result(i=2), {**MADE, "step_index": 3}, step(text=SAYS))),
@@ -151,18 +178,50 @@ class TestRunsOn(Base):
                   ("done", "", [], (step(RUN), background(), step(EDIT), result(), ended(), step(text="all done"))),
                   ("done", "", [], (*SLOW, ended(how="was canceled", high=False))), ("done", "", [], (*SLOW, lost)),
                   ("done", "", [], (step(RUN), background(), *kill, step(text="killed it"))),
-                  ("done", "", [], (step(SENT), MADE, step(text=SAYS), system("done, see a.py", CHILD), step(text="all done"))),
+                  # a message of the sub-agent is not its end: it may go on, and did (a.py done, now b.py)
+                  ("open", "left", ["agent"], (step(EDIT, SENT), result(i=2), {**MADE, "step_index": 3}, step(text=SAYS), said, step(text="ok, I wait"))),
+                  ("done", "", [], (step(SENT), MADE, step(text=SAYS), said, step(text="ok, I wait"), idle, step(text="all done"))),
+                  ("done", "", [], (step(SENT), MADE, step(("manage_subagents", {"Action": "kill_all"})), gone, step(text="killed it"))),
+                  ("done", "", [], (step(SENT), MADE, step(("manage_subagents", {"Action": "kill", "ConversationIds": json.dumps([CHILD])})), gone, step(text="x"))),
+                  ("open", "left", ["agent"], (step(EDIT, SENT), result(), MADE, step(("manage_subagents", {"Action": "kill", "ConversationIds": '["other"]'})), gone, step(text="x"))),
+                  ("open", "left", ["agent"], (step(EDIT, SENT), result(), came("Created the following subagent:\nr", 3), step(text=SAYS))),
+                  ("done", "", [], until[0]), ("done", "", [], until[1]),
+                  ("open", "left", ["timer"], until[2]), ("open", "left", ["timer"], until[3]),
+                  ("open", "left", ["timer"], (*every, system("go on (iteration 1)", f"{CID}/task-2"), step(text="ok"))),
+                  ("done", "", [], (*every, system("Cron schedule completed after reaching its maximum of 1 iterations.", f"{CID}/task-2"), step(text="ok"))),
                   ("done", "", [], (step(EDIT), result(), step(TIMER), alarm, step(text=SAYS), system("go on", f"{CID}/task-2"), step(text="ok"))))
 
     def test_codex_is_not_woken_but_what_it_started_is_known(self):
+        def item(n):
+            return {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+                "type": "CommandExecution", "process_id": n, "status": "completed", "exit_code": 0}}}
+
+        def script(*texts):
+            return {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c9", "output": [
+                {"type": "input_text", "text": "Script completed\nWall time 1.2 seconds\nOutput:\n"}, *({"type": "input_text", "text": x} for x in texts)]}}
+
+        def listed(omitted=0, **sessions):
+            each = {k[1:]: v and {"session_id": int(k[1:]), "status": v, "in_use": False} for k, v in sessions.items()}
+            return {"type": "world_state", "payload": {"full": False, "state": {"command_sessions": {"sessions": each, "omitted": omitted}}}}
+
+        def got(n, **more):
+            return json.dumps({"chunk_id": "a", "wall_time_seconds": 1.0, "session_id": n, "output": "", **more})
         poll = ran(OVER, 2, "write_stdin", {"session_id": 89678, "chars": ""})
-        item = {"type": "event_msg", "payload": {"type": "item_completed", "item": {
-            "type": "CommandExecution", "process_id": "89678", "status": "completed", "exit_code": 0}}}
-        printed = json.dumps({"chunk_id": "a", "wall_time_seconds": 1.0, "session_id": 89678, "output": ""})
-        script = {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c9", "output": [
-            {"type": "input_text", "text": "Script completed\nOutput:\n" + printed}]}}
-        for n, records in ((1, ran(RUNS)), (1, [script]), (0, [*ran(RUNS), *poll]), (0, [*ran(RUNS), item]), (0, ran(OVER)),
-                           (0, ran("I read: " + RUNS)), (0, ran('{"session_id": 1, "output": '))):
+        cell = "Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n"
+        wait = ("wait", {"cell_id": "1", "yield_time_ms": 1000})
+        odd = [{"type": "response_item", "payload": {"type": "function_call_output", "call_id": i, "output": o}} for i, o in ((["x"], RUNS), ("c1", 7), ("c1", None))]
+        for n, records in (
+                (1, ran(RUNS)), (1, [script(got(89678))]), (0, [*ran(RUNS), *poll]), (0, [*ran(RUNS), item("89678")]), (0, ran(OVER)),
+                (0, ran("I read: " + RUNS)), (0, ran('{"session_id": 1, "output": ')), (0, ran('{"session_id": 1, "output": ""}')),
+                (2, [script(got(1), got(2))]), (2, [script(got(1) + "\n" + got(2))]), (2, [script(f"[{got(1)}, {got(2)}]")]),
+                (1, [script(got(1, exit_code=0), got(2))]), (1, [script(got(1), got(2)), item("1")]), (0, [script(got(1), got(2)), item("1"), item("2")]),
+                # the script printed nothing of it: only the list says so
+                (1, [script(""), listed(_7="Running")]), (0, [script(""), listed(_7="Running"), listed(_7=None)]),
+                (0, [listed(_7="Running"), listed(_7="Exited")]), (1, [listed(_7="Running"), listed(_7="who knows")]), (2, [listed(3, _7="Running")]),
+                (1, ran(cell, 3, "exec")), (1, [*ran(cell, 3, "exec"), *ran(cell, 4, *wait)]),
+                (0, [*ran(cell, 3, "exec"), *ran("Script completed\nWall time 2.0 seconds\nOutput:\n", 4, *wait)]),
+                (0, [*ran(cell, 3, "exec"), *ran("Script terminated\nWall time 0.0 seconds\nOutput:\n", 4, *wait)]),
+                (1, [*ran(cell, 3, "exec"), *ran("Script completed\nWall time 2.0 seconds\nOutput:\n", 4, "exec")]), (0, odd)):
             f = self.codex(codex_lines(*records, FINISHED, cwd=str(self.work.resolve())))
             st = self.last("codex", f)
             self.assertEqual((st["turn"], len(st["going"])), ("done", n), records)
@@ -175,10 +234,17 @@ class TestRunsOn(Base):
             st = self.last("claude", f)
             self.assertEqual((st["turn"], st["why"], st["ask"]), ("open", "left", "fix the parser and add tests"), pad)
 
+    def test_the_notice_looks_no_further_back_than_the_end_but_the_next_one_is_still_asked_first(self):
+        """Every start would read long logs whole otherwise. `--carry-on` does read all of it."""
+        f = self.claude(claude_lines(*BACK, *[words("x" * 1000)] * (tk.TAIL // 1000 + 40), words()))
+        self.assertEqual(self.last("claude", f)["turn"], "done")
+        whole = dict(tk.readers("", own=True))["claude"].state(f.read_text(encoding="utf-8").splitlines(True))
+        self.assertEqual([x["kind"] for x in whole["going"].values()], ["command"])
+
     def test_the_next_one_is_told(self):
         self.conversation(user(ASK), *SLOW)
         out = self.delta()
-        self.assertIn("a command, sub-agent or timer it had started was still going", out)
+        self.assertIn("before a command, sub-agent or timer it had started was seen to end", out)
         self.assertIn(f"--from-transcript antigravity --session {CID}", out)
 
     def test_it_is_not_told_of_one_left_from_an_earlier_turn(self):

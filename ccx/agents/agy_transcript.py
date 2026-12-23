@@ -145,18 +145,23 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
             yield f, cid, mtime, size, opened
 
 
-# What runs on by itself, and the end of it. Checked with the real CLI 1.6.3 and a made-up model (2026-12-23), and in shape
-# with 101 real logs: a command not over after `WaitMsBeforeAsync`, a sub-agent or a timer leaves a result that says
-# so; when it ends a SYSTEM_MESSAGE comes, and the model goes on with nobody asking. The result's own line never changes.
+# What runs on by itself, and the end of it. Seen with the real CLI 1.6.3 and a made-up model (2026-12-23), and in shape in
+# 101 real logs: a command not over after `WaitMsBeforeAsync`, a sub-agent or a timer leaves a result that says so; when
+# it ends a SYSTEM_MESSAGE comes, and the model goes on with nobody asking. The result's own line never changes. A
+# sub-agent's own message is no end (it may go on), "has gone idle" is, and waits for the commands it left running.
+# Not seen: a `schedule` result that is DONE, as the desktop app writes most (its id is then taken from the step, as it
+# is for the CLI's), and whether that app writes "has gone idle". Where it does not, more is asked than needed.
 _HEAD = r"\A(?:(?:Created|Completed) At: .*\n)*"
 _RUNS_ON = re.compile(_HEAD + r"Tool is running as a background task with task id: (\S+)")
 _SUBAGENT = re.compile(_HEAD + r"Created the following subagents?:")
-_CHILD = re.compile(r'"conversationId": "([\w-]+)"')
+_CHILD = re.compile(r'"conversationId"\s*:\s*"([\w-]+)"')
 _TOLD = re.compile(_HEAD + r'Message sent to "([\w-]{36})"')          # a sub-agent told something is at work again
 _CANCELLED = re.compile(_HEAD + r'Task "(\S+)" cancell?ed')
+_KILLED = re.compile(_HEAD + r"Successfully killed \d+ subagent")
 _MESSAGE = re.compile(r"\[Message\] timestamp=\S+ sender=(\S+) priority=(\S+) content=([\s\S]*)")
 _ENDED = re.compile(r'Task id "(\S+)" (?:finished|was cancell?ed)')
 _IDLE = re.compile(r"Subagent (\S+) has gone idle")
+_LAST_TIME = re.compile(r"Cron schedule completed ")
 _ALL_STOPPED = re.compile(r"\[Notice\] All your subagents and background tasks have been stopped")
 WAITS = (b"running as a background task", b"Created the following subagent", b"Message sent to", b'"schedule"')
 
@@ -168,27 +173,35 @@ def _runs_on(st: dict, e: dict) -> None:
     elif kind == "GENERIC":                             # the results come in the order of the calls
         call = st["asked"].pop(0) if st.get("asked") else {}
         args, own = call.get("args") if isinstance(call.get("args"), dict) else {}, f"task-{e.get('step_index')}"
+        runs = _RUNS_ON.match(said)
         if call.get("name") == "schedule" and e.get("status") in ("RUNNING", "DONE"):
-            tk.started(st, own, "timer", again=str(args.get("IsDaemon")).lower() == "true")
-        elif m := _RUNS_ON.match(said):
-            tk.started(st, m[1].rpartition("/")[2], "command")
+            tk.started(st, runs[1].rpartition("/")[2] if runs else own, "timer",
+                       again=bool(args.get("CronExpression")), until=str(args.get("TimerCondition") or "").rpartition("/")[2])
+        elif runs:
+            tk.started(st, runs[1].rpartition("/")[2], "command")
         elif _SUBAGENT.match(said):
-            for child in _CHILD.findall(said):
+            for child in _CHILD.findall(said) or [own]:
                 tk.started(st, child, "agent")
         elif m := _TOLD.match(said):
             tk.started(st, m[1], "agent")
         elif m := _CANCELLED.match(said):
             tk.over(st, m[1].rpartition("/")[2])
+        elif _KILLED.match(said) and call.get("name") == "manage_subagents":
+            which = _told(args.get("ConversationIds")) or []
+            for key in [k for k, x in st["going"].items() if x["kind"] == "agent" and (args.get("Action") == "kill_all" or k in which)]:
+                tk.over(st, key)
     elif kind == "SYSTEM_MESSAGE" and (m := _MESSAGE.search(said)):
         by, words = m[1].rpartition("/")[2], m[3]
         if m[2].endswith("HIGH"):                       # LOW (cancelled, stopped at a restart) wakes nobody
             tk.woken(st)
+        for key in [k for k, x in st["going"].items() if x.get("until") in ("any", by) and k != by]:
+            tk.over(st, key)                            # a timer set to end early when this comes: nothing says it did
         if _ALL_STOPPED.match(words):
             st["going"].clear()
         elif end := _ENDED.match(words) or by == "system" and _IDLE.match(words):
             tk.over(st, end[1].rpartition("/")[2])
-        elif st["going"].get(by, {}).get("kind") == "agent" or st["going"].get(by, {}).get("again") is False:
-            tk.over(st, by)                             # a sub-agent's answer; a timer that went off, once
+        elif st["going"].get(by, {}).get("again") is False or _LAST_TIME.match(words):
+            tk.over(st, by)                             # a timer that went off, once or for the last time
 
 
 def _calls(e: dict) -> list[str]:
