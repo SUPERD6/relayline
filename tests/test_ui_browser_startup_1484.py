@@ -28,6 +28,21 @@ def test_browser_startup_waits_for_a_complete_port(tmp_path, monkeypatch, early)
     proc.terminate.assert_called_once()
 
 
+@pytest.mark.parametrize("asked_at, timeout", [(12, 48), (59, 5)])
+def test_the_first_request_gets_the_time_left_of_the_startup(tmp_path, monkeypatch, asked_at, timeout):
+    # A cold browser writes its port first and answers later: a limit of 5 s of its own ran out in CI (#1758).
+    monkeypatch.setattr(ui_runs, "time", mock.Mock(monotonic=mock.Mock(side_effect=[0, 1, asked_at])))
+    proc = mock.Mock()
+    proc.poll.return_value = None
+    opened = mock.Mock(side_effect=EOFError("stop at the first request"))
+    monkeypatch.setattr(ui_runs, "build_opener", lambda *_: SimpleNamespace(open=opened))
+    with mock.patch.object(subprocess, "Popen", return_value=proc), \
+            mock.patch.object(Path, "read_text", return_value="43210\n/devtools/browser/example"):
+        with pytest.raises(EOFError, match="stop at the first request"):
+            ui_runs.HeadlessBrowser("fake", tmp_path)
+    assert opened.call_args.kwargs["timeout"] == timeout
+
+
 @pytest.mark.parametrize("exit_code", [None, 7])
 def test_browser_startup_stops_at_the_original_deadline_or_exit(tmp_path, monkeypatch, exit_code):
     active = tmp_path / "DevToolsActivePort"
