@@ -881,10 +881,16 @@ def review_overlap(writers: tuple[Writer, ...], result: dict, *, wrote_tests: bo
 def _routed(p: Paths, agent: str, allow) -> list[str]:
     """The agent's cheapest rung for an easy read, by routing, among the models `allow` accepts (None: all); [] when
     routing has no data for one."""
+    from .config import _warn_once
     try:
         x = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read", allow=allow)
+    except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
+        _warn_once(f"no routing pick for a {agent} reviewer: {e}")
+        return []
     except Exception:  # noqa: BLE001 — the pinned ones still apply
         return []
+    if x.get("not_considered"):
+        _warn_once(f"picking a reviewer: {x['not_considered']}")
     return [x["rung"]]
 
 

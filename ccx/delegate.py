@@ -42,7 +42,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, Outcome, clock_base, execute
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, swap_no_weaker  # noqa: F401
+from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -981,6 +981,12 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
+    old = req.route or {}                  # #1565: what broke in an earlier run is not this one's; a resume shares its route
+    back = old.get("fallback") if isinstance(old.get("fallback"), dict) else {}
+    if old.get("routing_error") or "routing_error" in back or "not_considered" in back:
+        req.route = {k: v for k, v in old.items() if k not in ("routing_error", "fallback")}
+        if back := {k: v for k, v in back.items() if k not in ("routing_error", "not_considered")}:
+            req.route["fallback"] = back
     plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
@@ -998,7 +1004,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                                 "wanted": plan[0]["model"], "role": "cheap-first"})
         plan, cheap_dispatch = planned, False
     if not req.pinned:                       # #917: a pinned model is tried as it is; the CLI says if it cannot
-        plan = careful(req, p, cfg, [_usable(p, x, allow) for x in plan])
+        plan = careful(req, p, cfg, [_usable(p, x, allow, req) for x in plan])
     if allow is not None:
         kept = [x for x in plan if allow(x["agent"], x["model"])]
         note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
@@ -1701,6 +1707,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
+        record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 
@@ -2300,6 +2307,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
                 unfit[stopped["agent"]] = f"{stopped['wanted']} is not in security.allowed_models"
             target = remaining[0]["rung"] if remaining else None
+            record["route"] = req.route             # as after a model swap below
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
@@ -2361,15 +2369,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
             over = None
             try:
-                learn.mark_unavailable(p, to, spec["model"])
+                try:
+                    learn.mark_unavailable(p, to, spec["model"])
+                except learn.SkillError as e:       # #1565: the swap below needs no mark; the next run asks again
+                    skill_failed(req, e)
                 listed = allowlist.predicate(cfg)
-                new = swap_no_weaker(p, cfg, spec, listed) if spec.get("floor") else None
+                new = swap_no_weaker(p, cfg, spec, listed, lambda e: skill_failed(req, e)) if spec.get("floor") else None
                 sub = None if req.pinned or spec.get("floor") else learn.substitute(
-                    p, to, spec["model"], spec["effort"],
+                    p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e),
                     allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
                 if sub is None and listed is not None and not req.pinned and not spec.get("floor"):
                     # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
-                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
+                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e))
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
                     if not v["allowed"]:
                         _stopped_by_list(record, {
@@ -2386,6 +2397,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                         sub = new = None
             except Exception:  # noqa: BLE001
                 sub = new = None
+            record["route"] = req.route             # skill_failed starts one when the run had none
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
                        **({"tier": spec["tier"]} if spec.get("tier") else {})}
