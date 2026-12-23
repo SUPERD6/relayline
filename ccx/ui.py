@@ -708,6 +708,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                 "why": ["w_" + name, {"at": ra}],
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
     if kind in ("over_budget", "max_usd"):
+        cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
+        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again; no form for a number
+            return {"kind": "decide", "what": "a_over_budget", "why": ["w_max_usd", {}], "buttons": [show, _btn(
+                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(cap["cap"])], "primary")]}
         return {"kind": "decide", "what": "a_over_budget", "why": ["w_" + kind, {}], "buttons": [show, _btn(
             "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
     if rec.get("auth_problem"):
@@ -1671,7 +1675,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
     v = _hard(rec, verdict)
     last = atts[-1] if atts else {}
     return {"run_id": rec["run_id"], "piece": piece_run.get(rec["run_id"], rec["run_id"]), "ts": rec.get("ts"),
-            "from": rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
+            "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
             "rung": last.get("rung") or rec.get("first_rung"), "rounds": len(atts),
             "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
             "running": rec.get("state") == "running", "ok": rec.get("ok"), "kind": rec.get("kind"),
@@ -2242,7 +2246,7 @@ def _run_row(rd: Reader, rec: dict) -> dict:
     task = _visible_brief(d)
     return {"run_id": rec["run_id"], "ts": ts, "project": _pid(root) if root else None,
             "headline": leadview.record_headline(rec),
-            "project_name": root.name if root else "", "from": rec.get("caller"), "to": rec.get("to"),
+            "project_name": root.name if root else "", "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"),
             "rung": last.get("rung") or rec.get("first_rung"), "task": _short(task or rec.get("label") or ""),
             "status": display_status, "display_status": display_status, "running": running, "usd": _usd(rec), "seconds": seconds,
             "summary": _short((rec.get("result") or {}).get("summary") or rec.get("error") or ""),

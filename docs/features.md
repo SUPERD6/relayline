@@ -743,7 +743,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
-     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. `ccx run` / `ccx resume` read it, and `ccx way --preset`
+     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's; an attempt that ends by itself is priced as a whole by its own model (#1650).
+     `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
+     cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
+     result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
+     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price. `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
@@ -1346,8 +1350,17 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
   the cap on what a sub-agent's own sub-agents spend. A tool paid per token refuses to run it, and a pick by difficulty
   stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
-  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
-  does not check that the new model is any good.
+  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error).
+- Whether it does worse than the old one is read from your judged runs: the pieces not right the first time since the
+  change, next to the old model's in the 90 days before it, each kind of work and effort with its like. `ccx verify`
+  looks once at every tenth judged piece, needs 20 of the old model, waits for work from the last 12 hours that nobody
+  judged yet, and warns when equally good models would differ that much less than one time in 20 (`model_note`; again
+  only when a larger share went wrong). Finished work older than those 12 hours is first given the same "probably right"
+  verdicts a session start gives (other runs of the project too). `ccx models` shows the last look and how to go back;
+  ccx never does that by itself. All work of the new model counts, also what the tables gave it before the change.
+  Computed for one kind of work, not measured: by chance alone, up to about 1 in 10 equally good models is called worse
+  within 200 pieces (40 old pieces; about 3 in 20 with several hundred); one that fails 30 % instead of 10 % is caught
+  within 60 pieces in about 6 of 10 cases (20 old pieces) to 8 of 10 (40).
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
   that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
 - Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
