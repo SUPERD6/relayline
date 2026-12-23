@@ -144,7 +144,8 @@ sub-agent. The extra requests came from the habits below.
   While the question is open, even `ccx q done q1 --ok 0` is refused. Use `q decide` before `q done`.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
-  it finishes. A write without a passed check, review or your verdict shows `unverified`.
+  it finishes. A write without a passed check, review or your verdict shows `unverified`
+  (also when its check may have run a program from the task directory: `ccx q ls` says so).
   `--all-ready` skips it. After reading the diff, name it in `ccx q accept <id>` to approve it manually
   and land its branch, if any. Or give a verdict first with `ccx verify <run_id> --ok 1`. This releases
   dependents in the project folder. Worktree pieces wait for the merge unless already merged by hand.

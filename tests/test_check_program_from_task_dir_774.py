@@ -338,7 +338,7 @@ def test_a_pass_with_either_field_waits_for_a_look(field, value):
 @pytest.mark.parametrize("field, value", [("program_from_task_dir", "ruff.cmd"), ("programs_passed_over", ["ruff.cmd"])])
 def test_every_place_that_decides_by_a_check_sees_the_field(field, value, tmp_path):
     from test_review_skip_clean import CLEAN
-    from ccx import accept, check_baseline, review, stop
+    from ccx import accept, check_baseline, review, stop, verdicts
     from ccx.config import Paths
     plain = {"cmd": "ruff check", "passed": True, "exit": 0, "sensitivity": "sensitive"}
     told = {**plain, field: value}
@@ -355,6 +355,7 @@ def test_every_place_that_decides_by_a_check_sees_the_field(field, value, tmp_pa
     assert accept.evidence({"check": plain}) == "check passed: ruff check"
     assert said is None if field == "program_from_task_dir" else "ruff.cmd" in said
     assert accept.evidence({"check": told, "review": {"verdict": "pass"}}) is not None
+    assert accept.evidence is verdicts.evidence             # the queue settles a piece with the same one
 
 
 def test_receipt_carries_the_field_and_says_so_in_words():

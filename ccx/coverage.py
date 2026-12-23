@@ -412,7 +412,7 @@ def text(cov: dict | None, limit: int = 3) -> str:
     if cov.get("filtered"):
         out += f" (only {', '.join(cov['filtered'][:2])})"
     if cov.get("basis_changed"):
-        out += f" | basis changed: {', '.join(cov['edited'][:limit])} edited by the sub-agent"
+        out += f" | basis changed: {', '.join((cov.get('edited') or ['a test'])[:limit])} edited by the sub-agent"
     if cov.get("added_to"):
         out += f" | tests added by the sub-agent in {', '.join(cov['added_to'][:limit])}"
     if cov.get("own_tests_only"):
