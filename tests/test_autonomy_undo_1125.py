@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, _git_identity, git, repo_with_run  # noqa: E402,F401
 from test_autonomy_recheck_target_1086 import around_merge, branch_with_own_commit  # noqa: E402
 
-from ccx import autonomy  # noqa: E402
+from ccx import automerge, autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
 PREFIX = 'git -C "'
@@ -73,7 +73,7 @@ def assert_pasteable(text, repo=None):
 def merged(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
     before = git(repo, "rev-parse", "HEAD")
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"], out
     return repo, before, out
 
@@ -166,7 +166,7 @@ def test_a_branch_already_put_back_before_the_merge_passes_the_check_and_keeps_i
     repo, run_id = repo_with_run(tmp_path)
     first = git(repo, "rev-parse", "HEAD")
     mine = commit_on(repo, "mine.txt")                       # the branch has a commit of its own before the merge
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and git(repo, "rev-parse", "HEAD^1") == mine, out
     git(repo, "reset", "-q", "--keep", first)                 # somebody put it back further than the merge
     assert paste(repo, out["undo"], "reset") == [0, 0, 0]
@@ -246,7 +246,7 @@ def test_the_odd_name_in_the_warning_of_a_merge_that_landed_elsewhere(tmp_path, 
     repo, run_id = repo_with_run(tmp_path)
     branch_with_own_commit(repo, odd)
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", odd))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["into"] == odd and "undo" not in out, out   # `into` keeps the exact name
     warning = out["warning"]
     lines = command_text(warning)
@@ -260,7 +260,7 @@ def test_a_comma_in_one_branch_name_is_still_one_branch(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
     branch_with_own_commit(repo, "a,b")
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "a,b"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["into"] == "a,b", out
     warning = out["warning"]
     assert "check out the one of" not in warning and "the exact name is `into` of this result" in warning, warning
@@ -275,7 +275,7 @@ def test_an_odd_confirmed_branch_does_not_show_in_the_warning_either(tmp_path, m
     commit_on(repo, "other.txt")
     git(repo, "checkout", "-q", odd)
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["into"] == "other", out
     warning = out["warning"]
     assert odd not in warning and "not into t?x?y?z on top of" in warning and "`confirmed_into`" in warning, warning
@@ -290,7 +290,7 @@ def test_a_merge_git_cannot_place_does_not_show_an_odd_confirmed_branch(tmp_path
     real = autonomy._git
     monkeypatch.setattr(autonomy, "_git", lambda cwd, *a, **kw: (1, "fatal: boom") if a[:1] == ("for-each-ref",)
                         else real(cwd, *a, **kw))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
     assert odd not in out["warning"] and "t?x?y?z" in out["warning"], out
     assert_pasteable(out["warning"], repo)
@@ -301,7 +301,7 @@ def test_the_off_target_merge_still_gets_no_undo(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
     branch_with_own_commit(repo, "other")
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and "undo" not in out and out["warning"], out
 
 
@@ -310,7 +310,7 @@ def test_the_warning_of_a_merge_that_landed_elsewhere_gives_the_same_lines(tmp_p
     repo, run_id = repo_with_run(tmp_path)
     other_tip = branch_with_own_commit(repo, "other")
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["into"] == "other" and "undo" not in out, out
     warning = out["warning"]
     assert warning.startswith("# the merge went into other on top of"), warning
@@ -335,7 +335,7 @@ def test_the_warning_for_a_merge_on_several_branches_asks_which_and_names_the_co
     branch_with_own_commit(repo, "other")
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"),
                  after=lambda: git(repo, "branch", "dup"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     warning = out["warning"]
     assert "undo" not in out and "check out the one of dup, other you mean" in warning, warning
     assert "quoted for the shell you use" in warning and "按你用的 shell 加好引号" in warning, warning
@@ -348,7 +348,7 @@ def test_odd_names_among_several_branches_do_not_show(tmp_path, monkeypatch):
     branch_with_own_commit(repo, "o;1")
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "o;1"),
                  after=lambda: git(repo, "branch", "o&2"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["into"] == "o&2, o;1", out                  # the exact names, as before
     warning = out["warning"]
     assert "o;1" not in warning and "o&2" not in warning, warning

@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from ccx import ledger
+from ccx import ledger_repair
 from ccx.config import Paths
 from test_ccx import Env
 
@@ -56,14 +56,14 @@ class TestRepairNonFiniteUsage(Env):
 
     def check(self, rec, skipped=1):
         """The same as with no bad run at all (the numbers, the other rows and files); the bad one is not touched."""
-        good = ledger.repair(self.p, apply=False)
+        good = ledger_repair.repair(self.p, apply=False)
         self.assertEqual([r["run_id"] for r in good["runs"]], ["r3"])    # r3 grew over r1: 400 - 100
         control = Path(tempfile.mkdtemp(prefix="ccx-1119-"))
         self.addCleanup(shutil.rmtree, control, True)
         control_hub = control / "hub"
         shutil.copytree(self.hub, control_hub)
         control_p = Paths(control_hub)
-        ledger.repair(control_p, apply=True)
+        ledger_repair.repair(control_p, apply=True)
         control_lines = control_p.ledger.read_text(encoding="utf-8").splitlines()
         control_r3 = (control_p.runs / "r3" / "run.json").read_bytes()
         f = self.add_bad(rec)
@@ -71,7 +71,7 @@ class TestRepairNonFiniteUsage(Env):
         bad_row = self.p.ledger.read_text(encoding="utf-8").splitlines()[-1]
         for apply in (False, True):
             with self.subTest(apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)        # --apply really rewrote, not a silent preview
                 self.assertEqual(out["runs"], good["runs"])
                 self.assertEqual(out["ae_before"], good["ae_before"])
@@ -138,11 +138,11 @@ class TestRepairNonFiniteUsage(Env):
         self.p.user_tiers.write_text('[billing]\nmode = "bogus"\n', encoding="utf-8", newline="")
         self.add_bad(self.other_attempt({"cache_write_tokens": "x"}))
         before = self.p.ledger.read_bytes()
-        out = ledger.repair(self.p, apply=False)
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertEqual(out["skipped_runs"], 1)
         self.assertEqual(out["runs_fixed"], 1)
         with self.assertRaises(ValueError):
-            ledger.repair(self.p, apply=True)
+            ledger_repair.repair(self.p, apply=True)
         self.assertEqual(self.p.ledger.read_bytes(), before)
 
     def test_complete_usage_shape_is_not_skipped(self):
@@ -157,19 +157,19 @@ class TestRepairNonFiniteUsage(Env):
             if n == 1:
                 rec["attempts"][0]["codex_total"] = {"input": 150, "cached": 50, "output": 10}
             f.write_bytes(_dump(rec))
-        first = ledger.repair(self.p, apply=False)
+        first = ledger_repair.repair(self.p, apply=False)
         self.assertNotIn("skipped_runs", first)
         self.assertEqual([r["run_id"] for r in first["runs"]], ["r3"])
-        applied = ledger.repair(self.p, apply=True)
+        applied = ledger_repair.repair(self.p, apply=True)
         self.assertNotIn("skipped_runs", applied)
         self.assertEqual([r["run_id"] for r in applied["runs"]], ["r3"])
-        again = ledger.repair(self.p, apply=False)
+        again = ledger_repair.repair(self.p, apply=False)
         self.assertEqual(again["runs_fixed"], 0)
         self.assertNotIn("skipped_runs", again)
 
     def test_ordinary_numbers_are_not_skipped(self):
         """A float count, a None in a key the sums skip, and extra numeric keys are as readable as before."""
         self.add_bad(self.other_attempt({"cache_write_tokens": 2.0, "cache_write_1h_tokens": None, "note_tokens": 3}))
-        out = ledger.repair(self.p, apply=False)
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertNotIn("skipped_runs", out)
         self.assertEqual(out["runs_fixed"], 2)

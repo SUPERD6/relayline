@@ -11,6 +11,7 @@ from pathlib import Path
 from .. import hooktimeout, leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads, start_notices
+from ..handoff_files import FRESH_PROMPT, paste_line
 from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
@@ -186,21 +187,6 @@ def _suggest_quietly(agent: str, path: Path) -> int:
         return 0
 
 
-FRESH_PROMPT = "Continue the work described in the handoff at {file} (it was shown at start-up)."
-# a tool with no session-start hook from ccx (dsh, gemini) does not see the handoff when it starts: it is told to read it
-READ_PROMPT = "Read the handoff at {file} and continue the work it describes."
-class _StartHooked(tuple):
-    """`to in SHOWN_AT_START`: a tool whose adapter has a session-start hook (ccx sync installs `ccx mem delta`
-    there), or "any"; read when asked, so a tool added later counts (#1199 step 4)."""
-
-    def __contains__(self, to) -> bool:
-        from ..agents import NAMES, get
-        return to == "any" or (to in NAMES and bool(get(to).start_hook))
-
-
-SHOWN_AT_START = _StartHooked()
-
-
 def handoff_only(agent: str):
     """The reader a tool names for `--from-transcript` alone (#1220: its usage is not read), or None."""
     from .. import sessions
@@ -240,11 +226,6 @@ def _whose_session(agent: str | None, usage: bool = False) -> str:
     if agent and agent != "user":
         return sessions.not_read(agent)
     return "ccx cannot read the sessions of any tool installed here yet"
-
-
-def paste_line(to: str, file: str) -> str:
-    """The one line to give the incoming lead `to` about the handoff `file` (relative to the project)."""
-    return (FRESH_PROMPT if to in SHOWN_AT_START else READ_PROMPT).format(file=file)
 
 
 def cmd_fresh(a) -> int:

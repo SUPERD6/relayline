@@ -1,5 +1,6 @@
 """What a handoff file looks like: its first line, its order among the others, which ones an assistant was shown, its list
-items and which headings come first. ccx/project.py writes and shows handoffs, ccx/handoff_items.py compares their items."""
+items, which headings come first, and the line to paste for its reader. ccx/project.py writes and shows handoffs,
+ccx/handoff_items.py compares their items."""
 from __future__ import annotations
 
 import json
@@ -40,3 +41,25 @@ def is_first_heading(heading: str) -> bool:
     if any(k in low for k in HANDOFF_KEEP[-5:]):
         return False
     return bool(_FIRST_EN.search(heading)) or any(k in heading for k in _FIRST_ZH)
+
+
+FRESH_PROMPT = "Continue the work described in the handoff at {file} (it was shown at start-up)."
+# a tool with no session-start hook from ccx (dsh, gemini) does not see the handoff when it starts: it is told to read it
+READ_PROMPT = "Read the handoff at {file} and continue the work it describes."
+
+
+class _StartHooked(tuple):
+    """`to in SHOWN_AT_START`: a tool whose adapter has a session-start hook (ccx sync installs `ccx mem delta`
+    there), or "any"; read when asked, so a tool added later counts (#1199 step 4)."""
+
+    def __contains__(self, to) -> bool:
+        from .agents import NAMES, get
+        return to == "any" or (to in NAMES and bool(get(to).start_hook))
+
+
+SHOWN_AT_START = _StartHooked()
+
+
+def paste_line(to: str, file: str) -> str:
+    """The one line to give the incoming lead `to` about the handoff `file` (relative to the project)."""
+    return (FRESH_PROMPT if to in SHOWN_AT_START else READ_PROMPT).format(file=file)

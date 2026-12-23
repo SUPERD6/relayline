@@ -10,7 +10,7 @@ from test_autonomy import GIT_ENV, L2, git, work_repo
 from test_projects import run_ccx, run_env
 from test_third_vendor import FAKES, _path_with_only_python_and_git
 
-from ccx import autonomy, delegate, ledger, recover, review, review_tests, workspace
+from ccx import automerge, delegate, ledger, recover, review, review_tests, workspace
 from ccx.config import paths
 from ccx.delegate import Request
 
@@ -58,7 +58,7 @@ def _run(tmp_path, monkeypatch, first, *, wrote=True, last_wrote=True, third=Fal
     tree = Path(rec["cwd"])
     assert (tree / "part.py").exists() is wrote
     assert (tree / "a.py").read_text(encoding="utf-8") == "x = 2\n" and rec["check"]["passed"]
-    preview = autonomy.merge(p, rec["run_id"], L2)
+    preview = automerge.merge(p, rec["run_id"], L2)
     assert not preview["merged"]
     return rec, preview
 
@@ -1048,7 +1048,7 @@ def test_manual_resume_reviews_the_whole_chain(tmp_path, monkeypatch, history):
         assert rec["review"]["verdict"] == "pass" and review.UNKNOWN_WRITERS_NOTE in rec["review"]["note"]
         assert out["review"]["independent"] is False and out["review"]["note"] == rec["review"]["note"]
         assert rec["review"]["same_vendor"] and review.SAME_VENDOR_NOTE in rec["review"]["note"]
-    preview = autonomy.merge(p, rec["run_id"], L2)
+    preview = automerge.merge(p, rec["run_id"], L2)
     assert not preview["can_merge"]
     if history in ("missing", "cycle"):
         assert any("same vendor" in why for why in preview["why_not"])
@@ -1112,7 +1112,7 @@ def test_resume_after_an_interruption(tmp_path, monkeypatch, stopped):
     assert rec["review"]["verdict"] == "pass" and rec["review"]["by"].startswith("claude")
     assert rec["review"].get("independent") is (False if stopped == "attempt not recorded" else None)
     if stopped == "attempt not recorded":
-        assert review.UNKNOWN_WRITERS_NOTE in str(autonomy.merge(p, rec["run_id"], L2))
+        assert review.UNKNOWN_WRITERS_NOTE in str(automerge.merge(p, rec["run_id"], L2))
 
 
 def test_vendor_about_to_start_when_interrupted_counts(tmp_path):

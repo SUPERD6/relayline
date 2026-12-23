@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from ccx import coverage, leadview, namecheck, review, workspace
+from ccx import coverage, leadview, namecheck, review, untracked, workspace
 from ccx.config import Paths
 from test_ccx import Env
 from test_undo_blocked_parent_895 import _link_folder
@@ -174,8 +174,8 @@ def test_every_way_an_untracked_file_can_change(repo):
 
 
 def test_a_file_too_big_to_hash_is_told_by_its_size_or_time(repo, monkeypatch):
-    monkeypatch.setattr(workspace, "MARK_HASH_BYTES", 4)
-    monkeypatch.setattr(workspace, "MARKS_MAX", 2)
+    monkeypatch.setattr(untracked, "MARK_HASH_BYTES", 4)
+    monkeypatch.setattr(untracked, "MARKS_MAX", 2)
     for n in ("a1", "a2", "a3", "a4"):
         write(repo / n, "123456\n")
         os.utime(repo / n, (1000, 1000))
@@ -190,7 +190,7 @@ def test_a_file_too_big_to_hash_is_told_by_its_size_or_time(repo, monkeypatch):
 
 
 def test_the_total_that_is_read_has_a_limit(repo, monkeypatch):
-    monkeypatch.setattr(workspace, "MARK_HASH_TOTAL", 10)
+    monkeypatch.setattr(untracked, "MARK_HASH_TOTAL", 10)
     for n in ("a1", "a2"):
         write(repo / n, "1234567\n")
     assert [type(m) for m in workspace.undo_snapshot(repo)["untracked_marks"].values()] == [str, list]
@@ -248,7 +248,7 @@ def test_a_nested_repository_is_still_told_by_its_folder(repo):
 
 def test_a_file_that_could_not_be_looked_at_before_is_not_called_deleted(repo, monkeypatch):
     write(repo / "half.py", "x = 1\n")
-    monkeypatch.setattr(workspace, "_mark", lambda f, hashed: (_ for _ in ()).throw(FileNotFoundError()))
+    monkeypatch.setattr(untracked, "_mark", lambda f, hashed: (_ for _ in ()).throw(FileNotFoundError()))
     snap = workspace.undo_snapshot(repo)
     assert snap["untracked_marks"] == {"half.py": None} and workspace.untracked_changed(snap) == {}
 
@@ -333,7 +333,7 @@ def test_nothing_behind_a_folder_that_became_a_link_is_read(repo, tmp_path_facto
 def test_what_was_behind_a_link_all_along_is_left_out(repo, tmp_path_factory, monkeypatch, most):
     """git lists what is behind a junction on Windows; past the most that are marked one by one, too."""
     linked_out(repo, tmp_path_factory)
-    monkeypatch.setattr(workspace, "MARKS_MAX", most)
+    monkeypatch.setattr(untracked, "MARKS_MAX", most)
     names = ["a.py", "notes/n.py"]
     snap = {"repo": str(repo), "untracked": names, "untracked_marks": workspace._untracked_marks(repo, names),
             "taken": 1e12}

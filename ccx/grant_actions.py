@@ -1,14 +1,13 @@
 """One-use verified grants. Only the command holding the business lock installs an executor."""
 from __future__ import annotations
 
-import argparse
 import json
 import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq, unfinished,
-               verdicts, workspace)
+from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq,
+               queuerules, unfinished, verdicts, workspace)
 from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
@@ -16,26 +15,6 @@ from .grantcheck import _items, _metadata, _record, _source, _tree
 from .workspace import canonical
 
 KINDS = {"verify": "verify", "undo": "undo", "q done": "accept", "q accept": "merge", "q budget": "budget_up"}
-
-
-class _SilentParser(argparse.ArgumentParser):
-    """Subparsers inherit this class. Help, version and errors stay local to this request."""
-    def _print_message(self, message, file=None):
-        raise ValueError("invalid ccx command")
-
-    def exit(self, status=0, message=None):
-        raise ValueError("invalid ccx command")
-
-
-def op_for(p, argv) -> dict:
-    """Parse a dashboard command just as the acting process will. Never print argparse help/errors here."""
-    from . import cli
-    if not argv or argv[0] != "ccx" or not all(isinstance(word, str) for word in argv):
-        raise ValueError("expected a ccx command")
-    a = cli.parse(argv[1:], parser_class=_SilentParser)
-    if _command(a) in grant_dispatch.COMMANDS:
-        return grant_dispatch.operation(p, a)
-    return _operation(p, a)
 
 
 def _command(a):
@@ -66,7 +45,7 @@ def _operation(p, a):
                 raise ValueError("the run has no project folder")
             root = workspace.worktree_repo(cwd) or project.find_root(Path(cwd)) or cwd
     else:
-        root = workqueue._root(a)
+        root = queuerules._root(a)
         if cmd == "q budget":
             if a.lower_only or not math.isfinite(a.usd):
                 raise ValueError("--grant requires a finite budget without --lower-only")
@@ -446,9 +425,9 @@ def _queue(p, gid, op):
     if ids:
         raw, items = _items(p, root, ids, False)
         runs = {i: items[i].get("latest_run") or items[i]["run"] for i in ids if items[i].get("run")}
-        notes = workqueue.done_notes(p, {"items": items}, ids, args["ok"], args["notes"])
+        notes = queuerules.done_notes(p, {"items": items}, ids, args["ok"], args["notes"])
         loose = []
-        updates = {i: workqueue.settlement(root, items[i], args["ok"], loose) for i in ids}
+        updates = {i: queuerules.settlement(root, items[i], args["ok"], loose) for i in ids}
         prepared = _prepare(p, op, (raw, items))
 
     with ExitStack() as judging, ExitStack() as held:

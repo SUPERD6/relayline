@@ -34,16 +34,12 @@ from pathlib import Path
 
 from .config import Paths, load_config, set_setting, worktree_location
 from .runners import exe_path
+from .viewdata import DEMO_MARK, is_demo, month_start
 
-DEMO_MARK = "ccx-demo.json"
 DEMO_DIRS = ("hub", "projects", "homes")          # all build() writes under its folder
 SEED = 7
 LEAD_SESSION = "0d3m0c1a-0000-4000-8000-00000000c1a0"     # the demo's Claude lead conversation (fake)
 SHOP, DOCS, QUIET = "shop-api", "docs-site", "mobile-app"
-
-
-def is_demo(p: Paths) -> bool:
-    return (p.hub / DEMO_MARK).is_file()
 
 
 def env(base: Path) -> dict[str, str]:
@@ -157,7 +153,7 @@ def _shop(p: Paths, root: Path, now: float, notes: list[dict]) -> dict:
         run_dir = p.runs / "demo-r-ok"
         snap = workspace.undo_snapshot(root)
         if snap:
-            _write(run_dir / "undo.json", json.dumps(snap))
+            workspace.keep_snapshot(run_dir, snap)
             _write(root / "health.py", "VERSION = '0.3.1'\n\n\ndef health():\n"
                    "    return {'status': 'ok', 'version': VERSION}\n")
             _write(root / "tests" / "test_health.py", "from health import VERSION, health\n\n\n"
@@ -240,7 +236,7 @@ def _shop(p: Paths, root: Path, now: float, notes: list[dict]) -> dict:
         run_dir = p.runs / rid
         snap = workspace.undo_snapshot(root)
         if snap:
-            _write(run_dir / "undo.json", json.dumps(snap))
+            workspace.keep_snapshot(run_dir, snap)
             _write(root / "orders.py", "from discounts import apply\n\n\ndef total(items, code=None):\n"
                    "    return apply(sum(i['price'] for i in items), code)\n")
             _write(root / "discounts.py", "import datetime\n\nCODES = {'SAVE10': 0.10}\n\n\ndef is_expired(code):\n"
@@ -308,7 +304,6 @@ def _ledger_month(p: Paths, now: float, roots: list[Path]) -> None:
     """A month of sub-agent runs in the ledger only (no run folders): the overview's spend. One label, so the token
     page groups them as one task: early in a month they are the newest runs and would push the others off its list."""
     from . import ledger
-    from .ui import month_start
     rnd = random.Random(SEED)
     start = month_start(now)
     span = max(3600.0, now - start - 6 * 3600)

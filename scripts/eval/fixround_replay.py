@@ -5,7 +5,7 @@ resumes it itself. Whether that round helped is not in the results: only the uni
 rebuilds the tree before and after each fix round from what the run folders recorded and runs the task's hidden test
 on both:
 
-  before  the run's start commit (undo.json `base`) + the diff in its review's prompt.md (review.changes(): tracked
+  before  the run's start commit (undo.json `base`) + the diff in its review's prompt.md (changed.changes(): tracked
           edits plus new files, each new file cut to 4000 characters there)
   after   the same from the fix round's own review prompt when it was reviewed, else the unit's final tree (which
           also holds anything the lead changed afterwards: `after_from` says which)
@@ -35,7 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-NEW_FILE_CUT = 4000          # review.changes(): a new (untracked) file's text is cut to this many characters
+NEW_FILE_CUT = 4000          # changed.changes(): a new (untracked) file's text is cut to this many characters
 DIFF_HEAD = "## The change (git diff against the tree before it started"
 DIFF_END = "\n```\n\n## Checks"
 FENCED = re.compile(r"<<<ccx-ref (\w+)\n(.*?)\nccx-ref \1>>>", re.S)     # since #917: the diff in a reference block
@@ -65,7 +65,7 @@ def extract_diff(prompt: str) -> tuple[str | None, bool]:
 
 
 def split_new_files(diff: str) -> tuple[str, dict[str, str]]:
-    """Split review.changes()'s text into the `git diff` part and its appended new files ({path: text}). A new file
+    """Split changed.changes()'s text into the `git diff` part and its appended new files ({path: text}). A new file
     block is `--- /dev/null`, `+++ b/<path>` and `+` lines with no hunk header (git's own new files have one)."""
     lines = diff.split("\n")
     patch: list[str] = []
@@ -82,7 +82,7 @@ def split_new_files(diff: str) -> tuple[str, dict[str, str]]:
             while i < len(lines) and lines[i].startswith("+") and not lines[i].startswith("+++ b/"):
                 body.append(lines[i][1:])
                 i += 1
-            if i < len(lines) and lines[i].startswith("\\ ccx: "):      # review.cut_note: no line of the file
+            if i < len(lines) and lines[i].startswith("\\ ccx: "):      # changed.cut_note: no line of the file
                 i += 1
             new[path] = "".join(b + "\n" for b in body)
             continue

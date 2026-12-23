@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, git, record_of, repo_behind_upstream, repo_with_run  # noqa: E402
 from test_autonomy_commit_window_1077 import write_during  # noqa: E402
 
-from ccx import autonomy  # noqa: E402
+from ccx import automerge, autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
 
@@ -22,7 +22,7 @@ def run_with(monkeypatch, tmp_path, action):
     git(repo, "commit", "-qm", "b")
     tips = {x: git(repo, "rev-parse", x) for x in ("work", "other")}
     done = write_during(monkeypatch, wt, ("commit",), lambda: action(repo))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert done, "the change was not injected"
     return repo, wt, tips, out
 
@@ -106,7 +106,7 @@ def test_a_switch_between_the_second_look_and_the_merge_is_reported_with_the_rea
     other_tip = branch_with_own_commit(repo, "other")          # diverged: its tip is not work's
     work_tip = git(repo, "rev-parse", "work")
     seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "other", out
     assert other_tip[:12] in out["warning"] and work_tip[:12] not in out["warning"].split("to undo")[1], out
     # no bare `reset --keep` to run from wherever the project is by then: each line switches to the branch first (#1125)
@@ -126,7 +126,7 @@ def test_a_switch_away_after_a_correct_merge_is_not_a_false_alarm(monkeypatch, t
     repo, run_id = repo_with_run(tmp_path)
     branch_with_own_commit(repo, "other")
     seen = around_merge(monkeypatch, repo, after=lambda: git(repo, "checkout", "-q", "other"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "work" and "warning" not in out, out
     row = ledger_rows()[-1]
     assert row["into"] == "work" and "off_target" not in row and "confirmed_into" not in row, row
@@ -144,7 +144,7 @@ def test_a_merge_that_landed_in_a_protected_branch_says_so(monkeypatch, tmp_path
     main_tip = git(repo, "rev-parse", "main")
     git(repo, "checkout", "-q", "work")
     seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "main"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "main", out
     assert "main is protected" in out["warning"] and "受保护" in out["warning"] and "undo" not in out, out
     assert ledger_rows()[-1]["from"] == main_tip
@@ -154,7 +154,7 @@ def test_a_merge_that_landed_in_a_detached_head_has_no_branch_and_no_undo_comman
     repo, run_id = repo_with_run(tmp_path)
     head0 = git(repo, "rev-parse", "HEAD")
     seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "--detach"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "?" and "undo" not in out, out
     assert git(repo, "rev-parse", "work") == head0                       # the branch did not move
     row = ledger_rows()[-1]
@@ -167,7 +167,7 @@ def test_a_merge_that_is_on_several_branches_lists_them_all(monkeypatch, tmp_pat
     branch_with_own_commit(repo, "other")
     seen = around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "other"),
                         after=lambda: git(repo, "branch", "dup"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and "undo" not in out, out
     assert "dup" in out["into"] and "other" in out["into"] and "dup" in out["warning"], out
     # no single branch is picked for the undo: the text asks which one is meant
@@ -179,11 +179,11 @@ def test_a_commit_already_in_the_target_is_not_merged_again(tmp_path):
     second `--apply`; `git merge` would say `Already up to date` and the old code reported a merge that was none."""
     repo, run_id = repo_behind_upstream(tmp_path)
     git(repo, "merge", "-q", "--ff-only", "origin/work")
-    first = autonomy.merge(paths(), run_id, L2, apply=True)
+    first = automerge.merge(paths(), run_id, L2, apply=True)
     assert first["merged"] and "warning" not in first, first
     tip, rows = git(repo, "rev-parse", "HEAD"), len(ledger_rows())
     merge_json = (paths().runs / run_id / "merge.json").read_text(encoding="utf-8")
-    again = autonomy.merge(paths(), run_id, L2, apply=True)
+    again = automerge.merge(paths(), run_id, L2, apply=True)
     assert not again["merged"] and not again["can_merge"], again
     assert any("already in work" in x and "已经在" in x for x in again["why_not"]), again
     assert git(repo, "rev-parse", "HEAD") == tip and len(ledger_rows()) == rows      # nothing merged, nothing written
@@ -201,7 +201,7 @@ def test_a_merge_whose_place_git_cannot_tell_gives_no_undo_command(monkeypatch, 
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(autonomy, "_git", blind)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
     assert "undo" not in out and "reset --keep" not in out["warning"], out   # the temp path may say "reset"
     assert ledger_rows()[-1]["off_target"] is True
@@ -230,7 +230,7 @@ def test_between_the_last_look_and_the_merge_there_is_only_merge_branchs_own_rea
     look, so after the branch name is read the one git process before `git merge` is merge_branch's `rev-parse`."""
     repo, run_id = repo_with_run(tmp_path)
     calls = calls_in(monkeypatch, repo)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"], out
     at = next(i for i, a in enumerate(calls) if a[:2] == (True, "merge"))
     last_look = max(i for i, a in enumerate(calls[:at]) if a[:2] == (True, "symbolic-ref"))
@@ -258,7 +258,7 @@ def test_a_git_that_cannot_say_whether_the_commit_is_already_in_is_a_refusal_bef
     monkeypatch.setattr(autonomy, "_git", lambda cwd, *a, **kw: (128, "fatal: boom")
                         if a[:2] == ("merge-base", "--is-ancestor") else real(cwd, *a, **kw))
     looked = spy_project_moved(monkeypatch)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert not out["merged"] and not out["can_merge"], out
     assert any("cannot tell whether the commit" in x and "无法确认" in x for x in out["why_not"]), out
     assert not looked, "asked after the last look: it widens the window"
@@ -277,7 +277,7 @@ def test_a_git_that_cannot_list_earlier_merges_of_the_commit_is_a_refusal(monkey
         return real(cwd, *a, **kw)
 
     monkeypatch.setattr(autonomy, "_git", blind)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert not out["merged"] and not out["can_merge"] and not merged, out
     assert any("cannot tell whether the commit" in x and "merged before" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "work") == tip and not ledger_rows()
@@ -307,7 +307,7 @@ def test_a_switch_to_a_branch_that_has_the_commit_already_is_no_merge(monkeypatc
         spy_project_moved(monkeypatch, then=to_x)
     else:
         around_merge(monkeypatch, repo, before=to_x)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert not out["merged"] and not out["can_merge"] and "warning" not in out and "undo" not in out, out
     assert any("no new merge commit" in x and "没有建新的合并提交" in x and sha[:12] in x for x in out["why_not"]), out
     assert "reset --keep" not in " ".join(out["why_not"]), out
@@ -329,7 +329,7 @@ def test_two_merge_commits_of_the_run_mean_the_place_cannot_be_confirmed(monkeyp
         git(repo, "checkout", "-q", "--detach", head0)
 
     seen = around_merge(monkeypatch, repo, after=someone_else_merges_it_too)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
     assert out["head"] is None and "undo" not in out and "reset --keep" not in out["warning"], out
     row = ledger_rows()[-1]
@@ -342,7 +342,7 @@ def test_a_merge_reset_away_right_after_is_not_called_no_merge(monkeypatch, tmp_
     repo, run_id = repo_with_run(tmp_path)
     head0 = git(repo, "rev-parse", "HEAD")
     seen = around_merge(monkeypatch, repo, after=lambda: git(repo, "reset", "-q", "--keep", head0))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen and out["merged"] and out["into"] == "?" and "cannot confirm where the merge went" in out["warning"], out
     assert out["head"] is None and "undo" not in out and "reset --keep" not in out["warning"], out
     assert git(repo, "rev-parse", "work") == head0 and ledger_rows()[-1]["off_target"] is True
@@ -356,7 +356,7 @@ def test_a_switch_away_and_back_before_the_merge_takes_the_undo_point_from_the_m
     other_tip = branch_with_own_commit(repo, "other")
     spy_project_moved(monkeypatch, then=lambda: git(repo, "checkout", "-q", "other"))
     around_merge(monkeypatch, repo, before=lambda: git(repo, "checkout", "-q", "work"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and out["into"] == "work" and "warning" not in out, out
     assert git(repo, "rev-parse", "work^1") == head0 and git(repo, "rev-parse", "other") == other_tip
     row = ledger_rows()[-1]
@@ -367,9 +367,9 @@ def test_the_preview_refuses_a_commit_already_in_the_target_as_apply_does(tmp_pa
     """Third review, P3-4: what --apply refuses, the preview (no --apply) does not show as mergeable."""
     repo, run_id = repo_behind_upstream(tmp_path)
     git(repo, "merge", "-q", "--ff-only", "origin/work")
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
-    dry = autonomy.merge(paths(), run_id, L2)
-    again = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
+    dry = automerge.merge(paths(), run_id, L2)
+    again = automerge.merge(paths(), run_id, L2, apply=True)
     for out in (dry, again):
         assert not out["can_merge"] and not out["merged"], out
         assert any("already in work" in x and "已经在" in x for x in out["why_not"]), out

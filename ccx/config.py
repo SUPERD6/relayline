@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from . import modelswaps
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover
@@ -268,6 +270,16 @@ def current_snapshot(p: Paths) -> dict | None:
     return snapshot[1] if snapshot is not None and snapshot[0] == p else None
 
 
+def models_in_use(p) -> dict:
+    """{agent: {model a table names: the one that runs}}; {} for a damaged file (`ccx models` and `ccx doctor` say
+    so): a run goes on with the tables as they are."""
+    try:
+        return modelswaps.read(p).get("use") or {}
+    except (ValueError, OSError) as e:
+        _warn_once(f"{e}. Until then nothing is replaced")
+        return {}
+
+
 def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dict:
     p = p or paths()
     snapshot = current_snapshot(p)
@@ -284,8 +296,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
-    from . import modeltable
-    return modeltable.apply(cfg, modeltable.in_use(p))      # `ccx models use`
+    return modelswaps.apply(cfg, models_in_use(p))      # `ccx models use`
 
 
 def notify_settings(cfg: dict) -> dict:

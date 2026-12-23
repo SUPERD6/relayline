@@ -44,7 +44,7 @@ def first_target(agents: list[str]) -> str:
     """Whom the suggested first delegation goes to: who `--to auto` picks among the installed tools (Codex, else
     Claude Code, as before), else the first installed tool that ccx has a model for, else codex (#1199)."""
     from .agents import has_model
-    from .commands.common import auto_pool
+    from .pickable import auto_pool
     from .config import load_config
     try:
         cfg = load_config(paths())

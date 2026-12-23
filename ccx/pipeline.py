@@ -261,7 +261,7 @@ class _Settle:
         return names, what, "" if names else f"there is no agent of another vendor than {base}"
 
     def seat(self, stage: Stage, row: dict | None) -> Seat:
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         kind, tier = stage.kind, TIERS[stage.kind]
         if stage.use:
             choices, source = stage.use, "preset"
@@ -793,8 +793,8 @@ def _drop_listings(folder: Path) -> None:
 def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: float | None, runner) -> dict:
     from . import review as rv
     from .assessment import why_stop
-    from .delegate import compact
     from .leadview import receipt_headline, waits_for_the_person
+    from .receipt import compact
     from .ways import _attempts, _diff, _save_record, _unknown_n, _usd
     from .workspace import full_tree
     if runner is None:

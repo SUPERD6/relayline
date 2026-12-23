@@ -319,7 +319,7 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
     out. One that had ended on its own before its ccx was cut off is judged on the way, not continued (`judge`,
     #1256). A docs run cut off before its tree after it was taken counts as having made every change since (safe
     side)."""
-    from .delegate import compact
+    from .receipt import compact
     from .leadview import receipt_headline
     from .ways import _attempts, _unknown_n, _usd
     from .workspace import full_tree

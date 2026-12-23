@@ -227,7 +227,7 @@ _REVIEW_GOES = ("passed", "missing", "skipped", "not-independent")   # #1315: sa
 
 
 def why_stop(assessment: object, *, ok: object) -> str | None:
-    """See the module docstring. `ok`: the receipt's `ok` (delegate.compact), which says what the seven keys cannot:
+    """See the module docstring. `ok`: the receipt's `ok` (receipt.compact), which says what the seven keys cannot:
     a run ccx itself called a failure (no_changes, no_answer, a sub-agent that failed) ends finished and done.
     Reads nothing else, never the record or the disk. Only the listed values let it run: a value it does not know,
     or a key that is missing, stops it."""

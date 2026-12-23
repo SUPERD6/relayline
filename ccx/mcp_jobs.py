@@ -897,7 +897,7 @@ class Jobs:
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
-        from .commands.records import fix_round_due, fix_round_finishing, follow_chain
+        from .fixrounds import fix_round_due, fix_round_finishing, follow_chain
         if not (self.p.runs / rid / "run.json").exists():
             if not (self.p.runs / rid).exists():           # its folder is made before its row, so somebody removed it
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "gone", "error": "its record is gone"}, False
@@ -1061,7 +1061,7 @@ class Jobs:
     @staticmethod
     def _state(rec: dict, running: bool) -> str:
         """One of STATES."""
-        from .delegate import compact
+        from .receipt import compact
         if running:
             return "running"
         if waits_for_the_person(rec):                      # settings of the repository have to be looked at first
@@ -1079,7 +1079,7 @@ class Jobs:
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .delegate import compact
+        from .receipt import compact
         state = self._state(rec, running)
         if running:
             began = self._rounds(rec)[0].get("ts")

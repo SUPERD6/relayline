@@ -183,7 +183,7 @@ class TestWorktreeBranches(QEnv):
         self.assertEqual(self.items()[b["id"]]["status"], "todo")
 
     def test_resume_finds_a_run_when_the_queue_is_in_a_subfolder(self):
-        from ccx.commands.workqueue import _here
+        from ccx.queueruns import _here
         self.git_init()
         sub = self.work / "pkg"
         sub.mkdir()

@@ -17,9 +17,10 @@ from pathlib import Path
 from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
-from ..delegate import (ModelNotAllowed, NotInstalled, Request, check_listed, compact, exit_ok, human_summary, recap,
-                        require_installed, run)
+from ..assessment import exit_ok
+from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
+from ..receipt import compact, human_summary, recap
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
@@ -946,8 +947,9 @@ def _run_task(a, admission, held) -> int:
     if auto:
         res["autonomy"] = {k: auto[k] for k in ("level", "source")}
         if auto["level"] == "L2" and rec["ok"] and res.get("worktree"):
-            res["autonomy"]["merge"] = autonomy.merge(p, rec["run_id"], auto, cfg,
-                                                      rules=(proj or {}).get("approval_rules"),
+            from .. import automerge
+            res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg,
+                                                       rules=(proj or {}).get("approval_rules"),
                                                       apply=auto["auto_merge"])
     if route.get("b") is None:
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
@@ -1528,7 +1530,7 @@ def _env_refused(p, a) -> int | None:
     pg1). Prints the needs_lead record and returns exit 2; None when the resume may go on."""
     if getattr(a, "env_fixed", False):
         return None
-    from ..delegate import env_refusal
+    from ..envfail import env_refusal
     out = env_refusal(ledger.load_run(p, a.run_id))
     if out is None:
         return None

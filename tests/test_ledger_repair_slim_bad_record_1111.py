@@ -5,7 +5,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from ccx import ledger
+from ccx import ledger_repair
 from ccx.config import Paths
 from test_ccx import Env
 
@@ -48,14 +48,14 @@ class TestRepairSlimBadRecord(Env):
 
     def check(self, data, skipped=1):
         """The same as with no bad run at all (the numbers, and the other rows); the bad one is not touched."""
-        good = ledger.repair(self.p, apply=False)
+        good = ledger_repair.repair(self.p, apply=False)
         self.assertEqual(good["runs_fixed"], 1)
         control = Path(tempfile.mkdtemp(prefix="ccx-1111-"))
         self.addCleanup(shutil.rmtree, control, True)
         control_hub = control / "hub"
         shutil.copytree(self.hub, control_hub)
         control_p = Paths(control_hub)
-        ledger.repair(control_p, apply=True)
+        ledger_repair.repair(control_p, apply=True)
         control_lines = control_p.ledger.read_text(encoding="utf-8").splitlines()
         control_r2 = (control_p.runs / "r2" / "run.json").read_bytes()
         f = self.add_bad(data)
@@ -63,7 +63,7 @@ class TestRepairSlimBadRecord(Env):
         bad_row = self.p.ledger.read_text(encoding="utf-8").splitlines()[-1]
         for apply in (False, True):
             with self.subTest(apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)        # --apply really rewrote, not a silent preview
                 self.assertEqual(out["runs_fixed"], good["runs_fixed"])
                 self.assertEqual(out["runs"], good["runs"])
@@ -122,7 +122,7 @@ class TestRepairSlimBadRecord(Env):
         f = self.add_bad(_record("bad", 3, route="x"))
         bad_bytes = f.read_bytes()
         self.p.ledger.unlink()
-        out = ledger.repair(self.p, apply=True)
+        out = ledger_repair.repair(self.p, apply=True)
         self.assertTrue(out["applied"])
         self.assertEqual([r["run_id"] for r in out["runs"]], ["r2"])
         self.assertEqual(out["skipped_runs"], 1)
@@ -134,11 +134,11 @@ class TestRepairSlimBadRecord(Env):
         self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
         self.p.user_tiers.write_text('[billing]\nmode = "bogus"\n', encoding="utf-8", newline="")
         before = self.p.ledger.read_bytes()
-        out = ledger.repair(self.p, apply=False)
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertEqual(out["runs_fixed"], 1)
         self.assertNotIn("skipped_runs", out)
         with self.assertRaises(ValueError):
-            ledger.repair(self.p, apply=True)
+            ledger_repair.repair(self.p, apply=True)
         self.assertEqual(self.p.ledger.read_bytes(), before)
 
 
@@ -170,7 +170,7 @@ class TestRepairSessionTotalPastABadRow(Env):
     def test_row_failed_but_usage_fine(self):
         f = self.add("r2", 2, 300, route="x")             # the loop is fine, only its row cannot be made
         bad_bytes = f.read_bytes()
-        out = ledger.repair(self.p, apply=True)
+        out = ledger_repair.repair(self.p, apply=True)
         self.assertEqual(out["skipped_runs"], 1)
         self.assertEqual(f.read_bytes(), bad_bytes)
         self.assertEqual(self.grown("r3"), 100)           # 400 - 300, not 400 - 100
@@ -178,7 +178,7 @@ class TestRepairSessionTotalPastABadRow(Env):
     def test_usage_unreadable(self):
         f = self.add("r2", 2, 300, model=["gpt-5"])       # the loop itself raises: its totals are not trusted
         bad_bytes = f.read_bytes()
-        out = ledger.repair(self.p, apply=True)
+        out = ledger_repair.repair(self.p, apply=True)
         self.assertEqual(out["skipped_runs"], 1)
         self.assertEqual(f.read_bytes(), bad_bytes)
         self.assertEqual(self.grown("r3"), 300)           # 400 - 100, as if r2 were not there
