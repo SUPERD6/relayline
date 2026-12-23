@@ -1,0 +1,28 @@
+# Not for main: a one-time run of the related tests on macOS for batch/mac-long-path (#1855).
+name: try-mac
+on:
+  push:
+    branches: ["try/mac-long-path"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    name: macos (${{ matrix.python }})
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -rs -n auto tests/test_runs_on.py tests/test_takeover.py tests/test_takeover_antigravity.py tests/test_takeover_real_stops_1790.py
