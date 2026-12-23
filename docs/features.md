@@ -485,7 +485,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
    By default, serialized one-line JSON starts with the new additive `headline` field, for example
    `{"headline":"DONE",...}`. `CHECK_FAILED` / `CHECK_BROKEN` take precedence over completion; other cues
-   include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED` and `UNVERIFIED`. They summarize existing
+   include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED`, `UNVERIFIED` and `WAITING_FOR_YOU` (not started until you have looked, `ccx held`). They summarize existing
    evidence, not a new verdict. Native line mode still expands attention-worthy results into full JSON.
    Full run output, `ccx show` (including `--full`, `--wait` and `--any`) and `ccx ui` also expose
    `headline`, separately from execution status. A finished execution without an independent passing check
@@ -1895,6 +1895,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A dependency must still refer to the same delivery after the joint check. Queue decisions name the run
   they cover (`verdict_run`). A separate verdict on another run cannot transfer that approval. Older queue
   entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
+  One exception: a piece that was accepted and then rejected with `ccx verify` is also approved by
+  `ccx verify <the resumed run> --ok 1`. If a run between the two cannot be read, it stays rejected and
+  `not_updated` says so. A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports

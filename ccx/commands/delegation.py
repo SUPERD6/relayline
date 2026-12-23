@@ -1066,8 +1066,10 @@ def cmd_ask(a) -> int:
     rec = run(req, p)
     c = compact(rec)
     _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint", "quota_no_switch") if k in c or k not in ("kind", "hint", "quota_no_switch")},
+                                   "hint", "for_the_person", "quota_no_switch")
+             if k in c or k not in ("kind", "hint", "for_the_person", "quota_no_switch")},
           **({"note": note} if note else {})})
+    human_tail(c.get("for_the_person", "").splitlines())
     return 0 if c["ok"] else 2
 
 
@@ -1277,8 +1279,8 @@ def _cmd_verify(a) -> int:
     with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
         queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-        waits = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p)
-    _out({**result, "not_merged": waits} if waits else result)
+        more = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p) or {}
+    _out({**result, **more})
     return 0
 
 
