@@ -15,7 +15,8 @@ _PS_LET = re.compile(r"\s*\$((?:env:)?[A-Za-z_]\w*)\s*=\s*" + r"""("[^"\n]*"|'[^
 _BLOCK = re.compile(r"(?<![\w$./-])(?:if|then|else|elif|for|foreach|while|until|do|case|select|switch|function|try|catch|trap)"
                     r"(?![\w./=-])|(?<!\$)\{|\(\)", re.I)
 _HIDES = re.compile(r"(?<![\w$./-])(?:eval|read|mapfile|readarray|getopts|let|source|iex|Invoke-Expression|(?:Set|New|Clear|Remove)-Variable|sv)"
-                    r"(?![\w./=-])|(?:^|[;&|\n({!]|\b(?:then|else|do|time))\s*\.\s", re.I)
+                    r"(?![\w./=-])|(?:^|[;&|\n({!]|\b(?:then|else|do|time|if|elif|while|until|command|builtin))\s*\.\s"
+                    r"|\b(?:export|declare|typeset|local|readonly|set)\b[^;&|\n]*\$\(", re.I)
 _ENV = re.compile(r"[;&|\n(]?\s*(?:source|\.)\s+[\"']?[^\s\"';&|]*(?:\bactivate(?:\.\w+)?|/nvm\.sh)[\"']?(?=\s|[;&|]|$)")   # sets none of its own
 _START = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|\$(?:TMPDIR|TEMP|TMP)|\$\{(?:TMPDIR|TEMP|TMP)\}|\$PWD|\$\{PWD\}|\$\(pwd\)"
                     r"|\$\(git rev-parse --show-toplevel\)|(?i:\$env:(?:USERPROFILE|TEMP|TMP)))(?=$|[\\/])")
@@ -23,8 +24,8 @@ _START = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|\$(?:TMPDIR|TEMP|TMP)|\$\{(?:TMPDI
 
 def _how(said: str) -> str | None:
     """One letter for each character: " " code, "(" code inside `( )` or `$( )`, "q" in double quotes, "s" in single
-    ones, "d" the text of a here-document that is taken as it stands, "#" a comment. A separator behind the shell's escape
-    counts as inside. None when that cannot be told for certain."""
+    ones, "d" the text of a here-document that is taken as it stands, "e" of one with its variables put in, "#" a comment.
+    A separator behind the shell's escape counts as inside. None when that cannot be told for certain."""
     bash = _marks(said, "\\")
     return bash if bash is not None and bash == _marks(said, "`") else None
 
@@ -79,13 +80,13 @@ def _marks(said: str, escape: str) -> str | None:
         elif said.startswith("<<", i):
             if not (m := _DOC.match(said, i)):
                 return None
-            docs.append((m[1] or m[2] or m[3] or m[4], "q" if m[4] else "d"))
+            docs.append((m[1] or m[2] or m[3] or m[4], "e" if m[4] else "d"))
             take(m.end() - i)
         elif c == "\n" and docs:
             take(1)
             for word, mark in docs:
                 end = re.compile(r"^\t*" + re.escape(word) + "$", re.M).search(said, i)
-                if not end or mark == "q" and re.search(r"\$\(|`", said[i:end.start()]):     # a command in it
+                if not end or mark == "e" and re.search(r"\$\(|`", said[i:end.start()]):     # a command in it
                     return None
                 take(end.end() - i, mark)
             docs = []
@@ -133,7 +134,7 @@ def filled(said: str) -> str:
 
 def _code(said: str, how: str) -> str:
     """`said` with only its code left, every character where it was."""
-    return "".join(c if h in " (" else " " if h in "#d" else "_" for c, h in zip(said, how))
+    return "".join(c if h in " (" else " " if h in "#de" else "_" for c, h in zip(said, how))
 
 
 def _value(word: str, ps: bool) -> str | None:
@@ -163,5 +164,5 @@ def _put(said: str, how: str, known: dict[str, tuple[str, int, int]], at: int) -
     def one(m: re.Match) -> str:
         name = m[1] or m[2]
         value, since, until = known.get(name) or known.get("$" + name.lower()) or ("", 0, 0)
-        return value if value and how[m.start()] in " (q" and since <= at + m.start() < until else m[0]
+        return value if value and how[m.start()] in " (qe" and since <= at + m.start() < until else m[0]
     return re.sub(r"\$(?:\{((?:env:)?\w+)\}|((?:env:)?\w+))", one, said, flags=re.I) if known else said

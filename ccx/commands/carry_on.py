@@ -302,12 +302,20 @@ def _of_here(a, tool: str, session: str, here: bool | None, place: Path | None, 
 def _line(a, tool: str, session: str, folder: Path) -> str:
     """The command as it was typed, with the conversation and the folder named, to be pasted into bash or PowerShell."""
     named = f'--carry-on {tool}:{session} --cwd {_quoted(str(folder), True) or chr(34) + str(folder) + chr(34)}'
-    out, words = [], iter(getattr(a, "_typed", None) or ["run", "--carry-on", tool, "--to", a.to])
+    more = f" --mode {a.mode}" if a.mode else ""
+    if a.autonomy or a.project:             # left out below: the project's own level goes with it
+        from .. import autonomy
+        level = f" --autonomy {a.autonomy or autonomy.level_for(a.project)['level']}"
+        named, more = named + ("" if a.autonomy else level), more + (level if a.autonomy else "")
+    out, left, words = [], [], iter(getattr(a, "_typed", None) or ["run", "--carry-on", tool, "--to", a.to])
     for word in words:
         name, given, _ = word.partition("=")
         if word == "--":
             out += [word, *map(_quoted, words)]
-        elif name in ("--carry-on", "--cwd", "--project"):      # a project is another way to name a folder
+            break
+        if name.startswith("--") and name not in ("--carry-on", "--cwd", "--project", "--to", "--mode", "--autonomy"):
+            left.append(name)
+        if name in ("--carry-on", "--cwd", "--project"):      # a project is another way to name a folder
             if not given:
                 next(words)
             out += [named] if name == "--carry-on" else []
@@ -315,7 +323,8 @@ def _line(a, tool: str, session: str, folder: Path) -> str:
             out.append(_quoted(word))
     line = "ccx " + " ".join(x or "" for x in out)
     if None in out or len(line) > 600 or redact(line, *_SECRETS) != line:
-        return f"ccx run {named} --to {a.to}    (add the rest of what you gave)"
+        left = ", ".join([*dict.fromkeys(left), *(["your own words"] if a.brief else [])])
+        return f"ccx run {named} --to {a.to}{more}    (and give again: {left})"
     return line
 
 
