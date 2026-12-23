@@ -1,0 +1,34 @@
+# Not for main: finds out why #1840 happens.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-1840"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {python: "3.13", many: 4}
+          - {python: "3.13", many: 8}
+          - {python: "3.13", many: 12}
+          - {python: "3.11", many: 8}
+    env:
+      PYTHONUTF8: "1"
+      CCX_DBG_1840: 'D:\dbg1840.log'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest
+      - run: python try1840/probe.py
+      - run: python try1840/loop.py 780 ${{ matrix.many }}

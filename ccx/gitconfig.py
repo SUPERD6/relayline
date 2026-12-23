@@ -84,6 +84,13 @@ class State(dict):
     modules: dict[Path, bytes | None] = {}  # a submodule's config file as it is; git reads it only once it changed
 
 
+def _dbg(*what) -> None:
+    import time
+    import traceback
+    with suppress(Exception), open(os.environ.get("CCX_DBG_1840") or r"D:\\dbg1840.log", "a", encoding="utf-8") as f:
+        f.write(f"[DEBUG-1840] {time.time():.3f} {os.getpid()} {what!r} {traceback.format_exc()[-900:]!r}\n")
+
+
 def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
     # the main working tree's own file too: a run in a linked one can write it
     return common / "config", common / "config.worktree", own / "config.worktree"
@@ -244,6 +251,7 @@ def _hook_files(folder: Path) -> Hooks | None:
     except (FileNotFoundError, NotADirectoryError):
         return {}
     except OSError:
+        _dbg("hooks", str(folder))
         return None
     return out
 
@@ -313,6 +321,7 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
         if text is None and not path.exists():
             return {}
     except OSError:                                      # in a folder that is closed to us (Python up to 3.13)
+        _dbg("exists", str(path))
         return None
     # from the top of the drive: inside a repository git reads that one's config first, and stops if it is broken.
     # With the files it includes: a change there counts as much, and only `include.path` would show
@@ -321,6 +330,7 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
                        cwd=path.anchor or None, capture_output=True, env=real_objects(), timeout=20,
                        **({"stdin": subprocess.DEVNULL} if text is None else {"input": text}))
     if r.returncode != 0:
+        _dbg("git", r.returncode, r.stderr, str(path), text is None)
         return None
     out: dict[str, list[str]] = {}
     for item in r.stdout.decode("utf-8", "replace").split("\0"):
@@ -439,6 +449,7 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
             try:
                 look[path] = _read(path, text or b"")
             except (OSError, subprocess.SubprocessError):
+                _dbg("look", str(path))
                 look[path] = None
     mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
     after: State = State()
@@ -447,6 +458,7 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
             try:
                 after[path] = _read(path)
             except (OSError, subprocess.SubprocessError):
+                _dbg("after", str(path))
                 after[path] = None
 
     def moved(k: str, both: tuple[Path, ...]) -> bool:   # `git sparse-checkout` takes it out of the one into the other
@@ -534,11 +546,13 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
         names, risky, look_at = _changes(before, cwd)
     except Exception:  # noqa: BLE001 — whatever a run left there that ends the comparison: nobody has looked at it
         config = _files(*(before.taken or before.asked or (cwd / ".git",) * 2))[0]
+        _dbg("raised")
         names, risky, look_at = {UNREADABLE}, {UNREADABLE}, [(config, config.parent)]
     if names:
         # the ones that stop the run first: they are not what the limit leaves out
         record["git_config_changed"] = [*sorted(risky), *sorted(names - risky)][:KEPT]
     if risky:
+        _dbg("held", sorted(risky), [str(x) for x, _ in look_at], str(cwd))
         record["git_held"] = sorted(risky)[:KEPT]
         try:
             holds.hold("git", cwd, look_at=look_at[0][0], names=record["git_held"], run_id=run_id,
