@@ -2,6 +2,7 @@
 import json
 
 from test_adapters import AdapterEnv
+from test_ccx import FAKES
 
 from ccx import queue, workbench
 from ccx.commands import workqueue
@@ -51,6 +52,7 @@ class TestQueueDecisions(AdapterEnv):
     def test_a_piece_that_waits_for_a_person_says_so(self):
         (self.work / ".agents").mkdir()
         (self.work / ".agents" / "hooks.json").write_text('{"hooks": {"Stop": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")        # one not installed is refused before this
         piece = self.j("q", "add", "Read the hooks", "--minutes", "5", "--to", "antigravity", "--mode", "read")["id"]
         self.j("q", "hold", self.piece, "--question", self.question)
         out = self.j("q", "run")
