@@ -116,12 +116,13 @@ class TestWhatCounts(Hooks):
                 self.hooks.chmod(0o755)
 
     def test_a_hook_ccx_may_not_read_hides_no_other(self):
-        shut, real = self.hook(self.hooks, "pre-push"), gitconfig._bytes
-        with mock.patch.object(gitconfig, "_bytes", lambda f: None if f == shut else real(f)):
+        shut, real, asked = self.hook(self.hooks, "pre-push").resolve(), gitconfig._bytes, []
+        with mock.patch.object(gitconfig, "_bytes", lambda f: asked.append(f) if f == shut else real(f)):
             with self.seen("hooks/pre-commit"):
                 self.hook(self.hooks)
             with self.seen("hooks/pre-push"):
                 self.hook(self.hooks, "pre-push", text="exit 12")
+        self.assertTrue(asked)                                          # it was really kept from reading it
 
     def test_a_submodule_s_config_and_hooks(self):
         lib, own = self.lib()
