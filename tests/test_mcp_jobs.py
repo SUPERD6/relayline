@@ -1083,6 +1083,38 @@ class TestJobs(AdapterEnv):
                         time.sleep(0.05)
                     self.assertEqual(jobs.call("ccx_show", {"id": again["id"]})["state"], "done" if named else "needs the person")
 
+    def test_a_job_such_settings_stopped_is_given_up_only_for_a_new_one(self):
+        self._waits_for_the_person()
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents" / "hooks.json").write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+        ask = {"task": "Compare how the three parsers treat broken input and list each difference", "to": "antigravity", "mode": "read"}
+
+        def stopped(jobs, **more):
+            rid = jobs.call("ccx_run", {**ask, **more})["id"]
+            until = time.time() + 30
+            while jobs._live(rid) and time.time() < until:
+                time.sleep(0.05)
+            self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "needs the person")
+            return rid
+        with mock.patch.dict(os.environ, {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}, clear=True):
+            jobs = self._jobs()
+            upto = jobs.call("ccx_show", {})["upto"]
+            named, plain = stopped(jobs, request_id="r"), stopped(jobs)
+            for more, rid in (({"request_id": "r"}, named), ({}, plain)):
+                with mock.patch.object(mcp_jobs, "LIVE", 0), self.assertRaisesRegex(Rejected, "running already"):
+                    jobs.call("ccx_run", {**ask, **more})
+                self.assertIn("ccx held", jobs.call("ccx_show", {"id": rid})["for_the_person"])     # no new one: this one still waits
+                self._says_once(jobs, rid, "needs the person", upto)
+            self.assertEqual(jobs.call("ccx_show", {"request_id": "r"})["id"], named)       # not given up for the one without a name
+            self.assertEqual(self.ccx("autonomy", "set", "L0", "--project", self.repo.name).returncode, 0)
+            for more, rid in (({"request_id": "r"}, named), ({}, plain)):                   # now the level is in its way first
+                new = jobs.call("ccx_run", {**ask, **more})
+                self.assertIn("only_the_person", new)
+                self.assertNotEqual(new["id"], rid)
+                self._says_once(jobs, rid, "not started", upto)
+                self._says_once(jobs, new["id"], "needs the person", upto)
+            self.assertEqual(jobs.call("ccx_show", {"request_id": "r"})["state"], "needs the person")
+
     def _says_once(self, jobs, rid, state, upto):
         """The list, and what is told to those who ask for news."""
         lines = [x for x in jobs.call("ccx_show", {})["jobs"] if rid in x]

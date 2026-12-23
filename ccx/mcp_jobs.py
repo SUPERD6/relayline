@@ -8,6 +8,7 @@ The person sets the level when connecting: look (only reading and notes, the def
 write."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -345,8 +346,7 @@ class Jobs:
         db = self._db()
         try:
             ended = {r["run_id"] for r in db.execute(*recent).fetchall() if not self._live(r["run_id"])}     # before the lock
-            with db:
-                db.execute("BEGIN IMMEDIATE")
+            with self._writing(db) as given_up:
                 old = db.execute("SELECT * FROM jobs WHERE room=? AND sender=? AND request_id=?",
                                  (self.room, self.actor, rid)).fetchone()
                 if old:
@@ -356,12 +356,9 @@ class Jobs:
                             raise Rejected("this request_id was used for another call; use a new one")
                         if not done:
                             return 0, "", _again(old)
-                    self._give_up(db, old["run_id"], done)
-                elif not a.get("request_id"):              # sent again without one: known by what it asks for
-                    old = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND digest=? ORDER BY seq DESC",
-                                     (self.room, self.actor, digest)).fetchone()
-                    if old and self._detached(old["run_id"]) and self._nothing_ran(old["run_id"]):
-                        self._give_up(db, old["run_id"], False)
+                    self._give_up(db, old["run_id"], done, given_up)
+                elif not a.get("request_id"):
+                    self._give_up_unnamed(db, digest, given_up)
                 if gone := self._withdrawn(db, rid):       # while this call was on its way
                     return 0, "", gone
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
@@ -393,15 +390,32 @@ class Jobs:
         finally:
             db.close()
 
-    def _give_up(self, db, rid: str, began: bool) -> None:
-        """The request goes to a new job. In the caller's write transaction."""
+    @contextlib.contextmanager
+    def _writing(self, db):
+        """A write transaction. Yields a list for _give_up: those jobs are marked once it holds, not when it is undone."""
+        given_up = []
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            yield given_up
+        for rid in given_up:
+            (self.p.runs / rid / REPLACED).touch()
+
+    def _give_up(self, db, rid: str, began: bool, given_up: list[str]) -> None:
+        """The request goes to a new job. Within `_writing`."""
         db.execute("DELETE FROM jobs WHERE run_id=?", (rid,))
         used = self._detached(rid)
         if began or used:                                  # its record speaks for it now: it waits for the person no longer
             db.execute("DELETE FROM waiting WHERE run_id=?", (rid,))
         if used and not began:
-            (self.p.runs / rid / REPLACED).touch()
+            given_up.append(rid)
         self._saw(db, rid, "stopped" if began else "not started")
+
+    def _give_up_unnamed(self, db, digest: str, given_up: list[str]) -> None:
+        """Sent again without a request_id: the job before it is known by what it asks for. Only one nothing ran under."""
+        old = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND digest=? AND request_id LIKE 'auto-%' ORDER BY seq DESC",
+                         (self.room, self.actor, digest)).fetchone()
+        if old and self._detached(old["run_id"]) and self._nothing_ran(old["run_id"]):
+            self._give_up(db, old["run_id"], False, given_up)
 
     # ---- asked before, and waiting for the person ----
 
@@ -445,14 +459,15 @@ class Jobs:
         starts it under this id once the person has agreed."""
         digest, request, db = self._digest(a), a.get("request_id") or "auto-" + uuid.uuid4().hex, self._db()
         try:
-            with db:
-                db.execute("BEGIN IMMEDIATE")
+            with self._writing(db) as given_up:
                 if known := self._meanwhile(db, request):
                     return known
                 old = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
                                  (self.room, self.actor, request)).fetchone()
                 if old and ((done := self._cancelled(old["run_id"])) or self._detached(old["run_id"])):
-                    self._give_up(db, old["run_id"], done)         # _meanwhile: nothing ran under it
+                    self._give_up(db, old["run_id"], done, given_up)       # _meanwhile: nothing ran under it
+                elif not a.get("request_id"):
+                    self._give_up_unnamed(db, digest, given_up)
                 job = self._held_id(db, a, digest)
                 if job:
                     db.execute("UPDATE waiting SET created=?, refused=NULL WHERE run_id=?", (time.time(), job))
@@ -730,14 +745,15 @@ class Jobs:
                 rec = ledger.load_run(self.p, rid)
             except DAMAGED:
                 if gone := self._never_began(rid):
-                    return {"id": rid, "state": "not started", "why": gone}
+                    return {"state": "not started", "why": gone}
                 continue
             if rec.get("state") != "running":
                 break
         if rec.get("kind") in NOTHING_RAN:
             look = _to_look_at(rec)
-            return _kept({"id": rid, "state": "needs the person" if "next" in look else "not started", "why": None if "next" in look
-                          else _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300), **look})
+            if "next" in look:
+                return look | {"id": rid, "state": "needs the person"}
+            return {"state": "not started", "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300), **look}
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
                       "own_copy": self._apart(rec), "cost_cap": _cap(rec)})
@@ -887,7 +903,7 @@ class Jobs:
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "never_began", "error": why}, False
             return None, True
         rec, last = follow_chain(self.p, ledger.load_run(self.p, rid))
-        if last == rid and (self.p.runs / rid / REPLACED).exists():        # the person is asked under the new id, if at all
+        if last == rid and rec.get("kind") in NOTHING_RAN and (self.p.runs / rid / REPLACED).exists():        # the person is asked under the new id, if at all
             rec = {**rec, "repo_settings_stop": None, "error": "nothing ran under this id; the same request was sent again since"}
         return rec, (rec.get("state") == "running" or fix_round_due(self.p, rec)
                      or last != rid and fix_round_finishing(self.p, rec))
