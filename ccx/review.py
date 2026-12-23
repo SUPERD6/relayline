@@ -20,12 +20,13 @@ from typing import TYPE_CHECKING
 from . import allowlist, fence, learn, ledger
 from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
-                      diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
+                      diff_base, is_test_file)                                    # (moved there, #1589)
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
 from .receipt import _capped
 from .request import Request
 from .review_task import find_task
+from .testrules import edited_tests, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
 
@@ -420,7 +421,8 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
         return None
     check = record.get("check") or {}
     if edited:
-        why = "existing tests edited: " + ", ".join(edited[:3])
+        why = "existing tests edited: " + ", ".join(edited[:3]) + (
+            " (test settings)" if all(map(is_test_settings, edited)) else "")
     elif check.get("weak"):
         why = "weak check: this acceptance command let wrong work through before"
     elif task_program(check):
@@ -856,6 +858,11 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
         ed += (" Name these files in one [note]; an edit is a [must] (b) only when a changed assertion now contradicts "
                "a task sentence or no longer tests behaviour the task left unchanged (renames, imports and setup the "
                "change needs are fine).")
+    rules = [f for f in edited if is_test_settings(f)]
+    if edited and rubric or rules:
+        ed += ((f" {', '.join(rules[:8])}: test settings, not tests." if rules else "") + " A test of behaviour the "
+               "task left unchanged that no longer runs or no longer counts (skipped, left out by a setting) is a "
+               "[must] too, unless the task asks for it.")
     if covers and edited and covers.get("edited"):
         covers = {**covers, "edited": [f for f in covers["edited"] if f not in edited]}   # named just above
     ed += _covers_line(covers) if rubric else ""
@@ -1328,6 +1335,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                                                  "summary": (rev.get("error") or "")[:300],
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
         if v["verdict"] != "not-run":
+            break
+        if rev.get("git_held"):              # #1656: no other reviewer can start here; what this one said and cost stays
             break
         if rev.get("kind") == "quota":
             spent.append((agent, model))

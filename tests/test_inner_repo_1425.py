@@ -239,16 +239,17 @@ def test_under_a_default_of_l0_a_level_given_to_the_inner_project_holds_once_it_
 def said(env, cwd, *args):
     r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), *args], cwd=cwd, env=env, capture_output=True, text=True,
                        encoding="utf-8", stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, (args, r.stdout, r.stderr)
     return [x for x in r.stderr.splitlines() if "this repository has nothing in its own" in x], r.stdout
 
 
 @pytest.mark.parametrize("what, fill, use", [
     ("queue", ("q", "add", "rename foo", "--to", "codex"), ("q", "ls")),
-    ("message board", ("say", "hello", "--to", "all"), ("board",)),
+    ("message board", ("say", "hello", "--from", "claude", "--to", "all"), ("board", "--as", "claude")),
     ("memory", ("mem", "add", "--project", "we use tabs"), ("project", "status")),
     ("handoffs", ("handoff", "--to", "codex", "--by", "claude", "half done"), ("handoff", "--receipt-status"))])
 def test_where_the_old_ones_are_is_said_until_there_are_own_ones(tmp_path, outer, what, fill, use):
-    env, inner = run_env(tmp_path), repo(outer / "inner")
+    env, inner = {**run_env(tmp_path), "CCX_LEAD": "claude"}, repo(outer / "inner")      # whoever runs the tests
     project.init(inner)
     (inner / "src").mkdir()
     assert said(env, inner, *use)[0] == []    # nothing old

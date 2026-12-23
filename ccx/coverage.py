@@ -17,9 +17,10 @@ import subprocess
 from pathlib import Path
 
 from .assessment import review_shown
-from .changed import edited_tests, is_test_file
+from .changed import is_test_file
 from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import git_exe
+from .testrules import edited_tests, is_test_settings
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
@@ -337,8 +338,9 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
 
     def inside(f: str) -> bool:
         k = _key(f)
-        if k.rsplit("/", 1)[-1] == "conftest.py":       # fixtures of every test below its folder
-            d = k[: -len("conftest.py")]
+        folder, _, name = k.rpartition("/")
+        if name.lstrip(".") in ("conftest.py", "pytest.ini", "pytest.toml", "pyproject.toml", "setup.cfg", "tox.ini"):
+            d = folder and folder + "/"                 # fixtures and settings of every test below its folder
             return any(x.startswith(d) for x in keys) or any(u.startswith(d) or d.startswith(u) for u in under)
         return k.endswith(".py") and (k in keys or any(k.startswith(d) for d in under))
     ed = [f for f in edited if inside(f)]
@@ -358,7 +360,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         out["added_to"] = ad
     if wr:
         out["written"] = wr
-    if files and {_key(f) for f in written} >= keys and not ed:
+    if files and {_key(f) for f in written} >= keys and all(map(is_test_settings, ed)):
         out["own_tests_only"] = True       # every test the check runs is one the sub-agent wrote
     own = [f for f in ed if rewritten is None or _key(f) in {_key(x) for x in rewritten}]
     if files and complete and {_key(f) for f in [*written, *own]} >= keys and only_tests(cmd):
