@@ -32,6 +32,13 @@ review_status(record) -> str         the independent review
     "not-run"       it was due but did not run (an error, the --max-usd cap, `ccx stop`)
     "unknown"       unclear, downgraded, partial, or fields of the wrong type
 
+review_shown(review) -> str           what to show for `record["review"]`, the one place that decides when a review may
+    read as passed (#1796): its verdict as recorded ("none" without one), except a "pass" that review_status does not
+    count, which gives that status ("not-independent", "issues" or "unknown"). Every page, receipt and hand-over takes
+    its word from here or from review_word, never from `verdict` alone
+review_word(review) -> str            the same for a line of text: such a pass keeps its "pass" and says why it does not
+    count, "pass (not independent: counts as not reviewed)"
+
 assess(record, *, current_tree=None) -> dict, always these seven keys:
     {"version": 1,
      "execution": the record's `state` ("running", "finished", "stopped", ...) or "unknown",
@@ -195,6 +202,26 @@ def review_status(record: object) -> str:
             or review.get("status", "done") != "done"):
         return "unknown"
     return "not-independent" if review.get("independent") is False else "passed"
+
+
+# what a line of text adds to a pass that review_status does not count
+NOT_COUNTED = {"not-independent": " (not independent: counts as not reviewed)",
+               "issues": " (it lists problems: not counted as passed)"}
+NOT_CERTAIN = " (incomplete or in doubt: not counted as passed)"
+
+
+def review_shown(review: object) -> str:
+    """See the module docstring."""
+    verdict = review.get("verdict") if isinstance(review, dict) else None
+    status = review_status({"review": review}) if verdict == "pass" else "passed"
+    return str(verdict or "none") if status == "passed" else status
+
+
+def review_word(review: object) -> str:
+    """See the module docstring."""
+    shown = review_shown(review)
+    return shown if not isinstance(review, dict) or review.get("verdict") != "pass" or shown == "pass" else (
+        "pass" + NOT_COUNTED.get(shown, NOT_CERTAIN))
 
 
 def _text(value: object) -> str:

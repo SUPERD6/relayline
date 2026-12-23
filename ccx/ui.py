@@ -89,6 +89,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
 from . import uiactions
 from . import queue as wq
+from .assessment import review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .needsyou import _act, _who_rung, is_test, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
@@ -443,7 +444,9 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     skip = []
     if not rec.get("check"):
         skip.append(STEP["check"])
-    if not rec.get("review") or (rec.get("review") or {}).get("verdict") in ("not-run", "skipped"):
+    rv = rec.get("review") or {}
+    seen = review_shown(rv)                         # never `verdict` alone: a pass that does not count says so (#1796)
+    if seen in ("none", "not-run", "skipped", "not-independent"):
         skip.append(STEP["review"])
     if running:
         status, step = "run", STEP["working"]
@@ -459,7 +462,6 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     secs = round(sum(a.get("seconds") or 0 for a in atts), 1)
     if running:
         secs = round(now - float(rec.get("ts") or now), 1)
-    rv = rec.get("review") or {}
     piece = {
         "id": _sid(rec["run_id"]), "run_id": rec["run_id"], "title": title, "worker": rec.get("to"),
         "headline": leadview.record_headline(rec),
@@ -472,7 +474,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "summary": res.get("summary") or rec.get("error") or "", "files": res.get("files_changed") or [],
         "verification": _clip(res.get("verification"), JUDGE_TEXT_MAX),     # U1: what the agent says it checked
         "check": check_view(rec.get("check")),                              # ... and what ccx ran (cmd, exit, tail)
-        "review": ({"verdict": rv.get("verdict"), "issues": rv.get("issues") or [],
+        "review": ({"verdict": seen if rv.get("verdict") else None, "issues": rv.get("issues") or [],
                     **({"skipped": rv["skipped"]} if rv.get("skipped") else {})} if rv else None),
         "verdict": ({"ok": v.get("ok"), "soft": bool(v.get("soft")), "reason": v.get("reason")} if v else None),
         "attempts": len(atts), "rungs": [a.get("rung") for a in atts],
@@ -502,8 +504,9 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
         prev = a
     rv = rec.get("review") or {}
     if rv.get("verdict") in ("pass", "issues", "unclear"):
-        out.append({"ts": t, "k": "h_review_" + rv["verdict"], "p": {"by": _who_rung(rv.get("by")), "t": title},
-                    "tone": "bad" if rv["verdict"] == "issues" else "ok" if rv["verdict"] == "pass" else ""})
+        seen = review_shown(rv)
+        out.append({"ts": t, "k": "h_review_" + seen, "p": {"by": _who_rung(rv.get("by")), "t": title},
+                    "tone": "bad" if seen == "issues" else "ok" if seen == "pass" else ""})
     if rec.get("state") == "finished":
         k = "over_budget" if rec.get("kind") == "max_usd" else rec.get("kind")
         st = (rec.get("result") or {}).get("status")
@@ -967,7 +970,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             "headline": leadview.record_headline(rec),
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
-            "review": rv.get("verdict") if rv.get("verdict") not in (None, "not-run") else None,
+            "review": review_shown(rv) if rv.get("verdict") not in (None, "not-run") else None,
             "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
             "verdict": v.get("ok") if v else None, "outcome": _outcome(rec, verdict),
             "notes": brief_notes(rd, p.runs / rec["run_id"])}
@@ -1620,7 +1623,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
             "checks": {**(check_view(check) or {}), "covers": check.get("covers"),
                        "basis_changed": check.get("basis_changed", (check.get("covers") or {}).get("basis_changed")),
                        "added_to": check.get("added_to", (check.get("covers") or {}).get("added_to"))},
-            "review": {"by": review.get("by"), "verdict": review.get("verdict"),
+            "review": {"by": review.get("by"), "verdict": review_shown(review) if review.get("verdict") else None,
                        "error": review.get("error"), "skipped": review.get("skipped"),
                        "summary": review.get("summary"), "issues": review.get("issues_full") or review.get("issues") or [],
                        "notes": review.get("notes") or [],

@@ -20,6 +20,7 @@ from pathlib import Path
 from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, roles
+from .assessment import review_word
 from .config import Paths, provider_env, provider_of
 from .pipeline_lock import _Lock
 from .rungs import split_rung
@@ -1174,11 +1175,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         made["review"] = v
         row = row_of(name)
         row["verdict"] = v["verdict"]
+        said_so = rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
+                                  usd=round(_usd(rec), 6))
+        row.update({k: x for k, x in said_so.items() if k in ("independent", "note")})      # a pass that does not count
         if check or v["verdict"] == "issues":
             # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
             # verified (#917 §7)
-            build["review"] = {**v, "reason": "preset review stage", "by": seat["review"].agent,
-                               "run_id": rec.get("run_id"), "usd": round(_usd(rec), 6)}
+            build["review"] = said_so
             _save_record(p, build)
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
@@ -1501,7 +1504,7 @@ def receipt_lines(out: dict) -> list[str]:
                f"{' (not checkable)' if s.get('model_check') else ''}" if s.get("actual_model")
                else "unknown")
         cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
-        said = f"  review {s['verdict']}, nothing executed" if s.get("executed") and s.get("verdict") else ""
+        said = f"  review {review_word(s)}, nothing executed" if s.get("executed") and s.get("verdict") else ""
         cont = "  (continued)" if s.get("continued_from") else "  (cut off)" if s.get("cut_off") else ""
         rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}{said}  {cost}  {s['run_id']}{cont}")
         if "allowed_paths" in s:                          # the docs stage: what it might change and what it did

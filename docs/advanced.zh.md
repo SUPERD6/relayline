@@ -214,6 +214,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 `fix_rounds`（1）、`max_diff_chars`（12000）、`by`、`also`、`coverage_rubric`（`true`）。下面都默认关，属于已测不推荐或实验性：
 `fix_rereview = "focus"`（Fail：回放 40 对）、`context = true`（回放：28 次已知 bug 只抓到 11 次，不附时 19 次）、
 `must_needs_repro`（结论未定）、`cache_ttl`（没做 A/B 实测）；它们的依据是 `config/tiers.toml` 里的注释，不在功能详解的表里。
+`by` 和 `also` 写 `agent:model:effort`，agent 要能审查：`codex`、`claude`、`gemini`、`dsh`、`antigravity`（`[providers.*]` 里的能接活，不能审查）。
+你写的那个叫不来（名字写错、没装、和干活的同一家）不会卡住：换下一个审，原因写在 `review.passed_over` 和 stderr 的一行提醒里。
 
 ### 上限、时间和会话
 
