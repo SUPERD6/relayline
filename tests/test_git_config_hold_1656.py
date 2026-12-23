@@ -25,6 +25,7 @@ from ccx.config import Paths, paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from test_git_config_warning_1656 import Base, git, repo  # noqa: E402
+import test_pipeline_resume_917 as resumed  # noqa: E402
 from test_pipeline_run_917 import _run as pipeline_run  # noqa: E402
 from test_queue_rejected_1224 import RejectEnv, checked_output  # noqa: E402
 
@@ -641,6 +642,30 @@ class TestPipelineStops(Base):
         brief = [x for x in self.prompts("claude") if "x = 2" in x]
         self.assertTrue(brief, self.prompts("claude")[-1])
         self.assertNotIn("not by the builder", brief[-1])
+
+
+class TestACheckThatAlsoEndedOtherwise(resumed.Unit):
+    """Its command got git held, and then it was stopped or could test nothing: the pipeline gives both reasons."""
+    def check(self, **said):
+        return mock.patch.object(workspace, "run_check", lambda *a, **k: {
+            "cmd": "c", "passed": None, "exit": None, "tail": "", "git_held": ["core.hookspath"], **said})
+
+    def test_after_the_docs_stage(self):
+        for said, words in (({"stopped": True}, "stopped by `ccx stop` during"), ({"broken": "it could not start"}, "could not test anything")):
+            with self.subTest(words), self.check(**said):
+                out = self.go(("build", "docs"), check="c")
+                self.assertEqual(out["stopped_at"], "docs", out)
+                self.assertIn(words, out["why"])
+                self.assertIn("ccx held --kind git --ok", out["why"])
+
+    def test_before_going_on(self):
+        wid = self.stopped_at_review(check="c")
+        (self.cwd / "b.txt").write_text("by hand", encoding="utf-8")
+        with self.check(stopped=True):
+            out = self.resume(wid, yes=True)
+        self.assertEqual((out["state"], self.n["review"]), ("stopped", 1), out)
+        self.assertIn("nothing went on", out["why"])
+        self.assertIn("ccx held --kind git --ok", out["why"])
 
 
 class TestAccept(RejectEnv):

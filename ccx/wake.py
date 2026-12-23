@@ -266,7 +266,10 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
             return recap(rec, compact(rec))
         except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
             said = rec.get("error") or rec.get("summary") or rec.get("advice") or ""
-    return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {' '.join(str(said).split())[:400]}; "
+    said = " ".join(str(said).split())
+    if not said.startswith("held: "):          # a hold (ccx/holds.py) ends with what the person has to type
+        said = said[:400]
+    return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {said}; "
             f"next: ccx show {run_id}")
 
 

@@ -688,9 +688,10 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
             said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
                     "broken" if chk.get("broken") else "failed")
             entry["check"] = said
+            git_said = f"; {gitconfig.said_held(chk['git_held'])}" if chk.get("git_held") else ""      # #1656
             if said == "stopped":
                 out.update(state="stopped", stopped_at=at, why="stopped by `ccx stop` during the check run before "
-                           "going on (no result): nothing went on")
+                           "going on (no result): nothing went on" + git_said)
                 return _finish(p, out, rs, folder, cap)
             if said != "passed":
                 if chk.get("git_held"):          # #1656

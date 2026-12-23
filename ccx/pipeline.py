@@ -1342,12 +1342,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             row["headline"], row["ok"] = receipt_headline(judged), judged["ok"]
         undo = (f"See what the docs stage changed with `ccx undo {rec.get('run_id')}` and put it back with "
                 f"`ccx undo {rec.get('run_id')} --apply`")
+        git_said = f"; {gitconfig.said_held(chk['git_held'])}" if chk.get("git_held") else ""
         if said == "stopped":       # the docs stage stays done: `ccx resume` runs only this check again
-            end("stopped", "docs", "stopped by `ccx stop` during the check after the docs stage (no result)")
+            end("stopped", "docs", "stopped by `ccx stop` during the check after the docs stage (no result)" + git_said)
         elif said == "broken":
             end("failed", "docs", f"the check after the docs stage could not test anything (check_broken, exit "
                                   f"{chk.get('exit')}): this says nothing about the docs; fix the check command. "
-                                  f"{undo}")
+                                  f"{undo}{git_said}")
         elif chk.get("git_held"):
             end("failed", "docs", gitconfig.said_held(chk["git_held"]))
         elif said == "failed":
