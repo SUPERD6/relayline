@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Set
 from contextlib import suppress
 from pathlib import Path
 
@@ -63,6 +64,7 @@ class State(dict):
     one git goes by) first: a run can make git pass over that one and take another. `asked`: what git itself says."""
     taken: Dirs | None = None
     asked: Dirs | None = None
+    ids: Set[str] = frozenset()     # of `taken`: a run can rename the folder around it
 
 
 def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
@@ -129,7 +131,7 @@ def state(cwd: Path) -> State | None:
         out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
     except (OSError, subprocess.SubprocessError):
         return None
-    out.taken = taken
+    out.taken, out.ids = taken, holds.ids_of(taken or ())
     try:
         out.asked = _ask(cwd)
     except holds.Held:
@@ -226,7 +228,7 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
         record["git_held"] = sorted(risky)[:KEPT]
         try:
             holds.hold("git", cwd, look_at=look_at, names=record["git_held"], run_id=run_id,
-                       repo=before.taken and before.taken[0], also=look_at.parent,
+                       repo=before.taken and before.taken[0], also=look_at.parent, ids=before.ids,
                        why="ccx starts no git and no sub-agent in this repository, and you should run no git there "
                            f"either, because {by or f'run {run_id}'} changed settings that make git start a program or "
                            "read from another place")

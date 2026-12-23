@@ -17,7 +17,7 @@ import re
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from pathlib import Path
 
@@ -137,6 +137,10 @@ def _id(path: Path | str) -> str | None:
         return None
 
 
+def ids_of(folders: Iterable[Path]) -> set[str]:
+    return {i for x in folders if (i := _id(x))}
+
+
 def _write(f: Path, data: dict) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(f".{os.getpid()}.{time.monotonic_ns()}.tmp")
@@ -153,10 +157,11 @@ def _write(f: Path, data: dict) -> None:
 
 
 def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], why: str, run_id: str | None = None,
-         repo: Path | str | None = None, also: Path | str | None = None) -> None:
+         repo: Path | str | None = None, also: Path | str | None = None, ids: Iterable[str] = ()) -> None:
     """`look_at`: the file or folder a person opens. `names`: what in it, never a value (it can be a secret). `why`: one
     sentence on what happened, without the names. `repo`: the shared git folder as it was, when `cwd` may lead
-    elsewhere by now; `also`: another git folder this is about. Every hold is a record of its own; none replaces another one. When it can be written in none of
+    elsewhere by now; `also`: another git folder this is about; `ids`: from `ids_of` before, for a folder that was
+    renamed. Every hold is a record of its own; none replaces another one. When it can be written in none of
     FOLDERS this raises the OSError, and holds for as long as this process runs."""
     at = Path(cwd).resolve()
     places = [Path(x).resolve() for x in (repo, also) if x]
@@ -175,7 +180,7 @@ def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], w
     # the git folders, and for a submodule the one its own is kept in
     git = {y for x in places for y in (x, *x.parents) if os.path.isdir(y / "refs") and os.path.isdir(y / "objects")}
     data = {"kind": kind, "cwd": str(at), "places": list(dict.fromkeys(map(str, [*places, at]))),
-            "ids": sorted({i for x in git if (i := _id(x))}),
+            "ids": sorted({*ids, *ids_of(git)}),
             "look_at": str(look_at), "names": sorted(set(names)), "why": why, "run_id": run_id}
     for folder in FOLDERS:
         f = _record(folder, json.dumps(data, sort_keys=True))
@@ -242,7 +247,7 @@ def held_all(cwd: Path | str | None = None, kind: str | None = None) -> list[dic
             taken = taken or _git_takes(*dirs)
     except (OSError, ValueError, RuntimeError):
         return found                                         # where it is cannot be told
-    here, ids = {_key(x) for x in (at, *at.parents, *git)}, {_id(x) for x in git}
+    here, ids = {_key(x) for x in (at, *at.parents, *git)}, ids_of(git)
     inside = tuple(_key(x) + os.sep for x in git)
     return [h for h in found if h["places"] is None or ids & set(h["ids"])
             or any(k in here or k.startswith(inside) for k in map(_key, h["places"]))]

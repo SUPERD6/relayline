@@ -981,6 +981,14 @@ class TestWhatCounts(Held):
             self.assertFalse(gitconfig.settle(before, self.work / "old", "r1", rec))
         self.assertEqual(rec, {})
 
+    def test_a_hold_follows_a_repository_the_run_renamed(self):
+        before, rec = gitconfig.state(self.work), {}
+        git(self.work, "config", "core.fsmonitor", "./run-me")
+        moved = self.work.rename(self.top / "moved")
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(gitconfig.settle(before, self.work, "r1", rec))
+            self.assertIsNotNone(holds.held(moved))
+
     def test_without_git_there_is_nothing_to_compare_outside_a_repository(self):
         plain = self.top / "plain"
         plain.mkdir()
