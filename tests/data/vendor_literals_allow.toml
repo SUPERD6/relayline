@@ -16,6 +16,18 @@ kind = "list"
 why = "a lead named by its vendor: deepseek is dsh"
 
 [[allow]]
+file = "ccx/config.py"
+code = '''cli == 'codex''''
+kind = "own"
+why = "a provider on Codex names its server with -c model_provider or a CODEX_HOME of its own"
+
+[[allow]]
+file = "ccx/config.py"
+code = '''cli == 'claude''''
+kind = "own"
+why = "a provider on Claude Code may name its server and key in a --settings file"
+
+[[allow]]
 file = "ccx/actual_model.py"
 code = '''cli == 'claude''''
 kind = "own"
