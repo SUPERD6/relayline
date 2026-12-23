@@ -89,6 +89,16 @@ class TestColdStart(ColdStartEnv):
         self.assertEqual(dry["first_rung"], "claude:haiku:low")
         self.assertEqual(dry["route"]["cold_start"]["kind"], "read")
 
+    def test_critical_work_gets_no_guessed_low_effort_from_the_table(self):
+        self.on()
+        with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8") as f:
+            f.write('\n[tiers.T3]\ncodex = { model = "gpt-6.3-astra", effort = "medium" }\n'
+                    '[security]\nallowed_models = ["codex:gpt-6.3-astra", "claude:none"]\n')
+        for risk, effort in (("low", "medium"), ("critical", "xhigh")):
+            dry = self.dry(("--from", "user", "--b", "6", "--mode", "write", "--risk", risk))
+            self.assertTrue(dry["route"]["cold_start"]["applied"])
+            self.assertEqual((dry["route"]["rung"], dry["first_rung"]), (f"codex:gpt-6.3-astra:{effort}",) * 2)
+
     def test_table_is_editable_and_names_no_vendor(self):
         from ccx.config import load_config, Paths
         cfg = load_config(Paths(self.hub))

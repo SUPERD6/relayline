@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota
-from . import recover, repofiles, subagents
+from . import lang, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -42,7 +42,7 @@ from .rungs import split_rung
 from .stop import stop_check_state, stopped_hint
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other, swap_no_weaker  # noqa: F401
+from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -961,7 +961,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
-    plan = _plan(req, p, cfg, max_esc)
+    plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
     if allow is not None:
@@ -978,7 +978,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                                 "wanted": plan[0]["model"], "role": "cheap-first"})
         plan, cheap_dispatch = planned, False
     if not req.pinned:                       # #917: a pinned model is tried as it is; the CLI says if it cannot
-        plan = [_usable(p, x, allow) for x in plan]
+        plan = careful(req, p, cfg, [_usable(p, x, allow) for x in plan])
     if allow is not None:
         kept = [x for x in plan if allow(x["agent"], x["model"])]
         note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
@@ -1723,6 +1723,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(ok=False, kind="max_usd", error=("budget cap reached before the next attempt"
                                                               + (f"; the last one: {last}" if last else ""))[:400])
             break
+        plan[i:] = careful(req, p, cfg, plan[i:])                # a model swapped in or a fallback on the way, too
         spec = plan[i]
         # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
         # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
@@ -1759,12 +1760,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if record["attempts"]:
             look_at_repo_settings()            # what the check of the attempt before may have written
         held = repofiles.why_not(cli, cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, perm)) or (
-            "not started: ccx could not record whether this run changed settings that AI tools load from this "
-            f"repository ({record['repo_settings_not_compared']})" if record.get("repo_settings_not_compared") else None)
+            repofiles.Stop("not started: ccx could not record whether this run changed settings that AI tools load from this "
+                           f"repository ({record['repo_settings_not_compared']})") if record.get("repo_settings_not_compared") else None)
         if held:
-            record["repo_settings_stop"] = {"agent": to, "why": held}
+            record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held.why}
+            if words := repofiles.for_the_person(
+                    cli, cwd, held, lang.of_task(cfg, prev and not cont and _task_text(p, prev) or req.user_task or req.brief),
+                    first=not record["attempts"] and not req.review_round):
+                record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:
-                oc = Outcome(ok=False, kind="refused", error=held)
+                oc = Outcome(ok=False, kind="refused", error=held.why)
             _write_record(run_dir, record)
             break
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
@@ -2243,6 +2248,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if not prev or cont:
                 remaining, envs, fell_back = capacity.next_plan(
                     req, p, cfg, plan, i, record["attempts"], fell_back, unfit)
+                remaining = careful(req, p, cfg, remaining)
             else:
                 unfit[""] = "a resumed run stays with its agent when a model is at capacity"
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
@@ -3304,6 +3310,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                  if record.get("repo_settings_not_compared") else None):
         if said:
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
+    if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
+        out["for_the_person"] = words          # to pass on as it is
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):
@@ -3425,7 +3433,9 @@ def human_summary(record: dict, res: dict) -> list[str]:
     """Three plain lines after `ccx run`'s JSON when its stdout is a terminal (a person reading, not a lead or a
     script): what came of it, what it cost, what to run next."""
     from .coverage import reviewed_ok
-    from .leadview import receipt_notes, receipt_outcome, receipt_status
+    from .leadview import receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
+    if words := waits_for_the_person(res):    # nothing failed: what to look at and the line to copy, and no more
+        return words.splitlines()
     rid, status = record["run_id"], receipt_status(res)
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     said = " ".join(str(res.get("summary") or "").split())
@@ -3457,4 +3467,5 @@ def human_summary(record: dict, res: dict) -> list[str]:
         nxt = res["hint"]
     else:
         nxt = f"ccx show {rid} --full"
-    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}"]
+    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}",
+            *res.get("for_the_person", "").splitlines()]

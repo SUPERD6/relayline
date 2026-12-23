@@ -526,7 +526,7 @@ def check_run_verdict(record: dict, p=None) -> None:
             raise ValueError(f"an entry in {journal(root)} has a form this ccx does not know ({type(exc).__name__}: "
                              f"{exc}), so the verdict was not written") from exc
         it = items.get(item_id, {})
-        if record.get("run_id") in (it.get("run"), _settled(it)) or _redone(p, record, it):
+        if record.get("run_id") in (it.get("run"), _settled(it)) or _redone(p, record, it)[0]:
             return
 
 
@@ -542,16 +542,22 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     return [(root, label[2:]) for root in roots if root is not None and _file(root).is_file()]
 
 
-def _redo_of(p, record: dict, first: str | None) -> bool:
-    """Is this run a resume of `first`, directly or through other resumes (a fix round is one too)? Not one that only
-    goes on in the same session with a new piece (`continued`)."""
-    rec, up, left = _records(p) if p else None, record, 50
-    while first and up and not up.get("continued") and left:
+def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
+    """(is this run a resume of `first`, directly or through other resumes (a fix round is one too)?, why that cannot
+    be told). Not one that only goes on in the same session with a new piece (`continued`)."""
+    from . import ledger
+    up, left = record, 50
+    while first and not up.get("continued") and left:
         parent, left = up.get("resumed_from"), left - 1
         if not isinstance(parent, str) or parent == first:
-            return parent == first
-        up = rec(parent) if rec else None
-    return False
+            return parent == first, None
+        if not p:
+            break
+        up, why = ledger.look_record(p.runs / parent / "run.json")
+        if up is None:
+            return False, (f"there is no record of run {parent} any more" if why == ledger.MISSING
+                           else ledger.cannot_read(parent))
+    return False, None
 
 
 def _settled(it: dict) -> str | None:
@@ -559,16 +565,18 @@ def _settled(it: dict) -> str | None:
     return it.get("verdict_run") or it.get("run")
 
 
-def _redone(p, record: dict, it: dict) -> bool:
-    return it.get("verdict") is False and _redo_of(p, record, _settled(it))
+def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
+    """_redo_of the run a rejected piece was settled with; nothing else has a repair."""
+    return _redo_of(p, record, _settled(it)) if it.get("verdict") is False else (False, None)
 
 
 def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
     """Persist an explicit verify on the piece of that run: one still unverified, or a later change of the verdict it
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
     accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is
-    None, or what to do when a merge was left out because another one is running."""
-    rid = record.get("run_id")
+    None, or what the receipt adds: `not_merged`, what to do when a merge was left out because another one is running;
+    `not_updated`, see settle; also when a yes may belong to a repair, but a run between cannot be read."""
+    rid, unsure = record.get("run_id"), None
     for root, item_id in _verdict_queues(record):
         from .accept import landed_head
         if granted:
@@ -577,9 +585,15 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
                     and before.get("worktree") and not before.get("merged") else None)
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
-            settled, redo = _settled(it), _redone(p, record, it)
+            settled, (redo, unknown) = _settled(it), _redone(p, record, it)
             if rid not in (it.get("run"), settled) and not redo:
-                continue
+                if unknown and it["status"] == "done" and record["verdict"]["ok"]:
+                    unsure = unsure or {"not_updated": {       # `ccx q done` cannot confirm the piece either
+                        "why": f"{unknown}, so ccx cannot tell whether {rid} repairs {item_id} in {root}",
+                        "next": f"the verdict on the run is written; {item_id} stays rejected. If that record cannot be "
+                                "brought back, queue the work again as a new piece; once it can be read, give the "
+                                f"verdict again: ccx verify {rid} --ok 1"}}
+                continue                                       # the piece of this run may be in the next folder's queue
             done = it["status"] == "done"
             verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid
                                                  and it.get("verdict_run", rid) == rid)
@@ -593,14 +607,14 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
                 if head and (not granted or it == before):
                     event["merged"] = head
             _append(root, event)
-        close_parents(root)
-        propagate(root)
+        late = settle(root).get("not_updated")
+        out = {"not_updated": late} if late else {}
         if verified and event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
             from .accept import merge_running
-            say = merge_running(root, [item_id])
-            return {"ids": [item_id], "next": say} if say else None
-        return None
-    return None
+            if say := merge_running(root, [item_id]):
+                out["not_merged"] = {"ids": [item_id], "next": say}
+        return out or None
+    return unsure
 
 
 def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
@@ -1129,25 +1143,53 @@ def children(q: dict, item_id: str) -> list[dict]:
     return [q["items"][i] for i in q["order"] if q["items"][i].get("parent") == item_id]
 
 
-def close_parents(root: Path) -> list[str]:
-    """A split item is done when every child is; failed when a child failed. Repeats up the tree."""
-    closed = []
-    while True:
-        q = load(root)
-        changed = False
-        for it in q["items"].values():
-            if it["status"] != "split":
-                continue
-            kids = children(q, it["id"])
-            if kids and all(k["status"] == "done" for k in kids):
-                update(root, it["id"], status="done", summary=f"all {len(kids)} parts done")
-                closed.append(it["id"])
-                changed = True
-            elif any(k["status"] == "failed" for k in kids):
-                update(root, it["id"], status="failed", summary="a part failed")
-                changed = True
-        if not changed:
-            return closed
+def _closable(q: dict, failed: bool = True) -> list[tuple[str, str, str]]:
+    """The split pieces whose parts now decide them: (id, status, summary)."""
+    out = []
+    for it in q["items"].values():
+        kids = children(q, it["id"]) if it["status"] == "split" else []
+        if kids and all(k["status"] == "done" for k in kids):
+            out.append((it["id"], "done", f"all {len(kids)} parts done"))
+        elif failed and any(k["status"] == "failed" for k in kids):
+            out.append((it["id"], "failed", "a part failed"))
+    return out
+
+
+def close_parents(root: Path, *, failed: bool = True, closed: list[str] | None = None) -> list[str]:
+    """A split item is done when every child is; failed when a child failed (not with failed=False). Repeats up the
+    tree. `closed`: the list to fill, for a caller that wants to know what was closed when a write fails."""
+    closed = [] if closed is None else closed
+    while found := _closable(load(root), failed):
+        for i, status, summary in found:
+            update(root, i, status=status, summary=summary)
+            if status == "done":
+                closed.append(i)
+    return closed
+
+
+def with_parents_closed(q: dict) -> dict:
+    """The queue as the start of `ccx q run` leaves it (close_parents), without writing."""
+    q = {**q, "items": dict(q["items"])}
+    while found := _closable(q, failed=False):
+        for i, status, _ in found:
+            q["items"][i] = {**q["items"][i], "status": status}
+    return q
+
+
+def settle(root: Path) -> dict:
+    """After a verdict or a merge that is already written: bring the split parents and what waits on the pieces up to
+    date. A queue that cannot be written now fails nothing that was asked for (#1629): `not_updated` says so, and the
+    next `ccx q run` does this part. -> {"closed_parents": [ids], "dep_blocked": [ids], "unblocked": [ids]}, the last
+    two only when there are any"""
+    out: dict = {"closed_parents": []}
+    try:
+        close_parents(root, closed=out["closed_parents"])
+        out.update({k: v for k, v in propagate(root).items() if v})
+    except (OSError, RuntimeError, QueueUnreadable) as e:            # what _lock, the write and load raise
+        out["not_updated"] = {"why": str(e), "next": "this command did what it was asked and wrote it down; only "
+                              "split parents and the pieces that wait on these are not up to date yet: the next "
+                              "`ccx q run` does that, do not run this command again for it"}
+    return out
 
 
 def parse_split(result: dict | None) -> list[dict] | None:

@@ -65,7 +65,10 @@ its reach.
 
 A project in ccx's catalog keeps its own level: at L1, the default, a job that may change files answers
 `needs the person` until you run `ccx autonomy set L2 --project NAME`. That also holds for a job that goes on from an
-earlier one. `plan_only` still says who would do it, so the AI can tell you before you decide. A small task can come back as `not started` with
+earlier one. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
+settings in the repository that the chosen AI would start programs from: a read job of an AI that cannot leave them out, or any job after an
+earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `for_the_person` then holds a few lines for
+you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A small task can come back as `not started` with
 the reason that doing it yourself is cheaper.
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.
