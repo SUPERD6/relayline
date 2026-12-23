@@ -104,7 +104,8 @@ class TestArguments(Base):
 
     def test_a_place_cut_off_is_not_known(self):
         for call in (("edit_file", {"Path": '"/w/a'}), ("run_command", {"CommandLine": '"cd /w && ma'}),
-                     ("run_command", {"CommandLine": '"make"', "Cwd": '"/w/'}), ("edit_file", {"Target": '"x"'})):
+                     ("run_command", {"CommandLine": '"make"', "Cwd": '"/w/'}), ("edit_file", {"Target": '"x"'}),
+                     ("invoke_subagent", {"Prompt": '"work only in /w/other and'})):
             self.assertIn(("", None, True), self.state(call, bare=True)["ran"], call)
 
     def test_the_project_it_was_at_is_told(self):
