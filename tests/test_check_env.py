@@ -19,7 +19,7 @@ LAUNCHER_ENV = {"CCX_RUN_ID": "launcher-run", "CCX_LEAD_VIEW": "full", "CCX_DISC
 
 def test_without_launcher_vars_strips_lowercase_controls():
     # A plain dict keeps the casing supplied by provider configuration, including on Windows.
-    env = {"ccx_run_id": "launcher-run", "ccx_lead_view": "full", "ccx_discuss_id": "launcher-discuss",
+    env = {"CCX_COPY_ADDED": "1", "ccx_run_id": "launcher-run", "ccx_lead_view": "full", "ccx_discuss_id": "launcher-discuss",
            "CcX_LeAd_ViEw": "full", "Path": "keep", "CCX_PARENT_RUN": "parent"}
     before = dict(env)
     assert without_launcher_vars(env) == {"Path": "keep", "CCX_PARENT_RUN": "parent"}

@@ -475,11 +475,6 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if any(quota.is_tight(w, limit) for w in known.values()):
         row["tight"] = True
 
-    def window(key, w, **more) -> dict:
-        label = _window_label(*key, words)
-        return {"window": label, "left": _left(w["used"]), "at": _clock(w["at"]),
-                "reset": _clock(w["resets_at"]) if w["resets_at"] else "?", **more}
-
     def line(usable: str, name, w) -> dict:
         row["usable"] = usable
         row["why"] = _quota_line({**w, "group": name[0], "window": name[1], "old": name in old}, words)[:WHY_MAX]
@@ -495,7 +490,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
 
     def used_up(usable: str) -> dict:
         name, w = max(spent, key=lambda x: x[1]["resets_at"] or 0)
-        return end(usable, "avail_why_spent", **window(name, w)) if w["resets_at"] else line(usable, name, w)
+        return end(usable, "avail_why_spent", **_window(name, w, words)) if w["resets_at"] else line(usable, name, w)
     if by_name:
         row["set_model"] = set_model()
         if allowed is not None and not allowed(agent, by_name["model"]):
@@ -551,10 +546,33 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if by_name:
         line("yes", name, w)
         return end("yes", "avail_why_own", quota=row["why"])
-    # "on course to run out" is the reason only when the share used is not already over the line
-    if quota.is_tight(w, limit) and w["used"] <= limit:
-        return end("yes", "avail_why_pace", **window(name, w))
-    return line("yes", name, w)
+    return end("yes", "avail_why_pace", **_window(name, w, words)) if _too_fast(w, limit) else line("yes", name, w)
+
+
+def _too_fast(w: dict, limit: float) -> bool:
+    """"On course to run out" is the reason only when the share used is not already over the line."""
+    return quota.is_tight(w, limit) and w["used"] <= limit
+
+
+def _window(key: tuple, w: dict, words) -> dict:
+    return {"window": _window_label(*key, words), "left": _left(w["used"]), "at": _clock(w["at"]),
+            "reset": _clock(w["resets_at"]) if w["resets_at"] else "?"}
+
+
+def why_tight(p, cfg: dict, agent: str, model: str) -> str:
+    """The quota window that makes this tool `tight` for this model, in the words `why` has for one (`why` itself can be
+    about something else, such as a login nobody knows of)."""
+    limit, mine, words = float((cfg.get("quota") or {}).get("avoid_above", 0.8)), _groups(agent, [model]), _words(cfg)
+    wins = [(key, w) for key, w in _quota(p, agent)[1].items()
+            if w["used"] is not None and (not mine or key[0] in mine) and quota.is_tight(w, limit)]
+    key, w = max(wins, key=lambda x: x[1]["used"])
+    return (words("avail_why_pace", **_window(key, w, words)) if _too_fast(w, limit) else
+            _quota_line({**w, "group": key[0], "window": key[1]}, words))
+
+
+def _words(cfg: dict):
+    lang = (cfg.get("ui") or {}).get("lang")
+    return lambda key, **kw: say(key, lang=lang if lang in ("zh", "en") else "en", **kw)
 
 
 def _left(used: float) -> str:
@@ -639,9 +657,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
         got = (quotaprobe.maybe_refresh(p, cfg, can) if refresh == "stale" else quotaprobe.refresh(p, can)) if can else {}
         requests = [a for a, r in got.items() if r.get("source") == "probe" and not r.get("skipped")]
         refreshed.update({a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()})
-    lang = (cfg.get("ui") or {}).get("lang")
-    lang = lang if lang in ("zh", "en") else "en"
-    out = [_row(p, cfg, a, states[a], ran.get(a, none), lambda key, **kw: say(key, lang=lang, **kw)) for a in names]
+    out = [_row(p, cfg, a, states[a], ran.get(a, none), _words(cfg)) for a in names]
     return {"agents": out, "refreshed": refreshed, "requests": requests}
 
 
@@ -699,8 +715,7 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
             continue
         (cannot if r["usable"] == "no" or r.get("by_name") else can).append(r)
     if not can:
-        lang = (cfg.get("ui") or {}).get("lang")
-        none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
+        none = _words(cfg)("avail_pick_none")
         return {"agent": None, "usable": "no", "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
     best = by_preference(can, cfg)[0][0]
     return {"agent": best["agent"], "usable": best["usable"], "why": best["why"]}

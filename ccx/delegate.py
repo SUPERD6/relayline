@@ -135,6 +135,7 @@ class Request:
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # original brief checked for a granted resume without a session
+    private: bool = False           # add nothing of the person's own (see _asked_by): a review of such a run
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -494,6 +495,15 @@ def _project_context(cwd: Path) -> Path | None:
         if (d / ".git").exists():
             break
     return None
+
+
+def _asked_by() -> str | None:
+    """The person's own program (a home assistant, say) this job is for, named by mcp_jobs in CCX_ASKED_BY. It removes
+    private things from its tasks, so ccx adds none: no shared notes, no pointer to the background index. The variable
+    also reaches the review and the fix round, which run in the same process. Its record says `shared_notes: left out`;
+    whatever goes on from it keeps that (CCX_NO_NOTES: mcp_jobs, when another AI goes on from it in a new run)."""
+    name = os.environ.get("CCX_ASKED_BY", "")
+    return name if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name) else None
 
 
 def _brief_notes(p: Paths, cfg: dict, to: str, brief: str, cwd: Path) -> str:
@@ -1438,6 +1448,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
+    asked_by = _asked_by()
+    private = (bool(asked_by) or req.private or os.environ.get("CCX_NO_NOTES") == "1"
+               or (prev or {}).get("shared_notes") == "left out")                 # going on from such a job keeps it
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
     mode_text = (f"{READ_PERMISSION}. If finishing really needs edits, do not make them: stop "
                  f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
@@ -1510,7 +1523,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if fork_turns == "none":
                 brief += subagents.FORK_NONE
     shared, shared_meta = "", None
-    if fresh and not req.fork_lead and context_share.wanted(req.share_context, cfg, req.mode):
+    if fresh and not req.fork_lead and not private and context_share.wanted(req.share_context, cfg, req.mode):
         try:
             shared, shared_meta = context_share.for_run(p, cfg, req.caller, req.lead_session, req.cwd.resolve())
         except Exception as x:  # noqa: BLE001 — background for the sub-agent, never a reason to fail the run
@@ -1528,8 +1541,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief,
             mode_text=mode_text, selfcheck=selfcheck, lead_note=lead_note,
             context_line=f"Project context (read first): {ctx}\n" if ctx else "",
-            memory_line=(f"User background index (open only if the task needs it): {p.memory_index}\n"
-                         if p.memory_index.exists() else "") + _brief_notes(p, cfg, req.to, brief, req.cwd.resolve()),
+            memory_line="" if private else (
+                f"User background index (open only if the task needs it): {p.memory_index}\n"
+                if p.memory_index.exists() else "") + _brief_notes(p, cfg, req.to, brief, req.cwd.resolve()),
         )
     fresh_prompt = None
     if cont:
@@ -1541,7 +1555,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
-    words, words_meta = user_words.capture(req, cfg, p, run_dir, prev_for_settings)
+    words, words_meta = ("", {"source": None, "chars": 0}) if private and not req.user_words_file else \
+        user_words.capture(req, cfg, p, run_dir, prev_for_settings)
     first_prompt = user_words.attach(first_prompt, words)
     if fresh_prompt is not None:
         fresh_prompt = user_words.attach(fresh_prompt, words)
@@ -1568,6 +1583,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     why_rung = rung_why(req, plan, requested, cheap_dispatch, before_budget)   # after role_effort_reason
     record = {
         "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
+        **({"asked_by": asked_by} if asked_by else {}), **({"shared_notes": "left out"} if private else {}),
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],
@@ -3368,7 +3384,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("review"):
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
-                                            "error", "edited_tests", "downgraded", "skipped") if rv.get(k)}
+                                            "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
         if rv.get("independent") is False and rv.get("note"):     # #1315: not a cross-vendor review, and why
             out["review"].update(independent=False, note=rv.get("note"))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
