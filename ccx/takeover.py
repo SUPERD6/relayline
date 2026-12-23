@@ -772,7 +772,7 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
             others.append(mtime)
             continue
         key = digest(f"{name}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
-                     + ("|open" if own and v == "open" else ""))   # its own: a later stop of that turn is said again
+                     + (("|open" if v == "open" else "|own") if own else ""))  # its own: said once to it as well
         if key in seen:
             if not away:
                 others.append(mtime - TOGETHER_S)       # unfinished too: what stopped together with it did not go on

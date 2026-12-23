@@ -1,0 +1,41 @@
+# Not for main: a one-time run on Windows of a rehearsal with fake programs (no AI is started) for issues 1827 and 1828.
+name: try-windows
+on:
+  push:
+    branches: ["claude/project-thread-xn06b1"]
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - name: start, cut, stop
+        if: always()
+        run: python try-handback/试起.py .
+      - name: which ccx
+        if: always()
+        run: |
+          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 建
+          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 看
+          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 60 -- ccx handoff --unfinished --to antigravity
+          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 60 -- "C:\Program Files\Git\bin\bash.exe" -lc "type -a ccx"
+      - name: 18 ways back, three times
+        if: always()
+        run: for i in 1 2 3; do python try-handback/假AI先走一遍.py . || exit 1; done
+      - name: related tests
+        if: always()
+        run: python -m pytest -q -rs -n auto tests/test_takeover.py tests/test_takeover_antigravity.py tests/test_start_notice_610.py tests/test_takeover_real_stops_1790.py tests/test_takeover_late_1741.py tests/test_carry_on.py

@@ -72,7 +72,7 @@ def cmd_handoff(a) -> int:
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
-        print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread))
+        print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread) + _way_back(a.from_transcript, a.to))
         return 0
     if not a.to:
         print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
@@ -162,6 +162,13 @@ def _printed(text: str, agent: str, f: Path) -> str:
                  f"stopped mid-task; the original goal may be there: `ccx handoff --from-transcript {before['from']} "
                  f"--session {before['session']} --to any --print`")
     return head + text
+
+
+def _way_back(first: str, me: str | None) -> str:
+    """The person may want the first tool to go on again once it is back: how to hand the work to it."""
+    return "" if me in (None, "any", first) else (
+        f"\n\n## To hand it back\nIf the person asks for the work to go back to {first}: finish the piece in hand, then "
+        f"`ccx handoff --by {me} --to {first} \"what is done; what is next; what not to redo\"` and stop.")
 
 
 def _missed(unread: list) -> str:
