@@ -172,13 +172,13 @@ def _codex_home(env: dict) -> Path:
     return (Path(user) if user else Path.home()) / ".codex"
 
 
-def _codex_user_config(env: dict, warn: bool = True) -> tuple[dict, str | None]:
+def _codex_user_config(env: dict, warn: bool = True, file: str = "config.toml") -> tuple[dict, str | None]:
     """(the person's own Codex config.toml as the child would find it, a note when it was not read). The task
     directory's .codex/config.toml is never read: a task repo must not widen what its sub-agent gets."""
     folder = _codex_home(env)
     if not folder.is_absolute():                     # it would resolve inside the task directory
         return {}, "Codex config.toml not read for env_key names: CODEX_HOME or the home folder is a relative path"
-    path = folder / "config.toml"
+    path = folder / file
     try:
         return tomllib.loads(path.read_text(encoding="utf-8-sig")), None
     except FileNotFoundError:
@@ -209,16 +209,19 @@ def codex_login_note(name: str, env: dict, argv: list[str]) -> str | None:
     none, or Codex will not take what is written (codex-cli 0.178.0, 2026-12-23: requires_openai_auth sends the sign-in
     to base_url; env_key and experimental_bearer_token come first, and CODEX_API_KEY before the one in the folder)."""
     overrides = config_values(argv)
-    data, unread = ({}, None) if "--ignore-user-config" in argv else _codex_user_config(env, warn=False)
-    selected = _codex_selected(data, overrides) or "openai"
+    files = [] if "--ignore-user-config" in argv else ["config.toml", *(f"{n}.config.toml" for n in _codex_profile(argv))]
+    read = [_codex_user_config(env, False, f) for f in files]
+    unread = any(note for _, note in read)
+    data = [d for d, _ in read]
+    selected = _codex_selected({k: v for d in data for k, v in d.items()}, overrides) or "openai"
     if not isinstance(selected, str):
         return None
     if selected == "openai":
-        urls = [d.get("openai_base_url") for d in (data, *(_override(v, "openai_base_url") for v in overrides))]
+        urls = [d.get("openai_base_url") for d in (*data, *(_override(v, "openai_base_url") for v in overrides))]
         url = next((u for u in reversed(urls) if u), None)
     else:
         table = {}
-        for found in (data, *(_override(v, "model_providers") for v in overrides)):
+        for found in (*data, *(_override(v, "model_providers") for v in overrides)):
             tables = found.get("model_providers")
             one = tables.get(selected) if isinstance(tables, dict) else None
             table.update(one if isinstance(one, dict) else {})
@@ -230,6 +233,19 @@ def codex_login_note(name: str, env: dict, argv: list[str]) -> str | None:
     where = _host(url) if url else None if unread else "OpenAI"
     return (f"provider {name} uses the OpenAI {login} and sends it to {where or 'the address in its settings'}; "
             "for a key of its own instead, set env_key in its model_providers table")
+
+
+def _codex_profile(argv: list[str]) -> list[str]:
+    """The profile a Codex command line names (its settings are in <name>.config.toml, over config.toml), or nothing."""
+    names, items = [], (str(a) for a in argv)
+    for arg in items:
+        if arg in ("-p", "--profile"):
+            names.append(next(items, ""))
+        elif arg.startswith("--profile="):
+            names.append(arg.removeprefix("--profile="))
+        elif arg.startswith("-p"):
+            names.append(arg.removeprefix("-p").removeprefix("="))
+    return names[-1:]
 
 
 def _host(url) -> str | None:

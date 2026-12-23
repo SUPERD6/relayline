@@ -715,7 +715,7 @@ SIGN_IN = ["-c", "model_providers.own.requires_openai_auth=true"]
     ([*OWN, *SIGN_IN, "--ignore-user-config"], "not toml at all [", "llm.example.com:8443"),
     (OWN, "not toml at all [", None),
     ([], "not toml at all [", "the address in its settings"),
-    (["-c", 'model_provider=["own"]'], "", None),                                        # Codex refuses it itself
+    ([*SIGN_IN, "-c", 'model_provider=["own"]'], "", None),                                        # Codex refuses it itself
     ([], 'model_provider = { a = 1 }\n[model_providers]\nown = 3\n', None),
     ([*SIGN_IN, *OWN[:2], "-c", 'model_providers.own.base_url="https://[::1]:8443/v1"'], "", "[::1]:8443"),
     *[([*SIGN_IN, *OWN[:2], "-c", f'model_providers.own.base_url="https://me:{pw}@llm.example.com/v1"'], "",
@@ -730,6 +730,21 @@ def test_a_provider_on_the_openai_sign_in_is_said_with_where_it_goes(tmp_path, a
     rest = (line or "").replace(str(tmp_path), "")
     assert not any(x in rest for x in ("secret", "pw", "me:", "12"))
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("args", [["--profile", "work"], ["--profile=work"], ["-p", "work"], ["-pwork"]])
+def test_the_line_goes_by_the_profile_too(tmp_path, args):
+    from ccx.childenv import codex_login_note
+    env, file = {"CODEX_HOME": str(tmp_path)}, tmp_path / "work.config.toml"
+    (tmp_path / "config.toml").write_text('openai_base_url = "https://first.example.com"\n'
+                                          "[model_providers.own]\nrequires_openai_auth = true\n", encoding="utf-8")
+    file.write_text('openai_base_url = "https://proxy.example.com/v1"\n', encoding="utf-8")
+    assert "sends it to proxy.example.com;" in codex_login_note("mine", env, args)
+    own = 'model_provider = "own"\n[model_providers.own]\nbase_url = "https://own.example.com"\n'
+    file.write_text(own, encoding="utf-8")
+    assert "sends it to own.example.com;" in codex_login_note("mine", env, args)          # its table is in both files
+    file.write_text(own + 'env_key = "OWN_KEY"\n', encoding="utf-8")
+    assert codex_login_note("mine", env, args) is None
 
 
 def test_the_line_names_the_variable_that_comes_before_the_sign_in(tmp_path):

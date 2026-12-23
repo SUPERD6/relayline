@@ -2047,7 +2047,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `--to claude` / `--to codex` if you mean that tool itself.
 - A provider on the `codex` CLI may be set up to use Codex's OpenAI sign-in (`requires_openai_auth = true` and no key of
   its own, or only a `CODEX_HOME`). That is your choice and it runs; before it starts, one line on stderr says which
-  folder's sign-in it uses and which server gets it, and `run.json` keeps it as `provider_login` (#954).
+  folder's sign-in it uses (or that it is the key in `CODEX_API_KEY`, which comes first) and which server gets it, and
+  `run.json` keeps it as `provider_login` (#954). It is read from `args`, that folder's `config.toml` and the profile
+  named with `--profile`; with a relative `CODEX_HOME` those files are not read and the line may be missing.
 - The new lead of `ccx relay continue --launch` gets the same cleanup as a native sub-agent of its CLI, and its
   launch record the same two fields ([relay](relay.md)).
 - `security.env_pass` names variables to pass on anyway: `ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`
