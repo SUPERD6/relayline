@@ -71,6 +71,7 @@ tools = [
     "childenv",
     "cliparts",
     "credential_guard",
+    "deny_marks",
     "ghpriv",
     "lead",
     "metering",

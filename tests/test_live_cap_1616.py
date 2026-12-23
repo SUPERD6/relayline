@@ -173,7 +173,7 @@ class TestCount(unittest.TestCase):
     """What each CLI's output or session file says so far."""
 
     def usage(self, cli, text):
-        parts = livecap.so_far(cli, None, text, Path.cwd(), 0.0)
+        parts = recover.so_far(cli, None, text, Path.cwd(), 0.0)
         return parts[0][1] if parts else {}
 
     def test_codex_sub_agents_count(self):
@@ -182,10 +182,10 @@ class TestCount(unittest.TestCase):
         with mock.patch("ccx.recover.partial_usage", lambda *a, **k: (own, None)), \
                 mock.patch("ccx.usage.codex_children", lambda *a, **k: kid):
             kids = {}
-            parts = livecap.so_far("codex", "s", "", Path.cwd(), 0.0, kids=kids)
+            parts = recover.so_far("codex", "s", "", Path.cwd(), 0.0, kids=kids)
             self.assertEqual([p[1]["output_tokens"] for p in parts], [1, 50])
             self.assertEqual(kids, {})                                   # a look counts nothing as counted
-            self.assertEqual(len(livecap.so_far("codex", "s", "", Path.cwd(), 0.0)), 1)      # it may have none
+            self.assertEqual(len(recover.so_far("codex", "s", "", Path.cwd(), 0.0)), 1)      # it may have none
             u, usd = livecap.with_children("codex", own, "s", Path.cwd(), 0.0, None, kids, lambda part: 0.25)
             self.assertEqual((u["output_tokens"], usd, list(kids)), (51, 0.25, ["kid"]))
 
@@ -270,9 +270,9 @@ class TestCount(unittest.TestCase):
                 with self.subTest(cli, ev=ev), mock.patch("ccx.recover.partial_usage", lambda *a, **k: usage), \
                         mock.patch("ccx.recover.stream_floor", lambda *a: usage[0]):
                     text = STEP[cli] + json.dumps(ev) + "\n"
-                    self.assertTrue(livecap.so_far(cli, None, STEP[cli], Path.cwd(), 0.0))
-                    self.assertEqual(livecap.so_far(cli, None, text, Path.cwd(), 0.0), [])
-                    self.assertTrue(livecap.so_far(cli, None, text + STEP[cli], Path.cwd(), 0.0))      # it went on
+                    self.assertTrue(recover.so_far(cli, None, STEP[cli], Path.cwd(), 0.0))
+                    self.assertEqual(recover.so_far(cli, None, text, Path.cwd(), 0.0), [])
+                    self.assertTrue(recover.so_far(cli, None, text + STEP[cli], Path.cwd(), 0.0))      # it went on
 
     def test_what_may_follow_claudes_result(self):
         def over(*events):

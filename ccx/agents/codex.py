@@ -223,6 +223,8 @@ def _add_children(usage: dict, session: str, since: float, kids: dict, unread: l
     try:
         found = codex_children(session, since - 5, unread=unread)
     except Exception:  # noqa: BLE001 — accounting must never break a run
+        if unread is not None:
+            unread.append(session)
         return usage
     out = dict(usage)
     for child, tot in found.items():

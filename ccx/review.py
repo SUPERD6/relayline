@@ -13,6 +13,7 @@ reviewed again; still failing -> kind review_failed, for the lead to decide."""
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -591,9 +592,14 @@ def at_full_effort(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> li
     """Reviewers ccx chose itself, none on a low effort whose ability is only guessed (`learn.not_routine`) unless
     [review] writes that effort; two that become the same are one."""
     from . import modeltable
-    return list(dict.fromkeys(
-        (a, m, e if modeltable.in_review(p, cfg, f"{a}:{m}:{e}") else learn.not_routine(p, a, m, e))
+    broke: dict[str, None] = {}
+    out = list(dict.fromkeys(
+        (a, m, e if modeltable.in_review(p, cfg, f"{a}:{m}:{e}") else
+         learn.not_routine(p, a, m, e, lambda err: broke.setdefault(str(err))))
         for a, m, e in cands))
+    for line in broke:                      # once, however many reviewers were looked up
+        print(f"ccx: choosing a reviewer's effort: {line}", file=sys.stderr)
+    return out
 
 
 def check_reviewer(cfg: dict, req) -> str:
@@ -992,7 +998,6 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     `run_agent` starts an agent on a request and waits for it (delegate.run)."""
     from .metering import attempts_of
     from .agents import find_bin
-    import sys
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}
     from . import review_tests

@@ -44,7 +44,16 @@ def cmd_report(a) -> int:
 def cmd_config(a) -> int:
     p = paths()
     if a.config_cmd == "set":
-        _out(set_setting(p, a.key, a.value))
+        out = set_setting(p, a.key, a.value)
+        if out == {"security.credential_guard": False}:
+            from ..deny_marks import take_back
+            back = take_back(p.state)
+            if back:
+                out["codex_deny_entries"] = back
+                out["next"] = ("a Codex job still running can bring entries back, `failed` was not changed and `not_there` "
+                               "may be on a drive that is away: run the same command again then. A pattern with `*` "
+                               "that stands for no file is listed there too, which is fine (docs/credential-guard.md)")
+        _out(out)
         return 0
     cfg = load_config(p)
     def get(key):

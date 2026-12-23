@@ -154,6 +154,36 @@ def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None 
     return _partial(cli, sid, stdout, cwd, since, before, home)[:2]
 
 
+def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, before: dict | None = None,
+           home: Path | None = None, kids: dict | None = None) -> list[tuple]:
+    """What this attempt's finished requests used, as (model or None for the attempt's own, usage, the usage of each
+    request or None); [] when nothing can be read yet. `kids`: Codex's own sub-agents counted so far; None when the
+    attempt may have none, of either CLI (their files are then not looked for)."""
+    from .agents import get
+    from . import livecap, sessions
+    # nothing left to stop. Not taken from the parsed result: what a CLI at work says can hold JSON that looks like one
+    if livecap.over(cli, stdout):
+        return []
+    if get(cli).usage_live == "stream":
+        got = get(cli).parse(stdout, "", 0, None)
+        # a resumed conversation's result counts it from its start: what this process used is `own_usage` (#1691)
+        usage = got.usage if got.own_usage is None else got.own_usage
+        return [(None, usage, None)] if usage else []
+    by_request = getattr(sessions.of(cli), "by_request", None)
+    if by_request and session:
+        usage, requests = by_request(session, cwd, since, home)
+        own = [(None, usage, requests)] if any(usage.values()) else []
+    else:
+        usage = partial_usage(cli, session, stdout, cwd, since=since, before=before, home=home)[0]
+        own = [(None, usage, None)] if usage else []
+    if not own:                                   # no transcript (an ephemeral run): what its stream surely shows, its
+        floor = stream_floor(cli, stdout)         # sub-agents' requests possibly among it
+        if floor and get(cli).turns_after_result and before is None:      # with its first turn's, as on the receipt
+            floor = livecap.at_least(get(cli).parse(stdout, "", 0, None).usage, floor)
+        return [(None, floor, None)] if floor else []
+    return own + (livecap.children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
+
+
 def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
                attempt_kind: str | None = None, *, claim_guard=None) -> dict | None:
     """Close a run whose own ccx process is gone: the attempt it was in the middle of becomes one attempt with the
@@ -216,6 +246,15 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             except Exception:  # noqa: BLE001 — only refines the estimate; without it the flat price stays
                 req_usages = None
         ae = learn.price_usd(p, agent, model, u, ts=since, requests=req_usages) if u and agent and model else None
+        unread: list = []
+        if u:                                   # its own sub-agents' too, once: `codex_children` has what earlier attempts counted
+            from . import livecap
+            kids = rec.get("codex_children")
+            kids = {k: t for k, v in kids.items() if (t := _checked_total(v))} if isinstance(kids, dict) else {}
+            u, extra_usd = livecap.with_children(cli, u, sid, cwd, since, None, kids, livecap.pricer(
+                p, agent, model, since) if ae is not None else lambda part: None, unread)
+            ae = None if ae is None else ae + extra_usd
+            rec["codex_children"] = kids
         if not isinstance(rec.get("attempts"), list):
             rec["attempts"] = []        # #1140: a value of another shape (no attempt in it) gives way to this attempt
         rec["attempts"].append({
@@ -227,6 +266,8 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             **({"seconds_unknown": True} if since is None else {}),
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
+            **({"usage_partial": True, "subagents_unread": {"n": len(unread), "note": livecap.blind_note(len(unread))}}
+               if unread else {}),
             **{k: cur[k] for k in ("vendor", "credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note")
                if k in cur},
             **({"codex_total": total} if total else {})})
