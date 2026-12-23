@@ -61,7 +61,7 @@ class TestRepairRerun(unittest.TestCase):
         d = p.runs / rid
         d.mkdir(parents=True)
         rec = {"run_id": rid, "ts": ts, "to": "codex", "label": "x", "attempts": [{
-            "agent": "codex", "session_id": sid, "model": "gpt-5", "rung": "codex:gpt-5", "seconds": 1.0,
+            "agent": "codex", "session_id": sid, "model": "gpt-6-luna", "rung": "codex:gpt-6-luna", "seconds": 1.0,
             "usage": {"input_tokens": inp, "cached_input_tokens": 0, "output_tokens": 10}, "ae_usd": 1.0}]}
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         p.ledger.parent.mkdir(parents=True, exist_ok=True)
