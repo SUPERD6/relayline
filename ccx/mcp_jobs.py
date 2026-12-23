@@ -244,8 +244,9 @@ class Jobs:
                            + (f" ({why})" if why else "") + "; pass mode \"read\" when nothing is to be changed")
         from .rungs import split_spec
         agent = split_spec(a["to"])[0] if a.get("to") else ""
-        if agent in config.DELEGATE_AGENTS and not runners.find_bin(agent):       # before the person is asked anything
-            raise Rejected(f"to: {agent} is not installed on this machine; ccx_show with part agents says who can work")
+        from .delegate import not_installed
+        if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
+            raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work")
         refusal = self._consent(mode, last)
         if a.get("plan_only"):                             # also when the person has to agree: this is what to tell them
             plan = self._plan(a, mode, why, last)
