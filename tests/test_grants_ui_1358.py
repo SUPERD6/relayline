@@ -419,7 +419,7 @@ class TestAtomicSettings(Env):
         def spy(src, dst):
             seen.append(Path(dst).read_text(encoding="utf-8"))      # the old file is whole until the swap
             return real(src, dst)
-        with mock.patch.object(config.os, "replace", side_effect=spy):
+        with mock.patch.object(settings.os, "replace", side_effect=spy):
             settings.set_setting(p, "ui.lang", "zh")
         self.assertEqual(len(seen), 1)
         self.assertIn("agent_friendly = true", seen[0])
@@ -463,7 +463,7 @@ class TestSettingsWriteEdges(Env):
         return [x.name for x in self.p.settings.parent.iterdir() if x.name.startswith(self.p.settings.name + ".")]
 
     def test_a_failed_replace_leaves_the_old_file_and_no_temp(self):
-        with mock.patch.object(config.os, "replace", side_effect=OSError("no")):
+        with mock.patch.object(settings.os, "replace", side_effect=OSError("no")):
             with self.assertRaises(OSError):
                 settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(self.p.settings.read_text(encoding="utf-8"), self.before)
@@ -477,13 +477,13 @@ class TestSettingsWriteEdges(Env):
             if len(tries) <= 2:
                 raise PermissionError("in use")
             return real(src, dst)
-        with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
-                mock.patch.object(config.os, "replace", side_effect=busy_twice):
+        with mock.patch.object(settings.os, "name", "nt"), mock.patch.object(settings.time, "sleep"), \
+                mock.patch.object(settings.os, "replace", side_effect=busy_twice):
             settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(len(tries), 3)
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
-        with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
-                mock.patch.object(config.os, "replace", side_effect=PermissionError("in use")):
+        with mock.patch.object(settings.os, "name", "nt"), mock.patch.object(settings.time, "sleep"), \
+                mock.patch.object(settings.os, "replace", side_effect=PermissionError("in use")):
             with self.assertRaises(PermissionError):
                 settings.set_setting(self.p, "ui.lang", "en")
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
