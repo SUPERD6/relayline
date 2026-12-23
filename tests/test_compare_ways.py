@@ -32,12 +32,13 @@ def test_both_ways_do_the_same_task_and_the_same_cut(compare):
     rows = json.loads(r.stdout)
     assert [(x["way"], x["ok"], x["file_right"], x["tokens"]["output_tokens"]) for x in rows] == \
         [("headless", True, True, 300), ("acp", True, True, 300)]
+    said = r.stderr
     r = compare("timeout", "--yes", "--only", "stop", "--json")
     assert r.returncode == 0, r.stdout + r.stderr
     rows = json.loads(r.stdout)
     assert [(x["way"], x["stopped"], x["left"]) for x in rows] == [("headless", True, []), ("acp", True, [])]
     assert all(x["processes"] >= 2 and x["back_after_s"] < 20 for x in rows)      # the agent and what it had started
-    assert set(Path(tempfile.gettempdir()).glob("ccx-compare-*")) <= before, r.stderr
+    assert set(Path(tempfile.gettempdir()).glob("ccx-compare-*")) <= before, said + r.stderr
 
 
 @pytest.mark.parametrize("refusals, left", [(2, False), (10 ** 6, True)])
@@ -49,8 +50,9 @@ def test_a_folder_windows_still_holds_is_tried_again_and_named_when_it_stays(mon
 
     def held(cls, name, *args, **kw):
         asked.append(name)
-        if len(asked) > refusals:
-            real(name, *args, **kw)
+        if len(asked) <= refusals:
+            raise PermissionError(13, "in use", name)
+        real(name, *args, **kw)
     monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", classmethod(held))
     monkeypatch.setattr(cw, "SETTLE_S", 0.3 if left else 5)
     with cw.folder() as d:

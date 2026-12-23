@@ -64,10 +64,12 @@ def folder():
         yield made.name
     finally:
         end = time.monotonic() + SETTLE_S
-        made.cleanup()
-        while os.path.exists(made.name) and time.monotonic() < end:
+        while True:
+            with contextlib.suppress(OSError):         # Python 3.11, 3.12: some come out all the same
+                made.cleanup()
+            if not os.path.exists(made.name) or time.monotonic() > end:
+                break
             time.sleep(0.1)
-            made.cleanup()
         if os.path.exists(made.name):
             print(f"compare_ways: could not remove {made.name}", file=sys.stderr)
 
