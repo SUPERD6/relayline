@@ -202,6 +202,7 @@
     if (r.effective_defaults) add(box, "p", t("af_defaults") + " " + JSON.stringify(r.effective_defaults));
     if (target.budget_usd != null) {
       add(box, "p", t("af_limit", {limit: target.budget_usd, spent: target.spent_usd}));
+      if (r.spent_unknown) add(box, "p", t("af_spent_unknown", {count: r.spent_unknown}));
     }
     if (r.ready_count != null) add(box, "p", t("af_ready_count", {count: r.ready_count}));
     if (r.interrupted_count) add(box, "p", t("af_interrupted", {count: r.interrupted_count}));

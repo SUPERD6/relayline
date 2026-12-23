@@ -332,6 +332,9 @@ def _merge_side(p: Paths) -> int:
         with open(tmp, "ab") as out:
             _to_disk(out)
         replace(tmp, p.ledger)
+    elif done and p.ledger.exists():        # merged by an earlier try that could not delete them, or not reach the disk
+        with open(p.ledger, "ab") as out:
+            _to_disk(out)
     for f in done:
         try:
             f.unlink()
@@ -342,12 +345,13 @@ def _merge_side(p: Paths) -> int:
 
 def _to_disk(f) -> None:
     """The rows are on the disk before the files they came from are deleted (a power cut). OSError when they may not be
-    (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`."""
+    (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`. A file system
+    that has no such call is not waited for."""
     f.flush()
     try:
         os.fsync(f.fileno())
     except OSError as e:
-        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):     # else: a file system without it
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", None)):
             raise
 
 

@@ -365,10 +365,11 @@ class TestADamagedSideFile(SideEnv):
         with patch("ccx.ledger.os.fsync", side_effect=OSError(errno.EIO, "disk")), \
                 patch("sys.stderr", new_callable=io.StringIO):
             ledger.append_event(self.p, {"type": "note", "run_id": "n1"})
-        self.assertEqual((len(self.side_files()), self.ids()), (1, ["old", "s1", "n1"]))
+            ledger.append_event(self.p, {"type": "note", "run_id": "n1b"})      # merged already, still not on the disk
+        self.assertEqual((len(self.side_files()), self.ids()), (1, ["old", "s1", "n1", "n1b"]))
         with patch("ccx.ledger.os.fsync", side_effect=OSError(errno.EINVAL, "no fsync here")):
             ledger.append_event(self.p, {"type": "note", "run_id": "n2"})
-        self.assertEqual((self.side_files(), self.ids()), ([], ["old", "s1", "n1", "n2"]))
+        self.assertEqual((self.side_files(), self.ids()), ([], ["old", "s1", "n1", "n1b", "n2"]))
 
     def test_a_copy_of_a_side_file_is_the_same_row(self):
         self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1"})

@@ -262,7 +262,10 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += " earlier unfinished branches: " + ", ".join(previous[i])
         title = str(it.get("title") or "")
         lines.append(row + (f"  {title[:30]}{'...' if len(title) > 30 else ''}" if title else ""))
-    tail = [f"spent ${wq.spent(q):.3f}" + (f" of ${q['budget_usd']}" if q["budget_usd"] is not None else "")]
+    spent = f"${wq.spent(q):.3f}"
+    if wq.cost_open(q):                 # not $0.000 for a cost nobody knows (#1564)
+        spent = f"{spent} + unknown" if wq.spent(q) else "unknown"
+    tail = [f"spent {spent}" + (f" of ${q['budget_usd']}" if q["budget_usd"] is not None else "")]
     ready = [x["id"] for x in wq.ready(q, gate)]
     if ready:
         tail.insert(0, "ready " + ",".join(ready))

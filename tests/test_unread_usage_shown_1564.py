@@ -177,6 +177,8 @@ def test_the_report_in_quota_units_does_not_say_0_dollars_either(tmp_path):
     s["billing"] = {"mode": "subscription"}
     page = report.render_html(s)
     assert "API-equivalent USD unknown" in page and "AE$ unknown" in page
+    assert page.count('<div class="v">unknown</div>') == 2                      # the quota units: from the same tokens
+    assert page.count('<td class="r">unknown</td>') == 10                       # ... of its day, stream and row too
 
 
 def test_a_report_row_keeps_the_part_that_is_known(tmp_path):
@@ -198,6 +200,15 @@ def test_a_chain_says_which_tokens_it_misses(tmp_path):
     ledger.append(p, {**record(GOOD), "run_id": "b"})
     out = ledger.chain_cost(p, ["a", "b"])
     assert out["tokens"]["input"] == 10 and out["usage_unread_runs"] == 1
+
+
+def test_the_batch_a_person_approves_says_what_is_not_in_its_spending():
+    from ccx import grant_actions
+    op = {"kind": "dispatch", "executor": "q run", "project": "/p", "payload": {}}
+    target = {"pieces": {"q1": {}}, "budget_usd": 1.0, "spent_usd": 0.0}
+    said = grant_actions._describe(op, target, ready_count=1, spent_unknown=1)
+    assert "limit $1.0, spent $0.0 + unknown (1 pieces)" in said
+    assert "unknown" not in grant_actions._describe(op, target, ready_count=1)
 
 
 def test_a_cost_only_partly_known_teaches_no_price(monkeypatch, tmp_path):
@@ -228,6 +239,17 @@ def test_the_queue_says_its_spending_is_not_all_known():
         "spent_usd": None, "spent_unknown_pieces": 1}
     assert queue.spent_unknown({"items": {"q1": {"cost_usd": 0.2, "cost_unknown": True}}}) == {"spent_unknown_pieces": 1}
     assert queue.spent_unknown({"items": {"q2": {}}}) == {}
+
+
+def test_the_short_queue_list_says_it_too(tmp_path, monkeypatch):
+    from ccx.commands import workqueue
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    queue.add(tmp_path, "one", "do a")
+    q = queue.load(tmp_path)
+    q["budget_usd"] = 5
+    for usd, said in ((0, "spent unknown of $5"), (0.2, "spent $0.200 + unknown of $5")):
+        q["items"][q["order"][0]].update(cost_usd=usd, cost_unknown=True)
+        assert said in workqueue.compact_ls(tmp_path, q)
 
 
 def attempt(**kw):
