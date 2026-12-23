@@ -265,7 +265,7 @@ def at_(where, steps):
 
 
 def back(me, to):
-    return ("shell", f'ccx handoff --by {me} --to {to} "b.py and test_b.py done (both pass); next: c.py & its test. Don't redo a, b."')
+    return ("shell", f'ccx handoff --by {me} --to {to} "b.py and test_b.py done (both pass); next: c.py & its test. Don\'t redo a, b."')
 
 
 print("—— 第一趟：Claude 停，Antigravity 接，交回 Claude 的旧对话")
