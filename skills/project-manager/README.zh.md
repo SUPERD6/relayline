@@ -157,6 +157,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 - 一次派发失败后，其他独立的块照跑，等它的块显示 `dep_blocked`。结果里有 `retry` 时，这块回到 `todo`，
   下次 `ccx q run` 自动重试。达到上限（默认 3 次）后保持 `failed`。要再试一次，用
   `ccx q run --retry ID --force --reason "改了什么"`，这也会绕过 `routing.mode=off` 和 `self_first`。拆过的块只重试失败的子块。
+  用 `ccx stop` 停下的块要点名才会再开工：`ccx q run --retry ID`，用户要接着做时才用。
 - 要手动接手，等 `ccx q ls` 显示没有 runner，再用 `ccx q done <id> --ok 0` 停掉自动重试（也会把已有运行记为做错）。
   停掉后不能用 `--retry` 放回队列。自己完成，或在有运行编号时用 `ccx resume <run_id> "缺什么"` 续跑，
   确认完成后用 `ccx q done <id> --ok 1`。先停再接手，避免队列同时派出同一份工作。

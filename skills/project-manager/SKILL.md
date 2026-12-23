@@ -227,7 +227,8 @@ asking again; only step 2's one question and what step 7 lists stop you.
 - After a failed attempt, independent pieces continue and dependents show `dep_blocked`. A result with `retry`
   means the piece is `todo` and the next `ccx q run` retries it automatically. At the limit (default 3) it stays
   `failed`. To retry it once use `ccx q run --retry ID --force --reason "what changed"`. This also overrides
-  `routing.mode=off` and `self_first`. For a split piece, retry the failed child.
+  `routing.mode=off` and `self_first`. For a split piece, retry the failed child. A piece ended with `ccx stop`
+  starts again only by name: `ccx q run --retry ID`, when the person wants it.
 - To take over by hand, wait until `ccx q ls` shows no runner. First park the piece with `ccx q done <id> --ok 0`
   (also records its run as wrong). A parked piece cannot rejoin the queue with `--retry`. Finish it yourself
   or use `ccx resume <run_id> "what is missing"` if there is a run, then mark it with `ccx q done <id> --ok 1`.

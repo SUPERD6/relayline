@@ -30,6 +30,7 @@ from pathlib import Path
 from . import ledger, oslock, recover, runners
 from .assessment import review_word, task_program
 from .config import Paths
+from .gitpaths import worktree_repo
 from .jsonfile import atomic_json
 from .runners import ccx_alive, kill_tree, same_process
 
@@ -479,6 +480,10 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     rec = ledger.load_run(p, run_id)
     if rec.get("state") != "running":
         left = recover.left_running(rec, run_dir)
+        if left:
+            # whoever settles it later (`ccx q resume`) knows that it was stopped, also when its end stays unknown; and an
+            # owner that is still there (`--abandon`) is asked to help, only by this later, explicit stop
+            _request(run_dir, host)
         if left and not left[1]:
             # #1213: a number that only looks like its sub-agent (its start cannot be checked here): ended by nobody
             # but the person, who can look at it
@@ -488,8 +493,6 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             # #1213: closed (by the sweep, as interrupted) after its ccx process ended, while the sub-agent it had
             # started kept running (its recorded start matches): end that one process and the ones it started,
             # nothing found by name
-            if rec.get("state") == "abandoned" and ccx_alive(rec):
-                _request(run_dir, host)  # only this later, explicit stop asks the live owner to help
             killed = kill_tree(left[0])
             remaining = _unconfirmed(rec, time.monotonic() + wait)
             if remaining:
@@ -500,7 +503,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                    "why": (f"the run was already closed as {rec.get('state')}, but its sub-agent (process {left[0]}) "
                            "was still running and has now exited")}
             if rec.get("session_id"):
-                out["resume"] = f"ccx resume {run_id}"
+                out["resume"] = way_on(rec)
             return out
         fix = _running_fix_round(p, rec)
         pending = not fix and _fix_round_pending(p, rec)
@@ -642,7 +645,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             # #867: the receipt says "look at the result first" after a passed check; say the same here, before the
             # resume command (which stays: JSON readers may use it)
             out["why"] = stopped_hint(rec)
-        out["resume"] = f"ccx resume {run_id}"
+        out["resume"] = way_on(rec)
     if maybe:
         # the record may be closed, but a process that may be the sub-agent was left running: not "stopped" (exit 2), as
         # a second `ccx stop` on the closed record says too, and no `resume` (it would be refused while that runs; the
@@ -655,6 +658,25 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
         # record says it ran (`child`, the program's name), and that ccx ended nothing
         out["left_running"] = _left_json(maybe_pid, rec, maybe_left)
     return out
+
+
+def asked(p: Paths, record: dict) -> bool:
+    """Did somebody stop this run, or give it up (`--abandon`)? Also when its record was closed as something else: the
+    stop came near its end, or the run's ccx died before it could write that it was stopped."""
+    return (record.get("kind") in ("user_stopped", "abandoned") or bool(record.get("stop_requested"))
+            or bool(record.get("run_id")) and (p.runs / record["run_id"] / "stop.request").exists())
+
+
+def way_on(record: dict) -> str:
+    """The command that goes on with a stopped run. A queue piece goes on in its queue: `ccx resume` of its run would do
+    the work outside it, and the piece would stay stopped."""
+    label = str(record.get("label") or "")
+    if label.startswith("q:") and str(record.get("parent_run") or "").startswith("q-"):
+        # an id is good in its own folder only; of a run in a worktree that folder is not known (it may be a subfolder)
+        root = "" if worktree_repo(record.get("cwd")) else str(record.get("cwd") or "")
+        where = f' --cwd "{root}"' if re.search(r"[^\w./:~-]", root) else f" --cwd {root}" if root else ""
+        return f"ccx q{where} run --retry {label[2:]}"
+    return f"ccx resume {record['run_id']}"
 
 
 def stop_check_state(record: dict) -> str:
@@ -698,4 +720,4 @@ def stopped_hint(record: dict) -> str:
     what = ("no acceptance check had run" if state == "not run" else
             "the acceptance check was interrupted (no result)" if state.startswith("interrupted") else
             f"the acceptance check {state}")
-    return f"stopped by ccx stop; {what}{seen}; continue later with `ccx resume {rid}`"
+    return f"stopped by ccx stop; {what}{seen}; continue later with `{way_on(record)}`"

@@ -33,6 +33,7 @@ from pathlib import Path
 
 MAX_DEPTH = 3
 SPLIT = "SPLIT"
+STOPPED = "stopped"      # an item's `why`: blocked because its run was ended with `ccx stop`; it starts again only by name
 TERMINAL = ("done", "failed", "unverified")  # execution ended; only accepted() can release dependencies
 QUESTION_STATES = ("todo", "dep_blocked", "failed")
 
@@ -586,8 +587,8 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     """Items that name a common file (task-split `files`) never run side by side, and one never starts from code
     that lacks the other's change: it waits while the other runs, while the other is finished but not accepted
     (its work still in a worktree), while the other is `blocked` with why "partial" (only part of it is done; the
-    rest is the lead's to settle, #1079), or while the other is earlier in the queue and still todo. A failed or
-    otherwise blocked other does not hold it. Items without `files` are never held (as before).
+    rest is the lead's to settle, #1079) or was stopped in the middle, or while the other is earlier in the queue and
+    still todo. A failed or otherwise blocked other does not hold it. Items without `files` are never held (as before).
     #1259: items that name a common resource (`uses`: a port, a database) never run side by side either, but only
     while the other one runs (or is earlier in the queue and still todo): its finished work is no reason to wait."""
     if not (it.get("files") or it.get("uses")):
@@ -601,7 +602,7 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
         st = o["status"]
         if overlaps(it, o):
             if (st in ("doing", "unverified") or (st == "done" and not accepted(o, gate, q)) or (before and st == "todo")
-                    or (st == "blocked" and o.get("why") == "partial")):
+                    or (st == "blocked" and o.get("why") in ("partial", STOPPED))):
                 out.append(j)
         elif (st == "doing" or (before and st == "todo")) and shared_uses(it, o, q.get("root")):
             out.append(j)
@@ -914,6 +915,11 @@ def outcome(it: dict, status: str, cfg: dict) -> dict:
         failures = it.get("failures", 0) + 1
         return {"failures": failures, "status": "failed" if failures >= failure_limit(cfg) else "todo"}
     return {"status": status, **({"failures": 0} if status in ("done", "unverified") else {})}  # #1339: it ran to the end
+
+
+def is_stopped(it: dict | None) -> bool:
+    """Its run was ended with `ccx stop`: no `q run` or `q resume` starts it, only `ccx q run --retry ID`."""
+    return bool(it) and it.get("status") == "blocked" and it.get("why") == STOPPED
 
 
 def ready(q: dict, gate: bool = False) -> list[dict]:

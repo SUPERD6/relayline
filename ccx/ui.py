@@ -280,7 +280,7 @@ def _work_folders(p, argv: list[str]) -> list[str]:
         root = Path(found[0])
         for it in wq.load(root)["items"].values():
             doing = it["status"] == "doing"
-            if doing or it.get("resume"):
+            if doing or it.get("resume") and (not wq.is_stopped(it) or it["id"] in argv):
                 runs = item_runs(p, root, it) if doing else []
                 if it.get("run"):
                     with suppress(OSError, ValueError):     # that piece cannot go on, the others can
@@ -870,12 +870,14 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_dep_blocked",
                                             "why": ["w_q_dep_blocked", {"s": ", ".join(it.get("blocked_by") or [])}],
                                             "buttons": [_btn("b_tree", "ccx q tree")]})
-        elif st in ("needs_write", "blocked", "failed") and not pc.get("act"):
+        elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") or wq.is_stopped(it)):
+            # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
+            go = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"]
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
                                                                                              {"s": it.get("summary") or ""}],
                                             "buttons": [show, _btn("b_q_resume", ["ccx", "q", "--cwd", str(root),
-                                                                                  "resume"], "primary")]})
+                                                                                  *go], "primary")]})
         act = pc.get("act")
         if act and act.get("what") == "a_review_failed" and it.get("verdict") is None:
             # overruling the review, or handling it by hand, is a verdict on the queue piece (`ccx q done`, which

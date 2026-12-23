@@ -162,7 +162,8 @@ sub-agent. The extra requests came from the habits below.
   failed. A `retry` result means the next `ccx q run` retries it. Before a manual resume, wait for the runner
   to stop and park it with `ccx q done <id> --ok 0` (also judges it wrong). A parked piece cannot rejoin
   with `--retry`. Finish it manually, then run `ccx q done <id> --ok 1`. For an unparked piece at the limit use
-  `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`).
+  `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`). A piece ended with
+  `ccx stop` starts again only by name: `ccx q run --retry ID`, when the person wants it.
   `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.
 - **Leave `--review` at its default (auto)**; `--review on` / `--risk visible` only for risky or user-facing work

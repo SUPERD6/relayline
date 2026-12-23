@@ -107,7 +107,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
     retry = args.get("retry")
     spent = wq.spent(q)
     if not live:
-        queuerules._check_retry_options(retry, args.get("force"), args.get("reason"))
+        queuerules._check_retry_options(retry, args.get("force"), args.get("reason"), q)
         if spent >= limit:
             raise BatchNotReady("queue budget reached, review the limit with ccx q budget USD before approving")
         if retry is not None:

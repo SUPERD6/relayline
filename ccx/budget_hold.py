@@ -32,6 +32,17 @@ def from_ledger(p) -> dict[str, float]:
     return {mode: max(costs[-HISTORY:]) for mode, costs in seen.items()}
 
 
+def left_of(it: dict) -> float | None:
+    """What is left of the piece's own budget; None: it has none. One that is no number: 0, the piece's own start
+    reports it as failed."""
+    if it.get("budget_usd") is None:
+        return None
+    try:
+        return max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
 class Holds:
     """`budget(q)` is the limit now (None: no budget, then nothing is held), `mode(item)` how the item runs."""
 
@@ -47,11 +58,8 @@ class Holds:
         """What this piece may still cost: what is left of its own budget, else as much as the dearest piece of the
         same mode this queue has finished, else as the dearest such run in the ledger, else as this queue's dearest
         of the other mode. None: nothing to go by."""
-        if it.get("budget_usd") is not None:
-            try:
-                return max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))
-            except (TypeError, ValueError, OverflowError):
-                return 0.0                      # not a number: the piece's own start reports it as failed
+        if (own := left_of(it)) is not None:
+            return own
         ended = [(o, c) for o in q["items"].values() if o["status"] != "doing" and (c := _amount(o.get("cost_usd")))]
         mode = self.mode(it) if ended or ledger else None
         if alike := [c for o, c in ended if self.mode(o) == mode]:

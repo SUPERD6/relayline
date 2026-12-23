@@ -34,6 +34,7 @@ KINDS = {
     ("ccx", "resume", "r1"): "spend",
     ("ccx", "run", "--to", "codex", "x"): "spend",
     ("ccx", "q", "--cwd", "/w", "resume"): "spend",
+    ("ccx", "q", "--cwd", "/w", "run", "--retry", "q1"): "spend",
     ("ccx", "run", "--mode", "write", "--to", "codex", "x"): "write_mode",
     ("ccx", "run", "--to", "codex", "--mode=write", "x"): "write_mode",
     ("ccx", "stop", "r1"): None,
