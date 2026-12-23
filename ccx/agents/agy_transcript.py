@@ -151,8 +151,8 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
 # sub-agent's own message is no end (it may go on), "has gone idle" is, and waits for the commands it left running; its
 # own log is asked as well (`_settle`). A workflow (`run_workflow`) reads like a command. A worker of a `swarm`, which
 # only the person calls for, rests and is woken by any post: only "killed" is an end.
-# Not seen: a `schedule` result that is DONE, as the desktop app writes most (its id is then taken from the step, as it
-# is for the CLI's); that a timer with a `TimerCondition` ended early is what its description says, no record does.
+# A `schedule` whose result is not RUNNING set no timer ("Wait cancelled (agent already has undelivered messages)." is
+# DONE). Not seen: that a timer with a `TimerCondition` ended early is what its description says, no record does.
 _HEAD = r"\A(?:(?:Created|Completed) At: .*\n)*"
 _RUNS_ON = re.compile(_HEAD + r"Tool is running as a background task with task id: (\S+)")
 _SUBAGENT = re.compile(_HEAD + r"Created the following subagents?:")
@@ -178,7 +178,7 @@ def _runs_on(st: dict, e: dict) -> None:
         call = st["asked"].pop(0) if st.get("asked") else {}
         args, own = call.get("args") if isinstance(call.get("args"), dict) else {}, f"task-{e.get('step_index')}"
         runs = _RUNS_ON.match(said)
-        if call.get("name") == "schedule" and e.get("status") in ("RUNNING", "DONE"):
+        if call.get("name") == "schedule" and e.get("status") == "RUNNING":
             tk.started(st, runs[1].rpartition("/")[2] if runs else own, "timer",
                        again=bool(args.get("CronExpression")), until=str(args.get("TimerCondition") or "").rpartition("/")[2])
         elif runs:
@@ -300,10 +300,25 @@ def _work_line(line: bytes) -> bool:
     return isinstance(e, dict) and e.get("type") == "PLANNER_RESPONSE" and any(c in WORK for c in _calls(e))
 
 
+def _parent(f: Path) -> str:
+    """The conversation that this one is a sub-agent of, "" for none or when the index does not tell."""
+    try:
+        con = ns._agy_open(f.parents[4] / "conversation_summaries.db")
+        try:
+            row = con.execute("SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?", (f.parents[2].name,)).fetchone()
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001 - no index, or one that cannot be read
+        return ""
+    return str(row[0] or "") if row else ""
+
+
 def _settle(f: Path, st: dict, deadline: float) -> None:
-    """A sub-agent that has answered is over when its own log says so: it finished, and nothing it started runs on. For
+    """What it wrote to its own parent is its answer, and starts nothing. A sub-agent that has answered is over when its own log says so: it finished, and nothing it started runs on. For
     the desktop app, which on one machine writes the answer (22 of 22) and at most twice "has gone idle"."""
     own = f.parents[2]
+    if any(x["kind"] == "agent" for x in st["going"].values()):
+        st["going"].pop(_parent(f), None)
     for child in [k for k, x in st["going"].items() if x.get("said") and re.fullmatch(r"[\w-]+", k)]:
         try:
             log = own.parent / child / f.relative_to(own)

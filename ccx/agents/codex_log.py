@@ -145,10 +145,11 @@ def _asks_about(pl: dict) -> str | None:
     return None if got is None else f"cell {got}" if key == "cell_id" else str(got)
 
 
-def runs_on(entry: dict, asked: dict) -> dict[str, bool]:
+def runs_on(entry: dict, seen: dict) -> dict[str, bool]:
     """{id: still running} of the commands that go on after their call was answered (exec_command, unified exec), and of
-    the scripts that start them ("cell N"), as far as this line tells. `asked`: call id -> the id it asks about, kept
-    here from one line to the next: the answer that says one ended does not say which.
+    the scripts that start them ("cell N"), as far as this line tells. `seen` is kept from one line to the next: which id
+    a call asks about, since the answer that says one ended does not say which; and in what order calls began and
+    commands ended, since a script that looked twice prints "running" after the end was written.
     Seen with codex-cli 0.180.0 and a made-up model (2026-12-23): the turn ends while they run, nothing wakes the model
     later, `codex exec` ends them with itself. Before each request to the model a `world_state` line lists the commands
     that run and names with null one that is gone. The answers are read as well: they come first, only they tell of a
@@ -156,6 +157,7 @@ def runs_on(entry: dict, asked: dict) -> dict[str, bool]:
     a failed one were not: any but "running" is taken as its end."""
     pl = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
     kind, item, call = pl.get("type"), pl.get("item") if isinstance(pl.get("item"), dict) else {}, pl.get("call_id")
+    asked, began, ended = (seen.setdefault(k, {}) for k in ("asked", "began", "ended"))
     if entry.get("type") == "world_state":
         listed = pl["state"].get("command_sessions") if isinstance(pl.get("state"), dict) else None
         listed = listed if isinstance(listed, dict) else {}
@@ -167,24 +169,30 @@ def runs_on(entry: dict, asked: dict) -> dict[str, bool]:
         return told
     if kind == "exec_command_end" or kind == "item_completed" and item.get("type") == "CommandExecution":
         done = pl.get("process_id") or item.get("process_id")
+        if done:
+            ended[str(done)] = len(began)
         return {str(done): False} if done else {}
     if not isinstance(call, str):
         return {}
+    if kind in ("function_call", "custom_tool_call"):
+        began.setdefault(call, len(began))
     if kind == "function_call" and (about := _asks_about(pl)):
         asked[call] = about
     if kind not in ("function_call_output", "custom_tool_call_output"):
         return {}
     out, of, told = pl.get("output"), asked.pop(call, None), {}
     texts = [out] if isinstance(out, str) else [x.get("text") for x in out if isinstance(x, dict)] if isinstance(out, list) else []
+    late = {k for k, n in ended.items() if began.get(call, -1) < n}      # ended while this call was at work
     for n, text in enumerate(x for x in texts if isinstance(x, str)):
         m = _RUNS.match(text) or _SCRIPT.match(text) if not n else None
         if m and m[1]:
-            told[m[1] if m.re is _RUNS else f"cell {m[1]}"] = True
+            told[m[1] if m.re is _RUNS else f"cell {m[1]}"] = m.re is _SCRIPT or m[1] not in late
         elif m and of and (m.re is _SCRIPT) == of.startswith("cell "):
             told[of] = False
         for got in _results(text):
             if type(got.get("session_id")) is int:
-                told[str(got["session_id"])] = got.get("exit_code") is None
+                key = str(got["session_id"])
+                told[key] = got.get("exit_code") is None and key not in late
     return told
 
 

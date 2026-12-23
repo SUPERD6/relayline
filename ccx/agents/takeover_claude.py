@@ -110,11 +110,15 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
 # What runs on by itself, and the end of it. Seen with the real program 2.1.357 and a made-up model (2026-12-23): a
 # command in the background (asked for, or moved there at its time limit), a sub-agent, a monitor or a timer; when it
 # ends, a user record with a `<task-notification>` that has a <status> (or, midway through a turn, an attachment)
-# comes, and the model goes on with nobody asking. A session opened again is told of each that was lost ("stopped").
-# A wakeup takes the place of the one before it, and goes off as an `isMeta` record with its prompt. Not seen, so read
-# from the names in the program or taken to be like the others: a job of CronCreate that goes off, "remote_launched",
+# comes, and the model goes on with nobody asking. It is written as queued first ("enqueue"), and at times only so: one
+# that was stopped by the person or the app wakes nobody. A monitor's news has no <status>, nor has its end at its time
+# limit: that is an event of one line in brackets, which the program knows by these words too. A session opened again is
+# told of those that were lost ("stopped"), several of them in one record.
+# A wakeup takes the place of the one before it, and goes off as an `isMeta` record with its prompt, as a job of
+# CronCreate does (512 times in one machine's logs). Not seen, so read from the names in the program: "remote_launched",
 # "teammate_spawned" (nor how those two end: they may be asked about for longer than needed).
-_NOTE = re.compile(r"<task-notification>\s*<task-id>([^<]+)</task-id>([\s\S]*?)(?=<summary>|</task-notification>)")
+_NOTE = re.compile(r"<task-notification>\s*((?:<task-id>[^<]+</task-id>\s*)+)([\s\S]*?)(?=<summary>|</task-notification>)"
+                   r"(?:<summary>[^<]*</summary>\s*<event>(\[Monitor (?:expired|timed out|stopped)[^\n]*\])</event>\s*</task-notification>)?")
 _END = re.compile(r"<status>(?:completed|failed|stopped|killed|cancell?ed|timed_out)</status>")
 WAITS = (b'"backgroundTaskId"', b'_launched"', b'_spawned"', b'"resumedAgentId"', b'"persistent"', b'"scheduledFor"',
          b'"humanSchedule"')
@@ -139,12 +143,13 @@ def _runs_on(st: dict, e: dict) -> None:
             if c.get("name") in ("ScheduleWakeup", "CronCreate", "CronDelete") and isinstance(c.get("input"), dict):
                 st.setdefault("asked", {})[str(c.get("id"))] = str(c["input"].get("id" if c["name"] == "CronDelete" else "prompt") or "")
         return
-    if e.get("type") == "user" or more.get("type") == "queued_command":
-        said = more.get("prompt") if more else msg.get("content")
+    queued = e.get("type") == "queue-operation" and e.get("operation") == "enqueue"
+    if queued or e.get("type") == "user" or more.get("type") == "queued_command":
+        said = e.get("content") if queued else more.get("prompt") if more else msg.get("content")
         said = said if isinstance(said, str) else _text(said)
         if said.lstrip().startswith("<task-notification>"):
-            for key, head in _NOTE.findall(said):
-                if _END.search(head):                   # without a <status> it is a monitor's news
+            for keys, head, expired in _NOTE.findall(said):
+                for key in re.findall(r">([^<]+)</task-id>", keys) if expired or _END.search(head) else ():
                     tk.over(st, key)
                 if "<status>stopped" not in head and "<status>killed" not in head:
                     tk.woken(st)
