@@ -78,7 +78,7 @@ class TestSideBySide(Loops):
         wq.set_budget(self.root, 7)
         stop, spent = self.run_queue(how)
         self.assertEqual(self.peak, 2)
-        self.assertEqual((stop["stopped"], spent), ("budget reached", 9))          # one piece over, not five dollars
+        self.assertEqual((stop["stopped"], spent), ("budget reached", 6))          # $1 is left, a third costs $3
         self.assertIn("waits for a running piece to end: it may cost $3.00", self.said)
 
     @both
@@ -105,12 +105,12 @@ class TestSideBySide(Loops):
     @both
     def test_a_piece_dearer_than_the_rest_still_runs_alone(self, how):
         self.add(6, 2, budget_usd=9)
-        wq.set_budget(self.root, 10)
-        self.assertEqual(self.run_queue(how)[1], 12)
+        wq.set_budget(self.root, 13)                        # may cost $9 each: not side by side, but one by one
+        self.assertEqual(self.run_queue(how), (None, 12))
         self.assertEqual(self.peak, 1)
 
     def test_a_smaller_piece_goes_beside_one_that_does_not_fit(self):
-        big, big2 = self.add(3, 2, budget_usd=3)
+        big, big2 = self.add(2, 2, budget_usd=3)
         small, = self.add(1, budget_usd=1)
         wq.set_budget(self.root, 5)
         self.run_queue()
@@ -146,7 +146,77 @@ class TestSideBySide(Loops):
         self.add(3, 3)
         wq.set_budget(self.root, 5)
         stop, spent = self.run_queue(how, width=1 if how == "waves" else 4)
-        self.assertEqual((stop["stopped"], spent, self.peak), ("budget reached", 6, 1))
+        self.assertEqual((stop["stopped"], spent, self.peak), ("budget reached", 3, 1))   # $3 more is not there
+
+    @both
+    def test_a_piece_that_what_is_left_does_not_cover_is_not_started(self, how):
+        self.add(3.4, 3)
+        wq.set_budget(self.root, 8.6)
+        stop, spent = self.run_queue(how)
+        self.assertEqual((stop["stopped"], round(spent, 6), len(self.started)), ("budget reached", 6.8, 2))
+        self.assertEqual((stop["left_usd"], stop["next_usd"], stop["budget_usd"]), (1.8, 3.4, 8.6))
+        self.assertRegex(stop["ask"], r"^q[23] was not started: a piece like it costs about \$3\.40 here and \$1\.80 is "
+                                      r"left: raise the budget with `ccx q budget <usd>`")
+        wq.set_budget(self.root, 10.3)
+        self.assertEqual(self.run_queue(how)[0], None)
+        self.assertEqual(len(self.started), 3)
+
+    @both
+    def test_what_is_usual_is_not_the_dearest_and_not_another_mode(self, how):
+        for cost in (1, 1, 5):
+            self.add(cost)
+        wq.set_budget(self.root, 9)
+        self.assertEqual(self.run_queue(how, width=1), (None, 7))
+        self.add(1)                                         # $2 is left: the dearest was 5, the usual one is 1
+        writer = wq.add(self.root, "t", "3", mode="write")["id"]      # nothing here tells what a writer costs
+        stop, spent = self.run_queue(how, width=1)
+        self.assertEqual((spent, self.started[-1], "next_usd" in stop), (11, writer, False))      # nothing was left out
+
+    @both
+    def test_its_own_budget_is_the_most_it_is_taken_for(self, how):
+        self.add(3)
+        self.add(1, budget_usd=1)
+        self.add(3)
+        wq.set_budget(self.root, 4.5)
+        stop, spent = self.run_queue(how, width=1)
+        self.assertEqual((stop["stopped"], spent, self.started), ("budget reached", 4, ["q1", "q2"]))
+
+    @both
+    def test_a_failed_piece_tells_what_one_costs_too(self, how):
+        orig = workqueue._one
+
+        def one(it, root, *a, **kw):
+            row = orig(it, root, *a, **kw)
+            wq.update(root, it["id"], status="failed", failures=9)
+            return {**row, "status": "failed"}
+        workqueue._one = one
+        self.add(3, 3)
+        wq.set_budget(self.root, 4)
+        stop, spent = self.run_queue(how, width=1)
+        self.assertEqual((stop["stopped"], stop["next_usd"], spent), ("budget reached", 3, 3))
+
+    def test_with_lanes_a_raised_budget_lets_the_refused_one_start(self):
+        self.add(3)
+        self.add(3)
+        self.add(0.5, budget_usd=0.5)
+        wq.set_budget(self.root, 5)
+        orig = workqueue._one
+
+        def one(it, *a, **kw):
+            if it["id"] == "q3":
+                wq.set_budget(self.root, 50)
+            return orig(it, *a, **kw)
+        workqueue._one = one
+        self.assertEqual(self.run_queue("waves", width=1), (None, 6.5))
+        self.assertEqual(self.started, ["q1", "q3", "q2"])
+
+    def test_a_piece_too_dear_does_not_hold_back_a_cheaper_one(self):
+        self.add(3)
+        self.add(3)
+        self.add(1, budget_usd=1)
+        wq.set_budget(self.root, 5)
+        stop, spent = self.run_queue(width=1)
+        self.assertEqual((stop["stopped"], spent, self.started), ("budget reached", 4, ["q1", "q3"]))
 
     @both
     def test_a_budget_of_0_starts_nothing(self, how):
@@ -197,7 +267,7 @@ class TestSideBySide(Loops):
 
     def test_the_last_of_them_too_although_nobody_waits_any_more(self):
         ids = self.writers(2)
-        wq.set_budget(self.root, 5)
+        wq.set_budget(self.root, 6)
         self.run_queue()
         self.assertEqual((self.peak, [self.trees[i] for i in ids]), (1, [True, True]))
 

@@ -895,6 +895,14 @@ def _budget_stop(q, batch):
     return None
 
 
+def _too_dear(holds: Holds, batch) -> dict | None:
+    """The stop when a piece was left because what is left of the budget is known not to cover it."""
+    row = next(iter(holds.too_dear.values()), None)
+    return row and {**row, "ask": f"{row['ask']}: " + (
+        "approve a new batch with a sufficient budget" if batch else
+        "raise the budget with `ccx q budget <usd>` if it is worth it")}
+
+
 def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
     if (rec or {}).get("git_held"):
@@ -999,6 +1007,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     gate = bool(getattr(a, "gate", False))
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()
+    refused: set[str] = set()                   # not started in this round: too dear for what was left of the budget
     hit: dict = {}
     approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
@@ -1026,14 +1035,18 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                 if report.pause():
                     continue
                 report.give_up(held)
-            return None
+            return _too_dear(holds, approved)
         started.update(it["id"] for it in batch)
+        refused.clear()
         if held:
             resources.drop_waiting(p)      # a round runs to its end before anyone is asked again: no place held meanwhile
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
-            holds.wait(lambda: wq.load(root), it, lambda: bool(hit) or _queue_stop(a))
+            if not holds.wait(lambda: wq.load(root), it, lambda: bool(hit) or _queue_stop(a)):
+                resources.release(p, claims.get(it["id"]))
+                refused.add(it["id"])
+                return {"id": it["id"], "skipped": "budget reached"}, None
             res = None
             try:
                 res, rec = start(it, warm)
@@ -1063,13 +1076,17 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
             return {**res, **({} if got.get("warm") else {"warm": False})}, got.get("rec")
-        done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
-                                lanes.limits(cfg), width)
+        rows = lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
+                               lanes.limits(cfg), width)
+        again = not a.once and len(refused) < len(batch)     # a piece ended meanwhile, or the budget was raised: ask again
+        if again:
+            started -= refused
+        done += [r for r in rows if not again or r["id"] not in refused]
         wq.close_parents(root)
         if hit:
             return hit["stop"]
         if a.once:
-            return None
+            return _too_dear(holds, approved)
 
 
 def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
@@ -1149,7 +1166,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     if report.pause():
                         continue
                     report.give_up(held)
-                return stop
+                return stop or (_too_dear(holds, approved) if short else None)
             # a piece held by another folder, or by a budget the person may raise, is asked about again every POLL
             # seconds, not only when one of ours ends
             t0 = time.monotonic()

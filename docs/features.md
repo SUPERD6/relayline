@@ -767,8 +767,13 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
      known, one piece runs first; if its cost cannot be told either (no price, no usage), others of its mode no longer wait. A piece that does not fit waits for a running one to
      end, with a line on stderr. Writers that take turns because of the budget still get a worktree each, as parallel ones do.
-     A piece that would run alone starts as long as the budget is not used up, so the queue can
-     still go over by that piece, and by more when a piece costs more than was held for it. A budget of 0 means that nothing
+     With nothing else running, a piece is not started when what is left is less than such a piece usually costs here: the
+     median cost of the pieces of the same mode this queue has run (one that failed counts, and so do a piece's earlier tries; one
+     that cost $0 or was stopped does not), and no more than its own `--budget` leaves it. The
+     queue then ends with `stopped: "budget reached"`, `left_usd`, `next_usd` (that estimate) and an `ask`: raise the budget if it is
+     worth it. Nothing stops a piece that has started, so the queue can still go over: by the first piece of its mode,
+     whose cost nothing here tells yet (it starts as long as anything is left), or by what a piece costs above the estimate;
+     side by side, by what each of them costs above what was held for it. A budget of 0 means that nothing
      may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
    - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
