@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, check_programs, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
-from .assessment import assess, review_status
+from .assessment import assess, review_status, task_program
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
 from .workspace import canonical, full_tree, run_check, worktree_repo
@@ -58,10 +58,11 @@ def evidence(rec: dict) -> str | None:
     if rec.get("max_usd"):              # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
         return None
     c = rec.get("check") or {}
-    if c.get("passed") and not c.get("broken"):
+    # #774: a check that may have run a program the run brought in is none
+    if c.get("passed") and not c.get("broken") and not c.get("program_from_task_dir"):
         from .coverage import text
-        cov = text(c.get("covers"))
-        return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}"
+        cov, note = text(c.get("covers")), task_program(c)
+        return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
     if review_status(rec) == "passed":     # an independent one: the writer's own vendor is no evidence (#1796)
         return "review passed"
     return None
@@ -246,11 +247,12 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     return out
 
 
-def _run_start(p, it: dict) -> str | None:
+def _run_start(p, it: dict) -> check_programs.Start | None:
     """What the project held when the piece's first run began (#774), None when no record says it."""
     run = it.get("run")
     chain = autonomy._run_chain(p, _rec(p, run) or {}, run) if run else None
-    return check_programs.base_of(Path(p.runs) / chain[-1]) if chain else None
+    start = check_programs.start_of(Path(p.runs) / chain[-1]) if chain else None
+    return start if start and start.ref else None
 
 
 def _joined_during(p, root: Path, wt: Path, chain: list[str], tip: str, both: bool) -> str | None:

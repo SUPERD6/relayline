@@ -282,8 +282,9 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now(), **env_report)
     state.atomic_json(run_path, out)
     child = None
-    from . import gitconfig
+    from . import check_programs, gitconfig
     git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
+    start = check_programs.begin(cwd, current["head"])      # #774
     try:
         with run_path.with_suffix(".stdout.log").open("wb") as stdout, run_path.with_suffix(".stderr.log").open("wb") as stderr:
             child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
@@ -355,7 +356,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
         out["state"] = "checking"           # the record says so while the (long) check runs
         state.atomic_json(run_path, out)
         try:
-            _run_check(cwd, out, current["head"])
+            _run_check(cwd, out, start)
             out["state"] = before
             _look_at_repo_settings(repo_before, cwd, packet_id, out)        # the check may have written there
         except BaseException as exc:        # e.g. Ctrl-C during the check: never leave the record at "running"
@@ -392,10 +393,10 @@ def _printable(out: dict) -> dict:
     return out
 
 
-def _run_check(cwd: Path, out: dict, base: str | None = None) -> None:
+def _run_check(cwd: Path, out: dict, base=None) -> None:
     """After the child ended, run the user's check here (the lock is still held) with the ordinary check runner and
     write the verdict into the record and the ledger. pass / fail (a timeout is a fail) / broken (it could not test).
-    `base`: the commit the folder was on when the child started."""
+    `base`: a check_programs.Start from before the child started."""
     from .workspace import run_check
     spec = out["check"]
     try:

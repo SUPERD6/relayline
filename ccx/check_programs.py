@@ -6,14 +6,16 @@ the sub-agent worked in. `look` reads that folder before the check runs and says
 - `skip`: files that came in since the run began and have the name of a program on PATH. The check then runs without
   the current directory in the search (NoDefaultCurrentDirectoryInExePath, for everything it starts), so the program on
   PATH is the one that runs. `[check] skip_new_programs = false` switches this off (then such a file is labelled).
-- `label`: a file the check does start by its bare name although it is new, changed or git-ignored since the run began:
-  one that is on PATH nowhere (a `build.bat` the task asked for), or one the project already had. It runs as before.
+- `label`: files the check may start although they are new or changed since the work began, or nobody can tell: a
+  `build.bat` the task asked for, a script the person has not committed. They run as before. A check that starts any
+  file of the folder by a name PATH does not have needs the folder in the search, so nothing is passed over then.
 
 Either one makes a passed check weak evidence (assessment.check_status): somebody looks once before it counts.
 
 Only the names are looked at, never what a file does. Not seen: a program that searches the current directory on its
 own, a folder of the project that is itself on PATH, a program the check starts in another folder than its own and the
-ones named by a `cd` in the command, and what the check's own files (tests, a Makefile) do."""
+ones named by a `cd` in the command, one behind `if`, `for` or a `%VARIABLE%`, and what the check's own files (tests, a
+Makefile) do."""
 from __future__ import annotations
 
 import json
@@ -24,7 +26,7 @@ from typing import Callable, NamedTuple
 
 PATHEXT = ".COM;.EXE;.BAT;.CMD"
 PROGRAMS = (".com", ".exe", ".bat", ".cmd")     # started by a bare name from anywhere; other PATHEXT types only by cmd.exe
-_PART = re.compile(r'(?:"[^"]*"?|[^"&|()\r\n])+')
+_PART = re.compile(r'(?:"[^"]*"?|[<>]&|[^"&|()\r\n])+')
 _WORD = re.compile(r'"[^"]*"|\S+')
 
 
@@ -33,13 +35,39 @@ class Found(NamedTuple):
     skip: tuple[str, ...] = ()
 
 
-def base_of(log_dir: Path | None) -> str | None:
-    """What git had when the run began: undo.json in the run's folder."""
+class Start(NamedTuple):
+    """What is known of the folder from when the work began."""
+    ref: str | None = None                      # a commit or tree
+    folder: str = ""                            # the folder whose program files are listed in `programs`
+    programs: tuple[str, ...] = ()              # git-ignored ones too
+    untracked: tuple[str, ...] | None = None    # from the top of the repository; None: nobody looked
+    earlier: str | None = None                  # a commit or tree from before an earlier run this one goes on from
+
+
+def programs_in(cwd: Path) -> dict:
+    """For undo.json when a run begins: git says nothing about the files it ignores."""
+    return {"folder": _real(cwd), "names": sorted(f for f in _files(Path(cwd)) if os.path.splitext(f)[1] in PROGRAMS)}
+
+
+def begin(cwd: Path, ref: str | None) -> Start:
+    """The start of work that keeps no undo.json, read before it."""
+    had = programs_in(cwd)
+    return Start(ref, had["folder"], tuple(had["names"]))
+
+
+def start_of(log_dir: Path | None) -> Start:
+    """The start of a run: undo.json in its folder."""
     try:
         snap = json.loads((Path(log_dir) / "undo.json").read_text(encoding="utf-8")) if log_dir else {}
-        return snap.get("start_tree") or snap.get("base")
-    except (OSError, ValueError, AttributeError):
-        return None
+        had = snap.get("programs") or {}
+        return Start(snap.get("start_tree") or snap.get("base"), had.get("folder") or "", tuple(had.get("names") or ()),
+                     tuple(snap["untracked"]) if "untracked" in snap else None, snap.get("chain_start"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return Start()
+
+
+def _real(folder: Path | str) -> str:
+    return os.path.normcase(os.path.realpath(folder))
 
 
 def commands(ran: str, cwd: Path) -> list[tuple[str, Path]]:
@@ -48,14 +76,14 @@ def commands(ran: str, cwd: Path) -> list[tuple[str, Path]]:
     left out: they name their file."""
     out, here, back = [], Path(cwd), []
     for part in _PART.findall(ran):
-        words = [w.strip('"') for w in _WORD.findall(part.strip().lstrip("@"))]
+        words = [w.strip('"') if w[0] == '"' else re.split("[<>]", w)[0] for w in _WORD.findall(part.strip().lstrip("@"))]
         while words:
             first = words[0].lower()
             if first in ("call", "start") or first.startswith("/") or not first:
                 words = words[1:]
-            elif first in ("cmd", "cmd.exe") and any(w.lower() in ("/c", "/k") for w in words):
+            elif first in ("cmd", "cmd.exe") and (shell := re.search(r"(?i)\s/[ck]\b", part)):
                 out.append((words[0], here))
-                rest = part[re.search(r"(?i)\s/[ck]\b", part).end():].strip()
+                rest = part[shell.end():].strip()
                 return out + commands(rest[1:-1] if rest[:1] == rest[-1:] == '"' else rest, here) + commands(
                     ran[ran.index(part) + len(part):], here)
             else:
@@ -74,10 +102,17 @@ def commands(ran: str, cwd: Path) -> list[tuple[str, Path]]:
 
 
 def _files(folder: Path) -> dict[str, str]:
+    out = {}
     try:
-        return {f.name.lower(): f.name for f in folder.iterdir() if f.is_file()}
+        for f in sorted(folder.iterdir()):
+            try:
+                if f.is_file():
+                    out[f.name.lower()] = f.name
+            except OSError:                         # this one cannot be read: the others still count
+                out[f.name.lower()] = f.name
     except OSError:
-        return {}
+        pass
+    return out
 
 
 def _named(word: str, exts: list[str]) -> list[str]:
@@ -85,29 +120,51 @@ def _named(word: str, exts: list[str]) -> list[str]:
     return [(word + e).lower() for e in ([""] if "." in word else []) + exts]
 
 
-def _state(folder: Path, name: str, ref: str | None, git: Callable) -> str:
-    """"new", "changed" or "same" since `ref`; "unknown" where git cannot tell."""
+def _state(folder: Path, name: str, start: Start, git: Callable) -> str:
+    """"new" since the work began (known, not guessed), "late" (new since an earlier run of this work), "changed",
+    "same", or "unknown"."""
+    def tree(ref: str | None) -> str | None:
+        return ref if ref and git(folder, "rev-parse", "--verify", "-q", f"{ref}^{{tree}}")[0] == 0 else None
+
+    def has(ref: str) -> bool:
+        return git(folder, "rev-parse", "--verify", "-q", f"{ref}:./{name}")[0] == 0
+
+    ref = tree(start.ref)
+    at = ref or tree("HEAD")
+    if at and has(at):
+        # `git diff` compares as git does (autocrlf, filters): a CRLF `gradlew.bat` committed under autocrlf=false is
+        # unchanged under =true; hash-object would call it changed
+        if git(folder, "diff", "--no-ext-diff", "--quiet", at, "--", name)[0] != 0:
+            return "changed"
+        if start.ref and not ref:                   # it is in HEAD, and since when cannot be read any more
+            return "unknown"
+        if start.earlier:
+            first = tree(start.earlier)
+            return "same" if first and has(first) else "late" if first else "unknown"
+        return "same"
+    if start.folder and start.folder == _real(folder):
+        return "unknown" if name.lower() in start.programs else "new"
     if not ref:
         return "unknown"
-    if git(folder, "rev-parse", "--verify", "-q", f"{ref}:./{name}")[0] != 0:
+    if git(folder, "ls-files", "--error-unmatch", "--", name)[0] == 0:
         return "new"
-    # `git diff` compares as git does (autocrlf, filters): a CRLF `gradlew.bat` committed under autocrlf=false is
-    # unchanged under =true; hash-object would call it changed
-    return "changed" if git(folder, "diff", "--no-ext-diff", "--quiet", ref, "--", name)[0] != 0 else "same"
+    if start.untracked is None or git(folder, "check-ignore", "-q", "--", name)[0] == 0:
+        return "unknown"
+    return "unknown" if git(folder, "rev-parse", "--show-prefix")[1] + name in start.untracked else "new"
 
 
-def look(ran: str, cwd: Path, env: dict[str, str], git: Callable, base: str | None = None, *, skip: bool = True,
+def look(ran: str, cwd: Path, env: dict[str, str], git: Callable, start: Start = Start(), *, skip: bool = True,
          cmd_exe: bool = True) -> Found:
-    """See the module docstring. `git(folder, *args) -> (exit code, output)`; `base`: a commit or tree from when the run
-    began, HEAD without one; `cmd_exe` False: another shell runs the check, only what it starts may look here."""
+    """See the module docstring. `git(folder, *args) -> (exit code, output)`; `cmd_exe` False: another shell runs the
+    check, only what it starts may look here."""
     from .osproc import which
     upper = {k.upper(): v for k, v in env.items()}
     exts = [e for e in (upper.get("PATHEXT") or PATHEXT).split(";") if e]
     cwd = Path(os.path.abspath(cwd))
-    root = os.path.normcase(os.path.realpath(cwd))
+    root = _real(cwd)
 
     def inside(entry: str) -> bool:
-        real = os.path.normcase(os.path.realpath(entry.strip().strip('"') or "."))
+        real = _real(entry.strip().strip('"') or ".")
         return real == root or real.startswith(root.rstrip(os.sep) + os.sep)
 
     path = os.pathsep.join(e for e in (upper.get("PATH") or "").split(os.pathsep) if e.strip() and not inside(e))
@@ -121,27 +178,31 @@ def look(ran: str, cwd: Path, env: dict[str, str], git: Callable, base: str | No
         except OSError:                             # no git here, or ccx holds it: cannot tell
             return -1, ""
 
-    words = commands(ran, cwd) if cmd_exe else []
+    def shown(file: Path) -> str:
+        try:
+            return os.path.relpath(file, cwd)
+        except ValueError:                          # on another drive
+            return str(file)
+
     started: dict[Path, list[str]] = {cwd: []}
-    for word, folder in words:
+    for word, folder in commands(ran, cwd) if cmd_exe else []:
         started.setdefault(folder, []).append(word)
-    label, passed, needed = "", [], False
+    label, passed, needed = [], [], False
     for folder, names in started.items():
         files = _files(folder)
         used = {next((n for n in _named(w, exts) if n in files), ""): w for w in names}
         used.pop("", None)
-        look_at = [f for f in files if f in used or os.path.splitext(f)[1] in PROGRAMS and on_path(os.path.splitext(f)[0])]
-        ref = next((r for r in (base, "HEAD") if r and asked(
-            folder, "rev-parse", "--verify", "-q", f"{r}^{{tree}}")[0] == 0), None) if look_at else None
-        for low in look_at:
-            state = _state(folder, files[low], ref, asked)
-            shown = files[low] if folder == cwd else os.path.relpath(folder / files[low], cwd)
+        for low, name in files.items():
+            if low not in used and not (os.path.splitext(low)[1] in PROGRAMS and on_path(os.path.splitext(low)[0])):
+                continue
+            state = _state(folder, name, start, asked)
             if state == "new" and (low not in used or on_path(used[low])):
-                passed.append(shown)
-            elif low in used:
-                label = label or (shown if state != "same" else "")
-                needed = needed or state in ("same", "changed")
-    # a check that starts a program the project had here (`gradlew build`) cannot do without the current directory
+                passed.append(shown(folder / name))
+                continue
+            needed = needed or low in used
+            if state == "late" or low in used and state != "same":
+                label.append(shown(folder / name))
+    # a check that starts a file of this folder (`gradlew build`) cannot do without the current directory
     if passed and (needed or not skip):
-        return Found(label or passed[0])
-    return Found("" if passed else label, tuple(passed))
+        label, passed = label + passed, []
+    return Found(", ".join(label), tuple(passed))

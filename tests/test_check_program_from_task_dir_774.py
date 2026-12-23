@@ -18,6 +18,7 @@ import pytest
 
 from ccx import check_programs, workspace
 from ccx.assessment import check_status
+from ccx.check_programs import Start
 from ccx.delegate import compact, recap
 from ccx.leadview import clean, receipt_headline, receipt_notes
 
@@ -45,13 +46,13 @@ def repo(tmp_path):
     return r
 
 
-def look(repo, command, env=None, base=None, **kw):
-    return check_programs.look(command, repo, {"PATH": "", **(env or {})}, workspace._git, base, **kw)
+def look(repo, command, env=None, start=Start(), **kw):
+    return check_programs.look(command, repo, {"PATH": "", **(env or {})}, workspace._git, start, **kw)
 
 
 def label(repo, word, env=None, base=None):
     """What is said about a bare name that no program on PATH has."""
-    found = look(repo, word + " arg", env, base)
+    found = look(repo, word + " arg", env, Start(base))
     assert found.skip == ()
     return found.label
 
@@ -97,29 +98,29 @@ def test_the_start_of_the_run_catches_a_program_the_sub_agent_committed(repo, tm
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "undo.json").write_text(json.dumps({"base": git(repo, "rev-parse", "HEAD")}))
-    base = check_programs.base_of(run_dir)
+    base = check_programs.start_of(run_dir).ref
     (repo / "ruff774.cmd").write_text(CMD)
     git(repo, "add", "ruff774.cmd")
     git(repo, "commit", "-q", "-m", "sub-agent commit")
     assert label(repo, "ruff774", base=base) == "ruff774.cmd"          # new since the run began
     assert label(repo, "gradlew774", base=base) == ""                  # was there at the start, unchanged
     assert label(repo, "ruff774") == ""                                # nobody said when: HEAD, which has it
-    assert label(repo, "ruff774", base="0" * 40) == ""                 # that commit is gone: HEAD too
+    assert label(repo, "ruff774", base="0" * 40) == "ruff774.cmd"      # that commit is gone: nobody can tell
 
 
 def test_the_start_of_a_run_that_cannot_be_read_is_none(tmp_path):
-    assert check_programs.base_of(None) is None and check_programs.base_of(tmp_path) is None
+    assert check_programs.start_of(None) == check_programs.start_of(tmp_path) == Start()
     (tmp_path / "undo.json").write_text("[]")
-    assert check_programs.base_of(tmp_path) is None
+    assert check_programs.start_of(tmp_path) == Start()
     (tmp_path / "undo.json").write_text('{"base": "HEAD", "start_tree": "abc"}')      # no commit yet (#1232)
-    assert check_programs.base_of(tmp_path) == "abc"
+    assert check_programs.start_of(tmp_path).ref == "abc"
 
 
 @pytest.mark.parametrize("command, words", [
     ("ruff check .", ["ruff"]), ("a x && b y || c & d | e", ["a", "b", "c", "d", "e"]),
     ("@call build.bat", ["build.bat"]), ("start /wait tool x", ["tool"]), ('"my tool" x', ["my tool"]),
     ("set X=1 && tool", ["set", "tool"]), ("(a & b)", ["a", "b"]), (".\\tool && C:\\x\\y && sub/z", []),
-    ('cmd /s /c "a && b" && c', ["cmd", "a", "b", "c"]), ('python -c "a && b"', ["python"]),
+    ("a>log.txt 2>&1", ["a"]), ('cmd "/c" a', ["cmd"]), ('cmd /s /c "a && b" && c', ["cmd", "a", "b", "c"]), ('python -c "a && b"', ["python"]),
 ])
 def test_the_programs_a_command_starts(tmp_path, command, words):
     assert check_programs.commands(command, tmp_path) == [(w, tmp_path) for w in words]
@@ -143,41 +144,116 @@ def on_path(tmp_path):
     return {"PATH": str(d)}
 
 
-def test_a_new_file_named_like_a_program_on_path_is_passed_over(repo, on_path):
+@pytest.fixture
+def began(repo, tmp_path):
+    """The start of a run as the run writes it: read again after what the test put there."""
+    def start(at=repo, **more):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir(exist_ok=True)
+        workspace.keep_snapshot(run_dir, {**workspace.undo_snapshot(at), **more})
+        return check_programs.start_of(run_dir)
+    return start
+
+
+def test_a_new_file_named_like_a_program_on_path_is_passed_over(repo, on_path, began):
+    start = began()
     (repo / "Tool774.bat").write_text(CMD)
-    assert look(repo, "tool774 check", on_path) == ("", ("Tool774.bat",))
-    assert look(repo, "npm test", on_path) == ("", ("Tool774.bat",))               # what the check starts finds it too
-    assert look(repo, "tool774 && tests", on_path, cmd_exe=False) == ("", ("Tool774.bat",))        # Git Bash
-    assert look(repo, "tool774 check", on_path, skip=False) == ("Tool774.bat", ())     # the switch: only labelled
+    assert look(repo, "tool774 check", on_path, start) == ("", ("Tool774.bat",))
+    assert look(repo, "npm test", on_path, start) == ("", ("Tool774.bat",))        # what the check starts finds it too
+    assert look(repo, "tool774 && tests", on_path, start, cmd_exe=False) == ("", ("Tool774.bat",))        # Git Bash
+    assert look(repo, "tool774 check", on_path, start, skip=False) == ("Tool774.bat", ())    # the switch: only labelled
 
 
-def test_in_a_folder_the_command_moves_to(repo, on_path):
+def test_a_script_the_person_had_there_uncommitted_goes_on_running(repo, on_path, began):
+    """Untracked or git-ignored before the run: git has neither, the run's start names both."""
+    (repo / ".gitignore").write_text("ignored774.cmd\ngradlew774.cmd\n")
+    (repo / "tool774.cmd").write_text(CMD)
+    (repo / "gradlew774.cmd").write_text(CMD)
+    git(repo, "rm", "-q", "--cached", "gradlew774.bat")
+    (repo / "gradlew774.bat").unlink()
+    start = began()
+    assert look(repo, "tool774 test", on_path, start) == ("tool774.cmd", ())
+    assert look(repo, "gradlew774 test", on_path, start) == ("gradlew774.cmd", ())
+    assert look(repo, "pytest -q", on_path, start) == ("", ())                          # and nothing is said beside it
+    # an ignored one that came in during the run is known as new
+    (repo / "gradlew774.cmd").unlink()
+    start = began()
+    (repo / "gradlew774.cmd").write_text(CMD)
+    assert look(repo, "gradlew774 test", on_path, start) == ("", ("gradlew774.cmd",))
+
+
+def test_with_no_word_on_when_an_untracked_file_came_it_is_never_passed_over(repo, on_path):
+    head = git(repo, "rev-parse", "HEAD")
+    (repo / "tool774.cmd").write_text(CMD)
+    for start in (Start(), Start(head), Start("0" * 40)):
+        assert look(repo, "tool774 x", on_path, start) == ("tool774.cmd", ())
+    git(repo, "add", "tool774.cmd")
+    git(repo, "commit", "-q", "-m", "merged")                          # it came in with commits: that is known
+    assert look(repo, "tool774 x", on_path, Start(head)) == ("", ("tool774.cmd",))
+
+
+def test_in_a_folder_the_command_moves_to(repo, on_path, began):
+    (repo / "sub").mkdir()
+    (repo / "sub" / "gradlew774.cmd").write_text(CMD)
+    start = began()
+    (repo / "sub" / "tool774.cmd").write_text(CMD)
+    assert look(repo, "tool774 x", on_path, start) == ("", ())
+    assert look(repo, "cd sub && tool774 x", on_path, start) == ("", (os.path.join("sub", "tool774.cmd"),))
+    assert look(repo, "cd sub && gradlew774 x", on_path, start) == (           # the person's own, there before the run
+        ", ".join(os.path.join("sub", f) for f in ("gradlew774.cmd", "tool774.cmd")), ())
+    (repo / ".gitignore").write_text("tool774.cmd\n")
+    assert look(repo, "cd sub && tool774 x", on_path, start)[1] == ()          # ignored there: nobody noted since when
+
+
+def test_a_folder_on_another_drive_is_named_in_full(repo, on_path, began, monkeypatch):
+    start = began()
     (repo / "sub").mkdir()
     (repo / "sub" / "tool774.cmd").write_text(CMD)
-    assert look(repo, "tool774 x", on_path) == ("", ())
-    assert look(repo, "cd sub && tool774 x", on_path) == ("", (os.path.join("sub", "tool774.cmd"),))
+
+    def other_drive(*a):
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+    monkeypatch.setattr(check_programs.os.path, "relpath", other_drive)
+    assert look(repo, "cd sub && tool774 x", on_path, start) == ("", (str(repo / "sub" / "tool774.cmd"),))
 
 
-def test_a_program_the_project_had_goes_on_running(repo, on_path):
-    assert look(repo, "gradlew774 build", on_path) == ("", ())
+def test_what_an_earlier_run_of_the_same_work_left_is_labelled(repo, on_path, began):
+    """The person committed in between, so the next run has a start of its own that holds the file."""
+    first = git(repo, "rev-parse", "HEAD")
+    (repo / "tool774.cmd").write_text(CMD)
+    git(repo, "add", "tool774.cmd")
+    git(repo, "commit", "-q", "-m", "first run")
+    assert look(repo, "tool774 x", on_path, began()) == ("", ())
+    start = began(chain_start=first)
+    assert look(repo, "tool774 x", on_path, start) == look(repo, "pytest", on_path, start) == ("tool774.cmd", ())
+    assert look(repo, "gradlew774 x", {"PATH": ""}, start) == ("", ())
+
+
+def test_a_program_the_project_had_goes_on_running(repo, on_path, began):
+    start = began()
+    assert look(repo, "gradlew774 build", on_path, start) == ("", ())
     (repo / "gradlew774.bat").write_text(CMD + "rem changed\r\n")
-    assert look(repo, "gradlew774 build", on_path) == ("gradlew774.bat", ())        # it was the one before the run too
+    assert look(repo, "gradlew774 build", on_path, start) == ("gradlew774.bat", ())    # it was the one before the run too
     # and a new file beside it cannot be passed over without breaking the project's own: somebody looks
     (repo / "tool774.cmd").write_text(CMD)
+    assert look(repo, "gradlew774 build", on_path, start) == ("gradlew774.bat, tool774.cmd", ())        # both are named
     git(repo, "checkout", "-q", "gradlew774.bat")
-    assert look(repo, "gradlew774 build", {"PATH": on_path["PATH"]}) == ("tool774.cmd", ())
+    assert look(repo, "gradlew774 build", on_path, start) == ("tool774.cmd", ())
 
 
-def test_a_new_script_nobody_has_on_path_runs_and_is_labelled(repo, on_path):
+def test_a_new_script_nobody_has_on_path_runs_and_is_labelled(repo, on_path, began):
+    start = began()
     (repo / "build774.bat").write_text(CMD)
-    assert look(repo, "build774 all", on_path) == ("build774.bat", ())
+    assert look(repo, "build774 all", on_path, start) == ("build774.bat", ())
+    (repo / "tool774.bat").write_text(CMD)              # the task asked for both: the check still finds its own
+    assert look(repo, "build774 all", on_path, start) == ("build774.bat, tool774.bat", ())
 
 
 def test_another_file_type_counts_only_when_the_command_names_it(repo, on_path):
+    start = Start(git(repo, "rev-parse", "HEAD"), untracked=())
     env = {**on_path, "PATHEXT": ".EXE;.CMD;.PY"}
     (repo / "tool774.py").write_text("")                              # e.g. a task that writes sort.py
-    assert look(repo, "python tool774.py", env) == ("", ())
-    assert look(repo, "tool774 x", env) == ("", ("tool774.py",))
+    assert look(repo, "python tool774.py", env, start) == ("", ())
+    assert look(repo, "tool774 x", env, start) == ("", ("tool774.py",))
 
 
 def test_a_folder_of_the_project_on_path_is_no_program_of_the_machine(repo):
@@ -216,6 +292,28 @@ def test_a_pass_with_either_field_waits_for_a_look(field, value):
     assert check_status(rec) == "failed"
 
 
+@pytest.mark.parametrize("field, value", [("program_from_task_dir", "ruff.cmd"), ("programs_passed_over", ["ruff.cmd"])])
+def test_every_place_that_decides_by_a_check_sees_the_field(field, value, tmp_path):
+    from test_review_skip_clean import CLEAN
+    from ccx import accept, check_baseline, review, stop
+    from ccx.config import Paths
+    plain = {"cmd": "ruff check", "passed": True, "exit": 0, "sensitivity": "sensitive"}
+    told = {**plain, field: value}
+    assert check_baseline.log_fields(told)[field] == value                       # a piece of a merged run keeps it
+    assert stop.stop_check_state({"check": plain}) == "passed"
+    assert "a program from the task directory" in stop.stop_check_state({"check": told})
+    rc = {"skip_when_clean": True, "must_needs_repro": "confirm"}
+    assert review.clean_skip(rc, **CLEAN)[0] == [] and review.clean_skip(rc, **{**CLEAN, "check": told})[0]
+    assert review.repro_for(rc, plain, [], False) == "confirm" and review.repro_for(rc, told, [], False) == "off"
+    why = review.weak_reason(Paths(tmp_path), {}, {"run_id": "r", "check": told})
+    assert why.startswith("weak check: ") and "ruff.cmd" in why
+    # a queue piece: a pass with the program on PATH counts and says so; one that may have run the new file does not
+    said = accept.evidence({"check": told})
+    assert accept.evidence({"check": plain}) == "check passed: ruff check"
+    assert said is None if field == "program_from_task_dir" else "ruff.cmd" in said
+    assert accept.evidence({"check": told, "review": {"verdict": "pass"}}) is not None
+
+
 def test_receipt_carries_the_field_and_says_so_in_words():
     chk = {"cmd": "ruff check", "passed": True, "exit": 0, "program_from_task_dir": "ruff.cmd"}
     rec = {"run_id": "r1", "to": "codex", "tier": "T1", "attempts": [{"model": "m", "effort": "low"}],
@@ -243,14 +341,15 @@ def fake_cmd(monkeypatch, on_path):
     return check, ran
 
 
-def test_the_check_runs_without_the_folder_in_the_search_only_when_it_has_to(repo, fake_cmd):
+def test_the_check_runs_without_the_folder_in_the_search_only_when_it_has_to(repo, fake_cmd, began):
     check, _ = fake_cmd
-    out, var = check("tool774 x", repo)
+    start = began()
+    out, var = check("tool774 x", repo, base=start)
     assert var is None and "programs_passed_over" not in out and "program_from_task_dir" not in out
     (repo / "tool774.cmd").write_text(CMD)
-    out, var = check("tool774 x", repo)
+    out, var = check("tool774 x", repo, base=start)
     assert var == "1" and out["programs_passed_over"] == ["tool774.cmd"] and out["passed"]
-    out, var = check("tool774 x", repo, {VAR: "0"})                # a value the person set is kept, and does it
+    out, var = check("tool774 x", repo, {VAR: "0"}, base=start)                # a value the person set is kept, and does it
     assert var == "0" and "programs_passed_over" not in out
 
 
@@ -267,16 +366,35 @@ def test_the_start_comes_from_the_run_the_caller_or_the_merge(repo, fake_cmd, tm
     run_dir.mkdir()
     (run_dir / "undo.json").write_text(json.dumps({"base": base}))
     assert check("tool774 x", repo, log_dir=run_dir)[1] == "1"
+    # a run that goes on from other work: its own start holds the file, the start of that work does not
+    now = git(repo, "rev-parse", "HEAD")
+    (run_dir / "undo.json").write_text(json.dumps({"base": now}))
+    out, var = check("tool774 x", repo, log_dir=run_dir, base=Start(base, untracked=()))
+    assert var is None and out["program_from_task_dir"] == "tool774.cmd"
 
 
-def test_a_failed_check_says_why_its_own_new_script_was_not_found(repo, fake_cmd):
+def test_a_failed_check_says_that_the_new_file_did_not_run(repo, fake_cmd, began):
     check, ran = fake_cmd
-    for name in ("tool774.cmd", "build774.bat"):
-        (repo / name).write_text(CMD)
-    ran.return_value = subprocess.CompletedProcess([], 1, "", "not recognized")
-    out, var = check("build774 all", repo)
-    assert var == "1" and not out["passed"] and ".\\build774.bat" in out["tail"]
-    assert "tool774.cmd came in during the run" in out["tail"]
+    start = began()
+    (repo / "tool774.cmd").write_text(CMD)
+    ran.return_value = subprocess.CompletedProcess([], 1, "", "no rule")
+    out, var = check("tool774 all", repo, base=start)
+    assert var == "1" and not out["passed"] and "no rule" in out["tail"]
+    assert "tool774.cmd came in during the run" in out["tail"] and ".\\tool774.cmd in --check" in out["tail"]
+
+
+def test_a_run_after_a_commit_of_the_persons_remembers_where_the_work_began(repo, tmp_path):
+    p = SimpleNamespace(runs=tmp_path / "runs")
+    prev = p.runs / "20261223-100000-aaaa"
+    prev.mkdir(parents=True)
+    workspace.keep_snapshot(prev, workspace.undo_snapshot(repo))
+    first = git(repo, "rev-parse", "HEAD")
+    (repo / "tool774.cmd").write_text(CMD)
+    workspace.mark_run_end(prev, repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "by hand")
+    snap = workspace.chain_snapshot(p, {"run_id": prev.name}, repo, prev.name)
+    assert snap["chain_start"] == first and snap["programs"]["names"] == ["gradlew774.bat", "tool774.cmd"]
 
 
 def test_the_piece_and_the_relay_say_when_the_work_began(tmp_path, monkeypatch):
@@ -287,14 +405,14 @@ def test_the_piece_and_the_relay_say_when_the_work_began(tmp_path, monkeypatch):
         (runs / rid / "run.json").write_text(json.dumps({"run_id": rid, **doc}))
         (runs / rid / "undo.json").write_text(json.dumps({"base": rid[-4:]}))
     p = SimpleNamespace(runs=runs)
-    assert accept._run_start(p, {"run": "20261223-110000-bbbb"}) == "aaaa"       # its first run's, not the resume's
+    assert accept._run_start(p, {"run": "20261223-110000-bbbb"}).ref == "aaaa"       # its first run's, not the resume's
     assert accept._run_start(p, {}) is None and accept._run_start(p, {"run": "20261223-120000-cccc"}) is None
     seen = {}
     monkeypatch.setattr(workspace, "run_check", lambda cmd, cwd, **kw: seen.update(kw) or {
         "exit": 0, "seconds": 0.1, "tail": "", "passed": True, "programs_passed_over": ["ruff.cmd"]})
     out = {"check": {"cmd": "ruff", "source": "typed"}, "check_timeout_seconds": 5, "packet": "p", "to": "codex"}
-    relay._run_check(tmp_path, out, "abc")
-    assert seen["base"] == "abc" and out["check_result"]["programs_passed_over"] == ["ruff.cmd"]
+    relay._run_check(tmp_path, out, Start("abc"))
+    assert seen["base"].ref == "abc" and out["check_result"]["programs_passed_over"] == ["ruff.cmd"]
 
 
 @pytest.fixture

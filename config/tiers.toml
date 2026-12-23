@@ -100,7 +100,7 @@ sensitivity = "off"      # experimental: off | warn | escalate; compare passing 
 no_cwd_exe = false       # experimental, Windows: true = a --check never takes a bare program name (git, ruff) from the task
 # directory first: NoDefaultCurrentDirectoryInExePath=1 for the whole process tree under the check (#753). For untrusted
 # repos: a root-level script then needs `\name` (gradlew, make.bat, build.bat). Default false: not measured, see DECISIONS.
-skip_new_programs = true # Windows, 只在 Windows: a program file (.exe .com .bat .cmd) that came in during the run and is
+skip_new_programs = true # Windows: a program file (.exe .com .bat .cmd) that came in during the run and is
 # named like one on PATH is not the one a --check finds: the check then runs as with no_cwd_exe (#774). false = found
 # first, as cmd.exe does, and only labelled. A program the repo already had (gradlew.bat) is not affected.
 # Commands a check written into a plan or by an agent may run (`ccx q add --plan`, `ccx batch`, a piece's own check

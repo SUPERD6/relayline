@@ -263,7 +263,7 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
     "logged out" counts 5 minutes at most.
     Missing files mean Unknown: a keychain or environment login may exist. Presence is not token validity.
     """
-    from ..config import provider_of
+    from ..config import provider_of, provider_ready
     from ..gitpaths import canonical
     if max_age_min is None:
         max_age_min = float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)
@@ -296,8 +296,7 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
         if fresh and login_mtime is not None and login_mtime > float(cached["ts"]):
             fresh = False
         if pv:
-            keys = [str(v)[1:] for v in (pv.get("env") or {}).values() if str(v).startswith("$")]
-            logged = True if all(bool(os.environ.get(k)) for k in keys) else None
+            logged = True if provider_ready(cfg, agent) else None
             source = "provider environment"
         elif ad and ad.login_env and not ad.login_files:
             # a tool that logs in by a variable and has no login file or status command (dsh: DEEPSEEK_API_KEY)

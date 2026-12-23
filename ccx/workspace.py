@@ -810,7 +810,7 @@ def _left_hint(e) -> str:
 
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
-              stop_file: Path | None = None, watch_git: bool = True, base: str | None = None) -> dict:
+              stop_file: Path | None = None, watch_git: bool = True, base=None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
     `broken` (status check_broken) = the command could not test anything, which is not a verdict on the work.
     `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000).
@@ -819,7 +819,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     `watch_git` (#1656): a check that changed the repository's git config says so (`git_config_changed`), and does not
     pass when git would start a program because of it (`git_held`). A run compares by itself, from its own start.
     While the repository is held, whoever caused that, the command is not started and does not pass either.
-    `base` (#774): a commit or tree from before the work, when `log_dir` has no undo.json that says it."""
+    `base` (#774): a commit, tree or check_programs.Start from before the work, when that is not (or is earlier than)
+    what undo.json in `log_dir` says."""
     from . import check_programs, gitconfig
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
@@ -845,9 +846,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     # before the run: a program that deletes itself while the check runs must still be seen (#774)
     planted = check_programs.Found()
     if os.name == "nt" and _env_get(check_env, NO_CWD_EXE_VAR.upper()) is None:
-        planted = check_programs.look(ran, cwd, check_env, _git, check_programs.base_of(log_dir) or base
-                                      or check_env.get("CCX_CHECK_BASE"),
-                                      skip=check_skip_new_programs(cfg), cmd_exe=not bash_required)
+        start, given = check_programs.start_of(log_dir), base or check_env.get("CCX_CHECK_BASE")
+        given = given if isinstance(given, check_programs.Start) else check_programs.Start(given)
+        start = start._replace(earlier=start.earlier or (base and given.ref)) if start.ref else given
+        planted = check_programs.look(ran, cwd, check_env, _git, start, skip=check_skip_new_programs(cfg),
+                                      cmd_exe=not bash_required)
         if planted.skip:
             no_cwd_exe, check_env = True, _no_cwd_exe_env(check_env)
     unresolved = "" if bash else _unresolved_program(ran, cwd, check_env, os.name != "nt")
@@ -874,6 +877,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             if no_cwd_exe and not bash and code != 0:
                 hint = _cwd_exe_hint(ran, cwd, check_env, "[check] no_cwd_exe is on" if not planted.skip else
                                      f"{planted.skip[0]} came in during the run and is named like a program on PATH")
+                if not hint and planted.skip:
+                    hint = (f"ccx: {', '.join(planted.skip[:3])} came in during the run and is named like a program on "
+                            f"PATH: the check ran the one on PATH. If it is meant to run the new file, write "
+                            f".\\{planted.skip[0]} in --check")
                 if hint:
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
             tail = (stdout + stderr)[-tail_chars:]
@@ -1198,6 +1205,9 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
         return None
     _, untracked = _untracked_record(Path(top))
     snap = {"repo": top, "base": base, "head": head, "untracked": untracked}
+    if marks:
+        from .check_programs import programs_in         # #774
+        snap["programs"] = programs_in(cwd)
     if marks and untracked:
         snap["untracked_marks"], snap["taken"] = _untracked_marks(Path(top), untracked), time.time()
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
@@ -1409,6 +1419,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     if not same:
         snap = undo_snapshot(cwd)
         if snap:
+            snap["chain_start"] = inherited.get("chain_start") or git_base(inherited)     # #774
             snap["chain_broken"] = (f"the tree changed after run {prev_id} ended (a commit or an edit): this run's "
                                     "review and undo count from its own start")
             try:

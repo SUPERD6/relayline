@@ -2,10 +2,9 @@
 provider with its key. `ccx run`, `ccx agents`, `ccx doctor` and `ccx setup` ask here, so they never disagree."""
 from __future__ import annotations
 
-import os
 
 from . import tiermodels
-from .config import DELEGATE_AGENTS, paths
+from .config import DELEGATE_AGENTS, paths, provider_ready
 from .agents import find_bin
 
 
@@ -24,8 +23,7 @@ def provider_agents(cfg: dict) -> list[str]:
     """Provider agents (e.g. deepseek) whose key is set and whose CLI is installed."""
     out = []
     for name, pv in (cfg.get("providers") or {}).items():
-        keys = [str(v)[1:] for v in (pv.get("env") or {}).values() if str(v).startswith("$")]
-        if find_bin(pv.get("agent", "claude")) and all(os.environ.get(k) for k in keys):
+        if find_bin(pv.get("agent", "claude")) and provider_ready(cfg, name):
             out.append(name)
     return out
 

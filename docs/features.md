@@ -2042,7 +2042,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 - An agent is a provider when its name is in `[providers.*]`, with an `env` table or without: how it is started, what
   it is given and how its cost and limits are booked follow from that alone (#954). One that says neither in `env` nor
   in `args` (for the `claude` CLI: a `--settings` file) which server and key to use is refused before it starts: write
-  them in its `env` table, or use `--to claude` / `--to codex` if you mean that tool itself.
+  them in its `env` table. On the `codex` CLI the server is chosen by `-c model_provider=...` in `args`, as in
+  `[providers.deepseek-codex]`; without it (or a `CODEX_HOME` of its own in `env`) it is refused too. Or use `--to claude` / `--to codex` if you mean that tool itself.
 - The new lead of `ccx relay continue --launch` gets the same cleanup as a native sub-agent of its CLI, and its
   launch record the same two fields ([relay](relay.md)).
 - `security.env_pass` names variables to pass on anyway: `ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`

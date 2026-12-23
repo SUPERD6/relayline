@@ -676,13 +676,17 @@ def test_the_same_limits_from_claude_itself_are_kept(box):
 
 
 @pytest.mark.parametrize("table", ["[providers.mine]\nargs = []\n", '[providers.mine]\nagent = "codex"\n',
-                                   '[providers.mine]\nargs = ["--verbose"]\nenv = {}\n'])
+                                   '[providers.mine]\nargs = ["--verbose"]\nenv = {}\n',
+                                   # Codex takes the server from its configuration, never from the environment
+                                   '[providers.mine]\nagent = "codex"\nargs = ["-c", "model_reasoning_effort=high"]\n',
+                                   '[providers.mine]\nagent = "codex"\nenv = { MY_KEY = "k", OPENAI_BASE_URL = "u" }\n',
+                                   '[providers.mine]\nagent = "codex"\nargs = ["-c", "model_provider=openai"]\n'])
 def test_a_provider_that_names_no_server_and_key_is_refused_before_it_starts(box, table):
     add_user_config(box, table)
     before = len(box.calls())
     r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read", "x", env=CALLER)
     said = r.stdout + r.stderr
-    assert r.returncode != 0 and "[providers.mine] env" in said and "--to c" in said
+    assert r.returncode != 0 and "[providers.mine]" in said and "--to c" in said
     assert len(box.calls()) == before
 
 
@@ -709,7 +713,7 @@ def test_env_pass_for_a_provider_with_no_env_table(box):
 def test_an_env_table_gives_a_login_the_args_name_back(box):
     """The way to keep `env_key="OPENAI_API_KEY"` working for such a provider: name it in its own env table."""
     add_user_config(box, '[providers.mine]\nagent = "codex"\nenv = { OPENAI_API_KEY = "$OPENAI_API_KEY" }\n'
-                         'args = ["-c", \'model_providers.mine.env_key="OPENAI_API_KEY"\']\n')
+                         'args = ["-c", \'model_provider="mine"\', "-c", \'model_providers.mine.env_key="OPENAI_API_KEY"\']\n')
     r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
                 "--no-escalate", "--no-fallback", "x", env=CALLER)
     assert r.returncode == 0, r.stdout + r.stderr

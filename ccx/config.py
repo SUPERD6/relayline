@@ -466,13 +466,29 @@ def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
                              f"relay continue` started may not have it: name it in security.env_pass")
         env[k] = val
     cli, args = pv.get("agent", "claude"), [str(x) for x in pv.get("args") or []]
-    # #954: a provider is one by its name, with an `env` table or without. Without one it is still told where to go in
-    # its `args`, or nothing is: then it stops here, before a run that could only fail to sign in
-    if not env and not (any(x.split("=")[0] == "--settings" for x in args) if cli == "claude" else args):
+    # #954: a provider is one by its name, with an `env` table or without. What tells its CLI where to go is `env`, or
+    # its `args`; for Codex only `args` do. Nothing says so: it stops here, before a run that is not what its name says
+    if cli == "codex":
+        said = "CODEX_HOME" in env or any(re.match(r"(--config=)?model_provider\s*=(?!\s*[\"']?openai[\"']?\s*$)", x)
+                                          for x in args)
+        how = "args = [\"-c\", 'model_provider=\"...\"', ...] as [providers.deepseek-codex] in config/tiers.toml has it"
+    else:
+        said = env or (any(x.split("=")[0] == "--settings" for x in args) if cli == "claude" else args)
+        how = "env = { ... }"
+    if not said:
         raise ValueError(f"provider {name} does not say which server and key to use: put them in its table, [providers."
-                         f"{name}] env = {{ ... }} in your tiers.toml (docs/features.md), or use --to {cli} if you mean "
-                         f"{cli} itself")
+                         f"{name}] {how}, in your tiers.toml (docs/features.md), or use --to {cli} if you mean {cli} "
+                         "itself")
     return cli, env
+
+
+def provider_ready(cfg: dict, name: str) -> bool:
+    """Does its table say enough to start it, and is its key in the environment?"""
+    try:
+        provider_env(cfg, name)
+        return True
+    except ValueError:
+        return False
 
 
 def next_tier(tier: str) -> str | None:

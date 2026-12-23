@@ -63,19 +63,22 @@ worked in. ccx looks there before the check runs (`ccx/check_programs.py`):
   the program on PATH is found. The receipt's `check` lists the files as `programs_passed_over`. On by default;
   `ccx config set check.skip_new_programs false` goes back to a label only.
 - Any other program the command starts by its bare name from that directory (after `&&`, `call`, `cd sub &&`,
-  `cmd /c` too) runs as before, and is named in `program_from_task_dir` when it is untracked, git-ignored or changed
-  since the run began: a `build.bat` the task asked for, a changed `gradlew.bat`. When the project's own script is what
-  the check starts, the directory has to stay in the search, so a new file named like a program on PATH is labelled then,
-  not passed over.
+  `cmd /c` too) runs as before, and is named in `program_from_task_dir` when it is new or changed since the run began, or
+  nobody can tell: a `build.bat` the task asked for, a changed `gradlew.bat`, a script of yours that is not committed.
+  When the check starts such a script, or one the project had, the directory has to stay in the search, so a new file
+  named like a program on PATH is labelled then, not passed over.
 - `passed` and `exit` say what the command did, but a pass with either field is weak evidence: the headline is
   `UNVERIFIED` until a review by another vendor passed, `[review] mode = auto` asks for one, and the automatic merge
   leaves it to you.
 
 A committed, unchanged file is neither (compared the way git does, so line-ending conversion does not count). "Since the
-run began" is the run's start snapshot; `ccx q accept` compares with the branch before the merge (a piece without a
-worktree: with the start of its first run), `ccx relay` with the commit it started from; without any of them, `HEAD`.
+run began" is the run's start snapshot, with the program files that lay in the task directory then, git-ignored ones too;
+what came in with an earlier run of the same work is labelled. `ccx q accept` compares with the branch before the merge
+(a piece without a worktree: with the start of its first run), `ccx relay` and a pipeline with their own start; without
+any of them, `HEAD`. A file whose age nobody can tell is labelled when the check starts it, never passed over.
 **Not covered:** a program that searches the current directory whatever that variable says; a folder of the project that
-is itself on PATH; programs the check starts in other folders of the project; a folder that is not a git repository
+is itself on PATH; programs the check starts in other folders of the project, or behind `if`, `for` or a
+`%VARIABLE%`; a folder that is not a git repository
 (label only); and what the check's own files do, since a test, a Makefile or an npm script is code the sub-agent may
 have changed. The check answers "does the work pass", not "is the work honest": read the diff
 (`tests/test_check_program_from_task_dir_774.py`).
@@ -210,8 +213,7 @@ have changed. The check answers "does the work pass", not "is the work honest": 
   `tests/test_read_mcp_731.py` pins the argv.
   The same measurement means `read_ignore_repo_settings = false` with MCP on brings the repo's `.mcp.json` servers back (stdio server = a program the repo author names).
   Write mode with MCP on loads them (all three layers load;
-  the bare `claude -p` result above, and measured with write mode's own argv on 2026-12-01, #751); the run says so in a
-  line before it starts, see [below](#settings-a-repository-brings-itself).
+  the bare `claude -p` result above, not run with write mode's own argv).
   Only Windows and 2.1.316 were measured;
   below 2.1.316 is unverified (whether an older Claude Code errors on or ignores `--setting-sources`, and whether it keeps `.mcp.json` out, was not tested;
   the Claude Code changelog (read 2026-12-01, newest then 2.1.333) records `--setting-sources` defects fixed up to 2.1.314, among them 2.1.314 "a settings file excluded with `--setting-sources` still supplying some settings, such as auto mode rules and saved permission consents" and 2.1.211 nested `.claude/rules/*.md` still loading with project settings excluded, so below 2.1.314 the defects are known;

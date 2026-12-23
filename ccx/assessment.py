@@ -171,8 +171,8 @@ def task_program(check: dict) -> str:
     "" when there is nothing. A passed check with something to say is weak evidence until somebody has looked."""
     ran, passed = check.get("program_from_task_dir"), check.get("programs_passed_over")
     if ran:
-        return (f"check's program {ran} came from the task directory and is new or changed since the run "
-                "began (or the folder is not a git repo): read it before trusting the check")
+        return (f"the check may have run {ran} from the task directory, new or changed since the run began, or nobody "
+                "can tell since when: read it before trusting the check")
     if passed and isinstance(passed, list):
         names = ", ".join(map(str, passed[:3])) + (f" and {len(passed) - 3} more" if len(passed) > 3 else "")
         return (f"the run left {names} in the task directory, named like a program on PATH: the check ran with the one "

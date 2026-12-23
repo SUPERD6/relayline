@@ -56,15 +56,18 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 - 运行开始之后才出现、又和 PATH 上某个程序同名的程序文件（`.exe`、`.com`、`.bat`、`.cmd`）不会被运行：这次验收和它启动的
   一切都带上 `NoDefaultCurrentDirectoryInExePath=1`，找到的是 PATH 上那个。收据的 `check` 用 `programs_passed_over` 列出这些
   文件。默认开；`ccx config set check.skip_new_programs false` 退回只标注。
-- 命令按裸名字从这个目录启动的其他程序（`&&`、`call`、`cd sub &&`、`cmd /c` 后面的也算）照旧运行；未跟踪、被 git 忽略或
-  运行开始后改过的，写进 `program_from_task_dir`：任务要求新建的 `build.bat`、改过的 `gradlew.bat`。验收启动的就是项目自己
-  的脚本时，不能不搜这个目录，所以这时和 PATH 程序同名的新文件只标注、不跳过。
+- 命令按裸名字从这个目录启动的其他程序（`&&`、`call`、`cd sub &&`、`cmd /c` 后面的也算）照旧运行；运行开始后
+  新出现、改过的，或说不清什么时候来的，写进 `program_from_task_dir`：任务要求新建的 `build.bat`、改过的 `gradlew.bat`、你
+  自己还没提交的脚本。验收启动的是这种脚本或项目原有的脚本时，不能不搜这个目录，所以这时和 PATH 程序同名的新文件只标注、
+  不跳过。
 - `passed` 和 `exit` 仍然只说命令的结果，但带这两个字段之一的通过算弱证据：另一家的审查通过之前标题是 `UNVERIFIED`，
   `[review] mode = auto` 会要一次审查，自动合并会留给你。
 
-已提交且没改的文件两样都不算（按 git 的方式比较，换行转换不算改动）。“运行开始”看运行的开始快照；`ccx q accept` 和合并前的
-分支比（没有 worktree 的块：和它第一次运行的开始比），`ccx relay` 和它启动时的提交比；都没有就用 `HEAD`。
-**未覆盖：** 不管这个变量、自己去搜当前目录的程序；项目里本身就在 PATH 上的文件夹；验收在项目别的文件夹里启动的程序；不是 git
+已提交且没改的文件两样都不算（按 git 的方式比较，换行转换不算改动）。“运行开始”看运行的开始快照，里面也记了当时
+任务目录里有哪些程序文件（被 git 忽略的也记）；同一件活前几次运行带进来的只标注。`ccx q accept` 和合并前的分支比（没有
+worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水线各和自己的开始比；都没有就用 `HEAD`。说不清什么时候来的文件，
+验收启动它时标注，从不跳过。
+**未覆盖：** 不管这个变量、自己去搜当前目录的程序；项目里本身就在 PATH 上的文件夹；验收在项目别的文件夹里启动的，或写在 `if`、`for`、`%变量%` 后面的程序；不是 git
 仓库的文件夹（只标注）；以及验收自己的文件做什么，因为测试、Makefile、npm script 都是子 agent 可能改过的代码。验收回答的是
 “活儿过不过”，不是“活儿老不老实”：请看 diff（`tests/test_check_program_from_task_dir_774.py`）。
 
@@ -196,7 +199,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   所以不需要改代码，`tests/test_read_mcp_731.py` 固定了相关 argv。
   同一结果也说明：打开 MCP 时设 `read_ignore_repo_settings = false` 会把仓库 `.mcp.json` 里的服务器带回来（stdio 服务器 = 仓库作者指定的程序）。
   write 模式打开 MCP 时会加载它们（三层设置都加载；
-  上面的裸 `claude -p` 和 2026-12-01 用 write 模式自己的 argv 都实测过，#751）；开工前打印一行会启动什么，[见下](#仓库自带的设置)。
+  依据是上面的裸 `claude -p` 结果，没有用 write 模式自己的 argv 跑）。
   只在 Windows、2.1.316 上测过，低于 2.1.316 没验证（旧版本遇到 `--setting-sources` 是报错还是忽略、是否挡住 `.mcp.json` 都没测；
   Claude Code changelog（2026-12-01 查看，当时最新 2.1.333）记载过 `--setting-sources` 的缺陷并修到 2.1.314：2.1.314 “被 `--setting-sources` 排除的设置文件仍会带进部分设置，如 auto mode 规则和已保存的权限同意”，2.1.211 排除 project 层时嵌套的 `.claude/rules/*.md` 仍会加载，所以低于 2.1.314 有已知缺陷；
   2.1.314 到 2.1.315 有这些修复但没实测；

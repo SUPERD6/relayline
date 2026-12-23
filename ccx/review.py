@@ -973,6 +973,12 @@ def must_needs_repro(rc: dict) -> str:
     return v if v in ("downgrade", "confirm") else "off"
 
 
+def repro_for(rc: dict, check: dict, edited, self_checked) -> str:
+    """must_needs_repro for this run: "off" where ccx's own check is no strong evidence."""
+    strong = check.get("passed") and not check.get("weak") and not edited and not self_checked and not task_program(check)
+    return must_needs_repro(rc) if strong else "off"
+
+
 def _musts(v: dict) -> list[str]:
     """The items an "issues" verdict starts a fix round on: every item, tagged [must] or not (untagged problems, a
     "- **[must]**" bullet, a [should] under REVIEW: issues all count, or they would slip past the rule)."""
@@ -1239,8 +1245,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # P1-10: only when ccx's own check passed (the review of a run whose check failed does not count anyway)
     # off where a passed check is weak evidence: edited pre-existing tests, a command that passed wrong work before,
     # or a check on the agent's own tests only (P0-8)
-    repro_mode = (rv.must_needs_repro(rc) if chk.get("passed") and not chk.get("weak") and not edited and not selfc
-                  else "off")
+    repro_mode = rv.repro_for(rc, chk, edited, selfc)
     task, task_unread = find_task(p, req)
     if task_unread:
         task = f"[ccx: {task_unread}]\n\n{task}"

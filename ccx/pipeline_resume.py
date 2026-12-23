@@ -14,7 +14,8 @@ from . import gitconfig, holds, ledger
 from .assessment import task_program
 from .config import Paths
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
-                       _spent, changes, head_of, keep_listing, load, lost, resolve)
+                       _spent, changes, head_of, keep_listing, load, lost, programs_start,
+                       resolve)
 from .pipeline_lock import LOCK_FILE, Busy, _holder, _Lock, _who  # noqa: F401  (moved there, #1589)
 
 
@@ -65,7 +66,7 @@ def _shape(rs: dict) -> str:
         ("checking", rs.get("checking") is None or rid(rs["checking"])),
         ("docs", isinstance(rs["docs"].get("runs"), list) and tree(rs["docs"].get("start")) and all(
             isinstance(r, list) and len(r) == 2 and tree(r[0]) and tree(r[1]) for r in rs["docs"]["runs"])),
-        ("tree", tree(rs.get("tree"))),
+        ("tree", tree(rs.get("tree")) and tree(rs.get("began"))),
         ("spans", isinstance(rs.get("spans", {}), dict) and all(   # trees become git arguments (#1265)
             isinstance(k, str) and isinstance(v, list) and all(
                 isinstance(x, dict) and rid(x.get("run")) and tree(x.get("from")) and tree(x.get("to")) for x in v)
@@ -594,7 +595,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         out.pop("for_the_person", None)           # looked at by now, or asked again
         # #1656: what a held stage left may be half done: it goes on first, and the check after it says how that is
         if (changed or changed is None) and out.get("check") and not held_open:
-            chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE, base=rs.get("tree"))
+            chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE, base=programs_start(rs))
             said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
                     "broken" if chk.get("broken") else "failed")
             entry["check"] = said
