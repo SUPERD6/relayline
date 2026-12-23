@@ -313,6 +313,24 @@ def _stale(f: Path, began: float) -> bool:
     return not isinstance(ts, (int, float)) or ts < began
 
 
+def _before(p: Paths, rs: dict, name: str) -> tuple[str | None, list[str]]:
+    """(the last run of stage `name` that did reach its AI, or None; the later ones that never did, #1715): one kept
+    from starting (`ccx held`, a stop) is no run to continue, and whatever changed meanwhile is not its work."""
+    rid, idle = rs["runs"].get(name), []
+    while rid and rid not in idle:
+        try:
+            rec = _record(p, rid)
+        except (OSError, ValueError):
+            break
+        if (rec.get("pipeline") or {}).get("stage") != name:       # what it continued: another stage's session
+            return None, idle
+        if rec.get("state") == "running" or not ledger.never_sent(rec):
+            break
+        idle.append(rid)
+        rid = rec.get("resumed_from")
+    return rid, idle
+
+
 def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
     """Before going on: the run a cut-off ccx was in (found by its pipeline field, closed by the sweep) becomes that
     stage's run, and what each unsettled run spent is read from its record now, so nothing is counted twice or left
@@ -338,7 +356,8 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
             # judged rather than continued: a run that ended on its own. Not one its cap stopped: that goes on in its
             # session once the cap allows, at the first resume that raises it (#1256)
             capped = rec.get("kind") == "max_usd" or bool(rec.get("max_usd"))
-            if rec.get("state") not in (None, "running") and rec.get("kind") not in CUT_KINDS and not capped:
+            if (rec.get("state") not in (None, "running") and rec.get("kind") not in CUT_KINDS and not capped
+                    and not ledger.never_sent(rec)):
                 rs.setdefault("judge", {})[cut["stage"]] = cut.get("continues")
         rs["running"] = None
     for rid, name in list(rs["unsettled"].items()):
@@ -363,6 +382,14 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
                                   **({"missing_cost_n": unknown} if unknown else {})})
             gitconfig.note(out["stages"][-1], rec.get("git_config_changed"), rec.get("git_held"))
     runs = rs["docs"]["runs"]
+    for name in rs["runs"]:
+        if name in rs["done"] or not (idle := _before(p, rs, name)[1]):
+            continue
+        for x in (rs.get("spans") or {}).get(name) or []:
+            if x["run"] in idle and not x.get("to"):
+                x["to"] = x.get("from")                # #1715: it left the files as they were
+        if name == "docs" and runs and runs[-1][1] is None:
+            runs[-1][1] = runs[-1][0]
     if runs and runs[-1][1] is None and rs["runs"].get("docs") and "docs" not in rs["done"]:
         runs[-1][1] = full_tree(cwd)
         keep_listing(p.state / "ways" / out["pipeline"], cwd, runs[-1][1])
@@ -617,4 +644,10 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         for k in ("state", "stopped_at", "why", "headline", "summary", "next", "resume", "undo", "resets_at",
                   "undo_unclear", "unverified", "max_usd_reached"):
             out.pop(k, None)
+        if at in rs["runs"] and at not in rs["done"]:
+            started, idle = _before(p, rs, at)
+            if idle and started:
+                rs["runs"][at] = started
+            elif idle:                       # #1715: the stage starts with its own text (a fix with the findings)
+                del rs["runs"][at]
         return _drive(p, cfg, out, rs, folder, cap, runner)
