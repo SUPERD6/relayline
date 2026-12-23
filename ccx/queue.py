@@ -31,8 +31,6 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN, localcontext
 from pathlib import Path
 
-from .printed import _is_run_id
-
 MAX_DEPTH = 3
 SPLIT = "SPLIT"
 TERMINAL = ("done", "failed", "unverified")  # execution ended; only accepted() can release dependencies
@@ -265,7 +263,7 @@ def _append(root: Path, ev: dict) -> None:
 
 def _append_many(root: Path, events, check=None) -> None:
     """One write and sync while the caller owns the queue lock, even for a batch of verdicts."""
-    # A worker launched by filename can import this file as top-level "queue". Keep relative imports local.
+    # Local, as every relative import in this file: a worker launched by filename imports it as top-level "queue".
     from .memory import append_separator
     lines = "".join(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n" for ev in events)
     # open_append would write a separator before the final ownership check. Keep it in this single write.
@@ -615,6 +613,7 @@ def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
 def note_resume(p, parent: str, child: str, *, publish=None) -> None:
     """Publish a queue resume and its parent link together, or backfill a confirmed older link."""
     from . import ledger
+    from .printed import _is_run_id
 
     if not _is_run_id(parent) or not _is_run_id(child):
         raise ValueError("cannot record an invalid resume identifier")
@@ -633,6 +632,7 @@ def note_resume(p, parent: str, child: str, *, publish=None) -> None:
 def decision_lock(p, root: Path, runs):
     """Take verdict locks in a fixed order, then the queue lock, for the last read and write only."""
     from . import ledger
+    from .printed import _is_run_id
 
     def check():
         if not held():
@@ -723,6 +723,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
 
     def lost_resume(first, ids):
         """Links can stop a decision, never supply a verdict or establish a target on their own."""
+        from .printed import _is_run_id
         linked = set()
         for parent in sorted(ids):
             if not _is_run_id(parent):

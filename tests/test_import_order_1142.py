@@ -45,6 +45,10 @@ class TestImportOrder(unittest.TestCase):
         # repair() imports ccx.agents.codex inside the function; that must work with nothing imported before it
         self.check(REPAIR)
 
+    def test_the_queue_loads_under_the_name_of_the_standard_one(self):
+        # a worker started by filename (archive_worker.py) has ccx/ first on its path: `import queue` there is this file
+        self.check("import sys\nsys.path.insert(0, 'ccx')\nimport queue\nassert hasattr(queue, 'MAX_DEPTH')")
+
 
 if __name__ == "__main__":
     unittest.main()
