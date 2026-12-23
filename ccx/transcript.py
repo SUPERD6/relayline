@@ -20,10 +20,11 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from .runners import git_exe
 from .config import loads_deep_safe
+from .osproc import git_exe
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
+_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 _SECRET = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
     r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{6,}"
@@ -31,6 +32,10 @@ _SECRET = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*))")
+_ADDED_BLOCKS = re.compile(
+    r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
+    re.S | re.I,
+)
 _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instructions>", "<permissions",
              "<command-name>", "<local-command", "<system-reminder>", "Caveat:")
 

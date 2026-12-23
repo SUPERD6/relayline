@@ -15,7 +15,7 @@ from unittest import mock
 
 from test_ccx import Env, ROOT
 from ccx import (archive_worker, board, cli, context, delegate, hookbudget, hooktimeout, learn, memory, memsuggest,
-                 project, projects, queue, relay_hint, startup_maintenance, ui, wake)
+                 needsyou, project, projects, queue, relay_hint, startup_maintenance, wake)
 from ccx import commands
 from ccx.ability import _lock
 from ccx.commands import memory as cmd_memory
@@ -175,7 +175,7 @@ class TestWhatIsRecorded(Hooks):
         for step, target, name, kind in (
                 ("memory suggestions", memsuggest, "ranked", "RuntimeError"),
                 ("work queue", queue, "unfinished_line", "RuntimeError"),
-                ("waiting items", ui, "waiting", "RuntimeError"),
+                ("waiting items", needsyou, "waiting", "RuntimeError"),
                 ("project catalog", projects, "load", "RuntimeError"),
                 ("unfinished tasks", cmd_memory, "data_dir", "SystemExit"),
                 ("implicit verdicts", delegate, "soft_verdicts", "RuntimeError"),

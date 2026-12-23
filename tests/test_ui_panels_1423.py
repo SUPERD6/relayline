@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, ui
+from ccx import config, quotaview, ui
 from test_ui import get
 from test_ui_runs import HeadlessBrowser
 
@@ -140,7 +140,7 @@ def test_bad_samples_count_once_keep_good_windows_and_recover(server):
     bad = ('["rate_limits"]\n{"payload":["rate_limits"]}\n{"rate_limits":\n'
            '{"payload":{"type":"token_count","rate_limits":"bad"}}\n' + line("broken") + line(True))
     f.write_bytes((line(12) + bad + line(53, "secondary")).encode() + b'{"rate_limits":"\xff"}\n')
-    assert [r["used"] for r in ui._codex_rates(ui.Reader(server.p))] == [0.12, 0.53]
+    assert [r["used"] for r in quotaview._codex_rates(ui.Reader(server.p))] == [0.12, 0.53]
     for _ in range(2):
         result = fetch(server)
         assert result["state"] == "ok" and result["data"]["sources"]["codex"] == "ok"
@@ -162,7 +162,7 @@ def test_an_overdrawn_plan_and_a_window_of_another_name_are_readings(server):
     data = fetch(server)["data"]
     assert {(r["vendor"], r["window"], r["used"], r["skipped"]) for r in data["rows"]} == {
         ("codex", "primary", 1.3, 1), ("claude", "seven_day_other", 0.5, 1), ("claude", "five_hour", 1.2, 1)}
-    assert [r["used"] for r in ui._codex_rates(ui.Reader(server.p))] == [1.3]      # the old view says the same
+    assert [r["used"] for r in quotaview._codex_rates(ui.Reader(server.p))] == [1.3]      # the old view says the same
 
 
 def test_panel_window_identifiers_cannot_expose_paths(server):
@@ -205,12 +205,12 @@ def test_expired_quota_files_release_only_their_own_cursors():
     reader = ui.Reader(config.paths())
     f = rollout()
     f.write_text(line(42), encoding="utf-8")
-    assert ui._codex_rates(reader)
+    assert quotaview._codex_rates(reader)
     reader.lines(f, lambda n, _: n + 1, 0)
     assert len(reader._tail) == 2
     old = time.time() - 10 * 86400
     os.utime(f, (old, old))
-    assert ui._codex_rates(reader) == []
+    assert quotaview._codex_rates(reader) == []
     assert list(reader._tail) == [(f, "<lambda>")]
 
 
@@ -362,7 +362,7 @@ def test_wrong_shape_exception_and_placeholders_never_replace_good_data(server, 
     assert good["state"] == "ok"
     with monkeypatch.context() as m:
         read = mock.Mock()
-        m.setattr(ui, "quota_view", read)
+        m.setattr(quotaview, "quota_view", read)
         for value, why in (([{"agent": "codex"}], "bad_shape"),
                            ([{"agent": "codex", "read_error": "/private/name"}], "read_error"),
                            (OSError("/private/name"), "read_error")):

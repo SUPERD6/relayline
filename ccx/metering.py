@@ -123,7 +123,7 @@ def used_tokens_unpriced(attempt: dict) -> bool:
 
 
 # #1124: attempt `kind`s meant for "the service turned the request away, so no model work was done and the cost is
-# 0" (the lead session's call). Read from the code: `runners.classify` looks for keywords in the CLI's own error
+# 0" (the lead session's call). Read from the code: `cliparts.classify` looks for keywords in the CLI's own error
 # text (it does not look at a status code): "quota" (rate or usage limit, 429, exhausted credits) and "auth"
 # (unauthorized, not logged in, api key), and the Claude parser sets "quota" on a rejected rate-limit event. Not in
 # it, so counted unknown when the attempt ran and has no usage (not sure that nothing was done): "model" (also a

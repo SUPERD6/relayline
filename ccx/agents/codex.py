@@ -11,9 +11,9 @@ import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..runners import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, decode_output,
-                       match_hint, usage_dict)
-from . import codex_log
+from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify,
+                        converse, decode_output, match_hint, usage_dict)
+from . import bin_argv, codex_log
 from .base import Adapter, ends_with
 from .modelargs import finder
 
@@ -361,6 +361,7 @@ ADAPTER = Adapter(
     live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
     turn_hook=False, model_args=MODEL_ARGS,
     repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
-    label="Codex", login_files=("auth.json",), login_how=("codex login",),
+    label="Codex", long_wait={"tool_timeout_sec": 660},        # 60 without it (docs, 2026-12-22)
+    login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
 )

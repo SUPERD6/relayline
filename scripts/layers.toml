@@ -2,18 +2,9 @@
 # its own layer and earlier ones. A new module: add one line to a layer. A name with no file yet belongs to an open pull
 # request and is not an error.
 
-# Wrong-way imports that existed on 2026-12-22 (#1589). Do not add one. Once an import is gone the check asks to delete
-# its line; lower the number in tests/test_layers.py by one with it.
+# Wrong-way imports that existed on 2026-12-22 (#1589): 49 then, none now. Do not add one: move the part both sides need
+# to the earlier layer, or have the caller pass it in.
 known = [
-    "agents.now_sessions -> context_share",
-    "config -> agents",
-    "config -> agents.acp",
-    "project -> handoff_receipt",
-    "queue -> accept",
-    "queue -> autonomy",
-    "queue -> verdicts",
-    "user_words -> context_share",
-    "zstdlines -> context_share",
 ]
 
 # An open pull request adds or removes these. Once it is merged, delete the line of one it removed (lower the number in
@@ -71,12 +62,14 @@ tools = [
     "agents.gemini",
     "agents.modelargs",
     "agents.now_sessions",
+    "agents.rollout_codex",
     "agents.sessions_claude",
     "agents.sessions_codex",
     "agents.takeover_claude",
     "agents.agy_transcript",
     "agents.takeover_codex",
     "childenv",
+    "cliparts",
     "credential_guard",
     "deny_marks",
     "ghpriv",
@@ -93,13 +86,13 @@ tools = [
     "rustfold",
     "semantic_cli",
     "sessions",
+    "settings",
     "skillstats",
     "subagents",
     "takeover",
     "tiermodels",
     "transcript",
     "usage",
-    "user_words",
     "worktree_files",
     "zstdlines",
 ]
@@ -115,6 +108,7 @@ records = [
     "grants",
     "handoff_files",
     "handoff_items",
+    "handoff_receipt_store",
     "handoff_store",
     "learn",
     "ledger",
@@ -183,6 +177,7 @@ work = [
     "relay",
     "relay_usage",
     "relaypack",
+    "request",
     "review",
     "review_contract",
     "review_pipeline",
@@ -203,11 +198,13 @@ work = [
     "trial",
     "unfinished",
     "untracked",
+    "user_words",
     "verdicts",
     "verify_list",
     "wake",
     "ways",
     "workspace",
+    "writers",
 ]
 # read-only pages and reports made from the layers before
 views = [
@@ -218,7 +215,10 @@ views = [
     "desk_events",
     "desk_reader",
     "leadcost",
+    "needsyou",
     "now",
+    "pagebuttons",
+    "quotaview",
     "relay_hint",
     "report",
     "tokenflow",

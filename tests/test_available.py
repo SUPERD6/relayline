@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import agents, available, doctor, ledger, quota, quotaprobe      # doctor now: imported later it would keep a fake find_bin
+from ccx import agents, available, cliparts, doctor, ledger, quota, quotaprobe      # doctor now: imported later it would keep a fake find_bin
 from ccx.config import claude_home, codex_home, load_config, paths
 from test_ccx import FAKES, Env
 from vendor_combo import installed
@@ -534,7 +534,7 @@ def test_a_tool_that_does_not_answer_is_unknown_not_logged_out(monkeypatch, asks
 def test_the_version_is_kept_until_the_program_changes(monkeypatch, asks, tmp_path):
     prog = tmp_path / "fake_codex.py"
     prog.write_text("1", encoding="utf-8")
-    monkeypatch.setattr("ccx.runners.find_bin", lambda a: str(prog) if a == "codex" else None)
+    monkeypatch.setattr("ccx.agents.find_bin", lambda a: str(prog) if a == "codex" else None)
     assert row("codex")["installed"]["version"] is None                    # never asked: not guessed
     r = row("codex", ask=True)
     assert r["installed"]["version"] == "1.2.3" and r["installed"]["at"]
@@ -903,13 +903,12 @@ def test_logged_out_without_a_login_file_holds_only_briefly_for_the_other_comman
 def test_an_orphan_that_holds_the_output_open_does_not_hold_up_the_caller(monkeypatch, asks):
     """The started program ends at once and leaves one behind (a .cmd shim, a background helper)."""
     import sys
-    from ccx import runners
-    monkeypatch.setattr(runners, "kill_tree", lambda pid: False)           # as on Windows: the orphan is not found
+    monkeypatch.setattr(cliparts, "kill_tree", lambda pid: False)           # as on Windows: the orphan is not found
     child = "import time; time.sleep(8)"
     code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}]); print('hello', flush=True)"
     began = time.time()
     with pytest.raises(TimeoutError):
-        runners.converse([sys.executable, "-c", code], [], lambda line: False, env=dict(os.environ), timeout=2)
+        cliparts.converse([sys.executable, "-c", code], [], lambda line: False, env=dict(os.environ), timeout=2)
     assert time.time() - began < 7
 
 
@@ -931,21 +930,20 @@ def test_codex_is_not_asked_through_a_model_when_only_the_file_failed(monkeypatc
 
 def test_one_that_never_stops_printing_is_ended(asks):
     import sys
-    from ccx import runners
     began = time.time()
 
     def never(line):
         time.sleep(0.001)
         assert time.time() - began < 8     # without the limit this fails instead of hanging
     with pytest.raises(TimeoutError):
-        runners.converse([sys.executable, "-c", "while True: print('x', flush=True)"], [], never,
+        cliparts.converse([sys.executable, "-c", "while True: print('x', flush=True)"], [], never,
                          env=dict(os.environ), timeout=1)
 
 
 @pytest.mark.parametrize("code, state, setup_says", [(1, "WARN", False), (3, "Unknown", None)])
 def test_doctor_and_setup_read_the_exit_code_alike(monkeypatch, asks, capsys, code, state, setup_says):
     from ccx import setup
-    from ccx.runners import cli_version
+    from ccx.agents import cli_version
     installed(monkeypatch, ("antigravity",))
     monkeypatch.setenv("FAKE_AGY_VERSION", "1.6.2")
     monkeypatch.setenv("FAKE_AGY_LOGIN", str(code))

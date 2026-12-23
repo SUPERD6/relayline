@@ -101,7 +101,7 @@ def _claude_user(content):
 
 
 def _claude(path, f, folders, excluded):
-    from ..context_share import _EDIT_TOOLS
+    from ..transcript import _EDIT_TOOLS
     if path.stem in excluded:
         return
     # The project slug is lossy. Check the first cwd, even in a matching bucket.
@@ -132,13 +132,13 @@ def _claude(path, f, folders, excluded):
 
 
 def _dsh_files(folders):
-    from .. import context_share
+    from .dsh import _dsh_sessions
     for folder in folders:
-        yield from context_share._dsh_sessions(folder)
+        yield from _dsh_sessions(folder)
 
 
 def _dsh(path, f, folders, excluded):
-    from ..context_share import _EDIT_TOOLS
+    from ..transcript import _EDIT_TOOLS
     _, header = next(_records(f))
     sid = header.get("id") or path.parent.name
     if (header["type"] != "session" or not _here(header["cwd"], folders)

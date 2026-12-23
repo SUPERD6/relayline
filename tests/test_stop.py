@@ -5,11 +5,12 @@ import sys
 import time
 
 from _own_procs import end_own
-from test_ccx import FAKES, Env
+from test_ccx import FAKES, Env, held_for_a_moment
 
 from ccx import ledger
 from ccx.config import Paths
-from ccx.runners import Invocation, execute, group_flags, kill_tree, pid_alive
+from ccx.cliparts import Invocation
+from ccx.runners import execute, group_flags, kill_tree, pid_alive
 from ccx.stop import stop
 
 
@@ -57,8 +58,8 @@ class StopEnv(Env):
             try:
                 super().tearDown()
                 return
-            except PermissionError:      # Windows lets go of a dead process's cwd a moment later
-                if i == 19:
+            except OSError as exc:       # Windows lets go of a dead process's cwd a moment later
+                if i == 19 or not held_for_a_moment(exc):
                     raise
                 time.sleep(0.25)
 

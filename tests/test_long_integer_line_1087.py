@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from ccx import archive, board, memory, relay_usage, usage
+from ccx.agents import rollout_codex
 from ccx.agents.claude import parse_claude
 from ccx.agents.codex import parse_codex
 from ccx.agents.dsh import parse_dsh
@@ -118,7 +119,7 @@ class TestUsageFiles(Base):
         self.assertEqual(list(msgs), ["m1"])
 
     def test_codex_rollout_folder_feed(self):
-        folder = usage.RolloutFolder("t1")
+        folder = rollout_codex.RolloutFolder("t1")
         folder.feed('{"type": "turn_context", "n": ' + BIG + "}")
         folder.feed(json.dumps({"type": "turn_context", "payload": {"model": "m1"}}))
         self.assertEqual(folder.model, "m1")
@@ -157,7 +158,7 @@ class TestRunners(Base):
         self.assertEqual(_first_session_id("codex", '{"type": "thread.started", "thread_id": "t1"}'), "t1")
 
     def test_json_from_text_treats_it_as_not_json(self):
-        from ccx.runners import _json_from_text
+        from ccx.cliparts import _json_from_text
         self.assertIsNone(_json_from_text(BIG_LINE))
         self.assertIsNone(_json_from_text("```json\n" + BIG_LINE + "\n```"))
         self.assertIsNone(_json_from_text("answer: " + BIG_LINE + " end"))
@@ -167,7 +168,8 @@ class TestRunners(Base):
     def test_a_run_whose_stdout_has_the_line_goes_on(self):
         """execute reads stdout line by line and asks `_first_session_id` of each: before, the ValueError left the
         loop, `_stop()` killed the child and the exception left `execute`, so the run ended in a crash."""
-        from ccx.runners import Invocation, execute
+        from ccx.cliparts import Invocation
+        from ccx.runners import execute
         script = self.root / "fake_cli.py"
         script.write_text("import sys\nprint('{\"a\": ' + '9' * 5000 + '}')\n"
                           "print('{\"type\": \"thread.started\", \"thread_id\": \"t7\"}')\n"

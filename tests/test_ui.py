@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import context, lang, quotaprobe, ui  # noqa: E402
+from ccx import context, lang, needsyou, quotaprobe, ui  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.workspace import worktree_path  # noqa: E402
@@ -296,7 +296,7 @@ class TestData(Env):
         folder = worktree_path(self.work, "r1", "inside")
         folder.mkdir(parents=True)
         put_run(self.hub, "r1", folder, caller="codex", to="deepseek")
-        self.assertEqual(ui.waiting(self.p), 1)
+        self.assertEqual(needsyou.waiting(self.p), 1)
         data = ui.collect(self.p, quota_wait=False)
         self.assertEqual([x["test"] for x in pieces(data)], [False])
         self.assertEqual([x["test"] for x in data["projects"]], [False])
@@ -534,11 +534,11 @@ class TestLang(Env):
     def test_start_count_leaves_out_evaluation_runs(self):
         p = Paths(self.hub)
         put_run(self.hub, "r-real", self.work)                                      # done, nobody judged it
-        self.assertEqual(ui.waiting(p), 1)
+        self.assertEqual(needsyou.waiting(p), 1)
         put_run(self.hub, "r-eval", self.work, label="eval-7c:r1:memory:1:mem-log:hubmem")
         put_run(self.hub, "r-noab", self.work, route={"no_ab": True})
         put_run(self.hub, "r-probe", self.work, label="quota-probe")
-        self.assertEqual(ui.waiting(p), 1)
+        self.assertEqual(needsyou.waiting(p), 1)
 
     def test_tests_and_evaluations_are_marked_and_left_out(self):
         p = Paths(self.hub)
@@ -551,11 +551,13 @@ class TestLang(Env):
         put_run(self.hub, "r-tmp", scratch / "r", label="fix-review-real")
         put_run(self.hub, "r-trial", self.work / ".ccx" / "f1-trial" / "repo2")
         put_run(self.hub, "r-ab", self.work, label="eval-7c:func:budget:codex")
-        with mock.patch.object(ui, "scratch_roots", return_value=[scratch.resolve()]),                 mock.patch.object(ui, "leads", return_value=[
+        with mock.patch.object(ui, "scratch_roots", return_value=[scratch.resolve()]), \
+                mock.patch.object(needsyou, "scratch_roots", return_value=[scratch.resolve()]), \
+                mock.patch.object(ui, "leads", return_value=[
                     {"agent": "claude", "model": "m", "session": "s1", "cwd": str(scratch / "route-1-x"), "last": 1,
                      "helpers": []},
                     {"agent": "codex", "model": "m", "session": "s2", "cwd": str(self.work), "last": 1, "helpers": []}]):
-            self.assertEqual(ui.waiting(p), 1)                  # the session-start count: real work only
+            self.assertEqual(needsyou.waiting(p), 1)                  # the session-start count: real work only
             d = ui.collect(p, quota_wait=False)
         by = {pc["run_id"]: pc["test"] for pc in pieces(d)}
         self.assertEqual(by, {"r-real": False, "r-two": True, "r-tmp": True, "r-trial": True, "r-ab": True})

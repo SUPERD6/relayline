@@ -14,7 +14,8 @@ from test_ccx import Env  # noqa: E402
 
 from ccx import delegate, leadview, ledger  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.runners import Invocation, execute, wall_now  # noqa: E402
+from ccx.cliparts import Invocation  # noqa: E402
+from ccx.runners import execute, wall_now  # noqa: E402
 
 EVAL = Path(__file__).resolve().parents[1] / "scripts/eval"
 sys.path.insert(0, str(EVAL))
@@ -133,7 +134,8 @@ class TestTimedReview:
         return record
 
     def test_sync_review_is_timed(self, monkeypatch):
-        rec = self.call(monkeypatch, lambda req, p, cfg, record, *a: record.update(review={"verdict": "pass"}))
+        rec = self.call(monkeypatch, lambda req, p, cfg, record, *a, **k: record.update(review={"verdict": "pass"}))
+        assert rec["review"]["verdict"] == "pass"
         assert rec["review"]["background"] is False
         assert when(rec["review"]["started_at"]) <= when(rec["review"]["ended_at"])
 

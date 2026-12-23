@@ -44,7 +44,7 @@ from tasks_r3 import HARD, by_id  # noqa: E402
 
 from ccx import ledger  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.runners import bin_argv  # noqa: E402
+from ccx.agents import bin_argv  # noqa: E402
 
 OUT = ROOT / ".ccx" / "eval" / "r3"
 L5_OUT = ROOT / ".ccx" / "eval" / "l5" / "results.jsonl"

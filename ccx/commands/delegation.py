@@ -16,12 +16,14 @@ from pathlib import Path
 
 from .. import allowlist, grants, holds, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
+from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
-from ..runners import find_bin, git_exe
+from ..agents import find_bin
+from ..runners import git_exe
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
@@ -1020,7 +1022,7 @@ def cmd_send(a) -> int:
     codex = find_bin("codex")
     if not codex:
         raise FileNotFoundError("codex CLI not found")
-    from ..runners import bin_argv
+    from ..agents import bin_argv
     if a.list or not a.thread:
         from ..usage import codex_threads
         unread: list = []
@@ -1308,13 +1310,13 @@ def _cmd_verify(a) -> int:
         return 0
     if not a.run_id:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
-    from .. import queue, verdicts
+    from .. import queuerules, verdicts
     p = paths()
-    with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
-        queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
+    with ledger.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
+        queuerules.check_run_verdict(ledger.load_run(p, a.run_id), p)
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
         record = ledger.load_run(p, a.run_id)
-        more = queue.record_run_verdict(record, p=p) or {}
+        more = queuerules.record_run_verdict(record, p=p) or {}
     try:
         from .. import newmodels
         worse = newmodels.after_verdict(p, record)

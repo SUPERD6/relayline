@@ -59,7 +59,7 @@
      `ccx trial report` 这样要。钩子、路由、A/B 和 relay 记账、判定、`ccx ui` 保持默认的 `False`：`.zst` 文件什么都
      不算，也不起解码器。只解窗口内改过的文件；明文文件旁边的压缩文件从不解；文件名里是 ccx 子运行会话 id 的整个跳过
      （明文文件是逐行过滤的，所以一个文件里还有第二个会话时两边会不同）。
-   - 两种文件用同一套折叠（`usage.RolloutFolder`）：每条用量带上它上面那条 `session_meta` 的会话和父会话（一个 rollout
+   - 两种文件用同一套折叠（`agents.rollout_codex.RolloutFolder`）：每条用量带上它上面那条 `session_meta` 的会话和父会话（一个 rollout
      可以有两条）；按时间和排除会话过滤放在折叠之后，所以一份缓存服务所有窗口。没有 `session_meta`（`no_meta`）或记录
      形状不对（`bad_record`）的压缩文件算没读。
    - 缓存：`<hub>/ccx/codex-zst-usage/<sessions/ 下相对路径的 sha1>.json`，路径、文件修改时间和大小、折叠版本、上限版本
@@ -76,9 +76,9 @@
      记为 `unmeasured`。要解的超过 20 个文件或 200 MB 时在 stderr 说一声。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
-     （`runners.kill_tree`）。
+     （`osproc.kill_tree`）。
    - 路线 1，Python >= 3.14 且有 `compression.zstd`：一次一个文件，用 `ZstdFile.readline(limit)`。路线 2，任何带 zlib zstd
-     的 Node（>= 22.15，找法同 `context_share._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
+     的 Node（>= 22.15，找法同 `zstdlines._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
      `@@end <i> ...`），所以行里无论写什么都不会被当成协议。`decoder_available()` 不起任何进程；
      `CCX_ZSTD_DECODER=none` 让它回答“没有”。
    - 两条路线都把多个 frame 算同一个文件、只按 `\n` 切行、留下带 needle 的行，再在 Python 里过滤

@@ -7,7 +7,8 @@ import sys
 
 import pytest
 
-from ccx.config import Paths, load_config, set_setting
+from ccx.config import Paths, load_config
+from ccx.settings import set_setting
 from ccx.lead_slim import guidance_for, small_guidance
 from ccx.sync import claude_memory_block, lead_memory_block
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import delegate, ledger, project, runners, workbench_stream as ws
+from ccx import cliparts, delegate, ledger, project, runners, workbench_stream as ws
 from ccx.config import Paths
 from test_ccx import FAKES, Env
 from test_workbench_stream import STATIC, _get_json, _running_ui
@@ -249,7 +249,7 @@ def test_the_events_file_is_complete_whatever_happened_while_it_ran(tmp_path, fa
 
 
 def test_a_failing_listener_does_not_stop_the_run(tmp_path):
-    inv = runners.Invocation(argv=[sys.executable, "-c", "print('a'); print('b')"], stdin="", cwd=tmp_path)
+    inv = cliparts.Invocation(argv=[sys.executable, "-c", "print('a'); print('b')"], stdin="", cwd=tmp_path)
     heard = []
 
     def on_line(line):

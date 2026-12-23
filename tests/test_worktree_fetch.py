@@ -14,7 +14,7 @@ from test_stop import StopEnv, wait_for
 
 from ccx import workspace
 from ccx.config import load_config, worktree_fetch, worktree_fetch_timeout
-from ccx.runners import group_flags, kill_tree, pid_alive
+from ccx.runners import group_flags, kill_tree, proc_start
 from _argv_names import bare
 
 
@@ -286,8 +286,10 @@ class TestWorktreeFetch(UpstreamRepo):
             for name in ("ssh.pid", "child.pid"):
                 f = self.launch / name
                 self.assertTrue(f.is_file(), name + " was never started")
-                self.assertTrue(wait_for(lambda: not pid_alive(int(f.read_text(encoding="utf-8"))), 5),
-                                name + " survived the fetch timeout")
+                pid = int(f.read_text(encoding="utf-8"))
+                # by its number and its start: another process may have the number by now (#1792)
+                self.assertTrue(wait_for(lambda: not noted(f), 5),
+                                f"{name} survived the fetch timeout: {pid}, {proc_start(pid)}")
         finally:
             for name in ("ssh.pid", "child.pid"):
                 for pid in noted(self.launch / name):

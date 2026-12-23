@@ -13,7 +13,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b3_capture as B  # noqa: E402
 
-import ccx.runners  # noqa: E402,F401  (ccx.agents.claude and ccx.runners import each other: enter as the product does)
 from ccx.agents.claude import without_repo_sources  # noqa: E402
 from ccx.delegate import repo_settings_state  # noqa: E402
 

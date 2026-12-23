@@ -8,7 +8,6 @@ from pathlib import Path
 
 from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq,
                queuerules, unfinished, verdicts, workspace)
-from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
 from .grantcheck import _items, _metadata, _record, _source, _tree
@@ -311,10 +310,10 @@ def _consume(p, gid, op, act, *, prepared=None, check=None, blocked=None):
 def _verify(p, gid, op):
     def act(args, live):
         result = verdicts.verify_locked(p, **args)
-        return {**result, **(wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True, p=p) or {})}, 0
+        return {**result, **(queuerules.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True, p=p) or {})}, 0
 
-    wq.check_run_verdict(ledger.load_run(p, op["payload"]["run_id"]), p)
-    with verdicts.verdict_lock(p, op["payload"]["run_id"], required=True):
+    queuerules.check_run_verdict(ledger.load_run(p, op["payload"]["run_id"]), p)
+    with ledger.verdict_lock(p, op["payload"]["run_id"], required=True):
         result = _consume(p, gid, op, act)
     from .ability import after_verdict
     after_verdict(p)
@@ -433,7 +432,7 @@ def _queue(p, gid, op):
     with ExitStack() as judging, ExitStack() as held:
         for rid in sorted(set(runs.values())):      # the order of queue.decision_lock: verdicts first, then the queue
             try:
-                judging.enter_context(verdicts.verdict_lock(p, rid, required=True))
+                judging.enter_context(ledger.verdict_lock(p, rid, required=True))
             except oslock.Unlockable as exc:
                 raise grants.Refused("lock", detail=f"cannot lock the verdict of run {rid}: {exc}. Nothing was "
                                                     "written and the grant was not used") from exc
@@ -459,7 +458,7 @@ def _queue(p, gid, op):
             _judge_then_queue(p, root, raw, {i: runs.get(i) for i in payload["ids"]}, payload["ok"], notes, updates)
             judging.close()
             # no nested queue locks, including parent/dependency updates
-            return workqueue.finish_done(root, payload["ids"], loose), 0
+            return queuerules.finish_done(root, payload["ids"], loose), 0
 
         return _consume(p, gid, op, act, prepared=prepared, check=check)
 

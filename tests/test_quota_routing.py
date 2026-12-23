@@ -704,7 +704,7 @@ class TestQuotaRouting(Env):
         from ccx.cli import parse
         from ccx.commands.delegation import _route
         for found in (None, str(FAKES / "fake_codex.py")):
-            with self.subTest(installed=bool(found)), mock.patch("ccx.runners.find_bin", return_value=found):
+            with self.subTest(installed=bool(found)), mock.patch("ccx.agents.find_bin", return_value=found):
                 args = parse(["route", "--b", "4", "--to", "codex", "Fix a parser"])
                 with mock.patch("ccx.agents.time.time", return_value=self.now):
                     before = _route(args)

@@ -15,10 +15,11 @@ from pathlib import Path
 import pytest
 from test_adapters import AdapterEnv
 
-from ccx import quota, ui
+from ccx import needsyou, quota, ui
 from ccx.agents.antigravity import parse_antigravity
 from ccx.quota_signals import parse_reset_time
-from ccx.runners import Invocation, classify, execute
+from ccx.cliparts import Invocation, classify
+from ccx.runners import execute
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 22, 10, 0, tzinfo=UTC).timestamp()
@@ -160,7 +161,7 @@ class TestRun(AdapterEnv):
                 self.assertIn("free space", self.out["hint"])
                 self.assertNotIn("sandbox", self.out["hint"])          # not Codex's Windows advice
                 self.assertIn("disk quota, is full", self.out["needs_lead"])
-                card = ui._act(self.rec(self.out["run_id"]), None, time.time(), None)
+                card = needsyou._act(self.rec(self.out["run_id"]), None, time.time(), None)
                 self.assertEqual(card["why"][0], "w_env_disk")
                 strings = json.loads((Path(ui.__file__).parent / "ui_static" / "strings.json").read_text("utf-8"))
                 self.assertTrue(all("{err}" in strings[lang]["w_env_disk"] for lang in ("zh", "en")))

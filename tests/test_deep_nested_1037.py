@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 from test_ccx import FAKES, Env
 
-from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
 from ccx import credential_guard, ledger, quota, recover
 from ccx.agents import sessions_claude
 from ccx.config import Paths

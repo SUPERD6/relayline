@@ -20,7 +20,7 @@ from typing import Iterator
 
 from . import zstdlines
 from .agents.codex_log import SESSION_MARKS
-from .usage import RolloutFolder
+from .agents.rollout_codex import RolloutFolder
 
 FOLD_VERSION = 4          # v3 took usage it could not read for 0 (#1564)
 LIMITS_VERSION = 1        # a limit in zstdlines.Limits changed: a file that was too big or too slow is tried again
@@ -171,7 +171,7 @@ def _say(text: str) -> None:
 def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dict]]:
     """(file, record) for every file, remembered ones first. A record is {status, why, events, quota}, with `gaps`
     ([session, parent, RolloutFolder.gaps]) when some usage in it cannot be read; status "ok" means the file was read in
-    full, "partial" that what is in it may be missing something, "fail" that nothing was read. Rows are as usage.RolloutFolder makes them, not yet filtered by time or by excluded sessions."""
+    full, "partial" that what is in it may be missing something, "fail" that nothing was read. Rows are as RolloutFolder makes them, not yet filtered by time or by excluded sessions."""
     global _decoded, _unusable, _cached
     todo: list[tuple[Path, tuple, list | None, Path | None]] = []
     for f in files:

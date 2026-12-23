@@ -18,11 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import b3_capture as B  # noqa: E402
-from ccx import agents, cli, delegate, desk_events, holds, leadview, ledger, repofiles, ui  # noqa: E402
+from ccx import agents, cli, delegate, desk_events, holds, leadview, ledger, needsyou, repofiles  # noqa: E402
 from ccx.agents.codex import codex_invocation, without_repo_settings  # noqa: E402
 from ccx.commands import held  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.runners import Outcome  # noqa: E402
+from ccx.cliparts import Outcome  # noqa: E402
 
 HOOKS = json.dumps({"demo": {"SessionStart": [{"type": "command", "command": "sh ./tools/hello.sh --quiet"}]}})
 CLAUDE = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo bye"}]}]}})
@@ -123,7 +123,7 @@ def test_what_the_person_is_shown(repo, monkeypatch):
         assert str(repo / ".agents" / "hooks.json") in lines[2]
         assert delegate.human_summary(rec, said) == lines
         assert leadview.with_headline(said)["headline"] == leadview.record_headline(rec) == "WAITING_FOR_YOU"
-        assert ui._act({"run_id": "r1", **rec}, None, 0, None)["why"] == ["w_look", {"s": "\n".join(lines)}]
+        assert needsyou._act({"run_id": "r1", **rec}, None, 0, None)["why"] == ["w_look", {"s": "\n".join(lines)}]
         line = next(x.strip() for x in lines if "--ok" in x)
         assert line.endswith(" --lang zh") == (lang is None and first.startswith("等"))     # else ui.lang says it
     write(Path(os.environ["CCX_HUB"]), "ccx/tiers.toml", "")

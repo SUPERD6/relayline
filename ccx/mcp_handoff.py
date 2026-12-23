@@ -136,14 +136,19 @@ class Endpoint:
     def job(self, name, args, cancel):
         """Its text goes out once and as it is written (no copy in structuredContent, no \\u escapes): the calling AI
         reads every character of it."""
+        began = time.monotonic()
+
+        def failed(text, started):                         # did the job of this request start? A question of ccx_run alone
+            return {"error": text} | ({"started": started} if name == "ccx_run" else {})
         try:
             data, error = self.jobs.call(name, args, cancel), False
         except Rejected as exc:
-            data, error = {"error": str(exc)}, True
+            data, error = failed(str(exc), getattr(exc, "started", None) or self.jobs.may_run(args)), True
         except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
-            data, error = {"error": f"ccx could not do this ({type(exc).__name__})"}, True
-        return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}],
-                "isError": error}
+            data, error = failed(f"ccx could not do this ({type(exc).__name__})", "unknown"), True
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        self.jobs.count(name, args, data, len(text), time.monotonic() - began)
+        return {"content": [{"type": "text", "text": text}], "isError": error}
 
     def handle(self, msg, cancel=None):
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
@@ -328,8 +333,9 @@ def main():
             job.add_argument("--check", action="append", type=named_check, default=[], metavar="NAME=COMMAND",
                              help="An acceptance check jobs may name (repeatable). Only you add commands, never the AI")
             job.add_argument("--max-usd", type=float, default=2.0, help="Spending cap of one job (2)")
-            job.add_argument("--wait-limit", type=int, default=50,
-                             help="Seconds one ccx_show may wait (50): stay under the client's own limit for a tool call")
+            job.add_argument("--wait-limit", type=int,
+                             help="Seconds one ccx_show may wait: stay under the client's own limit for a tool call. "
+                                  "`config` writes 600 for a client known to allow it, else 50")
             job.add_argument("--rules-ok", action="store_true",
                              help="You have read this project's own rules on approval and allow jobs from this connection")
     sub = commands.add_parser("practice", help="Serve the job tools with pretend AIs, to try a program without cost",
@@ -360,7 +366,11 @@ def main():
     try:
         if args.jobs:
             from ccx import winproc
-            from ccx.mcp_jobs import Jobs
+            from ccx.agents import NAMES, get
+            from ccx.mcp_jobs import LONG_WAIT, SHORT_WAIT, Jobs
+            entry = (get(args.actor).long_wait if args.actor in NAMES else None) if args.wait_limit is None else {}
+            if args.wait_limit is None:                   # an entry printed without it keeps the short one
+                args.wait_limit = LONG_WAIT if entry is not None and args.command == "config" else SHORT_WAIT
             if not (0 < args.max_usd < 1000 and 0 <= args.wait_limit <= 3600):
                 raise Rejected("invalid_limits")
             winproc.install()                         # started by a desktop app: no console window per command
@@ -373,7 +383,7 @@ def main():
                 argv += ["--jobs", args.jobs, "--max-usd", str(args.max_usd), "--wait-limit", str(args.wait_limit),
                          *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
                          *(["--rules-ok"] if args.rules_ok else [])]
-            entry = {"command": sys.executable, "args": argv}
+            entry = {"command": sys.executable, "args": argv} | (args.jobs and entry or {})
             if args.jobs and os.environ.get("CCX_HUB"):     # Codex passes on only what the entry names
                 entry["env"] = {"CCX_HUB": os.environ["CCX_HUB"]}
             print(encode({"mcpServers": {"ccx" if args.jobs else "ccx-handoff": entry}}))

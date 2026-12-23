@@ -172,10 +172,10 @@ class TestStopAll(StopEnv):
                 self.assert_blocked()
 
     def test_page_cannot_lift(self):
-        from ccx import ui
+        from ccx import pagebuttons
         for args in (["--lift"], ["--lift", "--yes"], ["--yes", "--lift"], ["--li", "--yes"]):
-            self.assertIsNone(ui._op(["ccx", "stop", *args]))
-        self.assertEqual(ui._op(["ccx", "stop", "20261218-000001-1353"]), "record")
+            self.assertIsNone(pagebuttons._op(["ccx", "stop", *args]))
+        self.assertEqual(pagebuttons._op(["ccx", "stop", "20261218-000001-1353"]), "record")
 
     def test_send_and_board_push_refused(self):
         self.stop_ok("--all")

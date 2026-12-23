@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ccx.runners import _first_session_id  # first: ccx.runners and ccx.agents import each other
+from ccx.runners import _first_session_id
 from ccx.agents.claude import parse_claude
 from ccx.agents.codex import parse_codex
 from ccx.agents.dsh import parse_dsh
@@ -94,7 +94,8 @@ class TestRealRunLoop(unittest.TestCase):
         self.wrapper.write_text(WRAPPER, encoding="utf-8", newline="")
 
     def run_cli(self, agent, fake, args, junk):
-        from ccx.runners import Invocation, execute
+        from ccx.cliparts import Invocation
+        from ccx.runners import execute
         argv = [sys.executable] + ([str(self.wrapper), str(FAKES / fake)] if junk else [str(FAKES / fake)]) + args
         seen = []
         env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}

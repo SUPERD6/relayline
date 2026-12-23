@@ -14,7 +14,7 @@ import pytest
 
 from ccx import relaypack, takeover_run
 from ccx.config import Paths, load_config
-from ccx.runners import Outcome
+from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 
@@ -349,7 +349,7 @@ class TestRun(AdapterEnv):
         site = self.tmp2 / "site"
         site.mkdir()
         (site / "sitecustomize.py").write_text(
-            "import ccx.review as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
+            "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
         self.env["PYTHONPATH"] = os.pathsep.join([str(site), str(FAKES.parents[1])])
 
     def test_nobody_takes_over_when_the_reviewer_is_not_known(self):
@@ -497,7 +497,7 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet"
     from types import SimpleNamespace
     from ccx import plan
     monkeypatch.setenv("CCX_HUB", str(tmp_path))
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "x" if name in ("claude", tool) else None)
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "x" if name in ("claude", tool) else None)
     p = Paths(tmp_path)
     cfg = load_config(p)
     cfg["security"]["allowed_models"] = list(allowed)

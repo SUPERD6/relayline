@@ -10,7 +10,7 @@ from pathlib import Path
 
 if __name__ == "__main__":                                 # run as a file: the package's folder, not ccx/ with its queue.py
     HERE = Path(__file__).resolve().parent
-    sys.path[:] = [str(HERE.parent), *(p for p in sys.path if p != str(HERE))]
+    sys.path[:] = [str(HERE.parent), *(p for p in sys.path if os.path.realpath(p) != str(HERE))]
 from ccx.agents.codex_log import TURN_DONE, TURN_FAILED  # noqa: E402
 
 WORDS = ("partial", "blocked", "failed", "no-quota", "slow", "issues", "issues-stay")

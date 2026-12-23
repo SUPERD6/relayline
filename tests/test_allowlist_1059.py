@@ -10,7 +10,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ccx import allowlist  # noqa: E402
-from ccx.config import Paths, set_setting  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from ccx.settings import set_setting  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 

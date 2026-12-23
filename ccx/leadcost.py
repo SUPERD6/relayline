@@ -271,7 +271,7 @@ DOC_EXT = (".md", ".txt", ".rst", ".adoc", ".json", ".toml", ".yml", ".yaml", ".
 
 def _claude_turns(evs: list[dict]) -> list[dict]:
     """Per assistant reply: usage, model and what it did (edited code / edited docs / read or ran / only talked)."""
-    from .runners import usage_dict
+    from .cliparts import usage_dict
     out: list[dict] = []
     by_id: dict[str, dict] = {}
     for e in evs:

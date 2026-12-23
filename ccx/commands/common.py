@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .. import learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
-from ..config import tier_spec_safe
+from ..tiermodels import tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..pickable import (_agent_of_model, _target, auto_agents, auto_installed,  # noqa: F401

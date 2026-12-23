@@ -38,7 +38,8 @@ from typing import NamedTuple
 from . import ledger, sessionguard
 from .config import Paths, claude_home, load_config
 from .memory import loads_line, log_lines, read_log_text
-from .runners import bin_argv, exe_path, group_flags, kill_tree
+from .agents import bin_argv
+from .runners import exe_path, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
 
 COMMAND_TIMEOUT_S = 30

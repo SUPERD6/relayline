@@ -13,7 +13,8 @@ from test_ccx import read_fake_calls  # noqa: E402
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
 from ccx import autonomy, projects  # noqa: E402
-from ccx.config import paths, set_setting  # noqa: E402
+from ccx.config import paths  # noqa: E402
+from ccx.settings import set_setting  # noqa: E402
 
 RUN = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off")
 

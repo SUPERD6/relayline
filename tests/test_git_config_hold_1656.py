@@ -923,7 +923,7 @@ class TestWhatCounts(Held):
         other = own.with_name("wt ")
         shutil.copytree(own, other)
         for d in ("objects", "refs"):
-            (other / d).mkdir()
+            (other / d).mkdir(exist_ok=True)     # git 2.56 has put refs there itself
         (other / "commondir").unlink()
         (other / "config").write_text("[core]\n\tfsmonitor = ./run-me\n", encoding="utf-8")
         with open(wt / ".git", "w", encoding="utf-8") as f:

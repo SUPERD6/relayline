@@ -88,7 +88,7 @@ class TestFixRound(AdapterEnv):
         site = self.work.parent / "site"
         site.mkdir()
         (site / "sitecustomize.py").write_text(
-            "import ccx.review as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
+            "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
         out, rec = self.go(DS_FIX="blocked", PYTHONPATH=os.pathsep.join([str(site), str(FAKES.parents[1])]))
         self.assertEqual({a["agent"] for a in rec["attempts"]}, {"deepseek"})
         self.assertIn("it is not known who reviewed this job", " ".join(out["rung_why"]["changes"]))

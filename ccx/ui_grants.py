@@ -5,7 +5,7 @@ import argparse
 import threading
 import time
 
-from . import grants, ledger, personcheck
+from . import grant_actions, grant_dispatch, grants, ledger, personcheck
 
 START_WAIT_S = 3.0
 
@@ -19,12 +19,14 @@ class _SilentParser(argparse.ArgumentParser):
         raise ValueError("invalid ccx command")
 
 
-def op_for(p, argv) -> dict:
-    """Parse a dashboard command just as the acting process will. Never print argparse help/errors here."""
-    from . import cli, grant_actions, grant_dispatch    # command registration itself imports ui
+def op_for(p, argv, parse) -> dict:
+    """Parse a dashboard command just as the acting process will: `parse` is the command line's own (cli.parse), handed
+    over by who starts the page. Never print argparse help/errors here."""
+    if parse is None:
+        raise ValueError("this page was started without the command line's parser, so it cannot check a command")
     if not argv or argv[0] != "ccx" or not all(isinstance(word, str) for word in argv):
         raise ValueError("expected a ccx command")
-    a = cli.parse(argv[1:], parser_class=_SilentParser)
+    a = parse(argv[1:], parser_class=_SilentParser)
     if grant_actions._command(a) in grant_dispatch.COMMANDS:
         return grant_dispatch.operation(p, a)
     return grant_actions._operation(p, a)
@@ -36,9 +38,8 @@ def _row(p, gid, wait=grants.LOCK_WAIT_S):
         return grants.read_rows(path)[gid]
 
 
-def draft(p, argv, ttl, *, undo_hash=None):
-    from . import grant_actions  # command registration itself imports ui
-    op = op_for(p, argv)
+def draft(p, argv, ttl, *, parse, undo_hash=None):
+    op = op_for(p, argv, parse)
     preview = {}
     guard = grant_actions.guard(p, preview=preview, undo_hash=undo_hash)
     grant = guard.draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
@@ -61,7 +62,6 @@ class Prompts:
         self.retry_at = 0.0
 
     def approve(self, p, gid, **checks):
-        from . import grant_actions
         if not self.lock.acquire(blocking=False):
             raise grants.Refused("verification_busy")
         try:
@@ -91,10 +91,9 @@ class Prompts:
             self.lock.release()
 
 
-def preview_current(p, gid, argv, expected_hash):
+def preview_current(p, gid, argv, expected_hash, parse):
     """Recheck a draft for manual copying. Never approve, consume or create a grant here."""
-    from . import grant_actions, grant_dispatch
-    op = op_for(p, argv)
+    op = op_for(p, argv, parse)
     if op["executor"] in grant_dispatch.COMMANDS:
         # Use the live reader: drafting a resume can sweep interrupted runs.
         target = grant_dispatch.target(p, op, live=True)

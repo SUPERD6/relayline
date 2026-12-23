@@ -17,16 +17,15 @@ Key invariants:
 """
 from __future__ import annotations
 
-import contextlib
 import hashlib
-import json
 import re
 from pathlib import Path
 from typing import Callable
 
-from . import agents, guardrails, handoff_items, memory, oslock, project, relay_state, wake, workspace
+from . import agents, gitpaths, handoff_items, memory, project, relay_state, wake, workspace
 from .board import MARK
 from .config import Paths
+from .handoff_receipt_store import STORE_NAME, _ensure_safe_paths, _load_store, _locked, _save_store
 
 STATES = ("delivered", "read", "accepted", "blocked")
 ACK_STATES = ("read", "accepted", "blocked")
@@ -34,11 +33,6 @@ HANDOFF_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 RECEIPT_MARKER_RE = re.compile(
     r"<!--\s*ccx:receipt\s+ref=(\S+)\s+state=(\S+)\s+transfer_lead=false\s*-->"
 )
-STORE_NAME = "handoff.receipts.json"
-LOCK_NAME = "handoff.receipts.lock"
-KEEP_ITEMS = 500
-_LOCK_WAIT_SEC = 3.0
-HOOK_LOCK_WAIT_SEC = 0.2    # session start: skip marking `read` sooner than run past the hook limit (#1502)
 
 
 def auto_wake_enabled(cfg: dict | None) -> bool:
@@ -66,100 +60,14 @@ def _project_wake_key(root: Path, handoff_id: str) -> str:
     return f"handoff-{proj_hash}-{handoff_id}"
 
 
-def _store_path(root: Path) -> Path:
-    return root / ".ccx" / STORE_NAME
-
-
-def _lock_path(root: Path) -> Path:
-    return root / ".ccx" / LOCK_NAME
-
-
-def _ensure_safe_paths(root: Path, *, include_handoffs_dir: bool = False) -> tuple[Path, Path]:
-    store = _store_path(root)
-    lock = _lock_path(root)
-    if not guardrails._path_stays_inside(store, root) or not guardrails._path_stays_inside(lock, root):
-        raise ValueError("unsafe symlink or reparse point under .ccx/ for handoff receipt store")
-    if include_handoffs_dir:
-        hdir = root / ".ccx" / "handoffs"
-        if not guardrails._path_stays_inside(hdir, root):
-            raise ValueError("unsafe symlink or reparse point at .ccx/handoffs")
-    return store, lock
-
-
 def _safe_existing_file(root: Path, rel: str) -> tuple[str, bool]:
     """Resolve a stored relative path strictly inside `root`; never return an escaping or symlinked path."""
     if not rel or not isinstance(rel, str):
         return "", True
     candidate = root / rel
-    if not guardrails._path_stays_inside(candidate, root):
+    if not gitpaths._path_stays_inside(candidate, root):
         raise ValueError(f"unsafe stored handoff path {rel!r} escapes project root")
     return str(candidate), not candidate.is_file()
-
-
-@contextlib.contextmanager
-def _locked(root: Path, wait: float = _LOCK_WAIT_SEC):
-    _, lock_file = _ensure_safe_paths(root)
-    fh = None
-    try:
-        fh = oslock.take(
-            lock_file,
-            wait,
-            lambda: ValueError("handoff receipt store is busy; retry"),
-        )
-    except oslock.Unlockable:
-        fh = None
-    try:
-        yield
-    finally:
-        if fh is not None:
-            oslock.let_go(fh)
-
-
-def _load_store(root: Path, *, strict: bool) -> dict:
-    store, _ = _ensure_safe_paths(root)
-    if not store.exists():
-        return {"v": 1, "items": {}}
-    try:
-        raw = json.loads(store.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        if strict:
-            raise ValueError(f"cannot read {STORE_NAME}: {exc}") from None
-        return {"v": 1, "items": {}}
-    if not isinstance(raw, dict) or not isinstance(raw.get("items"), dict):
-        if strict:
-            raise ValueError(f"corrupt {STORE_NAME}: expected JSON object with 'items' dict")
-        return {"v": 1, "items": {}}
-    clean: dict[str, dict] = {}
-    for k, v in raw["items"].items():
-        if not isinstance(k, str) or not isinstance(v, dict):
-            if strict:
-                raise ValueError(f"corrupt {STORE_NAME}: item {k!r} must be a JSON object")
-            continue
-        clean[k] = v
-    return {"v": 1, "items": clean}
-
-
-def _save_store(root: Path, data: dict) -> None:
-    store, _ = _ensure_safe_paths(root)
-    items = data.get("items") or {}
-    if len(items) > KEEP_ITEMS:
-        # Keep unacknowledged handoffs (delivered/read) ahead of old receipts or completed handoffs.
-        active = {
-            k: v for k, v in items.items()
-            if isinstance(v, dict) and v.get("kind") == "handoff" and v.get("state") in ("delivered", "read")
-        }
-        rest = [(k, v) for k, v in items.items() if k not in active]
-        rest.sort(key=lambda kv: str((kv[1] or {}).get("updated_at") or (kv[1] or {}).get("delivered_at") or ""))
-        room = max(0, KEEP_ITEMS - len(active))
-        if room == 0:
-            ordered_active = sorted(
-                active.items(),
-                key=lambda kv: str((kv[1] or {}).get("updated_at") or (kv[1] or {}).get("delivered_at") or ""),
-            )
-            items = dict(ordered_active[-KEEP_ITEMS:])
-        else:
-            items = {**dict(rest[-room:]), **active}
-    relay_state.atomic_json(store, {"v": 1, "items": items})
 
 
 def _supports_wake(target: str) -> bool:
@@ -374,50 +282,10 @@ def deliver(
         }
 
 
-def mark_read_by_filenames(root: Path, reader: str, filenames: list[str], *, wait: float = _LOCK_WAIT_SEC) -> None:
-    """Best-effort hook from `pending_handoff(..., advance=True)`: moves `delivered` -> `read`, never `accepted`."""
-    if not filenames or not reader:
-        return
-    try:
-        root = workspace.canonical(root)
-        if not _store_path(root).exists():
-            return
-        wanted = set(filenames)
-        with _locked(root, wait):
-            store = _load_store(root, strict=False)
-            items = store["items"]
-            changed = False
-            now = relay_state.utc_now()
-            for entry in items.values():
-                if not isinstance(entry, dict):
-                    continue
-                if entry.get("kind") != "handoff":
-                    continue
-                if entry.get("filename") not in wanted:
-                    continue
-                if entry.get("from") == reader:
-                    continue
-                if entry.get("to") not in (reader, "any"):
-                    continue
-                # Strictly `delivered` -> `read`; never downgrade `accepted` or `blocked`.
-                if entry.get("state") != "delivered":
-                    continue
-                entry["state"] = "read"
-                entry["accepted"] = False
-                entry["updated_at"] = now
-                entry.setdefault("history", []).append({"ts": now, "state": "read", "by": reader, "via": "session_start"})
-                changed = True
-            if changed:
-                _save_store(root, store)
-    except Exception as e:  # noqa: BLE001 — receipt tracking must never break session start
-        from . import hooktimeout
-        hooktimeout.note(e, "handoff receipt read")     # a busy lock too: the receipt stays `delivered` (#1509)
-
-
 def _adopt_from_history(root: Path, hid: str) -> dict | None:
     """Allow acknowledging a pre-existing `.ccx/handoffs/<hid>.md` that predates `handoff.receipts.json`."""
     hpath = root / ".ccx" / "handoffs" / f"{hid}.md"
-    if not guardrails._path_stays_inside(hpath, root) or not hpath.is_file():
+    if not gitpaths._path_stays_inside(hpath, root) or not hpath.is_file():
         return None
     try:
         doc = hpath.read_text(encoding="utf-8", errors="replace")
@@ -563,7 +431,7 @@ def acknowledge(
         rel_target = entry.get("file") or ""
         if rel_target:
             target_file = root / rel_target
-            if guardrails._path_stays_inside(target_file, root) and target_file.is_file():
+            if gitpaths._path_stays_inside(target_file, root) and target_file.is_file():
                 try:
                     if RECEIPT_MARKER_RE.search(target_file.read_text(encoding="utf-8", errors="replace")):
                         raise ValueError(f"cannot acknowledge receipt {hid!r}: receipts do not accept follow-up acks")

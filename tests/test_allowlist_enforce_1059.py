@@ -491,7 +491,7 @@ def test_the_structure_check_sees_what_it_should():
         "d = {}\nd.get('x')\ngetattr(d, 'execute')\n": False,
         "def execute(a):\n    return a\nexecute(1)\n": False,                # review_tests / ui: an unrelated name
         "class X:\n    def execute(self):\n        return 1\nX().execute()\n": False,
-        "from .runners import bin_argv\nbin_argv('codex')\n": False,
+        "from .agents import bin_argv\nbin_argv('codex')\n": False,
     }
     for source, hit in hits.items():
         assert _starts_models(ast.parse(source)) is hit, source

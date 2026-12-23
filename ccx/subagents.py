@@ -97,7 +97,7 @@ def claude_children(session: str, cwd: Path, home: Path | None = None, since: fl
     attempt and is left out; a row stamped exactly `since` is kept, and a row with no usable `timestamp` is kept
     (it cannot be shown to be old), the same rules as `reqstats.attempt_lines` (#813)."""
     from .config import claude_home
-    from .runners import usage_dict
+    from .cliparts import usage_dict
     from .transcript import claude_project_dirs
     if since:
         from .usage import _ts

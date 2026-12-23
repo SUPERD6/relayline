@@ -105,7 +105,7 @@ import daily_home as DH  # noqa: E402  (no import of this module: no cycle)
 
 from ccx.agents.codex import CODEX_KEEP, codex_invocation  # noqa: E402
 from ccx.envfail import ENV_MARKERS  # noqa: E402
-from ccx.runners import find_bin  # noqa: E402
+from ccx.agents import find_bin  # noqa: E402
 
 TASKS_FILE = Path(__file__).resolve().parent / "tasks_r5.py"
 TIERS_FILE = ROOT / "config" / "tiers.toml"
@@ -549,7 +549,7 @@ def codex_workspace_tmp_env(repo: Path, work: Path) -> dict:
     TMP/TEMP/TMPDIR in a fresh private directory inside its working directory (writable under Windows'
     unelevated sandbox, where the system %TEMP% is not). Also ignores those directories in `repo`'s local git
     exclude. Shared by prepare() (p4) and strength_runner.py."""
-    from ccx.runners import bin_argv
+    from ccx.agents import bin_argv
     out = {"CCX_EVAL_CODEX_ARGV": json.dumps(bin_argv("codex")),
            "CCX_CODEX_BIN": str(Path(__file__).with_name("codex_tmp.py"))}
     # Local metadata only, shared by this unit's linked worktrees. Even an interrupted launcher's temp

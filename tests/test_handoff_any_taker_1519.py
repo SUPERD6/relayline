@@ -187,7 +187,8 @@ def test_with_the_now_card_on_stdin_is_still_read_once_and_shared(tmp_path, monk
     # #1380 reads the start hook's input for the card too: one read, handed to #1519's check, the notice and the card.
     from ccx import now_hook, takeover
     from ccx.cli import main
-    from ccx.config import paths, set_setting
+    from ccx.config import paths
+    from ccx.settings import set_setting
     repo = work_repo(tmp_path)
     project.init(repo)
     _handoff(repo, "claude", "codex", "## Next\n- written by claude\n")

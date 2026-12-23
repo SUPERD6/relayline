@@ -143,8 +143,8 @@ class TestRunRecord(AdapterEnv):
         out = self.j(*self.ARGS, "--no-fallback", "x", env={"FAKE_STATUS": "quota_real"}, code=2)
         shown = json.loads(self.ccx("show", out["run_id"]).stdout)
         self.assertEqual(shown["quota_stop"]["resets_at"], self.WANT)
-        from ccx import ui
-        act = ui._act(self.rec(out["run_id"]), None, 0, None)
+        from ccx import needsyou
+        act = needsyou._act(self.rec(out["run_id"]), None, 0, None)
         self.assertEqual((act["what"], act["why"][1]["at"]), ("a_quota", self.WANT))
 
     def test_quota_fallback_hint_uses_the_time_in_the_error(self):

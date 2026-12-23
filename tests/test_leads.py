@@ -9,7 +9,6 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ccx import runners  # noqa: E402,F401  (imported first: ccx.agents alone hits an import cycle)
 from ccx import agents  # noqa: E402
 
 

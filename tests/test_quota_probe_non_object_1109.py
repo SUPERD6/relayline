@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
 from ccx import quota, quotaprobe
 from ccx.agents.claude import parse_claude
 from ccx.config import Paths

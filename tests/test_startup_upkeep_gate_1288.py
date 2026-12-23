@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ability, startup_maintenance, ui  # noqa: E402
+from ccx import ability, needsyou, startup_maintenance  # noqa: E402
 from ccx.commands.memory import cmd_mem  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -248,9 +248,9 @@ class TestWhatTheDelayCosts(Env):
         self.age_the_run(13)                                  # now it has passed the line ...
         startup_maintenance.maintain(self.p)                  # ... but the next start is inside the window
         self.assertFalse(self.judged())
-        self.assertEqual(ui.waiting(self.p), 1)               # the start line still counts it, as the review found
+        self.assertEqual(needsyou.waiting(self.p), 1)               # the start line still counts it, as the review found
         old = time.time() - startup_maintenance.UPKEEP_EVERY_S - 5
         os.utime(startup_maintenance.stamp_file(self.p), (old, old))
         startup_maintenance.maintain(self.p)                  # the first start after the window judges it
         self.assertTrue(self.judged())
-        self.assertEqual(ui.waiting(self.p), 0)
+        self.assertEqual(needsyou.waiting(self.p), 0)

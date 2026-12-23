@@ -13,7 +13,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import runners  # noqa: E402,F401  (imported first: ccx.agents alone hits an import cycle)
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.delegate import HOST_AUTH, _child_env  # noqa: E402
 from test_ccx import Env  # noqa: E402

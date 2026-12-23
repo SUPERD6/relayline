@@ -16,7 +16,7 @@ from ccx.agents import acp, antigravity, get, installed, others
 from ccx.commands.common import auto_agents, installed_agents
 from ccx.commands.ways import _candidates
 from ccx.config import load_config, paths
-from ccx.runners import bin_argv, find_bin
+from ccx.agents import bin_argv, find_bin
 
 SLUG = "gemini-4-hydrogen-medium"
 
