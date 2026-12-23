@@ -219,7 +219,10 @@ def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
     go(monkeypatch, "antigravity", "read", repo)
     record, = (Path(os.environ["CCX_HUB"]) / "ccx" / "held").glob("*.json")
     record.write_text("{", encoding="utf-8")
-    words = delegate.compact(go(monkeypatch, "antigravity", "write", repo)[0])["for_the_person"]
+    with pytest.raises(holds.Held) as refused:                       # #1656: it may be about git, so no run is made
+        go(monkeypatch, "antigravity", "write", repo)
+    assert "cannot read" in str(refused.value) and record.name in str(refused.value) and "--ok" in str(refused.value)
+    words = repofiles.for_the_person("antigravity", repo, repofiles.why_not("antigravity", repo, "write"), "en")    # later on
     assert "cannot read a record of its own" in words and record.name in words and "An earlier job" not in words
     asked = io.StringIO()
     assert yes(repo, "--kind", "antigravity", err=asked) == 0 and "hooks.json, starts: sh ./tools/hello.sh" in asked.getvalue()
