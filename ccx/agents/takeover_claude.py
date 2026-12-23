@@ -107,12 +107,71 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
             yield f, f.stem, mtime, size, here[opened]
 
 
+# What runs on by itself, and the end of it. Checked with the real program 2.1.357 and a made-up model (2026-12-23): a
+# command in the background (asked for, or moved there at its time limit), a sub-agent, a monitor or a timer; when it
+# ends, a user record with a `<task-notification>` that has a <status> (or, midway through a turn, an attachment)
+# comes, and the model goes on with nobody asking. A session opened again is told of each that was lost ("stopped").
+_NOTE = re.compile(r"<task-notification>\s*<task-id>([^<]+)</task-id>([\s\S]*?)(?=<summary>|</task-notification>)")
+WAITS = (b'"backgroundTaskId"', b'_launched"', b'"resumedAgentId"', b'"persistent"', b'"scheduledFor"', b'"humanSchedule"')
+
+
+def _runs_on(st: dict, e: dict) -> None:
+    more = e.get("attachment") if isinstance(e.get("attachment"), dict) else {}
+    msg = e.get("message") if isinstance(e.get("message"), dict) else {}
+    uses = [c for c in msg["content"] if isinstance(c, dict) and isinstance(c.get("input"), dict)] \
+        if e.get("type") == "assistant" and isinstance(msg.get("content"), list) else []
+    for c in uses:
+        if c.get("name") in ("ScheduleWakeup", "CronCreate"):
+            st["timer"] = str(c["input"].get("prompt") or "")
+        if c.get("name") == "ScheduleWakeup" and c["input"].get("stop"):
+            tk.over(st, "wakeup")
+        elif c.get("name") == "CronDelete":
+            tk.over(st, str(c["input"].get("id")))
+    if e.get("type") == "user" or more.get("type") == "queued_command":
+        said = more.get("prompt") if more else msg.get("content")
+        said = said if isinstance(said, str) else _text(said)
+        if said.lstrip().startswith("<task-notification>"):
+            for key, head in _NOTE.findall(said):
+                if "<status>" in head:                  # without one it is a monitor's news
+                    tk.over(st, key)
+                if "<status>stopped" not in head and "<status>killed" not in head:
+                    tk.woken(st)
+        elif said and (e.get("isMeta") or more):                   # a timer went off: its prompt comes
+            for key in [k for k, x in st["going"].items() if x.get("again") is False and (
+                    x["prompt"] == said or k == "wakeup" and e.get("wakeupSource"))]:
+                tk.over(st, key)
+                tk.woken(st)
+    got = e.get("toolUseResult")
+    if not isinstance(got, dict):
+        return
+    task = got["task"] if isinstance(got.get("task"), dict) else {}
+    if isinstance(got.get("backgroundTaskId"), str):
+        tk.started(st, got["backgroundTaskId"], "command")
+    elif str(got.get("status")).endswith("_launched"):
+        tk.started(st, str(got.get("agentId") or got.get("taskId")), "agent")
+    elif isinstance(got.get("resumedAgentId"), str):
+        tk.started(st, got["resumedAgentId"], "agent")
+    elif "persistent" in got and isinstance(got.get("taskId"), str):
+        tk.started(st, got["taskId"], "command")
+    elif got.get("scheduledFor"):
+        tk.started(st, "wakeup", "timer", again=False, prompt=st.get("timer"))
+    elif got.get("humanSchedule") and got.get("id"):
+        tk.started(st, str(got["id"]), "timer", again=bool(got.get("recurring")), prompt=st.get("timer"))
+    elif str(got.get("message")).startswith("Successfully "):               # stopped, by TaskStop or KillShell
+        tk.over(st, str(got.get("task_id") or got.get("shell_id")))
+    elif task.get("status") not in (None, "running", "pending"):            # seen to be over, by TaskOutput
+        tk.over(st, str(task.get("task_id")))
+
+
 def state(lines: Iterable[str], st: dict | None = None) -> dict:
     from ..transcript import _user_text
     st = st or tk.blank()
     for line in lines:
         e = tk.parse_line(line)
-        if not isinstance(e, dict) or e.get("isSidechain") or e.get("isMeta") or e.get("isCompactSummary"):
+        if not isinstance(e, dict) or e.get("isSidechain"):
+            continue
+        _runs_on(st, e)
+        if e.get("isMeta") or e.get("isCompactSummary"):
             continue
         msg = e.get("message") if isinstance(e.get("message"), dict) else {}
         content = msg.get("content")
@@ -191,7 +250,7 @@ def _work_line(line: bytes) -> bool:
 
 def read(f: Path, size: int, deadline: float) -> dict:
     with open(f, "rb") as fh:
-        return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline))
+        return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline), WAITS)
 
 
 def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
@@ -203,7 +262,7 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
     st = state(lines)
     if st["begun"]:
         return st, tk.find_on(fh, start, size, (b'"user"',), _prompt) if tk.looks_back(st) else None
-    if not start or st["turn"] in ("done", "interrupted"):
+    if not start or st["turn"] in ("done", "interrupted") and not tk.wakes(st):
         return st, None
     at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
     if at is None:

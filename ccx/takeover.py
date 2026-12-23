@@ -12,8 +12,8 @@ Readers today: `ccx/agents/takeover_claude.py`, `ccx/agents/takeover_codex.py`, 
 
 `ccx mem delta --as <tool>` (the session-start hook) calls `start_line`. When a main session of another
 tool here has a last turn that changed files or ran commands and then either ended on a usage limit or an error, or
-has no finish mark at all, the new lead gets a short notice once, with the read-only command that
-assembles the handoff (`ccx handoff --from-transcript ... --print`). No finish mark is never taken as "stopped": the
+has no finish mark at all (or ended with words while something it had started ran on), the new lead gets a short
+notice once, with the read-only command that assembles the handoff (`ccx handoff --from-transcript ... --print`). No finish mark is never taken as "stopped": the
 old session may still be running (waiting on a long command, a sub-agent or an approval), so that notice says to
 read only and ask first.
 
@@ -85,7 +85,10 @@ class Reader:
                way says "open" with why "cut") | "stopped" (ended on a usage limit or an error)
         work   the turn changed files or ran commands (reading alone is not work)
         files  what it changed, as the tool wrote it (absolute, or from `cwd`);  cwd  the folder it last worked in
-        why    "quota" | "error" when stopped, "cut" (see interrupted)
+        why    "quota" | "error" when stopped, "cut" (see interrupted), "left" (see going)
+        going  what it started that was not seen to end (`started`, `over`): a command in the background, a sub-agent, a
+               timer. When that ends the tool wakes the model, which goes on. So a turn that was "done" is given as
+               "open" with why "left" while something it started itself is among these (`last_turn`)
         ask    the person's last request (raw: the flow redacts it)
         marks  turn boundaries were seen at all (False = the format was not understood: no notice)
         key    what identifies this turn, so the same stop is shown once and a later one again
@@ -287,7 +290,7 @@ def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
             "final": None, "files": [], "dirs": [], "said": [], "ran": [], "past": [], "cwd": "", "base": "",
             "gap": False, "begun": False, "before": None, "unseen": True,
-            "reads": None}      # True: the last turn could change no file; None: not told
+            "going": {}, "reads": None}     # reads: True: the last turn could change no file; None: not told
 
 
 _LEFT = ("ask", "key", "why", "files", "dirs", "said", "ran", "cwd", "base",
@@ -308,6 +311,8 @@ def begin(st: dict, **turn) -> None:
             left, unseen = st["before"], st["unseen"]
     # for ccx/whereabouts.py: what was done since the last turn that was finished
     past = [] if st["turn"] == "done" else [*st["past"], {k: st[k] for k in ("files", "dirs", "ran", "base", "gap")}]
+    for x in st["going"].values():
+        x["now"] = False
     st.update(turn="open", work=False, past=past, ask="", why="", files=[], dirs=[], said=[], ran=[], gap=False,
               begun=True, before=left, unseen=unseen)
     st.update(turn)
@@ -323,12 +328,34 @@ def looks_back(st: dict) -> bool:
     return st["turn"] in ("open", "stopped") and not st["work"] and not st["before"] and st["unseen"]
 
 
-def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callable) -> dict:
+def started(st: dict, key: str, kind: str, wakes: bool = True, **more) -> None:
+    """Note something that runs on by itself: `kind` "command" | "agent" | "timer"; `wakes`: when it ends the model is
+    told and goes on, with nobody asking. `now`: the last turn started it (or woke it again)."""
+    st["going"][key] = {"kind": kind, "wakes": wakes, "now": True, **more}
+
+
+def over(st: dict, key: str) -> None:
+    st["going"].pop(key, None)
+
+
+def woken(st: dict) -> None:
+    """The model was told that something ended, so it goes on: the turn that had ended with words is not over."""
+    if st["turn"] == "done":
+        st.update(turn="open", why="")
+
+
+def wakes(st: dict) -> bool:
+    """The last turn ended with words while something it started runs on that will wake the model."""
+    return st["turn"] == "done" and any(x["now"] and x["wakes"] for x in st["going"].values())
+
+
+def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callable, waits: tuple[bytes, ...] = ()) -> dict:
     """What `Reader.read` returns, for a file of JSON lines. `state(lines)`: a reader's own parsing; `read_end(size)`
     -> (state of the file's last turn, were it `size` bytes long; where the earliest turn begins of those it read,
-    needed only when that state `looks_back`). While it does, the file is read again as if it ended there."""
+    needed only when that state `looks_back`). While it does, the file is read again as if it ended there. `waits`: what
+    a line holds that says something runs on; a finished turn counts as finished when the last TAIL bytes hold none."""
     st = state(tail(fh, size, GLANCE)[1])
-    if settled(st):
+    if settled(st) and not (st["turn"] == "done" and _holds(fh, size, waits)):
         return st
     st, at = read_end(size)
     left, seen, end = st["before"], st, size
@@ -345,7 +372,15 @@ def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callabl
         cut = left["why"] == "cut"                      # maybe the person's own stop: a limit hit later changes nothing
         st.update(left, work=True, marks=st["marks"] or seen["marks"], key=left["key"] or f"@{end}",
                   turn="open" if cut else st["turn"], why="cut" if cut else st["why"] or left["why"])
+    if wakes(st):
+        st.update(turn="open", why="left")
     return st
+
+
+def _holds(fh, size: int, needles: tuple[bytes, ...]) -> bool:
+    fh.seek(max(0, size - TAIL))
+    data = fh.read(min(size, TAIL)) if needles else b""
+    return any(n in data for n in needles)
 
 
 def changed(st: dict, names) -> None:
@@ -898,7 +933,7 @@ def _say(s: _Stop, me: str, others: list[float], p, lang: str, row: bool = False
     params = dict(other=s.tool, ago=_ago(_age(s.st, s.mtime), lang), ask=_quote(s.st["ask"]) or "?", cmd=cmd,
                   note=_note(s, others, p, lang),
                   why=say(f"takeover_why_{why or 'error'}", p, lang=lang) if stopped else "",
-                  maybe="" if stopped else say("takeover_open_maybe" + (f"_{why}" if why in ("quota", "cut") else ""),
+                  maybe="" if stopped else say("takeover_open_maybe" + (f"_{why}" if why in ("quota", "cut", "left") else ""),
                                                p, lang=lang))
     if row:
         return say("takeover_row" if stopped else "takeover_row_open", p, lang=lang, **params)

@@ -22,6 +22,7 @@ What was read with these words is cached for compressed session files: a change 
 also needs a higher FOLD_VERSION in ccx/rolloutcache.py."""
 from __future__ import annotations
 
+import re
 import sys
 
 from ..config import loads_deep_safe
@@ -116,6 +117,43 @@ def turn_only_reads(entry: dict) -> bool | None:
         return isinstance(entries, list) and not any(isinstance(x, dict) and x.get("access") == "write" for x in entries)
     kind = was.get("type") or was.get("mode")
     return kind == "read-only" if kind else None
+
+
+_RUNS = re.compile(r"\A(?:Chunk ID: .*\n)?Wall time: .*\nProcess (?:running with session ID (\d+)|exited with code)")
+
+
+def command_on_its_own(entry: dict, asked: dict) -> tuple[str, bool] | None:
+    """(id, still running) of a command that went on after its call was answered (exec_command, unified exec), when this
+    line says one or the other. `asked`: call id -> command id, kept here from one line to the next: an answer that a
+    command ended does not say which. Seen with codex-cli 0.180.0 and a made-up model (2026-12-23): the turn ends while
+    it runs, nothing wakes the model later, `codex exec` ends it with itself. A model that runs commands from a script
+    prints what it likes: such a command is seen only when the whole result was printed."""
+    pl = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+    kind, item = pl.get("type"), pl.get("item") if isinstance(pl.get("item"), dict) else {}
+    if kind == "exec_command_end" or kind == "item_completed" and item.get("type") == "CommandExecution":
+        done = pl.get("process_id") or item.get("process_id")
+        return (str(done), False) if done else None
+    if kind == "function_call" and pl.get("name") == "write_stdin":
+        try:
+            asked[pl.get("call_id")] = str(loads_deep_safe(pl["arguments"])["session_id"])
+        except (ValueError, KeyError, TypeError):
+            pass
+    if kind not in ("function_call_output", "custom_tool_call_output"):
+        return None
+    out, of = pl.get("output"), asked.pop(pl.get("call_id"), None)
+    for text in [out] if isinstance(out, str) else [x.get("text") for x in out or [] if isinstance(x, dict)]:
+        if not isinstance(text, str):
+            continue
+        if m := _RUNS.match(text):
+            return (m[1], True) if m[1] else (of, False) if of else None
+        for line in (x for x in text.splitlines() if x.startswith("{") and '"session_id"' in x):
+            try:
+                got = loads_deep_safe(line)
+            except ValueError:
+                continue
+            if isinstance(got, dict) and "output" in got and type(got.get("session_id")) is int:
+                return str(got["session_id"]), got.get("exit_code") is None
+    return None
 
 
 def last_model(lines: list[str]) -> str:
