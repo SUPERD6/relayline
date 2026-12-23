@@ -3,6 +3,7 @@ or handoff. Subfolders, folders without a repository and linked worktrees find t
 project at L0 still holds for a run started in the inner repository."""
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,8 @@ import pytest
 from ccx import learn, project
 from test_autonomy_plain_run import RUN, calls, queue_one
 from test_projects import run_ccx, run_env
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def git(d: Path, *args):
@@ -231,3 +234,91 @@ def test_under_a_default_of_l0_a_level_given_to_the_inner_project_holds_once_it_
                                    {"name": "inner", "path": str(inner), "aliases": []}]})
     autonomy.set_level(p, "L0", "outer")
     assert plain_l0(p, load_config(p), inner)["project"] == "outer"
+
+
+def said(env, cwd, *args):
+    r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), *args], cwd=cwd, env=env, capture_output=True, text=True,
+                       encoding="utf-8", stdin=subprocess.DEVNULL)
+    return [x for x in r.stderr.splitlines() if "this repository has nothing in its own" in x], r.stdout
+
+
+@pytest.mark.parametrize("what, fill, use", [
+    ("queue", ("q", "add", "rename foo", "--to", "codex"), ("q", "ls")),
+    ("message board", ("say", "hello", "--to", "all"), ("board",)),
+    ("memory", ("mem", "add", "--project", "we use tabs"), ("project", "status")),
+    ("handoffs", ("handoff", "--to", "codex", "--by", "claude", "half done"), ("handoff", "--receipt-status"))])
+def test_where_the_old_ones_are_is_said_until_there_are_own_ones(tmp_path, outer, what, fill, use):
+    env, inner = run_env(tmp_path), repo(outer / "inner")
+    project.init(inner)
+    (inner / "src").mkdir()
+    assert said(env, inner, *use)[0] == []    # nothing old
+    assert said(env, outer, *fill)[0] == []
+    for cwd in (inner, inner / "src"):
+        lines, out = said(env, cwd, *use)
+        assert len(lines) == 1 and f"its own {what} yet" in lines[0], lines
+        assert str(outer.resolve() / ".ccx") in lines[0] and "nothing in its own" not in out
+    assert said(env, outer, *use)[0] == []                                   # the outer one itself
+    assert len(said(env, inner, *fill)[0]) == 1
+    assert said(env, inner, *use)[0] == []                                   # it has its own now
+
+
+def test_a_folder_that_never_used_the_outer_one_is_told_nothing(tmp_path, outer):
+    env = run_env(tmp_path)
+    assert said(env, outer, "q", "add", "rename foo", "--to", "codex")[0] == []
+    (outer / "plain").mkdir()
+    between = repo(outer / "between")
+    deep = repo(between / "deep")
+    main = repo(tmp_path / "main")
+    git(main, "worktree", "add", "-q", str(outer / "wt"))
+    for d in (outer / "plain", deep, outer / "wt", main):
+        assert project.left_outside(d, "queue") is None, d
+    assert project.left_outside(between, "queue") == outer.resolve()
+
+
+@pytest.mark.parametrize("compacted", ["inner", "outer"])
+def test_compacted_memory_still_counts(tmp_path, outer, compacted):
+    env, inner = run_env(tmp_path), repo(outer / "inner")
+    project.init(inner)
+    for d in (outer, inner) if compacted == "inner" else (outer,):
+        said(env, d, "mem", "add", "--project", "we use tabs")
+    d = inner if compacted == "inner" else outer
+    said(env, d, "project", "compact")
+    assert not (d / ".ccx" / "journal.jsonl").read_text(encoding="utf-8")
+    assert (project.left_outside(inner, "memory") is None) == (compacted == "inner")
+
+
+def test_a_run_of_an_empty_queue_is_no_queue(tmp_path, outer):
+    env, inner = run_env(tmp_path), repo(outer / "inner")
+    project.init(inner)
+    said(env, outer, "q", "run")
+    assert (outer / ".ccx" / "queue" / "last-run.json").is_file()
+    assert said(env, inner, "q", "ls")[0] == []                              # the outer one is empty too
+    said(env, outer, "q", "add", "rename foo", "--to", "codex")
+    said(env, inner, "q", "run")
+    assert len(said(env, inner, "q", "ls")[0]) == 1
+
+
+def test_fresh_says_it_too_and_a_note_that_fails_stops_nothing(tmp_path, outer, monkeypatch):
+    from argparse import Namespace
+    from ccx import cli
+    inner = repo(outer / "inner")
+    (outer / ".ccx" / "handoffs").mkdir(parents=True, exist_ok=True)
+    (outer / ".ccx" / "handoffs" / "a.md").write_text("half done", encoding="utf-8")
+    out = []
+    monkeypatch.setattr("builtins.print", lambda *x, **k: out.append(x[0]))
+    cli._say_left_outside(Namespace(cmd="fresh", cwd=str(inner)))
+    assert len(out) == 1 and str(outer.resolve() / ".ccx") in out[0]
+
+    def broken(*x, **k):
+        raise UnicodeEncodeError("utf-8", "\udcff", 0, 1, "surrogates not allowed")
+    monkeypatch.setattr("builtins.print", broken)
+    cli._say_left_outside(Namespace(cmd="fresh", cwd=str(inner)))
+
+
+def test_a_button_that_fails_shows_the_error_not_the_note(tmp_path, monkeypatch):
+    from ccx import config, ui
+    p = config.Paths(tmp_path / "hub")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a[0], 3, '{"ok": false, "error": "no room"}', "ccx: note: nothing in its own handoffs yet\nreal trouble\n"))
+    out = ui.execute(p, ["ccx", "verify", "r1", "--ok", "1"], background=False)
+    assert out["err"] == "real trouble\n" and "no room" in out["out"] and out["ok"] is False

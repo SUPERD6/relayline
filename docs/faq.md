@@ -75,6 +75,14 @@ board (`ccx say`) for open sessions in one project. For a costly decision, `ccx 
 between models from different vendors (one proposes, one finds faults, one judges), passing only the points between
 turns; the lead asks you before starting one.
 
+**My queue, board, memory or handoffs are gone in a repository inside another project.** They are still there. A
+repository inside another project's folder has its own since #1425; before, it used those of the project around it,
+unless it had its own `.ccx/context.md`. As long as it has nothing of its own, `ccx q`, `ccx board`, `ccx say`, `ccx
+reply`, `ccx mem add --project`, `ccx project`, `ccx inbox`, `ccx handoff` and `ccx fresh` say on stderr where those
+of the outer project are, for example `/work/outer/.ccx`. If you did use them from here, run the command in
+`/work/outer` (or with `--cwd /work/outer`, where it takes that) to go on with them; if you never did, nothing is
+missing.
+
 **Chinese text in a run's JSON looks like `���`.** On a Chinese Windows, Python prints to a pipe in the code page (cp936/GBK), and a tool reading that pipe as UTF-8 shows `���`; the files ccx writes are UTF-8 and fine. Read them with `ccx show <run>`, or set `PYTHONUTF8=1` for the shell that runs your own Python one-liners. When ccx reads a sub-agent CLI's output (its stdout and stderr, Codex's last message) it tries UTF-8, then the machine's code page, and keeps undecodable bytes as `\xNN` rather than replacing them (#335).
 
 ## Similar projects

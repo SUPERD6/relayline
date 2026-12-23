@@ -80,11 +80,11 @@ def test_any_other_key_is_only_said(key):
 
 
 def test_every_git_command_in_a_project_asks_first():
-    """`exe_path("git")` itself is left to the file that reads a config from outside the repository, and to the version
+    """`exe_path("git")` itself is left to the file that reads a config, and the person's own, from outside the repository, and to the version
     check and the path handed to a check that only starts when the repository is free."""
     left = {f.relative_to(ROOT).as_posix(): n for f in (ROOT / "ccx").rglob("*.py")
             if (n := len(re.findall(r"""exe_path\(["']git["']\)""", f.read_text(encoding="utf-8"))))}
-    assert left == {"ccx/gitconfig.py": 1, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
+    assert left == {"ccx/gitconfig.py": 2, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
     bare = [f.name for f in (ROOT / "ccx").rglob("*.py")
             if re.search(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["']git["']""", f.read_text(encoding="utf-8"))]
     assert bare == []
