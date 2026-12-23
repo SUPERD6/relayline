@@ -155,6 +155,7 @@ def test_what_claude_wrote_after_climbing_stays_with_claude(tmp_path, monkeypatc
     from ccx.delegate import Request, first_plan
     from ccx.plan import NoRungLeft
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    monkeypatch.setenv("CCX_CLAUDE_BIN", str(FAKES / "fake_claude.py"))
     p = Paths(tmp_path)
     cfg = load_config(p)
 
