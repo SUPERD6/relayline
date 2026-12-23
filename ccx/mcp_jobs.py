@@ -1336,7 +1336,8 @@ class Jobs:
         cfg = config.load_config(self.p)
         rows = available.rows(self.p, cfg, ask=True)
         best = available.pick(self.p, cfg, rows_=rows)["agent"]
-        return {"agents": [f"{r['agent']}: {r['usable']}{', little quota left' if r.get('tight') else ''}. {r['why']}"
+        off = {r["agent"]: f" (not now: {', '.join(r['models_stopped'])})" for r in rows if r.get("models_stopped")}
+        return {"agents": [f"{r['agent']}: {r['usable']}{off.get(r['agent'], '')}{', little quota left' if r.get('tight') else ''}. {r['why']}"
                            for r in rows if r["installed"]["ok"]], "best placed now": best}
 
     def _items(self) -> list[dict]:

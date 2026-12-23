@@ -595,7 +595,8 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     seen: dict = {}
 
     def rank(agent: str, model: str, effort: str) -> tuple[int, str]:
-        key = (agent, *available._groups(agent, [model]))    # judged for the quota this model uses, not the tiers'
+        # judged for the quota this model uses, not the tiers'
+        key = (agent, model) if available.by_model(p, cfg, agent) else (agent,)
         if key not in seen:
             seen[key] = available.row_for(p, cfg, agent, model)
         if seen[key]["usable"] == "no":

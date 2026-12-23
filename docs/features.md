@@ -1781,6 +1781,9 @@ when, and at the end who can take work, with a reason. A share is always what is
   models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
   model of the other one), and when one could not be read it is `unknown`. An Antigravity older than
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
+- A Claude model can also be at a limit of its own ("You've hit your Opus limit") while the others still run. Only the
+  models of that name are left out then, until that limit resets or one of them has worked again: `models_stopped` in the
+  rows. The tool is `no` when that is all of the models in your settings. (Read from the documented message; not yet seen on a real run.)
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
   you configure one or name one with `--model`: the line then says "no model set" instead of "not usable", with how to set
