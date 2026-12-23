@@ -1695,17 +1695,20 @@ def cmd_batch(a) -> int:
                 bad.append(True)
                 return {"label": r.label, "ok": False, "skipped": f"environment problem in run {env_hit[0]}: "
                         "nothing new was started; tell the person, and after their fix run these pieces again"}, None
-            if warm:
-                r.resume_run, r.continued = warm, True
+            own = {}
             try:
+                if warm and ledger.load_run(p, warm).get("to") != (r.provider or r.to):
+                    warm, own = None, {"warm": False}    # #1666: that session is another agent's by now (quota, escalation)
+                if warm:
+                    r.resume_run, r.continued = warm, True
                 rec = run(r, p)
             except Exception as e:  # noqa: BLE001 — one piece's error must not stop its lane
                 bad.append(True)
-                return {"label": r.label, "ok": False, "error": _why(e)}, None
+                return {"label": r.label, "ok": False, "error": _why(e), **own}, None
             bad.append(not exit_ok(rec))
             if rec.get("kind") == "env":
                 env_hit.append(rec["run_id"])
-            return compact(rec, cfg), rec
+            return {**compact(rec, cfg), **own}, rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
         return 0 if not any(bad) and not absent else 2
