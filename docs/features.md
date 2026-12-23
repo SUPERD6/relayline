@@ -2045,6 +2045,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   them in its `env` table. On the `codex` CLI the server is chosen by `-c model_provider=...` in `args`, as in
   `[providers.deepseek-codex]`; without it (or a `CODEX_HOME` of its own in `env`) it is refused too. Or use
   `--to claude` / `--to codex` if you mean that tool itself.
+- A provider on the `codex` CLI may be set up to use Codex's OpenAI sign-in (`requires_openai_auth = true` and no key of
+  its own, or only a `CODEX_HOME`). That is your choice and it runs; before it starts, one line on stderr says which
+  folder's sign-in it uses and which server gets it, and `run.json` keeps it as `provider_login` (#954).
 - The new lead of `ccx relay continue --launch` gets the same cleanup as a native sub-agent of its CLI, and its
   launch record the same two fields ([relay](relay.md)).
 - `security.env_pass` names variables to pass on anyway: `ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`

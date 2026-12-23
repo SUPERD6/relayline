@@ -3,7 +3,8 @@
 One table for delegate._child_env (provider runs, #907; native sub-agents, #909) and for subscription_env, so
 they cannot drift apart. It works on names, compared ignoring case (Windows does). The only values it reads are
 CODEX_HOME / USERPROFILE / HOME, to find Codex's config.toml; what it passes on (security.env_pass) keeps its value
-unread. From that file only variable names and which provider is selected are taken.
+unread. From that file only variable names, which provider is selected, and whether it signs in with OpenAI's sign-in
+and at which host (codex_login_note) are taken.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import os
 import sys
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .config import check_names, config_values, load_config, provider_has_url
 
@@ -163,15 +165,17 @@ def passed_back(before: dict, cfg: dict) -> dict:
     return {k: v for k, v in before.items() if k.upper() in wanted}
 
 
-def _codex_user_config(env: dict) -> tuple[dict, str | None]:
+def _codex_home(env: dict) -> Path:
+    if home := env.get("CODEX_HOME"):
+        return Path(home)
+    user = env.get("USERPROFILE" if os.name == "nt" else "HOME")
+    return (Path(user) if user else Path.home()) / ".codex"
+
+
+def _codex_user_config(env: dict, warn: bool = True) -> tuple[dict, str | None]:
     """(the person's own Codex config.toml as the child would find it, a note when it was not read). The task
     directory's .codex/config.toml is never read: a task repo must not widen what its sub-agent gets."""
-    home = env.get("CODEX_HOME")
-    if home:
-        folder = Path(home)
-    else:
-        user = env.get("USERPROFILE" if os.name == "nt" else "HOME")
-        folder = (Path(user) if user else Path.home()) / ".codex"
+    folder = _codex_home(env)
     if not folder.is_absolute():                     # it would resolve inside the task directory
         return {}, "Codex config.toml not read for env_key names: CODEX_HOME or the home folder is a relative path"
     path = folder / "config.toml"
@@ -181,9 +185,49 @@ def _codex_user_config(env: dict) -> tuple[dict, str | None]:
         return {}, None
     except (OSError, ValueError) as e:               # the path and the kind only: never what the file says
         note = f"Codex config {path} not read for env_key names ({type(e).__name__})"
-        print(f"ccx: warning: {note}; a listed variable it names is withheld (security.env_pass passes one)",
-              file=sys.stderr, flush=True)
+        if warn:
+            print(f"ccx: warning: {note}; a listed variable it names is withheld (security.env_pass passes one)",
+                  file=sys.stderr, flush=True)
         return {}, note
+
+
+def _codex_selected(data: dict, overrides: list[str]) -> str | None:
+    """The model_provider a Codex run uses: the command line's, else its profile's, else the config's own."""
+    selected = data.get("model_provider")
+    profiles, current = data.get("profiles"), data.get("profile")       # before Codex 0.134
+    profile = profiles.get(current) if isinstance(profiles, dict) and isinstance(current, str) else None
+    if isinstance(profile, dict):
+        selected = profile.get("model_provider", selected)
+    for value in overrides:
+        selected = _override(value, "model_provider").get("model_provider", selected)
+    return selected
+
+
+def codex_login_note(name: str, env: dict, argv: list[str]) -> str | None:
+    """One line for the person when provider `name` runs Codex on the OpenAI sign-in kept in its folder: which one, and
+    where it is sent (#954). Their own table or that folder's config says so; it is not refused. None: it has a key of
+    its own, or none (codex-cli 0.178.0, 2026-12-23: requires_openai_auth sends the sign-in to base_url, env_key first)."""
+    overrides = config_values(argv)
+    data = {} if "--ignore-user-config" in argv else _codex_user_config(env, warn=False)[0]
+    selected = _codex_selected(data, overrides) or "openai"
+    if selected == "openai":
+        urls = [data, *(_override(v, "openai_base_url") for v in overrides)]
+        url = next((d["openai_base_url"] for d in reversed(urls) if d.get("openai_base_url")), None)
+    else:
+        table = {}
+        for found in (data, *(_override(v, "model_providers") for v in overrides)):
+            tables = found.get("model_providers")
+            one = tables.get(selected) if isinstance(tables, dict) else None
+            table.update(one if isinstance(one, dict) else {})
+        if table.get("requires_openai_auth") is not True or table.get("env_key") or table.get("experimental_bearer_token"):
+            return None
+        url = table.get("base_url")
+    try:
+        host = urlsplit(str(url)).netloc.rpartition("@")[2] if url else "OpenAI"       # never what else the address holds
+    except ValueError:
+        host = ""
+    return (f"provider {name} uses the OpenAI sign-in in {_codex_home(env)} and sends it to "
+            f"{host or 'the address in its settings'}; for a key of its own instead, set env_key in its model_providers table")
 
 
 def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:
@@ -193,14 +237,7 @@ def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:
     data, note = ({}, None) if "--ignore-user-config" in argv else _codex_user_config(env)
     overrides = config_values(argv)
     names = _table_names(data) | args_key_names({"args": overrides})
-    selected = data.get("model_provider")
-    profiles, current = data.get("profiles"), data.get("profile")       # before Codex 0.134
-    profile = profiles.get(current) if isinstance(profiles, dict) and isinstance(current, str) else None
-    if isinstance(profile, dict):
-        selected = profile.get("model_provider", selected)
-    for value in overrides:
-        selected = _override(value, "model_provider").get("model_provider", selected)
-    if selected in CODEX_BEDROCK:
+    if _codex_selected(data, overrides) in CODEX_BEDROCK:
         names |= set(SHARED_LOGIN)
     return names, note
 

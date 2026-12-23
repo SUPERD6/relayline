@@ -1803,6 +1803,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         env_report: dict = {}             # #907 / #909: env_withheld (names only) or env_scrub, for this attempt
         child_env = _child_env(cli, run_id, env, provider=foreign, clean_home=chome, cfg=cfg, agent=to,
                                report=env_report, argv=inv.argv)
+        login = childenv.codex_login_note(to, child_env, inv.argv) if foreign and cli == "codex" else None
+        if login and record.get("provider_login") != login:
+            record["provider_login"] = login
+            print(f"ccx: note: {login}", file=sys.stderr, flush=True)
         if git_env_on:
             # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; git_guard_env
             # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
