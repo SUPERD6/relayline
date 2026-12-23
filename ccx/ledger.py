@@ -777,7 +777,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
     cfg, cfg_error = None, None
     for f, rec in recs:
         before = sum(a.get("ae_usd") or 0 for a in rec.get("attempts", []))
-        touched = False
+        touched = unpriced = False
         # The loop works on copies, kept only when it went through: a run it cannot handle is left as if it were not
         # there, for the later runs of the same session too (#1111). A run only its ledger row cannot be made for
         # still sets the session's running total (its usage is sound; counting it for the next run avoids
@@ -794,6 +794,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
                 if sid in seen_try:
                     a["usage"] = _codex_growth(total, seen_try[sid])
                     ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
+                    unpriced |= ae is None and a.get("ae_usd") is not None
                     a["ae_usd"] = round(ae, 6) if ae is not None else None
                     touched = True
                 a["codex_total"] = total
@@ -803,6 +804,9 @@ def repair(p: Paths, apply: bool = False) -> dict:
             continue
         seen = seen_try
         if not (touched and isinstance(rec_try.get("run_id"), str)):    # no run_id: it cannot be matched to a row, so it is not rewritten
+            continue
+        if unpriced:         # it had a cost, and its model's price is gone or damaged: a known cost never becomes none (#1777)
+            skipped += 1
             continue
         # #1111, #1482: a missing duration or an unattributed charge can block a rewrite,
         # but cannot erase readable usage. The next run still needs this session total.
@@ -850,7 +854,8 @@ def repair(p: Paths, apply: bool = False) -> dict:
                        "runs of its session used cannot be told; nothing was rewritten",
                        next="run `ccx repair --apply` again")
         else:
-            out["note"] = ("nothing to fix" + (" in the records that can be read" if unread else "") if apply else
+            out["note"] = ("nothing to fix" + (" in the records that can be read" if unread else
+                                               " in the runs that can be counted again" if skipped else "") if apply else
                            "dry run: add --apply" + ("; what the runs in unreadable_runs used is not taken off, so the "
                                                      "amounts can be too high" if unread else ""))
         return out

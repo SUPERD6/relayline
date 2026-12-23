@@ -398,7 +398,7 @@ def test_repair_writes_nothing_while_a_run_of_the_session_is_locked(tmp_path):
     p = Paths(tmp_path / "hub")
     for n, total in enumerate((100, 250, 400), 1):
         rec = {"run_id": f"r{n}", "ts": n, "to": "codex", "attempts": [
-            {"agent": "codex", "model": "gpt-6.1", "session_id": "s", "seconds": 1, "ae_usd": 0.1,
+            {"agent": "codex", "model": "gpt-6.1-sol", "session_id": "s", "seconds": 1, "ae_usd": 0.1,
              "usage": usage_dict(fresh=total)}]}
         write(p, f"r{n}", rec)
         ledger.append(p, rec)
