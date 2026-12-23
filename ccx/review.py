@@ -1249,7 +1249,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
     from .livecap import tokens
     used = tokens([])                         # for --max-tokens and the receipt (#1616)
-    usd, tried, unknown = 0.0, [], 0          # unknown (#1060, #1124): attempts with no price, learn.cost_unknown
+    # unknown (#1060, #1124): attempts with no price, learn.cost_unknown; unread (#1769): with tokens not read
+    usd, tried, unknown, unread = 0.0, [], 0, 0
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
     for agent, model, effort in cands:
         if len(tried) == 2:
@@ -1266,6 +1267,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
         used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
+        unread += sum(1 for a in attempts if ledger.usage_unread(a))
         tried.append(f"{agent}:{model}:{effort}")
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
                                                                  "summary": (rev.get("error") or "")[:300],
@@ -1303,6 +1305,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 usd += sum(a.get("ae_usd") or 0 for a in attempts)
                 used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
                 unknown += sum(1 for a in attempts if learn.cost_unknown(a))
+                unread += sum(1 for a in attempts if ledger.usage_unread(a))
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
                     "verdict": "not-run", "error": (crev.get("error") or "all reviewers failed")[:300]}
@@ -1316,7 +1319,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], "usd": round(usd, 4),
-                        **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {}),
+                        **({"usd_unknown": unknown} if unknown else {}),
+                        **({"used_unknown": unread} if unread else {}),
                         **({"used": used} if req.max_usd is not None or req.max_tokens is not None else {})}
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those

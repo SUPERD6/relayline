@@ -396,7 +396,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     if scope and days is None:
         roots.add(group(scope))  # the main checkout can have a board or queue even without runs
     rd.skipped.clear()                               # counted again below, for the files this page shows
-    events = ledger.last_verdicts(rd.records(rd.p.ledger, ledger.read_row))
+    events = ledger.last_verdicts(rd.ledger_rows())
     runs, observed, locations = defaultdict(dict), {}, {}
     incomplete = 0
     try:

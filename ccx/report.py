@@ -64,6 +64,15 @@ def _ae(p: Paths, agent: str, model: str, u: dict, ts: float | None = None,
     return v or 0.0
 
 
+def _cost_open(p: Paths, r: dict, model: str, u: dict) -> bool:
+    """Whether a part of what this run cost is not in this report's dollars (#1564): it has no price of its own
+    (ledger.row_cost_unknown) and `_ae` could not work one out from all of its tokens either."""
+    if not ledger.row_cost_unknown(r):
+        return False
+    return (ledger.row_usage_unread(r) or r.get("ae_usd") is not None and not ledger._bad_num(r["ae_usd"])
+            or learn.price_usd(p, r["to"], model, u, ts=r.get("ts")) is None)
+
+
 def _dated(ts) -> bool:
     """Whether a ledger row's `ts` is a number `_day` can turn into a date. `inf` (it passed `>= since`), a huge integer
     or float, a string: the row cannot be placed in a day and is left out of the report (#1151), as a missing `ts`
@@ -138,7 +147,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     lead_ev, quota = (usage.lead_events(since, sub_sessions, cfg, unread, compressed=compressed, failed=failed)
                       if include_lead else ([], []))
 
-    events, quota_events = [], []
+    events, quota_events, cost_open = [], [], set()
     for r in runs:
         model = model_of((r.get("rungs") or ["::"])[-1]) if r.get("rungs") else "?"
         ok = ledger._ok_num      # a bad number in a damaged row (`inf`, `NaN`, too large for a float) is "not known" (#1158)
@@ -148,6 +157,8 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
                                 "output_tokens": r["usage"].get("output", 0)}
         u = {k: ok(v) for k, v in u.items()}
         ae = r.get("ae_usd")
+        if _cost_open(p, r, model, u):
+            cost_open.add(r["run_id"])
         if ae is None or ledger._bad_num(ae):
             ae = _ae(p, r["to"], model, u, ts=r.get("ts"))
         by = r.get("ae_by_agent")                 # a list or a string there (a damaged row) is as if absent
@@ -171,7 +182,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
         events.append(e)
         quota_events.append(e)
     return {"since": since, "days": days, "events": events, "quota_events": quota_events,
-            "runs": runs, "verdicts": verdicts, "soft": soft,
+            "runs": runs, "verdicts": verdicts, "soft": soft, "cost_open": cost_open,
             "soft_trust": ledger.soft_trust(ledger.rows(p)), "reasons": reasons,
             "relay_usage": [r for r in rows if r.get("type") == "relay_usage"],
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
@@ -223,10 +234,12 @@ def _label(s: tuple[str, str]) -> str:
 @once
 def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     def blank() -> dict:
-        return {"ae": 0.0, "quota_units": 0.0, "n": 0, **{k: 0 for k, _ in BUCKETS}}
+        return {"ae": 0.0, "quota_units": 0.0, "n": 0, "unread": 0, "open": 0, **{k: 0 for k, _ in BUCKETS}}
     by_stream = {s: blank() for s in STREAMS}
     by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
     quota_by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
+    open_days: dict[str, dict] = defaultdict(dict)        # day -> stream -> runs whose cost is not all known (#1564)
+    unread_days: dict[str, dict] = defaultdict(dict)      # ... whose tokens (so their quota units too) are not
     cfg = load_config(p)
     billing = ledger.billing_config(cfg)
     from .agents import NAMES
@@ -243,6 +256,12 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         b = by_stream[s]
         b["ae"] += e["ae"]
         b["n"] += 1
+        if e["role"] == "sub" and ledger.row_usage_unread(e["run"]):
+            b["unread"] += 1
+            unread_days[_day(e["ts"])][s] = unread_days[_day(e["ts"])].get(s, 0) + 1
+        if e["role"] == "sub" and e["run"].get("run_id") in data["cost_open"]:
+            b["open"] += 1
+            open_days[_day(e["ts"])][s] = open_days[_day(e["ts"])].get(s, 0) + 1
         for k, _ in BUCKETS:
             b[k] += e["usage"].get(k, 0)
         day = by_day[_day(e["ts"])]
@@ -259,6 +278,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         day[s] = day.get(s, 0.0) + units
     streams = list(by_stream)
 
+    unsure = data["cost_open"]          # runs whose dollars here are at most a part (#1564)
     sub_runs = {}
     for e in (x for x in data["events"] if x["role"] == "sub"):
         rid = e["run"]["run_id"]
@@ -270,18 +290,25 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
             run["usage"][k] = run["usage"].get(k, 0) + v
 
     savings, uppers, run_rows = [], [], []
-    done = verified_ok = 0
+    done = verified_ok = known_done = read_done = 0
+    known_ae = read_units = 0.0
     for e in sub_runs.values():
         r = e["run"]
         verdict = data["verdicts"].get(r["run_id"])
         ok = verdict if verdict is not None else (r.get("status") == "done")
+        unread = ledger.row_usage_unread(r)
         done += bool(ok)
+        if r["run_id"] not in unsure:       # a cost per success comes from the runs whose cost is known
+            known_ae, known_done = known_ae + e["ae"], known_done + bool(ok)
+        if not unread:
+            read_units, read_done = read_units + e.get("quota_units", ledger.row_quota(r)), read_done + bool(ok)
         verified_ok += bool(verdict)
         caller = r.get("caller")
         b = _difficulty(r.get("b"))
         saving = None
         # a lead with its model in [lead] (claude, codex as shipped; #1199: no names here); a failed run saved nothing
-        if isinstance(data["lead_models"].get(caller), str) and ok:
+        # one of unknown cost is left out: its tokens or its price would count as 0 (#1564)
+        if isinstance(data["lead_models"].get(caller), str) and ok and r["run_id"] not in unsure:
             lead_model = data["lead_models"].get(caller, "")
             # the lead doing it itself pays for the task (what was read fresh and written), not for a second agent's
             # start-up and re-reading: pricing all of the sub-agent's tokens at the lead's price put the estimate at
@@ -299,7 +326,10 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                          **({"role": r["role"]} if r.get("role") else {}),
                          "task": r.get("task") or "", "caller": caller, "agent": r["to"],
                          "rungs": r.get("rungs") or [], "status": r.get("status"), "kind": r.get("kind"),
-                         "verdict": verdict, "tokens": sum(e["usage"].values()), "ae": round(e["ae"], 5),
+                         "verdict": verdict,
+                         "tokens": (sum(e["usage"].values()) or None) if unread else sum(e["usage"].values()),
+                         **({"usage_unread": True} if unread else {}),
+                         "ae": round(e["ae"], 5), **({"cost_unknown": True} if r["run_id"] in unsure else {}),
                          "quota_units": e.get("quota_units", ledger.row_quota(r)),
                          "saving": None if saving is None else round(saving, 5), "b": b})
 
@@ -335,7 +365,6 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         if b is not None:
             ae = ledger._ok_num(s.get("ae_usd"), None)
             buckets[round(b)]["self" if ae is not None else "self_unknown"].append(ae)
-    unsure = {r["run_id"] for r in data["runs"] if ledger.row_cost_unknown(r)}
     for rr in run_rows:
         if rr["b"] is not None:
             buckets[round(rr["b"])]["delegated_unknown" if rr["run_id"] in unsure else "delegated"].append(rr["ae"])
@@ -352,7 +381,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     for e in data["events"]:
         if e["role"] == "builtin":
             builtin[(e["agent"], e["session"])] += e["ae"]
-        elif e["role"] == "sub":
+        elif e["role"] == "sub" and e["run"]["run_id"] not in unsure:
             per_task[f"ccx → {e['agent']}"].append(e["ae"])
     for (agent, _), v in builtin.items():
         per_task[f"{agent.capitalize()} built-in sub-agent"].append(v)
@@ -384,7 +413,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         "totals": {"ae": round(sub_ae + lead_ae, 4), "sub_ae": round(sub_ae, 4), "lead_ae": round(lead_ae, 4),
                    "quota_units": round(sub_units + lead_units, 6),
                    "sub_quota_units": round(sub_units, 6), "lead_quota_units": round(lead_units, 6),
-                   "quota_units_per_success": round(sub_units / done, 6) if done else None,
+                   "quota_units_per_success": round(read_units / read_done, 6) if read_done else None,
                    "codex_credits": round(sum(by_stream[s]["ae"] for s in streams if s[0] == "codex")
                                           * CREDITS_PER_USD, 1),
                    "runs": nsub, "done_rate": round(done / nsub, 3) if nsub else None,
@@ -394,7 +423,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "soft_verified": len([r for r in run_rows if data["soft"].get(r["run_id"])]),
                    "soft_trust": data.get("soft_trust"),
                    "reasons": data["reasons"],
-                   "cps": round(sub_ae / done, 5) if done else None,
+                   "cps": round(known_ae / known_done, 5) if known_done else None,
+                   **({"runs_cost_open": len(unsure)} if unsure else {}),
                    "cache_read_share": round(cached / tot_in, 3) if tot_in else None,
                    "saving": (round(tr["saving_per_task_usd"] * n_delegated, 4) if measured
                               else round(sum(savings), 4) if savings else None),
@@ -412,9 +442,13 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                    "lead_one_rung_down_saving": round(down_saving, 2) if lead_turns else None},
         "streams": [{"agent": s[0], "role": s[1], "label": _label(s), "ae": round(v["ae"], 5),
                      "quota_units": round(v["quota_units"], 6),
-                     "events": v["n"], **{k: v[k] for k, _ in BUCKETS}} for s, v in by_stream.items()],
+                     "events": v["n"], **{k: v[k] for k, _ in BUCKETS},
+                     **({"runs_usage_unread": v["unread"]} if v["unread"] else {}),
+                     **({"runs_cost_open": v["open"]} if v["open"] else {})} for s, v in by_stream.items()],
         "days_series": [{"day": d, **{f"{a}:{r}": round(v.get((a, r), 0.0), 5) for a, r in streams}}
                         for d, v in sorted(by_day.items())],
+        **{name: {d: {f"{a}:{r}": n for (a, r), n in v.items()} for d, v in sorted(by.items())}
+           for name, by in (("days_cost_open", open_days), ("days_usage_unread", unread_days)) if by},
         "quota_days_series": [{"day": d, **{f"{a}:{r}": round(v.get((a, r), 0.0), 6) for a, r in streams}}
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
@@ -529,6 +563,11 @@ def _num(v) -> str:
     return "–" if v is None else f"{v:,}"
 
 
+def _part(text: str, value, unknown) -> str:
+    """`text` for a number that is only a part of the truth: "$0.12 + unknown", or "unknown" when nothing is known."""
+    return text if not unknown else f"{text} + unknown" if value else "unknown"
+
+
 def _esc(s) -> str:
     return html.escape(str(s))
 
@@ -624,7 +663,7 @@ def render_html(s: dict) -> str:
     t = s["totals"]
     subscription = (s.get("billing") or {}).get("mode") == "subscription"
     days = s["quota_days_series"] if subscription else s["days_series"]
-    ci = t.get("saving_ci95")
+    ci, gap = t.get("saving_ci95"), t.get("runs_cost_open")
     saving_note = (f"95% CI {_usd(ci[0])} … {_usd(ci[1])} · n={t['saving_n']}" if ci else
                    f"n={t['saving_n']} (CI needs ≥3 runs)")
     measured = t.get("saving_kind") == "measured"
@@ -636,9 +675,11 @@ def render_html(s: dict) -> str:
                     + ". Measured (H11): what the lead saves is the requests it doesn't make — about one per small "
                     "task, only when it trusts ccx's check. Measure yours with `ccx trial start`")
     tiles = [
-        ("Total spend (AE$)", _usd(t["ae"]), f"last {s['days']} days · lead {_usd(t['lead_ae'])}"
+        ("Total spend (AE$)", _part(_usd(t["ae"]), t["ae"], gap), f"last {s['days']} days · lead {_usd(t['lead_ae'])}"
          if s["lead_seen"] else f"last {s['days']} days · sub-agents only"),
-        ("Sub-agent spend", _usd(t["sub_ae"]), f"{t['runs']} run{'' if t['runs'] == 1 else 's'} · cost/success {_usd(t['cps'])}"),
+        ("Sub-agent spend", _part(_usd(t["sub_ae"]), t["sub_ae"], gap),
+         f"{t['runs']} run{'' if t['runs'] == 1 else 's'} · cost/success {_usd(t['cps'])}"
+         + (f" · {gap} of them of unknown cost, not in cost/success" if gap else "")),
         ("Success rate", "–" if t["done_rate"] is None else f"{t['done_rate'] * 100:.0f}%",
          f"{t['verified']} judged by you or the lead · {t.get('soft_verified', 0)} probable (auto)"
          + _soft_note(t.get("soft_trust"))),
@@ -658,11 +699,14 @@ def render_html(s: dict) -> str:
          "measured totals so far about even (docs/measured.md)"),
     ]
     if subscription:
+        unread = sum(bool(r.get("usage_unread")) for r in s["runs"])        # runs, not each agent of one
+        left_out = f" ({unread} not read, not in units/success)" if unread else ""
         tiles[:2] = [
-            ("Total usage (quota units)", _num(t["quota_units"]),
-             f"last {s['days']} days · API-equivalent USD {_usd(t['ae'])}"),
-            ("Sub-agent usage (quota units)", _num(t["sub_quota_units"]),
-             f"{t['runs']} runs · units/success {_num(t['quota_units_per_success'])} · AE$ {_usd(t['sub_ae'])}"),
+            ("Total usage (quota units)", _part(_num(t["quota_units"]), t["quota_units"], unread),
+             f"last {s['days']} days · API-equivalent USD {_part(_usd(t['ae']), t['ae'], gap)}"),
+            ("Sub-agent usage (quota units)", _part(_num(t["sub_quota_units"]), t["sub_quota_units"], unread),
+             f"{t['runs']} runs{left_out} · units/success {_num(t['quota_units_per_success'])} · "
+             f"AE$ {_part(_usd(t['sub_ae']), t['sub_ae'], gap)}"),
         ]
     tiles_html = "".join(f'<div class="tile"><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div>'
                          f'<div class="n">{_esc(n)}</div></div>' for k, v, n in tiles)
@@ -672,14 +716,19 @@ def render_html(s: dict) -> str:
                       for i in shown)
     legend2 = "".join(f'<span><i style="background:var(--t{i + 1})"></i>{_esc(n)}</span>'
                       for i, (_, n) in enumerate(BUCKETS))
+
+    def day_cell(d: dict, key: str) -> str:
+        v = d.get(key, 0.0)
+        gaps = s.get("days_usage_unread" if subscription else "days_cost_open", {})
+        return _part((_num if subscription else _usd)(v), v, gaps.get(d["day"], {}).get(key))
     day_rows = "".join(f"<tr><td>{d['day']}</td>" + "".join(
-        f'<td class="r">{(_num if subscription else _usd)(d.get(f"{keys[i][0]}:{keys[i][1]}", 0.0))}</td>'
-        for i in shown) + "</tr>" for d in days)
+        f'<td class="r">{day_cell(d, f"{keys[i][0]}:{keys[i][1]}")}</td>' for i in shown) + "</tr>" for d in days)
     quota_head = '<th class="r">quota units</th>' if subscription else ""
     stream_rows = "".join(
-        f"<tr><td>{_esc(x['label'])}</td>" + "".join(f'<td class="r">{_num(x[k])}</td>' for k, _ in BUCKETS)
-        + (f'<td class="r">{_num(x["quota_units"])}</td>' if subscription else "")
-        + f'<td class="r">{_usd(x["ae"])}</td></tr>' for x in s["streams"] if x["events"])
+        f"<tr><td>{_esc(x['label'])}</td>" + "".join(
+            f'<td class="r">{_part(_num(x[k]), x[k], x.get("runs_usage_unread"))}</td>' for k, _ in BUCKETS)
+        + (f'<td class="r">{_part(_num(x["quota_units"]), x["quota_units"], x.get("runs_usage_unread"))}</td>' if subscription else "")
+        + f'<td class="r">{_part(_usd(x["ae"]), x["ae"], x.get("runs_cost_open"))}</td></tr>' for x in s["streams"] if x["events"])
 
     def verdict(r):
         if r["verdict"] is True:
@@ -692,9 +741,9 @@ def render_html(s: dict) -> str:
         f"<tr><td>{r['day']}</td><td>{_esc(r['label'] or r['task'] or r['run_id'])}</td><td>{_esc(r['caller'])} → "
         f"{_esc(r['agent'])}</td><td>{_esc(' → '.join(x.split(':', 1)[1] for x in r['rungs'] if x))}</td>"
         f"<td>{verdict(r)}{'' if r['kind'] in (None, 'ok') else ' · ' + _esc(r['kind'])}</td>"
-        f'<td class="r">{_num(r["tokens"])}</td>'
-        + (f'<td class="r">{_num(r["quota_units"])}</td>' if subscription else "")
-        + f'<td class="r">{_usd(r["ae"])}</td>'
+        f'<td class="r">{_part(_num(r["tokens"]), r["tokens"], r.get("usage_unread"))}</td>'
+        + (f'<td class="r">{_part(_num(r["quota_units"]), r["quota_units"], r.get("usage_unread"))}</td>' if subscription else "")
+        + f'<td class="r">{_part(_usd(r["ae"]), r["ae"], r.get("cost_unknown"))}</td>'
         + (f'<td>{_esc(r.get("role") or "")}</td>' if has_roles else "")
         + '</tr>' for r in s["runs"][:200])
     role_head = '<th>role</th>' if has_roles else ""

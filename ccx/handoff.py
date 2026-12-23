@@ -96,11 +96,18 @@ def write(p: Paths, root: Path, by: str, note: str, to: str | None = None) -> di
     f.write_text("\n".join(lines), encoding="utf-8")
     rel = f.relative_to(root).as_posix()
     first = " ".join(note.split())[:200]
-    entry = memory.add(project.ProjectPaths(root), memory.defang(f"Handoff from {by}: {first} (full: {rel})"), by=by,
-                       topic="handoff")
-    return {"handoff": str(f), "journal_seq": entry.get("seq"), "runs": len(runs), "unfinished_tasks": bool(tasks),
-            "next": "the other agent's next session in this project shows this note once; "
-                    "or tell it: `ccx handoff show`"}
+    try:
+        entry = memory.add(project.ProjectPaths(root), memory.defang(f"Handoff from {by}: {first} (full: {rel})"),
+                           by=by, topic="handoff")
+    except memory.Busy as e:        # #1526: the handoff file is written; only its journal line is missing
+        entry = {"seq": None, "journal_skipped": str(e)}
+    out = {"handoff": str(f), "journal_seq": entry.get("seq"), "runs": len(runs), "unfinished_tasks": bool(tasks),
+           "next": "the other agent's next session in this project shows this note once; "
+                   "or tell it: `ccx handoff show`"}
+    if "journal_skipped" in entry:
+        out["journal_skipped"] = entry["journal_skipped"]
+        out["next"] = "the journal was busy, so no session start shows it: tell the other agent `ccx handoff show`"
+    return out
 
 
 def latest(root: Path) -> Path | None:

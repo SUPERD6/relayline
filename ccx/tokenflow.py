@@ -113,6 +113,12 @@ def _model(row: dict) -> str:
     return ""
 
 
+def _usd_unknown(rows) -> dict:
+    """Beside the `usd` of these ledger rows: how many of them have a cost that is not (all) known, when any (#1564)."""
+    n = sum(map(ledger.row_cost_unknown, rows))
+    return {"usd_unknown": n} if n else {}
+
+
 def _request_stats(rows: list[tuple]) -> dict:
     """Over the runs that recorded their requests: how many there are, the mean requests a run, the median over
     runs of the input per request, and of the first request's input. {} when none did, so the page shows nothing
@@ -234,13 +240,17 @@ class Flow:
                 bucket["runs"] += 1
                 bucket["ok"] += bool(r.get("ok"))
                 bucket["usd"] += float(r.get("ae_usd") or 0.0)
+                if not ledger.row_cost_unknown(r):       # what a success costs: from the runs whose cost is known (#1564)
+                    bucket["known"] = [x + y for x, y in zip(bucket.get("known", (0.0, 0)),
+                                                             (float(r.get("ae_usd") or 0.0), bool(r.get("ok"))))]
         for b in (mine, *mine["by_mode"].values(), *mine["by_agent"].values()):
             b["ok_rate"] = round(b["ok"] / b["runs"], 3) if b["runs"] else None
-            b["usd_per_ok"] = round(b["usd"] / b["ok"], 4) if b["ok"] else None
+            usd, ok = b.pop("known", (0.0, 0))
+            b["usd_per_ok"] = round(usd / ok, 4) if ok else None
             b["usd"] = round(b["usd"], 4)
 
         # 2: totals across vendors, every run in the filter
-        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "by_agent": {}}
+        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "usage_unread": 0, "by_agent": {}, **_usd_unknown(runs)}
         reqs: dict[str, list[tuple]] = {}        # agent -> (requests, input a request, first input) of the runs that have them
         for r in runs:
             t = tokens_of(r)
@@ -248,6 +258,11 @@ class Flow:
             totals["usd"] += float(r.get("ae_usd") or 0.0)
             a = totals["by_agent"].setdefault(str(r.get("to") or "?"), {"runs": 0, "tokens": _zero(), "usd": 0.0})
             a["runs"] += 1
+            if ledger.row_usage_unread(r):           # #1564: the sums leave its tokens out, and say so
+                totals["usage_unread"] += 1
+                a["usage_unread"] = a.get("usage_unread", 0) + 1
+            if ledger.row_cost_unknown(r):           # no price for the model is one more reason
+                a["usd_unknown"] = a.get("usd_unknown", 0) + 1
             _add(a["tokens"], t)
             if r.get("requests"):
                 reqs.setdefault(str(r.get("to") or "?"), []).append((int(r["requests"]), r.get("prefix_tokens"),
@@ -303,7 +318,7 @@ class Flow:
             rs = groups[k]
             shown = rs[-RUNS_PER_TASK_MAX:]
             items = []
-            gt, gusd = _zero(), 0.0
+            gt, gusd, unread = _zero(), 0.0, sum(map(ledger.row_usage_unread, rs))
             for r in rs:
                 _add(gt, tokens_of(r))
                 gusd += float(r.get("ae_usd") or 0.0)
@@ -320,7 +335,8 @@ class Flow:
                     title = _short(_brief_of(self.p.runs / rid)) or name
             tasks.append({"key": clip(k, 200), "kind": kind, "name": clip(name), "title": clip(title), "runs": list(reversed(items)),
                           "runs_total": len(rs), "runs_cut": len(rs) - len(shown), "tokens": gt,
-                          "usd": round(gusd, 4), "last": max(x.get("ts") or 0 for x in rs)})
+                          **({"usage_unread": unread} if unread else {}),
+                          "usd": round(gusd, 4), **_usd_unknown(rs), "last": max(x.get("ts") or 0 for x in rs)})
         if project and project not in projects:      # filtered on a project with no runs in this period
             projects[project] = project
         out = {"period": period, "project": project or None,
@@ -331,7 +347,8 @@ class Flow:
                        "runs": sum(len(groups[k]) for k in order[TASKS_MAX:]),
                        "tokens": sum(tokens_of(r)["total"] for k in order[TASKS_MAX:] for r in groups[k]),
                        "usd": round(sum(float(r.get("ae_usd") or 0.0) for k in order[TASKS_MAX:]
-                                        for r in groups[k]), 4)},
+                                        for r in groups[k]), 4),
+                       **_usd_unknown(r for k in order[TASKS_MAX:] for r in groups[k])},
                "leads": self.leads(runs), "caps": {"tasks": TASKS_MAX, "runs": RUNS_PER_TASK_MAX, "kids": KIDS_MAX}}
         while len(json.dumps(out, ensure_ascii=False)) > BODY_MAX and out["tasks"]:
             dropped = out["tasks"].pop()
@@ -339,6 +356,8 @@ class Flow:
             out["cut"]["runs"] += dropped["runs_total"]
             out["cut"]["tokens"] += dropped["tokens"]["total"]
             out["cut"]["usd"] = round(out["cut"]["usd"] + dropped["usd"], 4)
+            if dropped.get("usd_unknown"):
+                out["cut"]["usd_unknown"] = out["cut"].get("usd_unknown", 0) + dropped["usd_unknown"]
         return out
 
     def record(self, run_id) -> tuple[dict, bool]:
@@ -419,13 +438,13 @@ class Flow:
         return {"run_id": clip(r.get("run_id"), 80), "agent": clip(r.get("to"), 40), "model": clip(model, 60),
                 "status": clip(r.get("status"), 40), "ok": bool(r.get("ok")), "ts": r.get("ts"),
                 "mode": clip(r.get("actual_mode") or r.get("mode"), 20), "review": _is_review(r) is not None,
-                "label": clip(r.get("label")), "tokens": t,
+                "label": clip(r.get("label")), "tokens": t, "usage_unread": ledger.row_usage_unread(r),
                 # B3 ruler (ccx/reqstats.py): requests this run made and the median input of one; null for a run
                 # that recorded none (older runs, gemini / dsh, a session file that was gone)
                 "requests": int(r["requests"]) if r.get("requests") else None,
                 "prefix_tokens": int(r["prefix_tokens"]) if r.get("prefix_tokens") else None,
                 "first_input": int(r["first_input"]) if r.get("first_input") else None,
-                "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5),
+                "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5), **_usd_unknown([r]),
                 "children_unknown": unknown,
                 "children": shown, "children_more": max(0, len(kids) - KIDS_MAX), "children_tokens": ct,
                 # not capped: above 1 the counts disagree, and the page says so

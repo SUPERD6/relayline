@@ -292,6 +292,9 @@ def cmd_stats(a) -> int:
         cols[-1:] = ["quota_units", "ae_usd", "cost_usd"]
     if any(r["cost_unknown_runs"] for r in rows):       # #1214: runs that spent an amount nobody could read back
         cols.append("cost_unknown_runs")
+    if any(r["usage_unread_runs"] for r in rows):       # #1564: their tokens are in none of the averages
+        cols.append("usage_unread_runs")
+        rows = [{k: "unknown" if v is None and k.startswith("avg_") else v for k, v in r.items()} for r in rows]
     labels = {"ae_usd": "api_equivalent_usd"}
     w = {c: max(len(labels.get(c, c)), *(len(str(r[c])) for r in rows)) for c in cols}
     print("  ".join(labels.get(c, c).ljust(w[c]) for c in cols))

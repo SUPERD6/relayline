@@ -91,6 +91,7 @@ from . import uiactions
 from . import queue as wq
 from .assessment import review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
+from .metering import cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -184,6 +185,13 @@ def live(rd: Reader, rec: dict) -> dict:
 def _usd(rec: dict) -> float:
     return round(sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
                  + float((rec.get("review") or {}).get("usd") or 0), 6)
+
+
+def _usd_unknown(recs) -> dict:
+    """Beside a `usd` of these records: how many of them have a cost that is not (all) known, when there are any. The
+    page then says "+ unknown", or "unknown" for a $0 (#1564)."""
+    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or (r.get("review") or {}).get("usd_unknown"))
+    return {"usd_unknown": n} if n else {}
 
 
 def _tokens(rec: dict) -> int:
@@ -434,6 +442,7 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
 def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title: str) -> dict:
     atts = rec.get("attempts") or []
     last = atts[-1] if atts else {}
+    unread = sum(1 for a in atts if ledger.usage_unread(a))
     first = rec.get("first_rung") or ""
     model = last.get("model") or (first.split(":")[1] if first.count(":") >= 1 else "")
     res = rec.get("result") or {}
@@ -466,8 +475,10 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "id": _sid(rec["run_id"]), "run_id": rec["run_id"], "title": title, "worker": rec.get("to"),
         "headline": leadview.record_headline(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
-        "skip": skip, "secs": secs, "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
-        "tokens": lv["tokens"] if running else _tokens(rec),       # running: None = unknown, not the attempts before
+        "skip": skip, "secs": secs, "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
+        # running: None = unknown, not the attempts before; ended: None when none of its usage could be read (#1564)
+        "tokens": lv["tokens"] if running else (_tokens(rec) or None) if unread else _tokens(rec),
+        **({"usage_unread": unread} if unread and not running else {}),
         "live": running, "beat": lv["beat"], "ts": rec.get("ts"),
         **({"no_live_tokens": lv["unsupported"]} if lv.get("unsupported") else {}),     # said, not left blank (#1568)
         "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
@@ -713,7 +724,8 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
         with display_snapshot(rd.p, cfg):  # make can run on a background thread
             s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
         t = s["totals"]
-        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"], "saving": t["saving"],
+        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"],
+                **({"usd_unknown": t["runs_cost_open"]} if t.get("runs_cost_open") else {}), "saving": t["saving"],
                 "quota_units": t.get("sub_quota_units", 0), "billing": s.get("billing", {"mode": "api"}),
                 "kind": t["saving_kind"], "ci95": t["saving_ci95"], "n": t["saving_n"]}
     key = "month" if mode == "api" else f"month:{mode}"
@@ -965,7 +977,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
     return {"run_id": rec["run_id"], "piece": piece_run.get(rec["run_id"], rec["run_id"]), "ts": rec.get("ts"),
             "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
             "rung": last.get("rung") or rec.get("first_rung"), "rounds": len(atts),
-            "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
+            "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
             "running": rec.get("state") == "running", "ok": rec.get("ok"), "kind": rec.get("kind"),
             "headline": leadview.record_headline(rec),
             "check": check,
@@ -1063,6 +1075,8 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
             k = a.get("rung") or "?"
             x = rungs.setdefault(k, {"rung": k, "tier": a.get("tier") or r.get("tier"), "usd": 0.0, "runs": 0})
             x["usd"] = round(x["usd"] + float(a.get("ae_usd") or 0), 6)
+            if cost_unknown(a):
+                x["usd_unknown"] = x.get("usd_unknown", 0) + 1
         rv = r.get("review") or {}
         if rv.get("usd"):                         # the review's own spend: a chip of its own beside the rung's
             by = rv.get("by") or "?"
@@ -1070,7 +1084,7 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
             x["usd"] = round(x["usd"] + float(rv["usd"]), 6)
         for k in {a.get("rung") or "?" for a in r.get("attempts") or []}:
             rungs[k]["runs"] += 1
-    spend = {"usd": round(sum(_usd(r) for r in week), 4), "runs": len(week),
+    spend = {"usd": round(sum(_usd(r) for r in week), 4), **_usd_unknown(week), "runs": len(week),
              "rungs": sorted(rungs.values(), key=lambda x: -x["usd"])}
     cfg = load_config(p)
     if (cfg.get("billing") or {}).get("mode", "api") == "subscription":
@@ -1080,7 +1094,7 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
         "agents": sorted(names), "edges": edges[:12],
         "threads": threads[:MAP_THREADS_MAX], "threads_total": len(threads),
         "todos": todos,
-        "talks": [{k: x.get(k) for k in ("id", "question", "state", "usd", "ts")} | {"turns": len(x.get("turns") or [])}
+        "talks": [{k: x.get(k) for k in ("id", "question", "state", "usd", "usd_unknown", "ts")} | {"turns": len(x.get("turns") or [])}
                   for x in talks if shown_root(x.get("cwd")) == root][:MAP_THREADS_MAX],
         "memory": {"total": len(live), "here": sum(memory.relevant(e, root.name) for e in live),
                    "carried": sum(1 for row in rows if row["notes"]), "notes": notes},
@@ -1112,7 +1126,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     from . import ledger
     billing = ledger.billing_config(cfg)
     rd.skipped.clear()                               # counted again below, for the files this page shows
-    rows = rd.records(p.ledger, ledger.read_row)
+    rows = rd.ledger_rows()
     booked = {r.get("run_id"): r for r in rows if not r.get("type")}
     verdicts = ledger.last_verdicts(rows)
     recs: dict[str, dict] = {}
@@ -1185,7 +1199,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": wq.spent(q), "budget": q.get("budget_usd"), "pieces": pieces,
+            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q), "budget": q.get("budget_usd"), "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
@@ -1222,6 +1236,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             pc["id"] = _sid(head)
             pc["test"] = any(is_test(shown[x], scratch) for x in runs)
             pc["usd"] = round(sum(_usd(shown[x]) for x in runs), 6)
+            pc.update(_usd_unknown(shown[x] for x in runs))
             pc["rounds"] = len(runs)
             pieces.append(pc)
             for x in runs:
@@ -1232,7 +1247,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "title": lead.get("title") or pieces[0]["title"],     # no lead title: its first piece's (never blank)
             "asked": min(float(shown[h].get("ts") or now) for h in heads), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": round(sum(x["usd"] for x in pieces), 6), "budget": None, "pieces": pieces, "ctl": [],
+            "spent": round(sum(x["usd"] for x in pieces), 6), "spent_unknown": sum(x.get("usd_unknown", 0) for x in pieces),
+            "budget": None, "pieces": pieces, "ctl": [],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
     current = [{**x, "test": is_scratch(x.get("cwd"), scratch)} for x in leads(rd, mine)]
@@ -1337,7 +1353,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         "suggestions_total": n_sugs, "others": others, "others_total": len(quiet),
         "month": month_view(rd, quota_wait), "inbox": _inbox(rd),
         "today": today_view(rd, shown.values(), cfg, scratch, now),
-        "week": {"usd": round(sum(_usd(r) for r in week), 4),
+        "week": {"usd": round(sum(_usd(r) for r in week), 4), **_usd_unknown(week),
                  "quota_units": round(sum(_quota_units(r, cfg) for r in week), 6),
                  "cash_usd": round(sum(_usd(r) for r in week if r.get("to") in providers or r.get("provider")), 4),
                  "runs": len(week), "verdicts": len(hard), "verdicts_needed": VERDICTS_TO_KNOW},
@@ -1350,7 +1366,7 @@ def today_view(rd: Reader, records, cfg: dict, scratch: list, now: float) -> dic
     start = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
     runs = [r for r in records if start <= float(r.get("ts") or 0) <= now and not is_test(r, scratch)]
     return {"date": time.strftime("%Y-%m-%d", day), "since": start, "until": now,
-            "usd": round(sum(_usd(r) for r in runs), 4),
+            "usd": round(sum(_usd(r) for r in runs), 4), **_usd_unknown(runs),
             "quota_units": round(sum(_quota_units(r, cfg) for r in runs), 6), "runs": len(runs),
             "waiting": waiting(rd.p, rd=rd), "scope": "delegated_runs", "basis": "run_start_local_date"}
 
@@ -1526,7 +1542,8 @@ def _run_row(rd: Reader, rec: dict) -> dict:
             "headline": leadview.record_headline(rec),
             "project_name": root.name if root else "", "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"),
             "rung": last.get("rung") or rec.get("first_rung"), "task": _short(task or rec.get("label") or ""),
-            "status": display_status, "display_status": display_status, "running": running, "usd": _usd(rec), "seconds": seconds,
+            "status": display_status, "display_status": display_status, "running": running, "usd": _usd(rec), **_usd_unknown([rec]),
+            "seconds": seconds,
             "summary": _short((rec.get("result") or {}).get("summary") or rec.get("error") or ""),
             "kind": rec.get("kind"), "href": f"/runs/{rec['run_id']}", **notices}
 
@@ -1613,7 +1630,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
         vals = [a["quota_units"] for a in rec.get("attempts") or [] if a.get("quota_units") is not None]
         units = sum(vals) if vals and all(isinstance(x, (float, int)) for x in vals) else vals or None
     if units is None:
-        rows = rd.records(rd.p.ledger, ledger.read_row)
+        rows = rd.ledger_rows()
         units = next((r.get("quota_units") for r in reversed(rows) if r.get("run_id") == rid
                       and r.get("quota_units") is not None), None)
     return {**_run_row(rd, rec),
@@ -1631,9 +1648,10 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
             "receipt": {"requests": None, "prefix_tokens": None, "first_input": None,
                         "headline": leadview.record_headline(rec), "ok": rec.get("ok"),
                         **_run_notices(rec),
-                        **run_fields(rec.get("attempts") or []), "usd": _usd(rec), "quota_units": units,
+                        **run_fields(rec.get("attempts") or []), "usd": _usd(rec), **_usd_unknown([rec]),
+                        "quota_units": units,
                         "kind": rec.get("kind"), "via": rec.get("via") or next((r.get("via") for r in reversed(
-                            rd.records(rd.p.ledger, ledger.read_row)) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
+                            rd.ledger_rows()) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
                         "seconds": _run_row(rd, rec)["seconds"],
                         "show": f"ccx show {rid}", "diff": f"/api/judge/{rid}", "undo": f"ccx undo {rid}"}}
 
@@ -2603,7 +2621,7 @@ class UI:
                     if e.code == "outcome_unknown":
                         return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
                     return self._send(403, json.dumps({"error": e.code}).encode())
-                except (LookupError, FileNotFoundError) as e:
+                except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:
                     return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
@@ -2713,11 +2731,11 @@ class UI:
                         raise ValueError("accept: true or false")
                 except (ValueError, TypeError, KeyError):
                     return self._send(400, b'{"error":"want {\\"id\\": N, \\"accept\\": true|false}"}')
-                from . import memsuggest
+                from . import memory, memsuggest
                 try:
                     with ui.lock:
                         out = memsuggest.decide(ui.p, sid, accept)
-                except ValueError as e:
+                except (ValueError, memory.Busy) as e:
                     return self._send(409, json.dumps({"error": str(e)[:200]}).encode())
                 return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
 
@@ -3165,11 +3183,14 @@ class UI:
                 out = ui_grants.result(self.p, job["gid"], out)
             if not out.get("ok"):
                 return out
-            board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
-            if out.get("run_id"):
-                rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
-                       "label": argv[-1], "via": "ui"}
-                board.post_run(root, rec, "started", via="ui")
+            try:        # #1526: the command has run; a busy board costs its notice, never a "failed" that invites a rerun
+                board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
+                if out.get("run_id"):
+                    rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
+                           "label": argv[-1], "via": "ui"}
+                    board.post_run(root, rec, "started", via="ui")
+            except board.Busy as e:
+                out = {**out, "board_note": str(e)}
             return out
 
     def observe_runs(self) -> None:
@@ -3188,9 +3209,13 @@ class UI:
             if root and root.is_dir():
                 via = "ui" if rid in ui_runs else "ccx"
                 rec = {**rec, "label": rec.get("label") or _short(_visible_brief(f.parent))}
-                board.post_run(root, rec, "started", via=via)
-                if state != "running":
-                    board.post_run(root, rec, "finished", via=via)
+                try:
+                    board.post_run(root, rec, "started", via=via)
+                    if state != "running":
+                        board.post_run(root, rec, "finished", via=via)
+                except board.Busy as e:     # #1526: not marked seen, so the next pass posts it (post_run dedupes)
+                    print(f"ccx ui: run notice for {rid} not posted ({e})", file=sys.stderr)
+                    continue
             self.run_seen[rid] = state
 
     def _copy_version(self, root: Path, cwd: Path) -> str | None:
@@ -3322,7 +3347,7 @@ class UI:
     def _ledger_rows(self) -> list[dict]:
         """`ledger.rows`, read incrementally; copies, so marking them leaves what the reader keeps as it was read."""
         with self.lock:
-            return ledger.finish_rows([dict(r) for r in self.reader.records(self.p.ledger, ledger.read_row)])
+            return ledger.finish_rows([dict(r) for r in self.reader.ledger_rows()])
 
     def token_flow(self, period: str = "7d", project: str | None = None, tests: bool = False) -> dict:
         """/api/tokens: the "Measured & where tokens go" page (B1). No `project`: the ui's own project when it was

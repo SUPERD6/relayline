@@ -19,9 +19,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import memory
+from . import memory, oslock, tailread
 from .handoff_files import HANDOFF_BULLET, HANDOFF_KEEP, _HEAD, _order, _seen, is_first_heading
-from .jsonfile import atomic_json
 from .osproc import git_exe
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
@@ -180,7 +179,12 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
         dst = pp.inbox / f"{stamp}-{_slug(name or 'note')}.md"
         dst.write_text(text or "", encoding="utf-8")
     rel = dst.relative_to(root).as_posix()
-    entry = memory.add(pp, memory.defang(f"{note} (original: {rel})"), by=by, topic="inbox")
+    try:
+        entry = memory.add(pp, memory.defang(f"{note} (original: {rel})"), by=by, topic="inbox")
+    except memory.Busy as e:        # #1526: the file is kept; a second run would keep a second copy, so say it here
+        entry = {"seq": None, "not_written": str(e),
+                 "next": f"the file is kept; to have the other agent's start mention it: ccx mem add --project "
+                         f"\"... (original: {rel})\""}
     return {"saved": rel, "journal": entry}
 
 
@@ -260,8 +264,14 @@ def handoff(root: Path, by: str, to: str, text: str) -> dict:
         f.write_text(doc, encoding="utf-8")
     rel = own.relative_to(root).as_posix()
     first = next((l.strip("-# ").strip() for l in body.splitlines() if l.strip("-# ").strip()), "")
-    memory.add(pp, memory.defang(f"Handoff {by} -> {to}: {first[:160]} (full text: {rel})"), by, "handoff")
+    journal_skipped = None
+    try:
+        memory.add(pp, memory.defang(f"Handoff {by} -> {to}: {first[:160]} (full text: {rel})"), by, "handoff")
+    except memory.Busy as e:        # #1526: the handoff is saved and its start still lists it; only the journal line
+        journal_skipped = str(e)    # is missing. An error here would make the caller write a second handoff
     result = {"handoff": str(own), "latest": str(f if latest_skipped is None else own), "chars": len(doc), "to": to}
+    if journal_skipped is not None:
+        result["journal_skipped"] = journal_skipped
     if latest_skipped is not None:
         result["latest_skipped"] = latest_skipped
     return result
@@ -287,14 +297,18 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
         name += _EDITED
     dest = hist / (re.sub(r"[^\w.-]", "-", name) + ".md")
     dest.write_bytes(raw)
-    seen = _seen(root)                 # one that cannot be read now changes nothing, so it is not written over
-    changed = False
-    for names in seen.values():
-        if isinstance(names, list) and f.name in names and dest.name not in names:
-            names.append(dest.name)
-            changed = True
-    if changed:
-        atomic_json(root / ".ccx" / "handoff.seen.json", seen)
+    try:
+        with _seen_lock(root):
+            seen = _seen(root)         # one that cannot be read now changes nothing, so it is not written over
+            changed = False
+            for names in seen.values():
+                if isinstance(names, list) and f.name in names and dest.name not in names:
+                    names.append(dest.name)
+                    changed = True
+            if changed:
+                _write_seen(root, seen)
+    except (OSError, oslock.Busy):     # held by another program, or its lock is busy
+        pass      # the copy may be listed once more; failing here would stop the handoff being written
 
 
 _EDITED = "-edited"
@@ -393,6 +407,11 @@ def _seen_in(val, name: str, ts: str) -> bool:
     return isinstance(val, str) and ts <= val        # old format: the last timestamp shown
 
 
+def _seen_lock(root: Path):
+    """Held over every read-change-write of handoff.seen.json: several sessions start at once."""
+    return oslock.hold(root / ".ccx" / "handoff.seen.json.os.lock", 10.0, "the handoffs-shown list")
+
+
 _handoff_commit = None      # what `commit_handoff` still has to mark as shown (#1502)
 handoff_for_me = False      # the last `pending_handoff` had one to me (not only ones to others): #1201's notice yields
 
@@ -420,9 +439,8 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
             shown += "\n\n" + _others_line(root, others)
     else:
         shown = _others_line(root, others) if line_for_others else _build_others(root, others, max_older)
-    if advance and others:
-        later.append(lambda: _mark_seen(root, me, others))     # once for me; the addressee still gets them
-    if advance:
+    if advance:         # those to others once for me too: the addressee still gets them. All at once: one wait, if any
+        later.insert(0, lambda: _mark_seen(root, me, [*todo, *others]))
         if defer:
             _handoff_commit = later
         else:
@@ -455,11 +473,17 @@ def _said(seen: dict, me: str) -> list:
 
 
 def _write_seen(root: Path, seen: dict) -> None:
-    """For a session start: a file another program holds open is given up on soon, and what was shown is shown again."""
-    atomic_json(root / ".ccx" / "handoff.seen.json", seen, until=time.monotonic() + 0.2)
+    """Under `_seen_lock`. A file another program holds open is given up on soon (this runs at a session start), and
+    what was shown is shown again; a damaged one is kept beside the new one."""
+    tailread.save_json(root / ".ccx" / "handoff.seen.json", seen, tries=3)
 
 
 def _mark_said(root: Path, me: str, todo: list) -> None:
+    with _seen_lock(root):
+        _add_said(root, me, todo)
+
+
+def _add_said(root: Path, me: str, todo: list) -> None:
     seen, hdir = _seen(root, strict=True), root / ".ccx" / "handoffs"
     names = dict.fromkeys((*_said(seen, me), *(f.name for f, _, _ in todo)))
     said = seen["said"] if isinstance(seen.get("said"), dict) else {}
@@ -484,6 +508,11 @@ def _run_commits(later: list) -> None:
 
 
 def _mark_seen(root: Path, me: str, todo: list) -> None:
+    with _seen_lock(root):
+        _add_seen(root, me, todo)
+
+
+def _add_seen(root: Path, me: str, todo: list) -> None:
     seen = _seen(root, strict=True)
     old = seen.get(me)
     names = [n for n in old if isinstance(n, str)] if isinstance(old, list) else []
@@ -527,9 +556,7 @@ def _build_others(root: Path, others: list, max_older: int | None) -> str:
 
 
 def _build_handoff(root: Path, me: str, todo: list, advance: bool, max_older: int | None, later: list) -> str:
-    """The start-up text for `todo`; what marks it as shown goes into `later` (when `advance`), not run here."""
-    if advance:
-        later.append(lambda: _mark_seen(root, me, todo))
+    """The start-up text for `todo`; its receipts go into `later` (when `advance`), not run here."""
     f, m, text = todo[-1]
     rel = f.relative_to(root).as_posix()
     head = f"[ccx handoff to you from {m.group(1)}] ({m.group(3)}, {rel})\n"

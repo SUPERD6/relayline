@@ -453,9 +453,13 @@ def cmd_mem(a) -> int:
     elif a.mem_cmd == "search":
         hits = memory.search(p, a.words, all_words=a.all_words, limit=a.limit or None)
         from .. import project
-        memory.mark_used(p, [h["seq"] for h in hits if h.get("seq")], by=_caller(None),
-                         project=(project.find_root() or Path.cwd()).name, via="search")
-        _out({"hits": hits})
+        out = {"hits": hits}
+        try:
+            memory.mark_used(p, [h["seq"] for h in hits if h.get("seq")], by=_caller(None),
+                             project=(project.find_root() or Path.cwd()).name, via="search")
+        except memory.Busy as e:        # #1526: the hits are still the answer; only their use count is missing
+            out["use_not_recorded"] = str(e)
+        _out(out)
     elif a.mem_cmd == "stale":
         _out({"stale": memory.stale(p), "unused": memory.unused(p),
               "next": "check each: `ccx mem verify N`, or replace: `ccx mem add \"...\" --supersedes N`; notes "
@@ -463,6 +467,7 @@ def cmd_mem(a) -> int:
                       "them like the rest; if one is no longer true, replace it with `ccx mem add \"...\" --supersedes N`"})
     elif a.mem_cmd == "delta":
         from ..hookbudget import check, hints
+        from ..lang import say
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
             return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
@@ -530,14 +535,24 @@ def cmd_mem(a) -> int:
         shown: list[int] = []
         me = _lead_as(a.as_)
         by_kind = memory.by_kind_on(p)          # L2: off by default; decided by measurement (H11 voided)
-        parts = [memory.format_delta(memory.delta(p, me, advance=not a.peek), project=(root or Path.cwd()).name,
-                                     shown=shown, kinds=memory.START_KINDS if by_kind else None)]
+        try:
+            new = memory.delta(p, me, advance=not a.peek)
+        except memory.Busy as e:        # #1526: cursor not moved, so these notes come at a later start
+            hooktimeout.busy("shared memory notes", e)
+            new, skipped = [], say("hint_mem_busy", p)
+        else:
+            skipped = ""
+        parts = [skipped, memory.format_delta(new, project=(root or Path.cwd()).name, shown=shown,
+                                           kinds=memory.START_KINDS if by_kind else None)]
         hints(parts, a.as_)
         if memory.start_scene_on(p):            # L3: optional, this project's scene block only
             parts.append(memory.scene_block(p, (root or Path.cwd()).name))
             hints(parts, a.as_)
         if not a.peek:
-            memory.mark_used(p, shown, by=me, project=(root or Path.cwd()).name, via="start")
+            try:
+                memory.mark_used(p, shown, by=me, project=(root or Path.cwd()).name, via="start")
+            except memory.Busy as e:    # #1526: the notes were shown; only their use count is missing
+                hooktimeout.busy("memory use marks", e)
         check()
         old = memory.stale(p)
         if old:
@@ -566,13 +581,20 @@ def cmd_mem(a) -> int:
 
         def new_conversation() -> bool:            # #1519: my own handoffs to others only when it starts afresh
             return str(hook_input().get("source") or "") not in takeover.NOT_NEW
+
+        def project_notes() -> str:
+            try:
+                return project.delta_text(root, a.as_, advance=not a.peek)
+            except memory.Busy as e:    # #1526: cursor not moved, so these lines come at a later start
+                hooktimeout.busy("project notes", e)
+                return say("hint_project_busy", p)
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
         from ..start_notice import carry_on
         carry_on(p, a.as_, Path.cwd(), parts, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
                  root=lambda: root, hook=hook_input, relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git),
                  handoff=lambda at, me, mark: project.pending_handoff(at, me, advance=mark, defer=True,
                                                                       own=new_conversation),
-                 then=(lambda: project.delta_text(root, a.as_, advance=not a.peek)) if root else None)
+                 then=project_notes if root else None)
         parts.append(_unfinished_tasks(git))
         hints(parts, a.as_)
         if root:
@@ -708,7 +730,7 @@ def cmd_mem(a) -> int:
             for sid in a.id:
                 try:
                     results.append(memsuggest.decide(p, sid, a.mem_cmd == "accept"))
-                except ValueError as e:
+                except (ValueError, memory.Busy) as e:     # #1526 busy: that one is left pending, said here
                     results.append({"id": sid, "ok": False, "error": str(e)})
             failed = any("error" in r for r in results)
             _out({"results": results})

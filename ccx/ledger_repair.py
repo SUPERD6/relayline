@@ -199,11 +199,14 @@ def repair(p: Paths, apply: bool = False) -> dict:
             why = ""
             try:
                 stack.enter_context(oslock.wait_lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT))
+            except oslock.NoLocks as e:
+                why = f"the ledger lock could not be taken: {e}"
             except TimeoutError:
                 why = "the ledger is busy (another ccx process holds its lock)"
             except OSError as e:
                 why = f"the ledger lock file could not be opened ({type(e).__name__}: {e})"
             if not why:
+                ledger._merge_side(p)          # #1679: rows kept aside are rewritten with the rest
                 ledger._rewrite_ledger(p, slim_by_id, out)
         if why:
             # Not a closing path, so failing is safe; rewriting without the lock is what loses rows. run.json stays

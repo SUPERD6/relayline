@@ -122,7 +122,7 @@ class TestNoPickChanges(Env):
         under each one's own key, so a dsh run never moves the rung the auto pick reads."""
         rec = {"route": {"b": 5.0}, "attempts": [{"agent": "dsh", "model": "deepseek-flash", "effort": "high",
                                                   "kind": "ok", "seconds": 1, "ae_usd": 0.01}]}
-        with mock.patch.object(self.tr, "save_state"), mock.patch.object(self.tr, "_Lock"), \
+        with mock.patch.object(self.tr, "save_state"), mock.patch.object(learn, "state_lock"), \
                 mock.patch.object(self.tr, "state_path", return_value=Path("unused")):
             learn.record_outcomes(self.p, rec, True)
         self.assertEqual(list(self.state["offsets"]), ["dsh:deepseek-flash:high"])

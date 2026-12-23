@@ -326,6 +326,33 @@ class TestTheRecordHeldByAnotherProgram(Handoffs):
         self.assertEqual(len(list((d / "handoffs").glob("*.md"))), 1)
         self.assertEqual(json.loads(seen.read_text(encoding="utf-8")), {"claude": ["handoff.md"]})
 
+    def test_a_busy_lock_does_not_stop_it_either(self):
+        from unittest import mock
+        from ccx import oslock, project
+        d = self.work / ".ccx"
+        self.hand("claude")
+        for f in (d / "handoffs").iterdir():
+            f.unlink()
+        (d / "handoff.seen.json").write_text(json.dumps({"claude": ["handoff.md"]}), encoding="utf-8")
+        held = oslock.take(d / "handoff.seen.json.os.lock", 0, RuntimeError)
+        try:
+            with mock.patch("ccx.hookbudget.lock_wait", return_value=0.1):
+                project._adopt_legacy_latest(self.work, d / "handoffs")
+        finally:
+            oslock.let_go(held)
+        self.assertEqual(len(list((d / "handoffs").glob("*.md"))), 1)
+
+    def test_all_marks_of_a_start_are_one_write(self):
+        from unittest import mock
+        from ccx import handoff_files, project
+        self.hand("claude")
+        self.hand("codex")
+        with mock.patch.object(project, "_write_seen", wraps=project._write_seen) as wrote:
+            self.assertIn(self.NOTE, project.pending_handoff(self.work, "claude", True, defer=True))
+            project.commit_handoff()
+        self.assertEqual(wrote.call_count, 1)
+        self.assertEqual(len(handoff_files._seen(self.work)["claude"]), 2)
+
     def test_it_is_given_up_on_soon(self):
         import time
         from unittest import mock
@@ -336,4 +363,5 @@ class TestTheRecordHeldByAnotherProgram(Handoffs):
             t0 = time.monotonic()
             project.commit_handoff()
         self.assertLess(time.monotonic() - t0, 1.5)
-        self.assertEqual([x.name for x in (self.work / ".ccx").glob("handoff.seen.json*")], [])
+        self.assertEqual([x.name for x in (self.work / ".ccx").glob("handoff.seen.json*")],
+                         ["handoff.seen.json.os.lock"])                      # no half-written copy; the lock file stays

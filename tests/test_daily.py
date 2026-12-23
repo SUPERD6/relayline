@@ -86,7 +86,7 @@ class TestDaily(Env):
         self.assertEqual((t["ae_known"], t["cost_known"]), (2, 1))   # a missing price is not counted as $0
         self.assertEqual(t["seconds"], 150)
         md = daily.render(d)
-        self.assertIn("API 等价 $1.50（2/3 次有记录）", md)
+        self.assertIn("API 等价 $1.50 + 未知（2/3 次有记录）", md)
         self.assertNotIn("C:\\x", md)                         # the folder name only, never the path
 
     def test_days_split_across_days(self):

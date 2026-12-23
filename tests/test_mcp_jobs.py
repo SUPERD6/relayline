@@ -365,6 +365,15 @@ class TestJobs(AdapterEnv):
         self.assertEqual((out["state"], out["usd_cap"], out["cost_cap"]),
                          ("stopped", 0.1, "reached: about $0.20 of $0.1, the review did not run"))
 
+    def test_a_job_whose_usage_was_not_read_did_not_cost_nothing(self):
+        for attempt, usd, unknown in (({"usage": {}, "ae_usd": None}, None, 1), ({"usage": {}, "ae_usd": 0.0}, 0, None),
+                                      ({"usage": {}, "ae_usd": 0.25, "usage_partial": True}, 0.25, 1)):
+            with self.subTest(attempt=attempt):
+                rid = self._record_of(state="finished", ok=True, kind="ok",
+                                      attempts=[{"agent": "codex", "kind": "ok", "started_at": "t", **attempt}])
+                out = self.client().call("show", id=rid)
+                self.assertEqual((out.get("usd"), out.get("steps_without_price")), (usd, unknown))
+
     def test_what_is_new_since_the_last_look(self):
         c, other = self.client(), self.client(actor="codex", FAKE_STATUS_CODEX="hang", FAKE_HANG_S="4")
         first = c.call("show")["upto"]

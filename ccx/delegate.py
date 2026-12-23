@@ -30,7 +30,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import plan_check, quota, recover, repofiles, subagents
+from . import metering, plan_check, quota, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -41,7 +41,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_st
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
-from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
+from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, read_guard_state,
                                   repo_settings_state, setting_sources_check)
@@ -383,6 +383,8 @@ def board_run(record: dict, phase: str) -> None:
             return
         lab = str(record.get("label") or "").strip()      # a brief that starts with a blank line
         board.post_run(root, {**record, "label": lab or None}, phase)
+    except board.Busy as e:     # #1526: a view; the run goes on, and says the notice is missing
+        print(f"ccx: run notice not posted on the board ({e})", file=sys.stderr)
     except Exception:  # noqa: BLE001 — the board is a view; it never fails the run
         pass
 
@@ -417,7 +419,10 @@ def _brief_notes(p: Paths, cfg: dict, to: str, brief: str, cwd: Path) -> str:
         return ""
     if not notes:
         return ""
-    memory.mark_used(p, [e["seq"] for e in notes], by=to, project=cwd.name, via="brief")   # via brief: a sub-agent
+    try:
+        memory.mark_used(p, [e["seq"] for e in notes], by=to, project=cwd.name, via="brief")   # via brief: a sub-agent
+    except memory.Busy as e:    # #1526: the notes still go into the brief; only their use count is missing
+        print(f"ccx: memory use not recorded ({e})", file=sys.stderr)
     return "Shared notes that may bear on this task (facts recorded earlier; check before relying on them):\n" + \
         "".join(f"- #{e['seq']} ({memory.defang(memory.topic_line(e.get('topic')))}): {e['text']}\n" for e in notes)
 
@@ -1336,7 +1341,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
         # #1616: with either cap, for the receipt's `cap_used`
-        **({"cap_chain": {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads}}
+        **({"cap_chain": {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads,
+                          **({"unknown_attempts": req.chain_unread} if req.chain_unread else {})}}
            if req.max_usd is not None or req.max_tokens is not None else {}),
         **({"max_usd_late": late_cap} if late_cap else {}),
         **({"max_usd_no_price": no_price["unpriced"]} if no_price else {}),
@@ -1925,6 +1931,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc.kind = "capacity"
         same_total = None                       # Codex: its session's total, when this attempt added nothing to it
         recovered, partial = None, oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
+        if oc.ok and oc.usage and (gap := metering.missing_usage(oc.usage)):    # #1564: it answered, so a 0 is no count
+            oc.usage, partial = ({}, partial) if gap == "all" else (oc.usage, True)
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
         used = any((oc.usage or {}).values())
@@ -2002,7 +2010,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
             # this process used: unknown, not the total
             partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
-            oc.usage = oc.own_usage
+            oc.usage = oc.own_usage if any(oc.own_usage.values()) else {}
         req_usages = None
         if cli == "claude" and not extra and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)
@@ -2201,6 +2209,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     learn.mark_unavailable(p, to, spec["model"])
                 except learn.SkillError as e:       # #1565: the swap below needs no mark; the next run asks again
                     skill_failed(req, e)
+                except learn.Busy as e:     # #1526: the swap below needs no mark; only the next run asks again
+                    print(f"ccx: {to}:{spec['model']} not remembered as unavailable ({e})", file=sys.stderr)
                 listed = allowlist.predicate(cfg)
                 new = swap_no_weaker(p, cfg, spec, listed, lambda e: skill_failed(req, e)) if spec.get("floor") else None
                 sub = None if req.pinned or spec.get("floor") else learn.substitute(
@@ -2531,6 +2541,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
             record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
+        except learn.Busy:
+            # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
+            # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     if req.mode == "write":
@@ -2651,6 +2666,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
                               chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
                               chain_unknown=req.chain_unknown + _unknown(record),
+                              chain_unread=(req.chain_unread + _unread(record)
+                                            + int((record.get("review") or {}).get("used_unknown") or 0)),
                               git_config_before=git_config), p)
         except DispatchStopped:
             record["stop_requested"] = True

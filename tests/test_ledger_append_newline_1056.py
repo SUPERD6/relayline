@@ -53,9 +53,11 @@ class TestLedgerAppend(Env):
         with patch("ccx.oslock.wait_lock") as lock, patch("sys.stderr", new_callable=io.StringIO) as err:
             lock.return_value.__enter__.side_effect = TimeoutError
             ledger.append_event(self.p, EVENT)
-        lock.assert_called_once_with(self.p, name="ledger.lock")
-        self.assertEqual(self.p.ledger.read_bytes(), OLD + NL + json.dumps(EVENT, ensure_ascii=False).encode() + NL)
-        self.assertEqual(err.getvalue().splitlines(), ["ccx: ledger lock was busy, appended row without it"])
+        lock.assert_called_once_with(self.p, name="ledger.lock", timeout=ledger.LOCK_WAIT_S)
+        self.assertEqual(self.p.ledger.read_bytes(), OLD)              # #1679: kept in a side file, not appended
+        self.assertEqual([r["run_id"] for r in ledger.rows(self.p)], ["old", "event"])
+        [said] = err.getvalue().splitlines()
+        self.assertTrue(said.startswith("ccx: ledger lock was busy, row kept in "), said)
 
     def test_write_timeout_is_not_retried(self):
         with patch("ccx.ledger.open_append") as opened:

@@ -20,11 +20,14 @@ def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
 def book(p: Paths) -> list | None:
     """What the count depends on that a start can see cheaply: the ledger (a run ended, a verdict or a dismissal
     was recorded). A run just started is running, which is not counted, so the runs folder is not looked at."""
+    from .ledger import side_stamp
     try:
         st = p.ledger.stat()
-        return [st.st_mtime_ns, st.st_size]
+        seen = [st.st_mtime_ns, st.st_size]
     except OSError:
-        return None
+        seen = None
+    side = side_stamp(p)                         # #1679: rows kept in side files (rare) change it as well
+    return [seen, list(side)] if side else seen
 
 
 def cached(p: Paths, ttl: float | None) -> tuple[int, float] | None:

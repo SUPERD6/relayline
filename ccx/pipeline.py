@@ -22,6 +22,7 @@ from statistics import median
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, roles
 from .assessment import review_word
 from .config import Paths, provider_env, provider_of
+from .metering import cost_words
 from .pipeline_lock import _Lock
 from .rungs import split_rung
 
@@ -388,7 +389,8 @@ def past_costs(p: Paths, seats: tuple[Seat, ...]) -> dict[str, str]:
         usd = row.get("ae_usd")
         if row.get("type") or ledger.is_eval(row) or not isinstance(rungs, list) or not rungs:
             continue
-        if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd):
+        if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd) \
+                or ledger.row_cost_unknown(row):                 # only a part of what it cost (#1564)
             continue
         try:
             agent, model, _ = split_rung(rungs[-1])          # a model may hold a colon (#1223)
@@ -1507,7 +1509,7 @@ def receipt_lines(out: dict) -> list[str]:
         ran = (f"{s['actual_model']}{' MISMATCH' if s.get('model_mismatch') else ''}"
                f"{' (not checkable)' if s.get('model_check') else ''}" if s.get("actual_model")
                else "unknown")
-        cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
+        cost = cost_words(s["usd"], s.get("missing_cost_n"))
         said = f"  review {review_word(s)}, nothing executed" if s.get("executed") and s.get("verdict") else ""
         cont = "  (continued)" if s.get("continued_from") else "  (cut off)" if s.get("cut_off") else ""
         rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}{said}  {cost}  {s['run_id']}{cont}")

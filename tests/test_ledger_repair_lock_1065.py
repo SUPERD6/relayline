@@ -22,7 +22,8 @@ class DeadStderr:
 
 
 class TestAppendFallback(Env):
-    """The two follow-ups of #1062 on `_append_row`."""
+    """The two follow-ups of #1062 on `_append_row`. #1679: without the lock the row goes to a side file, not the
+    ledger."""
     EVENT = {"type": "verify", "run_id": "r9", "ok": True}
 
     def setUp(self):
@@ -32,16 +33,19 @@ class TestAppendFallback(Env):
         self.p.ledger.write_bytes(b'{"run_id": "old"}')          # no final newline: the row must not be glued on
 
     def check_row_written(self):
-        data = self.p.ledger.read_bytes()
-        self.assertEqual([json.loads(x)["run_id"] for x in data.splitlines()], ["old", "r9"])
-        self.assertTrue(data.endswith(b"\n"))
+        self.assertEqual(self.p.ledger.read_bytes(), b'{"run_id": "old"}')     # not appended without the lock
+        self.assertEqual([r["run_id"] for r in ledger.rows(self.p)], ["old", "r9"])
+        for f in ledger.side_dir(self.p).glob("*.jsonl"):                       # each subtest starts with none
+            f.unlink()
 
     def test_lock_file_cannot_be_opened(self):
         with patch("ccx.oslock.wait_lock", side_effect=PermissionError("denied")), \
                 patch("sys.stderr", new_callable=io.StringIO) as err:
             ledger.append_event(self.p, self.EVENT)
         self.check_row_written()
-        self.assertEqual(err.getvalue().splitlines(), ["ccx: ledger lock could not be opened, appended row without it"])
+        [said] = err.getvalue().splitlines()
+        self.assertTrue(said.startswith("ccx: ledger lock could not be opened (PermissionError: denied), row kept in "),
+                        said)
 
     def test_write_error_inside_the_lock_is_not_retried_without_it(self):
         with patch("ccx.ledger.open_append") as opened:

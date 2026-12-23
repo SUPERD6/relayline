@@ -172,7 +172,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None,
     root = runroot.project_root(str(cwd))
     reader = _Reader(p)
     index, entries = workbench.collect(reader, root, days=None)
-    for row in reader.records(p.ledger, ledger.read_row):
+    for row in reader.ledger_rows():
         reader._exclude(row)
     items = list(_work(entries))
     project = viewdata.shown_project(root)

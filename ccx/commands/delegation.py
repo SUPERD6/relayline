@@ -1262,9 +1262,17 @@ def _cmd_verify(a) -> int:
         raise ValueError("--list cannot be combined with a run id, --ok or --dismiss")
     if a.sweep:
         from ..delegate import soft_verdicts
+        from ..verdicts import learn_pending_sweep
+        try:                                          # #1526: lead verdicts whose learning was left pending
+            learned = learn_pending_sweep(paths())
+        except Exception as e:  # noqa: BLE001 — a bad pending record never stops the probable verdicts
+            import sys
+            print(f"ccx: pending learning not done ({type(e).__name__}: {e})", file=sys.stderr)
+            learned = []
         done = soft_verdicts(paths(), a.after_h)
-        _out({"recorded": done, "note": "probable verdicts from the evidence (soft); `ccx verify RUN --ok 0|1` "
-              "overrides any of them"} if done else {"recorded": [], "note": "nothing old enough with clear evidence"})
+        _out({**({"recorded": done, "note": "probable verdicts from the evidence (soft); `ccx verify RUN --ok 0|1` "
+                  "overrides any of them"} if done else {"recorded": [], "note": "nothing old enough with clear evidence"}),
+              **({"learned_pending": learned} if learned else {})})
         return 0
     if a.sample:
         import sys
@@ -1314,7 +1322,7 @@ def _cmd_verify(a) -> int:
     p = paths()
     with ledger.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
         queuerules.check_run_verdict(ledger.load_run(p, a.run_id), p)
-        result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
+        result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "", strict=True)
         record = ledger.load_run(p, a.run_id)
         more = queuerules.record_run_verdict(record, p=p) or {}
     try:
