@@ -31,7 +31,8 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(model("gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-sol"), "gpt-6.1-sol")   # never one up
         self.assertEqual(model("gpt-6-luna", "gpt-6-luna"), "gpt-6-luna")                     # nothing below it
         self.assertEqual(model("not-in-the-table", "not-in-the-table", "gpt-6-luna"), "not-in-the-table")
-        self.assertIsNone(model("gpt-6.1-sol", "gpt-6.1-sol", share=0.85))                    # not tight: left to the tool
+        for share in (None, 0.2, 0.85):                                                       # not tight: its own
+            self.assertEqual(model("gpt-6.1-sol", "gpt-6.1-sol", "gpt-6-luna", share=share), "gpt-6.1-sol")
 
     def test_spec_and_cap(self):
         self.assertEqual(subagents.parse_spec("OFF"), "off")
