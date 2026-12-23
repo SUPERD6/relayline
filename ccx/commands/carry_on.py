@@ -11,7 +11,7 @@ import re
 import secrets
 import sys
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import folderhold, takeover, whereabouts
@@ -119,13 +119,8 @@ def _tests(p, session: str, files: list[str], cwd: Path) -> list[str]:
     """The test files and test settings among those the conversation changed, and those that runs of ccx's in it, or that
     went on with it before, say they changed. This run's own comparison begins with them as they are now, so neither
     its result nor its review would say that they were changed."""
-    from .. import ledger
     top = str(folderhold.tree(cwd)[0])
-    names = []
-    for r in _runs_with(p, session, True):
-        with suppress(OSError, ValueError):             # the ledger's row has less than the run's own record
-            r = ledger.load_run(p, r["run_id"])
-        names += [*edited_before(r), *(r.get("edited_tests") or ())]
+    names = [f for r in _runs_with(p, session, True) for f in (*edited_before(r), *(r.get("edited_tests") or ()))]
     for f in map(str.strip, files):
         at = os.path.join(cwd, f)
         try:            # the folder as it really is, the name as it was given: a test may be a link to a file elsewhere
@@ -154,15 +149,14 @@ def _mode(p, a, tool: str, session: str, st: dict | None, cwd: Path) -> None:
 def _runs_with(p, session: str, went_on: bool = False) -> list[dict]:
     """The runs of ccx's that worked in this conversation; `went_on`: also those that carried it on in one of their own."""
     from .. import ledger, nested
-    # one whose ccx was killed is not in the ledger yet
-    runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")]
-    booked = {r["run_id"] for r in runs}
-    runs += [r for name, r in _records(p, time.time() - nested.DAYS * 86400) if name not in booked]
+    runs = {r["run_id"]: r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")}
+    # a run's own record says more than its row in the ledger, and one whose ccx was killed has no row yet
+    runs.update(_records(p, time.time() - nested.DAYS * 86400))
 
     def carried(r: dict):
         on = (r.get("route") or {}).get("carried_on") if isinstance(r.get("route"), dict) else None
         return on.get("session") if went_on and isinstance(on, dict) else None
-    return [r for r in runs if session in (r.get("session_id"), *(r.get("sessions") or ()), carried(r),
+    return [r for r in runs.values() if session in (r.get("session_id"), *(r.get("sessions") or ()), carried(r),
                                            *(x.get("session_id") for x in ledger.attempts_of(r)))]
 
 
