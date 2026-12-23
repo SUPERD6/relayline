@@ -2,6 +2,7 @@
 sentence that says what to write instead, not in a traceback. No agent is started."""
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -60,6 +61,7 @@ def test_a_run_in_the_background_says_it_before_it_detaches(tmp_path, capsys, mo
     """The detached run tells only its log."""
     from ccx.commands import delegation
     (tmp_path / "words.txt").write_text("make it blue", encoding="utf-8")
+    monkeypatch.setenv("CCX_CODEX_BIN", str(Path(__file__).parent / "fakes" / "fake_codex.py"))      # CI has no codex
     monkeypatch.setattr(delegation, "_bg_maybe_wait", lambda *a, **kw: print("detached") or 0)
     assert cli.main(["run", "--to", "codex", "--bg", "the task", *how, "--user-words-file", name]) == 0
     got = capsys.readouterr()
