@@ -102,7 +102,8 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        return f"reached: about ${hit['spent']:.2f} of ${hit['cap']:g}, the {hit['stopped_before']} did not run"
+        from .livecap import amount                   # in tokens when it was the project's `[run] max_tokens`
+        return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
         f"{', '.join(late['agents'])} cannot be stopped by it while it works" if late else "",
