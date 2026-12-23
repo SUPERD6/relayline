@@ -1501,7 +1501,8 @@ selftest`); with a T1 row alone it may be asked to review, `ccx selftest` runs i
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee; ccx says so when files were written while a read run worked, see [below](#a-read-only-run-after-which-files-are-different)). In that mode `agy` refuses every
 command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
-tools only: give a task that needs a command to another agent. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
+tools only: give a task that needs a command to another agent. Those tools open files; since 1.2.7 `agy` has by default
+none that searches text or lists a folder, so name the files in a read task. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
 and it also edits other git repositories outside the task's folder; set
 `[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
