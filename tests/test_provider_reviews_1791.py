@@ -312,9 +312,16 @@ class TestAReadRun(DeepSeekEnv):
     def test_as_shipped_it_is_no_candidate_and_works_by_name(self):
         def candidates():
             return self.j("route", "--minutes", "10", "look", env=KEY)["quota_routing"]["eligible"]
+        def advised(*cmd):                        # what a lead reads before it hands work on, --to deepseek and all
+            told = self.j(*cmd, "--b", "5", "look", env=KEY)
+            told.pop("ability", None)             # a table of every model known, not advice
+            return "deepseek" in json.dumps(told)
+        lead = ("route", "--quota", "claude=0.97", "--quota", "codex=0.97", "--lead", "claude:opus:high")
         self.assertNotIn("deepseek", candidates())
+        self.assertFalse(advised(*lead))
         self.ccx("config", "set", "routing.auto_paid", "true")
         self.assertIn("deepseek", candidates())
+        self.assertTrue(advised(*lead))
         self.ccx("config", "set", "routing.auto_paid", "false")
         out = self.j("run", "--from", "user", "--to", "deepseek", "--model", "deepseek-flash", "look", env=KEY)
         self.assertEqual(out["agent"], "deepseek")
