@@ -1285,7 +1285,10 @@ says `N files were written or removed (…) while this read-only run worked: by 
 `changed_meanwhile` in the receipt and in `run.json` names up to eight of them. It is a notice only: ccx cannot tell who
 did it, since you or another session may be at work in the same folder, so it puts nothing back and `ok` stays as it is.
 The repository's own git settings and hooks (`.git/config` without its branch entries, `config.worktree`,
-`info/attributes`, `info/exclude`, `hooks/`) are among them, since git would start what they name. A file saved again
+`info/attributes`, `info/exclude`, `hooks/`) are among them. A changed hook, or a setting that makes git start a program, is no longer a notice only: the run ends and
+git waits for a person, as after a write run (`.git/config` under "Safety"); an ordinary setting, `info/attributes` and
+`info/exclude` stay a notice. When the run ended that way, only the files known at its start are looked at again: the line
+then says that new ones and HEAD were not looked at (`known_only`). A file saved again
 with the same content counts as written; one only added to the index, committed or newly ignored does not. What ccx's own
 check writes comes later and is not counted. Not seen: files `.gitignore` leaves out, a submodule's or another inner
 repository's files, `.ccx/`, a change or a moved-in file that keeps size and time, hooks in a `core.hooksPath` folder git ignores, anything outside the repository, a folder that is no git
@@ -1870,11 +1873,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
   - `.git/config` can still be written: `git push -u`, `git checkout --track` and `git branch -m` need it, so ccx does
-    not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A write run compares it before and
+    not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A run, a read-only one too, compares it before and
     after instead, and names the keys that changed in the receipt (`git_config_changed`, with `needs_lead`), without the
     ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
-    same minutes is named too, and so is a change in a file the config includes (not one
+    same minutes counts the same (ccx cannot tell who it was), once for every run at work there then, also for one that
+    ends after a person said it is all right; and so does a change in a file the config includes (not one
     behind `includeIf`). Not compared: your global git config, a script
     outside the hooks folder itself that a hook calls, the hooks folder `core.hooksPath` names in a repository around the
     one a run starts in, in another worktree of a submodule, in the main folder of a bare repository or of one with its

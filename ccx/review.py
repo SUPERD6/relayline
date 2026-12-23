@@ -1323,6 +1323,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
         if v["verdict"] != "not-run":
             break
+        if rev.get("git_held"):              # #1656: no other reviewer can start here; what this one said and cost stays
+            break
         if rev.get("kind") == "quota":
             spent.append((agent, model))
     if spent and v["verdict"] == "not-run":

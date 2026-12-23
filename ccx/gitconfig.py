@@ -1,4 +1,5 @@
-"""What a write run left in the repository's git config (#1656): a warning, or a stop until a person has looked.
+"""What a run left in the repository's git config (#1656): a warning, or a stop until a person has looked. A read-only
+run as well: nothing but the settings of its CLI keeps it from writing there.
 
 `.git/config` is in no diff, and some of its keys name programs git starts by itself, say where a push goes or who a
 commit is by. Codex keeps `.git` read-only in its workspace-write sandbox; Claude's edit tools do too, but ccx lets its
