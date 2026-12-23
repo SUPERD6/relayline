@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 
 from ccx import memory, router  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
+from ccx.runners import pid_alive, same_process, unreaped  # noqa: E402
 from ccx.sync import TOML_BEGIN, sync_all, upsert_block  # noqa: E402
 
 
@@ -76,9 +77,13 @@ class Env(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self._old)
         import time
+        end = time.monotonic() + 20
+        while (left := self._still_closing()) and time.monotonic() < end:
+            time.sleep(0.05)
         for i in range(40):
             try:
                 self.tmp.cleanup()
+                self.assertEqual(left, [], "a --bg run's record had ended 20 s ago and its process still ran")
                 return
             except PermissionError:
                 # Windows: a background ccx (--bg) that just finished still holds the work folder as its cwd for a
@@ -86,6 +91,25 @@ class Env(unittest.TestCase):
                 if i == 39:
                     raise
                 time.sleep(0.25)
+
+    def _still_closing(self):
+        """The --bg runs (bg.log) whose record has ended while their process has not: it still writes the ledger row and
+        more, and a file written while the hub is being removed fails the test ("Directory not empty"). One refused before
+        a sub-agent started notes no process number and is not seen here."""
+        out = []
+        for log in self.hub.glob("ccx/runs/*/bg.log"):
+            try:
+                rec = json.loads((log.parent / "run.json").read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):  # never started, or made up
+                continue
+            except OSError:                          # caught mid-replace by the run writing it (Windows)
+                out.append(log.parent.name)
+                continue
+            pid, start = rec.get("ccx_pid"), rec.get("ccx_start")
+            if (rec.get("state") != "running" and start and pid != os.getpid() and pid_alive(pid)
+                    and same_process(pid, start) and not unreaped(pid)):
+                out.append(log.parent.name)
+        return out
 
     def ccx(self, *args, env=None, stdin=None):
         e = {**self.env, **(env or {})}
