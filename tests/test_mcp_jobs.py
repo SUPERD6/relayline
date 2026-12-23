@@ -1255,6 +1255,38 @@ class TestJobs(AdapterEnv):
                     self.assertNotEqual(later, new)
                     self.assertEqual(jobs.call("ccx_show", {"id": old})["same_as"], new)
 
+    def test_the_job_that_has_the_request_now_is_looked_for_among_the_callers_own(self):
+        jobs = self._jobs()
+        (jobs.p.runs / "20260101-000000-aaaa").mkdir(parents=True)
+        mark = [jobs.room, jobs.actor, "r", "d", 5.0]
+        (jobs.p.runs / "20260101-000000-aaaa" / mcp_jobs.REPLACED).write_text(json.dumps(mark), encoding="ascii")
+        db = jobs._db()
+        try:
+            with db:
+                for n, (room, sender) in enumerate((("another", jobs.actor), (jobs.room, "codex"))):
+                    db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
+                               (room, sender, "r", "d", 9.0, "x", 0, f"20260101-000000-bbb{n}"))
+            self.assertIsNone(jobs._instead("20260101-000000-aaaa"))       # another project's, another member's
+            with db:
+                db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
+                           (jobs.room, jobs.actor, "r", "d", 9.0, "x", 0, "20260101-000000-cccc"))
+        finally:
+            db.close()
+        self.assertEqual(jobs._instead("20260101-000000-aaaa"), "20260101-000000-cccc")
+
+    def test_a_review_that_is_not_independent_does_not_read_as_passed(self):
+        from ccx.receipt import compact, recap
+        jobs, rid = self._jobs(), "20260101-000000-aaaa"
+        rec = {"run_id": rid, "state": "finished", "ok": True, "kind": "ok", "agent": "claude", "model": "opus",
+               "tier": "T3", "effort": "high", "cwd": str(self.repo),
+               "attempts": [], "result": {"status": "done", "summary": "x"}}
+        for more, said in (({}, "pass"), ({"independent": False, "same_vendor": True, "note": "n"}, "pass (not independent: counts as not reviewed)")):
+            rec["review"] = {"verdict": "pass", "by": "claude:opus:high", **more}
+            self.assertEqual(jobs._short(rid, rec, False)["review"], said)
+            self.assertIn(f"review={said} cost", recap(rec, compact(rec)))
+        rec["review"]["verdict"] = "issues"
+        self.assertEqual(jobs._short(rid, rec, False)["review"], "issues")
+
     def test_giving_up_a_job_keeps_an_id_of_the_callers_own_and_bears_a_mark_that_cannot_be_written(self):
         ask = {"task": "Compare how the three parsers treat broken input and list each difference", "mode": "read"}
         jobs = self._jobs()

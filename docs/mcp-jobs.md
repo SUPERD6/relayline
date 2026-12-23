@@ -59,7 +59,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 |---|---|
 | `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
 | `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id. When an earlier job changed settings that make git start a program, `why` ends with the line to type, and the job waits under its id as it does for the project's rules |
-| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one |
+| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one. When no AI of another company could review it, a fresh session of the one that did the work does, and that reads `pass (not independent: counts as not reviewed)` |
 | `partial` | the AI says it did part of it |
 | `blocked` | the AI says it could not go on; `questions` and `summary` say why |
 | `failed` | it ended without a usable result; `problem` says why |
@@ -82,8 +82,9 @@ copy of the project of its own meanwhile (`own_copy`).
 
 A `ccx_run` that ends in an error says in `started` whether a job may be running: `no`, or `unknown` when ccx cannot tell
 (the record of its job cannot be read just now, a cancelled start that is still being stopped, a `request_id` that already has a
-job while this call differs from the first or is not a valid one, a fault of its own). With `unknown`, ask `ccx_show` with that `request_id` before anything else; without a `request_id`, look at the list of
-`ccx_show` before you send it again.
+job while this call was turned down: it differs from the first, is not a valid one or may not be sent from here; a fault
+of its own). With `unknown`, ask `ccx_show` with that `request_id` before anything else; without a `request_id`, look at
+the list of `ccx_show` before you send it again.
 
 ## Follow the work
 

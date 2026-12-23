@@ -55,7 +55,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 |---|---|
 | `running` | 在做，或者已经要求叫停、还没停下（`stop` 会写明） |
 | `needs the person` | 没开工：项目的规则或级别要问你。`why`、`rules` 是原因，`decide` 是要你定的问题，`only_the_person` 是只有你本人能做的那一步。也可能是仓库自带的设置要你先看一眼：这时 `for_the_person` 里是给你看的几行话。这种情况带 `wait` 也不会等：你处理完，把同样的请求再发一次，会用新的编号开工。如果是之前的活改了会让 git 启动程序的设置，要输入的命令在 `why` 的末尾，这件活就像等项目规则那样，留着自己的编号等 |
-| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review` |
+| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。没有别家的 AI 能审时，由干活那家另开一段对话来审，这时写的是 `pass (not independent: counts as not reviewed)`，只能当没审过 |
 | `partial` | 干活的 AI 说只做了一部分 |
 | `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary` |
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
@@ -73,7 +73,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 要是同一个文件夹里正好有另一件活在做同样的任务，就不会再开工，回答里的 `same_as` 写着是哪一件，用 `ccx_show` 等它就行（两边正好同时来的，编号写在 `why` 里）。
 不同的任务，如果也要改文件，这时会在项目的另一份副本里做（`own_copy`）。
 
-`ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（那件活的记录这会儿读不出来、取消的那次还在停、这个 `request_id` 已经有活、而这次的请求和当初不一样或者写错了、ccx 自己出错）。
+`ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（那件活的记录这会儿读不出来、取消的那次还在停、这个 `request_id` 已经有活，而这次的请求被拒了：和当初不一样、写错了，或者这里不许派；还有 ccx 自己出错）。
 是 `unknown` 就先用 `ccx_show` 带这个 `request_id` 去问；当初没带 `request_id` 的，先看 `ccx_show` 的清单再决定要不要重发。
 
 ## 跟进度

@@ -1200,7 +1200,7 @@ class Jobs:
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .receipt import compact
+        from .receipt import compact, review_word
         state = self._state(rec, running)
         if running:
             began = self._rounds(rec)[0].get("ts")
@@ -1237,7 +1237,7 @@ class Jobs:
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
-            "review": review.get("verdict") or "none", "reviewed_by": review.get("by"),
+            "review": review_word(res.get("review")), "reviewed_by": review.get("by"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
