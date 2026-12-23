@@ -445,8 +445,13 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         """#923: did `ccx stop` end this step? Then say so on `out`; nothing is started after it. A `ccx stop` counts
         also when the run still ended ok with only stop_requested set (#849). Every step is looked at, not only the
         builds (#920)."""
+        if rec.get("git_held"):
+            gitconfig.note(out, rec.get("git_config_changed"), rec["git_held"])
         if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
             out.update(state="stopped", error=f"stopped by `ccx stop` at the {name} step ({rec.get('to')})")
+            return True
+        if rec.get("git_held"):          # #1656: git waits for a person: no verdict, no pick, nothing to merge yet
+            out.update(state="failed", error=f"{gitconfig.said_held(rec['git_held'])} (at the {name} step, {rec.get('to')})")
             return True
         return False
 
@@ -528,8 +533,9 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             if stopped(f"build {slot}", recs[slot]):
                 break
         done = {k: r for k, r in recs.items() if r.get("ok") and (r.get("result") or {}).get("status") == "done"}
-        if out.get("state") == "stopped":   # #923: no second version after a stop, and no comparison
-            out["pick"] = {"slot": None, "why": "stopped by `ccx stop`: no version was picked"}
+        if out.get("state"):                # #923: no second version after a stop, and no comparison
+            out["pick"] = {"slot": None, "why": ("stopped by `ccx stop`" if out["state"] == "stopped" else out["error"])
+                           + ": no version was picked"}
         elif len(done) < 2:
             out["pick"] = {"slot": next(iter(done), None), "why": "only one version finished" if done
                            else "neither version finished"}
@@ -544,13 +550,17 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))
             s = ((j.get("result") or {}).get("summary") or "").strip()
             slot = "A" if s.upper().startswith("PICK: A") else "B" if s.upper().startswith("PICK: B") else None
+            if j.get("git_held") and stopped("pick", j):
+                slot, s = None, out["error"]
             out["pick"] = {"slot": slot, "why": s[:400], "items": (j.get("result") or {}).get("open_questions") or []}
         slot = out["pick"]["slot"]
         out["versions"] = {k: {"run_id": r.get("run_id"), "agent": r.get("to"), "worktree": r.get("cwd"),
                                "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items()}
         if slot:
             out.update(run_id=recs[slot]["run_id"], result=_brief_result(recs[slot]))
-        out["next"] = ("stopped: nothing is picked or merged; look at the worktrees in `versions`, remove them with "
+        out["next"] = ("nothing is picked or merged; first see `needs_lead`, then look at the worktrees in `versions`"
+                       if out.get("git_held") else
+                       "stopped: nothing is picked or merged; look at the worktrees in `versions`, remove them with "
                        "`git worktree remove`" if out.get("state") == "stopped" else
                        "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")

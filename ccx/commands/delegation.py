@@ -1141,9 +1141,10 @@ def cmd_ask(a) -> int:
         print(f"ccx: {note}", file=sys.stderr, flush=True)
     rec = run(req, p)
     c = compact(rec)
-    _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint", "for_the_person", "quota_no_switch")
-             if k in c or k not in ("kind", "hint", "for_the_person", "quota_no_switch")},
+    always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
+    _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "changed_meanwhile",
+                                   "git_config_changed", "git_held", "git_config_not_compared", "needs_lead")
+             if k in c or k in always},
           **({"note": note} if note else {})})
     human_tail(c.get("for_the_person", "").splitlines())
     return 0 if c["ok"] else 2
