@@ -73,6 +73,20 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
 
 PR 只跑两格（Windows 3.11，测试文件分成两半同时跑，见 `scripts/test_part.py`；Ubuntu 3.13），全矩阵在合进 main 之后才跑。维护者会看 main 上那次运行（`gh run list --branch main --workflow tests -L 3`）；main 变红时，先修好或者撤回那个 PR，再合别的。改到和平台有关的代码（路径、进程、信号、worktree、编码）的 PR，合并前先跑一次全矩阵：`gh workflow run tests --ref <分支>`。
 
+main 上同一时间只跑一套全矩阵。已经开始的不会被取消；排在后面的合并只留最新一次的运行，其余显示 `cancelled`。所以 main 变红时，上次全绿之后的每次合并都可能是原因：
+
+1. 列出这些合并：`git log --oneline <上次全绿的提交>..<变红的提交>`；上次全绿的提交用 `gh run list --branch main --workflow tests --event push --status success -L 1` 查。看失败的测试和每次合并改了哪些文件，多半就能认出是哪次。
+2. 认不出，就在本机逐个提交跑那个测试文件，或者给某个提交补跑一套全矩阵（见下）。
+3. 修好它，或者只撤回那一个提交，其余的留着。
+
+给指定的提交补跑一套全矩阵（发版前、评测前，或找是哪次合并弄红的）：`--ref` 只认分支和标签，所以先给这个提交一个临时分支。别去重跑 main 上旧的那次，不管是取消的还是红的：它会回到 main 的队伍里，可能顶掉正在等的最新一次合并，也可能被下一次合并顶掉。版本标签自己就会跑一套，不用这样做。
+
+```bash
+git push origin <提交>:refs/heads/check-<短提交号>
+gh workflow run tests --ref check-<短提交号>
+git push origin --delete check-<短提交号>      # 跑完再删
+```
+
 `closing-keywords` 检查（在 `hygiene` workflow 里）会在这种情况下报红：PR 正文写 `Refs #N`，标题或某条提交说明却会在合并时关掉 #N。红了先看标题和提交说明里的关闭词（close、fix、resolve 及其各种形式），日志会点名是哪一处。
 
 main 上的 `website` 运行失败时，新开一个运行（push，或 `gh workflow run website`），不要用 Re-run failed jobs：同一个运行里会有两份 `github-pages` 产物，`deploy-pages` 会报 "Multiple artifacts named"。
