@@ -46,7 +46,7 @@ from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _spent, _tokens, _unknown, 
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, read_guard_state,
                                   repo_settings_state, setting_sources_check)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
+from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -140,6 +140,9 @@ class Request:
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # original brief checked for a granted resume without a session
+    reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
+    fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
+    reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
     private: bool = False           # add nothing of the person's own (see _asked_by): a review of such a run
 
 
@@ -795,6 +798,12 @@ def _allowlist_changes(note: dict | None) -> list[str]:
     return out
 
 
+def _reviewer_rungs_text(req: Request) -> str:
+    who = ("it is not known who reviewed this job" if "unknown" in req.reviewed_by
+           else f"{', '.join(req.reviewed_by)} reviewed this job")
+    return f"fix round: {', '.join(req.reviewer_rungs or [])} left out of the plan ({who})"
+
+
 def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[dict], dict, bool, dict, list[dict]]:
     """(rungs to try, routing's first rung, cheap-first dispatch on, provider envs, rungs before the budget): the steps run() takes before
     anything starts, shared with `ccx run --dry-run` so both name the same first rung (#379).
@@ -843,9 +852,21 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         # a note only when the list concerns an agent this plan uses: a Claude run under a list for Codex says nothing
         if note["removed"] or any(x["agent"] in note["limited"] for x in plan):
             req.allowlist_note = note
+    if req.reviewed_by:                      # #1687: a fix round never climbs onto the one that asked for the fix
+        from .takeover_run import may_climb
+        kept = [x for x in plan if may_climb(x["agent"], req.fix_writer or req.to, req.reviewed_by, cfg)]
+        req.reviewer_rungs = [x["rung"] for x in plan if x not in kept]
+        if not kept:
+            raise NoRungLeft(_reviewer_rungs_text(req))
+        plan = kept
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
-    plan = _within_budget(p, cfg, plan)
+    try:
+        plan = _within_budget(p, cfg, plan)
+    except NoRungLeft as e:
+        if not req.reviewer_rungs:
+            raise
+        raise NoRungLeft(f"{e}; {_reviewer_rungs_text(req)}") from None
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
     gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
     req.rungs_not_installed = [x["rung"] for x in gone]
@@ -853,7 +874,8 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     if not plan:
         raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget, "
                            f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
-                           f"{not_installed(cfg, gone[0]['agent'])}")
+                           f"{not_installed(cfg, gone[0]['agent'])}"
+                           + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -874,7 +896,7 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
-    if not req.before_start and allowlist.predicate(cfg) is None:
+    if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
         # first_plan writes into the route, which a resume shares with the run's record
@@ -882,8 +904,8 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
         first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
     except (ModelNotAllowed, NotInstalled):
         raise
-    except ValueError:
-        if req.before_start:
+    except ValueError as e:
+        if req.before_start or req.reviewed_by and isinstance(e, NoRungLeft):
             raise
 
 
@@ -921,6 +943,8 @@ def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
     if req.resume_run and not req.continued:
         why["model"] += "; resumed: keeps the last attempt's model"
     changes = plan_changes(planned, plan, cheap, requested, before_budget) + _allowlist_changes(req.allowlist_note)
+    if req.reviewer_rungs:
+        changes.append(_reviewer_rungs_text(req))
     if changes:
         why["changes"] = changes
     fixed = user_fixed_text(req.route, req.given)    # #426: what the person / a role fixed; selection leaves it alone
@@ -1107,6 +1131,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         beat.after.callback(hold)
         not_held = getattr(hold, "not_held", None)   # #1216: this file system takes no lock: the run goes on as before
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
+    from . import takeover_run as takeover
+    if prev and req.review_round and not cont:
+        req.reviewed_by, req.fix_writer = takeover.reviewers(prev), prev.get("agent")
     # #1215: the run to go on with was cut off before its sub-agent began a session: there is nothing to continue, so a
     # new session gets the task as first given (its brief.md) with these words; without that text, refuse
     restart = bool(prev and not cont and not prev.get("session_id"))
@@ -1538,11 +1565,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     stop_file=stop_file,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
-    from . import takeover_run as takeover
     fix_round = bool(prev and req.review_round and not cont)
     follow_up = bool(prev and not cont and not restart)       # the task itself was given to an earlier run
     stays = takeover.stays(req, prev, cfg)       # one switch a job, its fix round included
-    reviewed_by = takeover.reviewers(prev) if fix_round else ()
+    reviewed_by = req.reviewed_by
     # who should stay free to review, if somebody else can go on: the reviewer named, and who reviewed the run resumed
     spared = () if fix_round else tuple(dict.fromkeys(
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up else ())]))
@@ -2729,6 +2755,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
             _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
+            _write_record(run_dir, record)
+            return record
+        except (NoRungLeft, NotInstalled) as e:     # #1687, or today's budget: nothing started, the issues go to the lead
+            record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
             return record
         fix["review_of"], fix["first_review"] = run_id, record["review"]

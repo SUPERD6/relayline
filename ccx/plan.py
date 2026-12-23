@@ -122,6 +122,10 @@ def _provider_envs(cfg: dict, plan: list[dict]) -> dict:
     return out
 
 
+class NoRungLeft(ValueError):
+    """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round)."""
+
+
 def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     """Drop pay-per-token rungs once today's spend reached the agent's daily_usd cap, and rungs whose model has
     no price: ccx could not count what they spend, so the cap could not hold."""
@@ -143,7 +147,7 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
         else:
             keep.append(spec)
     if not keep:
-        raise ValueError(why)
+        raise NoRungLeft(why)
     return keep
 
 

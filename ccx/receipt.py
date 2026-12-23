@@ -155,6 +155,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["rung_why"] = record["rung_why"]
     if record.get("brief_warnings"):
         out["brief_warnings"] = record["brief_warnings"]
+    if record.get("fix_round_not_started"):
+        out["fix_round_not_started"] = record["fix_round_not_started"]
     for key in ("credential_guard", "credential_guard_warnings"):
         if key in record:
             out[key] = record[key]
