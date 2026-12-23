@@ -61,9 +61,12 @@ ccx 给验收命令的环境（传给 cmd.exe 的那份，不是 ccx 自己的�
 多数验收（`pytest`、`npm test`）本来就要执行仓库代码，所以开关主要对 `git diff --check`、`ruff check` 这类有意义。Linux、macOS 和
 Bash 路径（`export ...` 类验收，用绝对路径找 bash）不变。
 
-默认关，原因：README 和 `docs/` 里没有任何一句保证过验收不受仓库里同名程序影响，而上面的代价是实在的、没测过。同一个漏洞还让**子 agent
-自己**能放一个同名程序（`exit 0` 的 `ruff.cmd`）在它的 worktree 里让 `--check` 通过，这一条单独记在
-[#774](https://github.com/SUPERD6/relayline/issues/774)（见 [DECISIONS](DECISIONS.md)）。
+默认关，原因：README 和 `docs/` 里没有任何一句保证过验收不受仓库里同名程序影响，而上面的代价是实在的、没测过（见 [DECISIONS](DECISIONS.md)）。
+
+**新出现的文件另算（默认开，[#774](https://github.com/SUPERD6/relayline/issues/774)）。** 运行期间新出现、又和 PATH 上某个程序同名的
+程序文件，验收不会找到它：这次验收按 `no_cwd_exe` 的方式跑，收据里列出这个文件（`programs_passed_over`）。验收本来就要跑这个
+新文件的（PATH 上有 `make`、又新建了 `make.bat`），要写成 `.\make`。项目原来就有的脚本（`gradlew build`）照旧。
+`ccx config set check.skip_new_programs false` 退回只标注。管得到和管不到的见[威胁模型](threat-model.zh.md)。
 
 证据等级：使用隔离测试与假 agent CLI 的 **engineering check**；真实 agent 评测：**not run**。
 

@@ -136,6 +136,7 @@ whole conversation). The first that works:
    the commands it runs `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN`; the detached run inherits
    them and posts into that same session as its own child. An idle session starts a turn with it, a busy one reads
    it between tool calls. Tried for real on 2026-10-31 (Claude Code 2.1.309, desktop app, native Windows): delivered.
+   Not used when the hub is in the system's temporary folder: a test's or a trial's run stays out of your conversation.
 2. **The next turn's hook** (`ccx turn`, Claude Code and Codex): the line waits under `<hub>/ccx/wake/` and is shown
    once. Used when there is no inbox (a Codex lead; the Codex path is tested with fakes only: experimental).
 3. **Polling** stays: `ccx show <id> --wait` / `--any`.

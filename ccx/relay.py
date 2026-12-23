@@ -355,7 +355,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
         out["state"] = "checking"           # the record says so while the (long) check runs
         state.atomic_json(run_path, out)
         try:
-            _run_check(cwd, out)
+            _run_check(cwd, out, current["head"])
             out["state"] = before
             _look_at_repo_settings(repo_before, cwd, packet_id, out)        # the check may have written there
         except BaseException as exc:        # e.g. Ctrl-C during the check: never leave the record at "running"
@@ -392,17 +392,19 @@ def _printable(out: dict) -> dict:
     return out
 
 
-def _run_check(cwd: Path, out: dict) -> None:
+def _run_check(cwd: Path, out: dict, base: str | None = None) -> None:
     """After the child ended, run the user's check here (the lock is still held) with the ordinary check runner and
-    write the verdict into the record and the ledger. pass / fail (a timeout is a fail) / broken (it could not test)."""
+    write the verdict into the record and the ledger. pass / fail (a timeout is a fail) / broken (it could not test).
+    `base`: the commit the folder was on when the child started."""
     from .workspace import run_check
     spec = out["check"]
     try:
-        r = run_check(spec["cmd"], cwd, timeout=int(math.ceil(out["check_timeout_seconds"])))
+        r = run_check(spec["cmd"], cwd, timeout=int(math.ceil(out["check_timeout_seconds"])), base=base)
         timed_out = r["exit"] == -1 and str(r.get("tail", "")).startswith("timed out after")
         verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
-                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held")
+                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held",
+                                      "program_from_task_dir", "programs_passed_over")
                      if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"

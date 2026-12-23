@@ -22,7 +22,7 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
+from . import autonomy, check_programs, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
 from .assessment import assess, review_status
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
@@ -244,6 +244,13 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
     except OSError:
         return None
     return out
+
+
+def _run_start(p, it: dict) -> str | None:
+    """What the project held when the piece's first run began (#774), None when no record says it."""
+    run = it.get("run")
+    chain = autonomy._run_chain(p, _rec(p, run) or {}, run) if run else None
+    return check_programs.base_of(Path(p.runs) / chain[-1]) if chain else None
 
 
 def _joined_during(p, root: Path, wt: Path, chain: list[str], tip: str, both: bool) -> str | None:
@@ -730,7 +737,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             not_landed.add(i)
             continue
         if not it.get("worktree"):
-            chk = run_check(check, root, timeout) if check else None
+            chk = run_check(check, root, timeout, base=_run_start(p, it)) if check else None
             if chk and not chk["passed"]:
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 if chk.get("git_held"):              # #1656
@@ -1386,7 +1393,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                 "why": f"{why} and the rollback did not go through ({back}): the merge is "
                        f"{f'still in {target}' if still else f'not cleanly out of {target}'}, not accepted"}
     head = at
-    brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"]} if chk else None
+    brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"],
+             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over") if k in chk}} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)
     if run_id:

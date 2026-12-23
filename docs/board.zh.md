@@ -105,6 +105,7 @@ Claude Code 和 Codex 每轮开始前都会跑 `UserPromptSubmit` hook（Claude 
 1. **Claude Code 自己的收件箱**（跨会话消息，Claude Code 2.1.224+，原生 Windows 2.1.234+）。Claude Code 给它运行的命令
    导出 `CLAUDE_CODE_MESSAGING_SOCKET` 和 `CLAUDE_CODE_MESSAGING_TOKEN`，后台 run 继承它们，以该会话子进程的身份投进同一个
    会话。会话空闲时会开新一轮，忙时在工具调用之间读到。2026-10-31 真机试过（Claude Code 2.1.309，桌面 app，原生 Windows）：送达。
+   hub 在系统临时文件夹里时不用它：测试和试验的运行不会打扰你的对话。
 2. **下一轮的钩子**（`ccx turn`，Claude Code 和 Codex）：这一行存在 `<hub>/ccx/wake/`，只显示一次。没有收件箱时用
    （Codex 主导；Codex 这条只用假 CLI 测过：实验性）。
 3. **轮询**保留：`ccx show <id> --wait` / `--any`。

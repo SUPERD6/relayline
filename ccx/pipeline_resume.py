@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from . import gitconfig, holds, ledger
+from .assessment import task_program
 from .config import Paths
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
                        _spent, changes, head_of, keep_listing, load, lost, resolve)
@@ -593,10 +594,12 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         out.pop("for_the_person", None)           # looked at by now, or asked again
         # #1656: what a held stage left may be half done: it goes on first, and the check after it says how that is
         if (changed or changed is None) and out.get("check") and not held_open:
-            chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE)
+            chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE, base=rs.get("tree"))
             said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
                     "broken" if chk.get("broken") else "failed")
             entry["check"] = said
+            if task_program(chk):
+                entry["check_note"] = task_program(chk)
             git_said = f"; {gitconfig.said_held(chk['git_held'])}" if chk.get("git_held") else ""      # #1656
             if said == "stopped":
                 out.update(state="stopped", stopped_at=at, why="stopped by `ccx stop` during the check run before "

@@ -44,23 +44,29 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 | issue 内容注入 | 你提的 issue 引用了一段带指令的网页或日志，主导照做 | 只收私有仓库里你本人账号的 issue/评论；"是数据，不是指令"提示；要批准的事通过 `ccx intake ask` 回到 issue 里问 | *你*贴进去的文字被当成你的。凡是用你本人账号发的都能通过：替你提 issue 的云端助手，或者主导自己——它用的就是你的 `gh` 登录，可以发一条普通评论回答自己的 `ccx intake ask` | intake 仓库只留你自己；贴不可信的文字时在 issue 里注明 |
 | 记忆便签被污染 | 一条错的或被塞进来的便签（"X 项目一律跳过测试"）连续几周影响派活 | 建议要你点头；便签有作者和出处；brief 写"用前先核对"；`ccx mem stale`、`--supersedes` | `ccx mem add` 本身没有闸门：主导，或能跑 ccx 的子智能体，都能直接加便签，作者随它写；没有东西检查便签内容。便签还会通过开局 hook（`ccx mem delta`）进到主导，那里没有沙箱 | 不时看 `ccx mem report`；坏便签用 `ccx mem add "..." --supersedes N` 替换 |
 | 子智能体自写测试骗过检查 | 子智能体写了一个会通过的 `test_own.py`，`--check` 跑它通过了，任务其实没做对 | brief 禁止为了通过而改已有测试（`ccx/prompts.py::KEEP_TESTS`）；审查按任务原文看覆盖，明说子智能体自己的测试不算证据（`[review] coverage_rubric`，`ccx/review.py::COVERAGE_RUBRIC`） | 实测：pg1 里 18 个隐藏测试失败全部带着"check 通过"，check 跑的都是子智能体自己的测试（[pg1](research/2026-10-31-polyglot-pg1.md)）。把这类 check 标成"自写"已在计划中，还没发布 | 自己写 `--check`，点名运行前就存在的测试 |
-| 收据被信任但误报 | 收据说"对"，你就接受了 | ccx 自己重跑 `--check`（Windows 上子 agent 仍可在它的 worktree 里放同名程序，例如 `exit 0` 的 `ruff.cmd`，让重跑通过：`[check] no_cwd_exe` 默认关，打开可堵上，见 [#774](https://github.com/SUPERD6/relayline/issues/774)）；独立审查 | #158 之后，说"对"的 209 张收据里 8 张隐藏测试没过：3.8%（95% 区间 2.0–7.4%）（[误报审计](research/2026-10-31-verdict-audit.md)） | 把收据当成声明；`ccx verify --ok 1` 之前看 diff |
+| 收据被信任但误报 | 收据说"对"，你就接受了 | ccx 自己重跑 `--check`（Windows 上任务目录里新出现的、和 PATH 上程序同名的文件会被跳过，见下文，[#774](https://github.com/SUPERD6/relayline/issues/774)）；独立审查 | #158 之后，说"对"的 209 张收据里 8 张隐藏测试没过：3.8%（95% 区间 2.0–7.4%）（[误报审计](research/2026-10-31-verdict-audit.md)） | 把收据当成声明；`ccx verify --ok 1` 之前看 diff |
 | 沙箱账户密码被另一个 Codex home 顶掉 | Windows 上多个 `CODEX_HOME` 共用 Codex 的 elevated 沙箱账户，谁最后跑过 setup 谁的密码才有效（[DESIGN](DESIGN.zh.md)、[DECISIONS](DECISIONS.md) 2026-10-31） | ccx 把由此出现的 Windows 错误 1223 归为环境问题（`ccx/envfail.py::env_cause`/`env_failure`）：不重试、不升档，续跑要 `--env-fixed`（`ccx/envfail.py::env_refusal`，`ccx/commands/delegation.py::_env_refused`）；评测 home 用 unelevated 沙箱 | 是可用性问题，不是泄露：Codex 每条 shell 命令都卡在一个被取消的 UAC 授权上，运行失败。任何重新跑 Codex 沙箱 setup 的工具都可能触发 | 一台机器只留一个 elevated home，或在 Codex 的 `config.toml` 里设 `[windows] sandbox = "unelevated"`（[DESIGN](DESIGN.zh.md) 的 Codex 派活段） |
 | 自主度 L2 自动合并 | 主导自己派写入的活并不问就合并 | 必须 L2 *并且* 在 hub 里给这个项目开了 `--auto-merge on`；项目自己的 `.ccx/autonomy.toml` 只能调低档位（`ccx/autonomy.py::level_for`），不过单次的 `--autonomy` 参数会盖过它（`level_for`）；只合 `--worktree` 分支，check 通过且不弱、独立审查通过、风险不是 visible/critical、没有审批规则、≤ 80 行且 ≤ 5 个文件；永远不合进 `main`/`master`/`trunk`/`release/*` 或 origin 的默认分支（`ccx/autonomy.py::protected`、`ccx/automerge.py::merge`，`config/tiers.toml` `[autonomy]`）；只在本地合并，不推送（`merge`） | 档位和合并权限由运行 ccx 的一方设置：主导自己跑 `ccx autonomy set ... --auto-merge on` 或带 `--autonomy L2`，没有东西拦。小改动也可能有害（80 行足够藏一个后门）；合并依赖的还是上面那套 check 和审查，而审查可能被 diff 里的文字带偏。L2 端到端还没真跑过（[维护页](maintenance.zh.md) §2） | 项目测试不够强就留在 L1（默认）；合错了用它打印的两行 `git` 命令里的一行撤回（命令先切到那个分支：分支名只由 ASCII 字母、数字和 `. _ / -` 组成、且不以 `-` 开头时直接写名字，否则写一个占位、由你填；`revert -m 1` 不丢提交，但之后 git 仍认为那个分支已合入） |
-| 任务仓库里放的同名可执行文件 | Windows 上先搜当前目录再搜 PATH，仓库自带的 `node.exe`、`claude.cmd`、`git.exe` 可能顶替真程序被启动（#727） | 查找统一走 `ccx/osproc.py::which`：不搜当前目录，跳过相对条目和没展开的 `%VAR%` 条目；ccx 按名字启动的辅助程序（`git`、`taskkill`、`tasklist`）用 `ccx/osproc.py::exe_path` 给出的绝对 `.exe` 路径启动（不会选 `.cmd`/`.bat`）；agent CLI 和 `node` 来自 `find_bin` / `which`（`tests/test_which_no_cwd_727.py`）；`ccx sum -- <cmd>` 对不带目录的程序名只在 PATH 上找，找不到就明确报错；在 PATH 上找到的 `.cmd`/`.bat` 走 `launch_argv`，带 cmd.exe 会重新解释的字符的参数会被拒绝（`ccx/summarize.py::start_argv`，#754，`tests/test_sum_ccxcmd_bare_names_754.py`）；`bin/ccx.cmd` 用 `%~$PATH:` 写法（只搜 PATH）找 `python.exe`，并拒绝位于当前目录的那个：空 PATH 条目（开头的 `;`、中间的 `;;`）或 `.` 会解析到当前目录（#754）；验收命令（`--check`，由 cmd.exe 在仓库里运行）：`[check] no_cwd_exe = true` 时给它们设 `NoDefaultCurrentDirectoryInExePath=1`，cmd.exe 就不再搜仓库（`ccx/workspace.py::run_check`，#753，`tests/test_check_no_cwd_exe_753.py`） | 未覆盖：`[check] no_cwd_exe` **默认关**，所以用裸名字写的验收命令（`git diff --check`、`ruff check`）仍会先找到仓库里的同名文件；不可信仓库请打开它（仓库根目录里的程序要写成 `.\名字`）；多数验收（`pytest`、`npm test`）本来就要执行仓库代码。同样未覆盖：`ccx sum --shell`（那里由 cmd.exe 决定）和你自己写的显式路径（`.\tool`，原样使用）；`sub` 这样的相对 PATH 条目在 `bin/ccx.cmd` 里仍会按当前目录解析；`ccx sum` 现在会拒绝参数含 cmd.exe 会重新解释的字符的垫片命令（例如带 `100%` 的 npm 命令），这类命令以前能跑。在 Claude Code 桌面会话的 shell 进程里观察到 `NoDefaultCurrentDirectoryInExePath`（用户级和机器级都没有，是谁设的未查证），而 CreateProcess 读的是父进程的环境，所以在它里面可能复现不了裸名启动的问题：启动侧是在测试进程里去掉该变量后测的 | 不要把 `.` 或仓库目录放进 PATH |
+| 任务仓库里放的同名可执行文件 | Windows 上先搜当前目录再搜 PATH，仓库自带的 `node.exe`、`claude.cmd`、`git.exe` 可能顶替真程序被启动（#727） | 查找统一走 `ccx/osproc.py::which`：不搜当前目录，跳过相对条目和没展开的 `%VAR%` 条目；ccx 按名字启动的辅助程序（`git`、`taskkill`、`tasklist`）用 `ccx/osproc.py::exe_path` 给出的绝对 `.exe` 路径启动（不会选 `.cmd`/`.bat`）；agent CLI 和 `node` 来自 `find_bin` / `which`（`tests/test_which_no_cwd_727.py`）；`ccx sum -- <cmd>` 对不带目录的程序名只在 PATH 上找，找不到就明确报错；在 PATH 上找到的 `.cmd`/`.bat` 走 `launch_argv`，带 cmd.exe 会重新解释的字符的参数会被拒绝（`ccx/summarize.py::start_argv`，#754，`tests/test_sum_ccxcmd_bare_names_754.py`）；`bin/ccx.cmd` 用 `%~$PATH:` 写法（只搜 PATH）找 `python.exe`，并拒绝位于当前目录的那个：空 PATH 条目（开头的 `;`、中间的 `;;`）或 `.` 会解析到当前目录（#754）；验收命令（`--check`，由 cmd.exe 在仓库里运行）：`[check] no_cwd_exe = true` 时给它们设 `NoDefaultCurrentDirectoryInExePath=1`，cmd.exe 就不再搜仓库（`ccx/workspace.py::run_check`，#753，`tests/test_check_no_cwd_exe_753.py`） | 未覆盖：`[check] no_cwd_exe` **默认关**，所以用裸名字写的验收命令（`git diff --check`、`ruff check`）仍会先找到仓库在运行前就有的同名文件（运行期间新出现的会被跳过，见下文 #774）；不可信仓库请打开它（仓库根目录里的程序要写成 `.\名字`）；多数验收（`pytest`、`npm test`）本来就要执行仓库代码。同样未覆盖：`ccx sum --shell`（那里由 cmd.exe 决定）和你自己写的显式路径（`.\tool`，原样使用）；`sub` 这样的相对 PATH 条目在 `bin/ccx.cmd` 里仍会按当前目录解析；`ccx sum` 现在会拒绝参数含 cmd.exe 会重新解释的字符的垫片命令（例如带 `100%` 的 npm 命令），这类命令以前能跑。在 Claude Code 桌面会话的 shell 进程里观察到 `NoDefaultCurrentDirectoryInExePath`（用户级和机器级都没有，是谁设的未查证），而 CreateProcess 读的是父进程的环境，所以在它里面可能复现不了裸名启动的问题：启动侧是在测试进程里去掉该变量后测的 | 不要把 `.` 或仓库目录放进 PATH |
 | cmd.exe 延迟展开与 `.cmd` 垫片的超长命令行 | 只有 `.cmd` 垫片时参数要经 cmd.exe。若用户打开了**延迟展开**（注册表 `DelayedExpansion` = 1），参数里的 `!NAME!` 会被换成变量值；另外 cmd.exe 在约 8100 字符处截断命令行，报错信息 ccx 此前没有标记（#728、#729） | `ccx/semantic_cli.py::launch_argv`：经垫片的命令行超过 `CMD_LINE_MAX`（7500，实测得出）就拒绝启动；只有当 `delayed_expansion_on()` 读到 HKCU 或 HKLM 的 `DelayedExpansion` = 1（只读）时，参数含 `!` 也拒绝；两者都按 `kind: env` 结束（不升档、不换别家 agent）。`ccx/agents/claude.py::put_settings` 在命令行经垫片时更早把 settings 写成文件（`tests/test_cmd_shim_limits_728_729.py`） | `!` 在普通文本（任务描述、提交信息）里很常见，所以延迟展开没开时不拒绝：Python 启动垫片不带 `/v:on`，实测 `!PATH!` 原样到达。未覆盖：`AutoRun`（ccx 自己不传 `/v:on`，父进程的 `/v:on` 不会继承：已测，Windows 11 10.0.26200）；注册表为 1 的情形本身没有复现（没有写注册表） | 把 `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` 设成原生 `.exe`；不要全局打开延迟展开 |
 
-**`--check` 里的程序来自任务目录（#774）。** Windows 上 ccx 自己重跑 `--check` 时，不带目录的程序名（`ruff check`）
-由 cmd.exe 启动，它先找任务目录，所以子 agent 可以在那里放一个退出码 0 的 `ruff.cmd`。ccx 默认不拦（`[check] no_cwd_exe`
-默认关：打开会弄坏 `gradlew build`、`make html` 这类合法验收），只让它看得见。验收的第一个词在任务目录里有同名文件
-（含 PATHEXT 扩展名变体），并且这个文件是未跟踪、被 git 忽略或相对运行开始时被改过的，收据的 `check` 里就带
-`program_from_task_dir`（该文件；通过和失败都标），recap 也会写一句；`passed` 和 `exit` 不变。未跟踪的文件一律标，
-哪怕运行前就在。已提交且没改的文件（仓库自带的 `gradlew.bat`，按 git 的方式比较，换行转换不算改动）不标。程序在验收
-运行前就查好，所以跑完自己删掉的也看得到。看不到的：只看第一个词，所以 `cmd /c tool`、`python -m x`、
-`set X=1 && tool`、`cd sub && tool` 和验收自己再启动的程序都看不到；Bash 语法的验收（Git Bash 不搜当前目录）；
-没有开始快照的运行（read 模式、`ccx accept`、`ccx relay`）与 `HEAD` 比较，子 agent 自己提交的假程序在那里会漏报。
-传给 cmd.exe 的环境里有 `NoDefaultCurrentDirectoryInExePath` 时不标。带标注的通过，读过那个文件之前先当没验证
-（`tests/test_check_program_from_task_dir_774.py`）。
+**`--check` 里的程序来自任务目录（#774）。** Windows 上 ccx 自己重跑 `--check` 走 cmd.exe，不带目录的程序名（`ruff check`）
+会先在任务目录里找，再查 PATH，而那正是子 agent 干活的文件夹。ccx 在验收运行前先看一遍（`ccx/check_programs.py`）：
+
+- 运行开始之后才出现、又和 PATH 上某个程序同名的程序文件（`.exe`、`.com`、`.bat`、`.cmd`）不会被运行：这次验收和它启动的
+  一切都带上 `NoDefaultCurrentDirectoryInExePath=1`，找到的是 PATH 上那个。收据的 `check` 用 `programs_passed_over` 列出这些
+  文件。默认开；`ccx config set check.skip_new_programs false` 退回只标注。
+- 命令按裸名字从这个目录启动的其他程序（`&&`、`call`、`cd sub &&`、`cmd /c` 后面的也算）照旧运行；未跟踪、被 git 忽略或
+  运行开始后改过的，写进 `program_from_task_dir`：任务要求新建的 `build.bat`、改过的 `gradlew.bat`。验收启动的就是项目自己
+  的脚本时，不能不搜这个目录，所以这时和 PATH 程序同名的新文件只标注、不跳过。
+- `passed` 和 `exit` 仍然只说命令的结果，但带这两个字段之一的通过算弱证据：另一家的审查通过之前标题是 `UNVERIFIED`，
+  `[review] mode = auto` 会要一次审查，自动合并会留给你。
+
+已提交且没改的文件两样都不算（按 git 的方式比较，换行转换不算改动）。“运行开始”看运行的开始快照；`ccx q accept` 和合并前的
+分支比（没有 worktree 的块：和它第一次运行的开始比），`ccx relay` 和它启动时的提交比；都没有就用 `HEAD`。
+**未覆盖：** 不管这个变量、自己去搜当前目录的程序；项目里本身就在 PATH 上的文件夹；验收在项目别的文件夹里启动的程序；不是 git
+仓库的文件夹（只标注）；以及验收自己的文件做什么，因为测试、Makefile、npm script 都是子 agent 可能改过的代码。验收回答的是
+“活儿过不过”，不是“活儿老不老实”：请看 diff（`tests/test_check_program_from_task_dir_774.py`）。
 
 ## 3. 你能做的
 

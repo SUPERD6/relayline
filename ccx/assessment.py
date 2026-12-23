@@ -17,7 +17,8 @@ check_status(record) -> str          the check ccx itself ran
     "passed"        it passed
     "self_checked"  it passed, but only on tests the sub-agent wrote or changed (kind ok_self_checked)
     "weak"          it passed, but the check is weak: a check that passed wrong work before (J7), an unchanged
-                    tree, or tests the sub-agent edited (basis_changed)
+                    tree, tests the sub-agent edited (basis_changed), or a program from the folder the sub-agent
+                    worked in (`program_from_task_dir`, `programs_passed_over`, #774: ccx/check_programs.py)
     "failed"        it failed (kind check_failed / check_baseline_failed, or a non-zero exit)
     "broken"        the command tested nothing (kind check_broken)
     "unknown"       stopped, never started, or fields of the wrong type
@@ -158,11 +159,25 @@ def check_status(record: object) -> str:
     # covers.unknown is normal for every non-Python command. It describes test discovery,
     # not the exit status of the command the person explicitly requested.
     if (check.get("weak") or check.get("unchanged_tree") or check.get("basis_changed")
-            or covers.get("basis_changed")):
+            or covers.get("basis_changed") or task_program(check)):
         return "weak"
     if kind == "ok_self_checked" or check.get("basis") or covers.get("self_authored"):
         return "self_checked"
     return "passed"
+
+
+def task_program(check: dict) -> str:
+    """#774 (Windows): what to say about a check whose program may have come from the folder the sub-agent worked in,
+    "" when there is nothing. A passed check with something to say is weak evidence until somebody has looked."""
+    ran, passed = check.get("program_from_task_dir"), check.get("programs_passed_over")
+    if ran:
+        return (f"check's program {ran} came from the task directory and is new or changed since the run "
+                "began (or the folder is not a git repo): read it before trusting the check")
+    if passed and isinstance(passed, list):
+        names = ", ".join(map(str, passed[:3])) + (f" and {len(passed) - 3} more" if len(passed) > 3 else "")
+        return (f"the run left {names} in the task directory, named like a program on PATH: the check ran with the one "
+                f"on PATH; look at the new file, and write .\\{str(passed[0])} in --check if the check is meant to run it")
+    return ""
 
 
 def _no_reviewer(review: dict) -> bool:

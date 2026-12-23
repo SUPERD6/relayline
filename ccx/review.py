@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import allowlist, fence, learn, ledger
+from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
                       diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
 from .fixrounds import fix_rounds
@@ -421,6 +422,8 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
         why = "existing tests edited: " + ", ".join(edited[:3])
     elif check.get("weak"):
         why = "weak check: this acceptance command let wrong work through before"
+    elif task_program(check):
+        why = "weak check: " + task_program(check)
     elif not check:
         res = record.get("result") or {}
         why = ("only the sub-agent's own check" if res.get("verification", "not-run") not in ("", "not-run")
@@ -1456,7 +1459,7 @@ def clean_skip(rc: dict, *, mode: str, risk: str | None, result: dict, check: di
         miss.append("no check")
     elif chk.get("passed") is not True:
         miss.append("check not passed")
-    elif chk.get("weak") or chk.get("broken"):
+    elif chk.get("weak") or chk.get("broken") or task_program(chk):
         miss.append("check weak")
     if chk and chk.get("sensitivity") != "sensitive":
         miss.append(f"check sensitivity {chk.get('sensitivity') or 'off'} (not shown to fail before the change)")

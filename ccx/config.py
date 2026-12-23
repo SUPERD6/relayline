@@ -411,6 +411,15 @@ def check_no_cwd_exe(cfg: dict) -> bool:
     return enabled
 
 
+def check_skip_new_programs(cfg: dict) -> bool:
+    """Windows only (#774): a program file that came in during the run and is named like one on PATH is not the one a
+    `--check` finds. On by default."""
+    enabled = (cfg.get("check") or {}).get("skip_new_programs", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("check.skip_new_programs must be true or false")
+    return enabled
+
+
 def provider_of(cfg: dict, agent: str) -> dict | None:
     """The [providers.<agent>] entry when this agent name is a provider (e.g. deepseek), else None."""
     return (cfg.get("providers") or {}).get(agent)
@@ -453,9 +462,17 @@ def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
         v = str(v)
         val = env_value(v)
         if v.startswith("$") and not val:
-            raise ValueError(f"provider {name} needs the environment variable {v[1:]} (your API key)")
+            raise ValueError(f"provider {name} needs the environment variable {v[1:]} (your API key); a lead that `ccx "
+                             f"relay continue` started may not have it: name it in security.env_pass")
         env[k] = val
-    return pv.get("agent", "claude"), env
+    cli, args = pv.get("agent", "claude"), [str(x) for x in pv.get("args") or []]
+    # #954: a provider is one by its name, with an `env` table or without. Without one it is still told where to go in
+    # its `args`, or nothing is: then it stops here, before a run that could only fail to sign in
+    if not env and not (any(x.split("=")[0] == "--settings" for x in args) if cli == "claude" else args):
+        raise ValueError(f"provider {name} does not say which server and key to use: put them in its table, [providers."
+                         f"{name}] env = {{ ... }} in your tiers.toml (docs/features.md), or use --to {cli} if you mean "
+                         f"{cli} itself")
+    return cli, env
 
 
 def next_tier(tier: str) -> str | None:

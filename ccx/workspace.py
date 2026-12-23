@@ -19,7 +19,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from pathlib import Path
 
 from . import holds, ledger, printed
-from .config import Paths, check_no_cwd_exe, load_config, worktree_location
+from .config import Paths, check_no_cwd_exe, check_skip_new_programs, load_config, worktree_location
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
@@ -691,8 +691,8 @@ def _no_cwd_exe_env(env: dict[str, str]) -> dict[str, str]:
     return out
 
 
-def _cwd_exe_hint(ran: str, cwd: Path, env: dict[str, str]) -> str:
-    """With `[check] no_cwd_exe` on, a failed check whose first word is a program that sits in the task directory
+def _cwd_exe_hint(ran: str, cwd: Path, env: dict[str, str], why: str) -> str:
+    """Where cmd.exe was told to skip the task directory (`why`), a failed check whose first word is a program that sits in the task directory
     and is not on PATH was probably not found: say it needs `.\\name`. cmd.exe's exit code for "not found" is 1
     through subprocess, the same as any failure, so the missing PATH entry is the evidence. "" if there is none."""
     m = _TOKEN.match(ran.strip())
@@ -711,39 +711,9 @@ def _cwd_exe_hint(ran: str, cwd: Path, env: dict[str, str]) -> str:
     for ext in exts:
         real = names.get((word + ext).lower())
         if real:
-            return (f"ccx: [check] no_cwd_exe is on, so cmd.exe does not look for {word!r} in the task directory "
+            return (f"ccx: {why}, so cmd.exe does not look for {word!r} in the task directory "
                     f"({cwd}); if it was not found, write .\\{real} in --check to run that file")
     return ""
-
-
-def _program_from_task_dir(ran: str, cwd: Path, env: dict[str, str], log_dir: Path | None) -> str:
-    """#774: the check's first word is a bare name and cmd.exe found a same-named file in the task directory that is
-    new, changed or git-ignored since the run began: that file may have been put there to make the check pass.
-    Only a label on the receipt, never a verdict. The start is undo.json's `base` in the run directory (what the work
-    tree held when the run began, so a program the sub-agent committed is still new); without one, `HEAD` (then a
-    committed fake is missed). A committed, unchanged `gradlew.bat` gives "". Not a git repo: flagged."""
-    m = _TOKEN.match(ran.strip())
-    word = m.group(0).strip("\"'") if m else ""
-    if not word or any(c in word for c in "\\/:") or any(k.upper() == NO_CWD_EXE_VAR.upper() for k in env):
-        return ""                                   # a path, or cmd.exe was told to skip the current directory
-    pathext = next((v for k, v in env.items() if k.upper() == "PATHEXT"), ".COM;.EXE;.BAT;.CMD")
-    exts = [""] if "." in word else [e for e in pathext.split(";") if e]
-    try:
-        names = {f.name.lower(): f.name for f in Path(cwd).iterdir() if f.is_file()}
-        real = next((names[(word + e).lower()] for e in exts if (word + e).lower() in names), "")
-        if not real:
-            return ""
-        try:
-            base = json.loads((Path(log_dir) / "undo.json").read_text(encoding="utf-8")).get("base") if log_dir else None
-        except (OSError, ValueError, AttributeError):
-            base = None
-        ref = base or "HEAD"
-        rc, _ = _git(cwd, "rev-parse", "--verify", "-q", f"{ref}:./{real}")
-        # `git diff` compares as git does (autocrlf, filters): a CRLF `gradlew.bat` committed under
-        # autocrlf=false is unchanged under =true; hash-object would call it changed
-        return real if rc != 0 or _git(cwd, "diff", "--quiet", ref, "--", real)[0] != 0 else ""
-    except OSError:                                 # a note, never a reason for the check to fail
-        return ""
 
 
 # #827: words a shell runs itself, so "not on PATH" says nothing about them. cmd.exe: the internal commands listed
@@ -840,7 +810,7 @@ def _left_hint(e) -> str:
 
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
-              stop_file: Path | None = None, watch_git: bool = True) -> dict:
+              stop_file: Path | None = None, watch_git: bool = True, base: str | None = None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
     `broken` (status check_broken) = the command could not test anything, which is not a verdict on the work.
     `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000).
@@ -848,8 +818,9 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     has no verdict (`passed` None, `stopped` True).
     `watch_git` (#1656): a check that changed the repository's git config says so (`git_config_changed`), and does not
     pass when git would start a program because of it (`git_held`). A run compares by itself, from its own start.
-    While the repository is held, whoever caused that, the command is not started and does not pass either."""
-    from . import gitconfig
+    While the repository is held, whoever caused that, the command is not started and does not pass either.
+    `base` (#774): a commit or tree from before the work, when `log_dir` has no undo.json that says it."""
+    from . import check_programs, gitconfig
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
@@ -863,7 +834,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     check_env = without_launcher_vars(os.environ if env is None else env)
     from .plan_check import env_for
     check_env = env_for(log_dir, check_env, cmd)   # a plan's file checks: git's path, where changes count from
-    no_cwd_exe = os.name == "nt" and check_no_cwd_exe(load_config())
+    cfg = load_config() if os.name == "nt" else {}
+    no_cwd_exe = os.name == "nt" and check_no_cwd_exe(cfg)
     if no_cwd_exe:
         check_env = _no_cwd_exe_env(check_env)
     bash_required = os.name == "nt" and needs_bash(ran)
@@ -871,7 +843,13 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     # Bash must see the original quotes/globs, rather than cmd.exe's rewrites.
     ran = _expand_globs(ran, cwd) if os.name == "nt" and not bash_required else ran
     # before the run: a program that deletes itself while the check runs must still be seen (#774)
-    planted = _program_from_task_dir(ran, cwd, check_env, log_dir) if os.name == "nt" and not bash_required else ""
+    planted = check_programs.Found()
+    if os.name == "nt" and _env_get(check_env, NO_CWD_EXE_VAR.upper()) is None:
+        planted = check_programs.look(ran, cwd, check_env, _git, check_programs.base_of(log_dir) or base
+                                      or check_env.get("CCX_CHECK_BASE"),
+                                      skip=check_skip_new_programs(cfg), cmd_exe=not bash_required)
+        if planted.skip:
+            no_cwd_exe, check_env = True, _no_cwd_exe_env(check_env)
     unresolved = "" if bash else _unresolved_program(ran, cwd, check_env, os.name != "nt")
     broken = ""
     missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
@@ -894,7 +872,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             tree_job = getattr(r, "tree_job", None)
             code = r.returncode
             if no_cwd_exe and not bash and code != 0:
-                hint = _cwd_exe_hint(ran, cwd, check_env)
+                hint = _cwd_exe_hint(ran, cwd, check_env, "[check] no_cwd_exe is on" if not planted.skip else
+                                     f"{planted.skip[0]} came in during the run and is named like a program on PATH")
                 if hint:
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
             tail = (stdout + stderr)[-tail_chars:]
@@ -944,8 +923,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)
     if ran != cmd:
         out["ran"] = ran
-    if planted and not broken and not (stopped and not stopped.started):
-        out["program_from_task_dir"] = planted
+    if not broken and not (stopped and not stopped.started):
+        if planted.label:
+            out["program_from_task_dir"] = planted.label
+        if planted.skip:
+            out["programs_passed_over"] = list(planted.skip)
     if broken:
         out.update(status="check_broken", broken=broken)
     elif stopped:

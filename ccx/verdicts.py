@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import learn, ledger, oslock
-from .assessment import check_status, review_status
+from .assessment import check_status, review_status, task_program
 from .coverage import reviewed_ok
 from .config import Paths
 from .ledger import write_record as _write_record
@@ -121,7 +121,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
         status = check_status(record)
         chk = check if isinstance(check, dict) else {}
         covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
-        basis_only = (status == "weak" and not chk.get("weak") and not chk.get("unchanged_tree")
+        basis_only = (status == "weak" and not chk.get("weak") and not chk.get("unchanged_tree") and not task_program(chk)
                       and (chk.get("basis_changed") or covers.get("basis_changed")))
         own_tests = (record.get("kind") == "ok_self_checked" or chk.get("basis") or covers.get("self_authored"))
         if status == "passed":

@@ -627,14 +627,14 @@ def test_bedrock_chosen_in_a_profile_file_needs_env_pass(monkeypatch, passed):
 ONLY_ARGS = {
     "codex": ('[providers.mine]\nagent = "codex"\nargs = ["-c", \'model_provider="mine"\', '
               '"-c", \'model_providers.mine.env_key="MYCORP_SECRET"\']\n'),
-    "claude": '[providers.mine]\nargs = []\n',
+    "claude": '[providers.mine]\nargs = ["--settings", "mine.json"]\n',
 }
 
 
-def only_args_run(box, cli):
+def only_args_run(box, cli, **env):
     add_user_config(box, ONLY_ARGS[cli])
     r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
-                "--no-escalate", "--no-fallback", "x", env={**CALLER, "MYCORP_SECRET": "fake-MYCORP_SECRET"})
+                "--no-escalate", "--no-fallback", "x", env={**CALLER, "MYCORP_SECRET": "fake-MYCORP_SECRET", **env})
     assert r.returncode == 0, r.stdout + r.stderr
     assert box.calls()[-1]["agent"] == cli
     return json.loads(r.stdout)
@@ -647,6 +647,49 @@ def test_a_provider_with_no_env_table_gets_no_other_vendors_login(box, cli):
     assert got_by_child(box) == set(UNLISTED) | {"MYCORP_SECRET"}
     attempt = record(box, out["run_id"])["attempts"][0]
     assert attempt["env_rule"] == "provider" and "OPENAI_API_KEY" in attempt["env_withheld"]
+
+
+@pytest.mark.parametrize("cli", ONLY_ARGS)
+def test_a_provider_with_no_env_table_runs_as_any_provider_does(box, cli):
+    """#954: what a run is told and what is booked goes by the provider's name, not by whether it has an env table."""
+    windows = json.dumps({"seven_day": {"utilization": 0.5, "resetsAt": 1900000000}})
+    out = only_args_run(box, cli, FAKE_QUOTA_CLAUDE=windows)
+    argv = box.calls()[-1]["argv"]
+    attempt = record(box, out["run_id"])["attempts"][0]
+    if cli == "claude":
+        assert "--bare" in argv                               # the person's own sign-in is not read
+        assert not (box.hub / "ccx" / "quota.jsonl").exists()          # nor are its limits taken for theirs
+    else:
+        off = [argv[i + 1] for i, a in enumerate(argv) if a == "--disable"]
+        assert {"multi_agent", "multi_agent_v2", "apps", "plugins"} <= set(off)
+    assert attempt["agent"] == "mine" and attempt["cost_usd"] is None        # Claude's own prices are not its
+
+
+def test_the_same_limits_from_claude_itself_are_kept(box):
+    """The other half of the test above: what the fake says is kept when Claude itself ran."""
+    windows = json.dumps({"seven_day": {"utilization": 0.5, "resetsAt": 1900000000}})
+    r = box.ccx("run", "--from", "user", "--to", "claude", "--mode", "read", "--no-escalate", "--no-fallback", "x",
+                env={"FAKE_QUOTA_CLAUDE": windows})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--bare" not in box.calls()[-1]["argv"] and (box.hub / "ccx" / "quota.jsonl").exists()
+    assert record(box, json.loads(r.stdout)["run_id"])["attempts"][0]["cost_usd"] is not None
+
+
+@pytest.mark.parametrize("table", ["[providers.mine]\nargs = []\n", '[providers.mine]\nagent = "codex"\n',
+                                   '[providers.mine]\nargs = ["--verbose"]\nenv = {}\n'])
+def test_a_provider_that_names_no_server_and_key_is_refused_before_it_starts(box, table):
+    add_user_config(box, table)
+    before = len(box.calls())
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read", "x", env=CALLER)
+    said = r.stdout + r.stderr
+    assert r.returncode != 0 and "[providers.mine] env" in said and "--to c" in said
+    assert len(box.calls()) == before
+
+
+def test_a_missing_provider_key_names_the_relay_too(box):
+    r = box.ccx("run", "--from", "user", "--provider", "deepseek", "--model", "deepseek-flash", "--mode", "read", "x")
+    assert r.returncode != 0 and "DEEPSEEK_API_KEY" in r.stdout + r.stderr
+    assert "security.env_pass" in r.stdout + r.stderr
 
 
 @pytest.mark.parametrize("cli", ONLY_ARGS)
