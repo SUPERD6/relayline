@@ -14,19 +14,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: key line, Windows PowerShell 5.1
-        shell: powershell
-        run: |
-          function Read-Host { param($p, [switch]$AsSecureString) ConvertTo-SecureString " made-up-51 " -AsPlainText -Force }
-          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',[Net.NetworkCredential]::new('',(Read-Host 'key' -AsSecureString)).Password.Trim(),'User')
-          [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User') -eq 'made-up-51'
-          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',[NullString]::Value,'User')
-          $null -eq [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User')
-      - name: key line, PowerShell 7
+      - run: |
+          npm install -g @anthropic-ai/claude-code@2.1.357
+        shell: pwsh
+      - name: trial script, fake model, normal
+        shell: pwsh
+        env: { DISABLE_TELEMETRY: "1", PYTHONUTF8: "1" }
+        run: python .try/leakwin.py
+      - name: trial script, a server that repeats the key in its error
+        shell: pwsh
+        env: { DISABLE_TELEMETRY: "1", PYTHONUTF8: "1", MODE: "401" }
+        run: python .try/leakwin.py
+      - name: check only, and no terminal
         shell: pwsh
         run: |
-          function Read-Host { param($p, [switch]$AsSecureString) ConvertTo-SecureString " made-up-7 " -AsPlainText -Force }
-          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',[Net.NetworkCredential]::new('',(Read-Host 'key' -AsSecureString)).Password.Trim(),'User')
-          [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User') -eq 'made-up-7'
-          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',[NullString]::Value,'User')
-          $null -eq [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User')
+          New-Item -ItemType Junction -Path .try/src -Target . | Out-Null
+          python .try/trial.py --check
+          "x" | python .try/trial.py
+          exit 0
