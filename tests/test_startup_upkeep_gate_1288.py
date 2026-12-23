@@ -112,12 +112,14 @@ class TestGate(Env):
 
 
 class TestWholeStart(Env):
-    """`ccx mem delta` over a ledger with runs in it: the second start in the window does not read them again."""
+    """`ccx mem delta` over a ledger with runs in it, the upkeep in the hook (CCX_NO_START_SUMMARY=1, or no process
+    could be started, #1689): the second start in the window does not read them again."""
 
     def setUp(self):
         super().setUp()
         os.environ["CCX_NO_BENCH_REFRESH"] = "1"
         os.environ["CCX_NO_START_ARCHIVE"] = "1"
+        os.environ["CCX_NO_START_SUMMARY"] = "1"
         self.p = Paths(self.hub)
         rows = []
         for i in range(12):
@@ -161,6 +163,46 @@ class TestWholeStart(Env):
             first = load.call_count
             load.reset_mock()
             self.start()
+        self.assertGreater(first, 0)
+        self.assertEqual(load.call_count, 0)
+
+
+class TestWholeStartWithTheProcess(TestWholeStart):
+    """The default since #1689: the hook schedules the start summary's process and walks no history itself; the
+    process does the upkeep, under the same 10-minute gate."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("CCX_NO_START_SUMMARY", None)
+        from ccx import start_summary
+        self.ss = start_summary
+        m = mock.patch.object(start_summary, "schedule", return_value=True)   # started: the process does it
+        m.start()
+        self.addCleanup(m.stop)
+
+    def test_the_second_start_does_not_walk_the_history_again_and_prints_the_same(self):
+        with mock.patch.object(ability, "_stat", wraps=ability._stat) as stat:
+            first = self.start()
+            self.assertEqual(stat.call_count, 0)              # the hook itself walks nothing, not even the first time
+            self.ss.run(self.p)                               # the process the first start scheduled
+            walked = stat.call_count
+            stat.reset_mock()
+            self.ss.summary_file(self.p).unlink()
+            self.ss.run(self.p)                               # the next start's process, inside the window
+            second = self.start()
+        self.assertGreaterEqual(walked, 12 * 2)
+        self.assertEqual(stat.call_count, 0)
+        self.assertEqual(first, second)
+
+    def test_the_run_records_are_not_read_again_either(self):
+        from ccx import ledger
+        with mock.patch.object(ledger, "load_run", wraps=ledger.load_run) as load:
+            self.start()
+            self.assertEqual(load.call_count, 0)
+            self.ss.run(self.p)
+            first = load.call_count
+            load.reset_mock()
+            self.ss.run(self.p)
         self.assertGreater(first, 0)
         self.assertEqual(load.call_count, 0)
 
