@@ -21,7 +21,9 @@ TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "no
 
 class TheRepository(unittest.TestCase):
     def test_no_new_wrong_way_import_and_every_module_has_a_layer(self):
-        wrong, _ = layers.check(*layers.imports(), REAL)
+        modules, found = layers.imports()
+        self.assertGreater(min(len(modules), len(found)), 100, "the check read almost nothing of ccx/")
+        wrong, _ = layers.check(modules, found, REAL)
         self.assertEqual(wrong, [], "\n".join(wrong))
         self.assertEqual(len({*REAL["known"], *REAL["moving"]}), 0,
                          "the lists of old wrong-way imports in scripts/layers.toml only get shorter: fewer lines, "

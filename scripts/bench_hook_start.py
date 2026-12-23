@@ -32,7 +32,7 @@ STEPS = [  # (module, attribute) wrapped for timing; inclusive time per call, su
     ("ccx.project", "pending_handoff"), ("ccx.project", "delta_text"),
     ("ccx.takeover", "start_line"), ("ccx.takeover", "commit"), ("ccx.relay_hint", "pending_line"),
     ("ccx.commands.memory", "_unfinished_tasks"), ("ccx.queue", "unfinished_line"),
-    ("ccx.ui", "waiting"), ("ccx.projects", "load"),
+    ("ccx.needsyou", "waiting"), ("ccx.projects", "load"),
     ("ccx.startup_maintenance", "maintain"), ("ccx.verdicts", "soft_verdicts"), ("ccx.ability", "refresh"),
     ("ccx.ability", "_stat"), ("ccx.ability", "_observation"),
     ("ccx.archive_worker", "schedule"), ("ccx.projects", "refresh_later"), ("ccx.learn", "refresh_benchmarks_later"),

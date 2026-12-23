@@ -76,7 +76,7 @@
      记为 `unmeasured`。要解的超过 20 个文件或 200 MB 时在 stderr 说一声。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
-     （`runners.kill_tree`）。
+     （`osproc.kill_tree`）。
    - 路线 1，Python >= 3.14 且有 `compression.zstd`：一次一个文件，用 `ZstdFile.readline(limit)`。路线 2，任何带 zlib zstd
      的 Node（>= 22.15，找法同 `zstdlines._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
      `@@end <i> ...`），所以行里无论写什么都不会被当成协议。`decoder_available()` 不起任何进程；

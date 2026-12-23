@@ -123,12 +123,7 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
 def check_run_verdict(record: dict, p=None) -> None:
     """Call before a verdict is written: raises when `record_run_verdict` could not read the queue it has to update."""
     for root, item_id in _verdict_queues(record):
-        try:
-            items = wq.load(root)["items"]
-        except (KeyError, TypeError, AttributeError) as exc:      # an event without its time, or of another shape
-            raise ValueError(f"an entry in {wq.journal(root)} has a form this ccx does not know ({type(exc).__name__}: "
-                             f"{exc}), so the verdict was not written") from exc
-        it = items.get(item_id, {})
+        it = wq.items_or(root, "so the verdict was not written").get(item_id, {})
         if record.get("run_id") in (it.get("run"), _settled(it)) or _redone(p, record, it)[0]:
             return
 

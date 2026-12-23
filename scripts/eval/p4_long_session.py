@@ -1680,7 +1680,7 @@ def plan_settings(a, arms) -> dict:
             from ccx.tiermodels import tier_spec
             asked = tier_spec(cfg, "T2", agent)
             out["default_first_rung"][arm] = {"agent": agent, "model": model, "effort": effort, "rung": rung,
-                                              "source": "ccx.config.tier_spec(T1) on this arm's fresh hub (dispatch.prepare)",
+                                              "source": "ccx.tiermodels.tier_spec(T1) on this arm's fresh hub (dispatch.prepare)",
                                               "requested_rung": f"{agent}:{asked['model']}:{asked['effort']}",
                                               "requested_source": "Request default tier T2; routing may pick another at "
                                                                   "run time, the ledger's dispatch.requested_rung is authoritative"}

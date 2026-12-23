@@ -12,4 +12,5 @@
 
   **An adapter written outside this repository** must import these from the new places (`ccx/agents/_template.py` shows
   them). `ccx/runners.py` also no longer passes on `parse_*` and `*_invocation`: take them from the tool's own file. An
-  adapter that still asks `ccx.runners` for them fails to load with an import error that names the missing one.
+  adapter that still asks `ccx.runners` for them fails to load: `ccx run` says which name is missing, `ccx held` may only
+  say that the module has no `ADAPTER`.

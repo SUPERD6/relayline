@@ -2089,3 +2089,12 @@ def test_the_page_is_started_with_the_command_lines_own_parser(words, monkeypatc
 def test_a_page_without_the_parser_checks_no_command():
     with pytest.raises(ValueError, match="without the command line's parser"):
         ui_grants.op_for(config.paths(), ["ccx", "verify", "r1", "--ok", "1"], None)
+
+
+def test_a_page_without_the_parser_hands_out_nothing_to_confirm(page, monkeypatch):
+    srv, _, check = page
+    monkeypatch.setattr(srv, "parse", None)
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
+        code, out = post(srv, "/api/act/prepare", {})
+    assert code != 200 and "nonce" not in out and not out.get("copy")
+    assert not rows(srv) and not check.calls and not ledger.load_run(srv.p, "one").get("verdict")

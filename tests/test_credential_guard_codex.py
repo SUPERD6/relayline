@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-import ccx.delegate  # noqa: F401  (loads ccx.agents first; a bare ccx.agents.codex import is circular)
 from ccx import credential_guard
 from ccx.agents.codex import codex_invocation
 from ccx.credential_guard import note_denials, observed_denials, protect, record_guard

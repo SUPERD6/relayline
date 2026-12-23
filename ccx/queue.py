@@ -307,6 +307,15 @@ def load(root: Path, wait: float = 3.0) -> dict:
     return from_events(root, _events(_journal_lines(root, wait)))
 
 
+def items_or(root: Path, so: str) -> dict:
+    """load()'s items; ValueError naming the file, and `so`, when an entry in it has a form this ccx does not know."""
+    try:
+        return load(root)["items"]
+    except (KeyError, TypeError, AttributeError) as exc:      # an event without its time, or of another shape
+        raise ValueError(f"an entry in {journal(root)} has a form this ccx does not know ({type(exc).__name__}: "
+                         f"{exc}), {so}") from exc
+
+
 def _events(lines, *, skip_damaged=True):
     # read_text normalizes CR/LF. Other splitlines() boundaries can be part of a JSON string.
     for number, line in enumerate(lines, 1):
