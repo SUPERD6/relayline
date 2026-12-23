@@ -423,7 +423,7 @@ new alerts in one scan become one line of counts.
 
 If you already log Claude Code or Codex hook summaries, set `hook_file` to the absolute path of that
 local UTF-8 JSONL file. The default is `<hub>/ccx/notify-hooks.jsonl`. Each complete line needs `who`
-(`claude` or `codex`), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
+(`claude` or `codex`: the tools whose adapter has a `start_hook`; other rows are skipped), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
 `Stop`, `StopFailure` or `Notification` with `kind` set to `permission_prompt`, `elicitation_dialog` or
 `agent_needs_input`). The watcher does not install hooks. Omit body text and skip delegated sessions
 already covered by ccx run records.
@@ -1060,6 +1060,11 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
 - A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
   `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` also lists a delegated run whose
   lead session was not read in full under `unmeasured` (that file is counted in `codex_compressed_unread` too).
+- A plain session file whose usage is in a form this ccx does not know (a newer Codex that renamed a field, #1564) is
+  counted in `codex_format_unread` by the same reports: what could be read is used, and the rest is said to be missing,
+  not counted as 0. A run with such usage is of unknown cost. When only a sub-agent of the run's own cannot be read, the
+  attempt keeps the known part, marked `usage_partial`, and the caps count that part; `subagents_unread` in the run's
+  record, and a line on stderr while it runs, say that no spending cap counts such a session.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
@@ -1186,10 +1191,10 @@ requests are all a sub-agent's, like the three streams above, is not changed by 
 (`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript only, never from
 the stream's placeholders. With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
 attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
-`usage_partial`; Codex with no session file has none. Spending caps (`--max-usd`, the queue's budget) count that lower
-bound and never stop a run because a cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known
-part only. A failure the CLI itself explained (an API 400 at once) spent nothing, as before (#818, #1214; ledger rows
-count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
+`usage_partial`; Codex with no session file has none (one whose own sub-agent's usage cannot be read is marked the
+same, #1564). Spending caps (`--max-usd`, the queue's budget) count that lower bound and never stop a run because a
+cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known part only. A failure the CLI itself explained
+(an API 400 at once) spent nothing, as before (#818, #1214; ledger rows count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
 unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`), a process killed
 hard may not have flushed the transcript's last rows (that message is then missing from the count), the Claude Code versions checked are 2.1.308 to 2.1.316, and the
 real output of a long Haiku request was never checked against a retained transcript (none was kept).
@@ -1353,7 +1358,9 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
 **Finding new models (experimental).** `ccx models --check` asks the tools' own programs which models your account has:
 Codex (`codex app-server`, model/list) and Antigravity 1.6.1 or newer (`agy models`). No model is asked. `ccx models` then
 shows under each tool a model that was not in an earlier list, or only hidden there, as "to try" for 30 days, and the
-other ones ccx does not use. Nothing found is ever used by itself: you try it with `--model` and put it in use with `ccx models use`.
+other ones ccx does not use. Nothing found is ever used by itself: you try it with `--model`, or on five fixed small
+tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-model-worth-using-experimental)), and put it in use with
+`ccx models use`.
 - `ccx config set routing.find_models on` does the check once a day at session start, in the background (the session does
   not wait), and the next session start says once that there is a new one (not with
   `lead.slim_context`: look at `ccx models` there). Off as shipped.

@@ -24,18 +24,10 @@ def _real_time(value) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _real_session(value) -> bool:
-    """A session id that identifies one session; packets without one all carry the literal "Unknown"."""
-    return isinstance(value, str) and value.strip() not in ("", "Unknown")
-
-
-def _real_time(value) -> bool:
-    return isinstance(value, str) and bool(value.strip())
-
-
 def pending(root: Path, me: str | None) -> dict | None:
     """The newest packet of this workspace that came from the *other* tool and has no continue record yet."""
-    if me not in ("claude", "codex"):               # a DeepSeek-behind-Claude lead or no --as is not told
+    from .relay_state import RELAY_TOOLS
+    if me not in RELAY_TOOLS:                       # a DeepSeek-behind-Claude lead or no --as is not told
         return None
     folder = root / ".ccx" / "relay"
     if not folder.is_dir():
@@ -61,7 +53,7 @@ def pending(root: Path, me: str | None) -> dict | None:
             continue
         if not isinstance(packet, dict) or packet.get("id") != f.stem or packet.get("state") not in PENDING_STATES:
             continue
-        if packet.get("source") == me or packet.get("source") not in ("claude", "codex"):
+        if packet.get("source") == me or packet.get("source") not in RELAY_TOOLS:
             continue                                  # only the other tool continues
         quota = packet.get("quota_signal")
         if isinstance(quota, dict) and quota.get("source") == "manual":

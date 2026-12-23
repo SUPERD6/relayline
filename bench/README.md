@@ -182,6 +182,40 @@ are API-equivalent; hc1's harness audit has no data (each unit's hub was cleaned
 published runs were on Windows only. The Linux and macOS paths of r5.py (process cleanup without a Job Object)
 were written but not run for real: experimental.
 
+## Is a new model worth using? (experimental)
+
+`ccx models` lists a new model as "to try". This has it and the model it would replace do the same five small tasks of
+this repository (from both sets, the cheap ones), one try each, without a lead; the hidden tests decide. Experimental: only run with fake CLIs so far.
+
+```bash
+python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol              # the plan and a rough cost
+python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol --budget 4   # really run it: spends quota
+```
+
+Your own logins and hub are used, not a clean room as above (an agent that went looking could find the answers in this
+clone's history): it answers "does it work here", not "which is better by how
+much". Five small tasks find a model that fails at simple work; one task more or less is chance.
+
+- `--budget` is what all of it may spend: each run gets what is left as its `--max-usd`, and nothing starts once it is
+  gone. A model ccx has no price of its own for counts at the price you wrote in tiers.toml, or the one models.dev
+  publishes, or else at that of a similar name (`claude-opus-6` at `opus`) or of the other model; the plan says which,
+  and the real cost may then be higher. A run of a model ccx has no price of its own for, or of a tool that tells its
+  tokens only at the end, may not be stopped in time: it is counted when it ends, and may go over. With no price for
+  either model nothing starts.
+- `opus`, `sonnet`, `haiku`, `pro` and `flash` always mean the tool's newest model, so `--for opus` may compare a model
+  with itself: name the exact old version. The plan says so.
+- Before anything is paid for it checks that each task's hidden tests find the known answer right on your machine
+  (a minute or two).
+- It stops when a run did not end normally on that very model: no quota, no login, network down, a name the tool
+  refuses, out of time, no answer. It counts for neither model; the last two can be the model's own doing, so look at
+  that run (`ccx show`). ccx remembers a name your account refused, as after any run, and may first do that task on
+  another model of the tool: that counts for neither, but it is spent.
+- Its runs carry the label `eval-try:...`. A pick by difficulty learns nothing from how they went, and the accuracy
+  figures, the run lists of `ccx ui` and the daily page leave them out; `ccx stats` and the spend in `ccx report` and
+  `ccx ui` do count them.
+- It changes no setting; when the new model did no worse it ends with the `ccx models use` line, and `ccx models back` takes
+  that back, also weeks later when it turns out to do worse in real work.
+
 ## If it refuses
 
 r5.py refuses to start, and says why, when for example: another evaluation, pytest, `claude -p` or `codex exec` is
@@ -206,5 +240,6 @@ repositories away from its agents; a download from a shell is not blocked, only 
 |---|---|
 | `tasks/holdout/*.md`, `tasks/r5/*.md` | one task per file, written by `make_tasks.py` from `scripts/eval/tasks_holdout.py` and `tasks_r5.py` (the source of truth; the tests check they agree) |
 | `run.py` | `run` (calls r5.py) and `table` |
+| `try_model.py` | a new model against the one it would replace, five small tasks |
 | `results/*.jsonl`, `results/*-summary.json` | our published rows and r5.py's summary of them, scrubbed |
 | `runs/` | your rows (git-ignored) |

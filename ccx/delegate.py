@@ -42,7 +42,7 @@ from .rungs import split_rung
 from .stop import stop_check_state, stopped_hint
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, swap_no_weaker  # noqa: F401
+from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -772,16 +772,25 @@ class _Heartbeat:
                 self._worker.join(timeout=1.0)
 
 
+def _blind_note(n: int) -> str:
+    from .agents.codex_log import UNKNOWN_FORM
+    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: no spending cap counts them (nor does "
+            "--max-usd), and the cost of this attempt is unknown")
+
+
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
                  budget: float | None = None, cwd: Path | None = None):
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
     piece's budget, else `[subagents] max_usd` (default $2 API-equivalent per attempt). Codex: its child session
-    files; Claude: <session>/subagents/*.jsonl (F12)."""
+    files; Claude: <session>/subagents/*.jsonl (F12). A child whose usage cannot be read (#1564) is not counted: that is
+    said once on stderr, and `check.blind` holds the ids of the last look for the run's record."""
     from .agents import NAMES, get
     if cli not in NAMES or not get(cli).live_cost:      # its sub-agents' spend is seen while it runs (#1199)
         return None
     cap = subagents.cap_usd(budget, cfg)
     where = "--budget" if budget is not None else "[subagents] max_usd"
+    blind: list = []
+    said = []
 
     def check():
         sid = record.get("session_id")
@@ -790,7 +799,13 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
         usd = 0.0
         if cli == "codex":
             from .usage import codex_children
-            for tot in codex_children(sid, since - 5).values():
+            unread: list = []
+            found = codex_children(sid, since - 5, unread=unread)
+            blind[:] = unread
+            if unread and not said:
+                said.append(True)
+                print(f"ccx: {record['run_id']}: {_blind_note(len(unread))} (cap: {where})", file=sys.stderr, flush=True)
+            for tot in found.values():
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
                     fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"]),
                     estimate=True) or 0.0
@@ -808,6 +823,7 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
             return (f"stopped: its own sub-agents spent {money(usd)} (cap {money(cap)}, {where}); add budget and "
                     f"continue with `ccx resume {record['run_id']} --budget <usd>`, or split it with `ccx q`")
         return None
+    check.blind = blind
     return check
 
 
@@ -962,6 +978,12 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
+    old = req.route or {}                  # #1565: what broke in an earlier run is not this one's; a resume shares its route
+    back = old.get("fallback") if isinstance(old.get("fallback"), dict) else {}
+    if old.get("routing_error") or "routing_error" in back or "not_considered" in back:
+        req.route = {k: v for k, v in old.items() if k not in ("routing_error", "fallback")}
+        if back := {k: v for k, v in back.items() if k not in ("routing_error", "not_considered")}:
+            req.route["fallback"] = back
     plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
@@ -979,7 +1001,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                                 "wanted": plan[0]["model"], "role": "cheap-first"})
         plan, cheap_dispatch = planned, False
     if not req.pinned:                       # #917: a pinned model is tried as it is; the CLI says if it cannot
-        plan = careful(req, p, cfg, [_usable(p, x, allow) for x in plan])
+        plan = careful(req, p, cfg, [_usable(p, x, allow, req) for x in plan])
     if allow is not None:
         kept = [x for x in plan if allow(x["agent"], x["model"])]
         note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
@@ -1690,6 +1712,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
+        record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 
@@ -2043,7 +2066,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
             lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): livecap.so_far(
                 cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
-                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0)
+                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
+            unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
+                cli, livecap.session_now(record, _s, _f), t0))
         late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
             print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
@@ -2053,8 +2078,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             print(f"ccx: {no_price['note']}", file=sys.stderr, flush=True)
             said_unpriced.update(no_price["unpriced"])
             record["max_usd_no_price"] = sorted(said_unpriced)
+        kids_watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
         watch, watch_every = livecap.together(
-            cap, _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None,
+            cap, kids_watch,
             float((cfg.get("subagents") or {}).get("watch_every_sec", 20)))
 
         def on_line(line, _log=events, _cap=cap):
@@ -2149,6 +2175,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             (run_dir / f"stderr.{n}.log").write_text(se, encoding="utf-8")
         session = oc.session_id or session
         codex_total = None
+        blind = getattr(kids_watch, "blind", [])     # its own sub-agents' sessions whose usage cannot be read (#1564)
         if recovered and cli == "codex":
             codex_total = recovered[1]          # already this attempt's own usage; remember the running total
             if codex_total and oc.session_id:
@@ -2159,7 +2186,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc.usage = _codex_growth(codex_total, seen[resume_id])
             if oc.session_id:
                 seen[oc.session_id] = codex_total
-                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
+                blind = []
+                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids, blind)
+        partial = partial or bool(blind and oc.usage)       # what is known counts for the caps, the cost is unknown
         if (prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered
                 and oc.session_id == resume_id):
             from .agents.claude import claude_growth
@@ -2185,8 +2214,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         if cap and oc.kind == "max_usd" and recovered and recovered[0]:      # the cap counted its own sub-agents too
+            missed: list = []
             oc.usage, extra_usd = livecap.with_children(
-                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price)
+                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price, missed)
+            blind, partial = missed or blind, partial or bool(missed)
             ae = (ae or 0.0) + extra_usd
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
@@ -2206,6 +2237,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),
+            **({"subagents_unread": {"n": len(blind), "note": _blind_note(len(blind))}} if blind else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         if req.mode == "write":
@@ -2289,6 +2321,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
                 unfit[stopped["agent"]] = f"{stopped['wanted']} is not in security.allowed_models"
             target = remaining[0]["rung"] if remaining else None
+            record["route"] = req.route             # as after a model swap below
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
@@ -2350,15 +2383,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
             over = None
             try:
-                learn.mark_unavailable(p, to, spec["model"])
+                try:
+                    learn.mark_unavailable(p, to, spec["model"])
+                except learn.SkillError as e:       # #1565: the swap below needs no mark; the next run asks again
+                    skill_failed(req, e)
                 listed = allowlist.predicate(cfg)
-                new = swap_no_weaker(p, cfg, spec, listed) if spec.get("floor") else None
+                new = swap_no_weaker(p, cfg, spec, listed, lambda e: skill_failed(req, e)) if spec.get("floor") else None
                 sub = None if req.pinned or spec.get("floor") else learn.substitute(
-                    p, to, spec["model"], spec["effort"],
+                    p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e),
                     allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
                 if sub is None and listed is not None and not req.pinned and not spec.get("floor"):
                     # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
-                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
+                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e))
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
                     if not v["allowed"]:
                         _stopped_by_list(record, {
@@ -2375,6 +2411,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                         sub = new = None
             except Exception:  # noqa: BLE001
                 sub = new = None
+            record["route"] = req.route             # skill_failed starts one when the run had none
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
                        **({"tier": spec["tier"]} if spec.get("tier") else {})}
