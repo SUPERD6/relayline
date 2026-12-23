@@ -429,16 +429,24 @@ class TestWhatIsCarriedOn(Case):
                 rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
                 self.assertEqual((out["ok"], Path(rec["cwd"]).resolve()), (True, places[0].resolve()))
                 self.assertIn(words, self.calls()[-1]["prompt"])
-        for more in (["it's"], ['a "b"'], ["\u201cb\u201d"], ["a\nb"], ["--check", "x --token abc123def"], ["b" * 700]):
+        for more in (["it's"], ['a "b"'], ["\u201cb\u201d"], ["a\nb"], ["b", "--check", "x --token abc123def"], ["b" * 700]):
             with self.subTest(more):                    # not for both shells, not to be shown, or too long to be read
-                said, given = lines("--carry-on", f"claude:{sid}", *more)
-                self.assertIn(f'--cwd "{self.work.resolve()}" --to codex    (add the rest of what you gave)', said)
+                said, given = lines("--carry-on", f"claude:{sid}", "--mode", "read", *more)
+                self.assertIn(f'--cwd "{self.work.resolve()}" --to codex --mode read    (and give again: --from, --tier, '
+                              f'--review, {"--check, " if len(more) > 1 else ""}your own words)', said)
                 self.assertNotIn("abc123def", said)
         self.claude([*claude_lines(*self.ran(f'cd "{beside}" && make')), QUOTA_CLAUDE], sid=(sid := "9" + OTHER[1:]))
         said, given = lines("--carry", f"claude:{sid}", "--cw=.", "--mode", "read", "--label=x", "--", "do", "--cwd")
         self.assertEqual(given[0][given[0].index("--carry-on"):], [
             "--carry-on", f"claude:{sid}", "--cwd", str(beside.resolve()).replace("\\", "/"), "--mode", "read", "--label=x",
             "--", "do", "--cwd"])
+        for x in (("config", "set", "projects.roots", str(self.work.parent)), ("projects", "scan")):
+            self.assertEqual(self.ccx(*x).returncode, 0)
+        for more, level in ((["b"], "L1"), (["b", "--autonomy", "L0"], "L0"), (["it's"], "L1"), (["it's", "--autonomy=L0"], "L0")):
+            with self.subTest(more):                    # without --project what it allows would be more
+                said, given = lines("--carry-on", f"claude:{sid}", "--project", "work", *more)
+                self.assertNotIn("--project", given[0])
+                self.assertEqual(" ".join(given[0]).replace("=", " ").count(f"--autonomy {level}"), 1)
 
     def mode(self, *args, **env):
         """(mode of the run, what was said before it)"""

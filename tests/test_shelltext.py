@@ -31,6 +31,7 @@ class TestFilled(unittest.TestCase):
                 ("cd b && X=/a && ls $X | tee $X/c\nls $X", "cd b && X=/a && ls /a | tee /a/c\nls $X"),
                 ("cat <<'END-X' > f\nX=/b\nEND-X\nX=/a &&\nls $X", "cat <<'END-X' > f\nX=/b\nEND-X\nX=/a &&\nls $X"),
                 ("cat <<'END-X' > f\nit's\nEND-X\nX=/a &&\nls $X", "cat <<'END-X' > f\nit's\nEND-X\nX=/a &&\nls /a"),
+                ("X=/a; cat <<EOF > f\n$X/b\nEOF", "X=/a; cat <<EOF > f\n/a/b\nEOF"),
                 ("X=/a; echo $XY $X", "X=/a; echo $XY /a"), ("ls $X; X=/a; ls $X", "ls $X; X=/a; ls /a")):
             with self.subTest(said):
                 self.assertEqual(filled(said), out)
@@ -39,6 +40,8 @@ class TestFilled(unittest.TestCase):
         for said in ("X=/a; X=/b; ls $X", "X=/a; X+=/b; ls $X", "if true; then X=/a; fi; ls $X", "f() { X=/a; }; ls $X",
                      "for X in 1 2; do ls $X; done", "X=/a; for X in 1; do ls $X; done", "X=/a; unset X; ls $X",
                      '[ -z "$X" ] && X=/a; ls $X', '[ -n "$X" ] ||\nX=/a\nls $X', '[ -n "$X" ] || # so\n\nX=/a\nls $X',
+                     '[ -n "$X" ] || cat <<EOF ||\nx\nEOF\nX=/a\nls $X', "X=/a; if . ./c; then b; fi; ls $X",
+                     "X=/a; command . ./c; ls $X", "X=/a; export $(cat .env | xargs); ls $X",
                      "X=/a; if b; then . ./c; fi; ls $X", "X=/a; { . ./c; }; ls $X", "X=/a; cat << (b; ls $X",
                      "X=/a ls $X/b", "false || X=/a; ls $X", "X=/a & ls $X", "X=/a | ls $X", "(X=/a); ls $X",
                      "X=$(mktemp -d); ls $X", "X=`pwd`; ls $X", "X=$1; ls $X", "X=/a*; ls $X", 'X="~/a"; ls $X',
