@@ -113,6 +113,8 @@ class Adapter:
                                       # of {"window", "used", "resets_at", "window_minutes"[, "group"]} with every
                                       # window there is; raises ValueError / OSError. None = no such command
     quota_group: Callable | None = None  # (model) -> the "group" of ask_quota whose windows it uses; None = one quota
+    model_limit: Callable | None = None  # (what quota.stop_evidence kept of a quota stop) -> the word in the names of the
+                                      # models it was for ("opus") when only those are used up (#1665), else None
     ask_models: Callable | None = None  # (argv, env) -> the models its own program lists for this account, no model
                                       # asked: a list, or {name: False for one it can run but does not show}
     asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
