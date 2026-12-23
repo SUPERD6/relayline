@@ -335,7 +335,8 @@ ADAPTER = Adapter(
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS,
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
-    label="Claude Code", login_files=(".credentials.json",), login_how=("claude", "/login"),
+    label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
+    login_files=(".credentials.json",), login_how=("claude", "/login"),
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
     session_env=("CLAUDE_CODE_SESSION_ID",),
     # `claude --help` (2.1.316, 2026-12-16): "an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet')";
