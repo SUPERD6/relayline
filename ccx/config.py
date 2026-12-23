@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -388,6 +389,21 @@ def _absolute(key: str, paths_: list[str]) -> None:
             raise ValueError(f"{key} takes absolute paths (or ~/...): {x!r} is relative")
 
 
+def no_claude_rule(path: str) -> bool:
+    """Whether no permission rule of Claude's can name this folder (ccx/stayin.py): a network share, or a name with a
+    character that rules give a meaning."""
+    path = Path(path).as_posix()
+    return bool(re.search(r"[()\[\]*?!]", path)) or path.startswith("//")
+
+
+def _readable(key: str, paths_: list[str]) -> None:
+    """The `after` check of claude_subagent.also_read: said here, not by every run after it."""
+    _absolute(key, paths_)
+    for x in paths_:
+        if no_claude_rule(os.path.expanduser(x)):
+            raise ValueError(f"{key} takes no network share and no path with any of ()[]*?!: {x!r}")
+
+
 def _bool(raw: str) -> bool:
     """`ccx config set` value for an on/off setting."""
     v = raw.strip().lower()
@@ -509,6 +525,9 @@ SETTINGS = {
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
+    "claude_subagent.stay_in_folder": (_bool, "experimental: a Claude sub-agent's file tools keep to the repository; default false"),
+    "claude_subagent.also_read": Setting(path_list, "folders that stay readable with stay_in_folder: absolute paths or ~/..., "
+                                                    "separated by ';'", after=_readable),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
                                                  "named is not limited; empty (default) = no limit; no effort part; "

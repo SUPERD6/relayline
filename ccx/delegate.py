@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota
-from . import lang, recover, repofiles, subagents
+from . import lang, recover, repofiles, stayin, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
@@ -606,6 +606,36 @@ def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
     have = set(re.split(r"[\s,]+", value))     # entries may hold spaces inside (...): only whole names are compared
     value = " ".join([value, *(t for t in tools if t not in have)]).strip()
     perm[i] = f"{flag}={value}" if joined else value
+
+
+def stay_in_folder(perm: list[str], cfg: dict, cwd: Path, files: list[Path], repo_settings: bool = True) -> tuple[str, dict]:
+    """[claude_subagent] stay_in_folder: takes the bare file tools out of perm, leaving `files` readable; (what
+    run.json says, what the start of Claude needs). repo_settings: this start loads the repository's own."""
+    from .agents.claude import _extra_settings
+    from .config import claude_home
+    from .readguard import parse_version
+    from .workspace import canonical
+    here = canonical(cwd)
+    top = stayin.top_of(here)          # a task in a part of a repository: all of it is inside
+    more = (top,) if top else ()
+    found = []
+    try:
+        found.append(("CCX_CLAUDE_SETTINGS", _extra_settings()))
+    except (OSError, ValueError):      # the start itself says it
+        pass
+    places = [(stayin.OWN, claude_home() / "settings.json")]
+    if repo_settings:
+        up = [here, *(d for d in here.parents if top and (d == top or top in d.parents))]       # every folder to the top
+        places += [(stayin.REPO, d / ".claude" / n) for d in up for n in ("settings.json", "settings.local.json")]
+    for who, path in places:
+        if os.path.lexists(path):
+            try:
+                found.append((who, repofiles.settings(path)))
+            except (OSError, ValueError, RecursionError):
+                found.append((who, stayin.UNREAD))
+    opened = stayin.opened_by(perm, found)
+    stayin.narrow(perm, cfg, files)
+    return stayin.holds(perm, parse_version(_claude_version()), opened), {"stay_in": more}
 
 
 def named_write_tools(perm: list[str]) -> list[str]:
@@ -1322,6 +1352,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.allow_subagents = False
     timeout = int(cfg["defaults"].get("timeout_sec", 1800))
     stall_sec = stall_seconds(cfg)
+    if stayin.wanted(cfg):
+        stayin.also_read(cfg)          # a folder it cannot take is said here, before anything is on record
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
     not_held = None
@@ -1953,13 +1985,26 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["read_repo_settings"] = "ignored"
             else:
                 record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
+        named_tools = named_write_tools(perm)      # before stay_in_folder takes their bare names out
+        if cli == "claude" and stayin.wanted(cfg):
+            record["stay_in_folder"], more = stay_in_folder(
+                perm, cfg, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
+                _loads_repo_settings(cfg, cli, req.mode, perm) or not setting_sources_check()[0])
+            kw.update(more)
+            record["stay_in_folder_inside"] = [str(x) for x in (cwd, *more["stay_in"])]
+            if record["stay_in_folder"] not in ("on", record.get("stay_in_folder_warned")):
+                record["stay_in_folder_warned"] = record["stay_in_folder"]
+                print(f"ccx: warning: [claude_subagent] stay_in_folder is {record['stay_in_folder']}", file=sys.stderr, flush=True)
+        elif "stay_in_folder" in record:           # Claude had it, another agent goes on
+            record["stay_in_folder"] = f"off: {to} went on, and this setting is only for Claude"
+            if record.pop("stay_in_folder_inside", None):
+                print(f"ccx: warning: [claude_subagent] stay_in_folder is {record['stay_in_folder']}", file=sys.stderr, flush=True)
         git_env_on = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
                 # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
                 # rule is set. One flag with one value (a repeated flag is unverified, #650)
-                named_tools = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
                 record["read_deny_write_tools"] = ("on" if not named_tools else
                                                    f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
