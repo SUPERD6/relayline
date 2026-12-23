@@ -27,12 +27,19 @@ def _order(f: Path) -> tuple[str, int]:
     return m.group(1), int(m.group(2) or 1)
 
 
-def _seen(root: Path) -> dict:
+def _seen(root: Path, strict: bool = False) -> dict:
+    """What each tool was shown: {tool: [file names]}. A damaged file, or one that cannot be read now, counts as nothing
+    shown (said again, never lost). `strict`, for writing it back: raise on the latter, whose content is still good."""
     f = root / ".ccx" / "handoff.seen.json"
     try:
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except json.JSONDecodeError:
+        d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    except ValueError:
         return {}
+    except OSError:
+        if strict:
+            raise
+        return {}
+    return d if isinstance(d, dict) else {}
 
 
 def is_first_heading(heading: str) -> bool:

@@ -583,7 +583,7 @@ def _seat_of(d: dict) -> Seat:
 def _save(folder: Path, out: dict, rs: dict) -> None:
     """pipeline.json: the receipt so far and what `ccx resume` needs (`progress`), written at the start and the end of
     every stage. A new file replaces the old one in one step, so a cut-off write leaves the previous one."""
-    from .relay_state import atomic_json
+    from .jsonfile import atomic_json
     atomic_json(folder / "pipeline.json", {**out, "progress": rs})
     _prune_listings(folder, rs)
 
@@ -699,7 +699,7 @@ def keep_listing(folder: Path, cwd: Path, tree: str | None) -> None:
     listing = _ls_tree(cwd, tree)
     if listing is None:
         return
-    from .relay_state import atomic_json
+    from .jsonfile import atomic_json
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         atomic_json(f, listing)

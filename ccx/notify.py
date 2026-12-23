@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import agents, desk_seen, ledger, notify_desktop, oslock, quota, runners, viewreader, workbench, workspace
 from .config import Paths, load_config, notify_settings
-from .relay_state import atomic_json
+from .jsonfile import atomic_json
 
 LABELS = {"done": "Work finished", "ask": "Decision needed", "failed": "Check failed",
           "quota": "Quota low", "error": "Agent stopped with an error"}

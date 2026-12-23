@@ -243,7 +243,7 @@ def _sha(text: str) -> str:
 
 def _write(path: Path, value: dict) -> None:
     try:
-        from .relay_state import atomic_json
+        from .jsonfile import atomic_json
         atomic_json(path, value)
     except Exception:  # noqa: BLE001 — a record that cannot be written must never break a handoff or a start
         pass
@@ -413,8 +413,7 @@ def _delivery(m, name: str, sha: str, its: list[dict], seen: dict, shown: dict, 
         elif _was_shown(seen.get(a), name, ts):
             res.append({"to": a, "status": "unknown: shown before items were tracked"})
         else:
-            why = ("slim session start is on: it does not put handoffs in the start text, the assistant is only "
-                   "pointed at the file" if slim else
+            why = ("slim session start is on: it names a handoff in one line with its file, not its text" if slim else
                    "no session start has shown it; a tool without a start hook is only told to read the file")
             res.append({"to": a, "status": "not in any start text yet", "in_start_text": 0,
                         "not_in_start_text": [_short(i) for i in its], "why": why})

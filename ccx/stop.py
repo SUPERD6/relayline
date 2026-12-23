@@ -29,7 +29,7 @@ from pathlib import Path
 
 from . import ledger, oslock, recover, runners
 from .config import Paths
-from .relay_state import atomic_json
+from .jsonfile import atomic_json
 from .runners import ccx_alive, kill_tree, same_process
 
 

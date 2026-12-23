@@ -247,7 +247,7 @@ def test_the_page_marks_what_it_showed_and_only_that(tmp_path, hub):
 
 
 def test_a_failed_write_says_so_and_keeps_the_tags(tmp_path, hub, monkeypatch):
-    from ccx import relay_state
+    from ccx import jsonfile
     _run(hub, tmp_path / "a", "one", check={"passed": True})
     srv = ui.UI(hub, workbench=True)
     t = _serve(srv)
@@ -261,10 +261,10 @@ def test_a_failed_write_says_so_and_keeps_the_tags(tmp_path, hub, monkeypatch):
 
         def refuse(*a, **k):
             raise PermissionError("held by another process")
-        real = relay_state.atomic_json
-        monkeypatch.setattr(relay_state, "atomic_json", refuse)
+        real = jsonfile.atomic_json
+        monkeypatch.setattr(jsonfile, "atomic_json", refuse)
         assert _seen_post(srv, {"generated": index["generated"]}) == (500, {"error": "seen_write"})
-        monkeypatch.setattr(relay_state, "atomic_json", real)
+        monkeypatch.setattr(jsonfile, "atomic_json", real)
         assert seen_file(hub).read_bytes() == content             # the old position, whole
         assert get(srv, "/api/workbench")[1]["tasks"][0]["changed"] == ["check"]     # and the tag is still there
     finally:
