@@ -166,11 +166,11 @@ def _ordinary(key: str, values: list[str], remotes: set[str]) -> bool:
     return bool(ORDINARY.fullmatch(key))
 
 
-def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str], Path | None]:
-    """(all names, those of them git would act on by itself, the file to look at for those)."""
+def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str], list[Path]]:
+    """(all names, those of them git would act on by itself, the files to look at for those)."""
     names: set[str] = set()
     risky: set[str] = set()
-    look_at = None
+    look_at: list[Path] = []
     if before is None:
         return names, risky, look_at
     look = dict(before)
@@ -181,12 +181,11 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
             look |= {f: {} for f in _files(*now)}
         elif now != before.taken:
             risky.add(MOVED)
-            look_at = _files(*(now or before.taken))[0]
+            look_at.append(_files(*(now or before.taken))[0])
         if before.taken:                                 # git in another working tree of this repository
-            for place, dirs in holds.leads(before.taken[0], before.leads).items():
-                if dirs != before.leads[place] if place in before.leads else not dirs or dirs[0] != before.taken[0]:
-                    risky.add(MOVED)
-                    look_at = look_at or (_files(*dirs)[0] if dirs else place)
+            for dirs in holds.led_away(before.taken[0], before.leads):
+                risky.add(MOVED)
+                look_at.append(_files(*dirs)[0])
             look |= {f: {} for f in _worktrees(before.taken) if f not in look}
     mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
     after: State = State()
@@ -205,7 +204,7 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
         if new is None:
             if old is not None:
                 risky.add(UNREADABLE)
-                look_at = look_at or path
+                look_at.append(path)
             continue
         only_risky = path not in mine or old is None
         if old is None:                                  # nobody can say what was in it
@@ -218,10 +217,10 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
         for k in {*old, *new}:
             if old.get(k) != new.get(k) and not _ordinary(k, new.get(k, []), remotes):
                 if RISKY.fullmatch(k):
-                    if path in mine and moved(k):
+                    if path in mine[:2] and moved(k):
                         continue
                     risky.add(_shown(k))
-                    look_at = look_at or path
+                    look_at.append(path)
                 elif not only_risky:
                     names.add(_shown(k))
     if cwd and not risky:                                # git is asked only where nothing speaks against starting it
@@ -234,7 +233,7 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
         # where git took none before (or refused), it may take what ccx sees there as well
         if not _same(asked, before.asked) and (before.asked or not _same(asked, now)):
             risky.add(MOVED)
-            look_at = _files(*(asked or before.taken or before.asked))[0]
+            look_at.append(_files(*(asked or before.taken or before.asked))[0])
     return names | risky, risky, look_at
 
 
@@ -254,8 +253,8 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
     if risky:
         record["git_held"] = sorted(risky)[:KEPT]
         try:
-            holds.hold("git", cwd, look_at=look_at, names=record["git_held"], run_id=run_id,
-                       repo=before.taken and before.taken[0], also=look_at.parent, ids=before.ids,
+            holds.hold("git", cwd, look_at=look_at[0], names=record["git_held"], run_id=run_id,
+                       repo=before.taken and before.taken[0], also=[f.parent for f in look_at], ids=before.ids,
                        why="ccx starts no git and no sub-agent in this repository, and you should run no git there "
                            f"either, because {by or f'run {run_id}'} changed settings that make git start a program or "
                            "read from another place")

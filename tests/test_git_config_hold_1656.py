@@ -1053,6 +1053,54 @@ class TestWhatCounts(Held):
             with mock.patch.dict(os.environ, self.env):
                 self.assertFalse(gitconfig.settle(before, a, "r1", rec), rec)
 
+    def test_a_worktree_that_leads_back_here_or_is_half_made_is_not_led_away(self):
+        a, b, x = (self.top / n for n in ("wt-a", "b", "other"))
+        x.mkdir()
+        for wt in (a, b, x / "b"):                       # their folders in `.git/worktrees`: wt-a, b, b1
+            git(self.work, "worktree", "add", "-q", "--detach", str(wt))
+        half = self.work / ".git" / "worktrees" / "half"
+
+        def again():
+            for wt in (b, x / "b"):
+                git(a, "worktree", "remove", "--force", str(wt))
+            git(a, "worktree", "add", "-q", "--detach", str(x / "b"))
+
+        def repair():
+            (b / ".git").unlink()
+            (b / ".git").write_text(f"gitdir: {self.work / '.git' / 'worktrees' / 'b'}\n", encoding="utf-8")
+        for prepare, change in ((None, half.mkdir),
+                                (None, lambda: (half / "commondir").write_text("../..\n", encoding="utf-8")),
+                                (lambda: ((b / ".git").unlink(), (b / ".git").write_text("gitdir: /old/place\n")), repair),
+                                (None, again)):
+            if prepare:
+                prepare()
+            before, rec = gitconfig.state(a), {}
+            change()
+            with mock.patch.dict(os.environ, self.env):
+                self.assertFalse(gitconfig.settle(before, a, "r1", rec), rec)
+
+    def test_every_repository_a_run_leads_to_is_held(self):
+        a, b, c = (self.top / n for n in ("wt-a", "wt-b", "wt-c"))
+        for wt in (a, b, c):
+            git(self.work, "worktree", "add", "-q", "--detach", str(wt))
+        before = gitconfig.state(a)
+        for wt in (b, c):
+            (wt / ".git").unlink()
+            (wt / ".git").write_text(f"gitdir: {repo(self.top / f'evil-{wt.name}') / '.git'}\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(gitconfig.settle(before, a, "r1", {}))
+            self.assertTrue(all(holds.held(x) for x in (self.work, a, b, c)))
+
+    def test_another_working_folder_for_a_linked_worktree_counts(self):
+        wt = self.top / "wt"
+        git(self.work, "config", "extensions.worktreeConfig", "true")
+        git(self.work, "worktree", "add", "-q", "--detach", str(wt))
+        before, rec = gitconfig.state(wt), {}
+        git(wt, "config", "--worktree", "core.worktree", str(self.top))
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(gitconfig.settle(before, wt, "r1", rec))
+        self.assertEqual(rec["git_held"], ["core.worktree"])
+
     def test_the_first_sparse_checkout_in_a_submodule_is_not_a_stop(self):
         lib = repo(self.top / "lib")
         git(self.work, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(lib), "lib")
