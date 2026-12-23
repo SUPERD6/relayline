@@ -2045,6 +2045,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
+        if ae is not None and oc.cumulative_from and not recovered:      # that usage has its own sub-agents' in it
+            ae = livecap.with_own_prices(cli, oc.usage, session, inv.cwd or cwd, t0, Path(own_home).expanduser() if own_home else None,
+                                         livecap.pricer(p, to, spec["model"], t0), req_usages, ae)
         if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
             missed: list = []
             oc.usage, extra_usd = livecap.with_children(
