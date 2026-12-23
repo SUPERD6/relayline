@@ -17,6 +17,7 @@ from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..pickable import (_agent_of_model, _target, auto_agents, auto_installed,  # noqa: F401
                         auto_pool, installed_agents, provider_agents)          # (moved there, #1589)
+from ..userfile import read_user_text, user_file  # noqa: F401  (moved there, #1589)
 from ..sessionguard import _claim_file, foreign_claim
 
 
@@ -64,17 +65,11 @@ def _caller(explicit: str | None) -> str:
     return explicit or lead_identity()
 
 
-def read_user_text(path) -> str:
-    """Text from a file the person wrote by hand. Only a BOM at the very start is dropped (Windows PowerShell 5.1
-    adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before."""
-    return Path(path).read_text(encoding="utf-8-sig")
-
-
 def _brief(args) -> str:
     if getattr(args, "brief_file", None):
         if hasattr(args, "_grant_files"):
             return args._grant_files["brief_file"]
-        return read_user_text(args.brief_file)
+        return read_user_text(args.brief_file, "--brief-file", or_text=True)
     if args.brief and args.brief != ["-"]:
         return " ".join(args.brief)
     if not sys.stdin.isatty():
@@ -387,8 +382,9 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         if cold:
             for key in ("p", "chain_p", "expected_usd"):          # task-routing's odds were for another rung
                 route.pop(key, None)
-        if pk.get("stale"):
-            route["stale"] = pk["stale"]
+        for key in ("stale", "not_considered"):
+            if pk.get(key):
+                route[key] = pk[key]
         if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
                 and pk["advice"].startswith("do-it-yourself"):
             route["cheaper_self"] = PERSON_TO_NOTE

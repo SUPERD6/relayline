@@ -25,7 +25,7 @@ from ..runners import exe_path, find_bin
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
+from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     provider_agents, resolve, tier_policy)
@@ -68,7 +68,7 @@ def cmd_ab(a) -> int:
     subs = {x for r in ledger.rows(p) if not r.get("type") for x in r.get("sessions", [])}
     w = usage.window_usage(s["caller"], s["ts"], None, subs, s.get("lead_session"))
     model = w["model"] or load_config(p).get("lead", {}).get(s["caller"], "")
-    ae = learn.price_usd(p, s["caller"], model, w["usage"])
+    ae = learn.price_usd(p, s["caller"], model, w["usage"]) if w["usage"] else None     # {}: unknown (#1564)
     row = {"type": "selfrun", "ab_id": s["id"], "agent": s["caller"], "model": model, "b": s["b"],
            "would_route": s["would_route"], "ok": bool(a.ok), "usage4": w["usage"],
            "messages": w["messages"], "ae_usd": None if ae is None else round(ae, 6),
@@ -154,6 +154,13 @@ def _bg_base_preview(a) -> dict:
     elif prev.get("note"):
         print(f"ccx: note: base = upstream, but {prev['note']}", file=sys.stderr, flush=True)
     return prev
+
+
+def _look_at_words(a) -> None:
+    """Before --bg detaches: say here that the person's words cannot be read; the detached run tells only its log."""
+    if a.user_words_file:
+        from ..user_words import look
+        look(a.user_words_file)
 
 
 def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: list | None = None,
@@ -556,7 +563,7 @@ def _user_task(a, default=None):
         return default
     if hasattr(a, "_grant_files"):
         return a._grant_files["user_task_file"]
-    return read_user_text(a.user_task_file)
+    return read_user_text(a.user_task_file, "--user-task-file")
 
 
 def _cmd_run(a, admission=None) -> int:
@@ -732,6 +739,8 @@ def _run_task(a, admission, held) -> int:
     _check_reviewer(p, a, cfg, _caller(a.caller), apply_mode(_run_spec(a, _brief(a)))["mode"],
                     a.provider or (a.to if a.to != "auto" else None), a.reviewer, a.review)
     if a.bg and not auto and a.grant is None:
+        _user_task(a)                            # a file that is not there fails here, not in the detached child (#1670)
+        _look_at_words(a)
         if a.proposal:
             # refuse a used-up, smaller or lapsed pre-authorisation here, before detaching: the detached child's
             # refusal would leave `ccx show <id> --wait` waiting (it checks again, and records a refusal, below)
@@ -783,6 +792,9 @@ def _run_task(a, admission, held) -> int:
     except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
         _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
         raise
+    except learn.SkillError as e:         # #1565: the installed skill is broken: the same
+        _bg_refused(p, a, caller, str(e), next_step=f"fix that script ({learn.RELINK}), then run it again")
+        raise
     route["mode"] = mode
     # Validate the command before admission consumes a one-use grant.
     fork = None
@@ -833,6 +845,8 @@ def _run_task(a, admission, held) -> int:
         print(f"ccx: {route['cheaper_self']}", file=sys.stderr, flush=True)
     if route.get("auto_note"):                   # #1199: how to name an installed agent --to auto leaves out
         print(f"ccx: {route['auto_note']}", file=sys.stderr, flush=True)
+    for line in _not_considered(route):
+        print(f"ccx: {line}", file=sys.stderr, flush=True)
     if mode["mode"] == "write" and not a.check:  # stderr only: stdout (the JSON a lead reads) stays as it was
         print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)
     if auto and not dry_run:
@@ -846,6 +860,7 @@ def _run_task(a, admission, held) -> int:
             _out(stop)
             return 0
     if a.bg:
+        _look_at_words(a)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     lead = lead_session_id(caller)
@@ -940,7 +955,13 @@ def _run_task(a, admission, held) -> int:
 
 ROUTE_KEYS = ("source", "b", "rung", "p", "chain_p", "tier", "stale", "mode", "trial", "cheaper_self", "role",
               "role_effort_auto", "role_fallback", "why", "rubric", "difficulty", "role_effort_reason",
-              "strict_escalate", "self_first", "cold_start")
+              "strict_escalate", "self_first", "cold_start", "not_considered", "routing_error")
+
+
+def _not_considered(route: dict) -> list[str]:
+    """What an older installed task-routing copy could not take into account, one line per question asked (#1565)."""
+    said = [(x or {}).get("not_considered") for x in (route, route.get("choice"), route.get("self_vs_delegate"))]
+    return list(dict.fromkeys(filter(None, said)))
 
 
 def _shown_route(route: dict) -> dict:
@@ -1428,6 +1449,9 @@ def _cmd_resume(a, admission=None) -> int:
     if getattr(a, "bg", False):
         if not a.brief and not a.brief_file:
             raise ValueError("--bg needs the follow-up as text or --brief-file (stdin is not passed on)")
+        if a.brief_file:                             # a file that is not there fails here, not in the detached child
+            _brief(a)
+        _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
@@ -1545,7 +1569,8 @@ def cmd_batch(a) -> int:
     cfg = load_config(p)
     if _refused_off(p, cfg, a, "ccx batch"):
         return 0
-    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    with user_file(a.plan, "ccx batch"):
+        plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
     caller = _caller(a.caller)
     tasks = plan["tasks"]
     for t in tasks:
@@ -1577,13 +1602,14 @@ def cmd_batch(a) -> int:
         if git and not tidy:
             shared.append(t.get("id") or f"#{i}")
         return git and tidy
-    reqs, skipped, req_tasks = [], [], []
+    reqs, skipped, req_tasks, older = [], [], [], []
     for i, t in enumerate(tasks):
         try:
             kw, route = resolve({**t, "_user_force": getattr(a, "_user_force", False)}, caller, p, cfg)
         except ModelNotAllowed as e:          # #1059: the pick has nothing the list allows: this task only
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        older += _not_considered(route)
         if kw is None:
             skipped.append({"id": t.get("id"), "advice": route.get("advice")})
             continue
@@ -1619,6 +1645,8 @@ def cmd_batch(a) -> int:
     ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
     if ignored:                                  # said, not refused: whether to refuse is a separate decision (#928)
         extra["deps_ignored"] = {"ids": ignored, "why": DEPS_IGNORED_WHY}
+    if older:
+        extra["not_considered"] = "; ".join(dict.fromkeys(older))
     threads = int(cfg["defaults"].get("max_parallel", 3))
     n = lanes.width(getattr(a, "lanes", None), cfg)
     use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
@@ -1776,6 +1804,7 @@ def _route_summary(out: dict) -> list[str]:
             lines.append(out["quota_note"])
         if out.get("auto_note"):
             lines.append(out["auto_note"])
+        lines += _not_considered(out)
         if out.get("advice"):
             lines.append(f"Advice: {out['advice']}")
         if do_self:
@@ -2135,6 +2164,8 @@ def cmd_propose(a) -> int:
             out["builtin_model"] = route["builtin_model"]
     out.update(self_usd=row["self_usd"], delegate_usd=row["delegate_usd"], p=row["p"],
                lead_ctx_tokens=row["lead_ctx_tokens"], ctx_source=c.get("ctx_source"))
+    if _not_considered(route):
+        out["not_considered"] = "; ".join(_not_considered(route))
     if route.get("small_self"):
         out["small_self"] = route["small_self"]
     if route.get("self_first"):
