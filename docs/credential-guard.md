@@ -63,14 +63,15 @@ sandbox refuses to start any thread with deny-read entries, and the **elevated**
 `CodexSandboxUsers:(DENY)(R)` ACEs to the matching files and directories. **Those ACEs stay after the run** and
 apply to every later Codex sandbox command on the machine (other projects, your own Codex sessions, runs with the
 guard switched off); they affect only Codex's sandbox accounts, not you or the Codex process itself.
-`ccx config set security.credential_guard false` takes them back: before each run ccx writes down (in its hub, paths only) which
-files it names and whether Windows showed such an entry on them already; an entry that was there before is left alone and
-listed, and what could not be changed is listed and tried again when you run the command again. Do it when no Codex job is
-running. Editing the settings file by hand takes nothing back. For entries from before ccx wrote this down, and any other:
-`icacls <path> /remove:d CodexSandboxUsers`. The command was tried with a stand-in for `icacls` and, in the automatic
-Windows check, on made-up files with the real one; not after a real Codex run. **Only files that are there when the run
-starts are named to Codex**, so that nothing is made in the place of a missing one; one that appears during the run is
-not covered unless a pattern above (`auth*`, ...) matches it, and an entry of `security.credential_dirs` that is not
+`ccx config set security.credential_guard false` takes them back: before a run ccx writes down (in its hub, paths only) what
+it names and which of those files Windows showed such an entry on already; those are left alone and listed, and so is
+what could not be changed. Of a folder it takes the folder's own entry, which its files inherit. A Codex job still
+running can bring entries back: run the command again when it is done. Editing the settings file by hand takes nothing
+back. For entries from before ccx wrote this down, and any other: `icacls <path> /remove:d CodexSandboxUsers`. This was
+tried with a stand-in for `icacls`, and the tests use the real one on Windows with made-up files and the group
+`Guests`; not after a real Codex run. **Only files that are there when the run starts are named to Codex**, so that
+nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); whether one
+that appears during the run is covered by a pattern was not checked. An entry of `security.credential_dirs` that is not
 there is named in the warning. Codex's permission profiles are **beta**. Not covered: MCP servers, Codex's in-process tools (for
 example image viewing), and reads by the Codex process itself. Codex docs say a `sandbox_mode` in any loaded config
 file selects the legacy sandbox instead of a profile; codex-cli 0.164.0 still applied the `-c` profile when checked,

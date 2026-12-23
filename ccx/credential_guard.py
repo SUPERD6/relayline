@@ -135,8 +135,11 @@ LOGINS_BY_VARIABLE = (("CLAUDE_CONFIG_DIR", ".claude.json"), ("XDG_CONFIG_HOME",
 
 
 def _there(path: Path) -> bool:
-    """The file, or for a pattern its folder, is on this computer. Asked of the file system; nothing is read or listed."""
-    return os.path.lexists(path.parent if "*" in path.name else path)
+    """The file, or for a pattern the folder it starts from, is on this computer. Asked of the file system; nothing is
+    read or listed."""
+    while "*" in str(path):
+        path = path.parent
+    return os.path.lexists(path)
 
 
 def protected_dirs(project: Path, cwd: Path, env: dict, extra: list[str], *, ssh_keys: bool = True) -> list[str]:

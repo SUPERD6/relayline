@@ -45,12 +45,13 @@ Codex（#289 起）改用 **permission profile** 运行，不再用旧的沙箱�
 实测（见下）：unelevated 沙箱遇到禁读条目直接拒绝启动会话；**elevated** 沙箱给匹配的文件和目录加
 `CodexSandboxUsers:(DENY)(R)` ACL 来执行禁读，**运行结束后这些 ACL 仍然保留**，并作用于这台机器之后所有 Codex 沙箱命令（其他项目、你自己的 Codex 会话、关掉禁读后的运行）。它们只影响 Codex 的沙箱账户，
 不影响你本人和 Codex 主进程。
-`ccx config set security.credential_guard false` 会把它们撤掉：每次开工前 ccx 在自己的 hub 里记下（只记路径）点了哪些文件、
-Windows 上当时是不是已经有这种条目；原来就有的不动、列出来，没改成的也列出来，再打一次同一条命令会接着撤。
-请在没有 Codex 的活在跑时做。手改设置文件不会撤。ccx 开始记之前留下的、以及别的，用
-`icacls <路径> /remove:d CodexSandboxUsers`。这条命令用顶替 `icacls` 的假程序试过，自动检查里在 Windows 上用真的 `icacls` 和假文件试；
-没在真的 Codex 跑完之后试过。**只把开工时就在的文件告诉 Codex**，免得在不存在的位置上造出东西来；干活途中才出现的文件，
-除非对得上前面的写法（`auth*` 等），否则管不到；`security.credential_dirs` 里写了却不存在的，会在提醒里点名。Codex 的 permission profile 仍是 **beta**。
+`ccx config set security.credential_guard false` 会把它们撤掉：开工前 ccx 在自己的 hub 里记下（只记路径）点了哪些、
+其中哪些文件在 Windows 上当时已经有这种条目；原来就有的不动、列出来，没改成的也列出来。文件夹只撤它自己那一条，里面的文件是从它继承的。
+还在跑的 Codex 活可能把条目又加回来：等它做完再打一次这条命令。手改设置文件不会撤。ccx 开始记之前留下的、以及别的，用
+`icacls <路径> /remove:d CodexSandboxUsers`。这件事用顶替 `icacls` 的假程序试过，测试在 Windows 上用真的 `icacls`、假文件和
+`Guests` 组；没在真的 Codex 跑完之后试过。**只把开工时就在的文件告诉 Codex**，免得在不存在的位置上造出东西来
+（带 `*` 的写法，看它开头那个文件夹在不在）；干活途中才出现的文件，带 `*` 的写法管不管得到没查过。
+`security.credential_dirs` 里写了却不存在的，会在提醒里点名。Codex 的 permission profile 仍是 **beta**。
 不覆盖：MCP 服务器、Codex 进程内的工具（如看图）以及 Codex 主进程自己的读取。Codex 文档说任何已加载配置文件里的
 `sandbox_mode` 会让它改用旧沙箱；实测 codex-cli 0.164.0 仍按 `-c` 的 profile 执行，所以 ccx 不拒绝，但记录
 `config_sets_sandbox_mode: true` 并在警告里说明。检查的配置文件按 Codex 的分层顺序（后面的优先）：`CODEX_HOME/config.toml`（`--ignore-user-config` 时跳过），
