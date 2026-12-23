@@ -641,7 +641,7 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 不存在、读不开或窗口里没有行；Windows 路径太长、普通 `open` 打不开的，现在经 `usage._scan_path` 打开）、走 provider
 的运行、Codex 和 DeepSeek、其他 Claude 模型，以及 10 万 token 以下的 Haiku 请求。仍有的限制：内置子 agent 的请求不
 逐条加价（它们在别的文件里，按统一价算；Haiku 请求全是子 agent 的运行，如上面那三条流，不会因这次改动而变，#814）；
-被截停（`over_budget`、超时、`ccx stop`）或中途消失的尝试，用量只从 transcript 和它自己的子智能体的文件读回，不用 stream 的占位值（#1734）；
+被截停（`over_budget`、超时、`ccx stop`、中途额度用完）或中途消失的尝试，用量只从 transcript 和它自己的子智能体的文件读回，不用 stream 的占位值（#1734）；
 没有 transcript（ephemeral 运行、审查、`ccx ask`）时花费记「未知」，不记 0：这次尝试保留输出流里确定的部分（输入和
 缓存数；输出记 0）作为已知下限，标 `usage_partial`；没有会话文件的 Codex 没有下限（自己的子智能体用量读不懂的 Codex 尝试也这样标，#1564）。花费上限（`--max-usd`、队列预算）
 按这个已知下限算，不会因为花费未知就停下；回执里的 `max_usd_unpriced` 写明上限只按已知部分算。CLI 自己说明了原因

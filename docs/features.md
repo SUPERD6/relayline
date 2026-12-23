@@ -1193,7 +1193,7 @@ has nothing in the window; a Windows path too long for plain `open` is now opene
 through a provider, Codex and DeepSeek, other Claude models, and Haiku requests under 100k. Still limited: a built-in
 sub-agent's requests are not itemised (they live in other files and are priced at the flat rate; a run whose Haiku
 requests are all a sub-agent's, like the three streams above, is not changed by this, #814), an attempt stopped
-(`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript and its own sub-agents' files only,
+(`over_budget`, a timeout, `ccx stop`, out of quota on the way) or gone mid-run has its totals read back from the transcript and its own sub-agents' files only,
 never from the stream's placeholders (#1734). With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
 attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
 `usage_partial`; Codex with no session file has none (one whose own sub-agent's usage cannot be read is marked the

@@ -2,6 +2,8 @@
 ccx killed) carries what its own sub-agents used, once, as a normal end does. Fake CLIs only."""
 import json
 import os
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -148,19 +150,34 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
         self.assertAlmostEqual(a["ae_usd"], own, places=2)
 
     def test_a_quota_that_ends_after_a_first_result(self):
-        """Nothing to read back: the first turn is a lower bound, not the whole."""
+        """All its turns and its sub-agent's count; nothing to read back: the first turn is a lower bound, not the whole."""
         lines = [{"type": "result", "session_id": "s1", "usage": {"output_tokens": 7}},
                  {"type": "assistant", "session_id": "s1", "message": {"id": "m", "usage": {"input_tokens": 50, "output_tokens": 1}}}]
 
+        def row(n):
+            return json.dumps({"type": "assistant", "sessionId": "s1", "timestamp": datetime.now(timezone.utc).isoformat(),
+                               "message": {"id": f"m{n}", "model": "claude-sonnet", "usage": {"output_tokens": n}}}) + "\n"
+
         def execute(agent, inv, timeout, env, **_):
+            if transcript:
+                folder = Path(env["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path(inv.cwd or self.work).resolve()))
+                (folder / "s1" / "subagents").mkdir(parents=True)
+                (folder / "s1.jsonl").write_text(row(900), encoding="utf-8", newline="")
+                (folder / "s1" / "subagents" / "agent-1.jsonl").write_text(row(9000), encoding="utf-8", newline="")
             return (Outcome(ok=False, kind="quota", error="usage limit reached", session_id="s1", usage={"output_tokens": 7},
                             cost_usd=0.5), "\n".join(map(json.dumps, lines)), "")
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(delegate, "execute", execute):
-            rec = delegate.run(delegate.Request(to="claude", brief="x", mode="read", cwd=self.work, caller="user", tier="T2",
-                                                review="off", share_context="off", fallback=False), Paths(self.hub))
-        a = rec["attempts"][0]
+        def quota():
+            with mock.patch.dict(os.environ, self.env), mock.patch.object(delegate, "execute", execute):
+                return delegate.run(delegate.Request(to="claude", brief="x", mode="read", cwd=self.work, caller="user", tier="T2",
+                                                     review="off", share_context="off", fallback=False), Paths(self.hub))["attempts"][0]
+        transcript = False
+        a = quota()
         self.assertEqual((a["kind"], a["usage"]["output_tokens"], a["usage"]["input_tokens"]), ("quota", 7, 50))
         self.assertEqual((a["cost_usd"], a["usage_partial"]), (None, True))
+        transcript = True
+        a = quota()
+        self.assertEqual((a["kind"], a["usage"]["output_tokens"], a["cost_usd"]), ("quota", 9900, None))
+        self.counted(a, 9000)
 
     def test_an_odd_count_of_sub_agents_ends_nothing(self):
         for spawned in ("1", {"a": 1}, None, 0):
