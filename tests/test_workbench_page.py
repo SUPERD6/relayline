@@ -170,3 +170,22 @@ def test_a_piece_you_accepted_that_still_waits_for_its_merge_does_not_ask_for_a_
     assert row["status"] == "blocked"
     zh = _page(_records(desk), f"""await open("{row['key']}"); return $("detail").textContent;""")
     assert "你已经验收，但队列里没有合并记录" in zh and "收下" not in zh and "ccx q accept q1 --cwd" in zh
+
+
+def test_an_accept_says_what_is_not_updated_yet(tmp_path, desk, clerk, monkeypatch):
+    """#1629: accepted and written; what waits on it could not be updated, and the person need not confirm again."""
+    root = tmp_path / "work"
+    _run(desk.p, root, "receipt", label="q:q1")
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="unverified", run="receipt")
+    row = _find(desk, run_id="receipt")
+    preview, records = clerk.prepare(_job(row)), _records(desk)
+
+    def busy(*_, **__):
+        raise RuntimeError("queue lock still busy")
+    monkeypatch.setattr(queue, "close_parents", busy)
+    out = _page(records, f"""
+        await open("{row['key']}"); type("read the result"); await preview("accept"); await click($("commit"));
+        return $("toast").textContent;""",
+                prepare=[[200, preview]], confirm=[[200, clerk.confirm({"nonce": preview["nonce"]})]])
+    assert "已记下验收" in out and "queue lock still busy" in out and "下次 ccx q run 会补上" in out
