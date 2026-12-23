@@ -12,7 +12,7 @@ from unittest import mock
 from test_ccx import Env
 
 from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
-from ccx import quota
+from ccx import quota, quotaprobe
 from ccx.agents.claude import parse_claude
 from ccx.config import Paths
 
@@ -80,7 +80,7 @@ class TestProbe(Base):
         fake.write_text(FAKE, encoding="utf-8", newline="")
         env = {"CCX_CLAUDE_BIN": str(fake), "FAKE_1148_LINES": "\n".join([DEEP, event()])}
         with mock.patch.dict(os.environ, env):
-            row = quota._probe_agent(self.p, "claude")
+            row = quotaprobe._probe_agent(self.p, "claude")
         self.assertEqual(row["readings"], 2, row)
         self.assertEqual({r["window"]: r["used"] for r in self.saved()}, {"five_hour": 0.25, "seven_day": 0.5})
 

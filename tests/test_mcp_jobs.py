@@ -15,6 +15,7 @@ from unittest import mock
 
 import pytest
 
+from _own_procs import noted
 from ccx import ledger, mcp_handoff, mcp_jobs, nested, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -128,8 +129,7 @@ class TestJobs(AdapterEnv):
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
-            pid = int(d.read_text(encoding="utf-8"))
-            if (runners.pid_alive(pid) and not runners.unreaped(pid)
+            if (any(not runners.unreaped(pid) for pid in noted(d))       # not a process that took the number over since
                     or f.exists() and ledger.read_record(f).get("state") == "running"):
                 out.append(d.parent.name)
         return out
