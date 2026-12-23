@@ -142,7 +142,7 @@ def build(p: Paths, day: str | None = None, tz: timezone | None = None, include_
                                    and (soft.get(r.get("run_id")) or {}).get("ok") is False),
              "seconds": sum(r.get("seconds") or 0 for r in rs),
              "ae_usd": sum(r.get("ae_usd") or 0 for r in rs),
-             "ae_known": sum(r.get("ae_usd") is not None for r in rs),
+             "ae_known": sum(r.get("ae_usd") is not None and not ledger.row_cost_unknown(r) for r in rs),
              "cost_usd": sum(r.get("cost_usd") or 0 for r in rs),
              "cost_known": sum(r.get("cost_usd") is not None for r in rs),
              "quota_units": sum(ledger.row_quota(r) for r in rs),

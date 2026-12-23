@@ -234,9 +234,13 @@ class Flow:
                 bucket["runs"] += 1
                 bucket["ok"] += bool(r.get("ok"))
                 bucket["usd"] += float(r.get("ae_usd") or 0.0)
+                if not ledger.row_cost_unknown(r):       # what a success costs: from the runs whose cost is known (#1564)
+                    bucket["known"] = [x + y for x, y in zip(bucket.get("known", (0.0, 0)),
+                                                             (float(r.get("ae_usd") or 0.0), bool(r.get("ok"))))]
         for b in (mine, *mine["by_mode"].values(), *mine["by_agent"].values()):
             b["ok_rate"] = round(b["ok"] / b["runs"], 3) if b["runs"] else None
-            b["usd_per_ok"] = round(b["usd"] / b["ok"], 4) if b["ok"] else None
+            usd, ok = b.pop("known", (0.0, 0))
+            b["usd_per_ok"] = round(usd / ok, 4) if ok else None
             b["usd"] = round(b["usd"], 4)
 
         # 2: totals across vendors, every run in the filter
@@ -306,7 +310,7 @@ class Flow:
             rs = groups[k]
             shown = rs[-RUNS_PER_TASK_MAX:]
             items = []
-            gt, gusd = _zero(), 0.0
+            gt, gusd, unread = _zero(), 0.0, sum(map(ledger.row_usage_unread, rs))
             for r in rs:
                 _add(gt, tokens_of(r))
                 gusd += float(r.get("ae_usd") or 0.0)
@@ -323,6 +327,7 @@ class Flow:
                     title = _short(_brief_of(self.p.runs / rid)) or name
             tasks.append({"key": clip(k, 200), "kind": kind, "name": clip(name), "title": clip(title), "runs": list(reversed(items)),
                           "runs_total": len(rs), "runs_cut": len(rs) - len(shown), "tokens": gt,
+                          **({"usage_unread": unread} if unread else {}),
                           "usd": round(gusd, 4), "last": max(x.get("ts") or 0 for x in rs)})
         if project and project not in projects:      # filtered on a project with no runs in this period
             projects[project] = project

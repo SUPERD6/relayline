@@ -11,6 +11,7 @@ from .check_baseline import BASELINE_FAILED
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
+from .metering import cost_words
 from .stop import stop_check_state, stopped_hint
 from .workspace import worktree_repo
 
@@ -79,7 +80,7 @@ def cost_text(record: dict, res: dict) -> str:
     when only a part is known, "unknown" when none is (#1564: never "$0.0000" for that)."""
     usd, cc = _usd(record, res), record.get("cost_chain") or {}
     unknown = cc.get("cost_unknown_runs") if cc.get("ae_usd") is not None else _unknown(record)
-    return f"~${usd:.4f}" + (" + unknown" if unknown else "") if usd or not unknown else "unknown"
+    return cost_words(usd, unknown, "~")
 
 
 def unpriced_cap(record: dict) -> dict | None:

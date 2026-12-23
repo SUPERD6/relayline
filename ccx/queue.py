@@ -508,6 +508,12 @@ def spent(q: dict) -> float:
     return round(sum(float(it.get("cost_usd") or 0) for it in q["items"].values()), 6)
 
 
+def spent_unknown(q: dict) -> dict:
+    """Beside `spent`: how many pieces have a cost that is not (all) known, so that a $0 is not read as free (#1564)."""
+    n = sum(bool(it.get("cost_unknown")) for it in q["items"].values())
+    return {"spent_unknown_pieces": n} if n else {}
+
+
 def awaiting_merge(it: dict) -> bool:
     """A verdict on an unverified write confirms the run, not the presence of its files in the project."""
     return bool(it.get("status") == "done" and it.get("worktree") and not it.get("merged") and it.get("verified_run")

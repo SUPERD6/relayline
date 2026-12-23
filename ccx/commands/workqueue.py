@@ -67,7 +67,7 @@ def cmd_q(a) -> int:
         else:
             gate = bool(getattr(a, "gate", False))
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
-                   "spent_usd": wq.spent(q), "budget_usd": q["budget_usd"]}
+                   "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
                 out["held"] = questions
             held = runner(root)
@@ -753,7 +753,7 @@ def _holds(p, batch) -> Holds:
 def _budget_stop(q, batch):
     limit = _limit(q, batch)
     if limit is not None and wq.spent(q) >= float(limit):
-        return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": limit,
+        return {"stopped": "budget reached", "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": limit,
                 "ask": "approve a new batch with a sufficient budget" if batch else
                        "raise it with `ccx q budget <usd>` if the rest is worth it"}
     return None
@@ -1130,7 +1130,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     wq.propagate(root)
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
-           "spent_usd": wq.spent(q), "tree": wq.tree(q)}
+           "spent_usd": wq.spent(q), **wq.spent_unknown(q), "tree": wq.tree(q)}
     questions = decisions.held(q)
     if questions:
         out["held"] = questions

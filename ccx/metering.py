@@ -162,6 +162,26 @@ def cost_unknown(attempt: object) -> bool:
     return ran and attempt.get("kind") not in REFUSED_ON_THE_SPOT
 
 
+def missing_usage(usage: dict) -> str:
+    """#1564: what an attempt that answered did not say of its tokens: "all", "part" or "" (nothing is missing). An
+    answer is never made of 0 tokens, nor without reading or without writing any, so a 0 there is a number the CLI
+    gave under a name ccx does not know (a new release), not a count. Only for an attempt that came back with a
+    result: one refused at once did use nothing."""
+    if not isinstance(usage, dict):
+        return "all"
+    wrote = _count(usage.get("output_tokens")) > 0
+    took = any(_count(v) > 0 for k, v in usage.items() if k != "output_tokens")
+    return "" if wrote and took else "part" if wrote or took else "all"
+
+
+def cost_words(usd: float, unknown, about: str = "") -> str:
+    """A cost for a person: "$0.0026", "$0.0026 + unknown" when a part of it is not known (`unknown`: how many, or
+    whether), "unknown" when none of it is: never $0.0000 for that (#1564)."""
+    if unknown and not usd:
+        return "unknown"
+    return f"{about}${usd:.4f}" + (" + unknown" if unknown else "")
+
+
 def usage_unread(attempt: object) -> bool:
     """#1564: whether the tokens this attempt used are not (all) known: it ran and no usage could be read back, or only
     a part (`usage_partial`). Its numbers are then missing, not 0. Not the same as `cost_unknown`, which is also true of

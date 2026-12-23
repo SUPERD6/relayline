@@ -46,6 +46,8 @@
   }
 
   /* ---------- numbers and times ---------- */
+  /* a cost that is not all known: "$0.12 + unknown", or "unknown", never $0.0000 (#1564) */
+  function cost(o) { const v = (o && o.usd) || 0; return !(o && o.usd_unknown) ? usd(v) : v ? usd(v) + " + " + t("cost_unknown") : t("cost_unknown"); }
   function usd(x) { return x >= 0.995 ? "$" + x.toFixed(2) : x >= 0.0995 ? "$" + x.toFixed(3) : "$" + (x || 0).toFixed(4); }
   function tok(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0); }
   function dur(s) {
@@ -335,13 +337,13 @@
   function weekHTML() {
     const w = (D && D.week) || {runs: 0};
     /* spend first (month, then week); a saving after it only once ccx trial measured one (P1-4) */
-    let h = `<h2>${t("worth")}</h2>` + monthSpentHTML() + `<p class="stat">${t("week_spent", {u: usd(w.usd || 0), n: w.runs || 0})}${w.cash_usd ? " " + t("week_cash", {u: usd(w.cash_usd)}) : ""}</p>` + monthSavingHTML();
+    let h = `<h2>${t("worth")}</h2>` + monthSpentHTML() + `<p class="stat">${t("week_spent", {u: cost(w), n: w.runs || 0})}${w.cash_usd ? " " + t("week_cash", {u: usd(w.cash_usd)}) : ""}</p>` + monthSavingHTML();
     return h + trackHTML();
   }
   function todayHTML() {
     const d = D && D.today;
     if (!d) return "";
-    const amount = t("today_spend", {u: usd(d.usd || 0), n: d.runs || 0});
+    const amount = t("today_spend", {u: cost(d), n: d.runs || 0});
     const units = D.billing && D.billing.mode === "subscription" ? " · " + t("today_units", {n: Number((d.quota_units || 0).toFixed(2))}) : "";
     const quotas = ((D && D.quota) || []).map(w => `${esc(agentName(w.agent))}${w.window ? " " + quotaWindow(w) : ""}: ${quotaValue(w)}${w.stale ? " (" + t("q_stale") + ")" : ""}`).join(" · ");
     return `<section class="today" aria-label="${t("today_title")}"><b>${t("today_title")}</b> <a href="#/tokens?period=today&project=all">${amount}${units}</a> · <a href="#/all">${t("today_waiting", {n: d.waiting})}</a><br><a href="#/quota">${quotas || t("q_none")}</a><small>${t("today_basis")}</small></section>`;
@@ -407,10 +409,10 @@
   }
   function mapSpendHTML(m) {
     const s = m.spend || {}, ref = D && D.measured_ref;
-    const w = maps().reduce((a, x) => ({usd: a.usd + ((x.spend || {}).usd || 0), runs: a.runs + ((x.spend || {}).runs || 0)}), {usd: 0, runs: 0});
-    let h = `<h2>${t("map_spend")}</h2><p class="stat"><b class="big">${usd(s.usd || 0)}</b> ${t("map_spend_runs", {n: s.runs || 0})}</p>`;
-    if ((s.rungs || []).length) h += `<div class="rungs">` + s.rungs.map(r => `<span class="chip"><span class="mono">${r.review ? t("map_rung_review") + " · " : ""}${esc(r.rung)}</span>${r.tier ? ` <i>${esc(r.tier)}</i>` : ""} · ${usd(r.usd)}${r.runs ? " · " + t("map_runs_n", {n: r.runs}) : ""}</span>`).join("") + `</div>`;
-    h += `<p class="cost">${t("map_spend_all", {u: usd(w.usd || 0), n: w.runs || 0})}</p>`;
+    const w = maps().reduce((a, x) => ({usd: a.usd + ((x.spend || {}).usd || 0), usd_unknown: a.usd_unknown + ((x.spend || {}).usd_unknown || 0), runs: a.runs + ((x.spend || {}).runs || 0)}), {usd: 0, usd_unknown: 0, runs: 0});
+    let h = `<h2>${t("map_spend")}</h2><p class="stat"><b class="big">${cost(s)}</b> ${t("map_spend_runs", {n: s.runs || 0})}</p>`;
+    if ((s.rungs || []).length) h += `<div class="rungs">` + s.rungs.map(r => `<span class="chip"><span class="mono">${r.review ? t("map_rung_review") + " · " : ""}${esc(r.rung)}</span>${r.tier ? ` <i>${esc(r.tier)}</i>` : ""} · ${cost(r)}${r.runs ? " · " + t("map_runs_n", {n: r.runs}) : ""}</span>`).join("") + `</div>`;
+    h += `<p class="cost">${t("map_spend_all", {u: cost(w), n: w.runs || 0})}</p>`;
     if (ref && (ref.rows || []).length) h += `<p class="cost">${t("map_ref", {t: inLang(ref.title) || ref.id || "",
       rows: raw(ref.rows.map(r => `${t("tok_arm_" + String(r.arm || "").replace(/[^a-z0-9]/g, ""))} $${esc(r.usd_per_success)}`).join(" · ")),
       link: raw(`<a href="#/tokens">${t("tok_nav")}</a>`)})}</p>`;
@@ -492,7 +494,7 @@
       const link = pieceHref(m.id, r.piece);
       const v = r.running ? "map_v_run" : r.verdict === true ? "map_v_ok" : r.verdict === false ? "map_v_bad" : r.outcome === "wrong" ? "map_v_wrong" : "map_v_open";
       const rv = r.review ? t("map_rv_" + r.review, {w: r.reviewer || "?"}) : t("map_rv_none");
-      return `<li class="o-${esc(r.outcome)}"><div>${whoOrYou(r.from)} → ${who(r.to)} <b>${usd(r.usd || 0)}</b> `
+      return `<li class="o-${esc(r.outcome)}"><div>${whoOrYou(r.from)} → ${who(r.to)} <b>${cost(r)}</b> `
         + `<span class="mono cost">${esc([r.tier, r.rung].filter(Boolean).join(" · "))}${r.rounds > 1 ? " · " + t("map_rounds", {n: r.rounds}) : ""}</span></div>`
         + `<div class="said">${esc(r.headline || "")} · ${checkLine(r.check)}</div><div class="said">${rv} · <span class="${v === "map_v_bad" || v === "map_v_wrong" ? "warn" : v === "map_v_ok" ? "good" : ""}">${t(v)}</span>`
         + `${link ? ` · <a href="${link}">${t("map_open")}</a>` : ""} · <a href="${runHref(r.run_id)}">${t("runs_open")}</a>${r.ts ? ` · ${ago(r.ts)}` : ""}</div></li>`;
@@ -518,7 +520,7 @@
     const m = D && D.month;
     if (!m) return `<p class="stat">${t("month_wait")}</p>`;
     const since = new Date(m.since * 1000), day = t("date_md", {m: since.getMonth() + 1, d: since.getDate()});
-    return `<p class="stat">${t("month_spent", {d: day, u: usd(m.sub_usd || 0), n: m.runs || 0})}</p>`;
+    return `<p class="stat">${t("month_spent", {d: day, u: cost({usd: m.sub_usd, usd_unknown: m.usd_unknown}), n: m.runs || 0})}</p>`;
   }
   /* secondary, never bold: only a saving `ccx trial` measured is shown as a number; until then spend only (P1-4) */
   function monthSavingHTML() {
@@ -854,6 +856,7 @@
     return `<thead><tr><th>${first}</th><th>${t("tok_fresh")}</th><th>${t("tok_cached")}</th><th>${t("tok_cw")}</th><th>${t("tok_out")}</th><th>${t("tok_usd")}</th></tr></thead>`;
   }
   function money(x) { return x == null ? "–" : usd(+x); }
+  function flowCost(o) { return cost({usd: +o.usd || 0, usd_unknown: o.usage_unread}); }     /* a run, a sum of runs */
   function runRows(r) {
     const tag = r.review ? ` <span class="cost">${t("tok_review")}</span>` : "";
     let h = `<tr><td><span class="mono">${esc(r.run_id)}</span>${tag}<br>${who(r.agent, r.model)} <span class="cost">${esc(r.status)}${r.ts ? " · " + clock(r.ts) : ""}${r.requests ? " · " + t("tok_req", {n: r.requests}) + (r.first_input ? " · " + t("tok_req_first", {f: tok(r.first_input)}) : "") + (r.prefix_tokens ? " · " + t("tok_req_each", {k: tok(r.prefix_tokens)}) : "") : ""}</span>`
@@ -861,7 +864,7 @@
       + (r.children_unknown ? `<br><span class="warn">${t("tok_kids_unknown")}</span>` : "")
       + (r.usage_unread ? `<br><span class="warn">${t("tok_unread")}</span>` : "")
       + (r.children_share > 1 ? `<br><span class="warn">${t("tok_kids_over")}</span>` : "")
-      + `</td>${tokCells(r.tokens)}<td>${money(r.usd)}</td></tr>`;
+      + `</td>${tokCells(r.usage_unread && !(r.tokens || {}).total ? null : r.tokens)}<td>${flowCost(r)}</td></tr>`;
     for (const c of r.children || []) h += `<tr class="kid"><td>↳ <span class="mono">${esc(c.id)}</span> · ${esc(agentName(c.vendor))}</td>${tokCells(c.tokens)}<td>${money(c.usd)}</td></tr>`;
     if (r.children_more) h += `<tr class="kid"><td colspan="6">${t("tok_kids_more", {n: r.children_more})}</td></tr>`;
     return h;
@@ -870,15 +873,15 @@
     let h = `<h2>${t("tok_flow_title")}</h2><p class="lead">${t("tok_flow_lead")}</p>`;
     const T = d.totals || {};
     if (!T.runs) return h + `<p class="lead">${t("tok_empty", {cmd: raw("<code>ccx demo</code>")})}</p>`;
-    h += `<p class="stat">${t("tok_total", {n: T.runs, t: tok((T.tokens || {}).total), u: usd(T.usd || 0)})}${T.usage_unread ? ` <span class="warn">${t("tok_unread_n", {n: T.usage_unread})}</span>` : ""}</p>`;
+    h += `<p class="stat">${t("tok_total", {n: T.runs, t: tok((T.tokens || {}).total), u: flowCost(T)})}${T.usage_unread ? ` <span class="warn">${t("tok_unread_n", {n: T.usage_unread})}</span>` : ""}</p>`;
     h += `<div class="twrap"><table class="ttab">${tokHead(t("tok_col_agent"))}<tbody>`;
-    for (const [a, b] of Object.entries(T.by_agent || {})) h += `<tr><td>${who(a)} <span class="cost">${t("tok_task_runs", {n: +b.runs || 0})}${b.requests_per_run ? " · " + t("tok_req_avg", {n: b.requests_per_run, m: b.measured_runs}) + (b.first_input_median ? " · " + t("tok_req_first_med", {f: tok(b.first_input_median)}) : "") + (b.prefix_median ? " · " + t("tok_req_each_med", {k: tok(b.prefix_median)}) : "") : ""}</span></td>${tokCells(b.tokens)}<td>${money(b.usd)}</td></tr>`;
+    for (const [a, b] of Object.entries(T.by_agent || {})) h += `<tr><td>${who(a)} <span class="cost">${t("tok_task_runs", {n: +b.runs || 0})}${b.usage_unread ? ` · <span class="warn">${t("tok_unread_n", {n: b.usage_unread})}</span>` : ""}${b.requests_per_run ? " · " + t("tok_req_avg", {n: b.requests_per_run, m: b.measured_runs}) + (b.first_input_median ? " · " + t("tok_req_first_med", {f: tok(b.first_input_median)}) : "") + (b.prefix_median ? " · " + t("tok_req_each_med", {k: tok(b.prefix_median)}) : "") : ""}</span></td>${tokCells(b.usage_unread && !(b.tokens || {}).total ? null : b.tokens)}<td>${flowCost(b)}</td></tr>`;
     h += `</tbody></table></div><p class="cost">${t("tok_by_agent_note")}</p>`;
     const kt = (d.children_shown || {}).total || 0;
     h += `<p class="cost">${t("tok_kids_shown", {t: tok(kt)})} ${t("tok_kids_codex_note")}</p>`;
     (d.tasks || []).forEach((g, i) => {
       const open = TOKOPEN[g.key] !== undefined ? TOKOPEN[g.key] : i < 3;
-      h += `<details class="tflow" data-tok="${esc(g.key)}"${open ? " open" : ""}><summary><b>${esc(g.title)}</b>${g.kind === "task" && g.name !== g.title ? ` <span class="cost mono">${esc(g.name)}</span>` : ""}<span class="cost">${t("tok_task_runs", {n: +g.runs_total || 0})} · ${tok((g.tokens || {}).total)} · ${money(g.usd)} · ${ago(g.last)}</span></summary>`
+      h += `<details class="tflow" data-tok="${esc(g.key)}"${open ? " open" : ""}><summary><b>${esc(g.title)}</b>${g.kind === "task" && g.name !== g.title ? ` <span class="cost mono">${esc(g.name)}</span>` : ""}<span class="cost">${t("tok_task_runs", {n: +g.runs_total || 0})}${g.usage_unread ? ` · <span class="warn">${t("tok_unread_n", {n: g.usage_unread})}</span>` : ""} · ${tok((g.tokens || {}).total)} · ${flowCost(g)} · ${ago(g.last)}</span></summary>`
         + `<div class="twrap"><table class="ttab">${tokHead(t("tok_col_run"))}<tbody>${(g.runs || []).map(runRows).join("")}</tbody></table></div>`
         + (g.runs_cut ? `<p class="cost">${t("tok_runs_cut", {n: g.runs_cut})}</p>` : "") + `</details>`;
     });
@@ -1123,7 +1126,7 @@
     h += `<dl class="dl"><dt>${t("d_who")}</dt><dd>${p.worker ? who(p.worker, p.model) : esc(t("notyet"))}${p.effort ? ` <span style="color:var(--muted)">${esc(p.effort)}</span>` : ""}</dd>`;
     h += `<dt>${t("d_state")}</dt><dd>${statusHTML(p)}</dd>`;
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;
-    if (p.usd || p.tokens || p.usage_unread) h += `<dt>${t("d_cost")}</dt><dd>${p.usd || !p.usage_unread ? usd(p.usd || 0) : ""}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.usage_unread ? ` <span class="warn">${t("tok_unread")}</span>` : ""}${p.live ? " · " + t("live") : ""}</dd>`;
+    if (p.usd || p.tokens || p.usage_unread || p.usd_unknown) h += `<dt>${t("d_cost")}</dt><dd>${cost(p)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.usage_unread ? ` <span class="warn">${t("tok_unread")}</span>` : ""}${p.live ? " · " + t("live") : ""}</dd>`;
     if (p.no_live_tokens) h += `<dt>tokens</dt><dd>${t("no_live_tokens", {tool: p.no_live_tokens})}</dd>`;
     if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.passed ? "pass" : p.check.stopped ? "cost" : "fail"}">${t(p.check.passed ? "passed" : p.check.stopped ? "check_stopped" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */
@@ -1326,7 +1329,7 @@
       + (RUNERR ? `<p role="alert">${esc(RUNERR)}</p>` : "")
       + (RUNLIST && RUNLIST.unreadable ? `<p class="warn">${t("runs_unreadable", {n: RUNLIST.unreadable})}</p>` : "")
       + `<div class="run-table"><table><thead><tr>${["runs_time", "runs_who", "runs_task", "runs_status", "runs_cost", "runs_wall", "runs_receipt"].map(k => `<th>${t(k)}</th>`).join("")}</tr></thead><tbody>`
-      + ((RUNLIST && RUNLIST.runs) || []).map(r => `<tr><td>${clock(r.ts)}</td><td>${esc(r.from)} → ${esc(r.rung || r.to)}</td><td><a href="${runHref(r.run_id)}">${esc(r.task || r.run_id)}</a><small>${esc(r.project_name)}</small></td><td>${runStatus(r)}</td><td>${usd(r.usd)}</td><td>${dur(r.seconds)}</td><td>${esc(r.summary)}</td></tr>`).join("") + `</tbody></table></div>`
+      + ((RUNLIST && RUNLIST.runs) || []).map(r => `<tr><td>${clock(r.ts)}</td><td>${esc(r.from)} → ${esc(r.rung || r.to)}</td><td><a href="${runHref(r.run_id)}">${esc(r.task || r.run_id)}</a><small>${esc(r.project_name)}</small></td><td>${runStatus(r)}</td><td>${cost(r)}</td><td>${dur(r.seconds)}</td><td>${esc(r.summary)}</td></tr>`).join("") + `</tbody></table></div>`
       + (RUNLIST ? `<nav class="acts" aria-label="${esc(t("runs_pages"))}"><button class="btn" data-run-page="${RUNLIST.page - 1}"${RUNLIST.has_previous ? "" : " disabled"}>${t("runs_previous")}</button><span>${t("runs_page", {n: RUNLIST.page + 1, total: RUNLIST.total})}</span><button class="btn" data-run-page="${RUNLIST.page + 1}"${RUNLIST.has_next ? "" : " disabled"}>${t("runs_next")}</button></nav>` : "");
   }
   function runPageHTML(rid) {
@@ -1341,7 +1344,7 @@
     h += `<section class="card run-section" id="run-activity"><h2>${t("runs_activity")}</h2><p class="cost">${t("runs_event_note")}</p><ol class="run-events">${r.activity.events.map(e => `<li><span class="cost">${esc(e.ts || t("runs_unknown"))} · ${esc(e.kind)} · ${esc(e.phase || "")}</span><pre>${esc(e.text)}</pre>${e.kind === "command" ? `<small>${t("runs_exit")}: ${esc(runValue(e.exit_code))}</small>` : ""}${e.output ? `<details><summary>${t("runs_output")}</summary><pre>${esc(e.output)}</pre></details>` : ""}</li>`).join("")}</ol></section>`;
     h += `<section class="card run-section" id="run-checks"><h2>${t("runs_checks")}</h2><pre>${esc(c.cmd || t("runs_unknown"))}</pre><p>${t("runs_exit")}: ${esc(runValue(c.exit))}</p><h3>${t("runs_covers")}</h3><pre>${esc(runValue(c.covers))}</pre><p>basis_changed: ${esc(runValue(c.basis_changed))} · added_to: ${esc(runValue(c.added_to))}</p><pre>${esc(c.tail || "")}</pre></section>`;
     h += `<section class="card run-section" id="run-review"><h2>${t("runs_review")}</h2><p>${rv.error ? t("runs_review_error", {e: rv.error}) : rv.verdict === "skipped" ? t("rv_skipped") + (rv.skipped ? " · " + esc(rv.skipped) : "") : esc(rv.by || t("runs_unknown")) + " · " + (rv.verdict === "not-independent" ? t("rv_not-independent") : esc(rv.verdict || t("runs_unknown")))}</p><pre>${esc(rv.summary || "")}</pre>${rv.issues.map(i => `<pre>${esc(runValue(i))}</pre>`).join("")}${(rv.notes || []).map(n => `<pre>${esc(runValue(n))}</pre>`).join("")}<h3>${t("runs_fixes")}</h3><p>${t("runs_round")}: ${esc(runValue(rv.round))}</p>${rv.fixes.map(f => `<p>${f.run_id ? `<a href="${runHref(f.run_id)}">${esc(f.run_id)}</a>` : t("runs_round") + " " + esc(runValue(f.round))} · ${esc(f.kind)}<br>${esc(f.summary)}</p>`).join("")}</section>`;
-    h += `<section class="card run-section" id="run-receipt"><h2>${t("runs_receipt")}</h2><p>${t("runs_cost")}: ${usd(receipt.usd)} · ${t("runs_wall")}: ${dur(receipt.seconds)}</p><pre>${esc(JSON.stringify(receipt, null, 2))}</pre><button class="btn" data-run-diff="${esc(rid)}">${t("runs_diff")}</button> <a href="${judgeHref(rid)}">${t("runs_decide")}</a>${RUNDIFF && RUNDIFF.run_id === rid ? `<pre>${esc(RUNDIFF.diff || t(RUNDIFF.note || "runs_unknown"))}</pre>` : ""}</section>`;
+    h += `<section class="card run-section" id="run-receipt"><h2>${t("runs_receipt")}</h2><p>${t("runs_cost")}: ${cost(receipt)} · ${t("runs_wall")}: ${dur(receipt.seconds)}</p><pre>${esc(JSON.stringify(receipt, null, 2))}</pre><button class="btn" data-run-diff="${esc(rid)}">${t("runs_diff")}</button> <a href="${judgeHref(rid)}">${t("runs_decide")}</a>${RUNDIFF && RUNDIFF.run_id === rid ? `<pre>${esc(RUNDIFF.diff || t(RUNDIFF.note || "runs_unknown"))}</pre>` : ""}</section>`;
     return h;
   }
   function judgeHref(rid) {

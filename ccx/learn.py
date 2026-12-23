@@ -943,7 +943,8 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) 
                 continue                      # not the model's fault: says nothing about ability
             rung = f"{a['agent']}:{a['model']}:{a['effort']}"
             ok = final_ok if i == len(atts) - 1 else False
-            cost = a.get("cost_usd") if a.get("cost_usd") is not None else a.get("ae_usd")
+            # not a floor either (#1564): a model whose usage was only partly read would look cheaper than it is
+            cost = a["cost_usd"] if a.get("cost_usd") is not None else None if cost_unknown(a) else a.get("ae_usd")
             st = tr.load_state()
             try:
                 r = tr.record(rung, float(b), ok, pri, st, cost_usd=cost, seconds=a.get("seconds"))

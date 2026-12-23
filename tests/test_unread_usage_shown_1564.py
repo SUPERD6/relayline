@@ -7,10 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from ccx import ledger, metering, receipt, report, tokenflow, ui
+from ccx import board, daily, learn, ledger, metering, queue, receipt, report, tokenflow, ui
 from ccx.config import Paths
 from test_ccx import Env
 
+FAKES = Path(__file__).parent / "fakes"
 RENAMED = {"FAKE_USAGE_RENAMED": "1"}
 NONE_KNOWN = {"input": None, "cache_write": None, "cached": None, "output": None}
 
@@ -71,6 +72,118 @@ class TestThroughTheCommands(Env):
         self.assertEqual((piece["tokens"], piece["usage_unread"]), (None, 1))
 
 
+    def test_other_tools_whose_fields_changed(self):
+        """Claude, Gemini and dsh: their readers give zeros, not nothing, for a field they do not know."""
+        for to, renamed, known in (("claude", "usage=usage_v2,modelUsage=model_usage_v2", False),
+                                   ("claude", "output_tokens=tokens_out,outputTokens=tokensOut", True),
+                                   ("gemini", "stats=stats_v2", False), ("dsh", "usage=usage_v2", False)):
+            with self.subTest(to=to, renamed=renamed):
+                r = self.ccx("run", "--from", "user", "--to", to, "--tier", "T2", "--mode", "read", "--review", "off",
+                             "--no-fallback", "--", "x",
+                             env={f"CCX_{to.upper()}_BIN": str(FAKES / "renamed_usage.py"), "RENAME": renamed,
+                                  "REAL_FAKE": str(FAKES / f"fake_{to}.py")})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                out = json.loads(r.stdout)
+                self.assertEqual(out["usage_unread"]["attempts"], 1)
+                self.assertEqual(out["tokens"] == NONE_KNOWN, not known)
+                self.assertRegex(out["recap"], r"cost=~\$0\.\d{4} \+ unknown" if known else "cost=unknown")
+
+    def test_what_a_success_costs_comes_from_the_known_runs(self):
+        self.run_one(env={})
+        p = Paths(self.hub)
+
+        def seen():
+            t = report.summarize(p, report.collect(p, include_lead=False))["totals"]
+            mine = tokenflow.Flow(p).tokens(ledger.rows(p), "all")["mine"]
+            return t["cps"], t["quota_units_per_success"], mine["usd_per_ok"], mine["by_agent"]["codex"]["usd_per_ok"]
+        alone = seen()
+        self.assertGreater(alone[0], 0)
+        self.run_one()
+        self.run_one()
+        self.assertEqual(seen(), alone)
+
+    def test_unread_runs_only_have_no_cost_per_success(self):
+        self.run_one()
+        p = Paths(self.hub)
+        s = report.summarize(p, report.collect(p, include_lead=False))
+        self.assertIsNone(s["totals"]["cps"])
+        self.assertEqual([x["runs_usage_unread"] for x in s["streams"] if "runs_usage_unread" in x], [1])
+        page = report.render_html(s)
+        self.assertEqual(page.count('<div class="v">unknown</div>'), 2)            # total spend, sub-agent spend
+        self.assertEqual(page.count('<td class="r">unknown</td>'), 2)              # the run's tokens and dollars
+        day = daily.build(p, now=time.time())
+        self.assertEqual((day["total"]["runs"], day["total"]["ae_known"]), (1, 0))
+
+    def test_the_run_pages_and_the_board(self):
+        out = self.run_one()
+        p = Paths(self.hub)
+        rec = ledger.load_run(p, out["run_id"])
+        self.assertEqual(ui._run_row(ui.Reader(p), rec)["usd_unknown"], 1)
+        self.assertEqual(ui.full_run(ui.Reader(p), out["run_id"])["receipt"]["usd_unknown"], 1)
+        said = board.post_run(self.work, rec, "finished")["text"]
+        self.assertIn("ok, unknown", said)
+        self.assertNotIn("$0", said)
+
+
+@pytest.mark.parametrize("usage, gap", [
+    ({}, "all"), (None, "all"), ({"input_tokens": 0, "output_tokens": 0}, "all"),
+    ({"input_tokens": 9, "output_tokens": 0}, "part"), ({"input_tokens": 0, "output_tokens": 9}, "part"),
+    ({"cached_input_tokens": 9, "output_tokens": 9}, ""), ({"input_tokens": 9, "output_tokens": 9}, ""),
+])
+def test_an_answer_is_never_made_of_no_tokens(usage, gap):
+    assert metering.missing_usage(usage) == gap
+
+
+def test_a_report_row_keeps_the_part_that_is_known(tmp_path):
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+    ledger.append(p, record(GOOD | {"rung": "codex:m:low"}, attempt(rung="codex:m:low"), ts=time.time()))
+    s = report.summarize(p, report.collect(p, include_lead=False))
+    [row] = s["runs"]
+    assert (row["tokens"], row["usage_unread"], row["ae"], row["cost_unknown"]) == (15, True, 0.01, True)
+    assert "15 + unknown" in report.render_html(s) and "$0.0100 + unknown" in report.render_html(s)
+
+
+def test_a_chain_says_which_tokens_it_misses(tmp_path):
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+    ledger.append(p, {**record(attempt()), "run_id": "a"})
+    out = ledger.chain_cost(p, ["a"])
+    assert out["tokens"] == NONE_KNOWN and out["usage_unread_runs"] == 1
+    ledger.append(p, {**record(GOOD), "run_id": "b"})
+    out = ledger.chain_cost(p, ["a", "b"])
+    assert out["tokens"]["input"] == 10 and out["usage_unread_runs"] == 1
+
+
+def test_a_cost_only_partly_known_teaches_no_price(monkeypatch, tmp_path):
+    """What a model costs is learned from the runs whose cost is known: a floor would make it look cheap."""
+    given = []
+
+    class Skill:
+        state_path = staticmethod(lambda: tmp_path / "state.json")
+        load_state = staticmethod(dict)
+        save_state = staticmethod(lambda *_a, **_k: None)
+
+        @staticmethod
+        def record(rung, b, ok, pri, st, cost_usd=None, seconds=None):
+            given.append(cost_usd)
+            return {}
+    monkeypatch.setattr(learn, "module", lambda *_a: Skill)
+    monkeypatch.setattr(learn, "_priors", lambda *_a: {})
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+    for one in (GOOD, attempt(), {**GOOD, "usage_partial": True}, {**GOOD, "usage_partial": True, "cost_usd": 0.5}):
+        one = {"agent": "codex", "model": "m", "effort": "low", "kind": "ok", **one}
+        learn.record_outcomes(p, {"route": {"b": 1.0}, "attempts": [one]}, final_ok=True)
+    assert given == [0.01, None, None, 0.5]
+
+
+def test_the_queue_says_its_spending_is_not_all_known():
+    assert queue.spent_unknown({"items": {"q1": {"cost_usd": 0, "cost_unknown": True}, "q2": {}}}) == {
+        "spent_unknown_pieces": 1}
+    assert queue.spent_unknown({"items": {"q2": {}}}) == {}
+
+
 def attempt(**kw):
     return {"agent": "codex", "ok": True, "kind": "ok", "started_at": "2026-12-23T00:00:00+00:00", "ae_usd": None,
             "usage": {}, **kw}
@@ -123,5 +236,9 @@ def test_an_older_row_with_nothing_read_is_recognised():
 def test_the_page_has_words_for_it():
     folder = Path(ui.__file__).parent / "ui_static"
     strings = json.loads((folder / "strings.json").read_text(encoding="utf-8"))
-    assert all({"tok_unread", "tok_unread_n"} <= set(strings[lang]) for lang in ("zh", "en"))
-    assert len(re.findall(r"tok_unread", (folder / "app.js").read_text(encoding="utf-8"))) >= 3
+    assert all({"tok_unread", "tok_unread_n", "cost_unknown"} <= set(strings[lang]) for lang in ("zh", "en"))
+    app = (folder / "app.js").read_text(encoding="utf-8")
+    for one in ("r", "b", "g", "T"):                # a run, an agent, a task, the total
+        assert f"{one}.usage_unread" in app and f"flowCost({one})" in app
+    # the places that show what runs cost go through cost(), which knows "unknown"
+    assert not re.findall(r"usd\((?:w|d|r|s|p|receipt)\.usd\b", app)

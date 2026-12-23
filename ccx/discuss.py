@@ -273,7 +273,7 @@ def _measured(p: Paths, agent: str, model: str, effort: str) -> list[float]:
     want = f"{agent}:{model}:{effort}"
     return [r["ae_usd"] for r in ledger.rows(p) if str(r.get("label") or "").startswith("discuss:")
             and r.get("to") == agent and (r.get("rungs") or [None])[-1] == want
-            and r.get("ae_usd") is not None][-MEASURED:]
+            and r.get("ae_usd") is not None and not ledger.row_cost_unknown(r)][-MEASURED:]
 
 
 def _modelled(p: Paths, cfg: dict, agent: str, model: str, chars: int) -> float | None:

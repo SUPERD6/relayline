@@ -388,7 +388,8 @@ def past_costs(p: Paths, seats: tuple[Seat, ...]) -> dict[str, str]:
         usd = row.get("ae_usd")
         if row.get("type") or ledger.is_eval(row) or not isinstance(rungs, list) or not rungs:
             continue
-        if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd):
+        if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd) \
+                or ledger.row_cost_unknown(row):                 # only a part of what it cost (#1564)
             continue
         try:
             agent, model, _ = split_rung(rungs[-1])          # a model may hold a colon (#1223)
