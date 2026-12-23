@@ -386,6 +386,9 @@ def _write_settings(path: Path, text: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+LOCK_WAIT_S = 10.0
+
+
 def set_setting(p: Paths, key: str, raw: str) -> dict:
     if key not in SETTINGS:
         raise ValueError(f"unknown setting {key!r}; known: {', '.join(SETTINGS)}")
@@ -402,14 +405,18 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
         raise ValueError(f"{key} needs a {typ.__name__}: {e}") from e
     if spec.after:
         spec.after(key, val)
-    cur = {}
-    if p.settings.exists():
-        cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
-    sec, name = key.split(".", 1)
-    cur.setdefault(sec, {})[name] = val
-    lines = ["# written by `ccx config set`; edit with that command"]
-    for s, vals in cur.items():
-        lines.append(f"\n[{s}]")
-        lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
-    _write_settings(p.settings, "\n".join(lines) + "\n")
+    from . import oslock
+    # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
+    # put this change back. Busy after the wait: nothing written.
+    with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
+        cur = {}
+        if p.settings.exists():
+            cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
+        sec, name = key.split(".", 1)
+        cur.setdefault(sec, {})[name] = val
+        lines = ["# written by `ccx config set`; edit with that command"]
+        for s, vals in cur.items():
+            lines.append(f"\n[{s}]")
+            lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
+        _write_settings(p.settings, "\n".join(lines) + "\n")
     return {key: val}

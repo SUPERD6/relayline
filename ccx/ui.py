@@ -2694,6 +2694,7 @@ class UI:
 
             def _agent_setting(self):
                 """One boolean only, using the same settings writer as ccx config set."""
+                from .oslock import Busy
                 from .settings import set_setting
                 if not self._same_origin():
                     return self._deny("origin")
@@ -2711,7 +2712,7 @@ class UI:
                                                    b'"copy":"ccx config set ui.agent_friendly off"}')
                         set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
                     return self._send(200, json.dumps(body).encode())
-                except (OSError, ValueError, TypeError):
+                except (OSError, ValueError, TypeError, Busy):
                     return self._send(400, b'{"error":"af_save_error"}')
 
             def _suggestion(self):
