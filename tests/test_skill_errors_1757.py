@@ -4,6 +4,7 @@ import io
 import json
 import re
 import shutil
+import time
 from contextlib import redirect_stderr
 from unittest import mock
 
@@ -81,6 +82,46 @@ class TestSkillErrors(SkillCopy):
         out = json.loads(r.stdout)
         self.assertIn("boom in mark_unavailable", out["route"]["routing_error"])
         self.assertIn("boom in mark_unavailable", r.stderr)
+
+    def test_a_model_found_missing_without_the_state_or_the_table(self):
+        """Without the state another model is taken; without the table nobody can say which: said, not silent."""
+        for extra, code in ((STATE, 0), (TABLE, 2)):
+            with self.subTest(extra):
+                shutil.rmtree(self.p.skills / "task-routing", ignore_errors=True)
+                self.install(extra)
+                r = self.ccx(*NAMED, "a", env={"FAKE_UNSUPPORTED": LUNA})
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                broke = re.search(r"boom in \w+", extra)[0]
+                self.assertIn(broke, json.loads(r.stdout)["route"]["routing_error"])
+                self.assertEqual(r.stderr.count(broke), 1, r.stderr)
+
+    def test_a_marked_model_without_the_table_is_left_as_planned(self):
+        self.install(TABLE)
+        tr = learn.module(self.p, "routing")
+        tr.save_state({**tr.load_state(), "unavailable": {f"codex:{LUNA}": {"ts": time.time(), "cli": ""}}})
+        for risk in ("low", "critical"):
+            req = self.request(model=LUNA, effort="low", risk=risk)
+            self.assertEqual(len(self.first(req, 0)[0]), 1)
+            self.assertIn("boom in load_priors", req.route["routing_error"])
+
+    def test_a_state_that_cannot_be_read_marks_nobody_and_says_so(self):
+        self.install(STATE)
+        err = []
+        self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA, err.append))
+        self.assertIn("boom in load_state", str(err[0]))
+
+    def test_minutes_without_the_state(self):
+        """Nothing starts, in words, and a queue piece has not failed for it."""
+        self.install(STATE)
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--minutes", "20", "--mode", "read", "--new", "a")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("boom in load_state", r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.ccx("q", "add", "--to", "codex", "--minutes", "20", "--mode", "read", "read a file")
+        r = self.ccx("q", "run")
+        self.assertIn("nothing new was started", r.stdout, r.stderr)
+        piece = next(iter(queue.load(self.work)["items"].values()))
+        self.assertEqual((piece["status"], piece.get("failures") or 0), ("todo", 0))
 
     def test_nobody_to_go_on_is_not_called_picked(self):
         """Agents without a model are asked only for the reason."""

@@ -183,10 +183,10 @@ def careful(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
 
 
 def _ladder(req: Request, p: Paths, rung: str, n: int) -> list[str]:
-    """`learn.ladder_after`, or no escalation path when the installed skill breaks (`skill_failed`)."""
+    """`learn.ladder_after`, or no escalation path when the installed skill breaks or is not there (`skill_failed`)."""
     try:
         return learn.ladder_after(p, rung, n)
-    except learn.SkillError as e:
+    except (learn.SkillError, OSError) as e:
         skill_failed(req, e)
         return []
 
@@ -783,7 +783,7 @@ def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow, broke=None) -> dict |
     return None
 
 
-def skill_failed(req: Request, e: learn.SkillError) -> None:
+def skill_failed(req: Request, e: Exception) -> None:
     """#1565: a run goes on without an answer the installed skill broke on: said once on stderr and kept in the run
     record (`route.routing_error`)."""
     if req.route is None:

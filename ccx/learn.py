@@ -69,7 +69,8 @@ RUBRIC_KEYS = ("files", "coupling", "clarity", "risk", "novelty")
 
 
 def difficulty(p: Paths, rubric: dict) -> int:
-    tr = module(p, "routing")
+    with _asking(p):
+        tr = module(p, "routing")
     return tr.difficulty(int(rubric.get("files", 1)), rubric.get("coupling", "one"),
                          rubric.get("clarity", "spec"), rubric.get("risk", "low"),
                          rubric.get("novelty", "pattern"))
@@ -77,12 +78,15 @@ def difficulty(p: Paths, rubric: dict) -> int:
 
 def combine_difficulty(p: Paths, b_rubric, minutes, lead: str | None) -> dict:
     """b from the rubric and/or human minutes plus the lead's learned bias (older skill copy: rubric only)."""
-    tr = module(p, "routing")
-    if not hasattr(tr, "combine_difficulty"):
+    with _asking(p):
+        tr = module(p, "routing")
+        knows = hasattr(tr, "combine_difficulty")
+        bias = tr.lead_bias(tr.load_state(), lead) if knows else 0.0
+    if not knows:
         if b_rubric is None:
             raise ValueError("this task-routing copy needs the rubric (no --minutes support)")
         return {"b": float(b_rubric), "parts": {"rubric": float(b_rubric)}}
-    return tr.combine_difficulty(b_rubric, minutes, tr.lead_bias(tr.load_state(), lead))
+    return _call(tr.combine_difficulty, b_rubric, minutes, bias)[0]
 
 
 def model_tradeoff(tradeoff):
@@ -458,8 +462,14 @@ def is_unavailable(p: Paths, agent: str, model: str, failed=None) -> bool:
     """A mark made under another CLI version is dropped here, so routing stops skipping the model too. `failed`: see
     _say."""
     try:
-        tr = module(p, "routing")
-        st, cli = tr.load_state(), cli_version(agent)
+        with _asking(p):
+            tr = module(p, "routing")
+            st = tr.load_state()
+    except SkillError as e:
+        _say(e, failed)
+        return False
+    try:
+        cli = cli_version(agent)
         key = f"{agent}:{model}"
         off = _off(p, tr, st, agent, model, failed, cli=cli)
         if key in (st.get("unavailable") or {}) and not off:
@@ -500,9 +510,21 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed
     An agent the table rates under another name (`rated_as`, dsh: #885) is looked up there; which models this account
     can use is still its own (`unavailable` is keyed by `agent`).
     `allow` (security.allowed_models, #1059): a function model -> bool; a model it refuses is not a candidate, and the
-    order of the others is as it was. None = every model may be. `failed`: see _say."""
-    tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    order of the others is as it was. None = every model may be. `failed`: see _say. No swap without the price table;
+    without the learned state (which other models are missing) there still is one: this model does not run at all."""
+    st: dict = {}
+    try:
+        with _asking(p):
+            tr = module(p, "routing")
+            pri = tr.load_priors()
+    except SkillError as e:
+        _say(e, failed)
+        return None
+    try:
+        with _asking(p):
+            st = tr.load_state()
+    except SkillError as e:
+        _say(e, failed)
     rows = _rated_rungs(pri, agent)
     base = next((r["theta"] for r in rows if r["model"] == model and r["effort"] == effort),
                 next((r["theta"] for r in rows if r["model"] == model), None))
