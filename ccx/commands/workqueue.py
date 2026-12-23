@@ -137,8 +137,9 @@ def cmd_q(a) -> int:
                 return _refused_batch(a, root, refusal, os.environ.get(BG))
         if info:
             q = wq.load(root)
+            view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
             ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
-                     for x in wq.ready(q, bool(getattr(a, "gate", False)))]
+                     for x in wq.ready(view, bool(getattr(a, "gate", False)))]
             plan = {"queue": str(root), "ready": ready}
             if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
                 plan["resume"] = [i for i, it in q["items"].items() if it.get("status") == "doing"]
@@ -182,9 +183,7 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
         from ..accept import merge_running
         out["not_merged"] = {"ids": loose, "next": merge_running(root, loose) or (
             "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
-    out["closed_parents"] = wq.close_parents(root)
-    moved = wq.propagate(root)
-    out.update({k: v for k, v in moved.items() if v})
+    out.update(wq.settle(root))
     from ..ability import after_verdict
     after_verdict(paths())
     return out
@@ -521,10 +520,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if kw is None:
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
-        if warm and ledger.load_run(p, warm).get("to") != kw["to"]:
-            warm = None                                    # #1612: routed to another agent than the lane's session
-            if got is not None:
-                got["fresh"] = True
+        resume = it.get("run") if it.get("resume") else None
+        if resume and (agent := ledger.load_run(p, resume).get("to")):
+            kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
+            #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
+        if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
+            warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -553,12 +554,13 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             _dropped_empty_run(p, live)
             return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
-        resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
         brief = (RESUME_NOTE if resume else "") + spec["brief"] + decisions.answers(questions)
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
+        if got is not None:
+            got["warm"] = bool(warm)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
                           queue_run=(got or {}).get("queue_run"),
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
@@ -611,6 +613,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
+        if res.get("for_the_person"):
+            out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         if unknown or it.get("cost_unknown"):
@@ -897,7 +901,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             kind = _pressure(got.get("rec"))
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
-            return {**res, **({"warm": False} if got.get("fresh") else {})}, got.get("rec")
+            return {**res, **({} if got.get("warm") else {"warm": False})}, got.get("rec")
         done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
                                 lanes.limits(cfg), width)
         wq.close_parents(root)
@@ -1097,6 +1101,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     (dep_blocked, waiting, unmerged, unfinished, shared_folder, restored, backpressure) only when there is something
     to say. `unfinished` (#1070) lists failed or blocked pieces that left changes on a worktree branch; `unmerged`
     stays the done ones."""
+    wq.close_parents(root)              # also the ones a failed part closes (#1629): a `--retry` of one has run by now
     wq.propagate(root)
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
@@ -1173,6 +1178,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["restored"] = back
     kept = [r["id"] for r in done if r.get("not_recorded") and q["items"].get(r["id"], {}).get("status") == "doing"]
     actions = [f"{', '.join(kept)}: how it ended was not written to the queue; {LEFT_DOING}"] if kept else []
+    if waits := [r["id"] for r in done if r.get("for_the_person")]:
+        actions.append(f"{', '.join(waits)}: a person has to look first: show them for_the_person of that result, as it is")
     actions += [f"answer: ccx q decide {question['id']} --answer <text>" for question in questions.values()]
     if batch:
         need = {r["id"] for r in done if r.get("skipped") == "needs approval"}
@@ -1309,6 +1316,10 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     n = lanes.width(getattr(a, "lanes", None), cfg)
     report = resources.Report("ccx q run")         # #1259: who waited for whom over a port, database or file
     try:
+        # A verdict, or the loop above, can have finished the last part of a split piece without closing it (#1629):
+        # with nothing else ready, no round below would, and what waits on the whole piece would never start. One with
+        # a failed part is left to _finish: `--retry` may be about to run that part again.
+        wq.close_parents(root, failed=False)
         if n:
             stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report)
         else:
