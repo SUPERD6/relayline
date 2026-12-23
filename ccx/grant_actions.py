@@ -102,7 +102,10 @@ def _prepare(p, op, queue=None):
         target.update(branch=branch, ref=ref, tip=tip)
         if not args.get("check"):
             cfg = load_config(p)
-            cut, _, _ = unfinished.look(p, root, accept._top(root), raw, ref, clear=False)
+            # as the merge itself: with the pieces of every queue there, and those of another queue are not this one's
+            cut, _, _ = unfinished.look(p, root, accept._top(root), unfinished.items_by_record(p, root, raw), ref,
+                                        clear=False, own=root)
+            cut = None if cut and cut.get("queue") else cut
             for i, item in items.items():
                 if item.get("worktree"):
                     step = accept.planned_check(p, cfg, root, item, cut, None)

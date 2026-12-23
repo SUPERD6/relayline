@@ -18,6 +18,8 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+from . import hookbudget, oslock
+from .hookbudget import Budget, Exhausted, using
 from .logfile import loads_line, log_lines, read_log_text
 
 DEFAULT_S = 2.0
@@ -92,11 +94,10 @@ def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str 
         return
     cmd, p = _hook
     try:
-        from . import oslock                            # an OS lock: unlocked appends lose lines on Windows
         kind = error if isinstance(error, str) else type(error).__name__
         line = json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": cmd,
                            "step": step or prefix + _where(error), "type": kind, "n": n}) + "\n"
-        with oslock.wait_lock(p, name="hook-errors.lock", timeout=0.2):
+        with oslock.wait_lock(p, name="hook-errors.lock", timeout=0.2):     # unlocked appends lose lines on Windows
             f = error_log(p)
             try:
                 st = f.stat()
@@ -125,14 +126,15 @@ def say_skipped(what: str, errors: list[str]) -> None:
 
 @contextmanager
 def recording(name: str, p):
-    """note() records under `name` here, without a time limit: for the start summary's own process (#1689), whose
-    failures `ccx doctor` should see as it sees a hook's."""
+    """note() records under `name` here, without a time limit: `run` adds that. Alone for the start summary's own
+    process (#1689), whose failures `ccx doctor` should see as it sees a hook's."""
     global _hook
-    before, _hook = _hook, (name, p)
+    before = _hook, hookbudget._note
+    _hook, hookbudget._note = (name, p), note
     try:
         yield
     finally:
-        _hook = before
+        _hook, hookbudget._note = before
 
 
 def busy(step: str, error: BaseException) -> None:
@@ -144,12 +146,8 @@ def busy(step: str, error: BaseException) -> None:
 
 def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic) -> int:
     """Run fn() (the command) under the hook limit; returns its exit code, or leaves the process after the limit."""
-    global _hook
-    before, _hook = _hook, (name, p)
-    try:
+    with recording(name, p):
         return _limited(name, fn, p, timeout, clock)
-    finally:
-        _hook = before
 
 
 def _kept(e: BaseException, budget, out, to) -> bool:
@@ -167,7 +165,6 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
     timeout = limit(p) if timeout is None else timeout
     out, err = io.StringIO(), io.StringIO()
     result: dict = {}
-    from .hookbudget import Budget, Exhausted, using
     budget = Budget(timeout, clock)
     if timeout <= 0:                   # no limit; the output is still caught, for `_kept`
         real = sys.stdout

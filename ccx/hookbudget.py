@@ -6,6 +6,7 @@ import time
 from contextlib import contextmanager
 
 _local = threading.local()
+_note = None        # hooktimeout.note while a hook command runs (set by hooktimeout.recording), else None
 
 
 class Exhausted(BaseException):
@@ -108,10 +109,13 @@ HOOK_LOCK_WAIT_S = 0.5      # #1526: the longest a session hook waits for a busy
 def in_hook() -> bool:
     """True while a session hook command runs (`ccx mem delta`, `ccx turn`, `ccx lead --hint`): its worker thread has
     a budget, and with `[hooks] timeout_s = 0` (no limit) hooktimeout.run still marks the command."""
-    if getattr(_local, "budget", None) is not None:
-        return True
-    from . import hooktimeout
-    return hooktimeout._hook is not None
+    return getattr(_local, "budget", None) is not None or _note is not None
+
+
+def note(error, step: str) -> None:
+    """hooktimeout.note for what it is built on itself (oslock), which cannot import it back; nothing outside a hook."""
+    if _note is not None:
+        _note(error, step)
 
 
 def lock_wait(wait: float) -> float:

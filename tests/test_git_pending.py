@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from ccx import git_pending
 from ccx.config import git_auto_stage
 from ccx.git_pending import finish, inspect
 from ccx.leadview import clean, line, receipt_notes
@@ -59,6 +60,109 @@ def test_detect_operations_and_unmerged(tmp_path, operation):
     pending = inspect(tmp_path, before)
     assert pending["resolved_unstaged"] == ["resolved.txt"]
     assert "git add resolved paths" in pending["steps"]
+
+
+def as_status_says(root):
+    """The conflicts as `git status` and `git diff` give them, which compare the files (how ccx looked before)."""
+    fields = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no").stdout.split("\0")
+    types = {f[3:]: f[:2] for f in fields if f[:2] in ("UU", "AA", "DU", "UD", "AU", "UA", "DD") and f[2:3] == " "}
+    unmerged = git(root, "diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0")
+    return types, sorted(set(filter(None, unmerged)))
+
+
+def all_seven(root):
+    conflict(root)
+    blob = git(root, "rev-parse", "HEAD:resolved.txt").stdout.strip()
+    lines = [f"100644 {blob} {stage}\tp{stages} \u4e2d.txt\n" for stages in ("123", "23", "12", "13", "2", "3", "1") for stage in stages]
+    git_pending._git(root, "update-index", "--index-info", input_data="".join(lines).encode())
+    return {"UU", "AA", "UD", "DU", "AU", "UA", "DD"}
+
+
+def real_merge(root):
+    """Both changed, both added, changed against deleted, and a rename beside them."""
+    conflict(root)
+    git(root, "merge", "--abort")
+    (root / "gone.txt").write_text("base\n", encoding="utf-8")
+    (root / "moved.txt").write_text("a line\n" * 30, encoding="utf-8")
+    git(root, "add", "--", "gone.txt", "moved.txt")
+    git(root, "commit", "-m", "two more")
+    git(root, "checkout", "-b", "third")
+    git(root, "rm", "-q", "--", "gone.txt")
+    git(root, "mv", "moved.txt", "elsewhere.txt")
+    (root / "new.txt").write_text("third\n", encoding="utf-8")
+    (root / "resolved.txt").write_text("third\n", encoding="utf-8")
+    git(root, "add", "--", "new.txt", "resolved.txt")
+    git(root, "commit", "-m", "third")
+    git(root, "checkout", "main")
+    for name in ("gone.txt", "new.txt", "resolved.txt"):
+        (root / name).write_text("main again\n", encoding="utf-8")
+    git(root, "add", "--", "gone.txt", "new.txt", "resolved.txt")
+    git(root, "commit", "-m", "main again")
+    assert git(root, "merge", "third", ok=False).returncode != 0
+    return {"UU", "AA", "UD"}
+
+
+def line_endings(root):
+    """core.autocrlf: a CRLF file in conflict, and one whose times changed, which only a comparison finds unchanged."""
+    conflict(root)
+    git(root, "merge", "--abort")
+    git(root, "config", "core.autocrlf", "true")
+    (root / "same.txt").write_bytes(b"a\r\nb\r\n")
+    git(root, "add", "--", "same.txt")
+    git(root, "commit", "-m", "crlf")
+    git(root, "merge", "other", ok=False)
+    assert b"\r\n" in (root / "resolved.txt").read_bytes()
+    os.utime(root / "same.txt", (1_600_000_000, 1_600_000_000))
+    return {"UU"}
+
+
+@pytest.mark.parametrize("make", [all_seven, real_merge, line_endings])
+@pytest.mark.parametrize("read_run", [False, True])
+def test_the_index_alone_says_what_status_and_diff_said(tmp_path, monkeypatch, make, read_run):
+    work = tmp_path / "work"
+    work.mkdir()
+    want = make(work)
+    (work / "markers.txt").write_text("edited\n", encoding="utf-8")
+    asked, original = [], git_pending._git
+
+    def noted(cwd, *args, **kwargs):
+        asked.append(args)
+        return original(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(git_pending, "_git", noted)
+    scratch = tmp_path / "scratch" if read_run else None
+    before = inspect(work, scratch=scratch)
+    after = finish(work, {}, before, scratch=scratch)
+    # none of these compares a file with the index (`ls-files -m` would)
+    assert {a[0] for a in asked} <= {"rev-parse", "ls-files", "check-attr"}
+    assert {a[1:3] for a in asked if a[0] == "ls-files"} == {("-u", "-z")}
+    types, unmerged = as_status_says(work)
+    assert want <= set(types.values())
+    for out in (before, after):
+        assert out["status"] == "known"
+        assert (out["conflict_types"], out["unmerged"]) == (types, unmerged)
+
+
+def test_a_conflict_staged_and_edited_again_is_not_looked_for_in_a_read_run(tmp_path):
+    """Finding it takes a comparison (`git diff`). A write run still does."""
+    work, scratch = tmp_path / "work", tmp_path / "scratch"
+    work.mkdir()
+    conflict(work)
+    before = inspect(work, scratch=scratch)
+    (work / "resolved.txt").write_text("resolved\n", encoding="utf-8")
+    git(work, "add", "--", "resolved.txt")
+    (work / "resolved.txt").write_text("resolved again\n", encoding="utf-8")
+    assert inspect(work, before)["resolved_unstaged"] == ["resolved.txt"]
+    out = inspect(work, before, scratch=scratch)
+    assert out["unmerged"] == ["markers.txt"] and out["resolved_unstaged"] == [] == out["manual_paths"]
+
+
+def test_a_stage_listed_twice_does_not_lose_the_record(tmp_path, monkeypatch):
+    conflict(tmp_path)
+    listed = "".join(f"100644 {'a' * 40} {stage}\tresolved.txt\0" for stage in (2, 1, 2, 3))
+    original = git_pending._git
+    monkeypatch.setattr(git_pending, "_git", lambda cwd, *a, **kw: listed if a[0] == "ls-files" else original(cwd, *a, **kw))
+    assert inspect(tmp_path)["conflict_types"] == {"resolved.txt": "UU"}
 
 
 def test_default_off_and_opt_in_only_stages_resolved(tmp_path):

@@ -1175,7 +1175,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
 
     from . import git_pending
-    # #766: in a read run ccx's own status checks get the read-mode git guard too (same switch as the sub-agent's)
+    # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
@@ -1438,7 +1438,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 return
     threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
-    git_config = None
+    # #1656; there are values in it: never into the record. A read run too: its CLI's settings alone keep it from writing
+    git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
+    if git_config is None:
+        record["git_config_not_compared"] = True
     repo_before = repofiles.before(cwd) if req.mode == "write" else None
 
     def look_at_repo_settings() -> None:
@@ -1449,10 +1452,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
             record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
-        # #1656; there are values in it: never into the record
-        git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
-        if git_config is None:
-            record["git_config_not_compared"] = True
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
         # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
@@ -1520,9 +1519,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
-    def next_agent(wide: bool, tried: tuple[str, ...] = ()) -> tuple[dict | None, dict | None, dict]:
+    def next_agent(wide: str, tried: tuple[str, ...] = ()) -> tuple[dict | None, dict | None, dict]:
         """(who goes on with this job, what security.allowed_models turned down when that is why nobody does, the agents
-        with no model fit for it and why). wide: any agent, not only those a quota stop may switch between."""
+        with no model fit for it and why). wide: "crash" = the agents defaults.crash_fallback names, "quota" = those and
+        the ones a quota stop may always switch between, "" = only the latter."""
         fb, unfit = None, {}
         for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
             unfit = {}
@@ -1590,6 +1590,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         if look_at_git_config():      # #1656: since the last look, a review may have been ended or a quota read
             oc = _git_stop(oc or Outcome(ok=False, kind="error"), record)
+            kept_back = gitconfig.said_held(record["git_held"])
             _write_record(run_dir, record)
             break
         if record["attempts"] and _capped(req, record, "attempt"):   # --max-usd: no further attempt, the lead decides
@@ -2208,8 +2209,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         if oc.kind == "quota":
-            wide = takeover.enabled(cfg)
+            wide = "quota" if takeover.enabled(cfg) else ""
             fb, listed, unfit = (None, None, {}) if stays or fell_back else next_agent(wide)
+            if look_at_git_config():        # asking for the others' quota took a while
+                why = gitconfig.said_held(record["git_held"])
+                record["quota_no_switch"] = {"from": to, "why": why, "message": f"{to} 限额已停，没有改派（{why}）"}
+                _write_record(run_dir, record)
+                break
             next_prompt = takeover_prompt(oc) if fb else None
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the quota fallback from {spec['rung']}"})
@@ -2419,15 +2425,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        if not req.ephemeral and takeover.enabled(cfg) and takeover.stopped_midway(oc) and not stop_file.exists():
+        if not req.ephemeral and takeover.enabled(cfg, to) and takeover.stopped_midway(oc) and not stop_file.exists():
             # the agent's program ended without a result and no rung of its own is left: once, another vendor's agent
             # goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
             tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
             stay = stays or (takeover.MOVED if fell_back else None)
             left = None if stay else takeover.still_running(*ended)
-            fb, listed, unfit = (None, None, {}) if left or stay else next_agent(True, tried)
-            next_prompt = takeover_prompt(oc) if fb else None
+            fb, listed, unfit = (None, None, {}) if left or stay else next_agent("crash", tried)
+            held = look_at_git_config()     # the wait above took a while, too
+            next_prompt = takeover_prompt(oc) if fb and not held else None
             if next_prompt:
                 fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
                 handed = moving
@@ -2439,6 +2446,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 continue
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the takeover from {spec['rung']}"})
+            if held:
+                oc, stay = _git_stop(oc, record), gitconfig.said_held(record["git_held"])
+                if left:                # it may be what changed them, and may do so again after the person has looked
+                    stay = f"{takeover.why_not(p, cfg, to, left=left)}; {stay}"
             not_switched = "nobody took over: " + (stay or takeover.why_not(
                 p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=tried, reviewed=reviewed_by, unfit=unfit))
             if (record.get("takeover") or {}).get("to"):       # the one that had taken over stopped midway as well
@@ -2598,9 +2609,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                   f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
+    if look_at_git_config() and oc.ok:             # during the review, or by something the sub-agent left running
+        oc = _git_stop(oc, record)
     if req.mode == "write":
-        if look_at_git_config() and oc.ok:         # during the review, or by something the sub-agent left running
-            oc = _git_stop(oc, record)
         snap = None
         try:                               # what changed, so the lead needs no `git diff --stat` of its own
             snap = run_snapshot(p, record)

@@ -111,7 +111,7 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
     """{id: the note kept with its verdict}. One id: every --note, joined (as before). Several ids accepted at
     once: each needs evidence of its own, its run's passed check or review, or a `--note "<id>: why"` naming it;
     otherwise nothing is recorded and the ones without are named."""
-    from .accept import evidence
+    from .verdicts import evidence
     items = q["items"]
     unknown = [i for i in ids if i not in items]
     if unknown:

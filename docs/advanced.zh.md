@@ -138,7 +138,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 分组 | 选项 | 标签 |
 |---|---|---|
-| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok` | 普通功能 |
+| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这三个实验性（只有假 CLI） |
 | 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
@@ -146,7 +146,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 路由评分表 | `--files`、`--independent-parts`、`--coupling`、`--clarity`、`--risk`、`--novelty`、`--b`、`--minutes`、`--kind` | 普通功能 |
 | 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--max-tokens 数量`（同上，按 token 算）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能；`--budget`、`--allow-subagents`、`--subagents`（它自己的子智能体上限）实验性（没实际跑过，F11 没触发）；`--max-tokens` 实验性（只用假 CLI 测过） |
 | 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 实测，按设计是最好情形（任务专门要用到主会话上下文；一次 A/B，42 对；[共享上下文 A/B](research/2026-10-25-shared-context-ab.md)，见[实测](measured.zh.md)）；`--user-words-file` 实验性 |
-| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
+| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份；和 `--carry-on` 一起用时，那段对话已经有运行接过也再接一次）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
@@ -155,7 +155,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
 --needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 
-队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
+队列里的写活做完了却没有任何证据（验收没通过、独立审查没通过、你也没下结论）时，记为 `unverified`（未验证），不再记为 `done`（#1339）：依赖它的块继续等，`q ls` 和 `q run` 会列出它。`q accept` 用同一个判断，两边结论一致：验收虽然通过、但可能跑到了任务文件夹里新出现、改过或说不清来历的程序（[#774](threat-model.zh.md)），对两边都不算证据；这时 `q ls` 会写明是哪个程序，后面的块会写明在等谁。`q accept --all-ready` 不收未验证的块，会在 `left_unverified` 里列出来。读过它的 diff 后用 `ccx q accept <id>` 接受它（在 worktree 里做的会顺带合并分支）；只读的块、验收或审查通过的块照旧记为 `done`。**实验性**（只用假 CLI 跑过）。
 
 ## 配置项（`ccx config set <键> <值>`）
 
@@ -180,7 +180,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `routing.cold_start`（`false`） | 候选都没有学到的结果时，首档从 `[cold_start]` 查 | 实验性（阈值是暂定值） |
 | `defaults.ab_self_rate`（0，即关），环境变量 `CCX_AB_RATE` | 可派任务里让主导自己做、用来量节省的比例；0 = 关 | 普通功能 |
 | `defaults.max_escalations`（1） | 验证失败后最多再升几档 | 普通功能 |
-| `defaults.crash_fallback`（`false`） | 程序没给结果就断掉时，换另一家接着做一次，返修那一轮也算；额度用完时也改为问每一家现在能接活的 | 实验性（只用假 CLI 测过） |
+| `defaults.crash_fallback`（`["claude", "antigravity"]`） | 程序没给结果就断掉时，换另一家接着做一次，返修那一轮也算，只在写了名字的几家之间换（`true` 都换，`false` 不换）；额度用完时，除了 Claude、Codex，也问这几家。Antigravity 要先在 `tiers.toml` 里填上型号（和这件活同一档或更高）才接得了 | 实验性（Claude 和 Antigravity 真跑过，人为切断，每个方向三件小活；其余只用假 CLI 测过） |
 | `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，最多换两次 | 实验性（模型忙时切换：只用假 CLI 测过） |
 | `defaults.focused_retry`（`false`） | `--check` 没过后的重试续同一会话，带上失败输出 | 实验性（r6a 里这类重试很慢；等实测一轮） |
 | `defaults.max_parallel`（3） | `ccx batch` 的并行子智能体数 | 普通功能 |

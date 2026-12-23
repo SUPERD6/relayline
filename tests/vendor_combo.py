@@ -173,7 +173,7 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     monkeypatch.setattr(sync, "ccx_command", lambda: "ccx ")
     p.memory.mkdir(parents=True, exist_ok=True)
     p.memory_index.write_text("# snapshot\n", encoding="utf-8")
-    out["memory_blocks"] = {"claude": sync.claude_memory_block(p), "codex": sync.codex_memory_block(p),
+    out["memory_blocks"] = {"claude": sync.claude_memory_block(p), "codex": sync.lead_memory_block(p, "codex"),
                             "dsh": sync.lead_memory_block(p, "dsh")}
     return _plain(out, {str(tmp_path): "<tmp>"})        # the hub and the tool homes are under it (conftest)
 
