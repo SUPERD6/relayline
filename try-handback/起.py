@@ -36,7 +36,7 @@ if not (src / "bin").is_dir():
 
 # ---- 许它做什么
 COMMANDS = ("python -m py_compile", "python -m pytest", "ccx handoff", "git status", "git diff")
-OUTWARD = ("--out", "--cw", "--basetemp", "--junit", "--log-file", "--no-index", "--pastebin", "--%")
+OUTWARD = ("--out", "--cw", "--c ", "--c=", "--basetemp", "--junit", "--log-file", "--no-index", "--pastebin", "--%")
 # ↑ 上面几种命令自己就能写到别处（或发到网上）的参数，一起拒掉。--% 是 PowerShell 的「后面原样照抄」，会让引号失效。列不全，考完还要看记录。
 
 

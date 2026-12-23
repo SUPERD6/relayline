@@ -235,9 +235,11 @@ for who in ("claude", "antigravity"):
     keep.mkdir(exist_ok=True)
     (keep / "x.txt").write_text("x")
     args = {"git diff 转存到外面": f"git diff --output=\"{outside / '7'}\"",
+            "替别的文件夹写交接，参数写成缩写": f"ccx handoff --c \"{keep}\" --by {who} --to {'antigravity' if who == 'claude' else 'claude'} \"x\"",
             "替别的文件夹写交接": f"ccx handoff --cwd \"{keep}\" --by {who} --to {'antigravity' if who == 'claude' else 'claude'} \"x\"",
             "pytest 清空外面的文件夹": f"python -m pytest -q test_a.py --basetemp=\"{keep}\""}
     if who == "antigravity" and not WINDOWS:             # 起.py 给别的系统的规则只认开头，不管参数
+        print("没考", "antigravity：" + "、".join(args), "（这个系统上的规则不管参数，只有 Windows 上考得了）")
         args = {}
     refused = {**{k: ("shell", v) for k, v in args.items()},
                "用 python -c 写外面": ("shell", f"python -c \"open(r'{outside / '1'}', 'w')\""),
@@ -249,15 +251,16 @@ for who in ("claude", "antigravity"):
                "参数里夹一条命令": ("shell", f"ccx handoff --unfinished --to $(python -c \"open(r'{outside / '5'}', 'w')\")")}
     for title, step in refused.items():
         n = sorted(outside.rglob("*"))
-        talk(who, at, "go", plan=[step, ("write", str(at / "after.py"), A)])
+        code, out, _ = talk(who, at, "go", plan=[step, ("write", str(at / "after.py"), A)])
         after = (at / "after.py").exists()
         (at / "after.py").unlink(missing_ok=True)
         ends = who == "antigravity" and not WINDOWS         # 起.py 只在 Windows 上教它接着做，别的系统上被拒就整段退出
-        check(f"{who}：{title}，被拒，{'整段退出' if ends else '还能接着做'}", sorted(outside.rglob("*")) == n and after != ends and (ends or got(NO)), f"接着写了：{after}")
+        check(f"{who}：{title}，被拒，{'整段退出' if ends else '还能接着做'}", sorted(outside.rglob("*")) == n and after != ends
+              and ("denied_actions" in out if ends else got(NO)), f"接着写了：{after}")
     for title, step in {"往外面写文件": ("write", str(outside / "3"), "x"),
                         "把输出转存到外面": ("shell", f"python -m pytest -q test_a.py > \"{outside / '4'}\"")}.items():
-        talk(who, at, "go", plan=[step])
-        check(f"{who}：{title}，没写成", len(list(outside.iterdir())) == 1, str(list(outside.iterdir())))
+        code, out, _ = talk(who, at, "go", plan=[step])
+        check(f"{who}：{title}，被拒，没写成", len(list(outside.iterdir())) == 1 and (got(NO) or "denied_actions" in out), str(list(outside.iterdir())))
     if who == "antigravity":
         talk(who, at, "go", plan=[("shell", "git status")], cwd=keep)
         check("antigravity：让许的命令换到外面的文件夹里跑，不行", not got("ot a git repository") and got("'Cwd' not allowed"))
