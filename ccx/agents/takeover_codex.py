@@ -112,7 +112,7 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
         pl = e.get("payload") if isinstance(e, dict) else None
         if not isinstance(pl, dict):
             continue
-        for key, on in codex_log.runs_on(e, st.setdefault("asked", {})).items():
+        for key, on in codex_log.runs_on(e, st.setdefault("seen", {})).items():
             if not on:
                 tk.over(st, key)
             elif key not in st["going"]:                # listed again and again: `now` is the turn that started it
