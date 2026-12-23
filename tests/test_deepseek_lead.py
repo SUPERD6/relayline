@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import runners  # noqa: E402,F401  (imported first: ccx.agents alone hits an import cycle)
+from ccx import agents  # noqa: E402
 from ccx.agents import dsh  # noqa: E402
 from ccx.commands.common import lead_identity  # noqa: E402
 from ccx.config import load_config  # noqa: E402
@@ -68,7 +68,7 @@ class TestDesktopDsh(unittest.TestCase):
     def test_tests_never_find_a_real_one(self):
         import os
         self.assertEqual(os.environ.get("CCX_NO_LOCATE"), "1")
-        self.assertIsNone(runners.find_bin("dsh-not-installed"))
+        self.assertIsNone(agents.find_bin("dsh-not-installed"))
 
 
 class TestDeepSeekLeadRuns(Env):

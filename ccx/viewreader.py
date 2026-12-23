@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -206,3 +207,26 @@ def _fold_record(state: dict, line: str) -> dict:
 def board_entries(rd: Reader, root: Path) -> list[dict]:
     """The project's board, read from where the last read stopped (it is append-only). Never written here."""
     return rd.records(board.journal(root), board.read_entry)
+
+
+def _later(rd: Reader, key: str, seconds: float, make, wait: bool, empty, on_error=None):
+    """rd.every(key, seconds, make), except that with wait=False a slow first read runs in the background and the
+    page gets `empty` (then the last value) until it is done. A failure gives on_error(error), or `empty`."""
+    def safe():
+        try:
+            return make()
+        except Exception as error:  # noqa: BLE001 — odd files never break the page
+            return on_error(error) if on_error else empty
+    hit = rd._timed.get(key)
+    if wait or (hit and time.time() - hit[0] < seconds):
+        return rd.every(key, seconds, safe)
+    if key not in rd._busy:
+        rd._busy.add(key)
+
+        def bg():
+            try:
+                rd._timed[key] = (time.time(), safe())
+            finally:
+                rd._busy.discard(key)
+        threading.Thread(target=bg, daemon=True).start()
+    return hit[1] if hit else empty

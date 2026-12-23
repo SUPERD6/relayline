@@ -25,7 +25,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, usage_dict
+from . import bin_argv
 from .base import Adapter
 
 NAME = "example"            # the command name, also the agent name in `--to` and in tiers.toml

@@ -16,7 +16,8 @@ OLD_LOOKBACK = 7 * 86400     # the old lead's usage is read from the session fil
 def child_usage(target: str, stdout: str) -> dict | None:
     """The usage the child CLI printed on its own stdout (Claude: the final `result` event; Codex: `turn.completed`
     events), as the normalized four-bucket dict; None when it printed none that can be read. Same parsers as a sub-agent run."""
-    from .runners import parse_claude, parse_codex      # runners first: importing the agent modules alone is circular
+    from .agents.claude import parse_claude
+    from .agents.codex import parse_codex
     if target == "codex":
         used = parse_codex(stdout, "", 0, None).usage
         return used if any(used.values()) else None

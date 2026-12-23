@@ -11,6 +11,7 @@ from unittest import mock
 
 from test_ccx import Env
 from ccx import cli, learn, trial, usage
+from ccx.agents import rollout_codex
 from ccx.config import paths
 
 
@@ -163,7 +164,7 @@ class TestStatsReads(Env):
         events, quota = usage.codex_events(0, set())
         want_events, want_quota = [], []
         for f in sorted(self.home_codex.rglob("*.jsonl")):
-            folder = usage.RolloutFolder(f.stem, 0)
+            folder = rollout_codex.RolloutFolder(f.stem, 0)
             for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
                 folder.feed(line)
             usage._add_folded(want_events, want_quota, folder.events, folder.quota, 0, set())

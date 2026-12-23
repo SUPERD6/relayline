@@ -1113,7 +1113,7 @@ def _record_accept(p, root, it, pin, known, note, **fields):
     if pin is not None:
         from .grantcheck import merge_change
         try:
-            with verdicts.verdict_lock(p, rid, required=True):
+            with ledger.verdict_lock(p, rid, required=True):
                 why = merge_change(p, root, it, pin)
                 if why:
                     return why

@@ -15,15 +15,22 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 from . import allowlist, fence, learn, ledger
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
                       diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
+from .fixrounds import fix_rounds
+from .receipt import _capped
+from .request import Request
+from .review_task import find_task
+from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
+                      writer_vendor)
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .config import Paths
-    from .delegate import Request
 
 MARK = "[ccx review"
 TASK_IN_BRIEF = 2000            # characters of the task shown in a brief; past it the brief says it was cut (#933)
@@ -435,261 +442,6 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
 REVIEW_B = 3.0           # a review reads one diff against one brief: routed like an easy read-only task
 
 
-class Writer(NamedTuple):
-    agent: str
-    vendor: str
-
-
-def _writer(attempt: dict, record: dict, provider: str | None = None) -> Writer | None:
-    """A legacy adapter name identifies its vendor unless the run used that name for a provider."""
-    from . import agents
-    name, vendor = attempt.get("agent"), attempt.get("vendor")
-    if not isinstance(name, str) or not name.strip():
-        record["writer_history_incomplete"] = True
-        # Keep a known vendor out of independent candidates without guessing a provider alias.
-        # The empty key in prior_writer_vendors survives a resume even if this run is lost.
-        return Writer("", vendor) if isinstance(vendor, str) and vendor.strip() else None
-    if not isinstance(vendor, str) or not vendor.strip():
-        if name == provider or name not in agents.NAMES or "vendor" in attempt:
-            record["writer_history_incomplete"] = True
-        vendor = agents.vendor(name)   # no current provider settings: a name can now mean another vendor
-    return Writer(name, vendor)
-
-
-def _prior_writer_rows(record: dict, names, saved):
-    """Read old name-only summaries and vendor snapshots, including names missing from a partial list."""
-    if (not isinstance(names, list) or not all(isinstance(n, str) for n in names)
-            or not isinstance(saved, dict) or not all(isinstance(v, list) and v for v in saved.values())):
-        record["writer_history_incomplete"] = True
-    names = names if isinstance(names, list) else []
-    saved = saved if isinstance(saved, dict) else {}
-    for name in dict.fromkeys(n for n in (*names, *saved) if isinstance(n, str)):
-        vendors = saved.get(name)
-        if isinstance(vendors, list) and vendors:
-            for vendor in vendors:
-                yield {"agent": name, "vendor": vendor}
-        else:
-            yield {"agent": name}
-
-
-# Old records can have a complete snapshot and both no-op flags even when Git trusted cached file stats.
-# Record which content comparison actually succeeded, separately for each attempt and the chain boundary.
-BASE_CONTENT_CHECK = "base-content-v1"
-HANDOFF_CONTENT_CHECK = "handoff-content-v1"
-
-
-def _checked_reset(source: dict, incomplete_base: bool) -> bool:
-    return (not incomplete_base and source.get("writer_base_reset") is True
-            and source.get("writer_base_reset_check") == BASE_CONTENT_CHECK)
-
-
-def _failed_launch(a: dict) -> bool:
-    # #392: a launch failure omits started_at. Old records can also lose that timestamp even
-    # though the CLI ran. Retain the possible author if anything else records execution.
-    if a.get("contributed") is not False or a.get("kind") not in (None, "error", "env", "user_stopped"):
-        return False
-    # Only launch metadata and empty runtime fields are consistent with a failed launch.
-    # New kinds of execution evidence must not silently exempt a writer from review.
-    launch = {"agent", "vendor", "tier", "rung", "model", "effort", "kind", "seconds", "error",
-              "dispatch_id", "dispatch_phase", "receipt", "credential_guard", "env_rule", "env_withheld",
-              "env_scrub", "env_note", "substituted_for"}
-    if any(k in a for k in ("started_at", "first_event_at", "startup_seconds")):
-        return False
-    # A measured check can round to zero. Only an absent value means no time was recorded.
-    if any(a.get(k) is not None for k in ("check_started_at", "check_seconds", "timeout_context")):
-        return False
-    return not any(value for key, value in a.items() if key not in launch)
-
-
-def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
-    """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
-    from .metering import attempts_of
-    attempts = attempts_of(source)
-    raw = source.get("attempts", [])
-    if not isinstance(raw, list) or len(attempts) != len(raw):
-        record["writer_history_incomplete"] = True
-    rows = []
-    disputed = None
-    if (cur := source.get("current")) is not None:
-        cur = cur if isinstance(cur, dict) else {}
-        n = cur.get("n")
-        saved = raw[n] if isinstance(raw, list) and type(n) is int and 0 <= n < len(raw) else None
-        provider = source.get("provider")
-        if (not isinstance(saved, dict) or saved.get("agent") != cur.get("agent")
-                or ("vendor" in cur and _writer(cur, record, provider) != _writer(saved, record, provider))):
-            record["writer_history_incomplete"] = True
-            rows.append(cur)
-            disputed = saved  # conflicting identities also cast doubt on whose no-op this was
-    reset = _checked_reset(source, incomplete_base)
-    for a in reversed(attempts):
-        if a.get("contributed") is False and a is not disputed:
-            check = a.get("contribution_check")
-            # Comparing the full tree before and after this attempt does not need the original base.
-            if _failed_launch(a) or check == HANDOFF_CONTENT_CHECK or (reset and check == BASE_CONTENT_CHECK):
-                continue
-        rows.append(a)
-    return rows
-
-
-def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
-    """Collect the attempts covered by the review base, including links predating prior_writers."""
-    from .autonomy import _is_run_id, _resumed
-    from .workspace import has_content_baseline, run_snapshot
-
-    if snap is not None and "chain_from" not in snap:
-        return                          # fresh base, including a chain broken by an intervening edit
-    base = snap if snap is not None else run_snapshot(p, record)
-    if base is None:
-        return                          # no base at all (no git): there is no diff to review either
-    incomplete_base = not has_content_baseline(base)
-    root = (snap or {}).get("chain_from")
-    seen = set()
-    history: dict[str, list[str]] = {}
-    summaries = []
-    reached_base = False
-
-    def remember(row: dict, provider: str | None = None, *, summary: bool = False) -> None:
-        writer = _writer(row, record, provider)
-        if not writer:
-            return
-        vendors = history.setdefault(writer.agent, [])
-        if writer.vendor not in vendors:
-            if summary:  # A saved identity missing from the attempts is itself evidence of a gap.
-                record["writer_history_incomplete"] = True
-            vendors.append(writer.vendor)
-        # Keep the old name-only form for legacy chains. In mixed chains keep *all* vendors for each name.
-        if "vendor" in row:
-            record["prior_writer_vendors"] = history
-
-    for _ in range(100):
-        rid = prev.get("run_id")
-        if not _is_run_id(rid) or rid in seen:
-            break
-        seen.add(rid)
-        # A link with no snapshot can inherit the first earlier one, even when named as the chain's start.
-        if root is None or (rid == root and prev.get("resumed_from")):
-            inherited = run_snapshot(p, prev, depth=1)
-            root = inherited.get("chain_from", rid) if isinstance(inherited, dict) else None
-        if not prev.get("attempts") or prev.get("writer_history_incomplete"):
-            record["writer_history_incomplete"] = True
-        cur = prev.get("current")
-        if cur is not None and (not isinstance(cur, dict) or prev.get("to") != cur.get("agent")):
-            # Older records wrote the next target before replacing current.
-            remember({"agent": prev.get("to")}, prev.get("provider"))
-        for row in _contributing_attempts(prev, record, incomplete_base=incomplete_base):
-            remember(row, prev.get("provider"))
-        if rid == root or _checked_reset(prev, incomplete_base):
-            reached_base = True
-            break  # keep newer summaries, never the summary from before this boundary
-        summaries.append((prev.get("prior_writers", []), prev.get("prior_writer_vendors", {})))
-        parent = prev.get("resumed_from")
-        prev, why = _resumed(p, rid, parent)
-        if why or not prev or prev.get("run_id") != parent:
-            break
-    if not reached_base:
-        record["writer_history_incomplete"] = True
-    # Reconcile only summaries collected on this side of the review base or last reset.
-    for names, saved in summaries:
-        for row in _prior_writer_rows(record, names, saved):
-            remember(row, summary=True)
-    record["prior_writers"] = [name for name in history if name]
-
-
-def _recorded_writers(record: dict, rows: list[dict]) -> tuple[Writer, ...]:
-    """Distinct contributors to the files, using the vendors recorded when they wrote them."""
-    writers = {}
-    for a in rows:
-        if w := _writer(a, record, record.get("provider")):
-            writers[w] = None
-    for row in _prior_writer_rows(record, record.get("prior_writers", []), record.get("prior_writer_vendors", {})):
-        if w := _writer(row, record):
-            writers[w] = None
-    return tuple(writers)
-
-
-def implementation_writers(req: Request, record: dict, cfg: dict) -> tuple[Writer, ...]:
-    """Before the first attempt, the requested worker is the only routing hint."""
-    from . import agents
-    default = record.get("agent") or record.get("to") or req.provider or req.to
-    rows = _contributing_attempts(record, record)
-    return _recorded_writers(record, rows) or (Writer(default, agents.vendor(default, cfg)),)
-
-
-def _returning_reviewer(result: dict) -> dict | None:
-    """Use the same final attempt for the receipt and the independence check."""
-    attempts = result.get("attempts", [])
-    if not isinstance(attempts, list):
-        return None
-    last = attempts[-1] if attempts else {}
-    if not isinstance(last, dict):
-        return None
-    if result.get("ok"):
-        # Older receipts may omit either status flag. Empty diagnostics are normal, but
-        # a failure in the final attempt is inconsistent with a successful answer.
-        if last.get("ok", True) is not True or last.get("kind", "ok") != "ok":
-            return None
-        # #1677: a reset time next to a stated success is when the usage window ends, not a refusal
-        signs = ("error", "auth_problem", "stalled", "recovered") + (
-            () if last.get("ok") is True and last.get("kind") == "ok" else ("retry_after",))
-        if (any(last.get(k) for k in signs)
-                or last.get("timeout_context") is not None or _failed_launch(last)):
-            return None
-    actual = result.get("agent") or last.get("agent")
-    if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
-        return None
-    return {**last, "agent": actual}
-
-
-def reviewer_receipt(requested: str, result: dict) -> dict[str, str]:
-    """Keep the agent:model:effort format without assigning another agent the requested model."""
-    from .rungs import split_rung
-    last = _returning_reviewer(result)
-    if last is None:
-        by = "unknown:unknown:unknown" if result.get("ok") else requested
-    else:
-        agent, model, effort = split_rung(requested)
-        if agent != last["agent"]:
-            model = effort = "unknown"
-        model = last.get("model") or result.get("model") or model
-        effort = last.get("effort") or result.get("effort") or effort
-        by = f"{last['agent']}:{model}:{effort}"
-    return {"by": by, "requested_by": requested} if by != requested else {"by": by}
-
-
-def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: dict | None = None, *,
-                  wrote_tests: bool = False) -> bool | None:
-    """True for any overlap. None when the returned review cannot establish independence."""
-    from . import agents
-    if result is None:
-        vendor = agents.vendor(agent, cfg)  # selecting a candidate
-        return any(w.vendor == vendor for w in writers)
-    same, unknown = review_overlap(writers, result, wrote_tests=wrote_tests)
-    return None if unknown else same
-
-
-def review_overlap(writers: tuple[Writer, ...], result: dict, *, wrote_tests: bool) -> tuple[bool, bool]:
-    """Return known overlap and incomplete evidence separately. Both can hold at the same time."""
-    evidence = dict(result)
-    rows = _contributing_attempts(result, evidence)
-    last = _returning_reviewer(result)
-    # An unidentified answer does not erase another attempt's known test authorship.
-    reviewer = _writer(last, evidence, result.get("provider")) if last is not None else None
-    authors = ()
-    if wrote_tests:
-        # Tests can survive a failed attempt. The person returning the verdict matters even if
-        # they made no edits. A legacy receipt may have only that agent and no attempts field.
-        if "attempts" not in result and last is not None:
-            rows = [last]
-        # A conflicting in-progress identity makes this review uncertain. Only saved
-        # attempts and prior writer history establish an actual overlap.
-        confirmed = [a for a in rows if a is not result.get("current")]
-        authors = _recorded_writers(evidence, confirmed)
-    vendors = {w.vendor for w in writers}
-    same = (reviewer is not None and reviewer.vendor in vendors) or any(w.vendor in vendors for w in authors)
-    unknown = reviewer is None or (wrote_tests and not authors) or bool(evidence.get("writer_history_incomplete"))
-    return same, unknown
-
-
 def _routed(p: Paths, agent: str, allow) -> list[str]:
     """The agent's cheapest rung for an easy read, by routing, among the models `allow` accepts (None: all); [] when
     routing has no data for one."""
@@ -854,7 +606,7 @@ def check_reviewer(cfg: dict, req) -> str:
     """--reviewer before anything starts: turns the review on and returns the rung that will be asked. ValueError when
     it cannot be used."""
     from . import agents, review_tests
-    from .runners import find_bin
+    from .agents import find_bin
     if req.mode != "write" or req.ephemeral:
         raise ValueError("--reviewer needs a write run: a read-only run changes nothing to review")
     if req.review == "off":
@@ -906,8 +658,6 @@ def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: 
     return out
 
 
-UNKNOWN_WRITERS_NOTE = ("not counted as an independent review: the run records do not identify all vendors "
-                        "involved in writing and reviewing the change")
 SAME_VENDOR_NOTE = ("reviewed by a fresh read-only session of the same vendor as the sub-agent: not an independent "
                     "(cross-vendor) review; look at the change yourself if it matters")
 
@@ -1240,13 +990,14 @@ NO_CHANGE_SEEN = ("ccx saw no change to review (it does not see files that .giti
 NO_GIT = "ccx cannot see what changed here (no git repository, or no snapshot of the start): check the change yourself"
 
 
-def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None) -> None:
+def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None, *,
+               run_agent: Callable[[Request, Paths], dict]) -> None:
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
-    is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
-    from .delegate import Request, run
+    is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer.
+    `run_agent` starts an agent on a request and waits for it (delegate.run)."""
     from .metering import attempts_of
-    from .runners import find_bin
+    from .agents import find_bin
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}
     from . import review_tests
@@ -1318,7 +1069,6 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if not miss:
             record["review"] = {"verdict": "skipped", "reason": why, "skipped": clean_text}
             return
-    from .delegate import _capped
     if _capped(req, record, "review"):            # P0-15 --max-usd: a review was due; the lead does it instead
         from .livecap import flag
         said = f"budget cap reached ({flag(record['max_usd'])})"
@@ -1352,7 +1102,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
     if review_tests.mode(rc) == "tests":
-        review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
+        review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
         if passed_over:
             record["review"]["passed_over"] = passed_over
         if not cands and unlisted:
@@ -1416,7 +1166,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
         if any(_same_quota(cfg, agent, model, *x) for x in spent):
             continue                  # another model on the quota that just ran out would stop the same way
-        rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
+        rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
                           pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
                           label=f"review:{record['run_id']}"), p)
@@ -1453,7 +1203,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
-                crev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
+                crev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
                                    label=f"review:{record['run_id']}"), p)
@@ -1660,40 +1410,3 @@ def clean_skip(rc: dict, *, mode: str, risk: str | None, result: dict, check: di
             f"line{'s' if lines != 1 else ''}, no edited tests, no commit")
     return miss, text
 
-
-def fix_rounds(rc: dict) -> int:
-    """Fix rounds after a review: 0 or 1. Round 5: more rounds cost time and did not make units more often right."""
-    try:
-        return max(0, min(1, int(rc.get("fix_rounds", 1))))
-    except (TypeError, ValueError):
-        return 1
-
-
-TASK_UNREAD = ("{}, so the first run's task is not known: this is the fix round's own brief, a list of review issues. "
-               "Take it for what was found, not for everything that was asked")
-
-
-def task_for_review(p: Paths, req: Request) -> str:
-    """The task a review judges against. A fix round's own brief is the list of review issues; judging the fix
-    against that list would make every issue a requirement, so its review gets the first run's task instead."""
-    return find_task(p, req)[0]
-
-
-def find_task(p: Paths, req: Request) -> tuple[str, str | None]:
-    """(task_for_review, None), or (this round's own brief, why it is not the first run's task) when a run on the way
-    back cannot be read (#1566)."""
-    rid = req.resume_run if (req.review_round and not req.continued) else None
-    for _ in range(5):                       # the reviewed run may itself be a resume: walk back to the run with a task
-        if not rid:
-            break
-        try:
-            first = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
-            if first.strip():
-                return first, None
-        except OSError:
-            pass
-        prev, why = ledger.look_record(p.runs / rid / "run.json")
-        if prev is None:
-            return req.brief, None if why == ledger.MISSING else TASK_UNREAD.format(ledger.cannot_read(rid))
-        rid = None if prev.get("continued") else prev.get("resumed_from")
-    return req.brief, None

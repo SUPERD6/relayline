@@ -217,12 +217,12 @@ def solution_diff(diff: str, solution: list[str]) -> str:
 def one(job_file: Path) -> None:
     """Clean-room worker. Its job contains no hidden output, test files or source-row data."""
     from ccx.config import Paths, load_config
-    from ccx.delegate import Request
+    from ccx.delegate import Request, run
     from ccx.review import reviewers
     from ccx.review_tests import run_review, unknown
     from ccx.review_contract import reviewer
     from ccx.agents import same_vendor
-    from ccx.runners import find_bin
+    from ccx.agents import find_bin
     job = json.loads(job_file.read_text(encoding="utf-8"))
     p = Paths(Path(job["hub"]))
     cfg = load_config(p)
@@ -249,7 +249,7 @@ def one(job_file: Path) -> None:
         record["review"] = unknown("no independent reviewer with a native USD budget limit", usd=0.0, native_usd=0.0)
     else:
         run_review(Request(to=job["implementer"], brief=job["task_text"], user_task=job.get("user_task"), review="on"), p, cfg, record,
-                   Path(job["tree"]), Path(job["evidence"]), candidates, "pg3b replay")
+                   Path(job["tree"]), Path(job["evidence"]), candidates, "pg3b replay", run_agent=run)
     print(json.dumps(record["review"]))
 
 

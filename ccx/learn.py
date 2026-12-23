@@ -26,7 +26,8 @@ from . import holds, readscope, tailread
 from .config import Paths, data_dir
 from .ledger import Patience, read_record
 from .metering import REFUSED_ON_THE_SPOT, _no_price, cost_unknown, used_tokens_unpriced  # noqa: F401 — moved there, old names kept (#1589)
-from .runners import cli_version, AsksFirst, git_exe
+from .agents import cli_version
+from .runners import AsksFirst, git_exe
 from .rungs import split_rung
 
 REPO_SKILLS = data_dir("skills")

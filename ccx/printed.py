@@ -15,6 +15,12 @@ def plain_name(s: str) -> bool:
     return bool(s) and not s.startswith("-") and all((c.isascii() and c.isalnum()) or c in "._/-" for c in s)
 
 
+def _is_run_id(rid) -> bool:
+    """Could `rid` be a run's id: one plain name (`plain_name`), no path. Any other value in a record is not looked
+    up and not taken for a branch."""
+    return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")
+
+
 def shown(name: str) -> str:
     """A branch name as prose beside a command shows it: a plain one (`plain_name`) as it is, else with each character
     other than `.`, `_`, `/`, `-` and what `str.isalnum` takes (letters and digits) as `?`. The text around it says

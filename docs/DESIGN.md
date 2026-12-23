@@ -92,7 +92,7 @@ mechanism; the content stays on their own machine.
      keep the default `False`: they count nothing from a `.zst` file and start no decoder. Only files changed inside
      the window are decoded, never one next to its plain file, and a file named after a ccx sub-run's session is
      left out whole (a plain file is filtered line by line, so one holding a second session would differ).
-   - One fold for both kinds of file (`usage.RolloutFolder`): each usage event carries the session and parent of the
+   - One fold for both kinds of file (`agents.rollout_codex.RolloutFolder`): each usage event carries the session and parent of the
      `session_meta` above it (one rollout can hold two); filtering by time and excluded sessions comes after, so one
      cached result serves every window. A compressed file with no `session_meta` (`no_meta`) or with records of
      another shape (`bad_record`) is not read.
@@ -114,9 +114,9 @@ mechanism; the content stays on their own machine.
      stderr.
    - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
      that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
-     stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).
+     stops early closes it, and the `finally` ends the Node process tree it started (`osproc.kill_tree`).
    - Route 1, Python >= 3.14 with `compression.zstd`: one file at a time, `ZstdFile.readline(limit)`. Route 2, any
-     Node with zlib zstd (>= 22.15, found as `context_share._node` does): one process decodes a batch of files and
+     Node with zlib zstd (>= 22.15, found as `zstdlines._node` does): one process decodes a batch of files and
      streams back length-prefixed blocks (`@@data <i> <n>`, `@@end <i> ...`), so no line, whatever it contains, can
      be mistaken for protocol. `decoder_available()` starts nothing; `CCX_ZSTD_DECODER=none` makes it say "none".
    - Both routes treat several frames as one file, cut lines on `\n` only, keep lines

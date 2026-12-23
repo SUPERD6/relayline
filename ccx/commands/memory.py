@@ -30,6 +30,16 @@ def cmd_handoff(a) -> int:
     if getattr(a, "receipt_status", False):
         _out(handoff_receipt.status(root, handoff_id=getattr(a, "handoff_id", None)))
         return 0
+    if getattr(a, "unfinished", False):     # read-only: what the takeover notice had no place for
+        from .. import takeover
+        from .common import lead_session_id
+        if any(getattr(a, x, None) for x in
+               ("from_transcript", "session", "file", "text", "title", "next", "print", "ack")):
+            raise ValueError("--unfinished only lists: use it with --to, --cwd and --skip-session alone")
+        by = _caller(None)
+        asking = {*(a.skip_session or ()), lead_session_id(by) or ""} - {""}
+        print(takeover.unfinished(a.to or by, frozenset(asking), here, paths()))
+        return 0
     if getattr(a, "ack", None):
         by = a.by or _caller(None)
         if by == "user":
@@ -100,10 +110,10 @@ def cmd_handoff(a) -> int:
     # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
     # shows the handoff too; a tool without that hook is told to read the file)
     if out.get("handoff"):
-        from .. import guardrails, workspace
+        from .. import gitpaths, workspace
         root_can = workspace.canonical(root)
         hpath = Path(out["handoff"])
-        if guardrails._path_stays_inside(hpath, root_can):
+        if gitpaths._path_stays_inside(hpath, root_can):
             out["paste"] = paste_line(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix())
     if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
@@ -211,7 +221,7 @@ def _sessions_readable() -> tuple[str, ...]:
 
 
 def _installed_readable() -> list[str]:
-    from ..runners import find_bin
+    from ..agents import find_bin
     return [a for a in _readable() if find_bin(a)]
 
 
@@ -234,7 +244,7 @@ def cmd_fresh(a) -> int:
     import subprocess
     import sys
     from .. import project
-    from ..runners import bin_argv
+    from ..agents import bin_argv
     root = project.find_root() or learn.cp_root(Path.cwd())
     agent = a.as_ or _caller(None)
     if agent not in leads():
@@ -898,6 +908,8 @@ def register(sub) -> None:
     ho.add_argument("--print", action="store_true", help="with --from-transcript: print the assembled handoff and "
                     "write nothing (no handoff file, no suggested notes, never a model): for the lead taking over a "
                     "stopped session")
+    adv.add_argument("--unfinished", action="store_true", help="read-only: list every piece of work that stopped "
+                    "mid-task in this folder in the last 72 h, with the command to read each")
     adv.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
     adv.add_argument("--skip-session", action="append", metavar="ID",
                      help="with --from-transcript: pass over this session (repeatable): the newest other one is read, "

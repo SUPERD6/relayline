@@ -289,11 +289,13 @@ class TestSilence(Direct):
         self.assertGreaterEqual(len(self.asked()), 3)
 
     def test_a_running_tool_is_not_silence(self):
-        self.assertTrue(self.silent("silent_tool", self.SPENT).ok)
+        reported = self.state / "reported"
+        self.assertTrue(self.silent("silent_tool", self.SPENT, FAKE_FROM_TOOL=str(reported)).ok)
+        self.assertGreater(time.time() - reported.stat().st_mtime, 1)            # told first, then silent for 3 s
         self.assertEqual(self.asked(), [])
 
     def test_a_tool_that_is_done_is_not_running_any_more(self):
-        oc = self.silent("tool_then_silent", self.SPENT)
+        oc = self.silent("tool_then_silent", self.SPENT, FAKE_FROM_TOOL=str(self.state / "reported"))
         self.assertEqual((oc.ok, oc.kind), (False, "quota"), oc.error)
         self.all_gone()
 
@@ -317,7 +319,7 @@ class TestSilence(Direct):
     def test_a_model_name_that_does_not_say_its_quota_is_not_guessed(self):
         with mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py"), "FAKE_AGY_USAGE":
                                           '{"gemini-weekly": [0, "2099-01-01T00:00:00Z"], "3p-weekly": [0, "2099-01-01T00:00:00Z"]}'}), \
-                mock.patch("ccx.runners.ASK_IN_OWN_GROUP", True):
+                mock.patch("ccx.cliparts.ASK_IN_OWN_GROUP", True):
             for name, says in (("gemini-x-high", True), ("gpt-z-low", True), ("default", False), ("auto", False),
                                ("Gemini 3.6 Flash", False), (None, False)):
                 self.assertEqual(bool(acp_client.quota_used_up("antigravity", name, "1.6.2")), says, name)
@@ -349,7 +351,7 @@ class TestRefusedByTheService(Direct):
         for words in ("Too many requests", "Rate limit reached for tokens per minute. Please add a payment method",
                       "Allocated quota exceeded, please increase your quota limit.", "Quota exceeded, retry in 20s", ""):
             with self.subTest(words=words):
-                self.assertTrue(self.told("busy_once", FAKE_WORDS=words).ok)
+                self.assertTrue(self.told("busy_once", FAKE_WORDS=words, FAKE_RATE_LIMIT_S="30").ok)
 
     def test_but_not_for_ever(self):
         oc = self.told("retries")

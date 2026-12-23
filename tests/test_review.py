@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import assessment, review  # noqa: E402
+from ccx import assessment, review, review_task  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 
@@ -102,11 +102,11 @@ class TestReason(unittest.TestCase):
             (p.runs / "r1").mkdir()                                 # a resume of r0: no brief.md of its own
             (p.runs / "r1" / "run.json").write_text(json.dumps({"resumed_from": "r0"}), encoding="utf-8")
             fix = Request(to="codex", brief="An independent review found ...", resume_run="r1", review_round=1)
-            self.assertEqual(review.task_for_review(p, fix), "change x to 2")
+            self.assertEqual(review_task.task_for_review(p, fix), "change x to 2")
             plain = Request(to="codex", brief="follow-up", resume_run="r1")      # not a fix round: its own brief
-            self.assertEqual(review.task_for_review(p, plain), "follow-up")
+            self.assertEqual(review_task.task_for_review(p, plain), "follow-up")
             lost = Request(to="codex", brief="issues", resume_run="gone", review_round=1)
-            self.assertEqual(review.task_for_review(p, lost), "issues")
+            self.assertEqual(review_task.task_for_review(p, lost), "issues")
 
     def test_reviewers_from_routing_data(self):
         import tempfile

@@ -10,7 +10,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import runners  # noqa: E402,F401  (imported first: ccx.agents alone hits an import cycle)
 from ccx.commands.common import lead_identity  # noqa: E402
 from ccx.config import load_config, provider_has_url  # noqa: E402
 from ccx.delegate import _child_env  # noqa: E402

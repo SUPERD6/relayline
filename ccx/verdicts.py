@@ -3,7 +3,6 @@ draws from the evidence (H13) (from delegate.py)."""
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 from . import learn, ledger, oslock
@@ -47,30 +46,10 @@ def _hard_verdict(record: dict) -> bool:
     return bool(v) and not v.get("soft")
 
 
-@contextmanager
-def verdict_lock(p: Paths, run_id: str, *, required=False):
-    """Serialize verdict changes. A busy writer must never be bypassed after a timeout."""
-    if not (p.runs / run_id).is_dir():
-        # Do not create a run folder for a mistyped ID.
-        if required:
-            raise oslock.Unlockable("missing run")
-        raise FileNotFoundError(f"no ccx run {run_id!r} under {p.runs}")
-    try:
-        f = oslock.take(p.runs / run_id / "verdict.lock", 2, lambda: oslock.Unlockable("busy"))
-    except oslock.Unlockable as exc:
-        if required:
-            raise
-        raise ValueError(f"could not lock verdict for {run_id}: {exc}. No verdict written, retry.") from exc
-    try:
-        yield
-    finally:
-        oslock.let_go(f)
-
-
 def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> bool:
     rid = record["run_id"]
     try:
-        with verdict_lock(p, rid, required=True):
+        with ledger.verdict_lock(p, rid, required=True):
             # The sweep may have read its evidence before a person judged or dismissed the run.
             if (p.runs / rid / "run.json").exists() and ledger.load_run(p, rid) != record:
                 return False
@@ -203,7 +182,7 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
 def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") -> dict:
     """The lead's verdict after checking the work. This is the authoritative learning signal; it overrides a
     verdict ccx drew by itself (soft). `reason` (when not ok): unfinished | wrong | overreach | other."""
-    with verdict_lock(p, run_id):
+    with ledger.verdict_lock(p, run_id):
         return verify_locked(p, run_id, ok, note, reason)
 
 
@@ -268,7 +247,7 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
     It leaves the 'waits for you' lists, `--sweep` skips it and routing and splitting never learn from it
     (`ledger.is_eval`). A run the person or the lead already judged keeps that verdict: dismissing it is refused.
     What a run taught routing when it ended (its provisional record) cannot be taken back; the answer says so."""
-    with verdict_lock(p, run_id):
+    with ledger.verdict_lock(p, run_id):
         return _dismiss_locked(p, run_id, note)
 
 

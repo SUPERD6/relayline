@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 from .review_pipeline import LIMIT, SOURCES, canonical, validate
-from .runners import bin_argv
+from .agents import bin_argv
 from .semantic_cli import direct_argv
 
 SCHEMA = {"type": "object", "additionalProperties": False, "properties": {

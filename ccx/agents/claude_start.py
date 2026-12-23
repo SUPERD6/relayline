@@ -30,9 +30,9 @@ _CLAUDE_VERSIONS: dict[tuple[str, ...], str] = {}
 
 
 def _claude_version() -> str:
-    """`claude --version` for the binary this run would start, cached per binary (runners.cli_version caches per
+    """`claude --version` for the binary this run would start, cached per binary (agents.cli_version caches per
     agent name, which goes stale when CCX_CLAUDE_BIN changes within one process)."""
-    from ..runners import bin_argv
+    from . import bin_argv
     try:
         argv = tuple(bin_argv("claude"))
     except FileNotFoundError:

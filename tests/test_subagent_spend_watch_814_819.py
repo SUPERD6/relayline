@@ -40,7 +40,7 @@ class TestSpendWatch(Env):
         return d
 
     def usd(self, model, **u):
-        from ccx.runners import usage_dict
+        from ccx.cliparts import usage_dict
         p = Paths(self.hub)
         return learn.price_usd(p, "claude", model, usage_dict(
             fresh=u.get("fresh", 0), write=u.get("write", 0), cached=u.get("cached", 0), out=u.get("out", 0)))

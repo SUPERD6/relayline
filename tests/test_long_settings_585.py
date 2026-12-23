@@ -9,10 +9,10 @@ from unittest import mock
 
 import pytest
 
-import ccx.runners  # noqa: F401  (import order: runners loads the adapters)
 from ccx.agents.claude import claude_invocation, SETTINGS_INLINE_MAX
 from ccx.credential_guard import protect
-from ccx.runners import Invocation, execute
+from ccx.cliparts import Invocation
+from ccx.runners import execute
 from ccx.delegate import env_failure
 
 FAKES = Path(__file__).parent / "fakes"

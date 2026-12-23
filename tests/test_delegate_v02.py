@@ -7,7 +7,8 @@ import unittest
 
 from test_ccx import ROOT, Env
 
-from ccx.runners import classify, parse_claude
+from ccx.agents.claude import parse_claude
+from ccx.cliparts import classify
 
 CHECKPOINT = ROOT / "skills" / "task-checkpoint" / "scripts" / "checkpoint.py"
 

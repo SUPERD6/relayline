@@ -39,9 +39,6 @@ def test_shipped_read_permissions_deny_git_output():
 
 def test_read_argv_reaches_claude_byte_for_byte(monkeypatch):
     # the backslash count matters (see RULES), and b3_capture normalizes backslashes, so build the argv uncaptured
-    # ccx.agents.claude and ccx.runners import each other: enter through ccx.runners first, as the product code does,
-    # so this test also passes when its file runs alone
-    import ccx.runners  # noqa: F401
     from ccx.agents.claude import claude_invocation
     from ccx.config import Paths, load_config
     from ccx.delegate import claude_slim_flags

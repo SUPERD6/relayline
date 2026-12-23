@@ -1,7 +1,7 @@
 """The session-start line's count of runs that wait for the person, from a small cache in the hub (#1520).
 
 Moved out of ccx/ui.py (#1686) so a session start whose cache is fresh does not import the web UI (http.server,
-email, ssl, the console panels); counting again still goes through `ui.waiting`, imported only then."""
+email, ssl, the console panels); counting again still goes through `needsyou.waiting`, imported only then."""
 from __future__ import annotations
 
 import json
@@ -49,8 +49,8 @@ def recount(p: Paths, write=None) -> tuple[int, float]:
     if write is None:
         from .tailread import write_json as write
     ledger = book(p)              # before counting: a change while it counts is seen by the next start
-    from . import ui              # only to count again: the cache answered every other start
-    n = ui.waiting(p)
+    from . import needsyou        # only to count again: the cache answered every other start
+    n = needsyou.waiting(p)
     at = time.time()
     write(p.state / FILE, {"n": n, "at": at, "ledger": ledger})
     return n, at

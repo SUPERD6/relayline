@@ -30,10 +30,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import tailread
+from . import tailread, zstdlines
+from .agents.dsh import _dsh_sessions
 from .memory import log_lines
-from .runners import which
-from .transcript import _plan_update, _user_text, redact
+from .transcript import _EDIT_TOOLS, _plan_update, _user_text, redact
 
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
 NEWEST_ASK = 3000                # the person's latest request, kept nearly whole
@@ -71,7 +71,8 @@ _LEAD_ONLY = re.compile(
 # stop or comma (no space needed), a newline. Zero-width, so the kept clauses join back exactly as written.
 _CLAUSE = re.compile(r"(?<=[.!?;:])(?=\s|$|[A-Z])|(?<=[。！？；：，])|(?<=\n)")
 _CLAUSE_END = " \t\n.!?;:。！？；：，"
-_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")
+
+
 _INJECTED_PREFIX = ("[ccx board", "[ccx sub-task", "[ccx follow-up", "[ccx shared work context")
 
 
@@ -303,32 +304,11 @@ class Counted(list):
     unreadable_frames = 0
 
 
-def _node() -> tuple[list[str], dict] | None:
-    """A Node with zlib zstd: $CCX_NODE, `node` on PATH, or the Electron that ships dsh (its launcher names it)."""
-    override = os.environ.get("CCX_NODE")
-    if override:
-        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
-            override = which(override)        # a bare name: PATH decides, never the current directory (#727)
-        return ([override], {}) if override else None
-    node = which("node")
-    if node:
-        return [node], {}
-    from .runners import find_bin
-    launcher = find_bin("dsh")
-    if launcher and Path(launcher).suffix.lower() == ".cmd" and Path(launcher).exists():
-        m = re.search(r'"%~dp0([^"]+\.exe)"', Path(launcher).read_text(encoding="utf-8", errors="replace"))
-        if m:
-            exe = (Path(launcher).parent / m.group(1)).resolve()
-            if exe.exists():
-                return [str(exe)], {"ELECTRON_RUN_AS_NODE": "1"}
-    return None
-
-
 def dsh_lines(path: Path) -> list[str] | None:
     """The session's JSON lines, or None when no Node can decode zstd here. The result is a `Counted` list: the lines of
     every frame that decoded, and `.unreadable_frames` for the damaged stretches
     (frames or a cut-off tail, in a row counted once) that did not."""
-    node = _node()
+    node = zstdlines._node()
     if not node:
         return None
     argv, env = node
@@ -343,29 +323,6 @@ def dsh_lines(path: Path) -> list[str] | None:
     m = re.search(rb"ccx-bad-frames (\d+)", r.stderr or b"")
     out.unreadable_frames = int(m.group(1)) if m else 0
     return out
-
-
-def dsh_home() -> Path:
-    return Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh")
-
-
-def _flat(s: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", s.lower())
-
-
-def _long(p: Path) -> Path:
-    """Windows: dsh's folder names repeat the whole project path, so its files pass the 260-character limit."""
-    s = str(p.resolve())
-    return Path("\\\\?\\" + s) if os.name == "nt" and not s.startswith("\\\\") else p
-
-
-def _dsh_sessions(root: Path) -> list[Path]:
-    """dsh keeps a folder per working directory (its path with separators turned into '-'), newest first."""
-    base = _long(dsh_home() / "sessions")
-    want = _flat(str(root.resolve()))
-    dirs = [d for d in base.iterdir() if d.is_dir() and _flat(d.name) == want] if base.exists() else []
-    files = [f for d in dirs for f in d.glob("*/session.v4.jsonl.zstd")]
-    return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
 
 # ------------------------------------------------------------------ one tool's reader, named by its adapter

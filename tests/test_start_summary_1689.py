@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ability, hooktimeout, oslock, start_summary as ss, startup_maintenance, ui, waitcount  # noqa: E402
+from ccx import ability, hooktimeout, needsyou, oslock, start_summary as ss, startup_maintenance, waitcount  # noqa: E402
 from ccx.commands.memory import cmd_mem  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -101,7 +101,7 @@ class TestTheHook(Base):
         s = ss.load(self.p)
         self.assertNotIn("waiting", s)               # one place for that number: its cache
         self.assertEqual(s["projects"]["n"], 0)
-        self.assertEqual(waitcount.cached(self.p, 60)[0], ui.waiting(self.p))
+        self.assertEqual(waitcount.cached(self.p, 60)[0], needsyou.waiting(self.p))
         self.assertFalse(ss.busy(self.p))
 
     def test_main_s_new_upkeep_moves_with_it_and_stays_out_of_the_hook(self):
@@ -134,7 +134,7 @@ class TestTheHook(Base):
         at = time.time() - 120
         self.cache(3, at)
         with mock.patch.object(ss, "schedule", return_value=True), \
-             mock.patch.object(ui, "waiting", side_effect=AssertionError("counted at start")):
+             mock.patch.object(needsyou, "waiting", side_effect=AssertionError("counted at start")):
             out = self.start()
         self.assertIn("3 delegated piece(s) wait for you", out)
         self.assertIn("counted " + ss.clock(at), out)
@@ -146,7 +146,7 @@ class TestTheHook(Base):
                     os.environ["CCX_NO_START_SUMMARY"] = "1"
                 self.cache(3, time.time() - waitcount.WAITING_TTL_S - 5)    # the process did not refresh it
                 with mock.patch.object(ss, "schedule", return_value=True), \
-                     mock.patch.object(ui, "waiting", return_value=6) as counted:
+                     mock.patch.object(needsyou, "waiting", return_value=6) as counted:
                     out = self.start(peek=True)
                 counted.assert_called_once()
                 self.assertIn("6 delegated piece(s)", out)
@@ -156,7 +156,7 @@ class TestTheHook(Base):
         time.sleep(0.05)
         (self.p.runs / "r998").mkdir()               # a run just started: running, not counted (#1520's key)
         with mock.patch.object(ss, "schedule", return_value=True), \
-             mock.patch.object(ui, "waiting", side_effect=AssertionError("counted at start")):
+             mock.patch.object(needsyou, "waiting", side_effect=AssertionError("counted at start")):
             self.assertIn("3 delegated piece(s)", self.start())
 
     def test_a_changed_ledger_is_counted_on_the_spot(self):
@@ -165,7 +165,7 @@ class TestTheHook(Base):
         with open(self.p.ledger, "a", encoding="utf-8") as f:      # a run ended or was judged since
             f.write(json.dumps({"run_id": "r999", "to": "codex", "ts": time.time()}) + "\n")
         with mock.patch.object(ss, "schedule", return_value=True), \
-             mock.patch.object(ui, "waiting", return_value=7) as counted:
+             mock.patch.object(needsyou, "waiting", return_value=7) as counted:
             out = self.start()
         counted.assert_called_once()
         self.assertIn("7 delegated piece(s)", out)
@@ -303,7 +303,7 @@ class TestTheProcess(Base):
 
     def test_a_failing_step_is_recorded_for_doctor_and_the_rest_still_written(self):
         with mock.patch("ccx.delegate.soft_verdicts", side_effect=RuntimeError("fixture")), \
-             mock.patch.object(ui, "waiting", side_effect=RuntimeError("fixture")):
+             mock.patch.object(needsyou, "waiting", side_effect=RuntimeError("fixture")):
             self.assertEqual(ss.main([str(self.hub)]), 0)
         self.assertIn("projects", ss.load(self.p))
         self.assertIsNone(waitcount.cached(self.p, 3600))
@@ -384,7 +384,7 @@ class TestTheProcess(Base):
         self.assertEqual(argv[1:3], ["-c", ss.BOOT])
         s = ss.load(self.p)
         self.assertIn("projects", s)
-        self.assertEqual(waitcount.cached(self.p, 60)[0], ui.waiting(self.p))
+        self.assertEqual(waitcount.cached(self.p, 60)[0], needsyou.waiting(self.p))
         self.assertTrue(startup_maintenance.stamp_file(self.p).exists())      # it did the upkeep
         self.assertIsNone(ss.late(self.p, s))
         self.assertEqual(self.errors(), set())
@@ -394,7 +394,7 @@ class TestTheProcess(Base):
         argv = self.scheduled(True)
         self.assertEqual(argv[-1], "--counts-only")
         self.assertIn("projects", ss.load(self.p))
-        self.assertEqual(waitcount.cached(self.p, 60)[0], ui.waiting(self.p))
+        self.assertEqual(waitcount.cached(self.p, 60)[0], needsyou.waiting(self.p))
         self.assertFalse(startup_maintenance.stamp_file(self.p).exists())     # the hook did it, not this one
         self.assertEqual(self.errors(), set())
 
@@ -493,7 +493,7 @@ class TestCounts(Base):
 
     def test_a_bad_waiting_cache_is_counted_again(self):
         for c in ({"n": "3"}, {"n": -1}, {"n": True}, {"n": 3, "at": time.time() + 3600}, {"n": 3, "ledger": [1, 0]}):
-            with self.subTest(c=c), mock.patch.object(ui, "waiting", return_value=5):
+            with self.subTest(c=c), mock.patch.object(needsyou, "waiting", return_value=5):
                 (self.p.state / waitcount.FILE).write_text(
                     json.dumps({"at": time.time(), "ledger": waitcount.book(self.p), **c}), encoding="utf-8")
                 self.assertEqual(waitcount.waiting_count(self.p)[0], 5)

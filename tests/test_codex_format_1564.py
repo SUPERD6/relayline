@@ -15,7 +15,7 @@ import pytest
 from test_ccx import Env
 
 from ccx import actual_model, context, delegate, learn, leadcost, ledger, quota, recover, relay_usage, reqstats
-from ccx import rolloutcache, trial, ui, usage
+from ccx import quotaview, rolloutcache, trial, ui, usage
 from ccx.agents.codex import parse_codex
 from ccx.config import Paths, codex_home, paths
 
@@ -233,6 +233,15 @@ def test_older_logs_with_per_request_numbers_only_still_count():
     assert sum(e["usage"]["output_tokens"] for e in events) == 30 and unread == []
     f = session(meta(), turn(), last(times(1)), last(FORMS["output renamed"]))
     assert read()[1] == [f.name]
+
+
+def test_a_turn_folder_that_cannot_be_read_is_none():
+    from ccx.agents import codex_log
+    assert codex_log.turn_folder({"type": "turn_context", "payload": {"cwd": "/w"}}) == "/w"
+    for entry in ({"type": "turn_context", "payload": {"cwd": ["/w"]}}, {"type": "turn_context", "payload": {}},
+                  {"type": "turn_context", "payload": None}, {"type": "turn_context"},
+                  {"type": "session_meta", "payload": {"cwd": "/w"}}):
+        assert codex_log.turn_folder(entry) is None, entry
 
 
 def test_a_model_that_cannot_be_read_is_unknown():
@@ -489,7 +498,7 @@ def test_quota_that_cannot_be_read_is_counted_as_damaged(limits):
     assert [r["used"] for r in quota.codex_readings(p=Paths(paths().hub), _source=source)] == [0.12]
     assert source.bad_lines == 1
     rd = ui.Reader(paths())
-    assert len(ui._codex_rates(rd)) == 1 and rd.codex_source["bad_lines"] == 1
+    assert len(quotaview._codex_rates(rd)) == 1 and rd.codex_source["bad_lines"] == 1
 
 
 def test_a_plan_without_quota_windows_is_not_damaged():

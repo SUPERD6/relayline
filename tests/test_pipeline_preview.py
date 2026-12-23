@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import agents, pipeline, runners  # noqa: E402
+from ccx import agents, pipeline  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from test_ways import WayEnv  # noqa: E402
 
@@ -29,7 +29,7 @@ def repo(tmp_path):
 def have(monkeypatch):
     """Which agent CLIs this "machine" has; codex, claude and gemini unless a test says otherwise."""
     def set_(*names):
-        monkeypatch.setattr(runners, "find_bin", lambda a: f"/fake/{a}" if a in names else None)
+        monkeypatch.setattr(agents, "find_bin", lambda a: f"/fake/{a}" if a in names else None)
     set_(*ALL)
     return set_
 

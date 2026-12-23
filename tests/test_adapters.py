@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from test_ccx import FAKES, Env
 
-from ccx.runners import parse_gemini
+from ccx.agents.gemini import parse_gemini
 
 
 class AdapterEnv(Env):

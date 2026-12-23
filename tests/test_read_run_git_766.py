@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-import ccx.runners  # noqa: F401  (ccx.agents.claude and ccx.runners import each other: enter as the product does)
 from ccx import git_pending
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")

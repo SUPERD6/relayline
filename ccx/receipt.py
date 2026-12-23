@@ -3,6 +3,7 @@ the text a person reads at a terminal (`human_summary`). Made from the run recor
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap
 from .assessment import assess, exit_ok
@@ -12,6 +13,9 @@ from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .stop import stop_check_state, stopped_hint
 from .workspace import worktree_repo
+
+if TYPE_CHECKING:
+    from .request import Request
 
 
 # attempts that did no work and were replaced by another rung: capacity, quota, a model this account lacks
@@ -35,6 +39,18 @@ def _spent(record: dict) -> float:
     """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
     (#1140, #1153)."""
     return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
+
+
+def _capped(req: Request, record: dict, before: str) -> bool:
+    """P0-15 --max-usd, #1616 --max-tokens: the chain has spent its cap, so `before` (the next attempt, the review, the fix round) does
+    not start; record["max_usd"] says so. Called only where that step would really start (the review: in review_run,
+    once it decided to review). This is the check between steps; a running attempt is stopped by ccx/livecap.py
+    where its usage can be read. So the chain can end over the cap by one review with its reviewers, or by an attempt whose
+    usage is known only at its end. API-equivalent $ (ae_usd), as the receipt's."""
+    hit = livecap.reached(req, record, _spent(record), _tokens(record)["tokens"])
+    if hit:
+        record["max_usd"] = {**hit, "stopped_before": before}
+    return bool(hit)
 
 
 def _tokens(record: dict) -> dict:

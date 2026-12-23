@@ -20,10 +20,11 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from .runners import git_exe
 from .config import loads_deep_safe
+from .osproc import git_exe
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
+_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 _SECRET = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
     r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{6,}"
@@ -31,6 +32,10 @@ _SECRET = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*))")
+_ADDED_BLOCKS = re.compile(
+    r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
+    re.S | re.I,
+)
 _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instructions>", "<permissions",
              "<command-name>", "<local-command", "<system-reminder>", "Caveat:")
 
@@ -345,7 +350,14 @@ def claude_session_file(session: str, home: Path | None = None) -> Path | None:
     hits = list(base.glob(f"*/{session}.jsonl"))
     if not hits and long_path(base, 260) != base:      # a session in a long-named folder: only seen with the prefix
         hits = list(long_path(base, 260).glob(f"*/{session}.jsonl"))
-    return hits[0] if hits else None
+    return max(hits, key=_written) if hits else None          # one id in two folders: the one still written to
+
+
+def _written(f: Path) -> float:
+    try:
+        return f.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _resolved(cwd) -> str:
@@ -468,7 +480,8 @@ def find_claude_session(root: Path, exclude: set[str], session: str | None = Non
     for f in cands:
         if (session and f.stem == session) or (not session and f.stem not in exclude):
             return f
-    return None
+    # a session named by its id may have been opened in another folder (one further up, a project below)
+    return claude_session_file(session, home) if session and re.fullmatch(r"[A-Za-z0-9_-]+", session) else None
 
 
 def _git(root: Path, *args: str) -> str:
@@ -540,6 +553,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     """`continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
     continue took its work from (#1694); `read` False = that session's file could not be read here."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
+    while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
+        users.pop()                               # tried again and again at a full limit: once says it (#1790)
     at = goal_of(users)
     if continued_from and continued_from[2]:
         tool, sid, was, _ = continued_from

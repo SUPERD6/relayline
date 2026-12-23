@@ -262,7 +262,7 @@ Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
 
 The home page's **Today** line keeps the weekly totals and adds recorded delegation spend in API-equivalent
 dollars (plus quota units in `[billing] mode = "subscription"`), each vendor's quota use, and the count from
-`ui.waiting()` (cached in the page's Reader until the ledger or recent run files change). Links open today's
+`needsyou.waiting()` (cached in the page's Reader until the ledger or recent run files change). Links open today's
 token view with **all projects** selected, quota details and the waiting-work overview. Totals cover all
 projects by the run's local start date, including its review; they exclude lead conversations, tests and
 evaluations and do not split a run across midnight.
@@ -943,19 +943,29 @@ check with `python scripts/benchmark_hook_report.py`; see [the results](research
 **The other tool stopped mid-task: the next one is told (experimental, #1201).** When Codex stops halfway through
 a task in a folder (usage limit, an error, a crash, a closed window) and the person opens Claude Code in the same
 folder, or the other way round, the session-start hook says so once, without the person naming ccx. It reads only the
-end of the other tool's newest main session file for this workspace (Codex `sessions/` from the last 30 days by start
+end of the other tool's main session files for this workspace, newest first and at most 12 of them (Codex `sessions/` from the last 30 days by start
 date; Claude Code `projects/<folder>/`; Antigravity's `brain/<conversation>/.system_generated/logs/transcript.jsonl`,
 found through its summary index, which says which folder a conversation belongs to (#1220, written from record shapes,
-not yet seen on a real stop); never a ccx-run or other delegated session; not when this tool was started by the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
-main checkout of a worktree, another worktree, a repository further up, or the home folder; a session counts only
-when it began in exactly one of those folders (its recorded `cwd`). The deciding part at
-most 1 s and 16 MB, no model, no network; when that time (or the hook's own limit) runs out first, it says so in
-one line with the read-only `ccx handoff --from-transcript ... --print` commands to look, each ready to run, rather than nothing (#1741); for this tool's own earlier conversation the command adds `--skip-session <this conversation>`, so it reads that one and not the conversation just started. It speaks only when that session's last turn changed files or ran
+not yet seen on a real stop); never a session ccx or a headless run started, told by ccx's own prompt header or the `entrypoint` Claude Code writes, not by how its first message reads, #1790; not when this tool was started by the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
+main checkout of a worktree, another worktree, a repository further up, or the home folder. A session counts when it
+began in exactly one of those folders (its recorded `cwd`), or when it was opened in a folder further up (as far as the
+home folder) and its unfinished turn last worked in this workspace: the folder it stood in when it stopped, or, when
+that is still the folder it was opened in or one outside it, where the files it changed are (#1790). When the new tool is opened in that
+folder further up as well, the notice names the project (its folder all the way, not only the first one on the way there); conversations opened in a project below are not looked for from there. The deciding part at
+most 1 s, no model, no network (one search back in a file reads at most 16 MB); when that time (or the hook's own limit) runs out first, it says so (after a stop it did find, if any) in
+one line with the read-only `ccx handoff --from-transcript ... --print` commands to look, each ready to run, rather than nothing (#1741); for this tool's own earlier conversation the command adds `--skip-session <this conversation>`, so it reads that one and not the conversation just started. It speaks only when a session's last turn changed files or ran
 commands (Codex reads files by running commands, so a Codex turn that read files counts) and then ended on a
 usage limit or an error ("stopped mid-task": read, check `git status` / `git diff`, continue when the person says
 continue), or has no finish mark at all ("crashed, closed, or still running": read only, and ask whether that session
 is stopped before changing files; a full usage window is said, but without a finish mark it is never taken as
-stopped). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting on the
+stopped). Requests after that turn which did no work of their own (the limit hit again at once) do not hide it, unless one was
+answered or stopped by the person (#1790; in Codex, where a stop by the person looks like a closed window, the notice asks). Two such stops are listed in a line each and the person picks; when more were seen, or older ones not looked at, the notice says so and gives
+`ccx handoff --unfinished` (read-only, marks nothing), which lists all of the last 72 hours; the rest also come at the next start. The two places go to
+the newest that stopped at work here; of several that stopped within minutes of each other, the one that stood in this very folder comes first.
+An older one with no finish mark, and one opened here whose commands, reads and changed files were all somewhere else (the notice then names that place; the temp folder does not count), get a place only when no other needs it. When a
+newer conversation exists here, the notice says that it may have gone on with the work. An older conversation with no finish mark counts only
+once quiet for 30 minutes. A finished turn, a turn the person stopped (Esc / Ctrl+C; Codex writes a closed window the same way, so
+there the notice says it cannot tell and asks), one waiting on the
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
@@ -963,9 +973,8 @@ git state; writes nothing, never starts a model; when that session's first messa
 session it continued, #1694). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
 id in the hook's input, so a run without one (by hand) looks only at other tools; its own unfinished turn counts
 only once its file was not written for 2 minutes (it may be another window still working), and the notice says it may
-be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told, and since each tool's
-newest conversation is the one looked at, the crashed one is not offered later either; a stop on a usage limit or an
-error is offered at once. Shown once per stopped turn, only when a conversation starts
+be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told; a later start is, once the
+crashed one is quiet for 30 minutes. A stop on a usage limit or an error is offered at once. Shown once per stopped turn, only when a conversation starts
 (not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
 `any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent ccx started never sees it (a CLI started by hand inside a session is not one). This passes the person's words from one vendor's session to the other's model; switch it

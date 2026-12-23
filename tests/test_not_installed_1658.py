@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import runners
+from ccx import agents
 from test_adapters import AdapterEnv
 
 GEMINI = ("run", "--from", "claude", "--to", "gemini", "--tier", "T2", "--mode", "read")
@@ -136,10 +136,10 @@ class TestNotInstalled(AdapterEnv):
 
 def test_one_sentence_for_every_caller(monkeypatch):
     monkeypatch.delenv("CCX_GEMINI_BIN", raising=False)
-    monkeypatch.setattr(runners, "path_bin", lambda agent: None)
-    said = runners.missing("gemini")
+    monkeypatch.setattr(agents, "path_bin", lambda agent: None)
+    said = agents.missing("gemini")
     with pytest.raises(FileNotFoundError) as e:
-        runners.bin_argv("gemini")
+        agents.bin_argv("gemini")
     assert said == str(e.value) and "CCX_GEMINI_BIN" in said
     monkeypatch.setenv("CCX_GEMINI_BIN", sys.executable)
-    assert runners.missing("gemini") is None
+    assert agents.missing("gemini") is None

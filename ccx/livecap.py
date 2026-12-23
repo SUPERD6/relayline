@@ -1,4 +1,5 @@
-"""`--max-usd` and `--max-tokens` while a sub-agent works (#1616): what the attempt in flight has used so far, and whether the cap is reached.
+"""`--max-usd` and `--max-tokens` while a sub-agent works (#1616): is the cap reached with what the attempt in flight has
+used so far (read back by `recover.so_far`)?
 
 Every request a CLI finished is counted; the one it is waiting for is not, so a run can end one request over its cap.
 Where a CLI's usage can be read before its end is said by its adapter (`usage_live`). For one that reports only at the end
@@ -33,36 +34,6 @@ def over(cli: str, stdout: str) -> bool:
     """Has it done its work and is only slow to go?"""
     from .agents import get
     return bool(get(cli).ended and get(cli).ended(stdout))
-
-
-def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, before: dict | None = None,
-           home: Path | None = None, kids: dict | None = None) -> list[tuple]:
-    """What this attempt's finished requests used, as (model or None for the attempt's own, usage, the usage of each
-    request or None); [] when nothing can be read yet. `kids`: Codex's own sub-agents counted so far; None when the
-    attempt may have none, of either CLI (their files are then not looked for)."""
-    from .agents import get
-    from .recover import partial_usage, stream_floor
-    # nothing left to stop. Not taken from the parsed result: what a CLI at work says can hold JSON that looks like one
-    if over(cli, stdout):
-        return []
-    if get(cli).usage_live == "stream":
-        got = get(cli).parse(stdout, "", 0, None)
-        # a resumed conversation's result counts it from its start: what this process used is `own_usage` (#1691)
-        usage = got.usage if got.own_usage is None else got.own_usage
-        return [(None, usage, None)] if usage else []
-    by_request = getattr(sessions.of(cli), "by_request", None)
-    if by_request and session:
-        usage, requests = by_request(session, cwd, since, home)
-        own = [(None, usage, requests)] if any(usage.values()) else []
-    else:
-        usage = partial_usage(cli, session, stdout, cwd, since=since, before=before, home=home)[0]
-        own = [(None, usage, None)] if usage else []
-    if not own:                                   # no transcript (an ephemeral run): what its stream surely shows, its
-        floor = stream_floor(cli, stdout)         # sub-agents' requests possibly among it
-        if floor and get(cli).turns_after_result and before is None:      # with its first turn's, as on the receipt
-            floor = at_least(get(cli).parse(stdout, "", 0, None).usage, floor)
-        return [(None, floor, None)] if floor else []
-    return own + (children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
 
 
 def at_least(usage: dict | None, floor: dict) -> dict:

@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import Env  # noqa: E402
 from ccx import prompts, user_words  # noqa: E402
+from ccx.agents import sessions_claude  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 
 
@@ -177,7 +178,7 @@ def test_only_explicit_exclusions_change_words(tmp_path):
     assert clean == " Keep <api>f(x, y)</api> exactly.\n\n[redacted] "
     f = tmp_path / "session.jsonl"
     f.write_text(json.dumps(user("<system-reminder>hook</system-reminder>Keep this sentence.\n")), encoding="utf-8")
-    assert user_words.latest_claude(f) == "Keep this sentence.\n"
+    assert sessions_claude._latest_user(f) == "Keep this sentence.\n"
 
 
 def test_no_source_for_other_lead(tmp_path):

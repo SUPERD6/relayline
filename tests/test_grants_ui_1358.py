@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, personcheck, ui
+from ccx import cli, config, pagebuttons, personcheck, settings, ui
 from ccx import queue as wq
 from ccx.config import Paths
 from test_ccx import Env
@@ -75,7 +75,7 @@ class TestPersonCheckStatus(Env):
 class TestKinds(Env):
     def test_each_effect_point_has_its_kind(self):
         for argv, kind in KINDS.items():
-            self.assertEqual(ui.person_kind(list(argv)), kind, argv)
+            self.assertEqual(pagebuttons.person_kind(list(argv)), kind, argv)
 
     def test_kinds_are_the_guards_own(self):
         from ccx import grants
@@ -83,8 +83,8 @@ class TestKinds(Env):
             self.assertEqual(grants.NEEDS[kind], "verified", kind)
 
     def test_buttons_carry_their_kind_on_and_off(self):
-        self.assertEqual(ui._btn("b", ["ccx", "q", "accept", "q1"])["person"], "merge")
-        self.assertIsNone(ui._btn("b", ["ccx", "stop", "r1"])["person"])
+        self.assertEqual(pagebuttons._btn("b", ["ccx", "q", "accept", "q1"])["person"], "merge")
+        self.assertIsNone(pagebuttons._btn("b", ["ccx", "stop", "r1"])["person"])
 
 
 class Server(Env):
@@ -95,7 +95,7 @@ class Server(Env):
         self.p = Paths(self.hub)
         (self.work / ".git").mkdir()
         put_run(self.hub, "r1", self.work)
-        self.srv = ui.UI(self.p, idle_s=30, workbench=self.workbench)
+        self.srv = ui.UI(self.p, idle_s=30, workbench=self.workbench, parse=cli.parse)
         self.t = threading.Thread(target=self.srv.serve, daemon=True)
         self.t.start()
 
@@ -105,11 +105,11 @@ class Server(Env):
         super().tearDown()
 
     def agent_mode(self, on: bool):
-        config.set_setting(self.p, "ui.agent_friendly", "on" if on else "off")
+        settings.set_setting(self.p, "ui.agent_friendly", "on" if on else "off")
 
     def offer(self, argv):
         """find_button answers this one button, whatever the page asks for."""
-        b = ui._btn("b_x", argv)
+        b = pagebuttons._btn("b_x", argv)
         return mock.patch.object(ui.UI, "find_button", lambda self, want: b)
 
 
@@ -284,8 +284,8 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
     wq.update(root, "q1", status="unverified", run="queued", worktree=True)
     wq.set_budget(root, 10)
     machine_six(root)
-    config.set_setting(server.p, "ui.lang", lang)
-    config.set_setting(server.p, "ui.agent_friendly", "on")
+    settings.set_setting(server.p, "ui.lang", lang)
+    settings.set_setting(server.p, "ui.agent_friendly", "on")
     table = agent_words()[lang]
     # Keep the real gate, handler, preview and nonce. Record every attempt to cross the process boundary.
     execute = mock.Mock(return_value={"ok": True, "exit": 0})
@@ -361,15 +361,15 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
 
 class TestReviewRound1(Server):
     def test_every_runnable_button_is_classified(self):
-        self.assertEqual(set(ui.PERSON_KINDS), set(ui.RUNS))
-        for key, kind in ui.PERSON_KINDS.items():
+        self.assertEqual(set(pagebuttons.PERSON_KINDS), set(pagebuttons.RUNS))
+        for key, kind in pagebuttons.PERSON_KINDS.items():
             self.assertTrue(kind is None or kind in ("verify", "accept", "merge", "undo", "spend"), key)
-        self.assertEqual({k for k, v in ui.PERSON_KINDS.items() if v is None},
+        self.assertEqual({k for k, v in pagebuttons.PERSON_KINDS.items() if v is None},
                          {("stop",), ("handoff",), ("q", "budget")})
 
     def test_an_unclassified_runnable_button_needs_a_person(self):
-        with mock.patch.dict(ui.RUNS, {("brandnew",): "record"}):
-            self.assertEqual(ui.person_kind(["ccx", "brandnew", "x"]), "spend")
+        with mock.patch.dict(pagebuttons.RUNS, {("brandnew",): "record"}):
+            self.assertEqual(pagebuttons.person_kind(["ccx", "brandnew", "x"]), "spend")
 
     def test_budget_nonce_from_before_the_switch_runs_lower_only(self):
         calls = []
@@ -404,7 +404,7 @@ class TestReviewRound1(Server):
 
     def test_turning_on_when_on_writes_nothing(self):
         self.agent_mode(True)
-        with mock.patch.object(config, "set_setting", side_effect=AssertionError("no rewrite")):
+        with mock.patch.object(settings, "set_setting", side_effect=AssertionError("no rewrite")):
             self.assertEqual(post(self.srv, "/api/agent-friendly", {"enabled": True})[0], 200)
 
 
@@ -413,14 +413,14 @@ class TestAtomicSettings(Env):
         import os
         from pathlib import Path
         p = Paths(self.hub)
-        config.set_setting(p, "ui.agent_friendly", "on")
+        settings.set_setting(p, "ui.agent_friendly", "on")
         seen = []
         real = os.replace
         def spy(src, dst):
             seen.append(Path(dst).read_text(encoding="utf-8"))      # the old file is whole until the swap
             return real(src, dst)
-        with mock.patch.object(config.os, "replace", side_effect=spy):
-            config.set_setting(p, "ui.lang", "zh")
+        with mock.patch.object(settings.os, "replace", side_effect=spy):
+            settings.set_setting(p, "ui.lang", "zh")
         self.assertEqual(len(seen), 1)
         self.assertIn("agent_friendly = true", seen[0])
         cfg = config.load_config(p)
@@ -456,16 +456,16 @@ class TestSettingsWriteEdges(Env):
     def setUp(self):
         super().setUp()
         self.p = Paths(self.hub)
-        config.set_setting(self.p, "ui.agent_friendly", "on")
+        settings.set_setting(self.p, "ui.agent_friendly", "on")
         self.before = self.p.settings.read_text(encoding="utf-8")
 
     def leftovers(self):
         return [x.name for x in self.p.settings.parent.iterdir() if x.name.startswith(self.p.settings.name + ".")]
 
     def test_a_failed_replace_leaves_the_old_file_and_no_temp(self):
-        with mock.patch.object(config.os, "replace", side_effect=OSError("no")):
+        with mock.patch.object(settings.os, "replace", side_effect=OSError("no")):
             with self.assertRaises(OSError):
-                config.set_setting(self.p, "ui.lang", "zh")
+                settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(self.p.settings.read_text(encoding="utf-8"), self.before)
         self.assertEqual(self.leftovers(), [])
 
@@ -477,22 +477,22 @@ class TestSettingsWriteEdges(Env):
             if len(tries) <= 2:
                 raise PermissionError("in use")
             return real(src, dst)
-        with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
-                mock.patch.object(config.os, "replace", side_effect=busy_twice):
-            config.set_setting(self.p, "ui.lang", "zh")
+        with mock.patch.object(settings.os, "name", "nt"), mock.patch.object(settings.time, "sleep"), \
+                mock.patch.object(settings.os, "replace", side_effect=busy_twice):
+            settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(len(tries), 3)
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
-        with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
-                mock.patch.object(config.os, "replace", side_effect=PermissionError("in use")):
+        with mock.patch.object(settings.os, "name", "nt"), mock.patch.object(settings.time, "sleep"), \
+                mock.patch.object(settings.os, "replace", side_effect=PermissionError("in use")):
             with self.assertRaises(PermissionError):
-                config.set_setting(self.p, "ui.lang", "en")
+                settings.set_setting(self.p, "ui.lang", "en")
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
         self.assertEqual(self.leftovers(), [])
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
     def test_the_file_mode_is_kept(self):
         os.chmod(self.p.settings, 0o644)
-        config.set_setting(self.p, "ui.lang", "zh")
+        settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(os.stat(self.p.settings).st_mode & 0o777, 0o644)
 
     @pytest.mark.skipif(os.name == "nt", reason="file symlinks need privileges on Windows")
@@ -500,7 +500,7 @@ class TestSettingsWriteEdges(Env):
         real = self.p.settings.parent / "elsewhere.toml"
         os.replace(self.p.settings, real)
         os.symlink(real, self.p.settings)
-        config.set_setting(self.p, "ui.lang", "zh")
+        settings.set_setting(self.p, "ui.lang", "zh")
         self.assertTrue(self.p.settings.is_symlink())
         self.assertIn('lang = "zh"', real.read_text(encoding="utf-8"))
 

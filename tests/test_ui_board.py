@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import ledger, ui  # noqa: E402
+from ccx import ledger, pagebuttons, ui  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -37,13 +37,13 @@ class TestButtons(Env):
                 ["ccx", "run", "--mode", "write", "--cwd", ".", "do it"], ["ccx", "q", "done", "q1", "--ok", "1"],
                 ["ccx", "q", "budget", "{usd}", "--cwd", "."], ["ccx", "q", "--cwd", ".", "resume"]]
         for argv in runs:
-            self.assertIsNotNone(ui._op(argv), argv)
-        self.assertEqual(ui._op(["ccx", "resume", "r1"]), "spend")
-        self.assertEqual(ui._op(["ccx", "verify", "r1", "--ok", "1"]), "record")
+            self.assertIsNotNone(pagebuttons._op(argv), argv)
+        self.assertEqual(pagebuttons._op(["ccx", "resume", "r1"]), "spend")
+        self.assertEqual(pagebuttons._op(["ccx", "verify", "r1", "--ok", "1"]), "record")
         for argv in (["ccx", "show", "r1"], ["ccx", "config", "set", "x", "y"], ["ccx", "sync", "--apply"],
                      ["git", "diff"], ["codex", "login"], ["ccx", "q", "add", "x"], ["ccx", "q", "--cwd", ".", "add"],
                      ["ccx"], []):
-            self.assertIsNone(ui._op(argv), argv)
+            self.assertIsNone(pagebuttons._op(argv), argv)
         with self.assertRaises(ValueError):                       # the last guard, whoever calls it
             ui.execute(self.p, ["ccx", "sync", "--apply"], background=False)
 

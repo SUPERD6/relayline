@@ -98,4 +98,4 @@ SOFTWARE.
 
 | what was borrowed | claw-orchestrator file | ccx file | copied or idea only |
 | --- | --- | --- | --- |
-| Which sentences each vendor's CLI uses when an account is out of allowance, which limits are not the account's, and that agy gives the reset as a span | `src/usage-limit.ts` | `ccx/runners.py`, `ccx/quota_signals.py` | list of vendor wordings, ccx's own matching |
+| Which sentences each vendor's CLI uses when an account is out of allowance, which limits are not the account's, and that agy gives the reset as a span | `src/usage-limit.ts` | `ccx/cliparts.py`, `ccx/quota_signals.py` | list of vendor wordings, ccx's own matching |
