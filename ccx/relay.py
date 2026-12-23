@@ -11,7 +11,7 @@ import time
 import uuid
 
 from .config import load_config, paths, relay_enabled
-from . import allowlist, childenv, quota_signals, relay_state as state
+from . import allowlist, childenv, lang, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
 from .runners import kill_tree, without_launcher_vars
@@ -252,7 +252,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out["writer_check"] = writer_check
     from . import repofiles
     if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
-        raise ValueError(held)
+        raise ValueError(repofiles.for_the_person(target, cwd, held, lang.of_task(cfg, prompt)) or held.why)
     if line := repofiles.notice(target, cwd):
         out["repo_settings_note"] = [line]
     repo_before = repofiles.before(cwd)
