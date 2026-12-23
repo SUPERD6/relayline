@@ -108,6 +108,9 @@ def test_what_python_was_given_ends_inside_a_quote(line, raw, args, want):
     ([f'{C}  /S /D /c" ccx now "', C], "now ", ["now"], ["now"]), ([f'{C} /c "ccx now"', f'{C} /c "x"\r\n'], "now", ["now"], ["now"]),
     # nothing of what a variable held behind its first line is in the line
     ([f'{C} /c "ccx handoff --to claude "note %TEXT%""'], 'handoff --to claude "note ', ["handoff", "--to", "claude", "note "], CUT),
+    # the inner line is what the outer cmd.exe left of it
+    ([f'{C}  /S /D /c" ccx handoff "one"', f'{C} /c go.cmd'], 'handoff "one', ["handoff", "one"], CUT),
+    ([f'{C} /c ccx handoff "one', C], 'handoff "one', ["handoff", "one"], CUT), ([f'{C} /K ccx.cmd handoff "one'], 'handoff "one', ["handoff", "one"], CUT),
     ([C], 'handoff "say \\"', ["handoff", 'say "'], CUT)])
 def test_the_cmd_that_started_this_one_is_looked_at(lines, raw, args, want):
     assert got(lines, *args, raw=raw) == want
@@ -132,6 +135,14 @@ def test_a_whole_text_without_a_blank_is_not_an_open_quote():
 
 def test_a_line_break_behind_the_whole_command_cuts_nothing():
     assert got([f'{C}  /S /D /c" ccx now "', f'"{C}" /d /s /c "build.cmd\n"'], "now", raw="now ") == ["now"]
+
+
+@pytest.mark.parametrize("line, want", [
+    ('"C:\\a b\\python.exe" -X utf8 "C:\\a b\\ccx.py" handoff "see ccx.py now"', ' handoff "see ccx.py now"'),
+    ('python -m ccx handoff "see ccx.py now"', ' handoff "see ccx.py now"'),
+    ('python.exe "C:\\s\\ccx.exe" now', " now"), ("python C:\\s\\ccx.py", "")])
+def test_what_stands_behind_the_script(line, want):
+    assert cmdline._behind(line) == want
 
 
 def test_a_windows_that_cannot_be_asked(monkeypatch):
@@ -298,6 +309,14 @@ def test_within_a_longer_command_it_is_refused(script, tmp_path):
         p = subprocess.run([str(other), text], capture_output=True, text=True, encoding="utf-8")
         assert CUT in p.stdout, (body, text, p.stdout, p.stderr)
     other.write_text(f'@echo off\r\ncall "{script}" handoff "%TEXT%" --to "a b"\r\n', encoding="utf-8")
+    other2 = tmp_path / "piped.cmd"
+    for body in (f'echo x | "{script}" handoff "%TEXT%"', f'cmd /c ""{script}" handoff "%TEXT%""'):
+        other2.write_text(f'@echo off\r\n{body}\r\n', encoding="utf-8")
+        for text, want in (("one\ntwo", CUT), ("one two", ["handoff", "one two"])):
+            said(script)
+            p = subprocess.run([str(other2)], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "TEXT": text})
+            had = said(script)
+            assert len(had) == 1 and (CUT in had[0] if want == CUT else had[0] == want), (body, text, had, p.stdout, p.stderr)
     for text, want in (("one\ntwo", None), ("one two", ["handoff", "one two", "--to", "a b"])):
         p = subprocess.run([str(other)], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "TEXT": text})
         assert CUT in p.stdout if want is None else json.loads(p.stdout) == want, (p.stdout, p.stderr)

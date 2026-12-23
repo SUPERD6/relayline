@@ -85,7 +85,9 @@ def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
             raise ValueError(_CUT.format(_MAYBE))
         raw = raw.strip()
         meant = re.search(r'(?:^|\s)"(?:\w:|\.{0,2}\\)[^"]*\\"\Z', raw)              # `--cwd "C:\x\"` was meant to be closed
-        if not split(raw)[1] and not meant and not _ran(lines[0]).rstrip('" ').endswith(raw.rstrip('" ')):
+        m = _CMD.match(lines[0])                        # `5" pipe` as PowerShell passes it on; not from a cmd.exe, which may have cut it
+        as_given = len(lines) == 1 and m and m[1].lower() == "c" and _ran(lines[0]).rstrip('" ').endswith(raw.rstrip('" '))
+        if not split(raw)[1] and not meant and not as_given:
             raise ValueError(_CUT.format("the command ends inside a quote, so " + _MAYBE))
         return args
     m = _CMD.match(lines[0].rstrip())
@@ -94,6 +96,11 @@ def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
         if closed and not re.search(r"[&|<>^\r\n]|%[^%]+%|![^!]+!", bare) and _same(split(re.split(r"[\r\n]", own[1])[0])[0], args):
             return full
     raise ValueError(_CUT.format(_MAYBE))
+
+
+def _behind(line: str) -> str:
+    """What stands behind the script in the line python.exe was started with."""
+    return re.split(r'(?:ccx\.(?:py|exe)"?|-m\s+ccx)(?=\s|\Z)', line, maxsplit=1)[-1]
 
 
 def _processes(args: list[str]) -> tuple[list[str], str]:
@@ -130,7 +137,7 @@ def _processes(args: list[str]) -> tuple[list[str], str]:
             kernel.CloseHandle(handle)
 
     lines: list[str] = []
-    pid, raw = os.getppid(), re.split(r'(?:ccx\.(?:py|exe)"?|-m\s+ccx)(?=\s|\Z)', ask(os.getpid())[1], maxsplit=1)[-1]
+    pid, raw = os.getppid(), _behind(ask(os.getpid())[1])
     for _ in range(9):
         program, line, above = ask(pid)
         if program.lower().endswith("\\cmd.exe"):
