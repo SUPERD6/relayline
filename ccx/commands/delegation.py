@@ -660,6 +660,43 @@ def _background_ended(p, a, rid: str):
         _nothing_came(p, a, rid, error)
 
 
+DONE_BEFORE_S = 3600                             # a task given again within this time after it ended is remarked on
+
+
+def _done_before(p, before: tuple[str, float | None] | None) -> None:
+    """One line when the same task was given a moment ago (#1836), by what that run's record says now. It runs all the
+    same: to do it again may be what is wanted."""
+    if not before:
+        return
+    from ..fixrounds import follow_chain
+    from ..leadview import record_headline
+    from ..recover import left_running
+    from ..runners import ccx_alive
+    first, ended = before
+    rec, _ = ledger.look_record(p.runs / first / "run.json")
+    if not rec or not rec.get("state"):
+        return                                   # nothing came of it
+    try:
+        rec, rid = follow_chain(p, rec)          # a fix round's end is its end
+        at = ended or max(f.stat().st_mtime for f in (p.runs / rid).iterdir())
+        left, said = left_running(rec, p.runs / rid), record_headline(rec)
+        busy = rec.get("state") == "running" and ccx_alive(rec)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):     # a damaged record: a remark costs no run
+        return
+    look = f"`ccx show {rid}`"
+    if left:                                     # however long ago it was given
+        how = (f"was given as run {rid}, whose ccx is gone while its AI {'still runs' if left[1] else 'may still run'} "
+               f"(process {left[0]}; {look}" + (f"; `ccx stop {rid}` ends it)" if left[1] else ")"))
+    elif time.time() - at > DONE_BEFORE_S or busy:
+        return
+    elif rec["state"] == "running" or rec.get("kind") == "interrupted":         # the second: a look at it closed it since
+        how = f"was cut off, as run {rid} (`ccx resume {rid}` goes on with it; {look})"
+    else:
+        how = f"already ran and ended {max(0, int((time.time() - at) // 60))} min ago as run {rid} ({said}; {look})"
+    print(f"ccx: note: this same task {how}. It is started once more now; if that was not meant, use that run",
+          file=sys.stderr, flush=True)
+
+
 def _still_going(p, a, held) -> tuple[bool, str | None]:
     """Hold the task of this run until it has ended (#1588) -> (False, the run id drawn for it, when one was); (True,
     None) after telling the lead that another run is doing this same task."""
@@ -667,17 +704,20 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
     from ..stop import _ancestors
     child = os.environ.get("CCX_RUN_ID")         # the detached half of --bg has its id already
     name = same_task.key(a, _brief(a))
+    before = None if child or a.again else same_task.last(p, name)
     try:
         if a.bg:                                 # a look only: the detached child holds it
             if not a.again:
                 with same_task.hold(p, name):
                     pass
+            _done_before(p, before)
             return False, None
         note = held.enter_context(same_task.hold(p, name))
         rid = child or ledger.new_run_id(p)      # drawn now, so that the next one is told whom to wait for
         if not child:
             held.push(lambda _type, error, _tb: _nothing_came(p, a, rid, error))
         note(rid)
+        _done_before(p, before)
         return False, None if child else rid
     except same_task.Going as e:
         first = e.run_id
