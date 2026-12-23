@@ -75,15 +75,16 @@ tried with a stand-in for `icacls`, and the tests use the real one on Windows wi
 `Guests`; not after a real Codex run. **Only files that are there when the run starts are named to Codex**, so that
 nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); **The
 deny is on the files as they were at the start. A sign-in file that a program replaces with a new one while the job runs
-is not covered from then on, nor is one that first appears then**, also where a pattern names it. Codex, git and Claude
-Code (`~/.claude.json`) replace the file when they save; GitHub CLI writes into the same one. A **folder** named in
-`security.credential_dirs` also covers what is made or replaced inside it. The default list names no whole folders:
+is not covered from then on, nor is one that first appears then**, also where a pattern names it. `codex login`,
+`git credential-store` and Claude Code (`~/.claude.json`, `claude mcp add`) replaced the file when they saved; `gh config
+set` wrote into the same `hosts.yml`; other commands were not looked at. On Linux a **folder** named in
+`security.credential_dirs` also covered what was made or replaced inside it. The default list names no whole folders:
 `~/.codex`, `~/.claude` and `~/.gemini` also hold skills, rules and programs that jobs use, and the other files are in
 your home folder or beside settings. So name a folder only if it holds nothing a job needs, and do not count on the
 guard for a file that is renewed during long jobs. Seen with made-up files on Linux (codex-cli 0.178.0, 2026-12-23); on
-Windows (0.177.3) only that a file first appearing during the run is not covered, the rest was not tried there. Claude's
-rules go by name, so a replaced file stays covered; of the other sign-ins above, one that first appears during the run is
-not. An entry of `security.credential_dirs` that is not
+Windows (0.177.3) only that a file first appearing during the run is not covered, the rest was not tried there; a file moved into the folder may keep its old permissions. Claude's
+rules go by name, so a replaced file stays covered; of the other sign-ins above, one that first appears during the run
+is not, unless a pattern names it and its folder was there at the start. An entry of `security.credential_dirs` that is not
 there is named in the warning. Codex's permission profiles are **beta**. Not covered: MCP servers, Codex's in-process tools (for
 example image viewing), and reads by the Codex process itself. Codex docs say a `sandbox_mode` in any loaded config
 file selects the legacy sandbox instead of a profile; codex-cli 0.164.0 still applied the `-c` profile when checked,
@@ -95,7 +96,7 @@ ordinary file (2026-12-23); a whole `ccx run` there, and macOS (Seatbelt per Cod
 
 Codex records `credential_guard: {status: "Unknown", mechanism: "codex-permission-profile", rules_added: true,
 execpolicy_rules: "ignored"}`, plus `windows_sandbox: "elevated"` on Windows. Off Windows the warning says ccx did
-not measure enforcement there. Other adapters emit a warning **before launch**
+not measure enforcement there (a whole `ccx run`; for Linux see above). Other adapters emit a warning **before launch**
 and add `{status: "Unknown", mechanism: "unverified"}`; their sandbox arguments are preserved.
 Claude records `status: "Unknown"` and `mechanism: "claude-permissions-deny"`: injected rules do not prove isolation.
 `rules_added` means only that rules were injected into the launch settings.

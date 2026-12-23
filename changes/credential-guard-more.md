@@ -4,7 +4,8 @@
 - With the guard on, a Codex job is told only of files that are there, so nothing is made in the place of a missing one.
 - `ccx config set security.credential_guard false` now also takes away the entries that Codex left on files on Windows
   because of the guard. Entries that were there before are left alone and listed.
-- With the guard on, a Codex run on Windows is refused when a pattern in `security.credential_dirs` stands for more
-  than 200 files; name the folder instead.
-- The docs and the warning now say that for Codex the deny holds for the files as they were when the job started; a
-  file made or replaced meanwhile is covered only when its whole folder is named in `security.credential_dirs`.
+- With the guard on, a Codex run on Windows is refused when a pattern stands for more than 200 files the first time it
+  is named; name the folder instead.
+- The docs and the warning now say that for Codex the deny holds for the files as they were when the job started, not for
+  one made or replaced meanwhile. Naming the whole folder in `security.credential_dirs` covered that on Linux; it was not
+  tried on Windows.

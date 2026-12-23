@@ -323,6 +323,12 @@ def test_run_records_the_profile_and_the_denied_read(tmp_path):
                 if c.get("agent") == "codex" and "exec" in c.get("argv", []))
     assert profile_of(argv)["extends"] == ":read-only"
     assert not any(x.startswith("sandbox_mode=") for x in argv)
+    # what Codex will leave on files on Windows is written down in the hub, so that switching off can take it back
+    assert any((Paths(hub).state / "credential-guard").glob("*.json")) is (os.name == "nt")
+
+
+def test_the_warning_says_what_is_not_covered():
+    assert "made or replaced while the job runs is not covered" in credential_guard.launch_warning("codex")
 
 
 def test_project_elevated_over_user_unelevated_is_accepted(codex, monkeypatch):
