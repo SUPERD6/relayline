@@ -22,7 +22,6 @@ from pathlib import Path
 from . import memory
 from .handoff_files import HANDOFF_BULLET, HANDOFF_KEEP, _HEAD, _order, _seen, is_first_heading
 from .osproc import git_exe
-from .runners import git_exe
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 
