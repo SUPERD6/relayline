@@ -70,6 +70,24 @@ def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: 
     return out, usd
 
 
+def with_own_prices(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, price,
+                    requests: list[dict] | None, flat: float) -> float:
+    """The USD of an attempt whose reported `usage` holds its sub-agents' as well (Claude's), each part at its own model's
+    price, as the cap counts it while it works and `with_children` one that was cut (#1650). `requests`: its own
+    conversation's; `flat`: all of it at the attempt's price, kept when the parts do not fit into the whole."""
+    try:
+        parts = children(cli, session, cwd, since, home) if session else []
+        own = {k: v - sum(u.get(k) or 0 for _, u, _ in parts) for k, v in usage.items()}
+        # a sub-agent can write the 5-minute cache where the session's total was read as 1-hour throughout
+        if "cache_write_1h_tokens" in own:
+            own["cache_write_1h_tokens"] = max(0, min(own["cache_write_1h_tokens"], own.get("cache_write_tokens") or 0))
+        if not parts or min(own.values()) < 0:
+            return flat
+        return (price((None, own, requests)) or 0.0) + sum(price(x) or 0.0 for x in parts)
+    except Exception:  # noqa: BLE001 — accounting must never break a run
+        return flat
+
+
 def blind_note(n: int) -> str:
     from .agents.codex_log import UNKNOWN_FORM
     return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM} or cannot be read: no spending cap "
