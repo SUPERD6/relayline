@@ -60,7 +60,8 @@ def _probe_agent(p, agent: str) -> dict:
                           f"({agent} allows: {', '.join(v['allowed_models'])}); not started, the reading stays as it was")
         return row
     try:
-        argv = runners.bin_argv(agent)
+        from .agents import bin_argv
+        argv = bin_argv(agent)
         if agent == "claude":
             argv += ["-p", "--model", model, "--effort", "low", "--output-format", "stream-json", "--verbose",
                      "--system-prompt", "Reply OK.", "--tools", "", "--strict-mcp-config",
@@ -124,6 +125,7 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
         max_age_min = float((load_config(p).get("quota") or {}).get("auto_refresh_min", 60) or 60)
     if max_age_min <= 0:
         max_age_min = 60                       # explicit refresh still works with automatic refresh off
+    from .agents import find_bin
     state, out = _refresh_state(p), {}
     for agent in dict.fromkeys(agents if agents is not None else quota.refresh_order()):
         if agent not in quota.refresh_order():
@@ -132,7 +134,7 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
         windows = quota.pace(rs)
         current = bool(windows) and all(w.get("used") is not None and w["freshness"] <= max_age_min
                                         for w in windows.values())
-        if not current and not runners.find_bin(agent):
+        if not current and not find_bin(agent):
             # #1199: no CLI to probe with: no probe, no warning. A current reading on disk is still reported (Codex's
             # desktop app writes session files without a `codex` command on PATH); an old one gets a line saying why
             # it was not refreshed, while a tool with no reading at all is simply not there
@@ -167,10 +169,11 @@ def maybe_refresh(p, cfg: dict, agents: list[str] | None = None, given: dict | N
     minutes = (cfg.get("quota") or {}).get("auto_refresh_min", 60)
     if not minutes or float(minutes) <= 0 or os.environ.get("CCX_NO_QUOTA_PROBE") == "1":
         return {}
+    from .agents import find_bin
     pr, state, due = quota.pressure(p), _refresh_state(p), []
     candidates = list(dict.fromkeys(agents if agents is not None else quota.refresh_order()))
     for ag in candidates:
-        if ag not in quota.refresh_order() or ag in (given or {}) or not runners.find_bin(ag):
+        if ag not in quota.refresh_order() or ag in (given or {}) or not find_bin(ag):
             continue
         if ag == "claude" and not (cfg.get("quota") or {}).get("probe_claude", True):
             continue                         # retain the existing opt-out

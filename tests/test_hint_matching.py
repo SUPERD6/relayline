@@ -3,7 +3,9 @@ import json
 
 import pytest
 
-from ccx import quota, runners
+from ccx import cliparts, quota
+from ccx.agents.claude import parse_claude
+from ccx.agents.codex import parse_codex
 
 
 @pytest.mark.parametrize("text", [
@@ -12,7 +14,7 @@ from ccx import quota, runners
     "report8c1b429c8b1a.json", "resulta401f3.txt",
 ])
 def test_embedded_numbers_are_not_status_hints(text):
-    assert runners.classify(text) == "error"
+    assert cliparts.classify(text) == "error"
     for cli in ("claude", "codex"):
         for stdout, stderr, error in ((text, "", None), ("", text, None), ("", "", text)):
             assert quota.stop_evidence(cli, stdout, stderr, error) == {"by": "unknown"}
@@ -37,7 +39,7 @@ def test_embedded_numbers_are_not_status_hints(text):
     ("错误401", "auth", "401"),
 ])
 def test_standalone_numbers_keep_classification_and_evidence(text, kind, hint):
-    assert runners.classify(text) == kind
+    assert cliparts.classify(text) == kind
     for cli in ("claude", "codex"):
         for stdout, stderr, error in ((text, "", None), ("", text, None), ("", "", text)):
             evidence = quota.stop_evidence(cli, stdout, stderr, error)
@@ -48,7 +50,7 @@ def test_standalone_numbers_keep_classification_and_evidence(text, kind, hint):
                 assert evidence == {"by": "unknown"}
 
 
-@pytest.mark.parametrize("parser", [runners.parse_claude, runners.parse_codex])
+@pytest.mark.parametrize("parser", [parse_claude, parse_codex])
 @pytest.mark.parametrize("text, kind, auth_problem", [
     ("file a401f3.txt failed", "error", False),
     ("request 1401 failed", "error", False),
@@ -66,7 +68,7 @@ def test_parser_auth_flag_uses_the_same_boundaries(parser, text, kind, auth_prob
     stdout, stderr = "", text
     if source == "event":
         stderr = ""
-        if parser is runners.parse_claude:
+        if parser is parse_claude:
             stdout = json.dumps({"type": "result", "is_error": True, "errors": [text]})
         else:
             stdout = json.dumps({"type": "error", "message": text})
@@ -85,23 +87,23 @@ def test_normal_stream_with_fixed_429_session_id_has_no_stop_evidence():
                                "commands_run": [], "verification": "not-run", "open_questions": [],
                                "next_step": ""}},
     ])
-    parsed = runners.parse_claude(stdout, "", 0, None)
+    parsed = parse_claude(stdout, "", 0, None)
     assert parsed.ok
     assert parsed.kind == "ok"
     assert parsed.session_id == session_id
-    assert runners.classify(stdout) == "error"
+    assert cliparts.classify(stdout) == "error"
     assert quota.stop_evidence("claude", stdout, "", None) == {"by": "unknown"}
 
 
 @pytest.mark.parametrize("hint, kind", [
     (hint, kind)
-    for hints, kind in ((runners.QUOTA_HINTS, "quota"), (runners.AUTH_HINTS, "auth"),
-                        (runners.MODEL_HINTS, "model"))
+    for hints, kind in ((cliparts.QUOTA_HINTS, "quota"), (cliparts.AUTH_HINTS, "auth"),
+                        (cliparts.MODEL_HINTS, "model"))
     for hint in hints if not hint.isdigit()
 ])
 def test_text_hints_keep_case_insensitive_substring_matching(hint, kind):
     text = "prefix" + hint.upper() + "suffix"
-    assert runners.classify(text) == kind
+    assert cliparts.classify(text) == kind
     evidence = quota.stop_evidence("codex", text, "", None)
     if kind == "quota":
         assert evidence == {"by": "hint", "hint": hint, "text": text}
@@ -112,13 +114,13 @@ def test_text_hints_keep_case_insensitive_substring_matching(hint, kind):
 @pytest.mark.parametrize("hint", ["429", "401", "503"])
 def test_match_skips_embedded_occurrences_and_returns_valid_position(hint):
     text = f"a{hint}f {hint}0 1{hint} ({hint})"
-    assert runners.match_hint(text, (hint,)) == (hint, text.rindex(hint))
-    assert runners.match_hint(f"a{hint}f", (hint,)) is None
+    assert cliparts.match_hint(text, (hint,)) == (hint, text.rindex(hint))
+    assert cliparts.match_hint(f"a{hint}f", (hint,)) is None
 
 
 def test_evidence_context_centers_on_valid_occurrence():
     text = "8c1b429c8b1a " + "x" * 350 + " HTTP 429"
-    assert runners.classify(text) == "quota"
+    assert cliparts.classify(text) == "quota"
     evidence = quota.stop_evidence("codex", text, "", None)
     assert evidence["hint"] == "429"
     assert "HTTP 429" in evidence["text"]
@@ -127,17 +129,17 @@ def test_evidence_context_centers_on_valid_occurrence():
 
 def test_numeric_match_position_uses_original_text():
     text = "\u0130: HTTP 429"
-    assert runners.match_hint(text, runners.QUOTA_HINTS) == ("429", text.index("429"))
+    assert cliparts.match_hint(text, cliparts.QUOTA_HINTS) == ("429", text.index("429"))
 
 
 def test_hint_priority_and_fallback_are_unchanged():
     text = "QUOTA exceeded; HTTP 429"
-    assert runners.match_hint(text, runners.QUOTA_HINTS) == ("429", text.index("429"))
+    assert cliparts.match_hint(text, cliparts.QUOTA_HINTS) == ("429", text.index("429"))
     assert quota.stop_evidence("codex", text, "", None)["hint"] == "429"
-    assert runners.classify("status: 401; HTTP 429") == "quota"
-    assert runners.classify("status: 401; HTTP 429; unknown model") == "model"
+    assert cliparts.classify("status: 401; HTTP 429") == "quota"
+    assert cliparts.classify("status: 401; HTTP 429; unknown model") == "model"
     text = "8c1b429c8b1a; QUOTA exceeded"
-    assert runners.classify(text) == "quota"
+    assert cliparts.classify(text) == "quota"
     assert quota.stop_evidence("codex", text, "", None)["hint"] == "quota"
-    assert runners.classify("") == "error"
-    assert runners.match_hint("", runners.QUOTA_HINTS) is None
+    assert cliparts.classify("") == "error"
+    assert cliparts.match_hint("", cliparts.QUOTA_HINTS) is None

@@ -9,7 +9,7 @@ from .runners import git_exe
 
 
 def gh(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
-    from .runners import bin_argv
+    from .agents import bin_argv
     return subprocess.run([*bin_argv("gh"), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
                           stdin=subprocess.DEVNULL, timeout=timeout)
 

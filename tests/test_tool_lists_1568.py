@@ -300,7 +300,7 @@ def test_a_model_the_sixth_tool_cannot_be_started_on_is_said(unread, tmp_path, m
 
     monkeypatch.setattr(memory_commands, "transcript_handoff", lambda *a, **k: (tmp_path / "s-1.log", "what was done"))
     monkeypatch.setattr(memory_commands, "_suggest_quietly", lambda *a: [])
-    monkeypatch.setattr("ccx.runners.bin_argv", lambda agent: [agent])
+    monkeypatch.setattr("ccx.agents.bin_argv", lambda agent: [agent])
     cli.main(["fresh", "--as", SIXTH, "--b", "1", "--no-model"])
     assert "choose small in it yourself" in json.loads(capsys.readouterr().out)["next"]
 

@@ -5,6 +5,8 @@ as an error; its values are the ones config/tiers.toml ships.
 """
 from __future__ import annotations
 
+from .config import TIER_ORDER
+
 FALLBACK = {"claude": {"T1": "haiku", "T2": "sonnet", "T3": "opus", "T4": "opus"},
             "codex": {"T1": "gpt-6-luna", "T2": "gpt-6.1-sol", "T3": "gpt-6.1-sol", "T4": "gpt-6-astra"}}
 
@@ -97,3 +99,23 @@ def whose(p, cfg: dict, model: str) -> str | None:
     if len(was) == 1:
         return was[0]
     return by_name(model)
+
+
+def tier_spec(cfg: dict, tier: str, agent: str) -> dict:
+    t = cfg["tiers"].get(tier)
+    if t is None:
+        raise ValueError(f"unknown tier {tier!r}; use one of {TIER_ORDER}")
+    if t.get("delegate") is False:
+        raise ValueError(f"{tier} ({t.get('label')}) means: do it yourself, don't delegate.")
+    spec = t.get(agent)
+    if not spec:
+        from .agents import model_hint
+        raise ValueError(f"tier {tier} has no model configured for {agent}{model_hint(agent)}")
+    return spec
+
+
+def tier_spec_safe(cfg: dict, tier: str, agent: str) -> dict | None:
+    try:
+        return tier_spec(cfg, tier, agent)
+    except ValueError:
+        return None

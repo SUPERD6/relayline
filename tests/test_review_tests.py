@@ -141,9 +141,8 @@ class TestTestReview(Env):
         record = {"run_id": "r", "result": {"summary": "done"}, "namecheck": {"hits": [], "files": 1}}
         with mock.patch("ccx.workspace.run_snapshot", return_value={"base": "HEAD"}), \
                 mock.patch.object(review, "changes", return_value=(["a.py"], "+x = 2\n")), \
-                mock.patch.object(review, "reviewers", return_value=[("claude", "haiku", "low")]), \
-                mock.patch("ccx.delegate.run", side_effect=fake_run):
-            review.review_run(req, Paths(self.hub), cfg, record, self.work, self.hub)
+                mock.patch.object(review, "reviewers", return_value=[("claude", "haiku", "low")]):
+            review.review_run(req, Paths(self.hub), cfg, record, self.work, self.hub, run_agent=fake_run)
         expected = review.brief("r", req.brief, "done", "+x = 2\n", cfg["review"]["max_diff_chars"])
         t = lambda b: re.sub(r"ccx-ref [0-9a-f]{8}", "ccx-ref T", b)       # the diff's end marker is random
         self.assertEqual([t(b) for b in captured], [t(expected)])

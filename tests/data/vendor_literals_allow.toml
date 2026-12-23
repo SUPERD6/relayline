@@ -333,6 +333,25 @@ kind = "own"
 why = "DeepSeek's spend is its own stream (billed per token)"
 
 [[allow]]
+file = "ccx/needsyou.py"
+code = '''agent == 'codex''''
+kind = "own"
+why = "the wording of Codex's Windows sandbox error"
+count = 2
+
+[[allow]]
+file = "ccx/quotaview.py"
+code = '''agent == 'claude''''
+kind = "own"
+why = "each tool's quota readings come from its own reader"
+
+[[allow]]
+file = "ccx/quotaview.py"
+code = '''agent == 'codex''''
+kind = "own"
+why = "each tool's quota readings come from its own reader"
+
+[[allow]]
 file = "ccx/reqstats.py"
 code = '''cli == 'claude''''
 kind = "own"
@@ -446,15 +465,15 @@ why = "the last reply of a timed-out run, in each tool's own event shape"
 file = "ccx/ui.py"
 code = '''agent == 'claude''''
 kind = "own"
-why = "each tool's quota readings (two readers) and the title and model read out of its own session file (_first_user_text, _claude_leads, _lead_of_session)"
-count = 3
+why = "the title and model read out of its own session file (_first_user_text, _claude_leads, _lead_of_session)"
+count = 2
 
 [[allow]]
 file = "ccx/ui.py"
 code = '''agent == 'codex''''
 kind = "own"
-why = "the wording of Codex's Windows sandbox error, its quota readings, and the title and model read out of its own rollout file"
-count = 5
+why = "the title and model read out of its own rollout file"
+count = 2
 
 [[allow]]
 file = "ccx/viewdata.py"
@@ -649,7 +668,7 @@ kind = "own"
 why = "a Claude Code conversation whose files are gone is told by its own file layout (usage.session_files); reading the turns asks the adapter"
 
 [[allow]]
-file = "ccx/ui.py"
+file = "ccx/quotaview.py"
 code = '''dict keys 'claude', 'codex''''
 kind = "own"
 why = "the command that re-reads each tool's quota differs: Claude Code's is a probe, Codex's re-reads its own files"

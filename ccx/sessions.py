@@ -3,10 +3,12 @@
 helpers below say so (`not_read`) and give nothing, never an error and never a zero that looks measured."""
 from __future__ import annotations
 
-import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from . import agents
+from .agents.base import _load
 
 
 @dataclass(frozen=True)
@@ -76,23 +78,14 @@ class Sessions:
     children: Callable | None = None
 
 
-def _load(ref: str | None):
-    if not ref:
-        return None
-    mod, name = ref.split(":")
-    return getattr(importlib.import_module(mod), name)
-
-
 def of(agent: str) -> Sessions | None:
     """The reader of `agent`'s conversations, None when ccx cannot read them (or it is no adapter's name)."""
-    from .agents import NAMES, get
-    return _load(get(agent).sessions) if agent in NAMES else None
+    return _load(agents.get(agent).sessions) if agent in agents.NAMES else None
 
 
 def readable() -> tuple[str, ...]:
     """The tools whose conversations ccx reads, in the order of the list of agents."""
-    from .agents import all_adapters
-    return tuple(a.name for a in all_adapters() if a.sessions)
+    return tuple(a.name for a in agents.all_adapters() if a.sessions)
 
 
 def recent(agent: str, since: float, home: Path | None = None) -> list[tuple[float, Path]]:
@@ -109,8 +102,7 @@ def last_answer(agent: str, since: float, home: Path | None = None) -> dict[str,
 
 def not_read(agent: str) -> str:
     """The line that says so, for a tool whose conversations are not read."""
-    from .agents import NAMES, get
-    label = get(agent).display() if agent in NAMES else agent
+    label = agents.get(agent).display() if agent in agents.NAMES else agent
     return f"ccx cannot read {label} sessions yet"
 
 
@@ -156,6 +148,5 @@ def breaks_down(agent: str) -> bool:
 
 
 def cannot_break_down(agent: str) -> str:
-    from .agents import NAMES, get
-    label = get(agent).display() if agent in NAMES else agent
+    label = agents.get(agent).display() if agent in agents.NAMES else agent
     return f"ccx cannot break down {label} turns yet"

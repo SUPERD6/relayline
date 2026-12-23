@@ -10,7 +10,8 @@ import sys
 import pytest
 
 from ccx import leadview, review
-from ccx.config import SETTINGS, Paths, load_config, set_setting
+from ccx.config import Paths, load_config
+from ccx.settings import SETTINGS, set_setting
 from test_adapters import AdapterEnv
 from test_check_baseline import git, repository
 

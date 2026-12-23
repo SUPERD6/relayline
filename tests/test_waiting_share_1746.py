@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ccx import hookbudget, ui, waitcount  # noqa: E402
+from ccx import hookbudget, needsyou, waitcount  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -23,7 +23,7 @@ class Clock:
 
 
 def slow_count(clock, steps=50, n=9):
-    """A count that checks the deadline the way ui.waiting does, 0.1 s of hook time per run record."""
+    """A count that checks the deadline the way needsyou.waiting does, 0.1 s of hook time per run record."""
     def waiting(p, *a, **k):
         for _ in range(steps):
             hookbudget.check()
@@ -48,7 +48,7 @@ class TestWaitingShare(Env):
         at = self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(2.0, clock)), \
-             mock.patch.object(ui, "waiting", side_effect=slow_count(clock)):
+             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock)):
             n, when = waitcount.waiting_count(self.p, share=0.6)
             self.assertEqual((n, when), (4, at))
             self.assertLess(clock.t - 1000.0, 0.8)          # it stopped near its share, not at the hook's 2 s
@@ -59,7 +59,7 @@ class TestWaitingShare(Env):
         self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(2.0, clock)), \
-             mock.patch.object(ui, "waiting", side_effect=slow_count(clock, steps=3, n=7)):
+             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=3, n=7)):
             n, when = waitcount.waiting_count(self.p, share=0.6)
         self.assertEqual(n, 7)
         self.assertGreater(when, time.time() - 60)
@@ -67,23 +67,23 @@ class TestWaitingShare(Env):
     def test_with_no_count_yet_it_counts_in_full(self):
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(30.0, clock)), \
-             mock.patch.object(ui, "waiting", side_effect=slow_count(clock, steps=20, n=5)):
+             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=20, n=5)):
             self.assertEqual(waitcount.waiting_count(self.p, share=0.6)[0], 5)
 
     def test_without_a_share_or_outside_a_hook_nothing_is_cut(self):
         self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(30.0, clock)), \
-             mock.patch.object(ui, "waiting", side_effect=slow_count(clock, steps=20, n=6)):
+             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=20, n=6)):
             self.assertEqual(waitcount.waiting_count(self.p)[0], 6)
-        with mock.patch.object(ui, "waiting", side_effect=slow_count(clock, steps=20, n=8)):
+        with mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock, steps=20, n=8)):
             self.assertEqual(waitcount.waiting_count(self.p, ttl=0, share=0.0)[0], 8)    # no hook budget: no limit
 
     def test_the_hook_deadline_still_wins_inside_a_share(self):
         self._old_count()
         clock = Clock()
         with hookbudget.using(hookbudget.Budget(0.3, clock)), \
-             mock.patch.object(ui, "waiting", side_effect=slow_count(clock)):
+             mock.patch.object(needsyou, "waiting", side_effect=slow_count(clock)):
             with self.assertRaises(hookbudget.Exhausted):
                 waitcount.waiting_count(self.p, share=0.6)
 
@@ -112,7 +112,7 @@ class TestWaitingShare(Env):
              mock.patch.object(hookbudget.Budget, "check", side_effect=lambda *a: tick(), autospec=True):
             with self.assertRaises(hookbudget.Late):
                 with hookbudget.within(0.6):
-                    ui.waiting(self.p)
+                    needsyou.waiting(self.p)
         self.assertLessEqual(len(calls), 3)
 
     def test_session_start_gives_the_count_a_share_only_when_a_process_counts_after_it(self):
@@ -198,7 +198,7 @@ class TestTheStartGivesTheShare(Base):
         try:
             with mock.patch.object(ss, "schedule", return_value=True), \
                  mock.patch.object(hooktimeout.os, "_exit", side_effect=AssertionError("hook cut")), \
-                 mock.patch.object(ui, "waiting", side_effect=slow), redirect_stdout(buf):
+                 mock.patch.object(needsyou, "waiting", side_effect=slow), redirect_stdout(buf):
                 rc = hooktimeout.run("mem delta", lambda: cmd_mem(SimpleNamespace(
                     mem_cmd="delta", as_="codex", peek=False, full=False)), self.p, timeout=10.0)
         finally:

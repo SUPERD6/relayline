@@ -11,7 +11,8 @@ import pytest
 from ccx import ability, archive_worker, board, delegate, learn, memory, projects, sync, wake
 from ccx.commands import board as board_commands
 from ccx.commands.memory import cmd_mem
-from ccx.config import Paths, set_setting
+from ccx.config import Paths
+from ccx.settings import set_setting
 
 ROOT = Path(__file__).resolve().parents[1]
 

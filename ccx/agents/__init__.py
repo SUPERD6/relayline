@@ -8,9 +8,13 @@ import importlib
 import json
 import os
 import re
+import subprocess
+import sys
 import time
+from functools import lru_cache
 
 from ..config import DELEGATE_AGENTS
+from ..osproc import which
 from .base import Adapter
 
 # The order breaks ties (others(), official first) and decides who is taken as the lead when several tools' variables
@@ -95,8 +99,70 @@ def same_vendor(a: str, b: str, cfg: dict | None = None) -> bool:
     return vendor(a, cfg) == vendor(b, cfg)
 
 
+# ---- where a tool's program is: its adapter gives the name, CCX_<NAME>_BIN another place
+def _adapter(agent: str):
+    try:
+        return get(agent) if agent in NAMES else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def command_name(agent: str) -> str:
+    ad = _adapter(agent)
+    return (ad.command if ad else "") or agent
+
+
+def path_bin(agent: str) -> str | None:
+    """The agent's program on PATH, by the name its adapter gives."""
+    name = command_name(agent)
+    return which(name) or (which(name + ".cmd") if os.name == "nt" else None)
+
+
+def find_bin(agent: str) -> str | None:
+    override = os.environ.get(f"CCX_{agent.upper()}_BIN")
+    if override == "none":                    # as if it were not installed (practice.py), whatever is on PATH
+        return None
+    if override:
+        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
+            return which(override)             # a bare program name: PATH decides, never the current directory
+        return override
+    found = path_bin(agent)
+    if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
+        return found
+    ad = _adapter(agent)                  # not on PATH: the adapter may know where its app keeps it
+    return ad.locate() if ad and ad.locate else None
+
+
+def missing(agent: str) -> str | None:
+    """What to tell the person when this agent's program is not on this machine, else None. delegate.check_listed
+    asks here before a run writes, claims or starts anything (#1658)."""
+    if find_bin(agent):
+        return None
+    return f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN."
+
+
+def bin_argv(agent: str) -> list[str]:
+    """argv prefix for the agent. Overrides may be 'python path/to/fake.py'."""
+    b = find_bin(agent)
+    if not b:
+        raise FileNotFoundError(missing(agent))
+    if b.endswith(".py"):
+        return [sys.executable, b]
+    return [b]
+
+
+@lru_cache(maxsize=None)
+def cli_version(agent: str) -> str:
+    """First line of `<agent> --version`, "" when unknown. Cached per process."""
+    try:
+        r = subprocess.run([*bin_argv(agent), "--version"], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
+
+
 def installed(names=None) -> list[str]:
-    from ..runners import find_bin
     return [n for n in (names or NAMES) if find_bin(n)]
 
 
@@ -198,7 +264,6 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
     Missing files mean Unknown: a keychain or environment login may exist. Presence is not token validity.
     """
     from ..config import provider_of
-    from ..runners import find_bin
     from ..gitpaths import canonical
     if max_age_min is None:
         max_age_min = float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)
@@ -268,7 +333,6 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
     them by total cost; this list never decides on its own which one is cheapest. Pay-per-token agents (dsh) are
     left out, like the providers: real money is spent only when the person or routing's cash rule asks for it.
     `model`: (name, cfg) -> bool instead of has_model."""
-    from ..runners import find_bin
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
@@ -281,9 +345,3 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
         states = readiness(p, cfg, [a.name for a in out])
         out.sort(key=lambda a: not states[a.name]["installed"] or states[a.name]["logged_in"] is False)
     return [a.name for a in out]
-
-
-# Keep this last. The adapters and ccx.runners import each other (runners imports them at its very end), and that
-# only works when runners starts first. Importing a package runs its __init__ before any submodule, so loading
-# runners here makes `import ccx.agents.<name>` on its own go through the same order as `import ccx.runners`.
-from .. import runners as _runners  # noqa: E402,F401

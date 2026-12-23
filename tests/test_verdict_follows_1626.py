@@ -4,7 +4,7 @@ import json
 import time
 from unittest import mock
 
-from ccx import ledger
+from ccx import ledger, queuerules
 from ccx import queue as wq
 from test_grants_actions_1358 import GrantEnv
 
@@ -46,10 +46,10 @@ class TestVerdictFollows(GrantEnv):
         i, _, _ = self.accepted()
         wq.update(self.work, i, verdict_run="20261029-130000-resume")
         rec = {"run_id": "20261029-130000-resume", "label": f"q:{i}", "cwd": str(self.work), "verdict": {"ok": False}}
-        self.assertIsNone(wq.record_run_verdict(rec))
+        self.assertIsNone(queuerules.record_run_verdict(rec))
         self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (False, rec["run_id"]))
         wq.update(self.work, i, verdict=True, verdict_run=rec["run_id"])
-        wq.record_run_verdict({**rec, "run_id": self.item(i)["run"]})      # the run nobody counts any more
+        queuerules.record_run_verdict({**rec, "run_id": self.item(i)["run"]})      # the run nobody counts any more
         self.assertIs(self.item(i)["verdict"], True)
 
     def redone_after_the_merge(self, run, year="2099"):
@@ -129,7 +129,7 @@ class TestVerdictFollows(GrantEnv):
             wq._append(sub, {"ev": "update", "id": i, "status": "done", "run": last, "verdict": False})
         record = {**ledger.load_run(self.p, last), "resumed_from": middle, "cwd": str(sub), "verdict": {"ok": True}}
         with mock.patch("ccx.gitpaths.worktree_repo", return_value=self.work):
-            self.assertIsNone(wq.record_run_verdict(record, p=self.p))
+            self.assertIsNone(queuerules.record_run_verdict(record, p=self.p))
         self.assertIs(wq.load(sub)["items"][i]["verdict"], True)
         self.assertIs(self.item(i)["verdict"], False)
 

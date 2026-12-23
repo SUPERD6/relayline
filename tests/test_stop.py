@@ -9,7 +9,8 @@ from test_ccx import FAKES, Env, held_for_a_moment
 
 from ccx import ledger
 from ccx.config import Paths
-from ccx.runners import Invocation, execute, group_flags, kill_tree, pid_alive
+from ccx.cliparts import Invocation
+from ccx.runners import execute, group_flags, kill_tree, pid_alive
 from ccx.stop import stop
 
 

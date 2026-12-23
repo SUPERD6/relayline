@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 from test_autonomy import record_of  # noqa: E402,F401
 from test_diff_attributes_and_cut_1162 import run_with  # noqa: E402
 
-from ccx import delegate, review  # noqa: E402
+from ccx import review  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.delegate import Request, compact  # noqa: E402
 
@@ -51,13 +51,12 @@ def _review(tmp_path, monkeypatch, cross, same, mode="on"):
         asked.append((req.to, req.mode))
         return {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
                 "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
-    monkeypatch.setattr(delegate, "run", reviewer)
     monkeypatch.setattr(review, "reviewers", lambda *a, **k: cross)
     monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: same)
     record = {**record_of(run_id), "review": None,
               "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
     review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review=mode), paths(), {}, record, wt,
-                      paths().runs / run_id)
+                      paths().runs / run_id, run_agent=reviewer)
     return record, asked
 
 
@@ -124,13 +123,13 @@ def test_a_same_vendor_pass_does_not_stand_in_for_the_self_checked_warning():
 
 def test_a_failed_same_vendor_review_reports_needs_lead(tmp_path, monkeypatch):
     _, run_id, wt = run_with(tmp_path, {"n.py": b"n = 1\n"})
-    monkeypatch.setattr(delegate, "run", lambda req, p: {"ok": False, "run_id": "r", "attempts": [], "error": "quota"})
     monkeypatch.setattr(review, "reviewers", lambda *a, **k: [])
     monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: [("codex", "gpt-6-luna", "low")])
     record = {**record_of(run_id), "review": None,
               "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
     review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review="on"), paths(), {}, record, wt,
-                      paths().runs / run_id)
+                      paths().runs / run_id,
+                      run_agent=lambda req, p: {"ok": False, "run_id": "r", "attempts": [], "error": "quota"})
     assert record["review"]["verdict"] == "not-run"
     out = compact(_compactable(record))
     assert "no independent review" in out["needs_lead"]
@@ -149,14 +148,15 @@ def test_the_fallback_says_when_the_allowlist_blocked_the_other_vendors(tmp_path
         return []
     monkeypatch.setattr(review, "reviewers", blocked)
     _, run_id, wt = run_with(tmp_path, {"n.py": b"n = 1\n"})
-    monkeypatch.setattr(delegate, "run", lambda req, p: {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
-                                                       "result": {"status": "done", "summary": "REVIEW: pass",
-                                                                  "open_questions": []}})
+
+    def passes(req, p):
+        return {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
+                "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
     monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: [("codex", "gpt-6-luna", "low")])
     record = {**record_of(run_id), "review": None,
               "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
     review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review="on"), paths(), {}, record, wt,
-                      paths().runs / run_id)
+                      paths().runs / run_id, run_agent=passes)
     assert "security.allowed_models" in record["review"]["note"] and "claude:haiku" in record["review"]["note"]
 
 

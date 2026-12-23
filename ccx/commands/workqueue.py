@@ -17,7 +17,7 @@ from ..config import load_config, paths
 from ..delegate import Request, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, settlement
+from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact
 from ..stop import DispatchStopped, queue_runner
@@ -177,18 +177,6 @@ def _record_done(p, root, it, decision, note, fields):
         if decision:
             verdicts.verify_locked(p, decision.target, fields["verdict"], note, "")
         wq._append_many(root, [{"ev": "update", "id": i, **fields}], check)
-
-
-def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
-    out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
-    if loose:   # recorded as asked; but their work is still only on their branches
-        from ..accept import merge_running
-        out["not_merged"] = {"ids": loose, "next": merge_running(root, loose) or (
-            "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
-    out.update(wq.settle(root))
-    from ..ability import after_verdict
-    after_verdict(paths())
-    return out
 
 
 def compact_ls(root: Path, q: dict, gate: bool = False) -> str:

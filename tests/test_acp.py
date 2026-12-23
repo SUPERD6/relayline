@@ -317,7 +317,7 @@ class TestSilence(Direct):
     def test_a_model_name_that_does_not_say_its_quota_is_not_guessed(self):
         with mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py"), "FAKE_AGY_USAGE":
                                           '{"gemini-weekly": [0, "2099-01-01T00:00:00Z"], "3p-weekly": [0, "2099-01-01T00:00:00Z"]}'}), \
-                mock.patch("ccx.runners.ASK_IN_OWN_GROUP", True):
+                mock.patch("ccx.cliparts.ASK_IN_OWN_GROUP", True):
             for name, says in (("gemini-x-high", True), ("gpt-z-low", True), ("default", False), ("auto", False),
                                ("Gemini 3.6 Flash", False), (None, False)):
                 self.assertEqual(bool(acp_client.quota_used_up("antigravity", name, "1.6.2")), says, name)

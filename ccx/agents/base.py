@@ -2,6 +2,7 @@
 tool can't do is a False / None here, never an error somewhere else."""
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -18,6 +19,14 @@ def ends_with(*kinds: str) -> Callable:
             return False
         return isinstance(ev, dict) and (ev.get("type") or ev.get("event")) in kinds
     return ended
+
+
+def _load(ref: str | None):
+    """What an adapter names as "module:NAME", imported when it is asked for."""
+    if not ref:
+        return None
+    mod, name = ref.split(":")
+    return getattr(importlib.import_module(mod), name)
 
 
 @dataclass(frozen=True)
@@ -130,6 +139,5 @@ class Adapter:
 
     def read_lead_events(self, since: float, exclude: set[str]) -> list[dict]:
         """Its lead turns since `since`, through its `sessions` reader ([] when it has none)."""
-        from ..sessions import _load
         s = _load(self.sessions)
         return s.events(since, exclude)[0] if s else []

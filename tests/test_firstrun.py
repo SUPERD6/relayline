@@ -205,8 +205,8 @@ class TestEnvFailure(FirstEnv):
         self.assertEqual(shown["kind"], "env")
         self.assertIn("sandbox authorization was cancelled", shown["hint"])
         self.assertEqual(len(self.calls()), 1)
-        from ccx import ui
-        act = ui._act(rec | {"verdict": None}, None, 0.0, None)            # the page: its own words, both languages
+        from ccx import needsyou
+        act = needsyou._act(rec | {"verdict": None}, None, 0.0, None)            # the page: its own words, both languages
         self.assertEqual(act["why"][0], "w_env_codex_uac")
         strings = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
         self.assertIn("子智能体环境问题：沙箱授权被取消", strings["zh"]["w_env_codex_uac"])

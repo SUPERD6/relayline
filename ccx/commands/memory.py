@@ -100,10 +100,10 @@ def cmd_handoff(a) -> int:
     # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
     # shows the handoff too; a tool without that hook is told to read the file)
     if out.get("handoff"):
-        from .. import guardrails, workspace
+        from .. import gitpaths, workspace
         root_can = workspace.canonical(root)
         hpath = Path(out["handoff"])
-        if guardrails._path_stays_inside(hpath, root_can):
+        if gitpaths._path_stays_inside(hpath, root_can):
             out["paste"] = paste_line(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix())
     if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
@@ -211,7 +211,7 @@ def _sessions_readable() -> tuple[str, ...]:
 
 
 def _installed_readable() -> list[str]:
-    from ..runners import find_bin
+    from ..agents import find_bin
     return [a for a in _readable() if find_bin(a)]
 
 
@@ -234,7 +234,7 @@ def cmd_fresh(a) -> int:
     import subprocess
     import sys
     from .. import project
-    from ..runners import bin_argv
+    from ..agents import bin_argv
     root = project.find_root() or learn.cp_root(Path.cwd())
     agent = a.as_ or _caller(None)
     if agent not in leads():

@@ -4,12 +4,11 @@ from __future__ import annotations
 import math
 import os
 import shutil
-import stat
 import subprocess
 import time
 from pathlib import Path
 
-from . import ledger, project, runners, workspace
+from . import gitpaths, ledger, project, runners, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -26,58 +25,16 @@ _IN_PROGRESS_GIT_MARKERS = (
 )
 
 
-def _is_link_or_reparse(path: Path) -> bool:
-    """True for POSIX symlinks and Windows symlinks / NTFS junctions."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    attrs = getattr(st, "st_file_attributes", 0)
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return bool(attrs & reparse)
-
-
-def _path_stays_inside(path: Path, parent: Path) -> bool:
-    """Ensure `path` stays strictly inside `parent` with no symlink/junction at any descendant step.
-
-    The `parent` directory itself is not rejected if it lives on a reparse point (e.g. OneDrive),
-    while any symlink/junction strictly below `parent` — including one pointing back to `parent`
-    itself, outside `parent`, or dangling — is rejected.
-    """
-    try:
-        parent_norm = Path(os.path.normpath(os.path.abspath(str(parent))))
-        path_norm = Path(os.path.normpath(os.path.abspath(str(path))))
-        rel = os.path.relpath(str(path_norm), str(parent_norm))
-    except (OSError, ValueError):
-        return False
-    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
-        return False
-    cur = parent_norm
-    if rel != ".":
-        for part in Path(rel).parts:
-            cur = cur / part
-            if _is_link_or_reparse(cur):
-                return False
-    try:
-        parent_can = workspace.canonical(parent_norm)
-        path_can = workspace.canonical(path_norm)
-    except (OSError, ValueError):
-        return False
-    return path_can == parent_can or path_can.is_relative_to(parent_can)
-
-
 def _dir_size(path: Path) -> int:
     total = 0
-    if not path.exists() or _is_link_or_reparse(path):
+    if not path.exists() or gitpaths._is_link_or_reparse(path):
         return 0
     for root_str, dirs, files in os.walk(path, followlinks=False):
         rpath = Path(root_str)
-        dirs[:] = [d for d in dirs if not _is_link_or_reparse(rpath / d)]
+        dirs[:] = [d for d in dirs if not gitpaths._is_link_or_reparse(rpath / d)]
         for name in files:
             item = rpath / name
-            if _is_link_or_reparse(item):
+            if gitpaths._is_link_or_reparse(item):
                 continue
             try:
                 total += item.stat().st_size
@@ -90,7 +47,7 @@ def _safe_move(src: Path, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     target = dest
     n = 2
-    while target.exists() or _is_link_or_reparse(target):
+    while target.exists() or gitpaths._is_link_or_reparse(target):
         if dest.name.endswith(".items.json"):
             base = dest.name[:-len(".items.json")]
             target = dest.with_name(f"{base}-{n}.items.json")
@@ -121,11 +78,11 @@ def _seen_by_target(seen: dict, sender: str, target: str, name: str, stamp: str)
 def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
     hdir = root / ".ccx" / "handoffs"
     archive_dir = root / ".ccx" / "archives" / "handoffs"
-    if not _path_stays_inside(hdir, root):
+    if not gitpaths._path_stays_inside(hdir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
-    if not _path_stays_inside(archive_dir, root):
+    if not gitpaths._path_stays_inside(archive_dir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/archives/handoffs", "error": "unsafe_symlink_or_reparse"}]}
@@ -137,7 +94,7 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
 
-    files = sorted((f for f in hdir.glob("*.md") if not _is_link_or_reparse(f) and f.is_file()), key=project._order)
+    files = sorted((f for f in hdir.glob("*.md") if not gitpaths._is_link_or_reparse(f) and f.is_file()), key=project._order)
     seen = project._seen(root)
     keep_count = max(1, keep_handoffs) if keep_handoffs > 0 else 0
     protected_tail = {f.name for f in files[-keep_count:]} if keep_count else set()
@@ -175,7 +132,7 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
                 moved = _safe_move(f, archive_dir / f.name)
                 sidecar = f.with_name(f.stem + ".items.json")
                 moved_side = None
-                if sidecar.exists() and not _is_link_or_reparse(sidecar) and sidecar.is_file():
+                if sidecar.exists() and not gitpaths._is_link_or_reparse(sidecar) and sidecar.is_file():
                     moved_side = _safe_move(sidecar, archive_dir / f"{moved.stem}.items.json")
                 archived.append({
                     "name": f.name,
@@ -199,11 +156,11 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
 def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) -> dict:
     rdir = root / ".ccx" / "reports"
     archive_dir = root / ".ccx" / "archives" / "reports"
-    if not _path_stays_inside(rdir, root):
+    if not gitpaths._path_stays_inside(rdir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/reports", "error": "unsafe_symlink_or_reparse"}]}
-    if not _path_stays_inside(archive_dir, root):
+    if not gitpaths._path_stays_inside(archive_dir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/archives/reports", "error": "unsafe_symlink_or_reparse"}]}
@@ -228,14 +185,14 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
         safe_dirs = []
         for d in sorted(dirs):
             dp = cur / d
-            if _is_link_or_reparse(dp):
+            if gitpaths._is_link_or_reparse(dp):
                 errors.append({"rel": dp.relative_to(rdir).as_posix(), "error": "skipped_symlink_or_reparse"})
             else:
                 safe_dirs.append(d)
         dirs[:] = safe_dirs
         for name in sorted(files):
             item = cur / name
-            if _is_link_or_reparse(item):
+            if gitpaths._is_link_or_reparse(item):
                 errors.append({"rel": item.relative_to(rdir).as_posix(), "error": "skipped_symlink_or_reparse"})
                 continue
             try:
@@ -247,7 +204,7 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
             rel = item.relative_to(rdir).as_posix()
             if st.st_mtime < cutoff:
                 dest = archive_dir / rel
-                if not _path_stays_inside(dest.parent, root):
+                if not gitpaths._path_stays_inside(dest.parent, root):
                     errors.append({"rel": rel, "error": "unsafe_archive_destination"})
                     continue
                 candidates.append({"rel": rel, "bytes": st.st_size})
@@ -308,7 +265,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
     wt_inside = workspace.canonical(root / ".ccx" / "worktrees")
 
     for d in p.runs.iterdir():
-        if not d.is_dir() or _is_link_or_reparse(d):
+        if not d.is_dir() or gitpaths._is_link_or_reparse(d):
             continue
         seen_run_dirs.add(d.name)
         rf = d / "run.json"
@@ -456,7 +413,7 @@ def _has_concurrent_run_for_worktree(
     except OSError:
         return True
     for d in entries:
-        if not d.is_dir() or _is_link_or_reparse(d):
+        if not d.is_dir() or gitpaths._is_link_or_reparse(d):
             continue
         is_new = d.name not in known_run_dirs
         rf = d / "run.json"

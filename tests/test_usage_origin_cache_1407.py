@@ -2,6 +2,7 @@
 import json
 
 from ccx import rolloutcache, usage
+from ccx.agents import rollout_codex
 from test_zstd_usage_904 import UUID, cache_files, fake, iso, tokens, zst  # noqa: F401 (fake is a fixture)
 
 
@@ -9,7 +10,7 @@ START = 1_790_000_000
 
 
 def test_payload_start_protects_the_current_session_but_allows_a_later_switch():
-    folder = usage.RolloutFolder("fallback")
+    folder = rollout_codex.RolloutFolder("fallback")
     rows = [
         {"type": "session_meta", "payload": {"id": "child", "timestamp": iso(START)}},
         {"type": "session_meta", "timestamp": iso(START + 1),

@@ -13,7 +13,8 @@ import uuid
 from .config import load_config, paths, relay_enabled
 from . import allowlist, childenv, lang, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
-from .runners import bin_argv, kill_tree, without_launcher_vars
+from .agents import bin_argv
+from .runners import kill_tree, without_launcher_vars
 
 
 def capture_from_run(cwd: Path, source: str, session: str, stdout_text: str, goal: str, cfg: dict) -> dict | None:

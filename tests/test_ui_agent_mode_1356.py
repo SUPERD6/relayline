@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, queue, ui, workspace
+from ccx import cli, config, queue, settings, ui, workspace
 from test_ccx import Env
 from test_ui import EVIL, get, put_run
 from test_ui_conv import machine_six
@@ -25,7 +25,7 @@ def agent_words():
 
 @pytest.fixture
 def server():
-    srv = ui.UI(config.paths())
+    srv = ui.UI(config.paths(), parse=cli.parse)
     thread = threading.Thread(target=srv.serve, daemon=True)
     thread.start()
     try:
@@ -51,7 +51,7 @@ def test_data_is_the_same_on_and_off(server, monkeypatch):
     monkeypatch.setattr(ui, "start_hint", lambda: {})
     bodies = []
     for value in ("off", "on"):
-        config.set_setting(server.p, "ui.agent_friendly", value)
+        settings.set_setting(server.p, "ui.agent_friendly", value)
         with mock.patch.object(ui, "time", wraps=ui.time) as clock:
             clock.time.return_value = 1750000000
             status, _, body = get(server, "/api/data", server.token)
@@ -101,13 +101,13 @@ def test_settings_switch_is_scoped_and_protected(server):
     for invalid in ({"enabled": "true"}, {"enabled": True, "lang": "en"}, {"enabled": 1}):
         assert request(server, path, invalid)[0] == 400
     assert "/agent.js" in request(server, "/settings")[1]
-    config.set_setting(server.p, "ui.lang", "zh")
+    settings.set_setting(server.p, "ui.lang", "zh")
     for enabled in (True, False):
         if enabled:
             assert request(server, path, {"enabled": True}) == (200, {"enabled": True})
         else:   # #1358: the page turns the mode on, only a terminal turns it off
             assert request(server, path, {"enabled": False})[0] == 403
-            config.set_setting(server.p, "ui.agent_friendly", "off")
+            settings.set_setting(server.p, "ui.agent_friendly", "off")
         assert request(server, path)[1] == {"enabled": enabled, "lang": "zh"}
         assert "af_codex" not in request(server, "/strings.json")[1]["zh"]
         assert "af_codex" in request(server, "/agent-strings.json")[1]["zh"]
@@ -175,8 +175,8 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
     queue.set_budget(root, 10)
     queue.update(root, "q1", cost_usd=2)
     machine_six(root)
-    config.set_setting(server.p, "ui.lang", lang)
-    config.set_setting(server.p, "ui.agent_friendly", "on")
+    settings.set_setting(server.p, "ui.lang", lang)
+    settings.set_setting(server.p, "ui.agent_friendly", "on")
     table = agent_words()[lang]
     # Use the real HTTP handlers and previews, stopping at the process boundary.
     launched = []
@@ -279,7 +279,7 @@ def test_buttons_and_receipts_in_browser(server, tmp_path, lang, monkeypatch):
         demo = click(table["af_codex"], False)
         assert table["af_demo"] in demo and table["af_spend"] not in labels()
         # Once switched off outside the page, /settings can still enable the mode.
-        config.set_setting(server.p, "ui.agent_friendly", "off")
+        settings.set_setting(server.p, "ui.agent_friendly", "off")
         browser.call("Page.navigate", {"url": server.url.replace("/#", "/settings#")})
         browser.wait_for("location.pathname === '/settings' && !!document.querySelector('#mode button')")
         evaluate(click_tools)
@@ -298,8 +298,8 @@ def test_one_broken_part_in_browser(server, tmp_path, lang, monkeypatch):
     put_run(server.p.hub, "one", root, review={"verdict": "pass", "by": "claude"})
     queue.add(root, "Queue", "task")
     queue.set_budget(root, 10)
-    config.set_setting(server.p, "ui.lang", lang)
-    config.set_setting(server.p, "ui.agent_friendly", "on")
+    settings.set_setting(server.p, "ui.lang", lang)
+    settings.set_setting(server.p, "ui.agent_friendly", "on")
     table = agent_words()[lang]
     parts = ("decisions", "tasks", "reviews", "budget", "progress")
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")

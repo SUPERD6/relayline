@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
 from ccx import automerge, autonomy, cli, delegate, ledger  # noqa: E402
-from ccx.config import load_config, paths, set_setting  # noqa: E402
+from ccx.config import load_config, paths  # noqa: E402
+from ccx.settings import set_setting  # noqa: E402
 from ccx.workspace import full_tree, make_worktree, undo_snapshot  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}

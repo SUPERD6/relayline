@@ -1,7 +1,8 @@
 """Default-off sensitivity is discoverable and strictly validated by ccx config."""
 import pytest
 
-from ccx.config import Paths, SETTINGS, load_config, set_setting
+from ccx.config import Paths, load_config
+from ccx.settings import SETTINGS, set_setting
 from test_adapters import AdapterEnv
 
 

@@ -26,7 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import ROOT, append_jsonl, ccx_rows, lead_env, make_repo, run_lead, run_tree  # noqa: E402
 from tasks import PARALLEL_TASK  # noqa: E402
 
-from ccx.runners import _codex_kept_settings, bin_argv  # noqa: E402
+from ccx.agents import bin_argv  # noqa: E402
+from ccx.agents.codex import _codex_kept_settings  # noqa: E402
 
 OUT = ROOT / ".ccx" / "eval" / "e8"
 OUTGOING = (PARALLEL_TASK["brief"] + "\n\nFirst write your plan as a numbered list. Then work through it in order. "

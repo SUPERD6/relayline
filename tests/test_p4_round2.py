@@ -109,7 +109,8 @@ def test_escalation_stop_is_a_parameter():
 
 
 def test_dry_run_prints_default_first_rung_reviewers_and_network(tmp_path):
-    from ccx.config import Paths, load_config, tier_spec
+    from ccx.config import Paths, load_config
+    from ccx.tiermodels import tier_spec
     f, sha = task_file(tmp_path, 3)
     r = dry(["--split", "r2b", "--tasks-file", str(f), "--tasks-sha256", sha,
              "--arms", "self,ccxcheapfirst2", "--max-escalation-rate", "none", "--budget", "10",
@@ -342,7 +343,8 @@ def test_engine_continues_past_invalid_rows_until_more_than_three(fake_engine, m
 
 
 def test_engine_v2_rows_record_check_sensitivity_and_first_rung(fake_engine, monkeypatch, tmp_path):
-    from ccx.config import Paths, load_config, tier_spec
+    from ccx.config import Paths, load_config
+    from ccx.tiermodels import tier_spec
 
     def ledger(hub):
         if not str(hub).endswith(D.ARM2):

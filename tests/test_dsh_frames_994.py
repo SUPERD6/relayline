@@ -16,13 +16,14 @@ from pathlib import Path
 import pytest
 
 from ccx import context_share as cs
+from ccx import zstdlines
 
 MAGIC = b"\x28\xb5\x2f\xfd"
 
 
 @functools.lru_cache(maxsize=None)
 def _node_has_zstd() -> bool:
-    node = cs._node()
+    node = zstdlines._node()
     if not node:
         return False
     try:
@@ -123,7 +124,7 @@ def test_read_events_and_peek_pass_the_count_on(need_node, tmp_path, monkeypatch
 
 
 def test_without_a_node_nothing_changes(tmp_path, monkeypatch):
-    monkeypatch.setattr(cs, "_node", lambda: None)
+    monkeypatch.setattr(zstdlines, "_node", lambda: None)
     assert cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)))) is None
 
 
@@ -219,7 +220,7 @@ def test_a_node_without_zlib_zstd_is_no_decoder(need_node, tmp_path, monkeypatch
     pre = tmp_path / "nozstd.js"
     pre.write_text("require('zlib').zstdDecompressSync=undefined;\n", encoding="ascii")
     f = write(tmp_path, raw_zstd(jl(1)))
-    node = cs._node()
+    node = zstdlines._node()
     run = lambda env: subprocess.run([*node[0], "-e", cs._DECODE_JS, str(f)], capture_output=True, timeout=60,
                                      stdin=subprocess.DEVNULL, cwd=str(Path.home()), env=env).returncode
     assert run({**os.environ, **node[1]}) == 0            # the same script, the same file: fine with zstd
@@ -234,13 +235,13 @@ def test_a_node_without_zlib_zstd_is_no_decoder(need_node, tmp_path, monkeypatch
 
 @pytest.mark.skipif(os.name != "nt", reason="a node that is a .cmd shim only exists on Windows")
 def test_a_real_node_behind_a_cmd_shim_reads_the_session(need_node, tmp_path, monkeypatch):
-    node = cs._node()
+    node = zstdlines._node()
     real = node[0]
     if not all(str(x).isascii() for x in (*real, tmp_path)):
         pytest.skip("cmd.exe reads the shim in the console code page: a non-ASCII path is not safe in it")
     shim = tmp_path / "shim" / "node.cmd"
     shim.parent.mkdir()
     shim.write_text("@" + " ".join(f'"{x}"' for x in real) + " %*\r\n", encoding="ascii")
-    monkeypatch.setattr(cs, "_node", lambda: ([str(shim)], node[1]))
+    monkeypatch.setattr(zstdlines, "_node", lambda: ([str(shim)], node[1]))
     got = cs.dsh_lines(write(tmp_path, raw_zstd(jl(1)) + garbage_frame() + raw_zstd(jl(3))))
     assert list(got) == [L(1), L(3)] and got.unreadable_frames == 1

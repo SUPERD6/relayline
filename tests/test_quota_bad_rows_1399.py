@@ -14,7 +14,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
 from ccx import quota
 from ccx.config import Paths
 
@@ -176,7 +175,7 @@ class TestShown(Base):
                            encoding="utf-8", env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["sources"]["claude"]["state"], "unreadable")
-        with mock.patch("ccx.runners.find_bin", lambda *a, **k: "x"):
+        with mock.patch("ccx.agents.find_bin", lambda *a, **k: "x"):
             self.assertIn("could not be read", quota.summary(self.p))
 
 

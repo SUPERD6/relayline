@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import context_share, zstdlines
+from ccx import zstdlines
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_NODE = ROOT / "tests" / "fakes" / "fake_node.py"
@@ -34,7 +34,7 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
     monkeypatch.setattr(zstdlines, "_BAD_NODES", {})
     monkeypatch.setattr(zstdlines, "_GOOD_NODES", set())
-    monkeypatch.setattr(context_share, "_node", lambda: ([sys.executable, str(FAKE_NODE)], {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: ([sys.executable, str(FAKE_NODE)], {}))
 
     class Env:
         started = property(lambda self: len(Path(str(log) + ".started").read_text(encoding="utf-8").split())
@@ -44,7 +44,7 @@ def node(tmp_path, monkeypatch):
         def use(self, source: str):
             script = tmp_path / "other_node.py"
             script.write_text(source, encoding="utf-8", newline="")
-            monkeypatch.setattr(context_share, "_node", lambda: ([sys.executable, str(script)], {}))
+            monkeypatch.setattr(zstdlines, "_node", lambda: ([sys.executable, str(script)], {}))
     return Env()
 
 
@@ -111,7 +111,7 @@ def _read_pid(pidfile: Path):
 
 
 def test_a_node_that_cannot_be_started_is_a_line_not_a_failure(node, monkeypatch, tmp_path):
-    monkeypatch.setattr(context_share, "_node", lambda: ([str(tmp_path / "no-such-node")], {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: ([str(tmp_path / "no-such-node")], {}))
     assert zstdlines.probe_node()[0] == "unstarted"
     assert "failed" in zstdlines.doctor_line()
 
@@ -128,7 +128,7 @@ def test_nothing_is_started_when_decoding_is_off_or_python_reads_zstd_itself(nod
 
 
 def test_no_node_at_all_starts_nothing(node, monkeypatch):
-    monkeypatch.setattr(context_share, "_node", lambda: None)
+    monkeypatch.setattr(zstdlines, "_node", lambda: None)
     assert zstdlines.probe_node() == ("skip", "")
     assert node.started == 0
 

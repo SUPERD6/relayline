@@ -1,14 +1,50 @@
-"""Separate saved user wording from the assigned task in experimental test review."""
+"""The task a review judges against: the first run's own, also when the run is a fix round or a resume; the person's saved
+wording apart from the assigned task (the experimental test review); and whether a quote really is in it."""
 from __future__ import annotations
 
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
+import unicodedata
 
 from . import ledger
 
+if TYPE_CHECKING:
+    from .config import Paths
+    from .request import Request
+
+
+TASK_UNREAD = ("{}, so the first run's task is not known: this is the fix round's own brief, a list of review issues. "
+               "Take it for what was found, not for everything that was asked")
+
+
+def task_for_review(p: Paths, req: Request) -> str:
+    """The task a review judges against. A fix round's own brief is the list of review issues; judging the fix
+    against that list would make every issue a requirement, so its review gets the first run's task instead."""
+    return find_task(p, req)[0]
+
+
+def find_task(p: Paths, req: Request) -> tuple[str, str | None]:
+    """(task_for_review, None), or (this round's own brief, why it is not the first run's task) when a run on the way
+    back cannot be read (#1566)."""
+    rid = req.resume_run if (req.review_round and not req.continued) else None
+    for _ in range(5):                       # the reviewed run may itself be a resume: walk back to the run with a task
+        if not rid:
+            break
+        try:
+            first = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
+            if first.strip():
+                return first, None
+        except OSError:
+            pass
+        prev, why = ledger.look_record(p.runs / rid / "run.json")
+        if prev is None:
+            return req.brief, None if why == ledger.MISSING else TASK_UNREAD.format(ledger.cannot_read(rid))
+        rid = None if prev.get("continued") else prev.get("resumed_from")
+    return req.brief, None
+
 
 def assigned_task(p, req, record: dict) -> tuple[str, str]:
-    from .review import find_task
     for text, source in ((record.get("user_task"), "user_task (run.json)"),
                          (getattr(req, "user_task", None), "user_task (Request)")):
         if isinstance(text, str) and text.strip():
@@ -53,3 +89,22 @@ def inputs(p, req, record: dict, run_dir: Path) -> tuple[str, tuple[str, ...]]:
             break
     original = re.sub(r"\r?\n\[User's original words truncated at \d+ characters\.\]$", "", original)
     return head + block + "\n\n" + labelled, (original, task)
+
+
+def normalized_quote(text: str) -> str:
+    """Ignore whitespace/typographic punctuation, never paraphrase task words."""
+    # A rendered Markdown link's label is task wording; its destination is not
+    # spoken text. R2 rejected three genuine labels because link metadata interrupted them.
+    text = re.sub(r"\[([^\[\]]+)\]\[[^\[\]]+\]", r"\1", text)
+    text = re.sub(r"\[([^\[\]]+)\]\([^\s()]+(?:\([^()]*\)[^\s()]*)*\)", r"\1", text)
+    text = text.replace("/", " ")  # punctuation separating alternatives must not join their words
+    return " ".join("".join(c for c in text if not unicodedata.category(c).startswith("P")
+                            and c != "`").split())
+
+
+def task_quote(quote, task: str | tuple[str, ...]) -> bool:
+    if not isinstance(quote, str):
+        return False
+    normalized = normalized_quote(quote)
+    sources = (task,) if isinstance(task, str) else task
+    return bool(normalized) and any(normalized in normalized_quote(text) for text in sources)

@@ -9,11 +9,12 @@ import time
 from pathlib import Path
 
 from .. import __version__, memory
-from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths, tier_spec_safe
+from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths
+from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..delegate import Request, run
 from ..receipt import compact
-from ..runners import find_bin
+from ..agents import find_bin
 from .common import _caller, _out, auto_agents, installed_agents
 
 

@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import board, cli, ledger, notify, queue, ui, viewreader, workbench
+from ccx import board, cli, ledger, needsyou, notify, queue, queuerules, ui, viewreader, workbench
 from ccx.config import Paths
 from ccx.workbench_actions import Refused
 from test_ui import pieces, put_run
@@ -195,15 +195,15 @@ def test_a_judged_run_does_not_wait_again_while_the_ledger_is_shut(p, work, lock
     verdict = j(type="verify", run_id="r1", ok=True, ts=1.0) + b"\n"
     p.ledger.write_bytes(RUN1 + b"\n" + RUN2 + b"\n" + verdict)
     rd = ui.Reader(p)
-    assert ui.waiting(p, rd=rd) == 1
+    assert needsyou.waiting(p, rd=rd) == 1
     with p.ledger.open("ab") as f:
         f.write(j(type="verify", run_id="r2", ok=True, ts=2.0) + b"\n")
     locked.add(p.ledger)
     for _ in range(3):
         ui.collect(p, work, rd=rd)
-        assert ui.waiting(p, rd=rd) == 1
+        assert needsyou.waiting(p, rd=rd) == 1
     locked.clear()                                                         # same size and times: only now readable
-    assert ui.waiting(p, rd=rd) == 0
+    assert needsyou.waiting(p, rd=rd) == 0
 
 
 def test_the_session_start_count_parses_only_the_verdicts(p, work, monkeypatch):
@@ -214,7 +214,7 @@ def test_the_session_start_count_parses_only_the_verdicts(p, work, monkeypatch):
     assert ledger.read_verdicts(p) == ledger.last_verdicts(ledger.rows(p)) != {}
     real, seen = ledger.read_row, []
     monkeypatch.setattr(ledger, "read_row", lambda line: seen.append(line) or real(line))
-    assert ui.waiting(p) == 0
+    assert needsyou.waiting(p) == 0
     assert seen and all('"verify"' in line for line in seen)
 
 
@@ -267,9 +267,9 @@ def test_the_check_stops_at_the_queue_the_verdict_goes_to(tmp_path, desk, monkey
     queue.add(damaged, "Another", "a")
     with queue.journal(damaged).open("ab") as f:
         f.write(b"null\n")
-    monkeypatch.setattr(queue, "_verdict_queues", lambda record: [(mine, "q1"), (damaged, "q1")])
+    monkeypatch.setattr(queuerules, "_verdict_queues", lambda record: [(mine, "q1"), (damaged, "q1")])
     rec = {"run_id": run, "label": "q:q1", "verdict": {"ok": True}, **({"resumed_from": "resume"} if run == "redo" else {})}
-    for step in (queue.check_run_verdict, lambda r, p: queue.record_run_verdict(r, p=p)):
+    for step in (queuerules.check_run_verdict, lambda r, p: queuerules.record_run_verdict(r, p=p)):
         with pytest.raises(ValueError) if asks_on else nullcontext():
             step(rec, desk.p)
     if run != "receipt":                            # that one was not the last word on the piece

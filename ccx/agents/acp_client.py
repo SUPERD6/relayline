@@ -200,13 +200,13 @@ def quota_used_up(name: str, model: str | None, version: str) -> dict | None:
     cannot be told (no such command in this version, no answer, no model named)."""
     try:
         import_ccx()
-        from ccx.agents import can_ask, get
-        from ccx import runners
-        runners.ASK_IN_OWN_GROUP = False
+        from ccx import cliparts
+        from ccx.agents import bin_argv, can_ask, get
+        cliparts.ASK_IN_OWN_GROUP = False
         ad = get(name)
         if not ad.ask_quota or not can_ask(name, version) or not re.fullmatch(r"[a-z][\w.]*-[\w.-]+", model or ""):
             return None                      # "default" or a name for people does not say which quota it is on
-        rows = ad.ask_quota(runners.bin_argv(name), dict(os.environ))
+        rows = ad.ask_quota(bin_argv(name), dict(os.environ))
         group = ad.quota_group(model) if ad.quota_group else None
         spent = [r for r in rows if (group is None or r.get("group") == group) and r["used"] >= 1
                  and (r.get("resets_at") or time.time() + 1) > time.time()]

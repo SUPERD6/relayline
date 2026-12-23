@@ -10,7 +10,7 @@ from test_autonomy import GIT_ENV, L2, git, work_repo
 from test_projects import run_ccx, run_env
 from test_third_vendor import FAKES, _path_with_only_python_and_git
 
-from ccx import automerge, delegate, ledger, recover, review, review_tests, workspace
+from ccx import agents, automerge, delegate, ledger, recover, review, review_tests, workspace, writers
 from ccx.config import paths
 from ccx.delegate import Request
 
@@ -114,14 +114,14 @@ def test_resume_trusts_only_the_verified_no_op(tmp_path, monkeypatch, no_op):
     assert skipped["started_at"] and skipped["contributed"] is False
     assert "contribution_check" not in writer
     rec = {}
-    review.inherit_writers(p, rec, prev, snap)
+    writers.inherit_writers(p, rec, prev, snap)
     assert rec["prior_writers"] == [writer["agent"]]
     assert not rec.get("writer_history_incomplete")
 
     # Losing just this attempt's evidence must not clear it, even with a complete snapshot.
     skipped.pop("contribution_check", None)
     legacy = {}
-    review.inherit_writers(p, legacy, prev, snap)
+    writers.inherit_writers(p, legacy, prev, snap)
     assert set(legacy["prior_writers"]) == {"codex", "claude"}
 
 
@@ -481,7 +481,7 @@ def test_staging_a_rewritten_untracked_file_does_not_erase_its_writer(checkout, 
         snap = {**workspace.run_snapshot(paths(), rec), "chain_from": rec["run_id"]}
         assert not workspace.has_content_baseline(snap)
         resumed = {}
-        review.inherit_writers(paths(), resumed, rec, snap)
+        writers.inherit_writers(paths(), resumed, rec, snap)
         assert resumed["prior_writers"] == ["codex"]
 
 
@@ -512,7 +512,6 @@ def test_resumed_provider_keeps_the_vendor_at_each_attempt(checkout, monkeypatch
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests", "legacy", "redirected", "unknown_reviewer",
                                   "legacy_writer_named_codex", "legacy_reviewer_named_gemini"])
 def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, monkeypatch, mode):
-    from ccx import runners
     p = paths()
     prev = {"run_id": "first", "attempts": [{"agent": "builder", "vendor": "anthropic"}]}
     if mode == "legacy":
@@ -521,7 +520,7 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         # A configured provider can share a name with a built-in adapter.
         prev.update(provider="codex", attempts=[{"agent": "codex"}])
     rec = {"run_id": "next", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}
-    review.inherit_writers(p, rec, prev, {"chain_from": "first"})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "first"})
     rc = {"by": {"codex": "gemini:other:low" if mode == "confirm" else "claude:haiku:low"},
           "also": ["claude:sonnet:medium", "gemini:other:low"], "must_needs_repro": "confirm",
           "mode": "tests" if mode in ("tests", "redirected") else "read",
@@ -538,11 +537,10 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         return {"run_id": "review", "ok": True, "agent": actual, "result": result,
                 **({"provider": "gemini"} if mode == "legacy_reviewer_named_gemini" else {})}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("codex", "gemini", "claude"))
-    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("codex", "gemini", "claude"))
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
-    review.review_run(req, p, cfg, rec, tmp_path, tmp_path)
+    review.review_run(req, p, cfg, rec, tmp_path, tmp_path, run_agent=answer)
     rv = rec["review"]
     if mode == "tests":
         assert asked == [] and rv["independent"] is False and rv["verdict"] == "unknown"
@@ -570,7 +568,6 @@ def _write_passing_test(tree):
 
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests", "test_confirm"])
 def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypatch, mode):
-    from ccx import runners
     rec = {"run_id": "change", "to": "claude", "tier": "T2", "ok": True, "cwd": str(tmp_path),
            "attempts": [{"agent": "codex"}, {"agent": "claude"}],
            "check": {"cmd": "python a.py", "passed": True, "exit": 0}}
@@ -591,13 +588,12 @@ def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypat
                 "attempts": [{"agent": "claude", "vendor": "anthropic", "model": "sonnet", "effort": "high"}],
                 "result": {"status": "done", "summary": "REVIEW: pass"}}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a == "gemini")
-    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(agents, "find_bin", lambda a: a == "gemini")
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     if mode == "test_confirm":
         monkeypatch.setattr(review_tests, "execute", lambda *a: {"tests_failed": 1, "evidence": []})
     req = Request(to="claude", brief="set x to 2", cwd=tmp_path, review="on")
-    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path)
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path, run_agent=answer)
     rv = rec["review"]
     assert rv["run_id"] == "returned" and rv["independent"] is False
     assert rv["verdict"] == ("unknown" if test_mode else "pass")
@@ -618,7 +614,6 @@ def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypat
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests"])
 @pytest.mark.parametrize("receipt", ["anonymous", "conflict", "missing_last"])
 def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypatch, mode, receipt):
-    from ccx import runners
     rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}
     cfg = {"review": {"mode": "tests" if mode == "tests" else "read", "must_needs_repro": "confirm",
                       "by": {"codex": "claude:haiku:low"}, "also": ["gemini:other:low"]}}
@@ -639,11 +634,10 @@ def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypa
             identity = {"agent": req.to, "attempts": [{"agent": req.to}, None]}
         return {"run_id": receipt, "ok": True, "result": {"status": "done", "summary": "REVIEW: pass"}, **identity}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("claude", "gemini"))
-    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "gemini"))
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
-    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path)
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path, run_agent=answer)
     rv = rec["review"]
     assert asked == (["claude", "gemini"] if mode == "confirm" else ["claude"])
     assert rv["run_id"] == receipt
@@ -651,16 +645,16 @@ def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypa
         assert rv["by"] == "unknown:unknown:unknown" and rv["requested_by"].startswith(asked[-1] + ":")
     if mode == "tests":
         assert rv["verdict"] == "unknown" and rv["tests_run"] == 0
-        assert rv["unknown_reasons"] == [review.UNKNOWN_WRITERS_NOTE]
+        assert rv["unknown_reasons"] == [writers.UNKNOWN_WRITERS_NOTE]
     else:
-        assert rv["verdict"] == "pass" and rv.get("note") == review.UNKNOWN_WRITERS_NOTE
+        assert rv["verdict"] == "pass" and rv.get("note") == writers.UNKNOWN_WRITERS_NOTE
     assert rv["independent"] is False
 
 
 def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
     cfg = {"providers": {"claude": {"vendor": "openai"}}}
-    writers = (review.Writer("builder", "anthropic"),)
-    assert review.writer_vendor("gemini", writers, cfg, {"agent": "claude"}) is True
+    wrote = (writers.Writer("builder", "anthropic"),)
+    assert writers.writer_vendor("gemini", wrote, cfg, {"agent": "claude"}) is True
 
 
 @pytest.mark.parametrize("trace", [
@@ -671,9 +665,9 @@ def test_legacy_reviewer_name_is_not_reinterpreted_by_todays_provider():
 def test_execution_evidence_outweighs_a_missing_launch_time(trace):
     past = {"agent": "codex", "contributed": False, **trace}
     record = {"attempts": [past, {"agent": "gemini", "ok": True}]}
-    writers = review.implementation_writers(Request(to="gemini", brief="test"), record, {})
-    assert {w.agent for w in writers} == {"codex", "gemini"}
-    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {},
+    wrote = writers.implementation_writers(Request(to="gemini", brief="test"), record, {})
+    assert {w.agent for w in wrote} == {"codex", "gemini"}
+    assert writers.writer_vendor("gemini", (writers.Writer("codex", "openai"),), {},
                                 {**record, "ok": True, "agent": "gemini"}, wrote_tests=True) is True
 
 
@@ -681,17 +675,17 @@ def test_execution_evidence_outweighs_a_missing_launch_time(trace):
 @pytest.mark.parametrize("last", [{"contributed": False}, {"ok": False, "kind": "error"}])
 def test_conflicting_successful_reviewer_is_unknown(write, last):
     result = {"ok": True, "agent": "codex", "attempts": [{"agent": "gemini"}, {"agent": "codex", **last}]}
-    assert review.writer_vendor("gemini", (review.Writer("claude", "anthropic"),), {},
+    assert writers.writer_vendor("gemini", (writers.Writer("claude", "anthropic"),), {},
                                 result, wrote_tests=write) is None
-    assert review.reviewer_receipt("gemini:other:low", result) == {
+    assert writers.reviewer_receipt("gemini:other:low", result) == {
         "by": "unknown:unknown:unknown", "requested_by": "gemini:other:low"}
 
 
 @pytest.mark.parametrize("kind", ["quota", "auth", "timeout", "error", "cancelled", "unexpected"])
 def test_a_failed_attempt_cannot_supply_a_successful_review(kind):
     result = {"agent": "gemini", "ok": True, "attempts": [{"agent": "gemini", "kind": kind}]}
-    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {}, result) is None
-    assert review.reviewer_receipt("gemini:other:low", result)["by"] == "unknown:unknown:unknown"
+    assert writers.writer_vendor("gemini", (writers.Writer("codex", "openai"),), {}, result) is None
+    assert writers.reviewer_receipt("gemini:other:low", result)["by"] == "unknown:unknown:unknown"
 
 
 @pytest.mark.parametrize("trace", [
@@ -701,8 +695,8 @@ def test_a_failed_attempt_cannot_supply_a_successful_review(kind):
 def test_tool_or_checker_traces_keep_the_possible_writer(trace):
     a = {"agent": "codex", "kind": "error", "contributed": False, **trace}
     record = {"attempts": [a, {"agent": "gemini"}]}
-    writers = review.implementation_writers(Request(to="gemini", brief="test"), record, {})
-    assert {w.agent for w in writers} == {"codex", "gemini"}
+    wrote = writers.implementation_writers(Request(to="gemini", brief="test"), record, {})
+    assert {w.agent for w in wrote} == {"codex", "gemini"}
 
 
 @pytest.mark.parametrize("trace", [
@@ -712,24 +706,24 @@ def test_tool_or_checker_traces_keep_the_possible_writer(trace):
 ])
 def test_failure_evidence_is_not_a_returned_answer(trace):
     response = {"ok": True, "agent": "gemini", "attempts": [{"agent": "gemini", **trace}]}
-    assert review.reviewer_receipt("gemini:other:low", response)["by"] == "unknown:unknown:unknown"
+    assert writers.reviewer_receipt("gemini:other:low", response)["by"] == "unknown:unknown:unknown"
     for wrote in (True, False):
-        assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {},
+        assert writers.writer_vendor("gemini", (writers.Writer("codex", "openai"),), {},
                                     response, wrote_tests=wrote) is None
 
 
 def test_empty_diagnostics_on_an_older_answer_do_not_disqualify_it():
     last = {"agent": "gemini", "auth_problem": False, "error": "", "retry_after": None}
     result = {"ok": True, "agent": "gemini", "attempts": [last]}
-    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {}, result) is False
+    assert writers.writer_vendor("gemini", (writers.Writer("codex", "openai"),), {}, result) is False
 
 
 @pytest.mark.parametrize("field", ["check_seconds", "check_started_at"])
 def test_zero_check_time_is_evidence_of_an_attempt(field):
     trace = {"agent": "codex", "kind": "error", "contributed": False, field: 0.0}
     result = {"attempts": [trace, {"agent": "gemini"}]}
-    writers = review.implementation_writers(Request(to="gemini", brief="test"), result, {})
-    assert {w.agent for w in writers} == {"codex", "gemini"}
+    wrote = writers.implementation_writers(Request(to="gemini", brief="test"), result, {})
+    assert {w.agent for w in wrote} == {"codex", "gemini"}
 
 
 @pytest.mark.parametrize("last", [{"agent": "retired_alias"}, {"agent": "gemini", "error": "interrupted"}])
@@ -744,7 +738,7 @@ def test_known_test_writer_survives_an_unknown_returning_reviewer(tmp_path, last
                             [("gemini", "other", "low")], "asked", run_agent=answer)
     rv = rec["review"]
     assert rv["verdict"] == "unknown" and not rv["independent"] and rv["tests_run"] == 0
-    assert review.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
+    assert writers.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
     assert any("same vendor" in reason for reason in rv["unknown_reasons"])
 
 
@@ -759,14 +753,14 @@ def test_test_author_overlap_and_unknown_alias_are_both_reported(tmp_path):
                             [("gemini", "other", "low")], "asked", run_agent=answer)
     rv = rec["review"]
     assert rv["verdict"] == "unknown" and not rv["independent"] and rv["tests_run"] == 0
-    assert review.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
+    assert writers.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
     assert any("same vendor" in reason for reason in rv["unknown_reasons"])
 
 
 def test_a_verified_nonwriter_still_counts_as_the_returning_test_reviewer():
     result = {"ok": True, "agent": "codex", "attempts": [{"agent": "gemini"}, {
         "agent": "codex", "ok": True, "contributed": False, "contribution_check": "handoff-content-v1"}]}
-    assert review.writer_vendor("gemini", (review.Writer("codex", "openai"),), {},
+    assert writers.writer_vendor("gemini", (writers.Writer("codex", "openai"),), {},
                                 result, wrote_tests=True) is True
 
 
@@ -807,7 +801,6 @@ def test_test_review_checks_every_test_author(tmp_path, history, independent):
     {"current": {"n": 1, "vendor": "anthropic"}},
 ])
 def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved):
-    from ccx import runners
     prev = {"run_id": "second", "resumed_from": "gone", **saved,
             "attempts": [{"agent": "builder", "vendor": "openai"}]}
     rec = {"run_id": "third", "attempts": [{"agent": "codex"}]}
@@ -819,15 +812,14 @@ def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved)
         asked.append(req.to)
         return {"run_id": "review", "ok": True, "agent": req.to, "result": {"summary": "REVIEW: pass"}}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("claude", "gemini"))
-    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "gemini"))
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
-    review.inherit_writers(paths(), rec, prev, {"chain_from": "gone"})
-    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path)
+    writers.inherit_writers(paths(), rec, prev, {"chain_from": "gone"})
+    review.review_run(req, paths(), cfg, rec, tmp_path, tmp_path, run_agent=answer)
     assert rec["writer_history_incomplete"] is True and rec["review"]["independent"] is False
     assert asked == ["gemini"]
-    assert {w.vendor for w in review.implementation_writers(req, rec, cfg)} == {"openai", "anthropic"}
+    assert {w.vendor for w in writers.implementation_writers(req, rec, cfg)} == {"openai", "anthropic"}
 
 
 @pytest.mark.parametrize("reset", [False, True])
@@ -839,7 +831,7 @@ def test_ancestor_without_attempts_does_not_erase_a_saved_vendor(reset):
     prev = {"run_id": "next", "resumed_from": "old", "attempts": [{"agent": "builder", "vendor": "openai"}],
             "prior_writers": ["builder"], "prior_writer_vendors": {"builder": ["anthropic"]}}
     rec = {}
-    review.inherit_writers(p, rec, prev, {"chain_from": "old"})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "old"})
     assert rec["writer_history_incomplete"] is True
     assert rec["prior_writers"] == ["builder"]
     assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
@@ -854,7 +846,7 @@ def test_partial_history_after_reset_cannot_override_a_newer_vendor_snapshot():
     prev = {"run_id": "next", "resumed_from": "old", "attempts": [{"agent": "builder", "vendor": "openai"}],
             "prior_writer_vendors": {"gemini": ["google"], "builder": ["anthropic"]}}
     rec = {}
-    review.inherit_writers(p, rec, prev, {"chain_from": "old"})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "old"})
     assert set(rec["prior_writers"]) == {"builder", "gemini"}
     assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
     assert rec["writer_history_incomplete"] is True
@@ -878,7 +870,7 @@ def test_old_and_new_records_can_name_the_same_agent_with_two_vendors(tmp_path, 
     ledger.write_record(p.runs / "old", {"run_id": "old", "attempts": [{"agent": "codex"}]})
     prev = {"run_id": "next", "resumed_from": "old", "attempts": [{"agent": "codex", "vendor": "anthropic"}]}
     rec = {"run_id": "fix", "attempts": [{"agent": "gemini"}]}
-    review.inherit_writers(p, rec, prev, {"chain_from": "old"})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "old"})
     review_tests.run_review(Request(to="gemini", brief="check x"), p, {}, rec, tmp_path, tmp_path,
                             [(candidate, "sample", "low")], "asked", run_agent=lambda *args: pytest.fail("writer"))
     assert rec["review"]["independent"] is False and not rec["review"]["reviewer_calls"]
@@ -888,7 +880,7 @@ def test_inflight_attempt_does_not_hide_known_writers():
     prev = {"run_id": "first", "to": "claude", "attempts": [{"agent": "codex"}],
             "current": {"n": 1, "agent": "claude"}}
     rec = {}
-    review.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
+    writers.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
     assert rec["writer_history_incomplete"] is True
     assert set(rec["prior_writers"]) == {"claude", "codex"}
 
@@ -902,15 +894,15 @@ def test_interrupted_vendor_without_an_agent_survives_a_second_handoff(tmp_path)
                               "current": {"n": 0, "vendor": "anthropic"}})
     prev = recover.close_dead(p, "first", "killed", "interrupted", "stopped", "run")
     resumed = {"run_id": "second", "resumed_from": "first", "attempts": [{"agent": "codex"}]}
-    review.inherit_writers(p, resumed, prev, {"chain_from": "first"})
+    writers.inherit_writers(p, resumed, prev, {"chain_from": "first"})
     # Only the summary survives in this later fix. Do not attach the vendor to a guessed alias.
     resumed["resumed_from"] = "gone"
     fix = {"run_id": "fix", "attempts": [{"agent": "codex"}]}
-    review.inherit_writers(p, fix, resumed, {"chain_from": "first"})
-    writers = review.implementation_writers(Request(to="codex", brief="fix x"), fix, {})
+    writers.inherit_writers(p, fix, resumed, {"chain_from": "first"})
+    wrote = writers.implementation_writers(Request(to="codex", brief="fix x"), fix, {})
     assert fix["writer_history_incomplete"] is True
-    assert {w.vendor for w in writers} == {"openai", "anthropic"}
-    assert all(w.agent != "codex" for w in writers if w.vendor == "anthropic")
+    assert {w.vendor for w in wrote} == {"openai", "anthropic"}
+    assert all(w.agent != "codex" for w in wrote if w.vendor == "anthropic")
 
 
 @pytest.mark.parametrize("attempt", [{"vendor": "openai"}, {"vendor": "openai", "contributed": False}])
@@ -923,7 +915,7 @@ def test_interrupted_alias_with_conflicting_vendors_keeps_both(tmp_path, attempt
                               "current": {"n": 0, "agent": "builder", "vendor": "anthropic"}})
     prev = recover.close_dead(p, "first", "killed", "interrupted", "stopped", "run")
     rec = {"run_id": "second", "attempts": [{"agent": "gemini"}]}
-    review.inherit_writers(p, rec, prev, {"chain_from": "first"})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "first"})
     assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
     assert rec["writer_history_incomplete"] is True
 
@@ -941,7 +933,7 @@ def test_checked_base_reset_needs_a_complete_baseline_but_a_failed_launch_does_n
                           "contribution_check": "base-content-v1"},
                          {"agent": "claude", "started_at": 2}]}
     rec = {}
-    review.inherit_writers(paths(), rec, prev, {"chain_from": "old", **baseline})
+    writers.inherit_writers(paths(), rec, prev, {"chain_from": "old", **baseline})
     assert rec["prior_writers"] == (["claude", "codex"] if keep else ["claude"])
     assert not rec.get("writer_history_incomplete")
 
@@ -955,7 +947,7 @@ def test_legacy_reset_cannot_clear_earlier_runs_even_with_a_complete_snapshot(he
             "attempts": [{"agent": "codex", "vendor": "openai", "started_at": 1, "contributed": False},
                          {"agent": "claude", "vendor": "anthropic", "started_at": 2}]}
     rec = {}
-    review.inherit_writers(p, rec, prev, {"chain_from": "old", "base": "a" * 40, "untracked": [], **head})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "old", "base": "a" * 40, "untracked": [], **head})
     assert set(rec["prior_writers"]) == {"claude", "codex", "gemini"}
 
 
@@ -967,7 +959,7 @@ def test_pinned_test_writer_and_incomplete_history_are_both_reported(tmp_path):
     rv = rec["review"]
     assert rv["verdict"] == "unknown" and rv["independent"] is False and not rv["reviewer_calls"]
     assert any("same vendor" in reason for reason in rv["unknown_reasons"])
-    assert review.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
+    assert writers.UNKNOWN_WRITERS_NOTE in rv["unknown_reasons"]
 
 
 def test_recovery_keeps_the_vendor_of_the_interrupted_provider(tmp_path):
@@ -980,7 +972,7 @@ def test_recovery_keeps_the_vendor_of_the_interrupted_provider(tmp_path):
     prev = recover.close_dead(p, "first", "killed", "interrupted", "stopped", "run")
     assert prev["attempts"][0]["recovered"] and prev["attempts"][0]["vendor"] == "anthropic"
     rec = {"run_id": "second", "attempts": [{"agent": "codex"}]}
-    review.inherit_writers(p, rec, prev, {"chain_from": "first"})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "first"})
     assert not rec.get("writer_history_incomplete")
     review_tests.run_review(Request(to="codex", brief="check x"), p, {}, rec, tmp_path, tmp_path,
                             [("claude", "haiku", "low")], "asked", run_agent=lambda *args: pytest.fail("same vendor"))
@@ -1009,7 +1001,7 @@ def test_fix_round_does_not_revive_writers_cleared_at_the_base(checkout, monkeyp
     assert reset["writer_base_reset"] is True
     reset.pop("writer_base_reset_check", None)
     legacy = {}
-    review.inherit_writers(p, legacy, reset, delegate.run_snapshot(p, fix))
+    writers.inherit_writers(p, legacy, reset, delegate.run_snapshot(p, fix))
     assert set(legacy["prior_writers"]) == {"codex", "claude"}
 
 
@@ -1045,14 +1037,14 @@ def test_manual_resume_reviews_the_whole_chain(tmp_path, monkeypatch, history):
     elif history == "missing_tests":
         assert rec["review"]["verdict"] == "unknown" and not rec["review"]["reviewer_calls"]
     else:       # still reviewed, only not counted as independent
-        assert rec["review"]["verdict"] == "pass" and review.UNKNOWN_WRITERS_NOTE in rec["review"]["note"]
+        assert rec["review"]["verdict"] == "pass" and writers.UNKNOWN_WRITERS_NOTE in rec["review"]["note"]
         assert out["review"]["independent"] is False and out["review"]["note"] == rec["review"]["note"]
         assert rec["review"]["same_vendor"] and review.SAME_VENDOR_NOTE in rec["review"]["note"]
     preview = automerge.merge(p, rec["run_id"], L2)
     assert not preview["can_merge"]
     if history in ("missing", "cycle"):
         assert any("same vendor" in why for why in preview["why_not"])
-        assert any(review.UNKNOWN_WRITERS_NOTE in why for why in preview["why_not"])
+        assert any(writers.UNKNOWN_WRITERS_NOTE in why for why in preview["why_not"])
 
 
 @pytest.mark.parametrize("ignored_writer", ["first", "existing", "last"])
@@ -1112,13 +1104,13 @@ def test_resume_after_an_interruption(tmp_path, monkeypatch, stopped):
     assert rec["review"]["verdict"] == "pass" and rec["review"]["by"].startswith("claude")
     assert rec["review"].get("independent") is (False if stopped == "attempt not recorded" else None)
     if stopped == "attempt not recorded":
-        assert review.UNKNOWN_WRITERS_NOTE in str(automerge.merge(p, rec["run_id"], L2))
+        assert writers.UNKNOWN_WRITERS_NOTE in str(automerge.merge(p, rec["run_id"], L2))
 
 
 def test_vendor_about_to_start_when_interrupted_counts(tmp_path):
     prev = {"run_id": "first", "to": "claude", "attempts": [{"agent": "codex"}], "current": {"n": 0, "agent": "codex"}}
     rec = {}
-    review.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
+    writers.inherit_writers(paths(), rec, prev, {"chain_from": "first"})
     assert rec == {"prior_writers": ["claude", "codex"]}
 
 
@@ -1178,7 +1170,7 @@ def test_a_continued_run_without_its_own_snapshot(tmp_path, resumed_from):
     (p.runs / "first").mkdir(parents=True)
     ledger.write_record(p.runs / "first", prev)
     rec = {"run_id": "second", "resumed_from": "first"}
-    review.inherit_writers(p, rec, prev, None)
+    writers.inherit_writers(p, rec, prev, None)
     assert rec == {"run_id": "second", "resumed_from": "first"}
 
 
@@ -1353,7 +1345,7 @@ def test_inherited_base_includes_a_link_without_its_own_snapshot(tmp_path):
     ledger.write_record(root, {"run_id": "first", "attempts": [{"agent": "codex"}]})
     prev = {"run_id": "fix", "resumed_from": "first", "attempts": [{"agent": "claude"}]}
     rec = {}
-    review.inherit_writers(p, rec, prev, {"chain_from": "fix"})
+    writers.inherit_writers(p, rec, prev, {"chain_from": "fix"})
     assert set(rec["prior_writers"]) == {"claude", "codex"}
 
 
@@ -1363,7 +1355,7 @@ def test_very_long_history_stops_without_independent_evidence(monkeypatch):
 
     monkeypatch.setattr(ledger, "load_run", lambda p, rid: link(int(rid)))
     rec = {}
-    review.inherit_writers(paths(), rec, link(0), {"chain_from": "10000"})
+    writers.inherit_writers(paths(), rec, link(0), {"chain_from": "10000"})
     assert rec.get("writer_history_incomplete") is True
 
 
@@ -1386,9 +1378,9 @@ def test_single_vendor_skips_handoff_checks(tmp_path, monkeypatch):
 @pytest.mark.parametrize("kind", ["env", "user_stopped"])
 def test_real_failed_launch_kinds_exempt_unstarted_attempt_but_started_ones_stay(kind):
     unstarted = {"agent": "claude", "kind": kind, "contributed": False, "error": "ccx launch failed"}
-    assert review._failed_launch(unstarted) is True
+    assert writers._failed_launch(unstarted) is True
     started = {**unstarted, "started_at": "2026-12-20T00:00:00Z"}
-    assert review._failed_launch(started) is False
+    assert writers._failed_launch(started) is False
 
 
 def test_review_run_preserves_same_vendor_note_when_review_evidence_is_also_incomplete(tmp_path, monkeypatch):
@@ -1412,10 +1404,9 @@ def test_review_run_preserves_same_vendor_note_when_review_evidence_is_also_inco
     monkeypatch.setattr(review, "changes", lambda *a, **k: (["a.py"], "diff --git a/a.py b/a.py\n+x = 2\n"))
     monkeypatch.setattr(review, "reviewers", lambda *a, **k: [])
     monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: [("codex", "gpt-6-luna", "low")])
-    monkeypatch.setattr(delegate, "run", lambda *a, **k: fake_review)
-    review.review_run(req, p, cfg, rec, tmp_path, run_dir)
+    review.review_run(req, p, cfg, rec, tmp_path, run_dir, run_agent=lambda *a: fake_review)
     rv = rec["review"]
     assert rv["independent"] is False
     assert rv.get("same_vendor") is True
     assert review.SAME_VENDOR_NOTE in rv["note"]
-    assert review.UNKNOWN_WRITERS_NOTE in rv["note"]
+    assert writers.UNKNOWN_WRITERS_NOTE in rv["note"]

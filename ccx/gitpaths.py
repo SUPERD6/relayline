@@ -3,6 +3,7 @@ the path alone says it, so the worktree need not exist any more; for any other t
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 SIBLING_WORKTREE_DIR = ".ccx-worktrees"
@@ -105,3 +106,45 @@ def _unquote(name: str) -> str:
         import codecs
         return codecs.escape_decode(name[1:-1].encode("utf-8", "backslashreplace"))[0].decode("utf-8")
     return name
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    """True for POSIX symlinks and Windows symlinks / NTFS junctions."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attrs & reparse)
+
+
+def _path_stays_inside(path: Path, parent: Path) -> bool:
+    """Ensure `path` stays strictly inside `parent` with no symlink/junction at any descendant step.
+
+    The `parent` directory itself is not rejected if it lives on a reparse point (e.g. OneDrive),
+    while any symlink/junction strictly below `parent` — including one pointing back to `parent`
+    itself, outside `parent`, or dangling — is rejected.
+    """
+    try:
+        parent_norm = Path(os.path.normpath(os.path.abspath(str(parent))))
+        path_norm = Path(os.path.normpath(os.path.abspath(str(path))))
+        rel = os.path.relpath(str(path_norm), str(parent_norm))
+    except (OSError, ValueError):
+        return False
+    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
+        return False
+    cur = parent_norm
+    if rel != ".":
+        for part in Path(rel).parts:
+            cur = cur / part
+            if _is_link_or_reparse(cur):
+                return False
+    try:
+        parent_can = canonical(parent_norm)
+        path_can = canonical(path_norm)
+    except (OSError, ValueError):
+        return False
+    return path_can == parent_can or path_can.is_relative_to(parent_can)

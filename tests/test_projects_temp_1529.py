@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 from ccx import projects
-from ccx.config import load_config, paths, set_setting
+from ccx.config import load_config, paths
+from ccx.settings import set_setting
 
 
 def repo(d: Path) -> Path:

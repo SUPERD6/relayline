@@ -36,7 +36,7 @@ import baseline_arms as BL
 import baseline_tasks as BT
 import long_environment as LE
 from common import ROOT, append_jsonl, read_jsonl
-from ccx import runners as R
+from ccx.cliparts import match_hint
 
 ARMS = ("self", "ccxlong")
 N = 4
@@ -568,9 +568,9 @@ def env_failure(fin: dict, err: str, rc: int, records: list[dict]) -> str | None
     if not fin and rc not in (0, -9) or any(turn.get("is_error") for turn in turns):     # -9: our own timeout kill
         texts.append(_TRACE_LOCATION.sub("", err or ""))
     for text in texts:
-        if R.match_hint(text, _AUTH_TEXT):
+        if match_hint(text, _AUTH_TEXT):
             return "auth"
-        if R.match_hint(text, _QUOTA_TEXT):
+        if match_hint(text, _QUOTA_TEXT):
             return "quota"
     for rec in records:
         # The last attempt's kind only: an earlier rung that hit quota may be followed by one that ran fine.
@@ -980,7 +980,7 @@ class Episode:
             row["receipt_error"] = any((rec.get("result") or {}).get("status", "error") == "error" for rec in records)
             # #586: a sub-agent that never started (ccx's "could not start <agent>: ..." error, e.g. WinError 206).
             row["start_failed"] = any(start_failed(rec) for rec in records)
-            # ccx --max-usd stop: record["max_usd"] is written only when the cap stopped a step (delegate._capped);
+            # ccx --max-usd stop: record["max_usd"] is written only when the cap stopped a step (receipt._capped);
             # p4_receipt refuses a new attempt once the task's child allowance is spent.
             row["child_cap_hit"] = (any(rec.get("kind") == "over_budget" or rec.get("max_usd") for rec in records)
                                     or "child allowance exhausted" in out)
@@ -1642,7 +1642,8 @@ def arm_config(arm: str) -> dict:
 
 def first_rung(hub_or_cfg, agent: str) -> str:
     """The rung ccx's cheap-first dispatch starts on: dispatch.prepare uses tier_spec(cfg, "T1", agent)."""
-    from ccx.config import Paths, load_config, tier_spec
+    from ccx.config import Paths, load_config
+    from ccx.tiermodels import tier_spec
     cfg = hub_or_cfg if isinstance(hub_or_cfg, dict) else load_config(Paths(Path(hub_or_cfg)))
     spec = tier_spec(cfg, "T1", agent)
     return f"{agent}:{spec['model']}:{spec['effort']}"
@@ -1676,10 +1677,10 @@ def plan_settings(a, arms) -> dict:
         if arm in DE.ARMS:
             rung = first_rung(cfg, agent)
             _, model, effort = rung.split(":", 2)
-            from ccx.config import tier_spec
+            from ccx.tiermodels import tier_spec
             asked = tier_spec(cfg, "T2", agent)
             out["default_first_rung"][arm] = {"agent": agent, "model": model, "effort": effort, "rung": rung,
-                                              "source": "ccx.config.tier_spec(T1) on this arm's fresh hub (dispatch.prepare)",
+                                              "source": "ccx.tiermodels.tier_spec(T1) on this arm's fresh hub (dispatch.prepare)",
                                               "requested_rung": f"{agent}:{asked['model']}:{asked['effort']}",
                                               "requested_source": "Request default tier T2; routing may pick another at "
                                                                   "run time, the ledger's dispatch.requested_rung is authoritative"}

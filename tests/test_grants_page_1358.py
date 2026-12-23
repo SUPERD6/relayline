@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, grant_actions, grants, ledger, personcheck, queue, ui, ui_grants, workspace
+from ccx import cli, config, grant_actions, grants, ledger, pagebuttons, personcheck, queue, settings, ui, ui_grants, workspace
 from test_ccx import FAKES
 from test_ui import put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401
@@ -51,7 +51,7 @@ def page(server, tmp_path, monkeypatch):
     # Seed existing runs as already seen before the live watcher can announce them.
     server.run_seen["one"] = "finished"
     put_run(server.p.hub, "one", root)
-    config.set_setting(server.p, "ui.agent_friendly", "on")
+    settings.set_setting(server.p, "ui.agent_friendly", "on")
     for name in ("codex", "claude", "gemini"):
         monkeypatch.setenv(f"CCX_{name.upper()}_BIN", str(FAKES / f"fake_{name}.py"))
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "calls"))
@@ -70,7 +70,7 @@ def rows(srv):
 
 
 def preview(srv, argv=VERIFY):
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", argv)):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", argv)):
         code, r = post(srv, "/api/act/prepare", FORGED)
     assert code == 200, r
     return r
@@ -257,7 +257,7 @@ def test_role_preview_and_resume_buttons(page):
     assert r["target"]["mode"] == "read"
     (srv.p.runs / "one" / "brief.md").write_text("Read parser", encoding="utf-8")
     for label, extra in [("b_resume", []), ("b_more_budget", ["--budget", "{usd}"])]:
-        with mock.patch.object(srv, "find_button", return_value=ui._btn(label, ["ccx", "resume", "one", *extra])):
+        with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn(label, ["ccx", "resume", "one", *extra])):
             code, r = post(srv, "/api/act/prepare", {"fill": {"usd": "5"}})
         assert code == 200, r
         assert r["target"]["mode"] == "write" and "Continue the original task." in r["cmd"]
@@ -271,7 +271,7 @@ def test_only_held_pieces_cannot_be_drafted(page):
     queue.add(root, "alpha", "inspect alpha", to="codex", mode="read", minutes=5)
     queue.update(root, "q1", questions=[{"id": "q1.1", "question": "which?"}])
     queue.set_budget(root, 8)
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
         code, out = post(srv, "/api/act/prepare", {})
     assert code == 403 and "q ls" in out["why"] and out["copy"]
     assert not rows(srv)
@@ -279,11 +279,11 @@ def test_only_held_pieces_cannot_be_drafted(page):
 
 def test_unavailable_and_invalid_batch_are_copy_only(page):
     srv, root, check = page
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
         code, out = post(srv, "/api/act/prepare", {})
         assert code == 403 and "q budget" in out["why"] and out["copy"]
     check.available = False
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
         code, out = post(srv, "/api/act/prepare", {})
         assert code == 403 and out["copy"] and "nonce" not in out
     assert post(srv, "/api/chat/prepare", {"text": "hello"})[0] == 403
@@ -301,7 +301,7 @@ def test_ineligible_preview_records_a_refusal_without_command_data(page, kind):
     route = f"/api/{kind}/prepare"
     if kind == "act":
         argv = ["ccx", "q", "--cwd", str(root), "resume"]
-        with mock.patch.object(srv, "find_button", return_value=ui._btn("b", argv)):
+        with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", argv)):
             code, out = post(srv, route, {})
         assert "q budget" in out["why"] and out["copy"]
     else:
@@ -315,12 +315,12 @@ def test_ineligible_preview_records_a_refusal_without_command_data(page, kind):
 
 def test_off_stays_two_clicks_and_old_nonces_cannot_upgrade(page):
     srv, _, check = page
-    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    settings.set_setting(srv.p, "ui.agent_friendly", "off")
     r = preview(srv)
     assert "summary" not in r and not rows(srv)
     assert confirm(srv, r)[1]["ok"]
     old = preview(srv)
-    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    settings.set_setting(srv.p, "ui.agent_friendly", "on")
     code, reply = confirm(srv, old)
     assert code == 403 and reply["error"] == "person_check_unavailable" and "copy" not in reply
     assert confirm(srv, old)[0] == 409
@@ -330,12 +330,12 @@ def test_off_stays_two_clicks_and_old_nonces_cannot_upgrade(page):
 @pytest.mark.parametrize("available", [False, True])
 def test_queue_preview_made_before_protection_needs_a_new_snapshot(page, available):
     srv, root, check = page
-    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    settings.set_setting(srv.p, "ui.agent_friendly", "off")
     queue.set_budget(root, 8)
     queue.add(root, "alpha", "inspect alpha", to="codex", mode="read")
     old = preview(srv, ["ccx", "q", "--cwd", str(root), "resume"])
     queue.add(root, "beta", "inspect beta", to="codex", mode="write")
-    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    settings.set_setting(srv.p, "ui.agent_friendly", "on")
     check.available = available
     with mock.patch.object(ui, "execute") as execute:
         code, reply = confirm(srv, old)
@@ -350,7 +350,7 @@ def test_queue_preview_made_before_protection_needs_a_new_snapshot(page, availab
 def test_unwritten_preview_never_offers_a_command_or_internal_error(page, route, err):
     srv, _, check = page
     with mock.patch.object(grants, "append_row", side_effect=err("private details")), \
-            mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+            mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
         code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
     assert code == 409 and "preview again" in out["error"], out
     assert "copy" not in out and "private details" not in str(out)
@@ -435,10 +435,10 @@ def test_chat_copy_never_echoes_invalid_commands_or_prepares_reviews(page, avail
 def test_chat_mode_switch_only_offers_unconfirmed_manual_commands(page, available):
     srv, root, check = page
     check.available = available
-    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    settings.set_setting(srv.p, "ui.agent_friendly", "off")
     discussion = post(srv, "/api/chat/prepare", {"text": "ccx discuss what next"})[1]
     message = post(srv, "/api/chat/prepare", {"text": "ccx say --to codex hello"})[1]
-    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    settings.set_setting(srv.p, "ui.agent_friendly", "on")
     with mock.patch.object(ui, "execute_chat") as execute:
         for draft in (discussion, message):
             code, out = confirm(srv, draft, "chat")
@@ -454,11 +454,11 @@ def test_chat_mode_switch_only_offers_unconfirmed_manual_commands(page, availabl
 @pytest.mark.parametrize("available", [True, False])
 def test_manual_chat_keeps_the_original_operation_after_a_mode_switch(page, available):
     srv, root, check = page
-    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    settings.set_setting(srv.p, "ui.agent_friendly", "off")
     texts = ("ccx review one", "ccx show one", "ccx run -- -", "ccx run -- --brief-file")
     review, show, stdin, run = [post(srv, "/api/chat/prepare", {"text": text})[1] for text in texts]
     assert review["argv"][-2] == "--brief-file" and Path(review["argv"][-1]).is_file()
-    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    settings.set_setting(srv.p, "ui.agent_friendly", "on")
     check.available = available
     with mock.patch.object(ui, "execute_chat") as execute:
         for r in (review, show, stdin):
@@ -478,7 +478,7 @@ def test_manual_chat_requires_a_current_role(page, change, monkeypatch):
     srv, root, check = page
     path = daily_role(root)
     if change == "template":
-        config.set_setting(srv.p, "ui.agent_friendly", "off")
+        settings.set_setting(srv.p, "ui.agent_friendly", "off")
         template = root / ".ccx" / "briefs" / "templates" / "build.md"
         template.parent.mkdir(parents=True)
         template.write_text("First: {task}", encoding="utf-8")
@@ -486,7 +486,7 @@ def test_manual_chat_requires_a_current_role(page, change, monkeypatch):
     before = rows(srv)
     if change == "template":
         template.write_text("Second: {task}", encoding="utf-8")
-        config.set_setting(srv.p, "ui.agent_friendly", "on")
+        settings.set_setting(srv.p, "ui.agent_friendly", "on")
     elif change == "startup":
         def fail():
             daily_role(root, '[roles.defaults.build]\nmode="write"\n')
@@ -543,10 +543,10 @@ def test_manual_chat_preserves_the_role_and_arguments_or_omits_the_copy(page, av
 def test_chat_copy_requires_the_same_directory_as_the_preview(page, available, change):
     srv, root, check = page
     check.available = available
-    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    settings.set_setting(srv.p, "ui.agent_friendly", "off")
     drafts = [post(srv, "/api/chat/prepare", {"text": text})[1] for text in
               ("inspect alpha", "ccx discuss what next", "ccx say --to codex hello")]
-    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    settings.set_setting(srv.p, "ui.agent_friendly", "on")
     root.rename(root.with_name("original"))
     if change == "redirect":
         other = root.with_name("other")
@@ -610,7 +610,7 @@ def test_unsupported_routes_stay_copy_only(page):
 
 def test_classic_page_copies_without_drafting(page):
     srv, _, check = page
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
         for route, body, expected in (("act", FORGED, "ccx verify one"),
                                       ("chat", {"text": "inspect alpha"}, "ccx run")):
             code, out = classic_post(srv, f"/api/{route}/prepare", body)
@@ -750,7 +750,7 @@ def test_browser_undo_shows_a_newline_in_one_name_as_one_entry(undo_page, tmp_pa
     changed = [{"path": name} for name in [*plan["restore"], "new"]]
     monkeypatch.setattr(ui, "judge", lambda *_: {"changed": changed})
     assert ui.undo_preview(srv.p, "one", full=True)["restore"] == plan["restore"]
-    config.set_setting(srv.p, "ui.lang", "en")
+    settings.set_setting(srv.p, "ui.lang", "en")
     table = agent_words()["en"]
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "one-name")
     try:
@@ -807,7 +807,7 @@ def test_other_real_children(page, cmd):
     env.repo()
     if cmd == "resume":
         rid = env.written_run()
-        with mock.patch.object(srv, "find_button", return_value=ui._btn("b_resume", ["ccx", "resume", rid])):
+        with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b_resume", ["ccx", "resume", rid])):
             code, r = post(srv, "/api/act/prepare", {})
         assert code == 200 and "Continue the original task." in r["cmd"]
     else:
@@ -832,7 +832,7 @@ def test_other_real_children(page, cmd):
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
     srv, _, _ = page
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     table = agent_words()[lang]
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "receipts")
     try:
@@ -879,7 +879,7 @@ def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
 def test_browser_dashboard_shows_what_is_left(page, tmp_path, left):
     """#1629: "Done" alone would hide what the command says is still to do."""
     srv, _, _ = page
-    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    settings.set_setting(srv.p, "ui.agent_friendly", "off")
     project, = ui.collect(srv.p)["projects"]
     where = f"&/{project['id']}/{project['tasks'][0]['id']}"
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "left")
@@ -914,7 +914,7 @@ def test_browser_dashboard_shows_what_is_left(page, tmp_path, left):
 ])
 def test_browser_requires_a_complete_success_receipt(page, tmp_path, lang, reply):
     srv, _, check = page
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "incomplete")
     try:
         browser.call("Page.navigate", {"url": srv.url})
@@ -940,12 +940,12 @@ def test_browser_requires_a_complete_success_receipt(page, tmp_path, lang, reply
 @pytest.mark.parametrize("lang", ["en", "zh"])
 def test_expired_action_drops_the_copy_across_a_mode_change(page, tmp_path, lang):
     srv, _, check = page
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "expired-action")
     try:
         browser.call("Page.navigate", {"url": srv.url})
         browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
-        config.set_setting(srv.p, "ui.agent_friendly", "off")
+        settings.set_setting(srv.p, "ui.agent_friendly", "off")
         browser.evaluate("document.querySelector('#decisions button').click()")
         browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
         assert browser.evaluate("!!preview.querySelector('pre')")
@@ -953,7 +953,7 @@ def test_expired_action_drops_the_copy_across_a_mode_change(page, tmp_path, lang
             job, = srv.pending.values()
             assert job["gid"] is None
             job["until"] = 0
-        config.set_setting(srv.p, "ui.agent_friendly", "on")
+        settings.set_setting(srv.p, "ui.agent_friendly", "on")
         with mock.patch.object(ui, "execute") as execute:
             browser.evaluate("preview.querySelector('button').click()")
             browser.wait_for("!refresh.disabled")
@@ -982,12 +982,12 @@ def test_button_passes_the_full_preview_hash_to_the_prompt(page):
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_expired_ordinary_chat_preview_is_removed_too(page, tmp_path):
     srv, _, check = page
-    config.set_setting(srv.p, "ui.lang", "en")
+    settings.set_setting(srv.p, "ui.lang", "en")
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "ordinary")
     try:
         browser.call("Page.navigate", {"url": srv.url})
         browser.wait_for("!!document.querySelector('#compose button') && !refresh.disabled")
-        config.set_setting(srv.p, "ui.agent_friendly", "off")
+        settings.set_setting(srv.p, "ui.agent_friendly", "off")
         browser.evaluate("""document.querySelector('#draft').value = 'inspect alpha';
           document.querySelector('#compose button').click()""")
         browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
@@ -1010,7 +1010,7 @@ def test_expired_ordinary_chat_preview_is_removed_too(page, tmp_path):
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_browser_distinguishes_ledger_error_from_cancelled_check(page, tmp_path, lang):
     srv, _, check = page
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     table = agent_words()[lang]
     check.answer = "cancelled"
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "errors")
@@ -1228,7 +1228,7 @@ def test_short_single_line_description(page):
     queue.set_budget(root, 60)
     for i in range(60):
         queue.add(root, f"title{i}\n\u202e \u0007", "task", mode="read", to="codex")
-    op = ui_grants.op_for(srv.p, ["ccx", "q", "resume", "--cwd", str(root)])
+    op = ui_grants.op_for(srv.p, ["ccx", "q", "resume", "--cwd", str(root)], cli.parse)
     guard = grant_actions.guard(srv.p)
     target = guard.kinds["spend"].read_target(op)
     guard.kinds["spend"].read_target = lambda _: target
@@ -1263,7 +1263,7 @@ def test_dialog_names_what_is_decided(op, target, words):
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_browser_person_check(page, tmp_path, lang):
     srv, root, check = page
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     table = agent_words()[lang]
     release = threading.Event()
     check.answer = lambda: "verified" if release.wait(15) else "timeout"
@@ -1309,7 +1309,7 @@ def undo_page(page, monkeypatch):
     monkeypatch.setattr(workspace, "undo", lambda *a, **k: dict(plan))
     monkeypatch.setattr(workspace, "_undo", lambda *a, **k: dict(plan))
     monkeypatch.setattr(grant_actions, "_undo_contents", lambda _: {"tree": "tree", "index": "index"})
-    monkeypatch.setattr(srv, "find_button", lambda _: ui._btn("b_undo", ["ccx", "undo", "one", "--apply"]))
+    monkeypatch.setattr(srv, "find_button", lambda _: pagebuttons._btn("b_undo", ["ccx", "undo", "one", "--apply"]))
     return srv, check, plan
 
 
@@ -1350,7 +1350,7 @@ def test_undo_plan_changed_before_prompt_stops_without_approval(undo_page, chang
 def test_manual_undo_requires_the_complete_current_plan(undo_page, stage, monkeypatch):
     srv, check, plan = undo_page
     if stage == "mode":
-        config.set_setting(srv.p, "ui.agent_friendly", "off")
+        settings.set_setting(srv.p, "ui.agent_friendly", "off")
 
     def change_and_fail(*args, **kwargs):
         plan["unstage"] = []
@@ -1369,7 +1369,7 @@ def test_manual_undo_requires_the_complete_current_plan(undo_page, stage, monkey
             check.available = stage in ("startup", "mode")
             if stage == "mode":
                 assert "unstage" not in r["undo"]
-                config.set_setting(srv.p, "ui.agent_friendly", "on")
+                settings.set_setting(srv.p, "ui.agent_friendly", "on")
             elif stage == "startup":
                 monkeypatch.setattr(personcheck, "verifier", change_and_fail)
             elif stage == "unreadable":
@@ -1407,7 +1407,7 @@ def test_manual_undo_keeps_an_unchanged_plan(undo_page, available):
 @pytest.mark.parametrize("route", ["act", "chat"])
 def test_changed_during_preview_never_offers_a_command(page, route):
     srv, _, check = page
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)), \
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)), \
             mock.patch.object(ui_grants, "_row", return_value={"target": {"changed_during_preview": "q1"}}):
         code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
     assert code == 409 and "preview again" in out["error"], out
@@ -1444,7 +1444,7 @@ def test_manual_copy_requires_a_readable_draft(page, route, step):
         check.available = False
     with mock.patch.object(ui_grants, "_row", side_effect=OSError("private details")):
         if step == "prepare":
-            with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+            with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
                 code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
         else:
             code, out = confirm(srv, r, route)
@@ -1501,7 +1501,7 @@ def test_last_preview_slot_is_reserved_before_drafting(page, monkeypatch, chat):
     srv, _, check = page
     jobs = srv.chats if chat else srv.pending
     jobs.update({str(i): {"until": float("inf")} for i in range(19)})
-    monkeypatch.setattr(srv, "find_button", lambda _: ui._btn("b", VERIFY))
+    monkeypatch.setattr(srv, "find_button", lambda _: pagebuttons._btn("b", VERIFY))
 
     def prepare():
         return (srv.prepare_chat({"text": "inspect alpha"}, preview=True) if chat
@@ -1537,7 +1537,7 @@ def test_protected_chat_reports_its_grant_lifetime(page, monkeypatch):
     assert code == 200, r
     assert r["ttl_s"] == r["expires"] - now == ui.ACT_TTL_S
     assert srv.chats[r["nonce"]]["until"] == r["expires"]
-    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    settings.set_setting(srv.p, "ui.agent_friendly", "off")
     assert post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]["ttl_s"] == ui.CHAT_TTL_S
 
 
@@ -1599,7 +1599,7 @@ def test_undo_preview_includes_the_index_changes(undo_page):
 def test_browser_undo_lists_index_changes_before_confirmation(undo_page, tmp_path, lang):
     srv, check, plan = undo_page
     plan.update(restore=["file-0"], unstage=["new", "FILE-0"], aliases={"FILE-0": "file-0"})
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     table = agent_words()[lang]
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "undo")
     try:
@@ -1628,7 +1628,7 @@ def test_browser_undo_lists_index_changes_before_confirmation(undo_page, tmp_pat
 @pytest.mark.parametrize("lang", ["zh", "en"])
 def test_browser_index_only_conflict_removes_the_old_command(undo_page, tmp_path, lang):
     srv, check, plan = undo_page
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     label = json.dumps(agent_words()[lang]["b_undo"])
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "conflict")
     try:
@@ -1669,7 +1669,7 @@ def test_undo_recheck_unavailable_discards_the_preview(undo_page, error):
 @pytest.mark.parametrize("problem", ["expired", "unreadable"])
 def test_browser_failed_undo_clears_the_command_but_keeps_the_reason(undo_page, tmp_path, lang, problem, monkeypatch):
     srv, check, plan = undo_page
-    config.set_setting(srv.p, "ui.lang", lang)
+    settings.set_setting(srv.p, "ui.lang", lang)
     table = agent_words()[lang]
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "invalid")
     try:
@@ -1769,7 +1769,7 @@ def test_chat_role_change_in_the_prompt_requires_another_preview(page, change, m
     path = daily_role(root, '[roles.defaults.build]\nmode="read"\n')
     r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
     gid, = rows(srv)
-    original = ui_grants.op_for(srv.p, r["argv"])
+    original = ui_grants.op_for(srv.p, r["argv"], cli.parse)
 
     def change_role():
         if change == "template":
@@ -1812,7 +1812,7 @@ def test_chat_confirmation_binds_one_of_two_commands(page):
     assert execute.call_args.args[1] == ["ccx", "run", "--grant", gid, *first["argv"][2:]]
     assert rows(srv)[other_gid]["state"] == "drafted"
     with pytest.raises(grants.Refused, match="mismatch"):
-        grant_actions.guard(srv.p).peek(gid, expect=ui_grants.op_for(srv.p, other["argv"]))
+        grant_actions.guard(srv.p).peek(gid, expect=ui_grants.op_for(srv.p, other["argv"], cli.parse))
 
 
 def test_role_recheck_precedes_approval_and_runs_outside_the_ledger_lock(page, monkeypatch):
@@ -1829,7 +1829,7 @@ def test_role_recheck_precedes_approval_and_runs_outside_the_ledger_lock(page, m
 
     def fake_child(p, argv, folder):
         guard = grant_actions.guard(p)
-        op = ui_grants.op_for(p, argv)
+        op = ui_grants.op_for(p, argv, cli.parse)
         guard.kinds[op["kind"]].execute = lambda payload: {"exit": 0}
         guard.consume(gid, expect=op)
         return {"ok": True, "exit": 0}
@@ -1972,7 +1972,7 @@ def test_replacing_a_buttons_folder_during_the_prompt_rejects_the_grant(page, co
 @pytest.mark.parametrize("mode", ["on", "off"])
 def test_a_buttons_folder_replaced_after_the_preview_is_refused_before_any_prompt(page, mode, change):
     srv, root, check = page
-    config.set_setting(srv.p, "ui.agent_friendly", mode)
+    settings.set_setting(srv.p, "ui.agent_friendly", mode)
     r = preview(srv, button_argv(srv, root, "run")[0])
     replace_folder(root, change)
     with mock.patch.object(ui, "execute") as execute:
@@ -2065,3 +2065,36 @@ def test_a_button_still_runs_in_its_unchanged_folder(page, command):
         code, out = confirm(srv, r)
     assert code == 200 and out["ok"], out
     assert execute.call_count == 1
+
+
+@pytest.mark.parametrize("words", [["ui"], ["demo"]])
+def test_the_page_is_started_with_the_command_lines_own_parser(words, monkeypatch, tmp_path):
+    """Without it a button that needs the person's check could not be read, so it would be refused (#1589)."""
+    seen = []
+
+    class Started(Exception):
+        pass
+
+    def start(*a, parse=None, **k):
+        seen.append(parse)
+        raise Started
+    monkeypatch.setattr(ui, "UI", start)
+    monkeypatch.setattr("ccx.demo.build", lambda base: config.paths())
+    monkeypatch.setattr("ccx.demo.env", lambda base: {})
+    with pytest.raises(Started):
+        cli.main([*words, "--no-open"])
+    assert seen == [cli.parse]
+
+
+def test_a_page_without_the_parser_checks_no_command():
+    with pytest.raises(ValueError, match="without the command line's parser"):
+        ui_grants.op_for(config.paths(), ["ccx", "verify", "r1", "--ok", "1"], None)
+
+
+def test_a_page_without_the_parser_hands_out_nothing_to_confirm(page, monkeypatch):
+    srv, _, check = page
+    monkeypatch.setattr(srv, "parse", None)
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
+        code, out = post(srv, "/api/act/prepare", {})
+    assert code != 200 and "nonce" not in out and not out.get("copy")
+    assert not rows(srv) and not check.calls and not ledger.load_run(srv.p, "one").get("verdict")

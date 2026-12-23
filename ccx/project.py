@@ -509,11 +509,11 @@ def _build_handoff(root: Path, me: str, todo: list, advance: bool, max_older: in
                  + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
     extra = _not_in_text(root, me, shown_todo, shown, advance, later)
     if advance:
-        from . import handoff_receipt
+        from . import handoff_receipt_store
         names = [f.name for f, _, _ in shown_todo]
         # a short wait only: past it the receipt stays `delivered` (#1502); the hook's 2 s are for showing it
-        later.append(lambda: handoff_receipt.mark_read_by_filenames(root, me, names,
-                                                                     wait=handoff_receipt.HOOK_LOCK_WAIT_SEC))
+        later.append(lambda: handoff_receipt_store.mark_read_by_filenames(
+            root, me, names, wait=handoff_receipt_store.HOOK_LOCK_WAIT_SEC))
     return shown + ("\n\n" + extra if extra else "")
 
 

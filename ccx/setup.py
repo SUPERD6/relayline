@@ -17,7 +17,7 @@ from pathlib import Path
 from .config import hub_dir, paths, user_config_file
 from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_pin_note,  # noqa: F401
                         plugin_switch_manual, release_tag, tag_problem, unpinned_reason)     # (moved there, #1589)
-from .runners import bin_argv, find_bin
+from .agents import bin_argv, find_bin
 
 STEPS = 7
 COLD_DAYS = 7          # L6: how far back the first run looks for preferences and pitfalls
@@ -125,7 +125,7 @@ class Wizard:
 def _login_ok(agent: str) -> bool | None:
     import subprocess
     from .agents import can_ask, get
-    from .runners import cli_version
+    from .agents import cli_version
     cmd = get(agent).login_argv            # its login-status command; None: ccx can't tell
     if not cmd or not can_ask(agent, cli_version(agent) if get(agent).asks_since else None):
         return None

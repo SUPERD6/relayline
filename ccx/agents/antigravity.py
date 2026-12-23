@@ -55,9 +55,10 @@ from datetime import datetime
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..runners import (ASK_TIMEOUT, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, usage_dict,
-                       which)
+from ..cliparts import ASK_TIMEOUT, Invocation, Outcome, _json_from_text, classify, converse, usage_dict
+from ..osproc import which
 from . import acp
+from . import bin_argv
 from .base import Adapter, ends_with
 from .modelargs import finder
 
@@ -69,7 +70,7 @@ ACP = acp.Spec(args=("acp",), modes={"auto": ("auto", "accept-edits")}, login="a
 
 
 def locate_agy() -> str | None:
-    """Where the official installer puts `agy`, for when it is not on PATH (runners.find_bin looks there first, by
+    """Where the official installer puts `agy`, for when it is not on PATH (agents.find_bin looks there first, by
     the adapter's `command`; an `antigravity` command may be the IDE's launcher and is never used)."""
     if which("agy") or os.environ.get("CCX_NO_LOCATE"):
         return None

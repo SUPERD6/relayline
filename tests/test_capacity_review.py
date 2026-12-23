@@ -7,7 +7,7 @@ import pytest
 
 from ccx import capacity
 from ccx.quota_signals import identify
-from ccx.runners import Outcome
+from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES, ROOT
 

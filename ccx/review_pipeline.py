@@ -39,7 +39,7 @@ def canonical(value) -> str:
 
 def validate(raw: dict, sources: dict[str, str]) -> dict:
     """Validate each citation separately; invalid rows remain visible as Unknown."""
-    from .review_tests import normalized_quote, task_quote
+    from .review_task import normalized_quote, task_quote
     if not isinstance(raw, dict) or not isinstance(raw.get("behaviors", []), list):
         raise ValueError("contract must contain a behavior list")
     reasons = raw.get("unknown_reasons") or []

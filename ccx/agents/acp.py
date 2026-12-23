@@ -14,10 +14,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, load_config, loads_deep_safe
-from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, usage_dict
 
 CLIENT = Path(__file__).with_name("acp_client.py")
 ACCOUNT_MODEL = "default"            # the "model" of a run that leaves the choice to the account (agents.account_model)
+from . import bin_argv
 
 
 @dataclass(frozen=True)

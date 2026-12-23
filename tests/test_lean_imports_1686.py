@@ -142,7 +142,8 @@ class TestHooksSkipTheUI(unittest.TestCase):
         (self.hub / "ccx" / "waiting-count.json").unlink()
         got = self.probe("mem", "delta", "--as", "claude", "--peek")
         self.assertEqual(got["rc"], 0)
-        self.assertIn("ccx.ui", got["modules"])          # counting the waiting runs is the UI's code, imported then
+        self.assertIn("ccx.needsyou", got["modules"])    # counting the waiting runs is needsyou.py, imported then
+        self.assertNotIn("ccx.ui", got["modules"])       # and it needs no web page
         self.assertTrue((self.hub / "ccx" / "waiting-count.json").exists())
 
 

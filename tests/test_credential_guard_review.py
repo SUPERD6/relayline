@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ccx.credential_guard import MAX_COMMAND_CHARS, MAX_SETTINGS_CHARS, _rules, protect, protected_dirs
-from ccx.runners import Invocation
+from ccx.cliparts import Invocation
 
 
 @pytest.fixture

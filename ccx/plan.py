@@ -7,11 +7,12 @@ import sys
 from typing import TYPE_CHECKING
 
 from . import learn, ledger, modeltable
-from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
+from .config import Paths, daily_cap, next_tier, provider_env, provider_of
+from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
 
 if TYPE_CHECKING:
-    from .delegate import Request
+    from .request import Request
 
 def other(agent: str, cfg: dict | None = None) -> str | None:
     """Quota fallback target when nothing better is known: an installed agent of another vendor, official first
@@ -536,7 +537,7 @@ def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
     return True
 
 
-NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (writers.reviewer_receipt)
 
 
 def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: tuple[str, ...] = (),
@@ -1017,7 +1018,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple
         if ranked["eligible"]:
             selected["to"] = ranked["eligible"][0]
         else:
-            from .runners import find_bin
+            from .agents import find_bin
             if not find_bin(build_agent):
                 raise ValueError("role other: no available reviewer CLI")
             selected["to"], different = build_agent, build_model

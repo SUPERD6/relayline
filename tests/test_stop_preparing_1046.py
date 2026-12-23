@@ -17,7 +17,8 @@ import pytest
 from ccx import cli, ledger, recover, runners
 from ccx import stop as stop_mod
 from ccx.config import Paths
-from ccx.runners import Invocation, execute
+from ccx.cliparts import Invocation
+from ccx.runners import execute
 from ccx.stop import stop
 
 from test_undo_refuses_running_888 import FIRST, env, make_run, text  # noqa: F401  (env is a fixture)

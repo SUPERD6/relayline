@@ -1,7 +1,7 @@
 """C6: would a review rule "reuse the constants/helpers the code base already has" have caught r5e:2 quota-stop-log?
 
 The unit failed its hidden test because the builder defined its own `QUOTA_HINTS` list in ccx/quota.py instead of
-using the one ccx already classifies quota stops with (`ccx/runners.py: QUOTA_HINTS`), so a stop that ccx took for
+using the one ccx already classifies quota stops with (`ccx/cliparts.py: QUOTA_HINTS`), so a stop that ccx took for
 a quota stop could get evidence `{"by": "unknown"}`. Its first-round review (haiku low) did not name it.
 
 This replays that one review on the tree the reviewer saw (review_replay.py rebuilds it), with today's reviewer
