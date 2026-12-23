@@ -37,7 +37,7 @@ from .. import takeover as tk
 from . import now_sessions as ns
 
 MAX_ROWS = 20                       # conversations of this folder looked at, newest first; as many opened further up
-WORK = {"edit_file", "write_file", "run_command", "invoke_subagent"}
+WORK = {"edit_file", "write_file", "run_command", "invoke_subagent", "run_workflow", "swarm"}
 FILES = {"edit_file", "write_file"}
 _REQUEST = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
 _BLOCK = re.compile(r"<([A-Z_]+)>[\s\S]*?</\1>")
@@ -192,7 +192,7 @@ def _runs_on(st: dict, e: dict) -> None:
             tk.over(st, m[1].rpartition("/")[2])
         elif _KILLED.match(said) and call.get("name") == "manage_subagents":
             which = _told(args.get("ConversationIds")) or []
-            for key in [k for k, x in st["going"].items() if x["kind"] == "agent" and (args.get("Action") == "kill_all" or k in which)]:
+            for key in [k for k, x in st["going"].items() if x["kind"] == "agent" and not k.startswith("swarm ") and (args.get("Action") == "kill_all" or k in which)]:
                 tk.over(st, key)
         elif call.get("name") == "swarm" and (m := _WORKER.match(said)):
             for worker in _NAME.findall(said):
@@ -321,7 +321,7 @@ def _settle(f: Path, st: dict, deadline: float) -> None:
 def read(f: Path, size: int, deadline: float) -> dict:
     with open(f, "rb") as fh:
         return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline), WAITS,
-                            lambda st: _settle(f, st, deadline))
+                            lambda st: st["turn"] in ("done", "stopped") and _settle(f, st, deadline))
 
 
 def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
