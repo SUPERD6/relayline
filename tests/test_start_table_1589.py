@@ -223,7 +223,7 @@ class TestHandoffAtEveryStart(Handoffs):
         parts, saved = [], []
         with mock.patch.dict(os.environ, self.env), mock.patch.object(project, "commit_handoff") as mark:
             start_notice.carry_on(paths(), "claude", self.work, parts, lambda now, then=None: saved.append(then),
-                                  root=self.work, handoff=mock.Mock(side_effect=ValueError), hook=dict)
+                                  root=lambda: self.work, handoff=mock.Mock(side_effect=ValueError), hook=dict)
         self.assertIn("handoffs in .ccx/handoffs/ could not be read", parts[0])
         self.assertIn(STOP, parts[-1])
         self.assertNotIn(mark, saved)

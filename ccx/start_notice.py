@@ -79,23 +79,25 @@ def hook_input(d: dict) -> dict:
             "hook_event_name": str(d.get("hookEventName") or "SessionStart")}
 
 
-def carry_on(p, me: str, cwd: Path, parts: list, save, *, root: Path | None, handoff, hook, relay=None,
+def carry_on(p, me: str, cwd: Path, parts: list, save, *, root, handoff, hook, relay=None,
              then=None, peek: bool = False) -> None:
     """Add to `parts`, in this order: the handoffs to `me` (`handoff(root, me, advance)`: whole, or a line), `then()`,
     the relay packet that waits (`relay()`), and the takeover notice, which a handoff shown whole or a packet covers.
     `save(parts, on_saved)` keeps what is there as the output of a hook that is cut off; a thing is marked as shown
-    only then. `hook()`: the hook's input."""
+    only then. `hook()`: the hook's input. `root()`: the project's folder or None, asked after the first save, since it
+    may run git."""
     from . import hooktimeout, project, takeover
     for_me, packet, given = False, "", hook()
+    late = takeover.pending_line(me, cwd, p, hook=given)
 
     def keep(on_saved=None) -> None:
         """Until the notice is there, a start that is cut off says it did not finish (#1741), in every step; nothing of
         the notice is marked then, so what it holds is told at the next start (repeated, never lost)."""
-        save([*parts, takeover.pending_line(me, cwd, p, skip=bool(for_me or packet), hook=given)], on_saved)
+        save([*parts, "" if for_me or packet else late], on_saved)
     keep()
-    if root:
+    if at := root():
         try:
-            parts.append(handoff(root, me, not peek))
+            parts.append(handoff(at, me, not peek))
             for_me = project.handoff_for_me
         except Exception as e:  # noqa: BLE001 — what follows is still said
             hooktimeout.note(e, "handoffs at the start")
@@ -130,7 +132,7 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
 
     def save(now, on_saved=None) -> None:
         hookbudget.checkpoint(render(me, "\n\n".join(x for x in now if x).strip()), on_saved)
-    carry_on(p, me, cwd, parts, save, root=project.find_root(cwd), peek=peek,
+    carry_on(p, me, cwd, parts, save, root=lambda: project.find_root(cwd), peek=peek,
              hook=lambda: {"source": "startup", "session_id": cid},
              handoff=lambda root, who, mark: project.pending_handoff(root, who, advance=mark, defer=True,
                                                                      line_for_others=True))

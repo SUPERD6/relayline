@@ -287,7 +287,7 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
         name += _EDITED
     dest = hist / (re.sub(r"[^\w.-]", "-", name) + ".md")
     dest.write_bytes(raw)
-    seen = _seen(root, strict=True)
+    seen = _seen(root)                 # one that cannot be read now changes nothing, so it is not written over
     changed = False
     for names in seen.values():
         if isinstance(names, list) and f.name in names and dest.name not in names:
@@ -435,7 +435,7 @@ def handoff_line(root: Path, me: str, advance: bool = True) -> str:
     once for each. They stay unread (`ccx mem delta --full` still shows them whole), so a stopped session is told as
     well (`handoff_for_me` stays off). Marked as `pending_handoff` does with `defer`."""
     global _handoff_commit, handoff_for_me
-    said = _said(root, me)
+    said = _said(_seen(root), me)
     todo = [x for x in pending_handoffs(root, me) if x[0].name not in said]
     handoff_for_me = False
     _handoff_commit = [lambda: _mark_said(root, me, todo)] if advance and todo else None
@@ -448,8 +448,8 @@ def handoff_line(root: Path, me: str, advance: bool = True) -> str:
             f"{': ' + about if about else ''}. Read it before you go on with that work]")
 
 
-def _said(root: Path, me: str) -> list:
-    said = _seen(root).get("said")
+def _said(seen: dict, me: str) -> list:
+    said = seen.get("said")
     names = said.get(me) if isinstance(said, dict) else None
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
@@ -461,7 +461,7 @@ def _write_seen(root: Path, seen: dict) -> None:
 
 def _mark_said(root: Path, me: str, todo: list) -> None:
     seen, hdir = _seen(root, strict=True), root / ".ccx" / "handoffs"
-    names = dict.fromkeys((*_said(root, me), *(f.name for f, _, _ in todo)))
+    names = dict.fromkeys((*_said(seen, me), *(f.name for f, _, _ in todo)))
     said = seen["said"] if isinstance(seen.get("said"), dict) else {}
     seen["said"] = {**said, me: [n for n in names if (hdir / n).exists() or (hdir.parent / n).exists()]}
     _write_seen(root, seen)
