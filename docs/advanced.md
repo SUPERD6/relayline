@@ -217,6 +217,9 @@ The file-only `[review]` keys are **Shipped** unless named: `min_lines` (50), `w
 Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](features.md#experimental-measured-not-recommended)),
 `context = true` (replay: 11 of 28 known bugs caught, 19 without it), `must_needs_repro` (conclusion open),
 `cache_ttl` (not A/B measured); their evidence is the comments in `config/tiers.toml`, not the Features table.
+`by` and `also` take `agent:model:effort` with an agent that can review: `codex`, `claude`, `gemini`, `dsh`, `antigravity`
+(a `[providers.*]` name can be given work, not a review). One you wrote that cannot be asked (misspelt, not installed, of
+the company that did the work) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr say why.
 
 ### Limits, time and sessions
 

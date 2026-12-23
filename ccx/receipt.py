@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap
-from .assessment import assess, exit_ok
+from .assessment import assess, exit_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
@@ -90,8 +90,8 @@ def stop_note(record: dict) -> str:
             or not (record.get("ok") or record.get("kind") == "review_issues")):
         return ""
     rid = record["run_id"]
-    verdict = (record.get("review") or {}).get("verdict")
-    if verdict in (None, "not-run", "skipped"):
+    verdict = review_word(record.get("review"))
+    if verdict in ("none", "not-run", "skipped"):
         skipped = "no independent review, no fix round"
     elif record.get("kind") == "review_issues":
         skipped = f"the review had already said {verdict}; its issues were not sent to a fix round"
@@ -106,7 +106,6 @@ REVIEW_FAILED_HINT = ("an independent review still finds problems after one fix 
                       "yourself: check each [must] item against the diff, fix the real ones yourself and drop the wrong "
                       "ones, then give your verdict (`ccx verify {run_id} --ok 1|0`). Another round (`ccx resume {run_id} \"...\"`) costs a run: "
                       "only when the person asks for it")
-NOT_INDEPENDENT = " (not independent: counts as not reviewed)"
 NO_CHANGES_NOTE = "ran on unchanged tree"
 
 
@@ -290,8 +289,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
                                             "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
-        if rv.get("independent") is False and rv.get("note"):     # #1315: not a cross-vendor review, and why
-            out["review"].update(independent=False, note=rv.get("note"))
+        if rv.get("independent") is False:     # #1315: not a cross-vendor review, and why
+            out["review"].update(independent=False, **({"note": rv["note"]} if rv.get("note") else {}))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
                                                or rv.get("error") == "no reviewer from another vendor installed"):
             note = "no independent review was completed. Check this change yourself."
@@ -480,12 +479,6 @@ def _cli_cost_suffix(record: dict) -> str:
     return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
 
 
-def review_word(review: dict | None) -> str:
-    """The review's verdict in one word, for what is read first; a pass that is not independent says so there (#1796)."""
-    said = (review or {}).get("verdict") or "none"
-    return said + NOT_INDEPENDENT if said == "pass" and review.get("independent") is False else said
-
-
 def recap(record: dict, res: dict) -> str:
     """One line for the end of `ccx run`'s output (its last key), so a lead that pipes it through `tail` still has
     the run_id: status, check, review, API-equivalent cost and what to run next."""
@@ -499,7 +492,7 @@ def recap(record: dict, res: dict) -> str:
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
-    review = review_word(res.get("review"))
+    review = review_word(record.get("review"))
     usd = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:              # after a fix round: what the whole chain cost

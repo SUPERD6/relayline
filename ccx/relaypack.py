@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 from . import ledger
+from .assessment import review_word
 from .config import Paths
 
 VERSION = 1
@@ -185,7 +186,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     if rv.get("verdict") not in (None, "not-run", "skipped"):
         by = rv.get("by")
         pack["review"] = {k: v for k, v in {
-            "by": by if isinstance(by, str) else None, "verdict": str(rv["verdict"]),
+            "by": by if isinstance(by, str) else None, "verdict": review_word(rv),
             "issues": [_line(x, SIZES["issue"]) for x in (issues if isinstance(issues, list) else [])[:ISSUES]]}.items() if v}
     for key, value in (("said", said or result.get("summary")), ("next", result.get("next_step"))):
         if value and str(value).strip():

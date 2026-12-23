@@ -182,10 +182,10 @@ def _recorded_writers(record: dict, rows: list[dict]) -> tuple[Writer, ...]:
     return tuple(writers)
 
 
-def implementation_writers(req: Request, record: dict, cfg: dict) -> tuple[Writer, ...]:
+def implementation_writers(req: Request | None, record: dict, cfg: dict) -> tuple[Writer, ...]:
     """Before the first attempt, the requested worker is the only routing hint."""
     from . import agents
-    default = record.get("agent") or record.get("to") or req.provider or req.to
+    default = record.get("agent") or record.get("to") or (req.provider or req.to if req else "")
     rows = _contributing_attempts(record, record)
     return _recorded_writers(record, rows) or (Writer(default, agents.vendor(default, cfg)),)
 

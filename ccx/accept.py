@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
-from .assessment import assess
+from .assessment import assess, review_status
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
 from .workspace import canonical, full_tree, run_check, worktree_repo
@@ -62,7 +62,7 @@ def evidence(rec: dict) -> str | None:
         from .coverage import text
         cov = text(c.get("covers"))
         return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}"
-    if (rec.get("review") or {}).get("verdict") == "pass" and not (rec.get("review") or {}).get("downgraded"):
+    if review_status(rec) == "passed":     # an independent one: the writer's own vendor is no evidence (#1796)
         return "review passed"
     return None
 
