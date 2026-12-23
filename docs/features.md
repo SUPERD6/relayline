@@ -1367,8 +1367,10 @@ Before running generated tests, ccx checks the returning reviewer and every vend
 A missing launch time does not erase an author when the attempt shows usage or other evidence of execution.
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
-A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
-later resumes and fixes stop tracing writers there. The diff and undo still use the original base. Of an
+A vendor can review if the handover shows it left no changes. Not so in a review's fix round: whoever gave the answer
+that stood counts as a writer, also when it only argued against the review and left the files alone. When the tree
+verifiably matches the review base, later resumes and fixes stop tracing writers there. The diff and undo still use the
+original base. Of an
 existing untracked file at most a hash is recorded, so this handover check does not clear its possible writer.
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
