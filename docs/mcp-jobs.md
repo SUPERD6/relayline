@@ -58,7 +58,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | State | Meaning |
 |---|---|
 | `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
-| `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you |
+| `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id |
 | `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one |
 | `partial` | the AI says it did part of it |
 | `blocked` | the AI says it could not go on; `questions` and `summary` say why |

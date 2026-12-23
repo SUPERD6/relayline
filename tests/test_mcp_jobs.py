@@ -1011,6 +1011,7 @@ class TestJobs(AdapterEnv):
     def _note_of(self, c):
         c.call("note", to="claude", text="hello")
         return self.client().call("show")["notes"]
+
     def test_settings_the_repository_brings_wait_for_the_person(self):
         (self.repo / ".agents").mkdir()
         (self.repo / ".agents" / "hooks.json").write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
@@ -1026,28 +1027,84 @@ class TestJobs(AdapterEnv):
                        mode="read", request_id="one")
         self.assertEqual(again["state"], "running", again)
 
-    def test_a_job_that_waited_for_the_level_can_wait_for_a_look_at_such_settings_next(self):
+    def test_a_job_can_wait_for_a_look_at_such_settings_after_it_waited_for_the_level(self):
+        """Told at once or a moment later, with a request_id or without: every answer says the same of it."""
         self._waits_for_the_person()
         (self.repo / ".agents").mkdir()
         (self.repo / ".agents" / "hooks.json").write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
-        self.assertEqual(self.ccx("autonomy", "set", "L0", "--project", self.repo.name).returncode, 0)
-        c = self.client("write", CCX_ANTIGRAVITY_BIN=str(FAKES / "fake_antigravity.py"))
-        ask = dict(task="Compare how the three parsers treat broken input and list each difference", to="antigravity",
-                   mode="read", request_id="one")
-        first = c.call("run", **ask)
-        self.assertIn("autonomy set", first["only_the_person"], first)
-        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
-        out = c.call("run", **ask)
-        if out["state"] == "running":                                       # it had only just begun
-            out = self.done(c, out["id"])
-        began = time.time()
-        seen = c.call("show", id=first["id"], wait=20)                      # nothing to wait for here: it says so at once
-        self.assertLess(time.time() - began, 10)
-        for one in (out, seen):
-            self.assertEqual(one["state"], "needs the person", one)
-            self.assertIn("ccx held", one["for_the_person"])
-            self.assertNotIn("only_the_person", one)
-        self.assertIn(f"{first['id']} needs the person", str(c.call("show")["jobs"]))
+        real = mcp_jobs.Jobs._started
+
+        def at_once(this, rid, *more):                                      # looks when it has ended already
+            until = time.time() + 30
+            while this._live(rid) and time.time() < until:
+                time.sleep(0.05)
+            return real(this, rid, *more)
+
+        def later(this, rid, *more):
+            return {"id": rid, "state": "running"}
+        with mock.patch.dict(os.environ, {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}, clear=True):
+            jobs = self._jobs()
+        with mock.patch.dict(os.environ, {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}, clear=True):
+            for n, (told, named, waited) in enumerate(((at_once, True, True), (later, True, True), (at_once, False, True),
+                                                       (later, False, False), (at_once, True, False))):
+                with self.subTest(told=told.__name__, named=named, waited=waited), mock.patch.object(mcp_jobs.Jobs, "_started", told):
+                    ask = {"task": f"Compare how the {n + 3} parsers treat broken input and list each difference", "to": "antigravity",
+                           "mode": "read", **({"request_id": f"r{n}"} if named else {})}
+                    if waited:
+                        self.assertEqual(self.ccx("autonomy", "set", "L0", "--project", self.repo.name).returncode, 0)
+                        first = jobs.call("ccx_run", ask)
+                        self.assertIn("only_the_person", first)
+                    self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+                    upto = jobs.call("ccx_show", {})["upto"]
+                    out = jobs.call("ccx_run", ask)
+                    rid = out["id"]
+                    self.assertEqual(rid, first["id"] if waited else rid)
+                    until = time.time() + 30
+                    while jobs._live(rid) and time.time() < until:
+                        time.sleep(0.05)
+                    began = time.time()
+                    seen = [jobs.call("ccx_show", {"id": rid, "wait": 20})] + ([out] if told is at_once else [])
+                    if named:
+                        seen.append(jobs.call("ccx_show", {"request_id": ask["request_id"]}))
+                    self.assertLess(time.time() - began, 10)                # nothing to wait for here: it says so at once
+                    for one in seen:
+                        self.assertEqual((one["id"], one["state"]), (rid, "needs the person"), one)
+                        self.assertIn("ccx held", one["for_the_person"])
+                        self.assertNotIn("only_the_person", one)
+                    self._says_once(jobs, rid, "needs the person", upto)
+                    if named:                                               # nothing ran: free for another task too
+                        ask = {**ask, "to": "codex", "task": ask["task"] + ", in a table"}
+                    again = jobs.call("ccx_run", ask)
+                    self.assertNotEqual(again["id"], rid)
+                    self._says_once(jobs, rid, "not started", upto)
+                    self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "not started")
+                    until = time.time() + 30
+                    while jobs._live(again["id"]) and time.time() < until:
+                        time.sleep(0.05)
+                    self.assertEqual(jobs.call("ccx_show", {"id": again["id"]})["state"], "done" if named else "needs the person")
+
+    def _says_once(self, jobs, rid, state, upto):
+        """The list, and what is told to those who ask for news."""
+        lines = [x for x in jobs.call("ccx_show", {})["jobs"] if rid in x]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith(f"{rid} {state}"), lines)
+        news, more = [], {"more": True}
+        while more.get("more"):
+            more = jobs.call("ccx_show", {"since": upto})
+            news, upto = news + more.get("jobs", []), more["upto"]
+        self.assertEqual([x["state"] for x in news if x["id"] == rid], [state], news)
+
+    def test_a_fix_round_that_could_not_start_leaves_a_job_to_go_on_from(self):
+        """The job itself ran: that is what `after` goes on from."""
+        rid = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s", first_rung="codex:gpt-6-luna:low",
+                              review={"verdict": "issues", "issues": ["x"], "by": "claude:sonnet:medium"})
+        fix = self._record_of(state="finished", ok=False, kind="refused", review_round=1, resumed_from=rid, error="held")
+        d = Paths(self.hub).runs / rid
+        ledger.write_record(d, {**ledger.read_record(d / "run.json"), "fixed_by": fix, "review_fix_run": fix})
+        c = self.client("write", "--rules-ok")
+        self.assertEqual(c.call("show", id=fix)["state"], "failed")
+        plan = c.call("run", task="go on", after=fix, mode="write", plan_only=True)
+        self.assertEqual((plan["state"], plan["by"]), ("plan", f"codex, in the session of {rid}"), plan)
 
     def test_only_the_job_that_was_meant_is_forgotten(self):
         """A place in the table is given again once its row is gone."""
