@@ -169,7 +169,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `defaults.tradeoff`（`save`） | `save`、`balanced`、`fast`、`cheapest`，或 0..1 旋钮 | `save` 是发布的默认值（没有测量把它和其他档位比过） |
 | `policy.picked`（空） | 你为所有活选的档位；预先授权这一档会派的活；空 = 先提议 | 普通功能 |
 | `routing.require_ready`（`true`） | 优先已安装且有本地登录证据的 CLI | 普通功能 |
-| `routing.auto_paid`（`true`） | 密钥放好以后，`--to auto` 也可以选按量付费的那家（不超过它的 `daily_usd`）；`false`：只有你点名，或者写进 `[review]` 当审查者时才用 | 实验性（只用假程序测过） |
+| `routing.auto_paid`（`false`） | 按量付费的那家只在你点名，或者写进 `[review]` 当审查者时才用；`true`：密钥放好以后，`--to auto` 也可以选它（不超过它的 `daily_usd`） | 实验性（只用假程序测过） |
 | `routing.default`（`auto`） | `self_first`：先自己做的派活门（[self-first](self-first.zh.md)） | 实验性（未实测） |
 | `routing.small_self`（`false`） | `route` 和 `propose` 建议小活自己做（[小任务](small-tasks.zh.md)） | 实验性（等实测一轮支持） |
 | `routing.small_self_by`（`files`）、`routing.small_self_files`（1） | “小”按什么量：文件数，或 `cost` | `cost`：实验性 |

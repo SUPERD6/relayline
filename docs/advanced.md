@@ -171,7 +171,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `defaults.tradeoff` (`save`) | `save`, `balanced`, `fast`, `cheapest`, or a 0..1 knob | `save` is the shipped default (no measurement compares it with the other tiers) |
 | `policy.picked` (empty) | the tier you pick for all work; pre-authorises what it delegates; empty offers first | Shipped |
 | `routing.require_ready` (`true`) | prefer installed CLIs with local login evidence | Shipped |
-| `routing.auto_paid` (`true`) | `--to auto` may pick an agent billed per token once its key is set (within its `daily_usd`); `false`: such an agent works only when you name it, or as a reviewer you wrote in `[review]` | Experimental (fakes only) |
+| `routing.auto_paid` (`false`) | An agent billed per token works only when you name it, or as a reviewer you wrote in `[review]`; `true`: `--to auto` may pick it too once its key is set (within its `daily_usd`) | Experimental (fakes only) |
 | `routing.default` (`auto`) | `self_first`: self-first delegation gate ([self-first](self-first.md)) | Experimental (not measured) |
 | `routing.small_self` (`false`) | `route` and `propose` advise doing a small task yourself ([small tasks](small-tasks.md)) | Experimental (until a measured round backs it) |
 | `routing.small_self_by` (`files`), `routing.small_self_files` (1) | what "small" is sized by: files, or `cost` | `cost`: Experimental |
