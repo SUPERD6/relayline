@@ -907,6 +907,18 @@ def backfill_kinds(p: Paths) -> dict:
     return {"done": True, "already": False, **st["kind_backfill"]}
 
 
+_split_said: set[str] = set()
+
+
+def _split_unusable(f: Path, e: BaseException) -> None:
+    """One line per process and file: `ccx verify --sweep` and a batch record many runs."""
+    if str(f) not in _split_said:
+        _split_said.add(str(f))
+        text = (f"note: the task-split skill ({f}) or its split-state.json could not be used "
+                f"({type(e).__name__}: {e}); its split estimate was not updated")
+        print(text.encode("utf-8", "backslashreplace").decode("utf-8"), file=sys.stderr)
+
+
 def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) -> list[dict]:
     """Feed every attempt of a run back into the skills. Failed earlier attempts count as failures of
     their rung; the last attempt counts as `final_ok`. Needs a difficulty b (from the rubric). `wait`: how long each
@@ -923,8 +935,14 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) 
     sp = None
     if route.get("minutes"):
         try:
-            sp = module(p, "split")
+            skill = _skill_file(p, "split")
         except FileNotFoundError:
+            skill = None
+        try:
+            sp = module(p, "split") if skill else None
+            split_state = sp.state_path() if sp is not None else None
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - optional here: what routing learns does not need it
+            _split_unusable(skill, e)
             sp = None
     atts = record.get("attempts", [])
     # #437: task-routing picks carry route.kind (--kind, else read mode -> read, else code). A pick fixed with
@@ -937,7 +955,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) 
     with contextlib.ExitStack() as held:
         held.enter_context(state_lock(tr.state_path(), wait))
         if sp is not None:
-            held.enter_context(state_lock(sp.state_path(), wait))     # batch runs record from several threads
+            held.enter_context(state_lock(split_state, wait))     # batch runs record from several threads
         for i, a in enumerate(atts):
             if a.get("kind") in NOT_ABILITY:
                 continue                      # not the model's fault: says nothing about ability
@@ -962,6 +980,9 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) 
                     out.append({"split": sp.record(rung, float(route["minutes"]), ok)})
                 except SystemExit:
                     pass                      # rung without a horizon prior: skip
+                except Exception as e:  # noqa: BLE001 - e.g. an older copy in the hub without `record`
+                    _split_unusable(skill, e)
+                    sp = None
         if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
             # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
             secs = sum(a.get("seconds") or 0 for a in atts)
