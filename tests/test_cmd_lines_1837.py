@@ -39,7 +39,31 @@ def got(line, *args):
     (f'{C} /c ""{S}" handoff "one two""', ["handoff", "one two"], ["handoff", "one two"]),
     # the break is in what another batch file was given, which then called ccx.cmd
     (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', ["now"], ["now"]), (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', [], []),
+    (f'{C} /c ""C:\\ccx\\build.cmd" "{THREE}""', ["now"], ["now"]),
+    # ccx's own part of the line ended before the break
+    (f'{C} /c "ccx mem add "one" && echo "x\ny""', ["mem", "add", "one"], ["mem", "add", "one"]),
+    (f'{C} /c "cd /d C:\\w && ccx mem add "one" 2>&1 && git commit -m "one\n\nmore""', ["mem", "add", "one"], ["mem", "add", "one"]),
+    (f'{C} /c "ccx mem add a^&b & echo "x\ny""', ["mem", "add", "a&b"], ["mem", "add", "a&b"]),
+    (f'{C} /c "ccx now|find "x\ny""', ["now"], ["now"]),
+    # a window that stays open: its later commands see the line it was opened with
+    (f'{C} /k "ccx handoff "one\ntwo""', ["now"], ["now"]), (f'{C} /k "ccx handoff "one\ntwo""', ["handoff"], ["handoff"]),
+    (f'{C} /k "ccx handoff "one\ntwo""', ["handoff", "one"], CUT),
     # a part is lost and cannot be put back for certain
+    (f'{C} /c "ccx handoff "one\ntwo" 2>&1"', ["handoff", "one"], CUT),
+    (f'{C} /c "ccx handoff "one\ntwo" > log.txt"', ["handoff", "one"], CUT),
+    (f'{C} /c "ccx handoff "one\ntwo" && ccx now"', ["handoff", "one"], CUT),
+    (f'{C} /c "ccx handoff "one\ntwo" --cwd %USERPROFILE%"', ["handoff", "one"], CUT),
+    (f'{C} /c "ccx handoff > log "one\ntwo""', ["handoff", "one"], CUT),
+    (f'{C} /c "ccx handoff "one" && ccx handoff "one\ntwo""', ["handoff", "one"], CUT),
+    (f'{C} /c ""{S}" handoff "say \\"a & b\\"\ntwo""', ["handoff", 'say "a '], CUT),
+    (f'{C} /c "cd /d C:\\w && ccx handoff "say \\"hi\\"\ntwo""', ["handoff", 'say "hi"'], CUT),
+    (f'{C} /c "cd x && ccx handoff "at %CD%\ntwo""', ["handoff", "at C:\\w"], CUT),
+    (f'{C} /v:on /c "ccx handoff "at !CD!\ntwo""', ["handoff", "at C:\\w"], CUT),
+    (f'{C} /c "(ccx handoff "one\ntwo")"', ["handoff", "one"], CUT),
+    # a batch file of the person's own that passes on what it was given
+    (f'{C} /c ""C:\\w\\my.cmd" "{THREE}""', ["handoff", "one"], CUT), (f'{C} /c my.cmd "{THREE}"', ["handoff", "note: one --to x"], CUT),
+    (f'{C} /c ""C:\\w\\ccx.bat" "{THREE}""', ["handoff", "one"], CUT), (f'{C} /c ""C:\\w\\ccx.cmd" "{THREE}""', ["handoff", "one"], CUT),
+    (f'{C} /c my.cmd "\ntwo"', ["handoff", ""], CUT), (f'my.cmd "{THREE}"', ["handoff", "one"], CUT),
     (f'{C} /c "cd /d C:\\w && ccx.cmd handoff "{THREE}""', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "50%PATH%\ntwo""', ["handoff", "50C:\\bin"], CUT),
     (f'{C} /c ""{S}" handoff one\ntwo"', ["handoff", "one"], CUT),
@@ -58,7 +82,7 @@ def test_a_line_that_could_not_be_read_is_refused():
 @pytest.mark.parametrize("args", [
     ["a", "", "b c", 'q"q', "back\\", 'back\\"', "\\\\srv\\x", 'end\\\\ "x"', "tab\tx"], ["ü 你好", "a\\\\b", '"', '""']])
 def test_split_reads_what_python_writes(args):
-    assert cmdline.split(subprocess.list2cmdline(args)) == (args, True)
+    assert cmdline.split(subprocess.list2cmdline(args))[:2] == (args, True)
 
 
 def run(*args, **env):
@@ -92,22 +116,46 @@ TEXTS = [THREE, "one", "one\r\ntwo", "wow!\nand 50% of ^ it & more | <x>!\n", "\
          "x" * 6000 + "\nlast", "blanks at the end  \t \nlast"]
 
 
-@win
-@pytest.mark.parametrize("text", TEXTS, ids=range(len(TEXTS)))
-@pytest.mark.parametrize("shell", ["CreateProcess", "powershell", "pwsh"])
-def test_every_line_arrives(script, shell, text, tmp_path):
+def through(shell, script, text, tmp_path):
     if shell == "CreateProcess":
-        argv = [str(script), "handoff", "--to", "claude", text + " .", "end"]
+        argv = [str(script), "handoff", "--to", "claude", text, "end"]
     else:
         if not (exe := shutil.which(shell)):
             pytest.skip(f"no {shell}")
-        (tmp_path / "text.txt").write_text(text + " .", encoding="utf-8", newline="")
+        (tmp_path / "text.txt").write_text(text, encoding="utf-8", newline="")
         run_it = (f"$t = [IO.File]::ReadAllText('{tmp_path / 'text.txt'}'); [Console]::OutputEncoding = [Text.Encoding]::UTF8; "
                   f"& '{script}' handoff --to claude $t end")
         argv = [exe, "-NoProfile", "-NonInteractive", "-Command", run_it]
     p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert p.stdout.strip(), (p.returncode, p.stderr)
-    assert json.loads(p.stdout) == ["handoff", "--to", "claude", text + " .", "end"], p.stderr
+    return json.loads(p.stdout)
+
+
+@win
+@pytest.mark.parametrize("text", TEXTS, ids=range(len(TEXTS)))
+@pytest.mark.parametrize("shell", ["CreateProcess", "powershell", "pwsh"])
+def test_every_line_arrives(script, shell, text, tmp_path):
+    assert through(shell, script, text + " .", tmp_path) == ["handoff", "--to", "claude", text + " .", "end"]
+
+
+@win
+@pytest.mark.parametrize("shell", ["CreateProcess", "powershell", "pwsh"])
+def test_lines_without_a_blank(script, shell, tmp_path):
+    """PowerShell puts quotes around them; Python does not, and then it cannot be told where the text ends."""
+    got = through(shell, script, "第一行\n第二行", tmp_path)
+    assert CUT in got if shell == "CreateProcess" else got == ["handoff", "--to", "claude", "第一行\n第二行", "end"], got
+
+
+@win
+@pytest.mark.parametrize("n", [7000, 7600, 7800, 7900, 8000, 8050, 8100])
+def test_a_long_single_line_arrives_as_before(script, n):
+    """The line is read once more (CMDCMDLINE); that must not make the limit lower than it was."""
+    text = "x" * (n - len(str(script)))
+    before = script.with_name("before.cmd")
+    before.write_text('@echo off\r\n"%s" "%%~dp0..\\ccx.py" %%*\r\n' % sys.executable, encoding="utf-8")
+    old, now = (subprocess.run([str(x), "handoff", text], capture_output=True, text=True, encoding="utf-8") for x in (before, script))
+    if old.stdout.strip():
+        assert now.stdout.strip() and json.loads(now.stdout) == ["handoff", text], (n, now.returncode, now.stdout[:200], now.stderr[:300])
 
 
 @win
@@ -122,5 +170,12 @@ def test_within_a_longer_command_it_is_refused(script, tmp_path):
     other.write_text(f'@echo off\r\ncall "{script}" now\r\n', encoding="utf-8")
     p = subprocess.run([str(other), THREE + " ."], capture_output=True, text=True, encoding="utf-8")
     assert json.loads(p.stdout) == ["now"], p.stdout + p.stderr
+    other.write_text(f'@echo off\r\ncall "{script}" handoff %*\r\n', encoding="utf-8")
+    p = subprocess.run([str(other), THREE + " ."], capture_output=True, text=True, encoding="utf-8")
+    assert CUT in p.stdout, (p.stdout, p.stderr)
+    p = subprocess.run(f'cmd.exe /c ""{script}" mem add "one" 2>&1 && echo "x\ny""', capture_output=True, text=True, encoding="utf-8")
+    assert json.loads(p.stdout.splitlines()[0]) == ["mem", "add", "one"], (p.stdout, p.stderr)
+    p = subprocess.run(f'cmd.exe /c ""{script}" handoff "one\ntwo" 2>&1"', capture_output=True, text=True, encoding="utf-8")
+    assert CUT in p.stdout, (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c "cd /d "{tmp_path}" && "{script}" handoff "one\ntwo""', capture_output=True, text=True, encoding="utf-8")
     assert CUT in p.stdout, (p.stdout, p.stderr)
