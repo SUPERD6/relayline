@@ -206,17 +206,25 @@ def test_a_young_old_style_lock_is_waited_for_and_never_deleted(tmp_path, which)
 
 def test_without_os_locks_the_block_runs_and_says_so(tmp_path, capsys):
     """oslock.hold's other way out: a file system that cannot lock (Unlockable) runs the block without a lock, in one
-    stderr line and a hook note, as the other callers of take() do."""
+    stderr line and, in a hook, a line in its error log, as the other callers of take() do."""
     def cannot(*a, **k):
         raise oslock.Unlockable("no locks on this file system")
 
-    ran = []
-    with mock.patch.object(oslock, "take", cannot), mock.patch.object(hooktimeout, "note") as note:
+    def fn():
         with oslock.hold(tmp_path / "x.os.lock", 1.0, "the test state"):
             ran.append(1)
-    assert ran == [1]
+        return 0
+
+    ran, p = [], paths()
+    with mock.patch.object(oslock, "take", cannot):
+        fn()
+        assert not hooktimeout.error_log(p).exists()                  # no hook runs: only said
+        assert "the test state: no lock here" in capsys.readouterr().err
+        hooktimeout.run("turn", fn, p, timeout=2.0)
+    assert ran == [1, 1]
     assert "the test state: no lock here" in capsys.readouterr().err
-    note.assert_called_once_with("Unlockable", "the test state lock")
+    row, = hooktimeout.recent_errors(p)
+    assert (row["cmd"], row["step"], row["type"]) == ("turn", "the test state lock", "Unlockable")
 
 
 def test_a_lock_file_that_cannot_be_opened_runs_the_block_without_a_lock(tmp_path, capsys):

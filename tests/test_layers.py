@@ -120,7 +120,19 @@ class TheCheck(unittest.TestCase):
 
     def test_groups_that_all_reach_each_other(self):
         pairs = {("a", "b"), ("b", "c"), ("c", "a"), ("c", "d"), ("x", "y"), ("y", "x")}
-        self.assertEqual(layers.knots(pairs), [3, 2])
+        self.assertEqual(layers.knots(pairs), [["a", "b", "c"], ["x", "y"]])
+        self.assertEqual(layers.circle(["a", "b", "c"], pairs), ["a", "b", "c"])
+        self.assertEqual(layers.circle(["a", "b", "c"], pairs | {("c", "b")}), ["b", "c"])     # the shortest one
+
+    def test_a_circle_within_a_layer_is_wrong_however_long(self):
+        said = self.run_on({"a": "from . import b\n", "b": "def f():\n    from .a import x\n"})[0]
+        self.assertEqual(said, [
+            "these import each other in a circle: a imports b (ccx/a.py:1), b imports a (ccx/b.py:2). "
+            "Move the part both need to a module that imports neither, or have the caller pass it in"])
+        said, = self.run_on({"c": "from .d.e import x\n", "d/e": "from .. import d\n", "d/__init__": "from .. import c\n"})[0]
+        self.assertIn("c imports d.e (ccx/c.py:1), d.e imports d (ccx/d/e.py:1), d imports c (ccx/d/__init__.py:1)", said)
+        said, = self.run_on({"c": "from . import a, d\n", "a": "from . import c\n"})[0]
+        self.assertIn("a (low) imports c (high)", said)                # one that needs a wrong-way import: told once
 
 
 if __name__ == "__main__":

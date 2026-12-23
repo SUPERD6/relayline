@@ -4,6 +4,7 @@ scripts/layers.toml puts every module in one layer. A module may import its own 
 later one. Imports written inside a function count too: they only hide the direction. The wrong-way imports that existed
 when the check was added are listed there under `known`; the list only gets shorter: a line whose import is gone is an
 error until it is deleted. `moving` holds the few an open pull request adds or removes: there or not, both are fine.
+Modules of one layer may not import each other in a circle either, however long it is.
 
 Read from the source, nothing is imported or run; ccx/__init__.py goes by the name `__init__`. Not seen: a module
 loaded by a name in a string (importlib, an adapter's "module:NAME" fields) or reached as `ccx.x` after a bare
@@ -85,11 +86,34 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], set[t
     wrong += [f"{line}: no longer a wrong-way import, delete its line under `known` in scripts/layers.toml "
               f"and lower the number in tests/test_layers.py by one"
               for line in sorted(known - {f"{a} -> {b}" for a, b in back})]
+    for group in knots(found.keys() - back):            # one that needs a wrong-way import is told by that line
+        ring = circle(group, found)
+        wrong.append("these import each other in a circle: "
+                     + ", ".join(f"{a} imports {b} ({found[a, b]})" for a, b in zip(ring, [*ring[1:], ring[0]]))
+                     + (f"; {len(group)} modules hang together by it" if len(group) > len(ring) else "")
+                     + ". Move the part both need to a module that imports neither, or have the caller pass it in")
     return wrong, back
 
 
-def knots(found) -> list[int]:
-    """Sizes of the groups of modules that all reach each other through imports, largest first."""
+def circle(group: list[str], found) -> list[str]:
+    """A shortest way from one module of `group` (`knots`) through its imports back to itself."""
+    best: list[str] = []
+    for start in group:
+        ways, seen = [[start]], set()
+        while ways and (not best or len(ways[0]) < len(best)):
+            way = ways.pop(0)
+            if (way[-1], start) in found:
+                best = way
+                break
+            for n in group:
+                if (way[-1], n) in found and n not in seen and n != start:
+                    seen.add(n)
+                    ways.append([*way, n])
+    return best
+
+
+def knots(found) -> list[list[str]]:
+    """The groups of modules that all reach each other through imports, largest first."""
     out: dict[str, set] = {}
     into: dict[str, set] = {}
     for a, b in found:
@@ -104,14 +128,14 @@ def knots(found) -> list[int]:
                     seen.add(n)
                     todo.append(n)
         return seen
-    left, sizes = set(out) & set(into), []
+    left, groups = set(out) & set(into), []
     while left:
         n = left.pop()
         group = reach(n, out) & reach(n, into)
         left -= group
         if len(group) > 1:
-            sizes.append(len(group))
-    return sorted(sizes, reverse=True)
+            groups.append(sorted(group))
+    return sorted(groups, key=lambda g: (-len(g), g))
 
 
 def main(argv: list[str]) -> int:
@@ -121,8 +145,8 @@ def main(argv: list[str]) -> int:
     if "--stats" in argv:
         print(f"modules {len(modules)}, imports between them {len(found)}, wrong way {len(back)}, "
               f"pairs importing each other {sum((b, a) in found for a, b in found) // 2}, "
-              f"groups that all reach each other {knots(found)}, "
-              f"without the wrong-way ones {knots(found.keys() - back)}")
+              f"groups that all reach each other {[len(g) for g in knots(found)]}, "
+              f"without the wrong-way ones {[len(g) for g in knots(found.keys() - back)]}")
         there = {f"{a} -> {b}" for a, b in back}
         print("under `moving`, not there now:", *sorted(set(table["moving"]) - there), sep="\n  ")
         print("in the table, no such file:", *sorted({n for v in table["layers"].values() for n in v} - modules))
