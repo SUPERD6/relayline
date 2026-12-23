@@ -97,7 +97,7 @@ class TestStartupGitOnce(Env):
         return [(type(c.args[0]).__name__, c.args[1]) for c in note.call_args_list]
 
     def test_git_missing_or_slow_is_still_recorded_by_the_relay_hint(self):
-        with mock.patch.object(project, "exe_path", side_effect=FileNotFoundError("git")):
+        with mock.patch.object(project, "git_exe", side_effect=FileNotFoundError("git")):
             g = project.git_dirs(self.work)
         self.assertIsInstance(g.error, FileNotFoundError)
         self.assertEqual(self._noted(g), [("FileNotFoundError", "relay packet hint")])
