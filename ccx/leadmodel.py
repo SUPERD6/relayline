@@ -19,6 +19,7 @@ Thresholds live in config/tiers.toml [lead_by_task]; they are provisional, to be
 """
 from __future__ import annotations
 
+import sys
 import time
 
 ON = ("on", "true", "yes", "1")
@@ -83,6 +84,9 @@ def difficulty(p, minutes: float | None = None, b: float | None = None, lead: st
     try:
         return float(learn.combine_difficulty(p, None, float(minutes), lead)["b"])
     except ValueError:      # an older task-routing copy without --minutes support: no pick, the command still works
+        return None
+    except learn.SkillError as e:       # a broken copy or state (#1757): the same, said
+        print(f"ccx: no model is picked for the new conversation: {e}", file=sys.stderr)
         return None
 
 
