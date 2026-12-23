@@ -3,7 +3,7 @@ already in the branch, so a verdict given then (`ccx q done --ok 1`, `ccx verify
 import json
 from unittest import mock
 
-from ccx import accept, grant_actions, landing, queue as wq, ui_grants
+from ccx import accept, cli, grant_actions, landing, queue as wq, ui_grants
 from ccx.config import Paths, load_config
 from test_grants_actions_1358 import Verifier
 from test_queue_accept import git
@@ -100,7 +100,7 @@ class TestVerdictDuringTheJointCheck(RejectEnv):
         run = self.item()["run"]
         argv = ["verify", run, "--ok", "1", "--note", "read the diff"]
         g = grant_actions.guard(self.p)
-        gid = g.draft(**ui_grants.op_for(self.p, ["ccx", *argv]), strength="verified")["id"]
+        gid = g.draft(**ui_grants.op_for(self.p, ["ccx", *argv], cli.parse), strength="verified")["id"]
         g.approve(gid, Verifier())
         git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", self.item()["branch"])
         self.work, project = self.hub, self.work                    # where `ccx` is typed

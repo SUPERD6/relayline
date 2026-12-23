@@ -39,7 +39,7 @@ class DispatchEnv(QEnv):
         return ["q", cmd, "--max", "1", *LEAD, *extra, *self.here]
 
     def op(self, argv):
-        return ui_grants.op_for(self.p, ["ccx", *argv])
+        return ui_grants.op_for(self.p, ["ccx", *argv], cli.parse)
 
     def issue(self, argv, strength="verified", **change):
         g = grant_actions.guard(self.p)

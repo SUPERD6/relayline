@@ -2314,8 +2314,9 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False):
+                 *, workbench: bool = False, parse=None):
         self.p, self.project, self.days = p, project, days
+        self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
         # boards (observe_runs).
@@ -2854,7 +2855,7 @@ class UI:
             if not chat:
                 current = current and self._same_work_folders(job)
             if current and job.get("gid"):
-                current = ui_grants.preview_current(self.p, job["gid"], argv, job["grant_hash"])
+                current = ui_grants.preview_current(self.p, job["gid"], argv, job["grant_hash"], self.parse)
         except Exception as exc:
             raise LookupError("preview unavailable: preview again") from exc
         if not current:
@@ -2883,7 +2884,7 @@ class UI:
         from .grant_dispatch import BatchNotReady
         argv = job["argv"]
         try:
-            return ui_grants.draft(self.p, argv, ttl, undo_hash=job.get("undo_hash"))
+            return ui_grants.draft(self.p, argv, ttl, parse=self.parse, undo_hash=job.get("undo_hash"))
         except BatchNotReady as exc:
             # An ineligible queue has explicit guidance, before a draft is made.
             self._refuse_person("/api/act/prepare", person_kind(argv), str(exc), argv=argv)

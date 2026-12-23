@@ -198,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
             pass
     argv = sys.argv[1:] if argv is None else argv
     a = parse(argv)
+    if a.cmd in ("ui", "demo"):
+        a.parse = parse        # the page checks what a button would run with this same parser
     try:
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths

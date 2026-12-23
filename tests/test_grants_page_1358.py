@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, grant_actions, grants, ledger, pagebuttons, personcheck, queue, ui, ui_grants, workspace
+from ccx import cli, config, grant_actions, grants, ledger, pagebuttons, personcheck, queue, ui, ui_grants, workspace
 from test_ccx import FAKES
 from test_ui import put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401
@@ -1228,7 +1228,7 @@ def test_short_single_line_description(page):
     queue.set_budget(root, 60)
     for i in range(60):
         queue.add(root, f"title{i}\n\u202e \u0007", "task", mode="read", to="codex")
-    op = ui_grants.op_for(srv.p, ["ccx", "q", "resume", "--cwd", str(root)])
+    op = ui_grants.op_for(srv.p, ["ccx", "q", "resume", "--cwd", str(root)], cli.parse)
     guard = grant_actions.guard(srv.p)
     target = guard.kinds["spend"].read_target(op)
     guard.kinds["spend"].read_target = lambda _: target
@@ -1769,7 +1769,7 @@ def test_chat_role_change_in_the_prompt_requires_another_preview(page, change, m
     path = daily_role(root, '[roles.defaults.build]\nmode="read"\n')
     r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
     gid, = rows(srv)
-    original = ui_grants.op_for(srv.p, r["argv"])
+    original = ui_grants.op_for(srv.p, r["argv"], cli.parse)
 
     def change_role():
         if change == "template":
@@ -1812,7 +1812,7 @@ def test_chat_confirmation_binds_one_of_two_commands(page):
     assert execute.call_args.args[1] == ["ccx", "run", "--grant", gid, *first["argv"][2:]]
     assert rows(srv)[other_gid]["state"] == "drafted"
     with pytest.raises(grants.Refused, match="mismatch"):
-        grant_actions.guard(srv.p).peek(gid, expect=ui_grants.op_for(srv.p, other["argv"]))
+        grant_actions.guard(srv.p).peek(gid, expect=ui_grants.op_for(srv.p, other["argv"], cli.parse))
 
 
 def test_role_recheck_precedes_approval_and_runs_outside_the_ledger_lock(page, monkeypatch):
@@ -1829,7 +1829,7 @@ def test_role_recheck_precedes_approval_and_runs_outside_the_ledger_lock(page, m
 
     def fake_child(p, argv, folder):
         guard = grant_actions.guard(p)
-        op = ui_grants.op_for(p, argv)
+        op = ui_grants.op_for(p, argv, cli.parse)
         guard.kinds[op["kind"]].execute = lambda payload: {"exit": 0}
         guard.consume(gid, expect=op)
         return {"ok": True, "exit": 0}
@@ -2065,3 +2065,27 @@ def test_a_button_still_runs_in_its_unchanged_folder(page, command):
         code, out = confirm(srv, r)
     assert code == 200 and out["ok"], out
     assert execute.call_count == 1
+
+
+@pytest.mark.parametrize("words", [["ui"], ["demo"]])
+def test_the_page_is_started_with_the_command_lines_own_parser(words, monkeypatch, tmp_path):
+    """Without it a button that needs the person's check could not be read, so it would be refused (#1589)."""
+    seen = []
+
+    class Started(Exception):
+        pass
+
+    def start(*a, parse=None, **k):
+        seen.append(parse)
+        raise Started
+    monkeypatch.setattr(ui, "UI", start)
+    monkeypatch.setattr("ccx.demo.build", lambda base: config.paths())
+    monkeypatch.setattr("ccx.demo.env", lambda base: {})
+    with pytest.raises(Started):
+        cli.main([*words, "--no-open"])
+    assert seen == [cli.parse]
+
+
+def test_a_page_without_the_parser_checks_no_command():
+    with pytest.raises(ValueError, match="without the command line's parser"):
+        ui_grants.op_for(config.paths(), ["ccx", "verify", "r1", "--ok", "1"], None)

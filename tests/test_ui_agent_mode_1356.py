@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, queue, ui, workspace
+from ccx import cli, config, queue, ui, workspace
 from test_ccx import Env
 from test_ui import EVIL, get, put_run
 from test_ui_conv import machine_six
@@ -25,7 +25,7 @@ def agent_words():
 
 @pytest.fixture
 def server():
-    srv = ui.UI(config.paths())
+    srv = ui.UI(config.paths(), parse=cli.parse)
     thread = threading.Thread(target=srv.serve, daemon=True)
     thread.start()
     try:

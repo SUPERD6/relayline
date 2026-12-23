@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, pagebuttons, personcheck, ui
+from ccx import cli, config, pagebuttons, personcheck, ui
 from ccx import queue as wq
 from ccx.config import Paths
 from test_ccx import Env
@@ -95,7 +95,7 @@ class Server(Env):
         self.p = Paths(self.hub)
         (self.work / ".git").mkdir()
         put_run(self.hub, "r1", self.work)
-        self.srv = ui.UI(self.p, idle_s=30, workbench=self.workbench)
+        self.srv = ui.UI(self.p, idle_s=30, workbench=self.workbench, parse=cli.parse)
         self.t = threading.Thread(target=self.srv.serve, daemon=True)
         self.t.start()
 
