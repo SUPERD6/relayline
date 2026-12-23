@@ -466,12 +466,15 @@ def test_the_piece_and_the_relay_say_when_the_work_began(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def planted(repo, tmp_path):
+def planted(repo, tmp_path, began):
+    """The run began before the file was there. A check that is told no start cannot know that, and does not pass it over:
+    it runs, labelled when the command names it."""
+    start = began()
     real = tmp_path / "realbin"
     real.mkdir()
     (repo / "tool774.cmd").write_text("@echo off\r\necho PLANTED>planted.marker\r\n")      # untracked
     (real / "tool774.cmd").write_text("@echo off\r\necho REAL>real.marker\r\n")
-    return repo, real
+    return repo, real, start
 
 
 def run_in(repo, real, parent_var, **kw):
@@ -485,35 +488,35 @@ def run_in(repo, real, parent_var, **kw):
 
 @win
 def test_real_launch_the_program_on_path_runs_not_the_planted_one(planted):
-    repo, real = planted
-    out, markers = run_in(repo, real, None)
+    repo, real, start = planted
+    out, markers = run_in(repo, real, None, base=start)
     assert markers == ["real.marker"] and out["passed"] and out["exit"] == 0
     assert out["programs_passed_over"] == ["tool774.cmd"] and "program_from_task_dir" not in out
 
 
 @win
 def test_real_launch_what_the_check_starts_finds_the_one_on_path_too(planted):
-    repo, real = planted
+    repo, real, start = planted
     env = {k: v for k, v in os.environ.items() if k.upper() != VAR.upper()}
     env["PATH"] = str(real) + os.pathsep + env["PATH"]
     (repo / "test774.py").write_text("import subprocess\nsubprocess.run('tool774', shell=True, check=True)\n")
-    out = workspace.run_check("python test774.py", repo, env=env)
+    out = workspace.run_check("python test774.py", repo, env=env, base=start)
     assert out["passed"] and sorted(p.name for p in repo.glob("*.marker")) == ["real.marker"]
     assert out["programs_passed_over"] == ["tool774.cmd"]
 
 
 @win
 def test_real_launch_switched_off_the_planted_program_runs_and_is_labelled(planted, monkeypatch):
-    repo, real = planted
+    repo, real, start = planted
     monkeypatch.setattr(workspace, "check_skip_new_programs", lambda cfg: False)
-    out, markers = run_in(repo, real, None)
+    out, markers = run_in(repo, real, None, base=start)
     assert markers == ["planted.marker"] and out["passed"]
     assert out["program_from_task_dir"] == "tool774.cmd" and "programs_passed_over" not in out
 
 
 @win
 def test_real_launch_committed_in_the_run_and_told_when_it_began(planted):
-    repo, real = planted
+    repo, real, _ = planted
     base = git(repo, "rev-parse", "HEAD")
     git(repo, "add", "tool774.cmd")
     git(repo, "commit", "-q", "-m", "sub-agent commit")
@@ -523,8 +526,8 @@ def test_real_launch_committed_in_the_run_and_told_when_it_began(planted):
 
 @win
 def test_real_launch_variable_set_the_program_on_path_ran_and_nothing_is_said(planted):
-    repo, real = planted
-    out, markers = run_in(repo, real, "1")
+    repo, real, start = planted
+    out, markers = run_in(repo, real, "1", base=start)
     assert markers == ["real.marker"] and out["passed"]
     assert "program_from_task_dir" not in out and "programs_passed_over" not in out
 
