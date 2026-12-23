@@ -8,6 +8,10 @@ import time
 import uuid
 from pathlib import Path
 
+if __name__ == "__main__":                                 # run as a file: the package's folder, not ccx/ with its queue.py
+    sys.path[0] = str(Path(__file__).resolve().parents[1])
+from ccx.agents.codex_log import TURN_DONE, TURN_FAILED  # noqa: E402
+
 WORDS = ("partial", "blocked", "failed", "no-quota", "slow", "issues", "issues-stay")
 CORRECTED = "pretend: corrected"           # what the reviewer looks for in the change
 
@@ -60,7 +64,7 @@ def main() -> int:
     text = json.dumps(answer)
     if codex:
         out({"type": "item.completed", "item": {"id": "a", "type": "agent_message", "text": text}})
-        out({"type": "turn.completed", "usage": {"input_tokens": 1200, "cached_input_tokens": 800, "output_tokens": 150}})
+        out({"type": TURN_DONE, "usage": {"input_tokens": 1200, "cached_input_tokens": 800, "output_tokens": 150}})
         if "-o" in argv:
             Path(argv[argv.index("-o") + 1]).write_text(text, encoding="utf-8")
     else:
@@ -90,7 +94,7 @@ def command(codex: bool, session: str, text: str) -> None:
 def refuse(codex: bool, session: str, why: str) -> int:
     if codex:
         out({"type": "error", "message": why})
-        out({"type": "turn.failed", "error": {"message": why}})
+        out({"type": TURN_FAILED, "error": {"message": why}})
     else:
         out({"type": "result", "subtype": "error", "is_error": True, "session_id": session, "result": why,
              "usage": {"input_tokens": 0, "output_tokens": 0}, "total_cost_usd": 0.0})
