@@ -1,4 +1,4 @@
-"""`--max-usd` while a sub-agent works (#1616): what the attempt in flight has used so far, and whether the cap is reached.
+"""`--max-usd` and `--max-tokens` while a sub-agent works (#1616): what the attempt in flight has used so far, and whether the cap is reached.
 
 Every request a CLI finished is counted; the one it is waiting for is not, so a run can end one request over its cap.
 Where a CLI's usage can be read before its end is said by its adapter (`usage_live`). For one that reports only at the end
@@ -9,17 +9,18 @@ import sys
 from pathlib import Path
 
 from . import learn, sessions
+from .ledger import sum_usage
 
 EVERY = 5.0          # seconds between two looks
 
 REST = "rest of the attempt"          # record["max_usd"]["stopped_before"] of an attempt stopped while it worked
 
-LATE_NOTE = ("--max-usd cannot stop {who} while it works: its usage is known only when it ends. The cap is looked at "
+LATE_NOTE = ("{flag} cannot stop {who} while it works: its usage is known only when it ends. The cap is looked at "
              "after each step; a long attempt is ended by its time limit ({minutes:g} min) / "
-             "{who} 只在结束时报用量，--max-usd 不能中途停它，只在每一步之后检查；单次尝试最长由时间上限（{minutes:g} 分钟）结束")
+             "{who} 只在结束时报用量，{flag} 不能中途停它，只在每一步之后检查；单次尝试最长由时间上限（{minutes:g} 分钟）结束")
 
 
-BLIND_NOTE = ("ccx: its session file records usage in a form this ccx does not know: --max-usd cannot stop it as long "
+BLIND_NOTE = ("ccx: its session file records usage in a form this ccx does not know: {flag} cannot stop it as long "
               "as that is all there is")
 
 
@@ -45,7 +46,9 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     if over(cli, stdout):
         return []
     if get(cli).usage_live == "stream":
-        usage = get(cli).parse(stdout, "", 0, None).usage
+        got = get(cli).parse(stdout, "", 0, None)
+        # a resumed conversation's result counts it from its start: what this process used is `own_usage` (#1691)
+        usage = got.usage if got.own_usage is None else got.own_usage
         return [(None, usage, None)] if usage else []
     by_request = getattr(sessions.of(cli), "by_request", None)
     if by_request and session:
@@ -96,36 +99,78 @@ def session_now(record: dict, resumed: str | None, forking: bool) -> str | None:
     return record.get("session_id") or (None if forking else resumed)
 
 
+def tokens(usage: list[dict | None]) -> dict:
+    """{"tokens": all of them, each counted once: fresh input, cache writes, cache reads and output (as [lanes]
+    max_tokens does), "cache_reads": how many of them were cache reads}."""
+    t = sum_usage([{"usage": u} for u in usage])
+    return {"tokens": t["input"] + t["cached"] + t["output"], "cache_reads": t["cached"]}
+
+
+def reached(req, record: dict, usd: float, used: int) -> dict | None:
+    """The cap this delegation is at or over, as record["max_usd"] says it (`unit` only for the one in tokens); `usd`,
+    `used`: what its attempts and its review came to."""
+    if getattr(req, "max_usd", None) is not None and req.max_usd <= (spent := getattr(req, "chain_usd", 0.0) + usd):
+        return {"cap": req.max_usd, "spent": round(spent, 4)}
+    if getattr(req, "max_tokens", None) is not None and req.max_tokens <= (spent := getattr(req, "chain_tokens", 0) + used):
+        return {"cap": req.max_tokens, "spent": spent, "unit": "tokens"}
+    return None
+
+
+def flag(cap: dict) -> str:
+    return "--max-tokens" if cap.get("unit") == "tokens" else "--max-usd"
+
+
+def flags(usd: float | None, tokens: int | None) -> str:
+    """The caps that are set, as one names them."""
+    return " / ".join(f for f, x in (("--max-usd", usd), ("--max-tokens", tokens)) if x is not None)
+
+
+def amount(cap: dict, key: str = "cap", digits: str = "g") -> str:
+    """`cap` or `spent` of such a record, for a sentence."""
+    return f"{cap[key]:,} tokens" if cap.get("unit") == "tokens" else f"${cap[key]:{digits}}"
+
+
 class Cap:
-    """The cap of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
-    its USD. `unread(text)`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
+    """The caps of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
+    its USD; `tokens`: (the cap in tokens or None, those used before it). `cap` is None when only the other one can hold.
+    `unread(text)`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
     thread than add()."""
 
-    def __init__(self, cap: float, spent: float, price, usage, unread=None):
-        self.cap, self.spent, self.price, self.usage, self.unread = cap, spent, price, usage, unread
+    def __init__(self, cap: float | None, spent: float, price, usage, unread=None,
+                 tokens: tuple[int | None, int] = (None, 0)):
+        self.cap, self.spent, self.price, self.usage, self.tokens, self.unread = cap, spent, price, usage, tokens, unread
         self.lines: list[str] = []
-        self.total = None            # what the delegation had cost when the cap was reached
+        self.hit = None              # the cap that was reached and what the delegation had come to by then
 
     def add(self, line: str) -> None:
         self.lines.append(line)
 
     def watch(self):
         text = "".join(self.lines)
-        usd = [x for x in map(self.price, self.usage(text)) if x is not None]
-        if not usd and self.unread and self.unread(text):
+        parts = self.usage(text)
+        usd = [x for x in map(self.price, parts) if x is not None] if self.cap is not None else []
+        most, before = self.tokens
+        used = tokens([x[1] for x in parts])["tokens"] if most is not None else 0
+        if not usd and not used and self.unread and self.unread(text):
             self.unread = None         # said once; what can be read later still counts
-            print(BLIND_NOTE, file=sys.stderr, flush=True)
-        if not usd or self.spent + sum(usd) < self.cap:
+            print(BLIND_NOTE.format(flag=flags(self.cap, most)), file=sys.stderr, flush=True)
+        if usd and self.spent + sum(usd) >= self.cap:
+            self.hit = {"cap": self.cap, "spent": round(self.spent + sum(usd), 4)}
+        elif used and before + used >= most:
+            self.hit = {"cap": most, "spent": before + used, "unit": "tokens"}
+        else:
             return None
-        self.total = round(self.spent + sum(usd), 4)
-        return "max_usd", (f"budget cap reached while it worked: about ${self.total:.4f} of ${self.cap:g} (--max-usd); "
-                           "what it changed is kept")
+        return "max_usd", (f"budget cap reached while it worked: about {amount(self.hit, 'spent', '.4f')} of "
+                           f"{amount(self.hit)} ({flag(self.hit)}); what it changed is kept")
 
 
 def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None,
-                unread=None) -> Cap | None:
-    """None: no cap, a CLI that reports only at its end, or a model without a price (the receipt says both)."""
-    if cap is None or not readable(cli) or learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
+                unread=None, tokens: tuple[int | None, int] = (None, 0)) -> Cap | None:
+    """None: no cap, a CLI that reports only at its end, or a model without a price and no cap in tokens (the receipt says
+    both)."""
+    if cap is not None and learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
+        cap = None
+    if (cap is None and tokens[0] is None) or not readable(cli):
         return None
 
     def price(part):                              # as the attempt is priced at its end: Haiku's long prompts, off-peak hours
@@ -133,7 +178,7 @@ def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model:
         usd = learn.price_usd(p, agent, its_model, used, ts=since, requests=requests) if its_model else None
         # a sub-agent's model without a price counts at the attempt's own, never as nothing
         return learn.price_usd(p, agent, model, used, ts=since, requests=requests) if usd is None else usd
-    return Cap(cap, spent, price, usage, unread)
+    return Cap(cap, spent, price, usage, unread, tokens)
 
 
 def together(cap: Cap | None, other, every: float):
@@ -158,21 +203,25 @@ def together(cap: Cap | None, other, every: float):
     return both, min(EVERY, every)
 
 
-def late(cap: float | None, plan: list[dict], clis: dict, minutes: float) -> dict | None:
-    """The agents of a plan the cap cannot stop while they work, for the receipt, the dry run and stderr."""
-    who = [] if cap is None else sorted({x["agent"] for x in plan if not readable(clis.get(x["agent"], x["agent"]))})
-    return {"cap": cap, "agents": who, "note": LATE_NOTE.format(who=", ".join(who), minutes=minutes)} if who else None
+def late(cap: float | None, plan: list[dict], clis: dict, minutes: float, tokens: int | None = None) -> dict | None:
+    """The agents of a plan the caps cannot stop while they work, for the receipt, the dry run and stderr."""
+    given = flags(cap, tokens)
+    who = sorted({x["agent"] for x in plan if not readable(clis.get(x["agent"], x["agent"]))}) if given else []
+    return {"cap": cap, **({"max_tokens": tokens} if tokens is not None else {}), "agents": who,
+            "note": LATE_NOTE.format(flag=given, who=", ".join(who), minutes=minutes)} if who else None
 
 
-def unpriced(p, cap: float | None, plan: list[dict], minutes: float) -> dict | None:
+def unpriced(p, cap: float | None, plan: list[dict], minutes: float, tokens: int | None = None) -> dict | None:
     """#1060: with --max-usd set, the rungs of the plan that have no price: their cost is unknown, so the cap holds
     for the priced part only (the run is not stopped because of it). None without a cap or without such a rung."""
     bad = [] if cap is None else [f"{x['agent']}:{x.get('model') or '(default)'}" for x in plan
                                   if learn.price_usd(p, x["agent"], x.get("model") or "", {"input_tokens": 1}) is None]
     if not bad:
         return None
+    en, zh = ((f"a long attempt of theirs is ended by its time limit ({minutes:g} min)",
+               f"它们的单次尝试最长由时间上限（{minutes:g} 分钟）结束") if tokens is None else
+              (f"for them --max-tokens {tokens} is the cap that counts", f"管住它们的是 --max-tokens {tokens}"))
     return {"cap": cap, "unpriced": bad,
             "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
-                     "their cost may be unknown and the cap may not fully hold; a long attempt of theirs is ended by its "
-                     f"time limit ({minutes:g} min) / 走到这些型号时费用可能未知，上限可能只按已知部分计算；"
-                     f"它们的单次尝试最长由时间上限（{minutes:g} 分钟）结束")}
+                     f"their cost may be unknown and the cap may not fully hold; {en} / "
+                     f"走到这些型号时费用可能未知，上限可能只按已知部分计算；{zh}")}
