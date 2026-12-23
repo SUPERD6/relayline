@@ -73,8 +73,9 @@ def pending(root: Path, me: str | None) -> dict | None:
     return best
 
 
-def pending_line(cwd: Path, me: str | None, p=None) -> str:
-    """One line (or "" when relay is off, no workspace, or nothing waits). Never raises."""
+def pending_line(cwd: Path, me: str | None, p=None, *, git=None) -> str:
+    """One line (or "" when relay is off, no workspace, or nothing waits). Never raises. `git`: a
+    `project.git_dirs(cwd)` answer the caller already has, so its top is used instead of a second git process."""
     try:
         from .config import load_config, relay_enabled
         from . import relay_state as state
@@ -82,7 +83,14 @@ def pending_line(cwd: Path, me: str | None, p=None) -> str:
         if not relay_enabled(load_config(p) if p else load_config()):
             return ""
         try:
-            root = state.root(cwd, timeout=2)
+            if git is not None and git.cwd == Path(cwd).resolve():
+                if git.error is not None:
+                    raise git.error          # git missing or too slow: recorded below, as when asked here
+                if git.top is None:
+                    raise ValueError("no Git workspace")
+                root = git.top.resolve()
+            else:
+                root = state.root(cwd, timeout=2)
         except ValueError:                  # no Git workspace here: nothing can be waiting (not a failure, #971)
             return ""
         packet = pending(root, me)
