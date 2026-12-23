@@ -187,7 +187,7 @@ def find_session(root: Path, exclude: set[str], session: str | None = None, **_)
     for _, _, f, cid in conversations([root], 0 if session else time.time() - 30 * 86400):
         if session and cid != session:
             continue
-        if cid in exclude or (not session and _started_by_ccx(f)):
+        if not session and (cid in exclude or _started_by_ccx(f)):   # a named one is read, as for the others
             continue
         return f
     return None
