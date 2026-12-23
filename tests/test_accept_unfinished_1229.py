@@ -102,6 +102,29 @@ class TestKilledInTheCheck(KilledEnv):
         self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
         self.assertNotIn("unfinished", out)
 
+    def test_a_yes_meanwhile_does_not_stand_in_for_the_check(self):
+        """#1521: the merge is in the branch, but nothing passed on it: a verdict records no merge, what waits on the
+        piece does not start, and the accept still runs the check that was cut off."""
+        for way in ("done", "verify"):
+            for status in ("unverified", "done"):
+                with self.subTest(way=way, status=status):
+                    q1, _, _ = self.killed()
+                    wq.update(self.work, q1, status=status)
+                    wait = wq.add(self.work, "after", "goes on from it", deps=[q1])["id"]
+                    run = wq.load(self.work)["items"][q1]["run"]
+                    said = json.loads(self.ccx(*(("q", "done", q1) if way == "done" else ("verify", run)), "--ok", "1",
+                                               "--note", "looks right").stdout)
+                    q = wq.load(self.work)
+                    self.assertFalse(q["items"][q1].get("merged"), said)
+                    self.assertNotIn(wait, [x["id"] for x in wq.ready(q)])
+                    if status == "unverified" or way == "done":
+                        self.assertIn(f"`ccx q accept {q1}`", said["not_merged"]["next"])
+                        self.assertIn("cut off", said["not_merged"]["next"])
+                    out = self.next_accept(q1, "--check", FAIL, code=2)
+                    self.assertEqual([x["id"] for x in out.get("rolled_back", [])], [q1], out)
+                self.tearDown()
+                self.setUp()
+
     def test_a_check_that_fails_now_takes_the_merge_back(self):
         q1, _, prev = self.killed()
         out = self.next_accept(q1, "--check", FAIL, code=2)

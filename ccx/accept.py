@@ -382,8 +382,8 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
 def landed_head(root: Path, it: dict) -> str | None:
     """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
-    merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock; the
-    merge it left unchecked is not told apart here."""
+    merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock, but its
+    record says that the merge it left was never checked (#1521)."""
     wt = Path(it["worktree"])
     if wt.exists() and autonomy._git(wt, "status", "--porcelain", "--untracked-files=normal") != (0, ""):
         return None
@@ -399,14 +399,23 @@ def landed_head(root: Path, it: dict) -> str | None:
         return None
     if landing.landing_busy(p, _top(root)):
         return None
+    if unfinished.of_piece(p, root, _top(root), it):
+        return None
     # Read HEAD again after the lock: an accept that ended in between may have taken `head` back.
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
-def merge_running(root: Path, ids: list[str]) -> str | None:
-    """What to do after a verdict whose merge could not be recorded, because another accept or merge is running."""
-    if not landing.landing_busy(paths(), _top(root)):
-        return None
+def merge_not_recorded(root: Path, ids: list[str]) -> str | None:
+    """What to do after a verdict whose merge could not be recorded, because another accept or merge is running, or
+    because the merge in the branch is one that a cut-off accept left unchecked (#1521)."""
+    p, top = paths(), _top(root)
+    if not landing.landing_busy(p, top):
+        items = wq.load(root)["items"]
+        cut = [i for i in ids if i in items and unfinished.of_piece(p, root, top, items[i])]
+        return (f"an accept of {', '.join(cut)} was cut off after its merge, before the check on it ended: your "
+                "verdict is written, but it does not count as merged and what waits on it does not start until "
+                f"`ccx q accept {' '.join(cut)}` has run that check (上次验收在检查途中断了：你的结论已记下，但要再运行一次"
+                "这条命令、检查通过，才算合并)") if cut else None
     # `ccx verify` takes a run id, so it may have been typed in another project's folder.
     named = " ".join(ids) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
     return ("another merge into this project is running and may still be taken back, so no merge was recorded "

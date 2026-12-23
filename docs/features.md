@@ -2021,7 +2021,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   with the lines to take it out. Nothing new of that piece is merged on top of it either: when its worktree
   has new commits since, its accept is refused until the merge is settled (take it out with the lines given, then
   accept it again: old and new changes land and are checked together; after a revert, revert that revert first). A renamed branch keeps its record.
-  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
+  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. Nor does
+  one given after it was cut off (`ccx q done` or `ccx verify`, #1521): it is written, `not_merged` says that the check is
+  still to be run, and what waits on the piece starts only once `ccx q accept` has run it. A
   record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
   gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.
   `ccx autonomy merge --apply` (so L2's auto-merge, and `--auto` after a run) looks at the same records, holding the

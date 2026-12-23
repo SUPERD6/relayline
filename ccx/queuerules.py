@@ -59,9 +59,24 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
                 settled["merged"] = head
             else:
                 loose.append(i)
-        elif landing_busy(paths(), _top(root)) or not branch_landed(root, it):
+        elif landing_busy(paths(), _top(root)):
             loose.append(i)             # in the branch now, but a running accept may still take it back
+        elif cut := cut_off(root, it):
+            settled.update(cut)
+            loose.append(i)
+        elif not branch_landed(root, it):
+            loose.append(i)
     return settled
+
+
+def cut_off(root: Path, it: dict) -> dict:
+    """#1521: what a yes to a piece writes besides when a cut-off accept left its merge unchecked: the yes is to the
+    work, so what waits on it goes on waiting for the merge. {} when there is no such merge."""
+    from . import unfinished
+    from .accept import _top
+    if not it.get("worktree") or it.get("merged") or not unfinished.of_piece(paths(), root, _top(root), it):
+        return {}
+    return {"verified_run": it.get("run")}
 
 
 def _note_for(note: str, i: str, items: dict) -> bool:
@@ -111,8 +126,8 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
 def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
     if loose:   # recorded as asked; but their work is still only on their branches
-        from .accept import merge_running
-        out["not_merged"] = {"ids": loose, "next": merge_running(root, loose) or (
+        from .accept import merge_not_recorded
+        out["not_merged"] = {"ids": loose, "next": merge_not_recorded(root, loose) or (
             "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
     out.update(wq.settle(root))
     from .ability import after_verdict
@@ -207,8 +222,8 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
         late = wq.settle(root).get("not_updated")
         out = {"not_updated": late} if late else {}
         if verified and event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
-            from .accept import merge_running
-            if say := merge_running(root, [item_id]):
+            from .accept import merge_not_recorded
+            if say := merge_not_recorded(root, [item_id]):
                 out["not_merged"] = {"ids": [item_id], "next": say}
         return out or None
     return unsure

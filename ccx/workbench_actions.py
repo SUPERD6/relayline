@@ -18,7 +18,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import ability, archive, board, ledger, queue, uiactions, verdicts, viewdata, viewreader, workbench, workspace
+from . import ability, archive, board, ledger, queue, queuerules, uiactions, verdicts, viewdata, viewreader, workbench
+from . import workspace
 
 ACTIONS = ("reply", "accept", "reject")
 PENDING_MAX = 20
@@ -331,7 +332,8 @@ class Clerk:
                                       code="queue_not_updated", queue_id=item["id"], run_id=rid, changed=changed,
                                       gone=not now, status=now.get("status"),
                                       bound=workbench._bound_run(now) or None)
-                queue._append(root, {"ev": "update", "id": item["id"], **queue.verdict_fields(now, ok)})
+                queue._append(root, {"ev": "update", "id": item["id"], **queue.verdict_fields(now, ok),
+                                     **(queuerules.cut_off(root, now) if ok else {})})
             out.update(queue.settle(root))
         ability.after_verdict(self.p)
         saved = ledger.load_run(self.p, rid).get("verdict") or {}
