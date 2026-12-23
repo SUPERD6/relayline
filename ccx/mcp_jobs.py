@@ -224,9 +224,9 @@ class Jobs:
 
     def run(self, a: dict, cancel) -> dict:
         self._sweep()                                      # first: a job that died elsewhere is none to be inside of
-        self._may_start()
         if not a.get("plan_only") and (known := self._known(a)):
-            return known
+            return known                                   # starts nothing: also when it is not clear who asks
+        self._may_start()
         from .modes import infer_mode
         mode, why = (a["mode"], "") if a.get("mode") else infer_mode(a["task"])
         last = None

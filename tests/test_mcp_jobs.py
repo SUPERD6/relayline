@@ -1115,6 +1115,43 @@ class TestJobs(AdapterEnv):
                 self._says_once(jobs, new["id"], "needs the person", upto)
             self.assertEqual(jobs.call("ccx_show", {"request_id": "r"})["state"], "needs the person")
 
+    def test_giving_up_a_job_keeps_an_id_of_the_callers_own_and_bears_a_mark_that_cannot_be_written(self):
+        ask = {"task": "Compare how the three parsers treat broken input and list each difference", "mode": "read"}
+        jobs = self._jobs()
+
+        def held(**more):                                  # started, and stopped before anything ran
+            _seq, rid, known = jobs._reserve({**ask, **more}, str(self.repo), False)
+            self.assertIsNone(known)
+            d = Paths(self.hub).runs / rid
+            (d / "bg.log").touch()
+            ledger.write_record(d, {"run_id": rid, "state": "finished", "ok": False, "kind": "refused", "mode": "read"})
+            return rid
+        own, plain = held(request_id="auto-1"), held()
+        real = Path.touch
+
+        def refused(path, *a, **k):
+            if path.name == mcp_jobs.REPLACED:
+                raise PermissionError("no")
+            real(path, *a, **k)
+        with mock.patch.object(Path, "touch", refused):
+            third = held()                                 # the call is not lost with the mark
+        self.assertNotIn(third, (own, plain))
+        shown = {rid: jobs._row("jobs", "run_id=?", rid) is not None for rid in (own, plain, third)}
+        self.assertEqual(shown, {own: True, plain: False, third: True})
+
+    def test_the_same_request_is_answered_also_when_it_is_unclear_who_asks(self):
+        """A program that was started again while its job runs: ccx cannot tell it from an AI inside that job."""
+        ask = {"task": "Compare how the three parsers treat broken input and list each difference", "mode": "read", "request_id": "r"}
+        jobs = self._jobs()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            rid = jobs.call("ccx_run", ask)["id"]
+        with mock.patch.object(mcp_jobs.nested, "inside_job", return_value="ccx cannot tell here"):
+            again = jobs.call("ccx_run", ask)
+            self.assertEqual((again["id"], again["repeated"]), (rid, True))
+            for other in ({**ask, "request_id": "s"}, {k: v for k, v in ask.items() if k != "request_id"}):
+                with self.assertRaisesRegex(Rejected, "cannot tell here"):
+                    jobs.call("ccx_run", other)
+
     def _says_once(self, jobs, rid, state, upto):
         """The list, and what is told to those who ask for news."""
         lines = [x for x in jobs.call("ccx_show", {})["jobs"] if rid in x]
