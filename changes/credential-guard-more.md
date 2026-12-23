@@ -7,5 +7,5 @@
 - With the guard on, a Codex run on Windows is refused when a pattern stands for more than 200 files the first time it
   is named; name the folder instead.
 - The docs and the warning now say that for Codex the deny holds for the files as they were when the job started, not for
-  one made or replaced meanwhile. Naming the whole folder in `security.credential_dirs` covered that on Linux; it was not
-  tried on Windows.
+  one made or replaced meanwhile. Naming the whole folder in `security.credential_dirs` covers what is made or replaced inside
+  it, but on Windows not a file moved in from outside the folder.

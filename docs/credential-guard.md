@@ -70,19 +70,22 @@ folder it takes the folder's own entry, which its files inherit. A Codex job sti
 drive can be away: run the command again then. To know the
 files, ccx lists on Windows the names a pattern stands for; if that is more than 200 when it is first named, the run is
 refused before Codex starts (name the folder instead). Editing the settings file by hand takes nothing
-back. For entries from before ccx wrote this down, and any other: `icacls <path> /remove:d CodexSandboxUsers`. This was
-tried with a stand-in for `icacls`, and the tests use the real one on Windows with made-up files and the group
-`Guests`; not after a real Codex run. **Only files that are there when the run starts are named to Codex**, so that
+back. For entries from before ccx wrote this down, and any other: `icacls <path> /remove:d CodexSandboxUsers`. Taking
+back was tried on a Windows computer after `codex sandbox` (0.177.3) had marked made-up files: its entries were gone, the
+one from before stayed. The tests use a stand-in for `icacls`, and on Windows also the real one with the group `Guests`.
+A whole `ccx run` followed by switching off was not tried. **Only files that are there when the run starts are named to Codex**, so that
 nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); **The
 deny is on the files as they were at the start. A sign-in file that a program replaces with a new one while the job runs
 is not covered from then on, nor is one that first appears then**, also where a pattern names it. `codex login`,
 `git credential-store` and Claude Code (`~/.claude.json`, `claude mcp add`) replaced the file when they saved; `gh config
-set -h <host>` wrote into the same `hosts.yml`; other commands were not looked at. On Linux a **folder** named in
-`security.credential_dirs` also covered what was made or replaced inside it. The default list names no whole folders:
+set -h <host>` wrote into the same `hosts.yml`; other commands were not looked at. A **folder** named in
+`security.credential_dirs` also covers what is made or replaced inside it. **On Windows it does not cover a file moved in
+from outside the folder**: the file keeps the permissions it had, and a later run does not add the entry either; on Linux
+such a file was covered. The default list names no whole folders:
 `~/.codex`, `~/.claude` and `~/.gemini` also hold skills, rules and programs that jobs use, and the other files are in
 your home folder or beside settings. So name a folder only if it holds nothing a job needs, and do not count on the
-guard for a file that is renewed during long jobs. Seen with made-up files on Linux (codex-cli 0.178.0, 2026-12-23); on
-Windows (0.177.3) only that a file first appearing during the run is not covered, the rest was not tried there; a file moved into the folder may keep its old permissions. Claude's
+guard for a file that is renewed during long jobs. All of this was seen with made-up files on 2026-12-23, on Linux (codex-cli
+0.178.0) and on a real Windows computer (0.177.3); which commands replace the file was looked at on Linux only. Claude's
 rules go by name, so a replaced file stays covered; of the other sign-ins above, one that first appears during the run
 is not, unless a pattern names it and its folder was there at the start. An entry of `security.credential_dirs` that is not
 there is named in the warning. Codex's permission profiles are **beta**. Not covered: MCP servers, Codex's in-process tools (for
