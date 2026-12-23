@@ -14,10 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {python: "3.13", many: 4}
           - {python: "3.13", many: 8}
-          - {python: "3.13", many: 12}
-          - {python: "3.11", many: 8}
+          - {python: "3.12", many: 6}
+          - {python: "3.11", many: 6}
     env:
       PYTHONUTF8: "1"
       CCX_DBG_1840: 'D:\dbg1840.log'
@@ -30,5 +29,7 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
       - run: python -m pip install pytest
-      - run: python try1840/probe.py
-      - run: python try1840/loop.py 780 ${{ matrix.many }}
+      - run: python try1840/busy.py 150
+      - run: python try1840/loop.py 400 ${{ matrix.many }}
+      - if: always()
+        run: python -m pip install pytest-xdist && python -m pytest -q -rs -n auto tests/test_git_config_hold_1656.py tests/test_git_hooks_hold_1674.py tests/test_git_config_warning_1656.py tests/test_mcp_practice.py tests/test_layers.py

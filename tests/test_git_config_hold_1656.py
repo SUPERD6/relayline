@@ -903,6 +903,41 @@ class TestWhatCounts(Held):
         held, rec = self.after(lambda: self.config.write_text(self.plain + "[broken\n", encoding="utf-8"))
         self.assertEqual((held, rec["git_held"]), (True, [gitconfig.UNREADABLE]))
 
+    def test_a_file_that_cannot_be_read_for_a_moment_is_read_again(self):
+        """#1840: on Windows nobody can open one that another process is writing. `git push -u` over there is enough."""
+        git(self.work, "config", "core.hooksPath", ".husky")            # the person's own: known before, so no finding after
+        (self.work / ".husky").mkdir()
+        for at, name in (("state", "_read"), ("settle", "_read"), ("settle", "_hook_files"), ("settle", "_submodules")):
+            real, left = getattr(gitconfig, name), 2
+
+            def busy(*args, name=name, real=real):
+                nonlocal left
+                if left and (name == "_submodules" or args[0].name in ("config", ".husky")):
+                    left -= 1
+                    if name == "_submodules":
+                        raise PermissionError(13, "busy")
+                    return None
+                return real(*args)
+            patch = mock.patch.object(gitconfig, name, busy)
+            with self.subTest(at, name=name), mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, "WAITS", (0, 0, 0)):
+                with patch if at == "state" else contextlib.nullcontext():
+                    before, rec = gitconfig.state(self.work), {}
+                with patch if at == "settle" else contextlib.nullcontext():
+                    self.assertFalse(gitconfig.settle(before, self.work, "r1", rec), rec)
+                self.assertEqual((left, rec), (0, {}))
+
+    def test_what_changed_is_found_when_it_can_be_read_again(self):
+        before, rec, real, left = gitconfig.state(self.work), {}, gitconfig._read, 1
+        git(self.work, "config", "alias.st", "!./run-me")
+
+        def busy(*args):
+            nonlocal left
+            left -= 1
+            return None if left >= 0 else real(*args)
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, "_read", busy):
+            self.assertTrue(gitconfig.settle(before, self.work, "r1", rec))
+        self.assertEqual(rec["git_held"], ["alias.st"])
+
     def test_a_worktree_whose_git_file_leads_elsewhere_counts(self):
         wt, evil = self.top / "wt", repo(self.top / "evil")
         git(self.work, "worktree", "add", "-q", str(wt))

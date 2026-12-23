@@ -25,6 +25,7 @@ import stat
 import struct
 import subprocess
 import sys
+import time
 from collections.abc import Iterable, Set
 from contextlib import suppress
 from pathlib import Path
@@ -63,6 +64,7 @@ MOVED = "(`.git` leads to another repository)"
 NOT_KEPT = "(ccx could not write down that it stopped here)"
 NOT_READ = "(ccx cannot read what it stopped earlier)"
 KEPT = 50
+WAITS = (0.1, 0.3, 0.6)         # Windows: while another process writes a file, nobody can open it for a moment (#1840)
 HOOK_BYTES = 4 * 1024 * 1024    # a hook larger than this is known by its size and date
 
 Hooks = dict[str, str]          # file name -> what identifies its content
@@ -82,13 +84,6 @@ class State(dict):
     hooks_all: str = ""             # core.hooksPath for every repository: the person's own config, the system's
     trees: dict[Path, bool] = {}    # every working tree of these repositories -> has it a `.git`
     modules: dict[Path, bytes | None] = {}  # a submodule's config file as it is; git reads it only once it changed
-
-
-def _dbg(*what) -> None:
-    import time
-    import traceback
-    with suppress(Exception), open(os.environ.get("CCX_DBG_1840") or r"D:\\dbg1840.log", "a", encoding="utf-8") as f:
-        f.write(f"[DEBUG-1840] {time.time():.3f} {os.getpid()} {what!r} {traceback.format_exc()[-900:]!r}\n")
 
 
 def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
@@ -251,7 +246,9 @@ def _hook_files(folder: Path) -> Hooks | None:
     except (FileNotFoundError, NotADirectoryError):
         return {}
     except OSError:
-        _dbg("hooks", str(folder))
+        with suppress(OSError):                          # `nul`, for no hooks: Python 3.13 has another error for it
+            if not stat.S_ISDIR(os.stat(folder).st_mode):
+                return {}
         return None
     return out
 
@@ -321,7 +318,6 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
         if text is None and not path.exists():
             return {}
     except OSError:                                      # in a folder that is closed to us (Python up to 3.13)
-        _dbg("exists", str(path))
         return None
     # from the top of the drive: inside a repository git reads that one's config first, and stops if it is broken.
     # With the files it includes: a change there counts as much, and only `include.path` would show
@@ -330,7 +326,6 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
                        cwd=path.anchor or None, capture_output=True, env=real_objects(), timeout=20,
                        **({"stdin": subprocess.DEVNULL} if text is None else {"input": text}))
     if r.returncode != 0:
-        _dbg("git", r.returncode, r.stderr, str(path), text is None)
         return None
     out: dict[str, list[str]] = {}
     for item in r.stdout.decode("utf-8", "replace").split("\0"):
@@ -343,6 +338,15 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
 def state(cwd: Path) -> State | None:
     """The repository's own config files as they are now; empty outside a repository, None when git cannot be run. It
     holds the values: keep it in memory, never write it to a record."""
+    for wait in WAITS:
+        now = _state(cwd)
+        if now is None or None not in (*now.values(), *now.hooks.values()):
+            return now
+        time.sleep(wait)
+    return _state(cwd)
+
+
+def _state(cwd: Path) -> State | None:
     taken, all_of_them = _folders(cwd)
     try:
         out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
@@ -449,7 +453,6 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
             try:
                 look[path] = _read(path, text or b"")
             except (OSError, subprocess.SubprocessError):
-                _dbg("look", str(path))
                 look[path] = None
     mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
     after: State = State()
@@ -458,7 +461,6 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
             try:
                 after[path] = _read(path)
             except (OSError, subprocess.SubprocessError):
-                _dbg("after", str(path))
                 after[path] = None
 
     def moved(k: str, both: tuple[Path, ...]) -> bool:   # `git sparse-checkout` takes it out of the one into the other
@@ -538,21 +540,29 @@ def changed(before: State | None, cwd: Path | None = None) -> list[str]:
     return sorted(_changes(before, cwd)[0])[:KEPT]
 
 
+def _settled(before: State | None, cwd: Path) -> tuple[set[str], set[str], list[tuple[Path, Path | None]]]:
+    """`_changes`, once more when all that stops the run is a file that cannot be read just now."""
+    for wait in (*WAITS, None):
+        try:
+            found = _changes(before, cwd)
+        except Exception:  # noqa: BLE001 — whatever a run left there that ends the comparison: nobody has looked at it
+            config = _files(*(before.taken or before.asked or (cwd / ".git",) * 2))[0]
+            found = {UNREADABLE}, {UNREADABLE}, [(config, config.parent)]
+        if wait is None or found[1] != {UNREADABLE}:
+            break
+        time.sleep(wait)
+    return found
+
+
 def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by: str = "") -> bool:
     """Write what changed since `before` into the run's record (`by`: what did it, when it is no run). True when git
     would act on some of it by itself: the repository is then held (holds.py) until a person has looked. True as well
     when somebody else's run got it held in the meantime: what comes next would start git there all the same."""
-    try:
-        names, risky, look_at = _changes(before, cwd)
-    except Exception:  # noqa: BLE001 — whatever a run left there that ends the comparison: nobody has looked at it
-        config = _files(*(before.taken or before.asked or (cwd / ".git",) * 2))[0]
-        _dbg("raised")
-        names, risky, look_at = {UNREADABLE}, {UNREADABLE}, [(config, config.parent)]
+    names, risky, look_at = _settled(before, cwd)
     if names:
         # the ones that stop the run first: they are not what the limit leaves out
         record["git_config_changed"] = [*sorted(risky), *sorted(names - risky)][:KEPT]
     if risky:
-        _dbg("held", sorted(risky), [str(x) for x, _ in look_at], str(cwd))
         record["git_held"] = sorted(risky)[:KEPT]
         try:
             holds.hold("git", cwd, look_at=look_at[0][0], names=record["git_held"], run_id=run_id,
