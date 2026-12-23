@@ -5,9 +5,12 @@ routing can be tuned from real numbers instead of guesses.
 """
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import math
 import os
+import secrets
 import socket
 import sys
 import time
@@ -131,7 +134,233 @@ def _dumps(obj, strict: bool = False, **kw) -> str:
         return json.dumps(_plain(obj, strict), ensure_ascii=False, allow_nan=not strict, **kw)
 
 
+_SIDE_SEQ = itertools.count()
+SIDE_DIR = "ledger-side"     # rows written while ledger.lock could not be had, one file each, until merged (#1679)
+
+
+def side_dir(p: Paths) -> Path:
+    return p.state / SIDE_DIR
+
+
+def _side_files(p: Paths) -> list[Path]:
+    """The side files waiting to be merged, oldest first (their names start with the time they were written)."""
+    try:
+        return sorted(f for f in side_dir(p).iterdir() if f.suffix == ".jsonl" and f.is_file())
+    except OSError:                 # no folder yet (the usual case), or it cannot be listed
+        return []
+
+
+def side_lines(p: Paths) -> list[str]:
+    """The lines of the side files, oldest first. Read these BEFORE the ledger: a merge in between then shows them in
+    the ledger, where `side_id` drops the copy here; read after, a merged and deleted file would be missed."""
+    out = []
+    for f in _side_files(p):
+        try:
+            text = read_log_text(f)
+        except OSError:             # merged and deleted meanwhile: the ledger has it now
+            continue
+        out += [ln for ln in log_lines(text) if ln.strip()]
+    return out
+
+
+def side_stamp(p: Paths) -> tuple:
+    """Changes whenever a side file comes or goes: for caches keyed on the ledger's stat."""
+    return tuple(f.name for f in _side_files(p))
+
+
+def side_ids(lines) -> set[str]:
+    """The `side_id` of every merged side row among these ledger lines."""
+    out = set()
+    for line in lines:
+        if '"side_id"' in line:
+            row = read_row(line)
+            if row is not None and isinstance(row.get("side_id"), str):
+                out.add(row["side_id"])
+    return out
+
+
+def _line_key(line: str) -> str:
+    """A short fingerprint of one ledger line: a side row's anchor (`side_anchor`)."""
+    return hashlib.sha256(line.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def _side_mark(p: Paths) -> tuple[int | None, str | None]:
+    """Where a row kept aside now belongs: (how many lines the ledger has, the fingerprint of its last one). Taken
+    without the lock, so a merge can change the ledger right after: the fingerprint finds that line again even when a
+    merge put rows in before it; None, None when the ledger cannot be read (the row then goes last)."""
+    try:
+        lines = log_lines(read_log_text(p.ledger)) if p.ledger.exists() else []
+    except OSError:
+        return None, None
+    return len(lines), (_line_key(lines[-1]) if lines else None)
+
+
+def _position(main: list[str], row: dict | None, merged: dict[str, int]) -> int:
+    """How many of `main`'s lines go before this side row: those up to its anchor line (looked for from where it was
+    when the row was written on: a merge only ever puts lines in before it; if it is gone, e.g. rewritten by repair,
+    the count is used), and every merged side row written before it (a smaller `side_id`), wherever it went."""
+    if row is None:
+        return len(main)
+    n = row.get("side_after")
+    if type(n) is not int or n < 0:
+        return len(main)
+    pos = min(n, len(main))
+    anchor = row.get("side_anchor")
+    if n and isinstance(anchor, str):
+        for j in range(min(n - 1, len(main)), len(main)):
+            if _line_key(main[j]) == anchor:
+                pos = j + 1
+                break
+    sid = row.get("side_id")
+    if isinstance(sid, str):
+        for s, j in merged.items():
+            if s < sid and j >= pos:
+                pos = j + 1
+    return pos
+
+
+def _placed(main: list[str], side: list[str]) -> list[tuple[int, str]]:
+    """(where, line) for each side line, in the side files' order, whose row is not in `main` yet (a merge that could
+    not delete its file leaves a copy): `where` is how many ledger lines go before it (`_position`), never fewer than
+    for the side line before it (written earlier). A damaged line, or one without a usable `side_after`, goes last."""
+    merged: dict[str, int] = {}
+    for i, line in enumerate(main):
+        if '"side_id"' in line:
+            row = read_row(line)
+            if row is not None and isinstance(row.get("side_id"), str):
+                merged[row["side_id"]] = i
+    out, floor = [], 0
+    for line in side:
+        row = read_row(line)
+        if row is not None and row.get("side_id") in merged:
+            continue
+        floor = max(floor, _position(main, row, merged))
+        out.append((floor, line))
+    return out
+
+
+def _in_place(main: list[str], placed: list[tuple[int, str]]) -> list[str]:
+    """`main` with the placed lines put in, each after its `where` ledger lines, side lines in the order given."""
+    by = defaultdict(list)
+    for at, line in placed:
+        by[at].append(line)
+    out = []
+    for i, line in enumerate(main):
+        out += by.pop(i, [])
+        out.append(line)
+    for at in sorted(by):
+        out += by[at]
+    return out
+
+
+def _write_side(p: Paths, row: dict) -> Path:
+    """The row in a new side file of its own: no two writers ever share one, so nothing interleaves. Written to a
+    .tmp first and renamed, so a reader never sees half a row. `side_after` and `side_anchor` (`_side_mark`): where the
+    ledger stood, so readers and the merge put the row where it was written, not after rows the lock's holder wrote
+    later. Raises OSError when even this cannot be written."""
+    d = side_dir(p)
+    d.mkdir(parents=True, exist_ok=True)
+    after, anchor = _side_mark(p)
+    # Sorted by name = written order: the clock first (Windows' can repeat for a few writes), then this process's count.
+    sid = f"{time.time_ns():020d}-{os.getpid()}-{next(_SIDE_SEQ):08d}-{secrets.token_hex(4)}"
+    f = d / f"{sid}.jsonl"
+    tmp = d / f"{sid}.tmp"
+    tmp.write_bytes((_dumps({**row, "side_id": sid, "side_after": after, "side_anchor": anchor}, strict=True) + "\n")
+                    .encode("utf-8", "surrogateescape"))
+    replace(tmp, f)                    # waits a moment for a reader, as every replace here does
+    return f
+
+
+def _merged_line(line: str) -> str:
+    """The side line as it goes into the ledger: `side_id` stays (a copy left in an undeletable file must still match
+    it), `side_after` and `side_anchor` go (in the ledger the line is where it belongs). A damaged line goes in as it
+    is."""
+    row = read_row(line)
+    if row is None or not ("side_after" in row or "side_anchor" in row):
+        return line
+    row.pop("side_after", None)
+    row.pop("side_anchor", None)
+    return _dumps(row, strict=True)
+
+
+SIDE_TMP_STALE_S = 3600     # a side .tmp older than this is a writer's that died before renaming it
+
+
+def _merge_side(p: Paths) -> int:
+    """Move the side rows into the ledger, each where it was written (see `_placed`), and delete their files. Call
+    with `ledger.lock` held. When nothing was appended since they were written (the usual case), they are appended;
+    otherwise the ledger is rewritten with them in place, as `repair` does it: a copy first
+    (`ledger.jsonl.bak-merge`, one file, replaced by the next such merge), then a .tmp put in its place. A row the
+    ledger already has is not added again. A file that cannot be deleted now (Windows: a reader has it open) stays
+    and is deleted by a later merge. A row an older ccx appended without the lock while the rewrite was being made is
+    kept, as in `_rewrite_ledger`. Returns how many rows were added."""
+    files = _side_files(p)
+    if not files:
+        return 0
+    _clear_stale_tmp(p)
+    main = log_lines(read_log_text(p.ledger)) if p.ledger.exists() else []
+    side, done = [], []
+    for f in files:
+        try:
+            side += [ln for ln in log_lines(read_log_text(f)) if ln.strip()]
+        except OSError:
+            continue
+        done.append(f)
+    placed = [(at, _merged_line(line)) for at, line in _placed(main, side)]
+    if placed and all(at == len(main) for at, _ in placed):
+        with open_append(p.ledger) as out:
+            out.write("\n".join(line for _, line in placed) + "\n")
+    elif placed:
+        write_log_text(p.ledger.with_name("ledger.jsonl.bak-merge"), "\n".join(main) + "\n")
+        new = _in_place(main, placed)
+        try:      # an older ccx's unlocked append since our read is kept (the window is the rest of this block)
+            now = log_lines(read_log_text(p.ledger))
+        except OSError:
+            now = main
+        new += now[len(main):]
+        tmp = p.ledger.with_name("ledger.jsonl.merge.tmp")
+        write_log_text(tmp, "\n".join(new) + "\n")
+        replace(tmp, p.ledger)
+    for f in done:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    return len(placed)
+
+
+def _clear_stale_tmp(p: Paths) -> None:
+    """Side .tmp files left by a writer that died before renaming one; a young one may still be about to be renamed."""
+    try:
+        for f in side_dir(p).glob("*.tmp"):
+            try:
+                if time.time() - f.stat().st_mtime > SIDE_TMP_STALE_S:
+                    f.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _lock_hint(p: Paths) -> str:
+    f = p.state / "ledger.lock"
+    if f.is_dir():
+        return f"{f} is a folder: remove it"
+    return f"check that this user can create and write {f}"
+
+
+def _say(text: str) -> None:
+    try:
+        if sys.stderr is not None:     # print(file=None) would write to stdout, into any JSON there
+            print(text, file=sys.stderr)
+    except (OSError, ValueError):      # stderr is gone or closed: the row is kept, say nothing
+        pass
+
+
 def _append_row(p: Paths, row: dict) -> None:
+    """One row, under `ledger.lock`. #1679: when the lock cannot be had (busy past its wait, or its file cannot be
+    opened) the row goes to a side file instead of being appended without the lock (two such appends could
+    interleave). Readers read side rows as ledger rows; the next writer that gets the lock merges them in."""
     line = _dumps(row, strict=True) + "\n"
     # final.lock only guards one run. Serialize the tail check through close across all writers.
     with ExitStack() as stack:
@@ -139,18 +368,28 @@ def _append_row(p: Paths, row: dict) -> None:
         try:
             stack.enter_context(oslock.wait_lock(p, name="ledger.lock"))
         except TimeoutError:
-            # A finalized run has no later retry. Only lock acquisition can fall back (TimeoutError is an OSError: first).
+            # A finalized run has no later retry. Only lock acquisition falls back (TimeoutError is an OSError: first).
             why = "was busy"
-        except OSError:
-            why = "could not be opened"        # the lock file itself: the ledger may still be writable
-        with open_append(p.ledger) as f:
-            f.write(line)
-        if why:
+        except OSError as e:
+            why = f"could not be opened ({type(e).__name__}: {e})"
+        if not why:
             try:
-                if sys.stderr is not None:     # print(file=None) would write to stdout, into any JSON there
-                    print(f"ccx: ledger lock {why}, appended row without it", file=sys.stderr)
-            except (OSError, ValueError):      # stderr is gone or closed: the row is written, say nothing
+                _merge_side(p)
+            except OSError:            # the side rows stay where they are and are still read: merged next time
                 pass
+            with open_append(p.ledger) as f:
+                f.write(line)
+            return
+    try:
+        side = _write_side(p, row)
+    except OSError as e:
+        raise OSError(f"ccx: the ledger lock {why}, and the row could not be kept in {side_dir(p)} either "
+                      f"({type(e).__name__}: {e}); it is not recorded") from e
+    if why == "was busy":
+        _say(f"ccx: ledger lock was busy, row kept in {side}; the next ledger write merges it")
+    else:
+        _say(f"ccx: ledger lock {why}, row kept in {side}; ccx reads it as a ledger row, and merges it once the lock "
+             f"opens again ({_lock_hint(p)})")
 
 
 def append_event(p: Paths, event: dict) -> None:
@@ -181,6 +420,10 @@ def append_once(p: Paths, record: dict) -> bool | None:
     rid = record.get("run_id")
     try:
         with oslock.wait_lock(p, name="ledger.lock"):
+            try:
+                _merge_side(p)
+            except OSError:            # still read from the side files below
+                pass
             if any(not r.get("type") and r.get("run_id") == rid for r in _read_rows(p)):
                 return False
             with open_append(p.ledger) as f:
@@ -567,6 +810,8 @@ def last_verdicts(rows_: list[dict]) -> dict[str, dict]:
 def read_verdicts(p: Paths) -> dict[str, dict]:
     """`last_verdicts(rows(p))` without parsing the other rows: a session start waits for this. A file that cannot be
     opened raises, so the caller shows no count instead of a wrong one."""
+    if side_stamp(p):              # rare (#1679): a verdict still in a side file has its place among the others
+        return last_verdicts([row for line in _all_lines(p) if (row := read_row(line)) is not None])
     try:
         with open(p.ledger, "rb") as f:
             lines = [raw.decode("utf-8", errors="surrogateescape") for raw in f if b'"verify"' in raw]
@@ -575,18 +820,34 @@ def read_verdicts(p: Paths) -> dict[str, dict]:
     return last_verdicts([row for line in lines if (row := read_row(line)) is not None])
 
 
+def ordered_lines(p: Paths) -> tuple[list[str], int | None]:
+    """The ledger's lines with (#1679) those of the side files not merged into it yet, each where it was written (see
+    `_placed`), and the index among them of the ledger's last line when it has no final newline yet (a row still being
+    written), else None. The side files are read first: see `side_lines`."""
+    side = side_lines(p)
+    text = read_log_text(p.ledger) if p.ledger.exists() else ""
+    main = log_lines(text)
+    tail = len(main) - 1 if text and not text.endswith("\n") else None
+    if not side:
+        return main, tail
+    placed = _placed(main, side)
+    if tail is not None:
+        tail += sum(at <= tail for at, _ in placed)
+    return _in_place(main, placed), tail
+
+
+def _all_lines(p: Paths) -> list[str]:
+    return ordered_lines(p)[0]
+
+
 def unreadable_lines(p: Paths) -> int:
     """Count skipped nonblank lines without exposing their contents or changing the file."""
-    if not p.ledger.exists():
-        return 0
-    return sum(read_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
+    return sum(read_row(line) is None for line in _all_lines(p) if line.strip())
 
 
 def _read_rows(p: Paths) -> list[dict]:
-    if not p.ledger.exists():
-        return []
     # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
-    return finish_rows([row for line in log_lines(read_log_text(p.ledger)) if (row := read_row(line)) is not None])
+    return finish_rows([row for line in _all_lines(p) if (row := read_row(line)) is not None])
 
 
 def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
@@ -603,8 +864,14 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
             new.append(line)
             continue
         rid = row.get("run_id")
-        new.append(slim_by_id[rid] if not row.get("type") and rid in slim_by_id else line)
-    try:      # a row an appender wrote without the lock (it fell back after a lock timeout or an unopenable lock file) is kept
+        if not row.get("type") and rid in slim_by_id:
+            fixed = slim_by_id[rid]
+            if isinstance(row.get("side_id"), str):     # #1679: a copy left in a side file must still match it
+                fixed = _dumps({**json.loads(fixed), "side_id": row["side_id"]}, strict=True)
+            new.append(fixed)
+        else:
+            new.append(line)
+    try:      # a row an older ccx appended without the lock (after a lock timeout or an unopenable lock file) is kept
         now = log_lines(read_log_text(p.ledger))
     except OSError:
         now = lines

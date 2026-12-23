@@ -1112,7 +1112,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     from . import ledger
     billing = ledger.billing_config(cfg)
     rd.skipped.clear()                               # counted again below, for the files this page shows
-    rows = rd.records(p.ledger, ledger.read_row)
+    rows = rd.ledger_rows()
     booked = {r.get("run_id"): r for r in rows if not r.get("type")}
     verdicts = ledger.last_verdicts(rows)
     recs: dict[str, dict] = {}
@@ -1613,7 +1613,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
         vals = [a["quota_units"] for a in rec.get("attempts") or [] if a.get("quota_units") is not None]
         units = sum(vals) if vals and all(isinstance(x, (float, int)) for x in vals) else vals or None
     if units is None:
-        rows = rd.records(rd.p.ledger, ledger.read_row)
+        rows = rd.ledger_rows()
         units = next((r.get("quota_units") for r in reversed(rows) if r.get("run_id") == rid
                       and r.get("quota_units") is not None), None)
     return {**_run_row(rd, rec),
@@ -1633,7 +1633,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
                         **_run_notices(rec),
                         **run_fields(rec.get("attempts") or []), "usd": _usd(rec), "quota_units": units,
                         "kind": rec.get("kind"), "via": rec.get("via") or next((r.get("via") for r in reversed(
-                            rd.records(rd.p.ledger, ledger.read_row)) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
+                            rd.ledger_rows()) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
                         "seconds": _run_row(rd, rec)["seconds"],
                         "show": f"ccx show {rid}", "diff": f"/api/judge/{rid}", "undo": f"ccx undo {rid}"}}
 
@@ -3329,7 +3329,7 @@ class UI:
     def _ledger_rows(self) -> list[dict]:
         """`ledger.rows`, read incrementally; copies, so marking them leaves what the reader keeps as it was read."""
         with self.lock:
-            return ledger.finish_rows([dict(r) for r in self.reader.records(self.p.ledger, ledger.read_row)])
+            return ledger.finish_rows([dict(r) for r in self.reader.ledger_rows()])
 
     def token_flow(self, period: str = "7d", project: str | None = None, tests: bool = False) -> dict:
         """/api/tokens: the "Measured & where tokens go" page (B1). No `project`: the ui's own project when it was

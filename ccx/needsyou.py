@@ -223,6 +223,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
         book = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
     except OSError:
         book = None
+    book = (book, ledger.side_stamp(p))              # #1679: a row kept in a side file changes the count too
     key = (days, book, tuple(sorted(stamps)))
     if rd._waiting and rd._waiting[0] == key:
         return rd._waiting[1]

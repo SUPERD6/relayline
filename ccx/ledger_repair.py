@@ -204,6 +204,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
             except OSError as e:
                 why = f"the ledger lock file could not be opened ({type(e).__name__}: {e})"
             if not why:
+                ledger._merge_side(p)          # #1679: rows kept aside are rewritten with the rest
                 ledger._rewrite_ledger(p, slim_by_id, out)
         if why:
             # Not a closing path, so failing is safe; rewriting without the lock is what loses rows. run.json stays
