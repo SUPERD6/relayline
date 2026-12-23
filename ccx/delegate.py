@@ -883,12 +883,11 @@ def require_installed(cfg: dict, agent: str) -> None:
 
 
 def not_installed(cfg: dict, agent: str) -> str | None:
-    """runners.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
+    """agents.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
     is left to the checks that know it."""
-    from .runners import missing
     pv = provider_of(cfg, agent)
     cli = pv.get("agent", "claude") if pv else agent
-    return missing(cli) if cli in agents.NAMES else None
+    return agents.missing(cli) if cli in agents.NAMES else None
 
 
 def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
