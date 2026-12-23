@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from ccx import briefcheck, cli, leadview
-from test_ccx import Env
+from test_ccx import FAKES, Env
 
 
 @pytest.mark.parametrize("text", [
@@ -113,6 +113,8 @@ def test_strict_clean_stdin_read_once_through_dispatch(tmp_path, monkeypatch):
         assert req.brief == "Explain the algorithm from stdin"
         raise ReachedDispatch
 
+    for agent in ("codex", "claude"):                  # #1658: `ccx run` asks whether it is here; never the real CLI
+        monkeypatch.setenv(f"CCX_{agent.upper()}_BIN", str(FAKES / f"fake_{agent}.py"))
     monkeypatch.setattr("ccx.commands.delegation.run", dispatch)
     with pytest.raises(ReachedDispatch):
         cli.main(["run", "--from", "claude", "--to", "codex", "--tier", "T1", "--force", "--new",
