@@ -37,6 +37,9 @@ def cmd_discuss(a) -> int:
     cfg = load_config(p)
     context = read_user_text(a.context_file, "--context-file") if a.context_file else ""
     names = discuss.participants(cfg, a.with_.split(",") if a.with_ else None)
+    from ..delegate import require_installed
+    for name in names:                            # #1663: before the first turn is paid for
+        require_installed(cfg, name)
     tiers, why = discuss.tiers(p, names, a.tier)
     discuss.check_listed(cfg, names, tiers)       # #1059: before the estimate, the dry run and every turn
     est = discuss.estimate(p, names, a.rounds, tier=tiers, cfg=cfg, question=question, context=context)
