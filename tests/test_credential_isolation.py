@@ -700,6 +700,69 @@ def test_every_way_codex_takes_its_server_from_counts(args):
         "own": {"agent": "codex", "env": {"CODEX_HOME": "/x"}}}}, "own")
 
 
+OWN = ["-c", 'model_provider="own"', "-c", 'model_providers.own.base_url="https://me:pw@llm.example.com:8443/v1?k=secret"']
+SIGN_IN = ["-c", "model_providers.own.requires_openai_auth=true"]
+
+
+@pytest.mark.parametrize("args, config, sent_to", [
+    ([*OWN, *SIGN_IN], "", "llm.example.com:8443"),
+    (OWN, "[model_providers.own]\nrequires_openai_auth = true\n", "llm.example.com:8443"),
+    (SIGN_IN[:1] + ['model_provider="own"', *SIGN_IN], "", "OpenAI"),                     # no address: OpenAI's own
+    ([], "", "OpenAI"),                                                                  # only a CODEX_HOME of its own
+    ([], 'openai_base_url = "https://proxy.example.com/v1"\n', "proxy.example.com"),
+    (OWN, "", None),
+    ([*OWN, *SIGN_IN, "-c", 'model_providers.own.env_key="OWN_KEY"'], "", None),          # its own key comes first
+    ([*OWN, *SIGN_IN, "--ignore-user-config"], "not toml at all [", "llm.example.com:8443"),
+    (OWN, "not toml at all [", None),
+    ([], "not toml at all [", "the address in its settings"),
+    ([*SIGN_IN, "-c", 'model_provider=["own"]'], "", None),                                        # Codex refuses it itself
+    ([], 'model_provider = { a = 1 }\n[model_providers]\nown = 3\n', None),
+    ([*SIGN_IN, *OWN[:2], "-c", 'model_providers.own.base_url="https://[::1]:8443/v1"'], "", "[::1]:8443"),
+    *[([*SIGN_IN, *OWN[:2], "-c", f'model_providers.own.base_url="https://me:{pw}@llm.example.com/v1"'], "",
+       "the address in its settings") for pw in ("pw#secret", "12/secret", "12?secret", "12#secret")],
+    ([*SIGN_IN, *OWN[:2], "-c", "model_providers.own.base_url=3"], "", "the address in its settings"),
+])
+def test_a_provider_on_the_openai_sign_in_is_said_with_where_it_goes(tmp_path, args, config, sent_to, capsys):
+    from ccx.childenv import codex_login_note
+    (tmp_path / "config.toml").write_text(config, encoding="utf-8")
+    line = codex_login_note("mine", {"CODEX_HOME": str(tmp_path)}, args)
+    assert (line is None) if sent_to is None else (f"sign-in in {tmp_path} and sends it to {sent_to};" in line)
+    rest = (line or "").replace(str(tmp_path), "")
+    assert not any(x in rest for x in ("secret", "pw", "me:", "12"))
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("args", [["--profile", "work"], ["--profile=work"], ["-p", "work"], ["-pwork"]])
+def test_the_line_goes_by_the_profile_too(tmp_path, args):
+    from ccx.childenv import codex_login_note
+    env, file = {"CODEX_HOME": str(tmp_path)}, tmp_path / "work.config.toml"
+    (tmp_path / "config.toml").write_text('openai_base_url = "https://first.example.com"\n'
+                                          "[model_providers.own]\nrequires_openai_auth = true\n", encoding="utf-8")
+    file.write_text('openai_base_url = "https://proxy.example.com/v1"\n', encoding="utf-8")
+    assert "sends it to proxy.example.com;" in codex_login_note("mine", env, args)
+    own = 'model_provider = "own"\n[model_providers.own]\nbase_url = "https://own.example.com"\n'
+    file.write_text(own, encoding="utf-8")
+    assert "sends it to own.example.com;" in codex_login_note("mine", env, args)          # its table is in both files
+    file.write_text(own + 'env_key = "OWN_KEY"\n', encoding="utf-8")
+    assert codex_login_note("mine", env, args) is None
+
+
+def test_the_line_names_the_variable_that_comes_before_the_sign_in(tmp_path):
+    from ccx.childenv import codex_login_note
+    line = codex_login_note("mine", {"CODEX_HOME": str(tmp_path), "CODEX_API_KEY": "fake-key"}, [*OWN, *SIGN_IN])
+    assert "uses the OpenAI key in CODEX_API_KEY and sends it to llm.example.com:8443;" in line
+    assert "fake-key" not in line and "sign-in" not in line
+
+
+def test_the_sign_in_line_is_said_once_and_stays_in_the_record(box):
+    add_user_config(box, f"[providers.mine]\nagent = \"codex\"\nargs = {json.dumps([*OWN, *SIGN_IN])}\n")
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "m", "--mode", "read", "--no-escalate",
+                "--no-fallback", "x")
+    assert r.returncode == 0, r.stdout + r.stderr
+    said = record(box, json.loads(r.stdout)["run_id"])["provider_login"]
+    assert "provider mine uses the OpenAI sign-in" in said and r.stderr.count(said) == 1
+
+
 def test_a_missing_provider_key_names_the_relay_too(box):
     r = box.ccx("run", "--from", "user", "--provider", "deepseek", "--model", "deepseek-flash", "--mode", "read", "x")
     assert r.returncode != 0 and "DEEPSEEK_API_KEY" in r.stdout + r.stderr
