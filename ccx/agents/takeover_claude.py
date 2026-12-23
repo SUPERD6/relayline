@@ -116,13 +116,14 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             uses = [str(c.get("name") or "") for c in blocks if c.get("type") == "tool_use"]
             if e.get("isApiErrorMessage"):               # before "text only = done": an API error is text only too
                 quota = e.get("error") == "rate_limit" or tk.looks_like_quota(text)   # `error`: seen for real
-                st.update(turn="stopped", why="quota" if quota else "error")
+                if st["turn"] != "done":                 # finished, then a slash command hit it: nothing was cut off
+                    st.update(turn="stopped", why="quota" if quota else "error")
             elif uses:
                 st["work"] = st["work"] or any(u in WORK or u.endswith("apply_patch") for u in uses)
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
-            elif text.strip() and text.strip() != NO_REPLY:
+            elif text.strip() and not (text.strip() == NO_REPLY and msg.get("model") == "<synthetic>"):
                 st["turn"] = "done"
         st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before
     return st

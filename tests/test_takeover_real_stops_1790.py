@@ -328,7 +328,9 @@ class TestLimitHitAgainAtOnce(Base):
         meta, start, *rest = codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd)
         shown = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
             {"type": "input_image", "image_url": "x" * 300_000}]}}
-        self.codex([meta, start, shown, *rest])
+        view = {"type": "response_item", "payload": {"type": "function_call", "name": "view_image",
+                                                     "arguments": json.dumps({"path": "x" * 3000})}}
+        self.codex([meta, start, shown, *rest[:-1], *[view] * 100, rest[-1]])    # the picture and words are far back
         out = self.delta("claude")
         self.assertIn("codex's session in this folder stopped mid-task", out)
         self.assertIn("fix the parser and add tests", out)
@@ -341,6 +343,13 @@ class TestLimitHitAgainAtOnce(Base):
         self.assertIn("codex's session in this folder is mid-task", self.delta("claude"))
         self._append(f, [QUOTA_CODEX])
         self.assertNotIn("codex's session", self.delta("claude"))
+
+    def test_a_slash_command_that_hits_the_limit_after_a_finished_turn_is_nothing(self):
+        command = said("<command-name>/review</command-name><command-args></command-args>", "u-2")
+        f = self.claude(claude_lines(*TOOL, DONE_CLAUDE) + [command, QUOTA_CLAUDE])
+        self.assertNotIn("claude's session", self.delta("codex"))
+        self._append(f, [*TOOL, QUOTA_CLAUDE])                                   # one that got to work and was cut off
+        self.assertIn(STOPPED, self.delta("codex"))
 
     def test_reopening_a_cut_off_session_does_not_finish_it(self):
         note = {"type": "assistant", "message": {"role": "assistant", "model": "<synthetic>", "content": [
