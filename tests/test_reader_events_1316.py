@@ -5,7 +5,7 @@ import tempfile
 
 import pytest
 
-from ccx import cli, desk_seen, ledger, oslock, relay_state, runners, ui, viewdata, workbench
+from ccx import cli, desk_seen, jsonfile, ledger, oslock, runners, ui, viewdata, workbench
 from ccx.config import paths
 from test_workbench import _files, _run
 
@@ -192,7 +192,7 @@ def test_no_receipt_on_failure_and_list_still_returned(tmp_path, hub, monkeypatc
     if failure == "lock":
         monkeypatch.setattr(oslock, "take", fail)
     else:
-        monkeypatch.setattr(relay_state, "atomic_json", fail)
+        monkeypatch.setattr(jsonfile, "atomic_json", fail)
     out = poll(capsys, "--seen", code=1)
     assert out["mark_error"] and not out["marked"] and set(by_id(out)) == {"second"}
     assert set(by_id(poll(capsys))) == {"second"}

@@ -6,7 +6,7 @@ import contextlib
 import json
 from pathlib import Path
 
-from . import gitpaths, oslock, relay_state
+from . import gitpaths, jsonfile, oslock
 
 STORE_NAME = "handoff.receipts.json"
 LOCK_NAME = "handoff.receipts.lock"
@@ -98,7 +98,7 @@ def _save_store(root: Path, data: dict) -> None:
             items = dict(ordered_active[-KEEP_ITEMS:])
         else:
             items = {**dict(rest[-room:]), **active}
-    relay_state.atomic_json(store, {"v": 1, "items": items})
+    jsonfile.atomic_json(store, {"v": 1, "items": items})
 
 
 def mark_read_by_filenames(root: Path, reader: str, filenames: list[str], *, wait: float = _LOCK_WAIT_SEC) -> None:
@@ -114,7 +114,7 @@ def mark_read_by_filenames(root: Path, reader: str, filenames: list[str], *, wai
             store = _load_store(root, strict=False)
             items = store["items"]
             changed = False
-            now = relay_state.utc_now()
+            now = jsonfile.utc_now()
             for entry in items.values():
                 if not isinstance(entry, dict):
                     continue

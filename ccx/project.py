@@ -387,13 +387,13 @@ handoff_for_me = False      # the last `pending_handoff` had one to me (not only
 
 
 def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int | None = None,
-                    defer: bool = False, own=True) -> str:
+                    defer: bool = False, own=True, line_for_others: bool = False) -> str:
     """Every handoff to me (or to any) not shown yet, each once per agent: the newest whole or summarised, older
     ones (parallel sessions) one line each with their file (bounded to keep start-up context constant).
 
     `defer` (the session-start hook): nothing is marked as shown here; `commit_handoff()` does it once the text is
     in the hook's saved output. A hook cut off at its time limit before that leaves the handoff unseen, so the next
-    start shows it again instead of never (#1502)."""
+    start shows it again instead of never (#1502). `line_for_others`: with none to me, those to others are one line too."""
     global _handoff_commit
     _handoff_commit = None
     todo = pending_handoffs(root, me)
@@ -408,7 +408,7 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
         if others:
             shown += "\n\n" + _others_line(root, others)
     else:
-        shown = _build_others(root, others, max_older)
+        shown = _others_line(root, others) if line_for_others else _build_others(root, others, max_older)
     if advance and others:
         later.append(lambda: _mark_seen(root, me, others))     # once for me; the addressee still gets them
     if advance:
@@ -419,8 +419,39 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
     return shown
 
 
+def handoff_line(root: Path, me: str, advance: bool = True) -> str:
+    """The slim session start (`lead.slim_context`): one line on the handoffs to me (or to any) not shown yet, said
+    once for each. They stay unread (`ccx mem delta --full` still shows them whole), so a stopped session is told as
+    well (`handoff_for_me` stays off). Marked as `pending_handoff` does with `defer`."""
+    global _handoff_commit, handoff_for_me
+    said = _said(root, me)
+    todo = [x for x in pending_handoffs(root, me) if x[0].name not in said]
+    handoff_for_me = False
+    _handoff_commit = [lambda: _mark_said(root, me, todo)] if advance and todo else None
+    if not todo:
+        return ""
+    f, m, text = todo[-1]
+    more = f" ({len(todo) - 1} older too, in .ccx/handoffs/)" if len(todo) > 1 else ""
+    return (f"[ccx: a handoff to you from {m.group(1)} waits in {f.relative_to(root).as_posix()}{more}: "
+            f"{_first_line(text)}. Read it before you go on with that work]")
+
+
+def _said(root: Path, me: str) -> list:
+    said = _seen(root).get("said")
+    names = said.get(me) if isinstance(said, dict) else None
+    return names if isinstance(names, list) else []
+
+
+def _mark_said(root: Path, me: str, todo: list) -> None:
+    seen, hdir = _seen(root), root / ".ccx" / "handoffs"
+    names = dict.fromkeys((*_said(root, me), *(f.name for f, _, _ in todo)))
+    said = seen["said"] if isinstance(seen.get("said"), dict) else {}
+    seen["said"] = {**said, me: [n for n in names if (hdir / n).exists() or (hdir.parent / n).exists()]}
+    (root / ".ccx" / "handoff.seen.json").write_text(json.dumps(seen), encoding="utf-8")
+
+
 def commit_handoff() -> None:
-    """Mark the handoffs `pending_handoff(..., defer=True)` built last as shown. Never raises."""
+    """Mark what `pending_handoff(..., defer=True)` or `handoff_line` built last as shown. Never raises."""
     global _handoff_commit
     later, _handoff_commit = _handoff_commit, None
     _run_commits(later or [])

@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timezone
 
 from .. import ghpriv, ledger, projects
-from ..relay_state import atomic_json
+from ..jsonfile import atomic_json
 
 WEEK = 7 * 86400
 TTL = 300

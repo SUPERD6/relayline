@@ -354,7 +354,7 @@ class TestReview(Base):
 
     # -- 6. atomic, and 9. bounded record
     def test_the_record_is_written_atomically_and_keeps_only_recent_files(self):
-        with mock.patch("ccx.relay_state.atomic_json", wraps=__import__("ccx.relay_state", fromlist=["x"]).atomic_json) as w:
+        with mock.patch("ccx.jsonfile.atomic_json", wraps=__import__("ccx.jsonfile", fromlist=["x"]).atomic_json) as w:
             hi.record(self.root, "claude", [(f"2026-12-16T10{i:02d}00-codex-to-claude.md", 1, [], "s") for i in range(30)])
         self.assertTrue(w.called)
         kept = hi.shown_record(self.root)["claude"]

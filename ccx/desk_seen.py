@@ -153,7 +153,7 @@ def mark(p, groups: dict[str, dict], at: float, at_by: dict | None = None) -> in
     marks}); the other projects and machines keep theirs. A file that is not there or is damaged is replaced; one that
     cannot be read for another reason (another process has it open) is left alone: OSError, nothing written. Raises
     OSError too when it cannot be written."""
-    from .relay_state import atomic_json
+    from .jsonfile import atomic_json
     f = store(p)
     try:
         data = json.loads(f.read_text(encoding="utf-8"))

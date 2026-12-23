@@ -1,6 +1,7 @@
-"""The session-start hook of a tool that cannot lead (#610): Antigravity's SessionStart, experimental.
+"""What a session start says so that work begun elsewhere goes on (`carry_on`, for every tool), and the
+session-start hook of a tool that cannot lead (#610): Antigravity's SessionStart, experimental.
 
-It shows only what lets the work go on: the takeover notice (another tool's, or this tool's own earlier conversation,
+The latter shows only what lets the work go on: the takeover notice (another tool's, or this tool's own earlier conversation,
 stopped mid-task here), a handoff written to this tool or to `any`, and one line (not the handoff itself) when a handoff
 to another tool is still unread (#1519). With nothing to take over it prints nothing at all, so a start costs no
 tokens. Antigravity's hook input (https://antigravity.google/docs/hooks, read 2026-12-22)
@@ -78,42 +79,53 @@ def hook_input(d: dict) -> dict:
             "hook_event_name": str(d.get("hookEventName") or "SessionStart")}
 
 
+def carry_on(p, me: str, cwd: Path, parts: list, save, *, root: Path | None, handoff, hook, relay=None,
+             then=None, peek: bool = False) -> None:
+    """Add to `parts`, in this order: the handoffs to `me` (`handoff(root, me, advance)`: whole, or a line), `then()`,
+    the relay packet that waits (`relay()`), and the takeover notice, which a handoff shown whole or a packet covers. `save(parts,
+    on_saved)` keeps what is there as the output of a hook that is cut off; a thing is marked as shown only then.
+    `hook()`: the hook's input."""
+    from . import project, takeover
+    for_me = False
+    if root:
+        parts.append(handoff(root, me, not peek))
+        for_me = project.handoff_for_me
+        save(parts, project.commit_handoff)                 # #1509: marked shown once it is saved output
+    if then:
+        parts.append(then())
+        save(parts)
+    packet = relay() if relay else ""
+    parts.append(packet)
+    save(parts)
+    skip, given = bool(for_me or packet), hook()
+    save([*parts, takeover.pending_line(me, cwd, p, skip=skip, hook=given)])    # #1741: what a hook cut off in the step
+    # prints; nothing is marked then, so what it holds is said again at the next start (repeated, never lost)
+    parts.append(takeover.start_line(me, cwd, p, skip=skip, hook=given))
+    save(parts)
+    if not peek:
+        takeover.commit(p)                                  # only once the notice is in the saved output
+
+
 def text(p, me: str, data: dict, peek: bool = False) -> str:
     """What the hook shows, or ''. Unless `peek`, marks it shown and the conversation seen, only once the output is
     saved for a hook cut off at its time limit (as on the lead's path, #1509)."""
-    from . import hookbudget, project, takeover
+    from . import hookbudget, project
     cid = data.get("session_id") or ""
     if not cid:
         return ""                                       # no id: a manual run, or not this tool's hook
     if f"{me}:{cid}" in _seen(p):
         return ""                                       # a resumed conversation already has what it was told
-    hook = {"source": "startup", "session_id": cid}
     cwd = Path(data.get("cwd") or os.getcwd())
-    parts = []
-    root = project.find_root(cwd)
-    for_me = False
-    others: list = []
-    if root and project.pending_handoffs(root, me):
-        parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=lambda: True))
-        for_me = True
-    elif root and (others := project.unread_for_others(root, me)):
-        parts.append(project._others_line(root, others))  # one line; the addressee still gets it whole
-    late = takeover.pending_line(me, cwd, p, skip=for_me, hook=hook)   # #1741: printed if the hook is cut off in
-    # the step; nothing is marked then, so what it holds is said again at the next start (repeated, never lost)
-    hookbudget.checkpoint(render(me, "\n\n".join(x for x in [*parts, late] if x).strip()))
-    parts.append(takeover.start_line(me, cwd, p, skip=for_me, hook=hook))
-    out = "\n\n".join(x for x in parts if x).strip()
+    parts: list = []
 
-    def shown():
-        if out:
-            takeover.commit(p)
-            if for_me:
-                project.commit_handoff()
-            elif others:
-                project._run_commits([lambda: project._mark_seen(root, me, others)])  # once for me, as on the lead's path
-        _remember(p, me, cid)
-    hookbudget.checkpoint(render(me, out), None if peek else shown)
-    return out
+    def save(now, on_saved=None) -> None:
+        hookbudget.checkpoint(render(me, "\n\n".join(x for x in now if x).strip()), on_saved)
+    carry_on(p, me, cwd, parts, save, root=project.find_root(cwd), peek=peek,
+             hook=lambda: {"source": "startup", "session_id": cid},
+             handoff=lambda root, who, mark: project.pending_handoff(root, who, advance=mark, defer=True,
+                                                                     line_for_others=True))
+    save(parts, None if peek else lambda: _remember(p, me, cid))
+    return "\n\n".join(x for x in parts if x).strip()
 
 
 def render(me: str, body: str) -> str:

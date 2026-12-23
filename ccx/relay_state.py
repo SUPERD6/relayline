@@ -10,47 +10,13 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
+
+from .jsonfile import atomic_json, utc_now  # noqa: F401 — moved there, relay code calls them by the old names (#1589)
 from .runners import git_exe
 
 # The relay hands over between these two only (#1199). A list and not an adapter field: relay.continue_packet starts the
 # new lead with each one's own permission flags, so a third tool needs code there, not a "yes" in its adapter.
 RELAY_TOOLS = ("claude", "codex")
-
-
-def utc_now() -> str:
-    """UTC ISO 8601 in a fixed form, `YYYY-MM-DDTHH:MM:SSZ`, for event times in packets and continue records."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def atomic_json(path: Path, value: dict, until: float | None = None) -> None:
-    """Write `value` to `path` in one step. `until` (a time.monotonic() deadline, hooks) bounds how long a replace that
-    Windows refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    with tmp.open("w", encoding="utf-8", newline="") as f:
-        json.dump(value, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    try:
-        if until is None:
-            from .ledger import replace      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
-            replace(tmp, path)
-        else:
-            while True:
-                try:
-                    os.replace(tmp, path)
-                    break
-                except PermissionError:
-                    if time.monotonic() >= until:
-                        raise
-                    time.sleep(0.05)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
 
 
 def git(cwd: Path, *args: str, timeout: float = 2) -> str:

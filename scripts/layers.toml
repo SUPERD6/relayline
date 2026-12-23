@@ -25,6 +25,7 @@ base = [
     "holds",
     "hookbudget",
     "hooktimeout",
+    "jsonfile",
     "lang",
     "lead_slim",
     "logfile",

@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from . import agents, gitpaths, handoff_items, memory, project, relay_state, wake, workspace
+from . import agents, gitpaths, handoff_items, jsonfile, memory, project, wake, workspace
 from .board import MARK
 from .config import Paths
 from .handoff_receipt_store import STORE_NAME, _ensure_safe_paths, _load_store, _locked, _save_store
@@ -224,7 +224,7 @@ def deliver(
         hpath = Path(out["handoff"])
         rel = hpath.relative_to(root).as_posix()
         hid = explicit_id or hpath.stem
-        now = relay_state.utc_now()
+        now = jsonfile.utc_now()
         is_receipt_doc = bool(RECEIPT_MARKER_RE.search(text or ""))
         kind = "receipt" if is_receipt_doc else "handoff"
 
@@ -295,7 +295,7 @@ def _adopt_from_history(root: Path, hid: str) -> dict | None:
     if not m:
         return None
     kind = "receipt" if RECEIPT_MARKER_RE.search(doc) else "handoff"
-    now = relay_state.utc_now()
+    now = jsonfile.utc_now()
     return {
         "handoff_id": hid,
         "file": hpath.relative_to(root).as_posix(),
@@ -495,7 +495,7 @@ def acknowledge(
                     out["receipt_file_missing"] = True
             return out
 
-        now = relay_state.utc_now()
+        now = jsonfile.utc_now()
         if not same_payload:
             entry["state"] = state
             entry["accepted"] = state == "accepted"

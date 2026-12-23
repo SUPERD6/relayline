@@ -403,7 +403,7 @@ def dsh_mark(sid: str, archived: bool) -> tuple[bool, str]:
     except ValueError as e:
         return False, str(e)
     if desktop_open:
-        from .relay_state import atomic_json
+        from .jsonfile import atomic_json
         if q is None:
             q = {"add": [], "remove": []}
         keep, drop = ("add", "remove") if archived else ("remove", "add")

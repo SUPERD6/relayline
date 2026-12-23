@@ -499,18 +499,18 @@ def cmd_mem(a) -> int:
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
+            from ..start_notice import carry_on
             from ..sync import minimal_memory_block
-            from .. import takeover
-            relay = pending_line(Path.cwd(), a.as_, p)
-            slim = [minimal_memory_block() if p.snapshot_external else "", relay]
+            from .. import project, takeover
+            slim = [minimal_memory_block() if p.snapshot_external else ""]
             hints(slim, a.as_)
             hook = now_hook.start_input(p)
-            hin = takeover._hook_input() if hook is None else hook    # read once, for the late line and the notice
-            hints([*slim, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hin)], a.as_)  # #1741
-            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hin))
-            hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
+            hin = takeover._hook_input() if hook is None else hook
+            git = project.git_dirs()               # one git process, as below
+            carry_on(p, a.as_, Path.cwd(), slim, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
+                     root=project.find_root(git=git), handoff=project.handoff_line, hook=lambda: hin,
+                     relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git))
             if not a.peek:
-                takeover.commit(p)
                 from ..startup_maintenance import maintain
                 maintain(p, upkeep_here=here)
             if hook is not None:
@@ -553,30 +553,20 @@ def cmd_mem(a) -> int:
         hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
         hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
 
-        def new_conversation() -> bool:            # #1519: my own handoffs to others only when it starts afresh
+        def hook_input() -> dict:
             if "in" not in hook_in:
                 hook_in["in"] = takeover._hook_input()
-            return str(hook_in["in"].get("source") or "") not in takeover.NOT_NEW
-        for_me = False
-        if root:
-            handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True, own=new_conversation)
-            for_me = project.handoff_for_me
-            parts.append(handoff)
-            hints(parts, a.as_, on_saved=project.commit_handoff)   # #1509: marked shown once it is saved output
-            parts.append(project.delta_text(root, a.as_, advance=not a.peek))
-            hints(parts, a.as_)
+            return hook_in["in"]
+
+        def new_conversation() -> bool:            # #1519: my own handoffs to others only when it starts afresh
+            return str(hook_input().get("source") or "") not in takeover.NOT_NEW
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
-        relay = pending_line(Path.cwd(), a.as_, p, git=git)
-        parts.append(relay)
-        hints(parts, a.as_)
-        if "in" not in hook_in:
-            hook_in["in"] = takeover._hook_input()          # read once, for the late line and the notice
-        hints([*parts, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in["in"])],
-              a.as_)                                        # #1741: what a hook cut off in the step prints
-        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in["in"]))
-        hints(parts, a.as_)
-        if not a.peek:
-            takeover.commit(p)                     # only once the notice is in the saved output
+        from ..start_notice import carry_on
+        carry_on(p, a.as_, Path.cwd(), parts, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
+                 root=root, hook=hook_input, relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git),
+                 handoff=lambda at, me, mark: project.pending_handoff(at, me, advance=mark, defer=True,
+                                                                      own=new_conversation),
+                 then=(lambda: project.delta_text(root, a.as_, advance=not a.peek)) if root else None)
         parts.append(_unfinished_tasks(git))
         hints(parts, a.as_)
         if root:

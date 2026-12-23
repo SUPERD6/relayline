@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 
-from . import desk_events, desk_seen, ledger, oslock, relay_state
+from . import desk_events, desk_seen, jsonfile, ledger, oslock
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 EVENT = re.compile(r"[0-9a-f]{32}")
@@ -49,7 +49,7 @@ def _save(path, at, before, updates):
         if (before and status != "ok") or any(rows.get(k) not in (before.get(k), v) for k, v in updates.items()):
             raise OSError("reader position changed")
         rows.update(updates)
-        relay_state.atomic_json(path, {"version": 1, "at": max(latest or at, at), "rows": rows})
+        jsonfile.atomic_json(path, {"version": 1, "at": max(latest or at, at), "rows": rows})
     finally:
         oslock.let_go(lock)
 
