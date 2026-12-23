@@ -719,6 +719,14 @@ def cost_unknown(attempt: object) -> bool:
     return ran and attempt.get("kind") not in REFUSED_ON_THE_SPOT
 
 
+def _is_price(row) -> bool:
+    """Has it the numbers `price_usd` counts with? The multipliers may be left out."""
+    need, may = ("input", "cached", "output"), ("cache_write_5m_mult", "cache_write_1h_mult", "long_prompt_tokens",
+                                                "long_prompt_mult")
+    return (isinstance(row, dict) and all(k in row for k in need)
+            and all(isinstance(row.get(k, 1), (int, float)) for k in need + may))
+
+
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
               requests: list[dict] | None = None, estimate: bool = False) -> float | None:
     """API-equivalent USD for one attempt from the routing price table (None if the model is unknown); `ts` (when
@@ -731,26 +739,23 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     sub-agents' requests included, which are not itemised and so priced at the base rate). Without `requests`, or for
     an entry with no such tier, the result is exactly the flat price (#759)."""
     try:
-        return _priced(p, agent, model, usage, ts, requests, estimate)
-    except Exception:  # noqa: BLE001 — a damaged table: unknown, not a crash after the work is done (#1757)
+        tr = module(p, "routing")
+        # a report call reads the price table once (readscope: in memory, that call only); only read below
+        pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
+        mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
+        named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
+    except Exception:  # noqa: BLE001
         return None
-
-
-def _priced(p: Paths, agent: str, model: str, usage: dict, ts: float | None, requests: list[dict] | None,
-            estimate: bool) -> float | None:
-    tr = module(p, "routing")
-    # a report call reads the price table once (readscope: in memory, that call only); only read below
-    pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
-    mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
     # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; "agent_prices" says what is known
     rs = [r for r in pri["rungs"] if r["agent"] == agent]
-    named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
     r = next((r for r in rs if r["model"] == model and (estimate or not r.get("price_assumed"))), None)
     if not r and (model or "") not in named:
         r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus; a replacement's
                   and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
     key = r["price"] if r else named.get(model or "")
-    pr = pri["prices"].get(key) if key else None
+    pr = pri["prices"].get(key) if isinstance(key, str) else None
+    if pr and not _is_price(pr):    # unknown, not a crash after the work is done (#1757). Bad `usage` still raises: the
+        return None                 # ledger's repair leaves such a record out by it
     if not pr:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
         pr = _own_prices(p)(agent, model or "")
         if not pr:
@@ -950,6 +955,8 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     out = []
     if b is None:
         return out
+    if all(a.get("kind") in NOT_ABILITY for a in record.get("attempts", [])):
+        return out                        # nothing to learn: nothing is asked
     tr = module(p, "routing")
     pri, st = _priors(p, tr), tr.load_state()
     sp = None

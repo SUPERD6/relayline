@@ -113,6 +113,10 @@ class TestSkillErrors(SkillCopy):
             text = ""
         elif how == "a number":
             text = re.sub(r"\[prices\.gpt-6-luna\]\n(\w.*\n)+", "[prices]\ngpt-6-luna = 3\n", text)
+        elif how == "a multiplier":
+            text = text.replace("[prices.gpt-6-luna]\n", '[prices.gpt-6-luna]\ncache_write_5m_mult = "x"\n')
+        elif how == "model_prices":
+            text = "model_prices = 3\n" + re.sub(r"(?m)^\[model_prices\]\n(.+\n)*", "", text)
         elif how == "a word":
             text = re.sub(r"theta = ([\d.]+)", r'theta = "\1"', text)
         else:
@@ -136,7 +140,7 @@ class TestSkillErrors(SkillCopy):
                     learn.pick(self.p, 3.0, ["codex"], "balanced", risk="critical")
 
     def test_the_answer_is_kept_when_nobody_knows_its_price(self):
-        for how in ("empty", "input", "a number"):
+        for how in ("empty", "input", "a number", "a multiplier", "model_prices"):
             with self.subTest(how):
                 self.damage(how)
                 r = self.ccx(*NAMED, "a")
