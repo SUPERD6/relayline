@@ -106,6 +106,7 @@ REVIEW_FAILED_HINT = ("an independent review still finds problems after one fix 
                       "yourself: check each [must] item against the diff, fix the real ones yourself and drop the wrong "
                       "ones, then give your verdict (`ccx verify {run_id} --ok 1|0`). Another round (`ccx resume {run_id} \"...\"`) costs a run: "
                       "only when the person asks for it")
+NOT_INDEPENDENT = " (not independent: counts as not reviewed)"
 NO_CHANGES_NOTE = "ran on unchanged tree"
 
 
@@ -479,6 +480,12 @@ def _cli_cost_suffix(record: dict) -> str:
     return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
 
 
+def review_word(review: dict | None) -> str:
+    """The review's verdict in one word, for what is read first; a pass that is not independent says so there (#1796)."""
+    said = (review or {}).get("verdict") or "none"
+    return said + NOT_INDEPENDENT if said == "pass" and review.get("independent") is False else said
+
+
 def recap(record: dict, res: dict) -> str:
     """One line for the end of `ccx run`'s output (its last key), so a lead that pipes it through `tail` still has
     the run_id: status, check, review, API-equivalent cost and what to run next."""
@@ -492,7 +499,7 @@ def recap(record: dict, res: dict) -> str:
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
-    review = (res.get("review") or {}).get("verdict") or "none"
+    review = review_word(res.get("review"))
     usd = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:              # after a fix round: what the whole chain cost

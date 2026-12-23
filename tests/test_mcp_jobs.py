@@ -684,6 +684,109 @@ class TestJobs(AdapterEnv):
         self.assertNotIn(gone, c.waiting)
         c.call("decide", id=got["id"], decision="stop")
 
+    def test_a_client_that_gives_up_on_a_long_wait_gets_short_ones_and_the_job_goes_on(self):
+        jobs, rid = self._jobs(), self._record_of(state="running", ccx_pid=os.getpid(), host=socket.gethostname())
+        jobs.wait_limit, ask, waited = 600, {"id": rid, "wait": 500}, []
+        show = jobs.show
+
+        def seen(args, cancel):
+            waited.extend([args["wait"]] if "wait" in args else [])
+            return show(args, cancel)
+        stopped = threading.Event()
+        stopped.set()
+        with mock.patch.object(jobs, "show", seen), mock.patch.object(mcp_jobs, "SHORT_WAIT", 6):     # a wait of 1 second was a long one
+            stop = threading.Event()
+            first = threading.Thread(target=jobs.call, args=("ccx_show", ask, stop))
+            first.start()
+            time.sleep(0.3)
+            jobs.call("ccx_show", ask, stopped)                         # stopped at once: a person's doing, nothing is learned
+            jobs.call("ccx_show", ask, stopped)
+            self.assertEqual(waited, [500, 500, 500])
+            time.sleep(1)
+            jobs.call("ccx_show", ask, stopped)                         # the first still waits: it may have given up without a word
+            jobs.call("ccx_show", {"since": jobs.call("ccx_show", {})["upto"], "wait": 500}, stopped)   # not the same question
+            self.assertEqual((waited[3], waited[-1]), (6, 500))
+            stop.set()                                                  # it says so: short ones for a while, not for good
+            first.join(10)
+            self.assertFalse(first.is_alive())
+            jobs.call("ccx_show", ask, stopped)
+            self.assertEqual(waited[-1], 6)
+            jobs.short_until = time.monotonic()
+            jobs.call("ccx_show", ask, stopped)
+            self.assertEqual((waited[-1], jobs.waits), (500, {}))
+        self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "running")
+
+    def test_a_long_wait_ends_with_the_job_its_death_and_what_the_person_has_to_do(self):
+        c = self.client("write", "--wait-limit", "600")
+        began = time.time()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(c.call("show", id=rid, wait=600)["state"], "done")
+        self.assertLess(time.time() - began, 60)
+        jobs = self._jobs()
+        jobs.wait_limit = 600
+        gone = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3)"])
+        rid = self._record_of(state="running", ccx_pid=gone.pid, host=socket.gethostname())
+        threading.Thread(target=gone.wait, daemon=True).start()
+        began = time.time()
+        self.assertEqual(jobs.call("ccx_show", {"id": rid, "wait": 600})["state"], "interrupted")
+        self.assertLess(time.time() - began, 15)                            # not only at the next sweep, 20 seconds later
+        with mock.patch.object(jobs, "_waits", return_value={"run_id": "x"}), mock.patch.object(mcp_jobs, "SHORT_WAIT", 1), \
+                mock.patch.object(jobs, "_still_waiting", return_value={"id": "x", "state": "needs the person"}):
+            began = time.time()
+            self.assertEqual(jobs.call("ccx_show", {"id": rid, "wait": 600})["state"], "needs the person")
+            self.assertLess(time.time() - began, 10)
+
+    def test_the_entry_for_a_client_says_how_long_it_may_wait(self):
+        for actor, args, wait, more in (("claude", (), "600", {}), ("codex", (), "600", {"tool_timeout_sec": 660}),
+                                        ("codex", ("--wait-limit", "50"), "50", {}), ("codex", ("--wait-limit", "0"), "0", {})):
+            out = json.loads(subprocess.check_output([*SERVER, "config", "--state", str(self.state), "--room", "one", "--actor", actor,
+                                                      "--jobs", "read", *args], env=self.env))["mcpServers"]["ccx"]
+            self.assertEqual(out["args"][out["args"].index("--wait-limit") + 1], wait)
+            self.assertEqual({k: v for k, v in out.items() if k not in ("command", "args", "env")}, more)
+        self.assertIn("at most 50", self.client().tools["ccx_show"]["inputSchema"]["properties"]["wait"]["description"])
+
+    def test_each_call_is_counted_with_numbers_only(self):
+        c = self.client()
+        rid = c.call("run", task="add half.py, a secret word", to="codex")["id"]
+        self.done(c, rid)
+        for tool, args in (("show", {"id": "a secret id"}), ("show", {"id": "20261223-000000-secret"}), ("note", {"id": {"a": "secret"}}), ("decide", {"id": 5})):
+            c.call(tool, True, **args)
+        named = c.call("run", task="add other.py", to="codex", request_id="mine")["id"]
+        self.done(c, named)
+        self.assertEqual(c.call("show", request_id="mine")["id"], named)
+        text = (Paths(self.hub).state / "mcp-calls.jsonl").read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual([(r["tool"], r["run_id"], r["by"]) for r in rows[:2]], [("ccx_run", rid, "claude"), ("ccx_show", rid, "claude")])
+        self.assertEqual([r["run_id"] for r in rows if r["tool"] in ("ccx_note", "ccx_decide")], [None, None])
+        self.assertEqual((rows[-1]["tool"], rows[-1]["run_id"]), ("ccx_show", named))         # asked by request_id: counted for its job
+        self.assertTrue(all(r["got"] > 20 and r["sent"] > 5 for r in rows), rows)
+        self.assertNotIn("secret", text)
+
+    def test_a_refused_start_says_whether_a_job_may_have_started(self):
+        c = self.client()
+        self.assertEqual(c.call("run", True, task="look", to="gemini", mode="read")["started"], "no")
+        self.assertEqual(c.call("run", True, task="look", mode="nothing")["started"], "no")
+        self.assertNotIn("started", c.call("show", True, id="20200101-000000-abcd"))
+        ask = {"task": "add half.py", "to": "codex", "request_id": "r"}
+        rid = c.call("run", **ask)["id"]
+        self.done(c, rid)
+        got = c.call("run", True, **ask | {"task": "add half.py, please"})          # that job may still be at it
+        self.assertEqual(got["started"], "unknown", got)
+        self.assertIn(rid, got["error"])
+        self.assertEqual(c.call("run", True, **ask, check="gone")["started"], "unknown")          # refused for its form: the same
+        self.assertEqual(c.call("run", True, **ask | {"request_id": "s"}, check="gone")["started"], "no")
+        self.assertEqual(self.client("read").call("run", True, **ask, mode="write")["started"], "unknown")
+        record = Paths(self.hub).runs / rid / "run.json"
+        kept = record.read_bytes()
+        record.write_text("{", encoding="utf-8")
+        got = c.call("run", True, **ask)
+        record.write_bytes(kept)
+        self.assertEqual(got["started"], "unknown", got)
+        api = mcp_handoff.Endpoint(None, self._jobs())
+        with mock.patch.object(mcp_jobs.Jobs, "_begin", side_effect=OSError("disk")):
+            got = json.loads(api.job("ccx_run", {"task": "add half.py", "to": "codex"}, None)["content"][0]["text"])
+        self.assertEqual((got["started"], got["error"]), ("unknown", "ccx could not do this (OSError)"))
+
     def test_going_on_from_a_finished_job(self):
         c = self.client()
         first = c.call("run", task="add half.py", to="codex")["id"]
@@ -1077,7 +1180,10 @@ class TestJobs(AdapterEnv):
                     again = jobs.call("ccx_run", ask)
                     self.assertNotEqual(again["id"], rid)
                     self._says_once(jobs, rid, "not started", upto)
-                    self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "not started")
+                    old = jobs.call("ccx_show", {"id": rid})                # whoever still follows the old id finds the new one
+                    self.assertEqual((old["state"], old["same_as"], old["next"]), ("not started", again["id"], "ccx_show with that id"))
+                    told = {j["id"]: j.get("same_as") for j in jobs.call("ccx_show", {"since": upto})["jobs"]}
+                    self.assertEqual((told[rid], told[again["id"]]), (again["id"], None))
                     until = time.time() + 30
                     while jobs._live(again["id"]) and time.time() < until:
                         time.sleep(0.05)
@@ -1115,6 +1221,73 @@ class TestJobs(AdapterEnv):
                 self._says_once(jobs, new["id"], "needs the person", upto)
             self.assertEqual(jobs.call("ccx_show", {"request_id": "r"})["state"], "needs the person")
 
+    def test_a_job_given_up_names_the_one_that_did_start(self):
+        self._waits_for_the_person()
+        (self.repo / ".agents").mkdir()
+        hooks = self.repo / ".agents" / "hooks.json"
+        ask = {"task": "Compare how the three parsers treat broken input and list each difference", "to": "antigravity", "mode": "read"}
+        with mock.patch.dict(os.environ, {**self.env, "CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}, clear=True):
+            jobs = self._jobs()
+
+            def over(rid):
+                until = time.time() + 30
+                while jobs._live(rid) and time.time() < until:
+                    time.sleep(0.05)
+                return jobs.call("ccx_show", {"id": rid})
+            for more in ({"request_id": "r"}, {}):
+                hooks.unlink(missing_ok=True)
+                before = jobs.call("ccx_run", {**ask, **({"request_id": "earlier"} if more else {})})["id"]    # the same task, long over
+                self.assertEqual(over(before)["state"], "done")
+                hooks.write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+                old = jobs.call("ccx_run", {**ask, **more})["id"]
+                self.assertEqual(over(old)["state"], "needs the person")
+                with mock.patch.object(mcp_jobs.Jobs, "_ccx", side_effect=OSError("no")), self.assertRaises((OSError, Rejected)):
+                    jobs.call("ccx_run", {**ask, **more})
+                got = jobs.call("ccx_show", {"id": old})
+                self.assertEqual((got["state"], got.get("same_as")), ("not started", None), got)    # the new one did not start
+                hooks.unlink(missing_ok=True)
+                new = jobs.call("ccx_run", {**ask, **more})["id"]
+                self.assertEqual(jobs.call("ccx_show", {"id": old})["same_as"], new)                # the one after it did
+                self.assertEqual(over(new)["state"], "done")
+                if not more:
+                    later = jobs.call("ccx_run", ask)["id"]                                         # another request, later
+                    over(later)
+                    self.assertNotEqual(later, new)
+                    self.assertEqual(jobs.call("ccx_show", {"id": old})["same_as"], new)
+
+    def test_the_job_that_has_the_request_now_is_looked_for_among_the_callers_own(self):
+        jobs = self._jobs()
+        (jobs.p.runs / "20260101-000000-aaaa").mkdir(parents=True)
+        mark = [jobs.room, jobs.actor, "r", "d", 5.0]
+        (jobs.p.runs / "20260101-000000-aaaa" / mcp_jobs.REPLACED).write_text(json.dumps(mark), encoding="ascii")
+        db = jobs._db()
+        try:
+            with db:
+                for n, (room, sender) in enumerate((("another", jobs.actor), (jobs.room, "codex"))):
+                    db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
+                               (room, sender, "r", "d", 9.0, "x", 0, f"20260101-000000-bbb{n}"))
+            self.assertIsNone(jobs._instead("20260101-000000-aaaa"))       # another project's, another member's
+            with db:
+                db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
+                           (jobs.room, jobs.actor, "r", "d", 9.0, "x", 0, "20260101-000000-cccc"))
+        finally:
+            db.close()
+        self.assertEqual(jobs._instead("20260101-000000-aaaa"), "20260101-000000-cccc")
+
+    def test_a_review_that_is_not_independent_does_not_read_as_passed(self):
+        from ccx.receipt import compact, recap
+        jobs, rid = self._jobs(), "20260101-000000-aaaa"
+        rec = {"run_id": rid, "state": "finished", "ok": True, "kind": "ok", "agent": "claude", "model": "opus",
+               "tier": "T3", "effort": "high", "cwd": str(self.repo),
+               "attempts": [], "result": {"status": "done", "summary": "x"}}
+        for more, said in (({}, "pass"), ({"independent": False, "same_vendor": True, "note": "n"}, "pass (not independent: counts as not reviewed)")):
+            rec["review"] = {"verdict": "pass", "by": "claude:opus:high", **more}
+            self.assertEqual(jobs._short(rid, rec, False)["review"], said)
+            self.assertIn(f"{rid}: {said} by claude:opus:high", jobs._part(rid, rec, "review"))
+            self.assertIn(f"review={said} cost", recap(rec, compact(rec)))
+        rec["review"]["verdict"] = "issues"
+        self.assertEqual(jobs._short(rid, rec, False)["review"], "issues")
+
     def test_giving_up_a_job_keeps_an_id_of_the_callers_own_and_bears_a_mark_that_cannot_be_written(self):
         ask = {"task": "Compare how the three parsers treat broken input and list each difference", "mode": "read"}
         jobs = self._jobs()
@@ -1127,13 +1300,13 @@ class TestJobs(AdapterEnv):
             ledger.write_record(d, {"run_id": rid, "state": "finished", "ok": False, "kind": "refused", "mode": "read"})
             return rid
         own, plain = held(request_id="auto-1"), held()
-        real = Path.touch
+        real = Path.write_text
 
         def refused(path, *a, **k):
             if path.name == mcp_jobs.REPLACED:
                 raise PermissionError("no")
-            real(path, *a, **k)
-        with mock.patch.object(Path, "touch", refused):
+            return real(path, *a, **k)
+        with mock.patch.object(Path, "write_text", refused):
             third = held()                                 # the call is not lost with the mark
         self.assertNotIn(third, (own, plain))
         shown = {rid: jobs._row("jobs", "run_id=?", rid) is not None for rid in (own, plain, third)}
@@ -1520,8 +1693,7 @@ class TestJobs(AdapterEnv):
         d = Paths(self.hub).runs / rid
         (d / "run.json").write_text('{"state": "runn', encoding="utf-8")
         c = self.client()                                       # starts while it cannot be read: the tools stay
-        with self.assertRaisesRegex(AssertionError, "ask again in a few minutes"):
-            c.call("run", task="add half.py", to="codex")
+        self.assertIn("ask again in a few minutes", c.call("run", True, task="add half.py", to="codex")["error"])
         jobs = self._jobs()
         self.assertTrue(jobs._live(rid))
         with self.assertRaisesRegex(Rejected, rid):             # it may be changing files in the folder
@@ -1634,6 +1806,7 @@ class TestJobs(AdapterEnv):
             again = json.loads(reply["content"][0]["text"])
             if reply["isError"]:
                 self.assertIn("being stopped", again["error"])
+                self.assertEqual(again["started"], "unknown")
         self.assertEqual(again["state"], "running", again)
         while time.time() < until and not (at := [r["run_id"] for r in nested.look(Paths(self.hub))[0]]):
             time.sleep(0.3)                                                # it may answer before it has a record

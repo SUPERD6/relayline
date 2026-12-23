@@ -257,5 +257,6 @@ ADAPTER = Adapter(
     # trusted workspace and over ACP too; no option or setting turns it off (1.6.2 with a stand-in model, 2026-12-22)
     repo_files=tuple(f"{d}/{n}" for d in (".agents", ".agent", "_agents")
                      for n in ("hooks.json", "mcp_config.json", "plugins")),
+    long_wait={"timeoutSeconds": 660},      # 180 without it (docs, 2026-12-23)
     label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; usage reading is #612
 )

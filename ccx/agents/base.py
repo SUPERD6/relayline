@@ -71,6 +71,8 @@ class Adapter:
     used_model: Callable | None = None  # (stdout) -> the model it says it ran on, or None (ccx/actual_model.py)
     account_model: bool = False       # named without a model, it runs on the one the person's account uses
                                       # (agents.own_model): the adapter leaves the model out for ACCOUNT_MODEL
+    long_wait: dict | None = None     # what its entry for the MCP job tools needs so that one call may wait 11 minutes
+                                      # ({} = nothing); None = not known: ccx_show waits 50 seconds at most
     # #1199: what the core used to spell out per tool name. Every one has a default, so an adapter that leaves them
     # out still loads; an empty one means ccx skips that item for this tool (said next to each).
     repo_files: tuple = ()            # files and folders of a repository, from its top folder, that this tool loads by
