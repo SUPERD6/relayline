@@ -162,6 +162,7 @@ def test_sum_too_long_command_line_has_its_own_reason(monkeypatch):
 # ---- bin/ccx.cmd (Windows) -------------------------------------------------------------------------------------
 
 STUB = ("import os, sys\n"
+        "os.environ.pop('CCX_CMDLINE')\n"                  # ccx takes that one out itself (#1837)
         "print('STUB', sys.argv[1:], [k for k in os.environ if k.upper().startswith('CCX_')])\n")
 
 

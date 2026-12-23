@@ -1,0 +1,125 @@
+"""#1837: cmd.exe ends the command line of a batch file at the first line break, so a handoff of three lines given through
+`bin/ccx.cmd` was saved as its first line, and ccx said that all was well."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from ccx import cmdline
+
+ROOT = Path(__file__).resolve().parent.parent
+THREE = "one\ntwo\nthree"
+C, S = r"C:\WINDOWS\system32\cmd.exe", r"C:\a b\bin\ccx.cmd"
+CUT = "only the first line of the text arrived"
+
+
+def got(line, *args):
+    try:
+        return cmdline.whole(list(args), line)
+    except ValueError as e:
+        return str(e)[:len(CUT)]
+
+
+@pytest.mark.parametrize("line, args, want", [
+    # as CreateProcess writes it for a batch file, and as `cmd /d /s /c` is given it
+    (f'{C} /c ""{S}" handoff --to claude "{THREE}""', ["handoff", "--to", "claude", "one"], ["handoff", "--to", "claude", THREE]),
+    (f'"{C}" /d /s /c ""{S}" handoff "one\r\ntwo" --to claude"', ["handoff", "one"], ["handoff", "one\r\ntwo", "--to", "claude"]),
+    (f'{C} /c "{S}" handoff "{THREE}"', ["handoff", "one"], ["handoff", THREE]),
+    ('cmd /c ccx handoff "one\n\ntwo"', ["handoff", "one"], ["handoff", "one\n\ntwo"]),
+    (f'{C} /c ""{S}" handoff "\ntwo""', ["handoff", ""], ["handoff", "\ntwo"]),
+    (f'{C} /c ""{S}" handoff "say \\"hi\\"\nC:\\x\\\\" b"', ["handoff", 'say "hi"'], ["handoff", 'say "hi"\nC:\\x\\', "b"]),
+    (f'{C} /c ""{S}" handoff "100% & more!\n%PATH% ^ | > x""', ["handoff", "100% & more!"], ["handoff", "100% & more!\n%PATH% ^ | > x"]),
+    # nothing is cut
+    (None, ["now"], ["now"]), ("", ["now"], ["now"]), (C, ["now"], ["now"]), (f'{C} /c ""{S}" now"\r\n', ["now"], ["now"]),
+    (f'{C} /c ""{S}" handoff "one two""', ["handoff", "one two"], ["handoff", "one two"]),
+    # the break is in what another batch file was given, which then called ccx.cmd
+    (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', ["now"], ["now"]), (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', [], []),
+    # a part is lost and cannot be put back for certain
+    (f'{C} /c "cd /d C:\\w && ccx.cmd handoff "{THREE}""', ["handoff", "one"], CUT),
+    (f'{C} /c ""{S}" handoff "50%PATH%\ntwo""', ["handoff", "50C:\\bin"], CUT),
+    (f'{C} /c ""{S}" handoff one\ntwo"', ["handoff", "one"], CUT),
+    (f'{C} /c ""{S}" handoff "one\ntwo', ["handoff", "one"], CUT),
+    (f'{C} /c ""{S}" handoff "one\ntwo""', [], CUT),
+])
+def test_the_rest_is_put_back_or_it_is_refused(line, args, want):
+    assert got(line, *args) == want
+
+
+def test_a_line_that_could_not_be_read_is_refused():
+    with pytest.raises(ValueError, match="cannot be seen whether"):
+        cmdline.whole(["now"], "?")
+
+
+@pytest.mark.parametrize("args", [
+    ["a", "", "b c", 'q"q', "back\\", 'back\\"', "\\\\srv\\x", 'end\\\\ "x"', "tab\tx"], ["ü 你好", "a\\\\b", '"', '""']])
+def test_split_reads_what_python_writes(args):
+    assert cmdline.split(subprocess.list2cmdline(args)) == (args, True)
+
+
+def run(*args, **env):
+    return subprocess.run([sys.executable, str(ROOT / "ccx.py"), *args], capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, **env})
+
+
+def test_ccx_stops_before_it_does_anything():
+    p = run("handoff", "one", CCX_CMDLINE=f'{C} /c "cd x & ccx handoff "{THREE}""')
+    assert p.returncode == 3 and json.loads(p.stdout)["ok"] is False
+    assert CUT in json.loads(p.stdout)["error"] and "--file" in p.stdout
+
+
+# ---- the real cmd.exe -------------------------------------------------------------------------------------------
+win = pytest.mark.skipif(os.name != "nt", reason="cmd.exe is Windows-only")
+SHOW = ("import json, os, sys\nsys.path.insert(0, {!r})\nfrom ccx import cmdline\n"
+        "try: print(json.dumps(cmdline.given(sys.argv[1:])))\n"
+        "except ValueError as e: print(json.dumps(str(e)))\nassert 'CCX_CMDLINE' not in os.environ\n")
+
+
+@pytest.fixture
+def script(tmp_path):
+    home = tmp_path / "a b"
+    (home / "bin").mkdir(parents=True)
+    shutil.copy(ROOT / "bin" / "ccx.cmd", home / "bin" / "ccx.cmd")
+    (home / "ccx.py").write_text(SHOW.format(str(ROOT)), encoding="utf-8")
+    return home / "bin" / "ccx.cmd"
+
+
+TEXTS = [THREE, "one", "one\r\ntwo", "wow!\nand 50% of ^ it & more | <x>!\n", "\nstarts empty", "你好！\n第二行", "a\n" + "long " * 1200,
+         "x " * 3000 + "\nlast"]
+
+
+@win
+@pytest.mark.parametrize("text", TEXTS, ids=range(len(TEXTS)))
+@pytest.mark.parametrize("shell", ["CreateProcess", "powershell", "pwsh"])
+def test_every_line_arrives(script, shell, text, tmp_path):
+    if shell == "CreateProcess":
+        argv = [str(script), "handoff", "--to", "claude", text + " .", "end"]
+    else:
+        if not (exe := shutil.which(shell)):
+            pytest.skip(f"no {shell}")
+        (tmp_path / "text.txt").write_text(text + " .", encoding="utf-8", newline="")
+        run_it = (f"$t = [IO.File]::ReadAllText('{tmp_path / 'text.txt'}'); [Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                  f"& '{script}' handoff --to claude $t end")
+        argv = [exe, "-NoProfile", "-NonInteractive", "-Command", run_it]
+    p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert p.stdout.strip(), (p.returncode, p.stderr)
+    assert json.loads(p.stdout) == ["handoff", "--to", "claude", text + " .", "end"], p.stderr
+
+
+@win
+def test_a_text_too_long_for_cmd_is_an_error_not_a_part(script):
+    p = subprocess.run([str(script), "handoff", "one\n" + "long " * 3000, "end"], capture_output=True, text=True, encoding="utf-8")
+    assert p.returncode or isinstance(json.loads(p.stdout), str), p.stdout[:300]
+
+
+@win
+def test_within_a_longer_command_it_is_refused(script, tmp_path):
+    other = tmp_path / "other.cmd"
+    other.write_text(f'@echo off\r\ncall "{script}" now\r\n', encoding="utf-8")
+    p = subprocess.run([str(other), THREE + " ."], capture_output=True, text=True, encoding="utf-8")
+    assert json.loads(p.stdout) == ["now"], p.stdout + p.stderr
+    p = subprocess.run(f'cmd.exe /c "cd /d "{tmp_path}" && "{script}" handoff "one\ntwo""', capture_output=True, text=True, encoding="utf-8")
+    assert CUT in p.stdout, (p.stdout, p.stderr)
