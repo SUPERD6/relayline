@@ -1062,8 +1062,10 @@ def verdict(result: dict | None) -> dict:
         out["summary_full"] = s
     if lenient:
         out["format"] = "lenient"
-    if v == "pass" and full:
-        out["notes"] = [x[:ISSUE_CHARS] for x in full[:3]]
+    # #1437: a problem listed without a [must] beside one with it starts no fix round, but is not lost either
+    left = full if v == "pass" else [x for x in non_notes if x not in picked] if must_full else []
+    if left:
+        out["notes"] = [x[:ISSUE_CHARS] for x in left[:3]]
     # #1055: a reviewer that did not finish cannot certify, but the problems it already named still count.
     # Applied after lenient parsing: only [note] items can also imply a pass.
     if "status" in r:
