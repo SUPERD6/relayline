@@ -20,7 +20,9 @@ from pathlib import Path
 from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, roles
+from .assessment import review_word
 from .config import Paths, provider_env, provider_of
+from .metering import cost_words
 from .pipeline_lock import _Lock
 from .rungs import split_rung
 
@@ -387,7 +389,8 @@ def past_costs(p: Paths, seats: tuple[Seat, ...]) -> dict[str, str]:
         usd = row.get("ae_usd")
         if row.get("type") or ledger.is_eval(row) or not isinstance(rungs, list) or not rungs:
             continue
-        if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd):
+        if not isinstance(rungs[-1], str) or not isinstance(usd, (int, float)) or ledger._bad_num(usd) \
+                or ledger.row_cost_unknown(row):                 # only a part of what it cost (#1564)
             continue
         try:
             agent, model, _ = split_rung(rungs[-1])          # a model may hold a colon (#1223)
@@ -583,7 +586,7 @@ def _seat_of(d: dict) -> Seat:
 def _save(folder: Path, out: dict, rs: dict) -> None:
     """pipeline.json: the receipt so far and what `ccx resume` needs (`progress`), written at the start and the end of
     every stage. A new file replaces the old one in one step, so a cut-off write leaves the previous one."""
-    from .relay_state import atomic_json
+    from .jsonfile import atomic_json
     atomic_json(folder / "pipeline.json", {**out, "progress": rs})
     _prune_listings(folder, rs)
 
@@ -699,7 +702,7 @@ def keep_listing(folder: Path, cwd: Path, tree: str | None) -> None:
     listing = _ls_tree(cwd, tree)
     if listing is None:
         return
-    from .relay_state import atomic_json
+    from .jsonfile import atomic_json
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         atomic_json(f, listing)
@@ -1109,12 +1112,18 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
+    def marked(build: dict, v: dict, rec: dict) -> dict:
+        """The verdict `v` of the review run `rec`, saying so when it is no independent one."""
+        return rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
+                               usd=round(_usd(rec), 6))
+
     def reviewed(build: dict, rnd: int) -> dict | None:
         name = ("review", "review (again)")[rnd]
         at["stage"] = name
         if name in rs["done"]:                            # `ccx resume`: its verdict stands, and was written back
-            v = rv.verdict(_record(p, rs["runs"][name]).get("result"))
-            made["review"] = v
+            rec = _record(p, rs["runs"][name])
+            v = rv.verdict(rec.get("result"))
+            made["review"] = marked(build, v, rec)
             return v
         failed: list[str] = []
         builds = ("build", "build (fix)")[:rnd + 1]
@@ -1171,14 +1180,14 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if rec is None:
             return None
         v = rv.verdict(rec.get("result"))
-        made["review"] = v
+        made["review"] = marked(build, v, rec)
         row = row_of(name)
         row["verdict"] = v["verdict"]
+        row.update({k: made["review"][k] for k in ("independent", "note") if k in made["review"]})     # it does not count
         if check or v["verdict"] == "issues":
             # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
             # verified (#917 §7)
-            build["review"] = {**v, "reason": "preset review stage", "by": seat["review"].agent,
-                               "run_id": rec.get("run_id"), "usd": round(_usd(rec), 6)}
+            build["review"] = made["review"]
             _save_record(p, build)
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
@@ -1234,7 +1243,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             refs.append(f"## The change (from before the build stage to now)\n{reference(_diff(p, first, max_diff))}")
             v = made.get("review")
             if v:
-                said = "\n".join([f"REVIEW: {v['verdict']}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
+                said = "\n".join([f"REVIEW: {review_word(v)}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
                                                                 or [])])
                 refs.append(f"## The review\n{reference(_cut(said, REVIEW_CHARS))}")
             brief = DOCS.format(wid=wid, task=task, note=_note(s), patterns=", ".join(pats), refs="\n\n".join(refs))
@@ -1500,8 +1509,8 @@ def receipt_lines(out: dict) -> list[str]:
         ran = (f"{s['actual_model']}{' MISMATCH' if s.get('model_mismatch') else ''}"
                f"{' (not checkable)' if s.get('model_check') else ''}" if s.get("actual_model")
                else "unknown")
-        cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
-        said = f"  review {s['verdict']}, nothing executed" if s.get("executed") and s.get("verdict") else ""
+        cost = cost_words(s["usd"], s.get("missing_cost_n"))
+        said = f"  review {review_word(s)}, nothing executed" if s.get("executed") and s.get("verdict") else ""
         cont = "  (continued)" if s.get("continued_from") else "  (cut off)" if s.get("cut_off") else ""
         rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}{said}  {cost}  {s['run_id']}{cont}")
         if "allowed_paths" in s:                          # the docs stage: what it might change and what it did

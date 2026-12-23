@@ -242,7 +242,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                run_agent: Callable[[Request, Paths], dict]) -> None:
     from . import learn
     from .livecap import tokens
-    from .metering import attempts_of
+    from .metering import attempts_of, usage_unread
     from .rungs import split_rung
     record["review_test_mode"] = "tests"
     task_display, task = inputs(p, req, record, run_dir)
@@ -300,8 +300,10 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                     was = out.get("used") or {}
                     out["used"] = {k: was.get(k, 0) + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
                 n_unpriced = sum(1 for a in attempts if learn.cost_unknown(a))
-                if n_unpriced and req.max_usd is not None:          # #1060: only with a cap (the receipt's marker)
+                if n_unpriced:                                      # #1060
                     out["usd_unknown"] = out.get("usd_unknown", 0) + n_unpriced
+                if n_unread := sum(1 for a in attempts if usage_unread(a)):      # #1769
+                    out["used_unknown"] = out.get("used_unknown", 0) + n_unread
                 costs = [a.get("cost_usd") for a in attempts]
                 native = sum(costs) if costs and all(type(c) in (int, float) and math.isfinite(c) and c >= 0
                                                    for c in costs) else None

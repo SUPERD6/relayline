@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import archive, intake, ledger, memsuggest
+from ccx import archive, intake, jsonfile, ledger, memsuggest
 from ccx.config import Paths
 
 
@@ -108,6 +108,7 @@ def test_failed_replacement_leaves_originals(tmp_path, queue, monkeypatch):
         raise OSError("replace failed")
 
     monkeypatch.setattr(ledger, "replace", fail)
+    monkeypatch.setattr(jsonfile, "replace", fail)
     with pytest.raises(OSError, match="replace failed"):
         memsuggest.add(p, [{"text": "new preference"}])
     ok, message = archive.dsh_mark("new", True)

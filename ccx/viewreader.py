@@ -177,6 +177,19 @@ class Reader:
             return [*t["state"]["rows"], row]
         return t["state"]["rows"]
 
+    def ledger_rows(self) -> list[dict]:
+        """Every ledger row: `records` over the ledger; while (#1679) rows kept in side files are not merged yet (rare,
+        and only until the next ledger write), the whole ledger is read again with those rows where they were written:
+        a reader that takes the last verdict as the answer must not see an older one last."""
+        if ledger.side_stamp(self.p):
+            try:
+                f, rows, self.skipped[f] = ledger.rows_with_side(self.p)
+                self.shut.discard(f)
+                return rows
+            except OSError:
+                pass                    # it cannot be opened: said below, with what was read before
+        return self.records(self.p.ledger, ledger.read_row)
+
     def cfg(self) -> dict:
         snapshot = current_snapshot(self.p)
         return snapshot if snapshot is not None else self.every("cfg", 30, lambda: load_config(self.p))

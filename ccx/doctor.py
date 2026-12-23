@@ -495,6 +495,12 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         unreadable = 0
     if unreadable:
         add("ledger", "WARN", f"unreadable lines: {unreadable} (left unchanged)")
+    side = len(ledger.side_stamp(p))           # #1679: rows kept aside while ledger.lock could not be had
+    if side:
+        add("ledger side files", "WARN",
+            f"{side} row(s) in {ledger.side_dir(p)} not merged into the ledger yet (ccx reads them already); the next "
+            f"ledger write merges them" + ("" if not (p.state / "ledger.lock").is_dir()
+                                            else f"; {p.state / 'ledger.lock'} is a folder: remove it, or they never are"))
     add("worktree location", *worktree_row(p))
     try:                                   # a broken layout.toml: keep the table, skip the rows that read it
         lay = p.layout

@@ -747,7 +747,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
-     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price. `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
+     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price, and `unknown_attempts` (when there are any) says how many attempts' tokens could not all be read and are missing from it (#1769). `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
@@ -1224,7 +1224,10 @@ attempt keeps what its stream surely shows (input and cache counts; output 0) as
 same, #1564). Spending caps (`--max-usd`, the queue's budget) count that lower bound and never stop a run because a
 cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known part only. A failure the CLI itself explained
 (an API 400 at once) spent nothing, as before (#818, #1214; ledger rows count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
-unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`), a process killed
+unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`). An attempt whose usage could not be read
+(a CLI's new release names a field in a way ccx does not know, a killed attempt without a transcript) is never shown as 0 tokens or
+$0 (#1564): the receipt's `tokens` are `null` (or the known part) with `usage_unread` beside them and `recap` says `cost=unknown` or `cost=~$0.0026 + unknown`; `ccx stats` leaves it
+out of the averages and counts it in `usage_unread_runs`; `ccx report` makes up no saving and `ccx trial` no comparison from a run of unknown cost; the page says "usage not read". A process killed
 hard may not have flushed the transcript's last rows (that message is then missing from the count), the Claude Code versions checked are 2.1.308 to 2.1.316, and the
 real output of a long Haiku request was never checked against a retained transcript (none was kept).
 

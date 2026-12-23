@@ -111,9 +111,14 @@ class TestCliCostSuffix(unittest.TestCase):
         self.assertIn("cost=~$0.1043 (cli $0.5215)", delegate.recap(self.rec((0.1043, 0.5215)), {}))
 
     def test_nothing_is_appended_when_they_show_the_same_or_the_cli_reported_none(self):
-        for pairs in (((0.52151, 0.52153),), ((0.5, None),), ((None, 0.5),), ()):
+        for pairs in (((0.52151, 0.52153),), ((0.5, None),), ()):
             line = delegate.recap(self.rec(*pairs), {})
             self.assertNotIn("(cli", line, pairs)
+
+    def test_the_cli_figure_is_kept_when_ccx_has_no_estimate(self):
+        rec = {"run_id": "r", "ok": True, "kind": "ok",
+               "attempts": [{"started_at": "t", "ae_usd": None, "cost_usd": 0.5, "usage": {}}]}
+        self.assertIn("cost=unknown (cli $0.5000)", delegate.recap(rec, {}))
 
     def test_codex_reports_no_dollar_figure_so_nothing_is_appended(self):
         oc = parse_codex(stream({"type": "turn.completed",

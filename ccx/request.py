@@ -65,6 +65,7 @@ class Request:
     chain_tokens: int = 0           # as chain_usd, in tokens
     chain_cache_reads: int = 0      # how many of those were cache reads (for the receipt)
     chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
+    chain_unread: int = 0           # #1769: those (and reviews) whose tokens are not all in chain_tokens
     git_config_before: dict | None = field(default=None, repr=False)     # #1656: before the first run (gitconfig.State)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript

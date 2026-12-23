@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 
-from .assessment import assess
+from .assessment import assess, review_shown
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
@@ -195,8 +195,7 @@ def receipt_headline(res: dict) -> str:
         return "UNVERIFIED"
     checked = (check.get("passed") is True and not any(check.get(k) for k in
                ("weak", "status", "note", "basis_changed", "covers_unknown")))
-    reviewed = (review.get("verdict") == "pass" and review.get("independent") is not False   # #1315: same vendor
-                and not any(review.get(k) for k in ("error", "downgraded", "edited_tests")))
+    reviewed = review_shown(review) == "pass" and not review.get("edited_tests")      # #1315: not the same vendor's
     if a is not None:
         checked, reviewed = checked and a.get("check") == "passed", reviewed and a.get("review") == "passed"
     if status != "done" or not (checked or reviewed):
@@ -276,7 +275,7 @@ def line(res: dict) -> dict:
         # "skipped" (#427): the review was skipped as clean, and why
         out["review"] = {k: res["review"][k] for k in ("verdict", "by", "skipped", "passed_over") if res["review"].get(k)}
         if res["review"].get("independent") is False:      # #1315: a same-vendor review is not a cross-vendor one
-            out["review"].update(independent=False, note=res["review"].get("note"))
+            out["review"].update({k: v for k, v in res["review"].items() if k in ("independent", "note")})
     if (res.get("route") or {}).get("role_effort_reason") or (res.get("route") or {}).get("self_first"):
         out["route"] = res["route"]
     notes = receipt_notes(res)

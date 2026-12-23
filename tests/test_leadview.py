@@ -212,7 +212,7 @@ class TestReceiptHonesty(Env):
         self.init_repo()
         config = self.hub / "ccx" / "tiers.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('[review.by]\ncodex="invalid-rung"\n', encoding="utf-8")
+        config.write_text('[review]\nmax_diff_chars="invalid"\n', encoding="utf-8")
         out = self.run_json("run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
                             "--review", "on", "--check", "python -c pass", "change x to 2",
                             env={"FAKE_WRITE": "a.py=x = 2\n"})

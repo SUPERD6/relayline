@@ -6,11 +6,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap
-from .assessment import assess, exit_ok
+from .assessment import assess, exit_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
+from .metering import cost_words
 from .stop import stop_check_state, stopped_hint
 from .workspace import worktree_repo
 
@@ -33,6 +34,8 @@ UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt
                  "for the ${known:.4f} known part only / "
                  "{n} 次尝试的费用未知（用了 token，或跑过但没读到用量，且没算出价格），上限只按已知的 ${known:.4f} 计算")
 KEY_UNPRICED = "max_usd_unpriced"
+UNREAD_NOTE = ("the usage of {n} attempt(s) could not be read (all of it, or a part): unknown, not 0 / "
+               "{n} 次尝试的用量没读到（全部或一部分）：是未知，不是 0")
 
 
 def _spent(record: dict) -> float:
@@ -67,6 +70,19 @@ def _unknown(record: dict) -> int:
             + int((record.get("review") or {}).get("usd_unknown") or 0))
 
 
+def _unread(record: dict) -> int:
+    """#1564: this run's attempts whose tokens are not all known (metering.usage_unread)."""
+    return sum(1 for a in ledger.attempts_of(record) if ledger.usage_unread(a))
+
+
+def cost_text(record: dict, res: dict) -> str:
+    """What the run (after a fix round: the whole chain) cost, as the recap says it: "~$0.0026", "~$0.0026 + unknown"
+    when only a part is known, "unknown" when none is (#1564: never "$0.0000" for that)."""
+    usd, cc = _usd(record, res), record.get("cost_chain") or {}
+    unknown = cc.get("cost_unknown_runs") if cc.get("ae_usd") is not None else _unknown(record)
+    return cost_words(usd, unknown, "~")
+
+
 def unpriced_cap(record: dict) -> dict | None:
     """#1060: a cap was set (`record["max_usd_cap"]`) and some attempts have no price (counted as 0 by `_spent`): the
     run goes on as before, but the receipt says the cap holds for the known part only. `known_usd` is the number the
@@ -90,8 +106,8 @@ def stop_note(record: dict) -> str:
             or not (record.get("ok") or record.get("kind") == "review_issues")):
         return ""
     rid = record["run_id"]
-    verdict = (record.get("review") or {}).get("verdict")
-    if verdict in (None, "not-run", "skipped"):
+    verdict = review_word(record.get("review"))
+    if verdict in ("none", "not-run", "skipped"):
         skipped = "no independent review, no fix round"
     elif record.get("kind") == "review_issues":
         skipped = f"the review had already said {verdict}; its issues were not sent to a fix round"
@@ -106,7 +122,6 @@ REVIEW_FAILED_HINT = ("an independent review still finds problems after one fix 
                       "yourself: check each [must] item against the diff, fix the real ones yourself and drop the wrong "
                       "ones, then give your verdict (`ccx verify {run_id} --ok 1|0`). Another round (`ccx resume {run_id} \"...\"`) costs a run: "
                       "only when the person asks for it")
-NOT_INDEPENDENT = " (not independent: counts as not reviewed)"
 NO_CHANGES_NOTE = "ran on unchanged tree"
 
 
@@ -135,7 +150,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small."""
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
-    tok = ledger.sum_usage(atts)
+    tok, unread = ledger.sum_usage(atts), _unread(record)
+    if unread and not any(tok.values()):
+        tok = dict.fromkeys(tok)                 # #1564: nothing is known of it: null, not 0
     last = (atts or [{}])[-1]
     identity = ledger.interrupted_identity(record, last)
     if identity is not None:
@@ -161,6 +178,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         "open_questions": r.get("open_questions", []),
         "next_step": r.get("next_step", ""),
         "tokens": tok,
+        **({"usage_unread": {"attempts": unread, "note": UNREAD_NOTE.format(n=unread)}} if unread else {}),
     }
     for key in ("requested_agent", "requested_model"):
         if key in record:
@@ -290,8 +308,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
                                             "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
-        if rv.get("independent") is False and rv.get("note"):     # #1315: not a cross-vendor review, and why
-            out["review"].update(independent=False, note=rv.get("note"))
+        if rv.get("independent") is False:     # #1315: not a cross-vendor review, and why
+            out["review"].update(independent=False, **({"note": rv["note"]} if rv.get("note") else {}))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
                                                or rv.get("error") == "no reviewer from another vendor installed"):
             note = "no independent review was completed. Check this change yourself."
@@ -389,6 +407,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
                            {"usd": _spent(record), **({} if record.get("pipeline") else _tokens(record))}.items()}
+        n = (before.get("unknown_attempts") or 0) + unread + int((record.get("review") or {}).get("used_unknown") or 0)
+        if n and not record.get("pipeline"):      # #1769: the tokens above are then a part, and the cap holds for that
+            out["cap_used"]["unknown_attempts"] = n
     unpriced = unpriced_cap(record)
     if unpriced:                                  # #1060: the cap cannot fully hold; nothing is stopped because of it
         out[KEY_UNPRICED] = unpriced
@@ -467,23 +488,17 @@ def _fix_progress(record: dict) -> str:
 
 def _cli_cost_suffix(record: dict) -> str:
     """` (cli $0.5215)` when the CLI reported its own `total_cost_usd` (`cost_usd`) and it shows differently from ccx's
-    estimate (`ae_usd`) over the attempts that have both (#759); "" when they show the same, or no CLI figure exists
+    estimate (`ae_usd`) over the attempts that have it (#759), also when ccx could not estimate one (#1564); "" when they show the same, or no CLI figure exists
     (Codex and DeepSeek print none; a run through a provider keeps it empty). After a fix round the chain total has
     no matching CLI sum, so nothing is added."""
     if (record.get("cost_chain") or {}).get("ae_usd") is not None:
         return ""
     est = cli = 0.0
     for a in ledger.attempts_of(record):
-        if a.get("ae_usd") is not None and a.get("cost_usd") is not None:
-            est += float(a["ae_usd"])
+        if a.get("cost_usd") is not None:
+            est += float(a.get("ae_usd") or 0)
             cli += float(a["cost_usd"])
     return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
-
-
-def review_word(review: dict | None) -> str:
-    """The review's verdict in one word, for what is read first; a pass that is not independent says so there (#1796)."""
-    said = (review or {}).get("verdict") or "none"
-    return said + NOT_INDEPENDENT if said == "pass" and review.get("independent") is False else said
 
 
 def recap(record: dict, res: dict) -> str:
@@ -499,11 +514,8 @@ def recap(record: dict, res: dict) -> str:
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
-    review = review_word(res.get("review"))
-    usd = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
+    review = review_word(record.get("review"))
     cc = record.get("cost_chain") or {}
-    if cc.get("ae_usd") is not None:              # after a fix round: what the whole chain cost
-        usd = cc["ae_usd"]
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""
     notes = receipt_notes(res)
     if record.get("first_review") and review == "unclear":
@@ -517,7 +529,7 @@ def recap(record: dict, res: dict) -> str:
         notes.append(f"--max-usd: {res[KEY_UNPRICED]['unknown_attempts']} attempt(s) cost unknown, cap counts the "
                      f"known ${res[KEY_UNPRICED]['known_usd']:.4f} only")
     return (f"ccx run {record['run_id']}: status={receipt_status(receipt)} {receipt_outcome(receipt)} "
-            f"check={check} review={review}{lead} cost=~${usd:.4f}{_cli_cost_suffix(record)}"
+            f"check={check} review={review}{lead} cost={cost_text(record, res)}{_cli_cost_suffix(record)}"
             + (f" ({len(cc['runs'])} runs + {cc.get('reviews', 0)} reviews)" if cc.get("ae_usd") is not None else "")
             + ("; " + "; ".join(notes) if notes else "")
             + f"; next: {_next(record)}")
@@ -566,7 +578,7 @@ def human_summary(record: dict, res: dict) -> list[str]:
             " its check is not independent: every test it ran was written or changed by the sub-agent")
     if notes:
         head += "; " + "; ".join(notes)
-    cost = f"Cost: ~${_usd(record, res):.4f} on {res.get('agent')} {res.get('model')}"
+    cost = f"Cost: {cost_text(record, res)} on {res.get('agent')} {res.get('model')}"
     if res.get("escalated"):
         cost += f" (escalated {res['escalated']})"
     if res.get(KEY_UNPRICED):                     # #1060: same cue as the preview's `Cap:` line

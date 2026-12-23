@@ -2,7 +2,7 @@
 Codex release that renames or moves a field is fixed here; the readers ask this module.
 
 Where they come from, one JSON object a line: `codex exec --json` prints `turn.completed` (usage) and `turn.failed`;
-the session files (rollout-*.jsonl) hold `turn_context` (model), `token_usage_record` (one request) and `token_count`
+the session files (rollout-*.jsonl) hold `turn_context` (model, folder), `token_usage_record` (one request) and `token_count`
 (info.total_token_usage: the session's running total; info.last_token_usage: the last request; rate_limits).
 
 Usage is returned as {"input", "cached", "output"}, the cached part inside input, as Codex counts it. None = nothing was

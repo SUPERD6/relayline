@@ -1200,7 +1200,8 @@ class Jobs:
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .receipt import compact, review_word
+        from .assessment import review_word
+        from .receipt import compact
         state = self._state(rec, running)
         if running:
             began = self._rounds(rec)[0].get("ts")
@@ -1237,15 +1238,17 @@ class Jobs:
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
-            "review": review_word(res.get("review")), "reviewed_by": review.get("by"),
+            "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
+            "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
-            "usd": round(self._usd(rec), 4), "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
+            "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
+            "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cost_cap": _cap(res), "views": self._views(rec)})
 
     def _files(self, rec: dict) -> tuple[list[str], str | None]:
@@ -1302,7 +1305,7 @@ class Jobs:
         return (rec.get("max_usd_chain") or [0, 0])[1] + _unknown(rec) or None
 
     def _part(self, rid: str, rec: dict, part: str):
-        from .receipt import review_word
+        from .assessment import review_word
         from .transcript import redact
         if part == "review":
             text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(

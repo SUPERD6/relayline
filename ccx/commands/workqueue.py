@@ -67,7 +67,7 @@ def cmd_q(a) -> int:
         else:
             gate = bool(getattr(a, "gate", False))
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
-                   "spent_usd": wq.spent(q), "budget_usd": q["budget_usd"]}
+                   "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
                 out["held"] = questions
             held = runner(root)
@@ -97,13 +97,15 @@ def cmd_q(a) -> int:
         for decision in known.values():
             if decision.error:
                 raise ValueError(decision.error)
-        loose = []
+        loose, skipped = [], {}
         for i in ids:
             it = q["items"][i]
             fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
-            _record_done(p, root, it, known.get(i), notes[i], fields)
+            why = _record_done(p, root, it, known.get(i), notes[i], fields)
+            if why:
+                skipped[i] = why
         out = finish_done(root, ids, loose)
-        _out(out)
+        _out({**out, "learn_skipped": skipped} if skipped and isinstance(out, dict) else out)
     elif a.q_cmd == "accept":
         if not a.ids and not a.all_ready:
             raise ValueError("name the pieces to accept (`ccx q accept q1 q2`) or give --all-ready")
@@ -164,8 +166,9 @@ def _refused_batch(a, root, refusal, bg):
     return 0
 
 
-def _record_done(p, root, it, decision, note, fields):
-    """Never redirect a manual verdict if a resume appeared or disappeared while we were looking."""
+def _record_done(p, root, it, decision, note, fields) -> str | None:
+    """Never redirect a manual verdict if a resume appeared or disappeared while we were looking. The verdict's
+    learn_skipped, if any (#1526: written, learning pending)."""
     i = it["id"]
     with wq.decision_lock(p, root, decision.ids if decision else ()) as check:
         q = wq.load(root)
@@ -174,9 +177,11 @@ def _record_done(p, root, it, decision, note, fields):
         if current != decision or q["items"].get(i) != it:
             raise ValueError(f"the queue item, run or verdict for {i} changed. Check it and retry.")
         check()
+        skipped = None
         if decision:
-            verdicts.verify_locked(p, decision.target, fields["verdict"], note, "")
+            skipped = verdicts.verify_locked(p, decision.target, fields["verdict"], note, "").get("learn_skipped")
         wq._append_many(root, [{"ev": "update", "id": i, **fields}], check)
+    return skipped
 
 
 def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
@@ -257,7 +262,10 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += " earlier unfinished branches: " + ", ".join(previous[i])
         title = str(it.get("title") or "")
         lines.append(row + (f"  {title[:30]}{'...' if len(title) > 30 else ''}" if title else ""))
-    tail = [f"spent ${wq.spent(q):.3f}" + (f" of ${q['budget_usd']}" if q["budget_usd"] is not None else "")]
+    spent = f"${wq.spent(q):.3f}"
+    if wq.cost_open(q):                 # not $0.000 for a cost nobody knows (#1564)
+        spent = f"{spent} + unknown" if wq.spent(q) else "unknown"
+    tail = [f"spent {spent}" + (f" of ${q['budget_usd']}" if q["budget_usd"] is not None else "")]
     ready = [x["id"] for x in wq.ready(q, gate)]
     if ready:
         tail.insert(0, "ready " + ",".join(ready))
@@ -748,7 +756,7 @@ def _holds(p, batch) -> Holds:
 def _budget_stop(q, batch):
     limit = _limit(q, batch)
     if limit is not None and wq.spent(q) >= float(limit):
-        return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": limit,
+        return {"stopped": "budget reached", "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": limit,
                 "ask": "approve a new batch with a sufficient budget" if batch else
                        "raise it with `ccx q budget <usd>` if the rest is worth it"}
     return None
@@ -1125,7 +1133,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     wq.propagate(root)
     q = wq.judged(paths(), wq.load(root))
     out = {"results": done, "open": [i for i in q["order"] if q["items"][i]["status"] not in wq.TERMINAL],
-           "spent_usd": wq.spent(q), "tree": wq.tree(q)}
+           "spent_usd": wq.spent(q), **wq.spent_unknown(q), "tree": wq.tree(q)}
     questions = decisions.held(q)
     if questions:
         out["held"] = questions

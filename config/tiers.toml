@@ -617,6 +617,8 @@ cache_ttl = ""
 # 找不到独立候选时，普通审查用参与厂商的 T1 档新开只读会话（#1315；T1 不在名单里时同样改用名单里的），结果标 independent=false。
 # 七核心 A/B（PR #30）里按数据选成了 sonnet medium，一次的花费是被审的活的 20–40 倍，通过率没提高。
 # 想固定某家的审查者就在这里写，例如 by = { codex = "claude:haiku:low" }（写了的排在最前）。
+# 只认 ccx 能叫来审查的工具：codex、claude、gemini、dsh、antigravity，写全“工具:型号:强度”；[providers.*] 里的能接活，还不能审查。
+# 写错的、没装的、和干活的同一家的不会去叫，照样换下一个审，并在回执的 review.passed_over 和一行提醒里说明（下面 also 里自己写的也一样，#1791）。
 by = {}
 # 审查没能完成（2026-10-24 实测：haiku 两次因输出太长、结构化输出重试用完而失败）时，换下一个另一家的模型再审一次
 also = ["claude:sonnet:medium", "codex:gpt-6-luna:high"]

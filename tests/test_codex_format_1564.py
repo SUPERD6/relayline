@@ -238,6 +238,7 @@ def test_older_logs_with_per_request_numbers_only_still_count():
 def test_a_turn_folder_that_cannot_be_read_is_none():
     from ccx.agents import codex_log
     assert codex_log.turn_folder({"type": "turn_context", "payload": {"cwd": "/w"}}) == "/w"
+    assert codex_log.turn_folder({"type": "turn_context", "payload": {"cwd": ""}}) == ""      # named, though empty
     for entry in ({"type": "turn_context", "payload": {"cwd": ["/w"]}}, {"type": "turn_context", "payload": {}},
                   {"type": "turn_context", "payload": None}, {"type": "turn_context"},
                   {"type": "session_meta", "payload": {"cwd": "/w"}}):

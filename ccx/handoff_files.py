@@ -3,9 +3,10 @@ items, which headings come first, and the line to paste for its reader. ccx/proj
 ccx/handoff_items.py compares their items."""
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
+
+from . import tailread
 
 _HEAD = re.compile(r"<!-- ccx:handoff from=(\S+) to=(\S+) ts=(\S+) -->")
 # sections a new lead needs to start; finished "- [x]" items are left out
@@ -27,11 +28,15 @@ def _order(f: Path) -> tuple[str, int]:
     return m.group(1), int(m.group(2) or 1)
 
 
-def _seen(root: Path) -> dict:
-    f = root / ".ccx" / "handoff.seen.json"
+def _seen(root: Path, strict: bool = False) -> dict:
+    """What each tool was shown: {tool: [file names]}. A damaged file, or one that cannot be read now, counts as nothing
+    shown (said again, never lost). `strict`, for writing it back: raise on the latter, whose content is still good (a
+    damaged one is kept beside the new one, tailread.save_json)."""
     try:
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except json.JSONDecodeError:
+        return tailread.read_json(root / ".ccx" / "handoff.seen.json")
+    except OSError:
+        if strict:
+            raise
         return {}
 
 

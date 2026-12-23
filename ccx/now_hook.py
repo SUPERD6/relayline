@@ -184,7 +184,7 @@ def append(parts, p, agent, data, *, start=False, slim=False, peek=False):
     lock = None
     try:
         from . import now, oslock
-        from .relay_state import atomic_json
+        from .jsonfile import atomic_json
         cwd = Path(data.get("cwd") or Path.cwd())
         reader, path = _reader(p, agent, data, cwd)
         if not start and not path:

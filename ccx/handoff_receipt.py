@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 from pathlib import Path
 from typing import Callable
 
-from . import agents, gitpaths, handoff_items, memory, project, relay_state, wake, workspace
+from . import agents, gitpaths, handoff_items, jsonfile, memory, project, wake, workspace
 from .board import MARK
 from .config import Paths
 from .handoff_receipt_store import STORE_NAME, _ensure_safe_paths, _load_store, _locked, _save_store
@@ -224,7 +225,7 @@ def deliver(
         hpath = Path(out["handoff"])
         rel = hpath.relative_to(root).as_posix()
         hid = explicit_id or hpath.stem
-        now = relay_state.utc_now()
+        now = jsonfile.utc_now()
         is_receipt_doc = bool(RECEIPT_MARKER_RE.search(text or ""))
         kind = "receipt" if is_receipt_doc else "handoff"
 
@@ -295,7 +296,7 @@ def _adopt_from_history(root: Path, hid: str) -> dict | None:
     if not m:
         return None
     kind = "receipt" if RECEIPT_MARKER_RE.search(doc) else "handoff"
-    now = relay_state.utc_now()
+    now = jsonfile.utc_now()
     return {
         "handoff_id": hid,
         "file": hpath.relative_to(root).as_posix(),
@@ -366,12 +367,15 @@ def _write_receipt_file(root: Path, *, by: str, to: str, body: str, ref_id: str,
     rel = own.relative_to(root).as_posix()
     pp = project.ProjectPaths(root)
     if pp.memory_index.exists():
-        memory.add(
-            pp,
-            memory.defang(f"Handoff receipt {by} -> {to} ({state}, ref={ref_id}, transfer_lead=false; full: {rel})"),
-            by,
-            "handoff_receipt",
-        )
+        try:
+            memory.add(
+                pp,
+                memory.defang(f"Handoff receipt {by} -> {to} ({state}, ref={ref_id}, transfer_lead=false; full: {rel})"),
+                by,
+                "handoff_receipt",
+            )
+        except memory.Busy as e:    # #1526: the receipt file is written and tracked; only its journal line is missing
+            print(f"ccx: receipt journal line not written ({e}); the receipt is in {rel}", file=sys.stderr)
     return own, len(doc)
 
 
@@ -495,7 +499,7 @@ def acknowledge(
                     out["receipt_file_missing"] = True
             return out
 
-        now = relay_state.utc_now()
+        now = jsonfile.utc_now()
         if not same_payload:
             entry["state"] = state
             entry["accepted"] = state == "accepted"

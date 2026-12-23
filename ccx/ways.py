@@ -497,10 +497,12 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))
             v = (review.verdict(acc.get("result")) if acc.get("ok") else
                  {"verdict": "not-run", "issues": [], **({"error": failed[0]} if failed else {})})
-            out["acceptance"] = {**v, "by": roles["planner"], "round": rnd}
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
-            build["review"] = {**v, "reason": "planner acceptance (plan_build)", "by": roles["planner"],
-                               "run_id": acc.get("run_id"), "usd": round(_usd(acc), 6)}
+            # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
+            build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
+                                                  by=roles["planner"], usd=round(_usd(acc), 6))
+            out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
+                                 **v, "by": roles["planner"], "round": rnd}
             _save_record(p, build)
             if stopped("accept", acc):
                 break

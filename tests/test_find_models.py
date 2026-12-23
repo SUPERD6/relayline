@@ -210,8 +210,8 @@ def test_the_session_start_says_it(monkeypatch, capsys):
     cli.main(["mem", "delta", "--as", "claude", "--peek"])
     assert "codex gpt-7-sol" in capsys.readouterr().out               # a look does not count as told
     order, told, saved = [], newmodels.told, hookbudget.hints
-    monkeypatch.setattr(hookbudget, "hints", lambda parts, *a: (
-        order.append("saved") if "gpt-7-sol" in str(parts) and "saved" not in order else None, saved(parts, *a))[1])
+    monkeypatch.setattr(hookbudget, "hints", lambda parts, *a, **k: (
+        order.append("saved") if "gpt-7-sol" in str(parts) and "saved" not in order else None, saved(parts, *a, **k))[1])
     monkeypatch.setattr(newmodels, "told", lambda p_: order.append("told") or told(p_))
     cli.main(["mem", "delta", "--as", "claude"])
     first = capsys.readouterr().out

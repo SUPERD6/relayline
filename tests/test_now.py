@@ -1439,11 +1439,11 @@ def test_now_hook_unchanged_reader_survives_upkeep(project, hook):
 
 
 def test_now_hook_overlapping_turns_announce_once(project, hook, monkeypatch):
-    from ccx import now_hook, relay_state
+    from ccx import jsonfile, now_hook
     p = paths()
     set_setting(p, "lead.now_inject", "true")
     _codex(project, "abcdef01-private")
-    save = relay_state.atomic_json
+    save = jsonfile.atomic_json
     first, overlapping = [], []
 
     def before_save(*args, **kwargs):
@@ -1451,7 +1451,7 @@ def test_now_hook_overlapping_turns_announce_once(project, hook, monkeypatch):
         overlapping.append(hook("turn"))
         save(*args, **kwargs)
 
-    monkeypatch.setattr(relay_state, "atomic_json", before_save)
+    monkeypatch.setattr(jsonfile, "atomic_json", before_save)
     now_hook.append(first, p, "codex", {"session_id": "reader", "cwd": str(project / "src")})
     assert "codex session abcdef01" in "".join(first)
     assert overlapping == [""] and hook("turn") == ""

@@ -862,7 +862,7 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     def starting() -> str:                              # this conversation's id
         return str(given().get("session_id") or "")
 
-    if _continues(given()):                             # its own earlier turns are its own context
+    if continues(given()):                             # its own earlier turns are its own context
         return ""
     stops, others, late, more = _stops(me, folders, p, deadline, starting)
     if not stops:
@@ -951,7 +951,7 @@ def _applies(me: str | None, cwd: Path, p, skip: bool) -> list[Path]:
     return here if here and _writable(p) else []
 
 
-def _continues(hook: dict | None) -> bool:
+def continues(hook: dict | None) -> bool:
     """The hook's input says the conversation continues (resume, compact): never a notice, nor a late line."""
     return str((hook or {}).get("source") or "") in NOT_NEW
 
@@ -961,7 +961,7 @@ def pending_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict
     `late_line` when the notice applies here, else ''. `hook`: the hook's input, read already by the caller (it can
     be read only once); a continuing conversation gets nothing. Never raises."""
     try:
-        return late_line(me, p, hook) if not _continues(hook) and _applies(me, cwd, p, skip) else ""
+        return late_line(me, p, hook) if not continues(hook) and _applies(me, cwd, p, skip) else ""
     except hookbudget.Exhausted:
         raise
     except Exception as e:  # noqa: BLE001 — never break session start
@@ -991,7 +991,7 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
         _pending = []
         hooktimeout.note("Late", "takeover notice")      # counted in `ccx doctor`, as a step that ran out of time
         try:
-            return "" if _continues(hook) else late_line(me, p, hook)
+            return "" if continues(hook) else late_line(me, p, hook)
         except Exception as e:  # noqa: BLE001
             hooktimeout.note(e, "takeover late line")
             return ""

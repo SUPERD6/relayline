@@ -22,7 +22,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import hooktimeout, tailread
+from . import hooktimeout, oslock, tailread
 from .config import Paths
 from .hooktimeout import say_skipped
 from .logfile import (append_separator, collect_lines, loads_line, log_lines, open_append,  # noqa: F401
@@ -67,32 +67,19 @@ def _cursors(p: Paths) -> Path:
     return p.state / "cursors.json"
 
 
+# #1526: an OS lock (oslock.hold), released by the system when its holder dies (a hook cut off by os._exit too). Its
+# own file name: an older ccx still makes and deletes `memory.lock` after 10 s, and must not delete this one. The file
+# stays; it ends in .lock, so a project's `.ccx/*.lock` ignore line covers it.
+LOCK_NAME = "memory.os.lock"
+LEGACY_NAME = "memory.lock"     # an older ccx's: waited for while young (oslock.hold), never deleted
+Busy = oslock.Busy
+
+
 @contextmanager
 def _lock(p: Paths, timeout: float = 10.0):
-    p.state.mkdir(parents=True, exist_ok=True)
-    lock = p.state / "memory.lock"
-    t0 = time.time()
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except FileExistsError:
-            if time.time() - t0 > timeout:
-                # stale lock (crashed writer) -> take it over
-                try:
-                    lock.unlink()
-                except FileNotFoundError:
-                    pass
-                continue
-            time.sleep(0.05)
-    try:
+    """Hold the memory lock of `p` (the hub's or a project's). Busy after `timeout` seconds (in a hook: far less)."""
+    with oslock.hold(p.state / LOCK_NAME, timeout, "memory", legacy=p.state / LEGACY_NAME):
         yield
-    finally:
-        os.close(fd)
-        try:
-            lock.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def ensure(p: Paths) -> None:
