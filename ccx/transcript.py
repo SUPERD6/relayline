@@ -10,7 +10,8 @@ Formats read (checked against real files, 2026-10-24):
     function_call update_plan / apply_patch, event_msg user_message / agent_message.
   Claude Code projects/<folder>/<session>.jsonl — user / assistant records; tool_use Edit / Write / MultiEdit
     (file_path), TodoWrite (todos), the desktop app's plan tool (…update_plan, items), Bash + tool_result is_error.
-Neither format always carries a plan; the git state is the ground truth and is always included."""
+Neither format always carries a plan; the git state is the ground truth and is included, except for
+`ccx run --carry-on`, whose AI is told to look at it."""
 from __future__ import annotations
 
 import contextlib
@@ -102,6 +103,9 @@ def _append_user(d: dict, raw: str, delegated: bool = False) -> bool:
     return delegated
 
 
+_PATCHED = re.compile(r"\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)")
+
+
 def read_codex(path: Path) -> dict:
     d = {"agent": "codex", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": None, "preference_users": []}
@@ -145,6 +149,8 @@ def read_codex(path: Path) -> dict:
             delegated = _append_user(d, pl.get("message") or "", delegated)
         elif typ == "agent_message" and pl.get("message"):
             d["final"] = pl["message"]
+        elif e.get("type") == "response_item" and typ == "custom_tool_call" and pl.get("name") == "apply_patch":
+            d["files"] += _PATCHED.findall(str(pl.get("input") or ""))
         elif e.get("type") == "response_item" and typ == "function_call":
             try:
                 args = loads_deep_safe(pl.get("arguments") or "{}")
@@ -153,7 +159,7 @@ def read_codex(path: Path) -> dict:
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
                 d["plan"] = [{"step": s.get("step"), "status": s.get("status")} for s in args["plan"]]
             elif pl.get("name") == "apply_patch":
-                d["files"] += re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(args.get("input") or args))
+                d["files"] += _PATCHED.findall(str(args.get("input") or args))
     if not d["users"]:                        # very old format: user turns only as response_item messages
         for line in lines:
             try:

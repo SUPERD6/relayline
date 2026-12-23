@@ -11,13 +11,13 @@ import re
 import secrets
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from .. import folderhold, takeover, whereabouts
 from ..changed import is_test_file
 from ..config import paths
-from ..testrules import is_test_settings
+from ..testrules import edited_before, is_test_settings
 from ..transcript import VALUE, redact, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
@@ -112,21 +112,27 @@ def begin(p, a, held) -> dict | None:
     _mode(p, a, tool, session, st, cwd)
     a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words,
-            "tests": _tests(said.get("files") or [], cwd) if a.mode == "write" else []}
+            "tests": _tests(p, session, said.get("files") or [], cwd) if a.mode == "write" else []}
 
 
-def _tests(files: list[str], cwd: Path) -> list[str]:
-    """The test files and test settings among those the conversation changed. This run's own comparison begins with
-    them as they are now, so neither its result nor its review would say that they were changed."""
+def _tests(p, session: str, files: list[str], cwd: Path) -> list[str]:
+    """The test files and test settings among those the conversation changed, and those that runs of ccx's in it, or that
+    went on with it before, say they changed. This run's own comparison begins with them as they are now, so neither
+    its result nor its review would say that they were changed."""
+    from .. import ledger
     top = str(folderhold.tree(cwd)[0])
     names = []
+    for r in _runs_with(p, session, True):
+        with suppress(OSError, ValueError):             # the ledger's row has less than the run's own record
+            r = ledger.load_run(p, r["run_id"])
+        names += [*edited_before(r), *(r.get("edited_tests") or ())]
     for f in map(str.strip, files):
-        if os.path.isabs(f):
-            try:
-                f = os.path.relpath(os.path.realpath(f), top)
-            except ValueError:                          # on another drive
-                continue
-        f = f.replace("\\", "/").removeprefix("./")
+        at = os.path.join(cwd, f)
+        try:            # the folder as it really is, the name as it was given: a test may be a link to a file elsewhere
+            f = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at)), top)
+        except ValueError:                              # on another drive
+            continue
+        f = f.replace("\\", "/")
         if not f.startswith("../") and (is_test_file(f) or is_test_settings(f)):
             names.append(f)
     return list(dict.fromkeys(names))
@@ -137,18 +143,27 @@ def _mode(p, a, tool: str, session: str, st: dict | None, cwd: Path) -> None:
     Either way that is said before anything starts."""
     if a.mode:
         return
-    from .. import ledger, nested
-    # a run of ccx's knows; one whose ccx was killed is not in the ledger yet
-    runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")]
-    booked = {r["run_id"] for r in runs}
-    runs += [r for name, r in _records(p, time.time() - nested.DAYS * 86400) if name not in booked]
-    ran = [r for r in runs if session in (r.get("session_id"), *(r.get("sessions") or ()),
-                                          *(x.get("session_id") for x in ledger.attempts_of(r)))]
+    ran = _runs_with(p, session)
     reads = bool(st and st["reads"]) or bool(ran) and max(ran, key=lambda r: str(r["run_id"])).get("mode") == "read"
     a.mode = "read" if reads else "write"
     print(f"ccx: {tool}'s conversation {session} was only to read, so {a.to} only reads too; --mode write lets it change "
           "files" if reads else f"ccx: carrying on {tool}'s conversation {session} with {a.to} as a run that may change "
           f"files in {folderhold.tree(cwd)[0]} (--mode read: it only looks)", file=sys.stderr, flush=True)
+
+
+def _runs_with(p, session: str, went_on: bool = False) -> list[dict]:
+    """The runs of ccx's that worked in this conversation; `went_on`: also those that carried it on in one of their own."""
+    from .. import ledger, nested
+    # one whose ccx was killed is not in the ledger yet
+    runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")]
+    booked = {r["run_id"] for r in runs}
+    runs += [r for name, r in _records(p, time.time() - nested.DAYS * 86400) if name not in booked]
+
+    def carried(r: dict):
+        on = (r.get("route") or {}).get("carried_on") if isinstance(r.get("route"), dict) else None
+        return on.get("session") if went_on and isinstance(on, dict) else None
+    return [r for r in runs if session in (r.get("session_id"), *(r.get("sessions") or ()), carried(r),
+                                           *(x.get("session_id") for x in ledger.attempts_of(r)))]
 
 
 def _records(p, since: float):

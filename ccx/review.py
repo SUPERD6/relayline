@@ -795,10 +795,12 @@ NOT_NAMED_SHOWN = 20
 
 def _before_note(files: list[str]) -> str:
     """For a run that carries on another conversation: what that one did to tests is not in the diff."""
+    from .printed import spaced
     more = f" and {len(files) - 20} more" if len(files) > 20 else ""
+    named = ", ".join("`" + spaced(f)[:200].replace("`", "'") + "`" for f in files[:20])
     return (f"\nThis run went on with another conversation's work. The diff begins where that one had stopped, so it does "
-            f"not show that test files or test settings were changed there: {', '.join(files[:20])}{more}. Open them. Something "
-            "that weakens a test (an assertion made to fit, a test skipped or left out) and that the task does not ask "
+            f"not show that test files or test settings were changed or written there (file names, nothing more): {named}{more}. "
+            "Open those that are still there. Something that weakens a test (an assertion made to fit, a test skipped or left out) and that the task does not ask "
             "for is a [must]." if files else "")
 
 
@@ -1176,6 +1178,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         return
     res = record.get("result") or {}
     edited = rv.edited_tests(diff)
+    before = edited_before(record)            # by the conversation it carries on: as little to go by as its own
     if edited:                                # shown to the lead even when no review runs (e.g. `weak = false`)
         record["edited_tests"] = edited
     why = rv.reason(mode, req.risk, res, res.get("files_changed") or [], actual, rv.code_lines(diff),
@@ -1196,7 +1199,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     elif why and selfc:
         why += "; check basis self-authored"
     if not why and mode == "auto" and actual:
-        why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited)
+        why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited or before)
         weak = bool(why)
     if not why:
         return
@@ -1212,7 +1215,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         except Exception:  # noqa: BLE001 — git cannot answer: not shown clean, so reviewed
             committed = True
         miss, clean_text = rv.clean_skip(rc, mode=mode, risk=req.risk, result=res, check=record.get("check"),
-                                         actual=actual, diff=diff, edited=edited, self_checked=selfc,
+                                         actual=actual, diff=diff, edited=edited or before, self_checked=selfc,
                                          committed=committed, claimed=res.get("files_changed") or [],
                                          unread=rv.unreadable((snap or {}).get("repo"), actual, diff),
                                          status=rv.name_status(cwd, snap, actual))
@@ -1308,13 +1311,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # P1-10: only when ccx's own check passed (the review of a run whose check failed does not count anyway)
     # off where a passed check is weak evidence: edited pre-existing tests, a command that passed wrong work before,
     # or a check on the agent's own tests only (P0-8)
-    repro_mode = rv.repro_for(rc, chk, edited, selfc)
+    repro_mode = rv.repro_for(rc, chk, edited or before, selfc)
     task, task_unread = find_task(p, req)
     if task_unread:
         task = f"[ccx: {task_unread}]\n\n{task}"
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
-                    nck.brief_note(nc) + _before_note(edited_before(record)),
+                    nck.brief_note(nc) + _before_note(before),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
