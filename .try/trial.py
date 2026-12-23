@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -113,23 +114,25 @@ def ask_key() -> str:
     return key
 
 
-def balance() -> str:
-    """What is left on the account, "" with a word on why when DeepSeek does not take the key."""
+class Stay(urllib.request.HTTPRedirectHandler):
+    """The key goes to DeepSeek only: an answer that sends us elsewhere is an error."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def balance() -> tuple[str, str]:
+    """(what is left on the account, why it is not known or the key cannot be used)."""
     ask = urllib.request.Request(BALANCE, headers={"Authorization": f"Bearer {KEY}", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(ask, timeout=30) as f:
+        with urllib.request.build_opener(Stay).open(ask, timeout=30) as f:
             got = json.load(f)
+        left = "，".join(f"{x.get('total_balance')} {x.get('currency')}" for x in got.get("balance_infos") or [])
+        return left or "没写数字", "" if got.get("is_available") else "账户余额不够"
     except urllib.error.HTTPError as e:
-        say("DeepSeek 不认这个密钥，没有开始。" if e.code == 401 else f"DeepSeek 回了错误 {e.code}，没有开始。")
-        return ""
-    except (OSError, ValueError) as e:
-        say("连不上 DeepSeek，没有开始：", type(e).__name__)
-        return ""
-    left = "，".join(f"{x.get('total_balance')} {x.get('currency')}" for x in got.get("balance_infos") or [])
-    if not got.get("is_available"):
-        say("账户余额不够，没有开始：", left)
-        return ""
-    return left or "未知"
+        return "", "DeepSeek 不认这个密钥" if e.code == 401 else f"DeepSeek 回了错误 {e.code}"
+    except Exception as e:  # noqa: BLE001 — whatever it is, it must not stop the search for the key after the trial
+        return "", f"没查到（{type(e).__name__}）"
 
 
 def say(*what) -> None:
@@ -138,24 +141,35 @@ def say(*what) -> None:
 
 
 def wipe(root: Path) -> None:
-    """Look for the key in what the trial left behind, and take it out."""
-    kept = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-    found = looked = 0
-    for top in (root, *(d for d in (kept.iterdir() if kept.is_dir() else ()) if root.name in d.name)):
-        for f in top.rglob("*"):
-            try:
-                if not f.is_file():
-                    continue
+    """Look for the key in what the trial left behind and take it out; say so when that could not be done."""
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    tops, looked, wiped, left, unread = [root], 0, 0, [], []
+    for where in (claude / "projects", claude / "ccx-archive", *Path(tempfile.gettempdir()).glob("claude*")):
+        for d, dirs, _ in os.walk(where):
+            tops += [Path(d) / x for x in dirs if root.name in x]
+            dirs[:] = [x for x in dirs if root.name not in x]
+    for top in tops:
+        for d, _, files in os.walk(top, onerror=lambda e: unread.append(str(e.filename))):
+            for f in (Path(d) / x for x in files):
                 looked += 1
-                data = f.read_bytes()
-                if KEY.encode() in data:
-                    found += 1
+                try:
+                    data = f.read_bytes()
+                except OSError:
+                    unread.append(str(f))
+                    continue
+                if KEY.encode() not in data:
+                    continue
+                try:
                     f.chmod(0o600)
                     f.write_bytes(data.replace(KEY.encode(), b"[key]"))
-            except OSError as e:
-                say("  这个文件没查成：", f, e)
-    say(f"查了 {looked} 个文件，" + (f"有 {found} 个里面有密钥，已经抹掉。建议去 DeepSeek 网站换一个新密钥。" if found
-                               else "都没有密钥。"))
+                    wiped += 1
+                except OSError:
+                    left.append(str(f))
+    say(f"找了 {looked} 个文件：" + ("都没有密钥。" if not (wiped or left or unread) else ""))
+    if wiped:
+        say(f"  有 {wiped} 个里面有密钥，已经抹掉。建议去 DeepSeek 网站换一个新密钥。")
+    if left or unread:
+        say("  没查干净，请去 DeepSeek 网站换一个新密钥。", f"有密钥但没抹掉的：{left or '没有'}；没读成的：{unread or '没有'}")
 
 
 def project(root: Path, name: str, files: dict) -> Path:
@@ -177,17 +191,32 @@ def brief(root: Path, text: str) -> str:
 
 def ccx(hub: Path, cwd: Path, *args: str) -> tuple[dict, float]:
     t = time.monotonic()
-    # ccx ends each start itself after 600 s; this is only for a ccx that hangs: it is what watches the cap
-    p = subprocess.run([*CCX, *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       env={**os.environ, "CCX_HUB": str(hub), "DEEPSEEK_API_KEY": KEY}, timeout=3600)
-    p.stdout, p.stderr = (x.replace(KEY, "[密钥]") for x in (p.stdout, p.stderr))
-    told = "\n    ".join(x for x in p.stderr.splitlines() if x.strip() and not x.startswith("ccx: tip"))
+    env = {**os.environ, "CCX_HUB": str(hub), "DEEPSEEK_API_KEY": KEY}
+    p = subprocess.Popen([*CCX, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                         errors="replace", env=env)
+    try:
+        # ccx ends each start itself after 600 s; this is only for a ccx that hangs: it is what watches the cap
+        out, err = p.communicate(timeout=3600)
+    except BaseException:                                         # Ctrl+C too: nothing may go on spending or writing
+        signal.signal(signal.SIGINT, signal.SIG_IGN)              # a second Ctrl+C must not cut this or the search short
+        say("  正在停下，等它收尾……")
+        clean = {k: v for k, v in env.items() if k != "DEEPSEEK_API_KEY"}
+        for stop in ([*CCX, "stop", "--all"], ["taskkill", "/T", "/F", "/PID", str(p.pid)] if os.name == "nt" else None):
+            try:
+                if stop:
+                    subprocess.run(stop, env=clean, capture_output=True, timeout=120)
+            except (OSError, subprocess.TimeoutExpired):
+                say("  没停干净，看一眼有没有留下的 claude 进程，它可能还在花钱。")
+        p.kill()
+        raise
+    out, err = (x.replace(KEY, "[密钥]") for x in (out, err))
+    told = "\n    ".join(x for x in err.splitlines() if x.strip() and not x.startswith("ccx: tip"))
     if told:
         say("  ccx 说：", told[-600:])
     try:
-        return json.loads(p.stdout), time.monotonic() - t
+        return json.loads(out), time.monotonic() - t
     except ValueError:
-        return {"headline": "没有结果", "raw": p.stdout[-600:]}, time.monotonic() - t
+        return {"headline": "没有结果", "raw": out[-600:]}, time.monotonic() - t
 
 
 def spent(hub: Path) -> float:
@@ -210,8 +239,9 @@ def main() -> int:
     KEY = ask_key()
     if not KEY:
         return 1
-    had = balance()
-    if not had:
+    had, why = balance()
+    if why:
+        say(f"{why}，没有开始，没花钱。")
         return 1
     say("密钥有效，账户余额：", had)
     # letters and digits only: Claude Code names its folder for a project after the path, with `-` for anything else
@@ -222,12 +252,14 @@ def main() -> int:
     print("文件都在", root)
     try:
         code = trial(root, hub)
-        say("账户余额，跑之前：", had, "；现在：", balance() or "没查到", "（DeepSeek 记账可能晚几分钟）")
+        now, why = balance()
+        say(f"账户余额，跑之前：{had}；现在：{now or why}（DeepSeek 记账可能晚几分钟）")
         return code
-    except subprocess.TimeoutExpired:
-        say(f"超时停了。到现在记了 {spent(hub):.4f} 美元。看一眼有没有留下的 claude 进程，它可能还在花钱。")
+    except (KeyboardInterrupt, subprocess.TimeoutExpired) as e:
+        say(f"{'你按了 Ctrl+C' if isinstance(e, KeyboardInterrupt) else '超时'}，停了。到现在记了 {spent(hub):.4f} 美元（停在半路的那次可能没记上）。")
         return 2
     finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         wipe(root)
 
 

@@ -36,6 +36,8 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('content-type','application/json'); self.end_headers(); self.wfile.write(b'{"input_tokens":10}'); return
         ms=b["messages"]; al=json.dumps(ms); tools={t.get("name"):t for t in b.get("tools",[])}; n=sum(m["role"]=="assistant" for m in ms)
         log.write(json.dumps({"model":b.get("model"),"tools":list(tools),"n":n,"last":json.dumps(ms[-1])[-300:]})+"\n"); log.flush()
+        if MODE=="slow":
+            import time; time.sleep(600)
         if MODE=="401":
             out=json.dumps({"type":"error","error":{"type":"authentication_error","message":"Authentication Fails, Your api key: "+self.key+" is invalid"}}).encode()
             self.send_response(401); self.send_header('content-type','application/json'); self.send_header('content-length',str(len(out))); self.end_headers(); self.wfile.write(out); return

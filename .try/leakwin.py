@@ -11,6 +11,8 @@ BITS = {KEY[i:i + 10] for i in range(3, len(KEY) - 9)}
 subprocess.run([sys.executable, HERE / "mk.py", HERE / "trial.py", HERE / "smoke.py"], check=True)
 s = (HERE / "smoke.py").read_text(encoding="utf-8")
 s = s.replace("KEY = ask_key()", f"KEY = '-'.join(['sk', '{KEY[3:]}'])").replace('.parent / "src" / "ccx.py"', '.parent.parent / "ccx.py"')
+if os.environ.get("MODE") == "slow":
+    s = s.replace("timeout=3600", "timeout=20")
 (HERE / "smoke.py").write_text(s, encoding="utf-8")
 ps = subprocess.Popen(["powershell", "-NoProfile", "-Command",
                        "while (1) { (Get-CimInstance Win32_Process).CommandLine; Start-Sleep -Milliseconds 50 }"],

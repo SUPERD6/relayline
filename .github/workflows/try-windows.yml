@@ -25,10 +25,18 @@ jobs:
         shell: pwsh
         env: { DISABLE_TELEMETRY: "1", PYTHONUTF8: "1", MODE: "401" }
         run: python .try/leakwin.py
+      - name: a model that never answers, stopped by the script
+        shell: pwsh
+        env: { DISABLE_TELEMETRY: "1", PYTHONUTF8: "1", MODE: "slow" }
+        run: |
+          python .try/leakwin.py
+          "== still running:"
+          Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "claude|ccx.py" } | Select-Object Name, CommandLine | Format-List
+          exit 0
       - name: check only, and no terminal
         shell: pwsh
         run: |
-          New-Item -ItemType Junction -Path .try/src -Target . | Out-Null
+          New-Item -ItemType Junction -Path .try/src -Target "$PWD" | Out-Null
           python .try/trial.py --check
           "x" | python .try/trial.py
           exit 0
