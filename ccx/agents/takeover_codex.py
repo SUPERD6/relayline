@@ -267,7 +267,9 @@ def _read(f: Path, fh, size: int, deadline: float) -> tuple[dict, int | None]:
             st = {**state(lines, st), "gap": gap}
             if not st["work"] and st["turn"] in ("open", "stopped", "asking"):
                 st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
-        elif not cut and start > tk.SCAN and st["work"] and st["turn"] is None:
+        elif cut:
+            st["gap"] = True
+        elif start > tk.SCAN and st["work"] and st["turn"] is None:
             # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
             st.update(turn="open", marks=True, key=tk.digest(f.name), gap=True)
     if not tk.looks_back(st):

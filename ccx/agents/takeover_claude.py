@@ -22,7 +22,6 @@ WORK = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Tas
 _WORK = (*(f'"{x}"'.encode() for x in sorted(WORK)), b'apply_patch"')     # a line without one is not parsed
 NO_REPLY = "No response requested."      # written by Claude Code itself when it reopens a cut-off session: not a finish
 CHANGES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}       # those that name the file they change
-SHELLS = {"Bash", "PowerShell"}
 _CD = re.compile(r"""\s*(?:cd|Set-Location)\s+(?:/d\s+|-(?:Literal)?Path\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)""", re.I)
 ASK = {"AskUserQuestion", "ExitPlanMode"}
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")   # set for a process Claude Code started (its Bash tool)
@@ -41,6 +40,17 @@ def _went(command) -> str:
     m = _CD.match(command) if isinstance(command, str) else None
     to = m[1].strip("\"'") if m else ""
     return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", to) if os.name == "nt" else to      # Git Bash writes D:\x as /d/x
+
+
+def _read_at(args: dict) -> str:
+    return os.path.dirname(str(args.get("file_path") or ""))
+
+
+# the tools that say where a turn was at, besides CHANGES -> the folder, as written ("": where the session stood,
+# which is where a sub-agent works too)
+ABOUT = {**dict.fromkeys(("Bash", "PowerShell"), lambda x: _went(x.get("command"))),
+         **dict.fromkeys(("Task", "Agent"), lambda x: ""), "Read": _read_at,
+         **dict.fromkeys(("Grep", "Glob", "LS"), lambda x: str(x.get("path") or ""))}
 
 
 def _head(f: Path, deadline: float):
@@ -138,9 +148,8 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
                 for c in blocks:
-                    if c.get("name") in WORK - CHANGES:     # a sub-agent works where this session stands
-                        to = _went((c.get("input") or {}).get("command")) if c["name"] in SHELLS else ""
-                        tk.ran_in(st, os.path.join(cwd or st["cwd"], to))
+                    if c.get("name") in ABOUT and isinstance(c.get("input"), dict):
+                        tk.ran_in(st, os.path.join(cwd or st["cwd"], ABOUT[c["name"]](c["input"])))
             elif text.strip() and not (text.strip() == NO_REPLY and msg.get("model") == "<synthetic>"):
                 st["turn"] = "done"
         st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before

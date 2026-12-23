@@ -25,6 +25,7 @@ ccx's own runs, which `find` leaves out."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from collections.abc import Iterable, Iterator
@@ -159,6 +160,8 @@ def _where(st: dict, e: dict) -> None:
             continue
         if c.get("name") in FILES:
             tk.changed(st, (args.get("Path"),))
+        elif isinstance(args.get("Path"), str) and args["Path"]:        # it read there
+            tk.ran_in(st, os.path.dirname(args["Path"]))
         elif c.get("name") in WORK:                     # a command, or a sub-agent (which works where this one is)
             to = args["Cwd"] if isinstance(args.get("Cwd"), str) else ""
             tk.ran_in(st, to)

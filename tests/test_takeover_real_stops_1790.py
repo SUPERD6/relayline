@@ -149,6 +149,10 @@ class TestOpenedFurtherUp(Tree):
         first, *rest = claude_lines(*lines, **{k: kw.pop(k) for k in ("ask",) if k in kw})
         return self.claude([first, *({"cwd": str(cwd), **x} if cwd else x for x in rest)], folder=self.one, **kw)
 
+    def read(self, path):
+        return [{"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": str(path)}}]}}]
+
     def ran(self, command):
         return [{"type": "assistant", "message": {"role": "assistant", "content": [
             {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": command}}]}}]
@@ -162,8 +166,13 @@ class TestOpenedFurtherUp(Tree):
     def test_what_is_partly_here_or_not_a_project_is_not_somewhere_else(self):
         plan = self.up.parent / "home" / ".claude" / "plans" / "p.md"
         for i, lines in enumerate(([*edit(self.two / "a.py"), *edit(self.one / "b.py")],
-                                   [*self.ran(f"cd {self.two} && make"), *self.ran("make")],     # half of them is not most
+                                   [*self.ran(f"cd {self.two} && make") * 3, *self.ran("make")],
+                                   [*self.ran("make"), *self.ran(f"cd {self.two} && make") * 70],
                                    [*self.ran(f"cd {self.two} && make") * 3, *self.ran("cd src && make")],
+                                   [*self.ran(f"cd {self.two} && make") * 3, *self.ran(f"cd {self.up} && ls")],
+                                   # read here, a note written into another folder
+                                   [*self.read(self.one / "a.py"), *edit(self.two / "notes.md", "Write")],
+                                   [*tool("Grep"), *edit(self.two / "notes.md", "Write")],
                                    [*self.ran(f"cd {self.two / 'not-there'} && make")], edit(plan),
                                    # work here by commands alone, and one note written into another folder
                                    [*self.ran("make") * 2, *edit(self.two / "notes.md", "Write"), *self.ran("make")])):
@@ -173,13 +182,12 @@ class TestOpenedFurtherUp(Tree):
             self.assertIn(STOPPED, out, i)
             self.assertNotIn(AWAY, out, i)
 
-    def test_most_commands_and_temp_files_somewhere_else(self):
+    def test_commands_and_temp_files_somewhere_else(self):
         """The shape of the one real session of this kind: it stood in its own folder all along, its files all went to
-        the temp folder, and most of its commands began with `cd` to another project."""
+        the temp folder, and its commands all began with `cd` to another project."""
         temp = self.up.parent / "temp"
         temp.mkdir()
-        self.in_one(*edit(temp / "note.md", "Write"), *self.ran(f"cd {self.two} && make") * 5, *self.ran("make"),
-                    QUOTA_CLAUDE)
+        self.in_one(*edit(temp / "note.md", "Write"), *self.ran(f"cd {self.two} && make") * 5, QUOTA_CLAUDE)
         with mock.patch.dict(self.env, {k: str(temp) for k in ("TMPDIR", "TEMP", "TMP")}):
             self.assertIn(f"{AWAY}: {self.two};", self.at(self.one))
 
@@ -272,7 +280,9 @@ class TestOpenedFurtherUp(Tree):
         run = lambda d: {"type": "response_item", "payload": {                   # noqa: E731
             "type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["ls"], **d})}}
         there = {"workdir": str(self.two)}
-        for sid, runs, away in ((S2, [{}, {}, there], False), (S3, [there, {}, there], True)):
+        patch = {"command": ["apply_patch", "*** Begin Patch\n*** Update File: src/a.py\n"]}
+        for sid, runs, away in ((S2, [{}, there], False), (S3, [there, there], True),
+                                (SID, [there, there, patch], False)):
             meta, *rest = codex_lines({"type": "turn_context", "payload": {"cwd": str(self.one)}}, *map(run, runs),
                                       QUOTA_CODEX, cwd=str(self.one))
             meta["payload"]["id"] = sid

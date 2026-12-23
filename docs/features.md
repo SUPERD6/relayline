@@ -962,7 +962,7 @@ stopped). Requests after that turn which did no work of their own (the limit hit
 answered or stopped by the person (#1790; in Codex, where a stop by the person looks like a closed window, the notice asks). Two such stops are listed in a line each and the person picks; when more were seen, or older ones not looked at, the notice says so and gives
 `ccx handoff --unfinished` (read-only, marks nothing), which lists all of the last 72 hours; the rest also come at the next start. The two places go to
 the newest that stopped at work here; of several that stopped within minutes of each other, the one that stood in this very folder comes first.
-An older one with no finish mark, and one opened here with most of its commands and changed files somewhere else (the notice then names that place; the temp folder does not count), get a place only when no other needs it. When a
+An older one with no finish mark, and one opened here whose commands, reads and changed files were all somewhere else (the notice then names that place; the temp folder does not count), get a place only when no other needs it. When a
 newer conversation exists here, the notice says that it may have gone on with the work. An older conversation with no finish mark counts only
 once quiet for 30 minutes. A finished turn, a turn the person stopped (Esc / Ctrl+C; Codex writes a closed window the same way, so
 there the notice says it cannot tell and asks), one waiting on the

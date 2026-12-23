@@ -344,13 +344,16 @@ def changed(st: dict, names) -> None:
     """Note the files a turn changed (the last 100)."""
     for x in names:
         if isinstance(x, str) and x and x not in st["files"]:
+            st["gap"] |= len(st["files"]) > 99
             st["files"] = [*st["files"][-99:], x]
 
 
 def ran_in(st: dict, folder: str) -> None:
-    """Note the folder a command of this turn names for itself (the last 60); "" when it names none: it ran in
-    `st["base"]`, the folder the turn began in (the one the session was opened in when that is "")."""
-    st["dirs"] = [*st["dirs"][-59:], folder]
+    """Note the folder a command (or a search) of this turn was about; "" when it names none: it ran in
+    `st["base"]`, the folder the turn began in (the one the session was opened in when that is ""). After 60 only
+    folders not noted yet."""
+    if len(st["dirs"]) < 60 or folder not in st["dirs"]:
+        st["dirs"].append(folder)
 
 
 def stamp(e: dict, st: dict) -> None:
@@ -602,37 +605,29 @@ def projects(st: dict, opened: Path) -> list[tuple[Path, Path]]:
 
 
 def _away(st: dict, opened: Path, deadline: float) -> Path | None:
-    """The project outside the folder a session was opened in that its unfinished turn was at: nothing it changed is
-    inside, none of its commands went to a folder inside or to another checkout of the same project, and most of its
-    commands and changed files were outside (one real session stood in its own folder while all it did was `cd`
-    somewhere else and temp files, #1790). A note written elsewhere beside the work here is not most of it; when part
-    of the turn was not read (`gap`), nothing is said."""
+    """The project outside the folder a session was opened in that its unfinished turn was at: every command it ran,
+    file it changed and place it read was there (one real session stood in its own folder while all it did was `cd`
+    somewhere else and temp files, #1790). Anything here, in another checkout of this project or not known to be a
+    folder, or a part of the turn that was not read (`gap`): None. Saying nothing costs a hint, a wrong place the
+    work."""
     opened = Path(os.path.realpath(opened))
     if st["gap"] or projects(st, opened):
         return None
     base = _folder(st["base"] or ".", str(opened)) or opened
-    ran = [x or str(base) for x in st["dirs"]]
-    if not ran and not st["files"]:
-        ran = [st["cwd"] or "."]                        # where it stood is all there is to go by
-    places: dict[str, Path | None] = {}
-    for x in dict.fromkeys((*ran, *(os.path.dirname(f) or "." for f in st["files"]))):
+    ran = [x or "." for x in st["dirs"]] + [os.path.dirname(x) or "." for x in st["files"]]
+    mine, tops = _main_tree((scope(opened) or [opened])[-1]), {}
+    for x in dict.fromkeys(ran or [st["cwd"] or "."]):  # where it stood, when that is all there is to go by
         check(deadline)
         d = _folder(x, str(base))
-        places[x] = d if d and d.is_dir() and not _scratch(d, opened) else None
-    went = [places[x] for x in ran]
-    if any(_within(d, opened) and not _same(d, opened) for d in went if d):
-        return None
-    wrote = [places[os.path.dirname(f) or "."] for f in st["files"]]
-    out = [d for d in (*wrote, *went) if d and not _within(d, opened)]
-    here = len([d for d in went if not d or _within(d, opened)])
-    if len(out) <= here:
-        return None
-    mine = _main_tree((scope(opened) or [opened])[-1])
-    tops = {d: (scope(d) or [d])[-1] for d in dict.fromkeys(out)}
-    if any(_same(_main_tree(top), mine) for top in tops.values()):
-        return None
-    at = [tops[d] for d in reversed(out)]
-    return max(at, key=at.count)                        # the one most of it was in, the last one of equals
+        if d and _scratch(d, opened):
+            continue
+        if not d or _within(d, opened) or _within(opened, d) or not d.is_dir():
+            return None
+        tops[x] = (scope(d) or [d])[-1]
+        if _same(_main_tree(tops[x]), mine):
+            return None
+    at = [tops[x] for x in reversed(ran or list(tops)) if x in tops]
+    return max(at, key=at.count) if at else None        # the one most of it was in, the last one of equals
 
 
 def _scratch(d: Path, opened: Path) -> bool:
@@ -640,7 +635,7 @@ def _scratch(d: Path, opened: Path) -> bool:
     import tempfile                                     # here: most starts never need it
     home = Path.home().resolve()
     temps = {tempfile.gettempdir(), *(("/tmp", "/var/tmp") if os.name != "nt" else ())}
-    if _same(d, home) or _within(opened, d):
+    if _within(opened, d):
         return _same(d, home)
     return any(_within(d, t) and not _within(opened, t) for t in (Path(os.path.realpath(x)) for x in temps)) \
         or _within(d, home) and (d.parts[len(home.parts)].startswith(".") or d.parts[len(home.parts)] == "AppData")
