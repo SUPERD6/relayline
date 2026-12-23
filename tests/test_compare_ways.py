@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -35,7 +36,41 @@ def test_both_ways_do_the_same_task_and_the_same_cut(compare):
     rows = json.loads(r.stdout)
     assert [(x["way"], x["stopped"], x["left"]) for x in rows] == [("headless", True, []), ("acp", True, [])]
     assert all(x["processes"] >= 2 and x["back_after_s"] < 20 for x in rows)      # the agent and what it had started
-    assert set(Path(tempfile.gettempdir()).glob("ccx-compare-*")) <= before
+    assert set(Path(tempfile.gettempdir()).glob("ccx-compare-*")) <= before, r.stderr
+
+
+def test_a_process_seen_gone_is_not_looked_at_again(monkeypatch):
+    """One look can take a process for running that is just being reaped (seen in 9 of 1500 tries on Linux)."""
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import compare_ways
+    looks = [[7], [], [7]]
+    monkeypatch.setattr(compare_ways, "still_there", lambda procs: looks.pop(0))
+    monkeypatch.setattr(compare_ways.runners, "BUILDERS", {"antigravity": lambda **k: mock.Mock(argv=["x"], stdin="")})
+    monkeypatch.setattr(compare_ways.delegate, "_child_env", lambda *a, **k: {})
+    monkeypatch.setattr(compare_ways.runners, "execute", lambda *a, **k: [mock.Mock(kind="user_stopped", error="")])
+    row = compare_ways.one("antigravity", "headless", "", "", {"permissions": {"antigravity": {"write": []}}}, True, 5)
+    assert row["left"] == [] and looks == [[7]]
+
+
+def test_a_folder_still_in_use_is_tried_again_and_then_named(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import compare_ways
+
+    class Busy(tempfile.TemporaryDirectory):
+        times = 2
+
+        def cleanup(self):
+            self.times -= 1
+            if self.times < 0:
+                super().cleanup()
+    folder = Busy()
+    assert compare_ways.cleared(folder) and folder.times == -1 and not Path(folder.name).exists()
+    monkeypatch.setattr(compare_ways, "SETTLE_S", 0.3)
+    folder = Busy()
+    folder.times = 10 ** 6
+    assert not compare_ways.cleared(folder)
+    folder.times = 0
+    folder.cleanup()
 
 
 def test_a_failure_shows_in_the_table_and_the_exit_code(compare):
