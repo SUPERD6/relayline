@@ -230,9 +230,16 @@ def held_all(cwd: Path | str | None = None, kind: str | None = None) -> list[dic
         return []
     try:
         at = Path(cwd or ".").resolve()
-        git = set(_from_env(at))
+        git, taken = set(_from_env(at)), False
         for _, place in _places(at):
-            git |= set(_follow(place))
+            try:
+                dirs = _follow(place)
+            except (OSError, ValueError, RuntimeError):
+                if not taken:
+                    raise
+                dirs = place, place                          # above the one git takes: closed to us, and to git
+            git |= set(dirs)
+            taken = taken or _git_takes(*dirs)
     except (OSError, ValueError, RuntimeError):
         return found                                         # where it is cannot be told
     here, ids = {_key(x) for x in (at, *at.parents, *git)}, {_id(x) for x in git}

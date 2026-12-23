@@ -21,7 +21,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import holds
-from .runners import exe_path, real_objects
+from .runners import exe_path, git_exe, real_objects
 
 # what `git push -u`, `git checkout --track`, `git branch -m`, `git submodule add` / `init` and editors write
 ORDINARY = re.compile(r"branch\..+\.(?:merge|rebase|description|vscode-merge-base)|submodule\..+\.(?:url|active)",
@@ -83,7 +83,8 @@ def _ask(cwd: Path) -> Dirs | None:
     """`taken` in git's own words, None when it takes none or refuses. ccx reads the folders by itself as well, for it
     has to know them where it must not start git; this is for what git reads in another way. These two questions start
     no program, whatever the config says: no index, no working tree, no alias, no pager."""
-    r = subprocess.run([exe_path("git"), "rev-parse", "--git-common-dir", "--absolute-git-dir"], cwd=cwd,
+    cwd = next((x for x in (cwd, *cwd.parents) if x.is_dir()), cwd)         # a run can move the folder it started in
+    r = subprocess.run([git_exe(cwd), "rev-parse", "--git-common-dir", "--absolute-git-dir"], cwd=cwd,
                        capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=20)
     said = [os.fsdecode(x.rstrip(b"\r")) for x in r.stdout.split(b"\n")]
     try:
@@ -125,11 +126,16 @@ def state(cwd: Path) -> State | None:
     holds the values: keep it in memory, never write it to a record."""
     taken, all_of_them = _folders(cwd)
     try:
-        asked = _ask(cwd)
         out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
     except (OSError, subprocess.SubprocessError):
         return None
-    out.taken, out.asked = taken, asked
+    out.taken = taken
+    try:
+        out.asked = _ask(cwd)
+    except holds.Held:
+        pass                                             # nothing goes on here either way
+    except (OSError, subprocess.SubprocessError):
+        return None if out else out                      # without git there is nothing to compare outside a repository
     return out
 
 
@@ -155,15 +161,9 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
     if before is None:
         return names, risky, look_at
     look = dict(before)
-    led_away = False
+    now = None
     if cwd:
         now, there = _folders(cwd)
-        try:
-            asked = _ask(cwd)
-        except (OSError, subprocess.SubprocessError):
-            asked = None
-        # where git took none before (or refused), it may take what ccx sees there as well
-        led_away = not _same(asked, before.asked) and (before.asked or not _same(asked, now))
         if now and not before.taken:                     # made during the run
             look = {f: before.get(f, {}) for f in _files(*now)} | look
         more = [d for d in there if not {*_files(*d)} <= {*look}]
@@ -195,9 +195,17 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                     look_at = look_at or path
                 elif not only_risky:
                     names.add(_shown(k))
-    if led_away and not risky:                           # with a config git cannot read it says nothing either
-        risky.add(MOVED)
-        look_at = _files(*(asked or before.taken or before.asked))[0]
+    if cwd and not risky:                                # git is asked only where nothing speaks against starting it
+        try:
+            asked = _ask(cwd)
+        except holds.Held:
+            return names, risky, look_at                 # somebody else's run: settle says so
+        except (OSError, subprocess.SubprocessError):
+            asked = None
+        # where git took none before (or refused), it may take what ccx sees there as well
+        if not _same(asked, before.asked) and (before.asked or not _same(asked, now)):
+            risky.add(MOVED)
+            look_at = _files(*(asked or before.taken or before.asked))[0]
     return names | risky, risky, look_at
 
 

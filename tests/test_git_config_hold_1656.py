@@ -80,11 +80,11 @@ def test_any_other_key_is_only_said(key):
 
 
 def test_every_git_command_in_a_project_asks_first():
-    """`exe_path("git")` itself is left to the file that reads a config from outside the repository and asks git which one it takes, and to the version
+    """`exe_path("git")` itself is left to the file that reads a config from outside the repository, and to the version
     check and the path handed to a check that only starts when the repository is free."""
     left = {f.relative_to(ROOT).as_posix(): n for f in (ROOT / "ccx").rglob("*.py")
             if (n := len(re.findall(r"""exe_path\(["']git["']\)""", f.read_text(encoding="utf-8"))))}
-    assert left == {"ccx/gitconfig.py": 2, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
+    assert left == {"ccx/gitconfig.py": 1, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
     bare = [f.name for f in (ROOT / "ccx").rglob("*.py")
             if re.search(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["']git["']""", f.read_text(encoding="utf-8"))]
     assert bare == []
@@ -957,6 +957,38 @@ class TestWhatCounts(Held):
         self.assertEqual(self.after(lambda: git(self.work, "config", "user.email", "x@example.com"))[0], False)
         held, rec = self.after(lambda: git(self.work, "config", "core.fsmonitor", "./run-me"))
         self.assertEqual((held, rec["git_held"]), (True, ["core.fsmonitor"]))
+
+    def test_a_hold_elsewhere_does_not_count_because_of_a_closed_git_folder_further_up(self):
+        other = repo(self.top / "other")
+        self.after(lambda: git(self.work, "config", "core.fsmonitor", "./run-me"))
+        (self.top / ".git").mkdir()
+        real = holds._follow
+
+        def refuse(own):
+            if own == (self.top / ".git").resolve():
+                raise PermissionError(13, "no", str(own))
+            return real(own)
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "_follow", refuse):
+            self.assertIsNone(holds.held(other))
+            self.assertIsNotNone(holds.held(self.work))
+            self.assertIsNotNone(holds.held(self.top))       # what git would do here cannot be told
+
+    def test_a_run_that_moves_the_folder_it_started_in_is_not_stopped(self):
+        (self.work / "old").mkdir()
+        before, rec = gitconfig.state(self.work / "old"), {}
+        (self.work / "old").rename(self.work / "new")
+        with mock.patch.dict(os.environ, self.env):
+            self.assertFalse(gitconfig.settle(before, self.work / "old", "r1", rec))
+        self.assertEqual(rec, {})
+
+    def test_without_git_there_is_nothing_to_compare_outside_a_repository(self):
+        plain = self.top / "plain"
+        plain.mkdir()
+        with mock.patch.object(gitconfig, "exe_path", side_effect=FileNotFoundError("git")), \
+                mock.patch.object(gitconfig, "git_exe", side_effect=FileNotFoundError("git")):
+            self.assertEqual(gitconfig.state(plain), {})
+            self.assertIsNone(gitconfig.state(self.work))
+            self.assertEqual(gitconfig.changed(gitconfig.state(plain), plain), [])
 
     def test_a_file_called_head_further_up_holds_no_other_project(self):
         (self.top / "HEAD").write_text("notes\n", encoding="utf-8")
