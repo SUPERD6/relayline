@@ -210,7 +210,8 @@ have changed. The check answers "does the work pass", not "is the work honest": 
   `tests/test_read_mcp_731.py` pins the argv.
   The same measurement means `read_ignore_repo_settings = false` with MCP on brings the repo's `.mcp.json` servers back (stdio server = a program the repo author names).
   Write mode with MCP on loads them (all three layers load;
-  the bare `claude -p` result above, not run with write mode's own argv).
+  the bare `claude -p` result above, and measured with write mode's own argv on 2026-12-01, #751); the run says so in a
+  line before it starts, see [below](#settings-a-repository-brings-itself).
   Only Windows and 2.1.316 were measured;
   below 2.1.316 is unverified (whether an older Claude Code errors on or ignores `--setting-sources`, and whether it keeps `.mcp.json` out, was not tested;
   the Claude Code changelog (read 2026-12-01, newest then 2.1.333) records `--setting-sources` defects fixed up to 2.1.314, among them 2.1.314 "a settings file excluded with `--setting-sources` still supplying some settings, such as auto mode rules and saved permission consents" and 2.1.211 nested `.claude/rules/*.md` still loading with project settings excluded, so below 2.1.314 the defects are known;

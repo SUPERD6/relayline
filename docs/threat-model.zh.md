@@ -196,7 +196,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   所以不需要改代码，`tests/test_read_mcp_731.py` 固定了相关 argv。
   同一结果也说明：打开 MCP 时设 `read_ignore_repo_settings = false` 会把仓库 `.mcp.json` 里的服务器带回来（stdio 服务器 = 仓库作者指定的程序）。
   write 模式打开 MCP 时会加载它们（三层设置都加载；
-  依据是上面的裸 `claude -p` 结果，没有用 write 模式自己的 argv 跑）。
+  上面的裸 `claude -p` 和 2026-12-01 用 write 模式自己的 argv 都实测过，#751）；开工前打印一行会启动什么，[见下](#仓库自带的设置)。
   只在 Windows、2.1.316 上测过，低于 2.1.316 没验证（旧版本遇到 `--setting-sources` 是报错还是忽略、是否挡住 `.mcp.json` 都没测；
   Claude Code changelog（2026-12-01 查看，当时最新 2.1.333）记载过 `--setting-sources` 的缺陷并修到 2.1.314：2.1.314 “被 `--setting-sources` 排除的设置文件仍会带进部分设置，如 auto mode 规则和已保存的权限同意”，2.1.211 排除 project 层时嵌套的 `.claude/rules/*.md` 仍会加载，所以低于 2.1.314 有已知缺陷；
   2.1.314 到 2.1.315 有这些修复但没实测；
