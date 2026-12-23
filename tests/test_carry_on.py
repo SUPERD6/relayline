@@ -121,7 +121,8 @@ class TestWhatIsCarriedOn(Case):
         f.rename(old)
         (old / "run.json").write_text(json.dumps({**rec, "run_id": old.name}), encoding="utf-8", newline="")
         ledger.append(Paths(self.hub), {k: rec[k] for k in ("agent", "mode", "session_id", "ts")} | {"run_id": old.name})
-        self.assertEqual(sorted(carry_on._tests(Paths(self.hub), rec["session_id"], [], self.work, None, old / "run.json")), sorted(both))
+        self.assertEqual(sorted(carry_on._tests(Paths(self.hub), rec["session_id"], [], self.work)), sorted(both))
+        self.assertEqual(sorted(carry_on._tests(Paths(self.hub), CSID, [], self.work)), sorted(both))
         # one that only looks changes nothing that would have to be judged
         r = self.ccx(*TO_CODEX, "--mode", "read", "--again", "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
         self.assertNotIn("edited_tests_before", json.loads(r.stdout), r.stderr)
@@ -140,6 +141,20 @@ class TestWhatIsCarriedOn(Case):
             out = json.loads(r.stdout)
             self.assertEqual(out.get("edited_tests_before"), ["sub/tests/test_a.py", "sub/tests/test_b.py", "conftest.py"],
                              r.stdout + r.stderr)
+
+    def test_a_test_is_found_after_the_project_was_renamed(self):
+        for x in ("sub/tests/test_a.py", "tests/test_b.py"):
+            (self.work / x).parent.mkdir(parents=True)
+            (self.work / x).write_text("x = 1\n", encoding="utf-8", newline="")
+        (self.work / ".git").mkdir()
+        before = str(self.work.parent / "its-old-name")
+        for files, cwd, opened, named in (
+                (["tests/test_b.py", "tests/gone_test.py"], self.work, before, ["tests/test_b.py", "tests/gone_test.py"]),
+                (["tests/test_a.py"], self.work / "sub", before, ["sub/tests/test_a.py"]),
+                (["tests/test_b.py", "tests/gone_test.py"], self.work / "sub", str(self.work), ["tests/test_b.py", "tests/gone_test.py"]),
+                (["../elsewhere/tests/test_c.py"], self.work, str(self.work), [])):
+            with self.subTest(files=files, cwd=cwd):
+                self.assertEqual(carry_on._tests(Paths(self.hub), CSID, files, cwd, None, opened), named)
 
     def test_a_name_from_the_old_conversation_is_only_a_name(self):
         from ccx import review, testrules

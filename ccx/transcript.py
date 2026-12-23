@@ -103,7 +103,7 @@ def _append_user(d: dict, raw: str, delegated: bool = False) -> bool:
     return delegated
 
 
-_PATCHED = re.compile(r"^\s*\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)", re.M)
+_PATCHED = re.compile(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)", re.M)
 
 
 def read_codex(path: Path) -> dict:
