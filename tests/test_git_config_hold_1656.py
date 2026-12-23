@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -24,6 +25,7 @@ from ccx.config import Paths, paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from test_git_config_warning_1656 import Base, git, repo  # noqa: E402
+from test_pipeline_run_917 import _run as pipeline_run  # noqa: E402
 from test_queue_rejected_1224 import RejectEnv, checked_output  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -551,6 +553,16 @@ class TestPipelineStops(Base):
         self.assertEqual(out["stages"][-1]["git_held"], ["core.hookspath"])
         self.assertIn("ccx held --kind git --ok", out["stages"][-1]["needs_lead"])
         self.assertIn("ccx held --kind git --ok", out["why"])
+
+    def test_a_stage_stopped_for_another_reason_says_both(self):
+        cap = {"cap": 0.05, "spent": 0.0612, "stopped_before": "attempt"}
+        for kw, words in (({"kind": "user_stopped"}, "stopped by `ccx stop`"),
+                          ({"kind": "max_usd", "max_usd": cap}, "next attempt did not start")):
+            with self.subTest(words), tempfile.TemporaryDirectory() as tmp:
+                out, _ = pipeline_run(tmp, "plan", 0.05, ok=False, git_held=["core.hookspath"], **kw)
+                self.assertEqual(out["state"], "stopped", out)
+                self.assertIn(words, out["why"])
+                self.assertIn("ccx held --kind git --ok", out["why"])
 
     def release(self, plain):
         """What `ccx held --kind git --ok` does, after the person put the file back."""

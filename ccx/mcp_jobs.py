@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, gitconfig, ledger, nested, runners
+from . import config, gitconfig, holds, ledger, nested, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -241,6 +241,8 @@ class Jobs:
         except BaseException as exc:
             if not self._detached(rid):
                 self._forget(seq, rid)
+                if isinstance(exc, holds.Held):            # looking for a copy of its own needs git
+                    return _not_started(exc)
                 raise
             out = {"run_id": rid}                          # it did start; only what ccx said about it was lost
             if not isinstance(exc, Rejected):
@@ -635,6 +637,8 @@ class Jobs:
                           "step": "correcting what the review found" if rec.get("review_round") else None})
         if rec.get("kind") == "never_began":
             return {"id": rid, "state": "failed", "problem": rec["error"]}
+        if rec.get("kind") in NOTHING_RAN and (said := _not_started(rec.get("error")))["state"] == "needs the person":
+            return {"id": rid, **said}                     # refused after its id was given, by a hold
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = self._files(rec)
@@ -728,6 +732,8 @@ class Jobs:
                 return "none"
             if not Path(rec["cwd"]).is_dir():
                 return "the folder of this job is gone"
+            if hold := holds.held(Path(rec["cwd"]), "git"):
+                return "not read. " + holds.said(hold, "git")
             text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1]
             text = self._later_edits(rec) + text if text else ""
         elif part == "check":

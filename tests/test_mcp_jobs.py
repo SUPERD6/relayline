@@ -16,7 +16,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import ledger, mcp_handoff, mcp_jobs, nested, runners
+from ccx import holds, ledger, mcp_handoff, mcp_jobs, nested, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -419,9 +419,31 @@ class TestJobs(AdapterEnv):
         for words in ("run no git here", "`ccx held --kind git --ok`"):
             self.assertIn(words, out["git_settings"])
         self.assertNotIn("problem", out)
+        self.assertRegex(c.call("show", id=out["id"], part="diff")["diff"], "^not read. held: .*ccx held .* --kind git --ok")
         out = c.call("run", task="add third.py", to="codex")                 # and the next one, before it starts
+        if out["state"] == "running":                                        # it had only just begun
+            out = self.done(c, out["id"])
         self.assertEqual(out["state"], "needs the person", out)
-        self.assertRegex(str(out), "ccx held .* --kind git --ok")
+        self.assertRegex(out["why"], "ccx held .* --kind git --ok")
+
+    def test_every_refusal_of_a_held_repository_ends_with_what_to_type(self):
+        """At once, when it is read later, and while another job changes files here (then git is asked first)."""
+        cwd = self.top / ("a long name " * 6).strip()
+        why = holds.said({"kind": "git", "cwd": str(cwd), "names": ["core.pager"], "look_at": str(cwd / ".git" / "config"),
+                          "why": "ccx starts no git here, because run r0 changed settings", "file": self.top / "h.json"})
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False,
+               "state": "finished", "kind": "refused", "first_rung": "x", "attempts": [], "error": why}
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p = Paths(self.hub)
+        with mock.patch.object(ledger, "load_run", return_value=rec):
+            answers = [jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)]
+        jobs._apart_from = mock.Mock(side_effect=holds.Held(why))
+        jobs._detached, jobs._forget = lambda rid: False, mock.Mock()
+        answers.append(jobs._begin({"task": "x"}, threading.Event(), 1, "r1", str(self.repo), "write", "asked", None))
+        jobs._forget.assert_called_once()
+        for out in answers:
+            self.assertEqual((out["state"], out["why"]), ("needs the person", why), out)
+            self.assertEqual(str(out).count("--ok"), 1)
 
     def test_a_job_held_for_git_that_also_ended_for_another_reason_says_both(self):
         words = mcp_jobs._to_look_at({"git_held": ["core.pager"], "git_config_changed": ["core.pager"]})["git_settings"]

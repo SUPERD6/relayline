@@ -1072,6 +1072,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             rs.setdefault("held", {})[name] = str(rid)        # `ccx resume` goes on with it, its files are unclear
             if rec.get("kind") != "user_stopped":
                 return end("failed", name, holds.said(other, "git"))
+        git_said = (f"; {gitconfig.said_held(rec['git_held'])}" if rec.get("git_held") else
+                    f"; {holds.said(other, 'git')}" if other else "")
         why = inspect(rec, row) if inspect and not other and not rec.get("git_held") else ""
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
@@ -1083,7 +1085,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                 rs["done"].append(name)           # it had finished: the stop keeps only the next stage from starting
                 if nothing:
                     say_nothing(name)
-            return end("stopped", name, "stopped by `ccx stop`")
+            return end("stopped", name, "stopped by `ccx stop`" + git_said)
         if rec.get("max_usd") or rec.get("kind") == "max_usd":    # the cap was reached inside this stage
             out["max_usd_reached"] = True
             m = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
@@ -1091,8 +1093,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             return end("stopped", name, f"budget cap: max_usd ${cap:g} was reached during this stage "
                                         f"(${m.get('spent', spent['usd']):.4f} spent; "
                                         + ("it was stopped while it worked)" if m.get("stopped_before") == livecap.REST
-                                           else f"its next {m.get('stopped_before', 'step')} did not start)")
-                                        + (f"; {gitconfig.said_held(rec['git_held'])}" if rec.get("git_held") else ""))
+                                           else f"its next {m.get('stopped_before', 'step')} did not start)") + git_said)
         if nothing:
             say_nothing(name)
             passed(name)                                  # (#917 §6)
@@ -1106,7 +1107,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             out["resets_at"] = _when(reset)
         return end("failed", name, stop.replace("the previous step", f"the {name} stage")
                    + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else "")
-                   + (f"; {gitconfig.said_held(rec['git_held'])}" if rec.get("git_held") else ""))
+                   + git_said)
 
     def reviewed(build: dict, rnd: int) -> dict | None:
         name = ("review", "review (again)")[rnd]
