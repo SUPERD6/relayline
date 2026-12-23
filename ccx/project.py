@@ -79,6 +79,7 @@ class GitDirs:
     common: Path | None
     top: Path | None
     error: BaseException | None = None
+    own: Path | None = None               # this working tree's git dir: another than `common` only in a linked worktree
 
 
 def _rev_parse(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -89,45 +90,46 @@ def _rev_parse(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 def git_dirs(start: Path | None = None) -> GitDirs:
     """One git process for both answers the session start needs (#1678): find_root wants the common dir, the relay
     hint the top, the task-checkpoint lines either. Inside `.git` git prints the common dir and then fails on
-    `--show-toplevel`; that line still counts, as it did when it was asked alone. Any other answer that is not two
+    `--show-toplevel`; that line still counts, as it did when it was asked alone. Any other answer that is not three
     absolute paths (git before 2.31 does not know --path-format and prints it back, and gives the common dir
     relative) is asked again the old way, one question at a time."""
     cwd = (start or Path.cwd()).resolve()
     try:
-        r = _rev_parse(cwd, "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+        r = _rev_parse(cwd, "--path-format=absolute", "--git-common-dir", "--git-dir", "--show-toplevel")
         lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
         absolute = [Path(x).is_absolute() for x in lines]
-        if r.returncode == 0 and len(lines) == 2 and all(absolute):
-            return GitDirs(cwd, Path(lines[0]), Path(lines[1]))
-        if r.returncode != 0 and len(lines) == 1 and all(absolute):
-            return GitDirs(cwd, Path(lines[0]), None)          # inside `.git`
+        if r.returncode == 0 and len(lines) == 3 and all(absolute):
+            return GitDirs(cwd, Path(lines[0]), Path(lines[2]), own=Path(lines[1]))
+        if r.returncode != 0 and len(lines) == 2 and all(absolute):
+            return GitDirs(cwd, Path(lines[0]), None, own=Path(lines[1]))          # inside `.git`
         if r.returncode != 0 and not lines:
             return GitDirs(cwd, None, None)                    # not a repository
         c = _rev_parse(cwd, "--git-common-dir")                # an older git: the old questions
+        o = _rev_parse(cwd, "--git-dir")
         t = _rev_parse(cwd, "--show-toplevel")
-        common = (cwd / c.stdout.strip()).resolve() if c.returncode == 0 and c.stdout.strip() else None
+        common, own = ((cwd / x.stdout.strip()).resolve() if x.returncode == 0 and x.stdout.strip() else None
+                       for x in (c, o))
         top = Path(t.stdout.strip()) if t.returncode == 0 and t.stdout.strip() else None
-        return GitDirs(cwd, common, top)
+        return GitDirs(cwd, common, top, own=own)
     except (OSError, subprocess.TimeoutExpired) as e:
         return GitDirs(cwd, None, None, e)
 
 
 def find_root(start: Path | None = None, *, git: GitDirs | None = None) -> Path | None:
-    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees). `git`: the
-    answer of an earlier `git_dirs` for the same folder, so no second git process runs."""
+    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees): a repository that
+    lies inside another project's folder is not that project (#1425). `git`: the answer of an earlier `git_dirs` for
+    the same folder, so no second git process runs."""
     cwd = (start or (git.cwd if git else None) or Path.cwd()).resolve()
-    common = (git if git is not None and git.cwd == cwd else git_dirs(cwd)).common
-    candidates = [cwd, *cwd.parents]
-    if common and common.name == ".git":
-        candidates.append(common.parent)
-    for d in candidates:
+    dirs = git if git is not None and git.cwd == cwd else git_dirs(cwd)
+    for d in (cwd, *cwd.parents):
         if (d / ".ccx" / "context.md").exists():
             return d
-        if (d / ".git").exists() and not (common and d == common.parent):
-            # stop at the current repo top unless we are in a linked worktree (checked via common dir)
+        if (d / ".git").exists() or (d == dirs.common and d.name != ".git"):   # a checkout's top, or a bare repository
             break
-    if common and (common.parent / ".ccx" / "context.md").exists():
-        return common.parent
+    # Only a linked worktree looks at its main checkout. The folder beside a git dir that lies elsewhere
+    # (git init --separate-git-dir) is not the project.
+    if dirs.common and dirs.own != dirs.common and (dirs.common.parent / ".ccx" / "context.md").exists():
+        return dirs.common.parent
     return None
 
 
