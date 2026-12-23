@@ -865,9 +865,39 @@ def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
         assert not browser.evaluate("preview.querySelector('pre') !== null")
         warning = receipt({"ok": True, "grant_state": "done", "command_exit": 9, "started": True})
         assert table["af_executed_exit"].replace("{exit}", "9") in warning
+        left = receipt({"ok": True, "grant_state": "done", "exit": 0, "left": "the queue is busy <b>. ccx q run"})
+        assert table["af_left"] in left and "busy <b>. ccx q run" in left
         why = "hello:unexpected"
         msg = receipt({"error": "person_check_unavailable", "why": why})
         assert msg.startswith(table["af_not_you"]) and why in msg
+    finally:
+        browser.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("left", ["", "the queue is busy <b>. ccx q run"])
+def test_browser_dashboard_shows_what_is_left(page, tmp_path, left):
+    """#1629: "Done" alone would hide what the command says is still to do."""
+    srv, _, _ = page
+    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    project, = ui.collect(srv.p)["projects"]
+    where = f"&/{project['id']}/{project['tasks'][0]['id']}"
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "left")
+    out = {"exit": 0, "ok": True, "out": "", **({"left": left} if left else {})}
+    try:
+        browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": "localStorage.setItem('ccx-lang', 'en')"})
+        browser.call("Page.navigate", {"url": srv.url + where})
+        browser.wait_for("!!document.querySelector('[data-sel=one]')")
+        browser.evaluate("document.querySelector('[data-sel=one]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+        browser.wait_for("!!document.querySelector('[data-btn=a0]')")
+        with mock.patch.object(ui, "execute", return_value=out):
+            browser.evaluate("document.querySelector('[data-btn=a0]').click()")
+            browser.wait_for("!!document.querySelector('[data-do=act-run]')")
+            browser.evaluate("document.querySelector('[data-do=act-run]').click()")
+            browser.wait_for("!!document.querySelector('.banner.ok')")
+        said = browser.evaluate("document.querySelector('.banner.ok').textContent")
+        assert "Done: ccx verify one --ok 1" in said
+        assert (left in said) if left else ("Still to do" not in said)
     finally:
         browser.close()
 
