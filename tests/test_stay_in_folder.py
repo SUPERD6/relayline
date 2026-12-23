@@ -127,7 +127,13 @@ def test_a_task_in_a_part_of_the_repository_may_use_the_rest_of_it(tmp_path, mon
     between.parent.mkdir()
     between.write_text(json.dumps(allows("Read")), encoding="utf-8")     # a folder between the task's and the top
     assert "the repository's Claude settings allow more" in delegate.stay_in_folder([], {}, part, [])[0]
-    between.unlink()
+    between.replace(part / "x")
+    above = tmp_path.parent / ".claude"                                  # above the top: not this repository's
+    above.mkdir()
+    (part / "x").replace(above / "settings.json")
+    assert delegate.stay_in_folder([], {}, part, [])[0] == "on"
+    (above / "settings.json").unlink()
+    above.rmdir()
     more = delegate.stay_in_folder([], {}, part, [])[1]
     assert more == {"stay_in": (tmp_path.resolve(),)}
     from ccx.agents.claude import claude_invocation
@@ -177,7 +183,7 @@ def allows(*rules, **more):
 
 @pytest.mark.parametrize("data, said", [
     (allows("Read"), "allow Read"), (allows("Bash(ls)", "Grep(*)", "Read(~/x)"), "allow Grep(*), Read(~/x)"),
-    (allows("Read(//srv/**)"), "allow Read(//srv/**)"), (allows("Edit( ../x)"), "allow Edit( ../x)"), (allows("Read(D:/x)"), "allow Read(D:/x)"),
+    (allows("Read(//srv/**)"), "allow Read(//srv/**)"), (allows("Edit(../x)"), "allow Edit(../x)"), (allows("Read( //srv/x)"), "allow Read( //srv/x)"), (allows("Read(D:/x)"), "allow Read(D:/x)"),
     (allows(additionalDirectories=["/srv"]), "count /srv as inside"), (allows(defaultMode="bypassPermissions"), "set the mode bypassPermissions"),
     (allows("Bash(git:*)", "Read(src/**)", "Read(./a)", 3, defaultMode="acceptEdits"), None), ({"permissions": {"allow": "Read"}}, None),
     ([], None), ({}, None)])
