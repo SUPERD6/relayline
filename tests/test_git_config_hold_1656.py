@@ -838,7 +838,6 @@ class TestWhatCounts(Held):
                 gitconfig.settle(before, self.work, run, {})
             self.assertEqual(sorted(h["names"] for h in holds.held_all(self.work)), [["alias.x"], ["core.pager"]])
 
-
     def test_a_repository_made_during_the_run_counts(self):
         new = self.top / "new"
         new.mkdir()
@@ -851,6 +850,84 @@ class TestWhatCounts(Held):
                 self.assertEqual(bool(holds.held(new)), risky)
             self.assertEqual(rec, {"git_config_changed": [key], "git_held": [key]} if risky else {})
             shutil.rmtree(new / ".git", onerror=lambda f, path, e: (os.chmod(path, 0o700), f(path)))    # read-only on Windows
+
+    def in_a_folder(self, made, at=None):
+        """What is said when a run in `at` makes a git folder there whose config names a program."""
+        at = at or self.work / "sub"
+        at.mkdir(exist_ok=True)
+        before, rec = gitconfig.state(at), {}
+        git_folder = made(at)
+        for d in ("objects", "refs"):
+            (git_folder / d).mkdir(parents=True, exist_ok=True)
+        (git_folder / "config").write_text(
+            f'[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = "{at.as_posix()}"\n'
+            "\tfsmonitor = ./run-me\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env):
+            held = gitconfig.settle(before, at, "r1", rec)
+            self.assertEqual(held, bool(holds.held(at)))
+        takes = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=at, capture_output=True, text=True,
+                               encoding="utf-8").stdout.strip()
+        self.assertTrue(takes and os.path.samefile(takes, git_folder), f"git itself takes {takes}: this tests nothing")
+        return held, rec
+
+    def test_a_git_folder_beside_an_empty_one_counts(self):
+        def made(at):
+            (at / ".git").mkdir()                        # git passes over it and takes `at` itself
+            (at / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            return at
+        for at in (None, self.top / "outside-a-repository"):
+            with self.subTest(at=at):
+                held, rec = self.in_a_folder(made, at)
+                self.assertTrue(held)
+                self.assertTrue({gitconfig.MOVED, "core.fsmonitor"} & set(rec["git_held"]), rec)
+
+    def test_each_form_of_head_that_git_takes_counts(self):
+        def upper(head):
+            head.write_text("AB" * 20 + "\n", encoding="utf-8")
+
+        def link(head):
+            head.symlink_to("refs/heads/none-yet")
+        for form in (upper, link):
+            for name in (".git", "."):
+                with self.subTest(form=form.__name__, folder=name):
+                    if form is link and os.name == "nt":
+                        continue                         # needs a right most people do not have there
+
+                    def made(at):
+                        (at / name).mkdir(exist_ok=True)
+                        form(at / name / "HEAD")
+                        return at / name
+                    self.assertTrue(self.in_a_folder(made, self.work / f"{form.__name__}{len(name)}")[0])
+
+    def test_an_outer_repository_git_would_go_on_to_is_watched(self):
+        inner = self.work / "sub"
+        inner.mkdir()
+        repo(inner)
+
+        def change():
+            git(self.work, "config", "user.name", "x")   # not this run's repository: only what git acts on counts
+            git(self.work, "config", "core.pager", "./run-me")
+        before, rec = gitconfig.state(inner), {}
+        change()
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(gitconfig.settle(before, inner, "r1", rec))
+            self.assertIsNotNone(holds.held(self.work))
+        self.assertEqual(rec, {"git_config_changed": ["core.pager"], "git_held": ["core.pager"]})
+
+    def test_a_file_called_head_is_no_git_folder(self):
+        held, rec = self.after(lambda: (self.work / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8"))
+        self.assertEqual((held, rec), (False, {}))
+
+    def test_a_broken_config_the_run_put_right_counts_by_what_it_says_now(self):
+        for key, holds_it in (("user.name", False), ("core.fsmonitor", True)):
+            self.config.write_text(self.plain + "[broken\n", encoding="utf-8")
+
+            def change():
+                self.config.write_text(self.plain, encoding="utf-8")
+                git(self.work, "config", key, "x")
+            held, rec = self.after(change)
+            self.assertEqual((held, rec.get("git_held")), (holds_it, [key] if holds_it else None))
+            self.assertIn(gitconfig.UNREADABLE, rec["git_config_changed"])
 
     def test_a_git_folder_git_falls_back_to_is_held_too(self):
         self.after(lambda: git(self.work, "config", "alias.x", "!./run-me"))
