@@ -3,7 +3,8 @@
 `CCX_DEPTH` says so for what a sub-agent starts itself. An MCP server is started by the agent's program, and Codex hands
 its servers only the variables their entry names, so there the answer comes from the process tree: a parent, or a
 parent's parent and so on, that a running job's record names. When the tree, or the record of a job that may be running,
-cannot be read the answer is "maybe", never "no"."""
+cannot be read, or the line of parents does not show which side of a running job this process is on, the answer is
+"maybe", never "no"."""
 from __future__ import annotations
 
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 from . import ledger, runners
 from .recover import STALE_SEC
 
+WINDOWS, LINUX = os.name == "nt", sys.platform.startswith("linux")
 DAYS = 3                    # a job still running after this long is not looked for
 QUIET = STALE_SEC           # seconds without a file written in its folder: that job ended (a live one writes `beat`)
 LATER = 2                   # seconds: see _began_after
@@ -45,11 +47,11 @@ def _parents() -> dict[int, int] | None:
         return None
 
 
-def _began_after(start, child) -> bool:
+def _began_after(start, child, margin: float = LATER) -> bool:
     """Windows: did the process with this start (runners.proc_start) begin after `child`, so that it cannot have started
-    it? Only when both are known and lie more than LATER apart: a clock set back a little is no proof."""
+    it? Only when both are known and lie more than `margin` seconds apart: a clock set back a little is no proof."""
     a, b = (s[3:] if isinstance(s, str) and s.startswith("nt:") else "" for s in (start, child))   # units of 100 ns
-    return a.isdecimal() and b.isdecimal() and int(a) - int(b) > LATER * 10 ** 7
+    return a.isdecimal() and b.isdecimal() and int(a) - int(b) > margin * 10 ** 7
 
 
 def _start(pid: int) -> str | None:
@@ -91,6 +93,105 @@ def _set_back(by) -> bool:
     """May the clock have been set back since this job began? True also when its record does not tell."""
     then = by.get("clock") if isinstance(by, dict) else None
     return type(then) not in (int, float) or not runners.clock_base() >= then - 1
+
+
+def _before(start, began, back: float = 0.0) -> bool:
+    """Do the two starts (runners.proc_start) prove that the first process began before the second? `back`: seconds the
+    clock may have been set back in between, where starts are times of day (Linux: ticks since the machine began)."""
+    a, b = (str(s or "").split(":") for s in (start, began))
+    if a[0] != b[0] or len(a) != len(b):
+        return False
+    try:
+        if a[0] == "linux":
+            return a[1:4] == b[1:4] and int(a[4]) < int(b[4])
+        unit = {"nt": 10 ** 7, "mac": 1}[a[0]]
+        return float(a[1]) / unit + back + LATER < float(b[1]) / unit
+    except (KeyError, IndexError, ValueError):
+        return False
+
+
+def _session(pid: int) -> int | None:
+    """POSIX: the number of the process that began this one's session. What it starts stays in it, or begins its own."""
+    try:
+        return os.getsid(pid)
+    except (AttributeError, OSError):                       # Windows has none
+        return None
+
+
+def _own_proc() -> bool:
+    """Linux: does /proc count processes as this one does (not that of another container)?"""
+    try:
+        return os.readlink("/proc/self") == str(os.getpid())
+    except OSError:
+        return False
+
+
+def _adopter() -> int | None:
+    """Linux: which process above this one is given the children of those that end (tried out; None: not known)"""
+    code = ("import os, time\nme = os.getpid()\nif os.fork() == 0:\n    while os.getppid() == me: time.sleep(.002)\n"
+            "    print(os.getppid(), flush=True)\n    os._exit(0)")
+    try:
+        r = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, timeout=10,
+                           stdin=subprocess.DEVNULL)
+        return int(r.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _line(table: dict[int, int], pid) -> list[int]:
+    """A process, its parent, that one's parent and so on, by number alone, as far as they are still there."""
+    out: list[int] = []
+    while type(pid) is int and pid > 0 and pid in table and pid not in out:
+        out.append(pid)
+        pid = table[pid]
+    return out
+
+
+def _unclear(rec: dict) -> bool:
+    """A job that may still be at work and is not above this process: does it stay open whether this process belongs to
+    it? Not when this one started the job itself, nor when it, or a process that surely started it, was there before the
+    job or is in a session that was."""
+    by = rec.get("started_by") if isinstance(rec.get("started_by"), dict) else {}
+    began = rec.get("ccx_start") or by.get("start") or rec.get("pid_start")
+    me, table, then = os.getpid(), _parents(), by.get("clock")
+    own = runners.proc_start(me)
+    if own and (me, own) in ((by.get("pid"), by.get("start")), (rec.get("ccx_pid"), rec.get("ccx_start"))):
+        return False
+    if table is None or me not in table or LINUX and not _own_proc():
+        return True
+    back = float("inf")                                     # how far the clock may have been set back since: not known
+    if type(then) in (int, float) and then == then:
+        back = then - (min(runners.clock_base(), runners.CLOCK_BASE_AT_START) if WINDOWS else runners.clock_base())
+        back = back if back > 1 else 0.0                    # (elsewhere the base also moves when the machine sleeps)
+    line = _line(table, me)
+    if WINDOWS:
+        all_ = runners.win_starts()
+        for n in line:
+            start, up = all_.get(n) or runners.proc_start(n), table[n]
+            if _before(start, began, back):
+                return False
+            above = all_.get(up) or runners.proc_start(up)
+            if up not in table or not start or not above or _began_after(above, start, -back):
+                return True                                 # this one's parent has ended, or that cannot be ruled out
+        return True
+    job: set[int] = set()
+    for pid, start in ((rec.get("pid"), rec.get("pid_start")), (rec.get("ccx_pid"), rec.get("ccx_start")),
+                       (by.get("pid"), by.get("start"))):
+        if type(pid) is int and runners.same_process(pid, start):
+            job.update(_line(table, pid))
+    if me in job:
+        return False                                        # the job was started from here
+    top = next((i for i, n in enumerate(line) if n == 1 or n in job), len(line))    # from here on: above the job too
+    if not top or top == len(line) and table[line[-1]] <= 0:
+        return False                                        # process 1 itself, or let in from outside this container
+    for n in line[:top]:                                    # these are in the job together or not at all
+        session = _session(n)                               # 0, 1: the machine's own; a sub-agent begins another
+        if session in (0, 1) or _before(runners.proc_start(n), began, back) \
+                or _before(runners.proc_start(session), began, back):
+            return False
+    if top == len(line) or line[top] == 1:                  # line[top] started the last of them, or was given it later
+        return True
+    return LINUX and _adopter() not in line[top + 1:]       # elsewhere only 1 is given any
 
 
 def look(p) -> tuple[list[dict], list[str]]:
@@ -172,7 +273,9 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
     if ups is None:
         return "ccx cannot tell here whether this AI is itself doing a ccx job (the process list is not readable)"
     mine, here = runners.proc_start(os.getpid()), socket.gethostname()
+    sessions = {_session(n) for n in (os.getpid(), *ups)} - {None}
     jobs, unread = look(p)
+    unclear = None
     for rec in jobs:
         by = rec.get("started_by")
         if not rec.get("ccx_pid") and isinstance(by, dict):
@@ -180,8 +283,11 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
             if where == "above":
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
             # held back only while a sub-agent may be at work: one that has started has spoken, and its folder moves
-            if where and any(folder.glob("events.*.log")) and moving(folder):
-                unread.append(f"the sub-agent of job {rec.get('run_id')}, whose ccx process is {where},")
+            if (where or by.get("host") == here) and any(folder.glob("events.*.log")) and moving(folder):
+                if where:
+                    unread.append(f"the sub-agent of job {rec.get('run_id')}, whose ccx process is {where},")
+                elif not (lasting or unclear) and _unclear(rec):
+                    unclear = rec.get("run_id")
             continue
         if _elsewhere(mine, rec.get("pid_start")):         # before the host name: a container has one of its own
             return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
@@ -190,6 +296,19 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
             if type(rec.get(key)) is int and _above(ups, rec[key], rec.get(start), by):
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
+        agent = rec.get("pid") if type(rec.get("pid")) is int else None
+        same = runners.same_process(agent, rec.get("pid_start"))
+        if agent in sessions and same:                      # a sub-agent always begins a session
+            return f"this AI is doing the ccx job {rec.get('run_id')}"
+        at_work = runners.ccx_alive(rec) or runners.pid_alive(agent) and same
+        if LINUX and not at_work and not _own_proc():       # the record's numbers mean nothing here: ask its folder
+            at_work = moving(p.runs / str(rec.get("run_id")))
+        if at_work and not (lasting or unclear) and _unclear(rec):
+            unclear = rec.get("run_id")
+    if unclear:
+        return (f"ccx cannot tell here whether this AI is itself doing the ccx job {unclear} (it cannot see "
+                f"whether that job started this program); ask again when that job is over, or the person ends it: "
+                f"ccx stop {unclear}")
     if unread and not lasting:
         return (f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now; "
                 "ask again in a few minutes)")
