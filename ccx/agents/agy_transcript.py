@@ -34,6 +34,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .. import takeover as tk
+from ..config import loads_deep_safe
 from . import now_sessions as ns
 
 MAX_ROWS = 20                       # conversations of this folder looked at, newest first; as many opened further up
@@ -111,7 +112,7 @@ def _bare(args: dict) -> dict:
         if not isinstance(v, str):
             continue
         try:
-            x = json.loads(v, strict=False)
+            x = loads_deep_safe(v)
         except ValueError:
             if not v.startswith('"'):
                 return args
@@ -184,8 +185,8 @@ def _where(st: dict, e: dict) -> None:
     """The files a step changed and the folder its command ran in (`Cwd`, when the log gives one)."""
     for c in e.get("tool_calls") or []:
         args = c.get("args") if isinstance(c, dict) else None
-        named = isinstance(args, dict) and (args.get("Path") if c.get("name") in FILES else
-                                            None not in (args.get("Cwd", ""), args.get("CommandLine", "")))
+        named = isinstance(args, dict) and (args.get("Path") if c.get("name") in FILES else None not in (
+            (args.get("Cwd", ""), args.get("CommandLine", "")) if c.get("name") == "run_command" else args.values()))
         if isinstance(c, dict) and c.get("name") in WORK and not named:
             tk.did(st, "", None)
         if not isinstance(args, dict):

@@ -292,21 +292,29 @@ class TestWhatIsCarriedOn(Case):
         asked("plan")
         mode, said = self.mode("--carry-on", "claude")
         self.assertEqual(mode, "read")
-        self.assertIn("could only read, so codex only reads too; --mode write", said)
+        self.assertIn("was only to read, so codex only reads too; --mode write", said)
         mode, said = self.mode("--carry-on", "claude", "--mode", "write")
-        self.assertEqual((mode, "could only read" in said), ("write", False))
+        self.assertEqual((mode, "only to read" in said), ("write", False))
         asked("default")
         mode, said = self.mode("--carry-on", "claude")
         self.assertEqual(mode, "write")
         self.assertIn(f"may change files in {self.work.resolve()} (--mode read", said)
 
-    def test_a_plan_that_was_given_does_not_say(self):
+    def test_a_plan_mode_ends_when_the_person_lets_it(self):
         from ccx.agents import takeover_claude
-        plan = {"type": "assistant", "message": {"role": "assistant", "content": [
-            {"type": "tool_use", "id": "p1", "name": "ExitPlanMode", "input": {"plan": "x"}}]}}
-        for more, reads in (([], True), ([plan], None)):
+        def use(name):
+            return {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "p1", "name": name, "input": {"plan": "x"}}]}}
+
+        def answer(**more):
+            return {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "p1", "content": "x", **more}]}}
+        for begun, more, reads in (
+                ("plan", [], True), ("plan", [use("ExitPlanMode")], True), ("default", [], None),
+                ("plan", [use("ExitPlanMode"), answer(is_error=True)], True), ("plan", [use("ExitPlanMode"), answer()], None),
+                ("default", [use("EnterPlanMode")], None), ("default", [use("EnterPlanMode"), answer()], True)):
             lines = claude_lines(*self.ran("cat a.py"), *more)
-            next(x for x in lines if x["type"] == "user")["permissionMode"] = "plan"
+            next(x for x in lines if x["type"] == "user")["permissionMode"] = begun
             self.assertIs(takeover_claude.state(json.dumps(x) for x in lines)["reads"], reads)
 
     def test_what_codex_says_of_its_permissions(self):
@@ -336,11 +344,21 @@ class TestWhatIsCarriedOn(Case):
         from ccx.commands import carry_on
         rows = [{"run_id": "1", "mode": "read", "session_id": CSID}, {"run_id": "2", "mode": "write", "sessions": ["other"]},
                 {"type": "verify", "run_id": "1", "session_id": CSID, "mode": "write"}]
-        for more, st, mode in (([], None, "read"), ([{"run_id": "3", "mode": "write", "sessions": [CSID]}], {"reads": True}, "write")):
+        wrote = [{"run_id": "3", "mode": "write", "sessions": [CSID]}]
+        p = SimpleNamespace(runs=self.work.parent / "runs")
+        for more, reads, mode in (([], None, "read"), (wrote, None, "write"), (wrote, True, "read")):
             a = SimpleNamespace(mode=None, to="codex")
             with mock.patch.object(ledger, "rows", return_value=rows + more):
-                carry_on._mode(None, a, "claude", CSID, st, self.work)
+                carry_on._mode(p, a, "claude", CSID, {"reads": reads}, self.work)
             self.assertEqual(a.mode, mode)
+        d = p.runs / (time.strftime("%Y%m%d") + "-000000-0001")         # its ccx was killed: no line in the ledger
+        d.mkdir(parents=True)
+        for rec in ({"mode": "read", "session_id": CSID}, {"mode": "read", "attempts": [{"session_id": CSID}]}):
+            (d / "run.json").write_text(json.dumps({"state": "running", **rec}), encoding="utf-8")
+            a = SimpleNamespace(mode=None, to="codex")
+            with mock.patch.object(ledger, "rows", return_value=[]):
+                carry_on._mode(p, a, "claude", CSID, {"reads": None}, self.work)
+            self.assertEqual(a.mode, "read")
 
     def test_stdin_does_not_go_with_the_background(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))

@@ -24,6 +24,7 @@ NO_REPLY = "No response requested."      # written by Claude Code itself when it
 CHANGES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}       # those that name the file they change
 _CD = re.compile(r"""\s*(?:cd|Set-Location)\s+(?:/d\s+|-(?:Literal)?Path\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)""", re.I)
 ASK = {"AskUserQuestion", "ExitPlanMode"}
+PLAN = {"EnterPlanMode": True, "ExitPlanMode": None}    # allowed -> whether it can only read from then on (None: not told)
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")   # set for a process Claude Code started (its Bash tool)
 
 
@@ -124,6 +125,9 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                 tk.stamp(e, st)
                 continue
             st["command"] = "<command-name>" in raw
+            for c in blocks:                            # let into the plan mode, or out of it (a "no" is an error)
+                if c.get("type") == "tool_result" and not c.get("is_error") and c.get("tool_use_id") in st.get("plan", {}):
+                    st["reads"] = st["plan"][c["tool_use_id"]]
             ask = _user_text(raw)
             if ask:
                 tk.begin(st, ask=ask, key=str(e.get("uuid") or e.get("timestamp") or ""))
@@ -147,8 +151,7 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             elif uses:
                 st["work"] = st["work"] or any(u in WORK or u.endswith("apply_patch") for u in uses)
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
-                if "ExitPlanMode" in uses:              # the plan is given: whether it was let go on is not told
-                    st["reads"] = None
+                st["plan"] = {**st.get("plan", {}), **{c.get("id"): PLAN[c["name"]] for c in blocks if c.get("name") in PLAN}}
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
                 if any(u not in ABOUT and u.endswith("apply_patch") for u in uses):

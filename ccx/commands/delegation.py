@@ -2288,7 +2288,8 @@ def register(sub) -> None:
     adv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     r.add_argument("--mode", choices=["read", "write"],
                    help="read: analyse only; write: may edit files. Not given: inferred from the task text "
-                        "(analysis verbs -> read, edit verbs -> write, unclear -> write)")
+                        "(analysis verbs -> read, edit verbs -> write, unclear -> write); with --carry-on: read when that "
+                        "conversation was only to read, else write")
     r.add_argument("--cwd")
     adv.add_argument("--project", help="run in a project from the catalog: its name, an alias or a sentence "
                                      "(`ccx where`); several fit -> an error listing them")
