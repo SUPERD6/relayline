@@ -150,6 +150,36 @@ def _rung_spec(rung: str) -> dict:
     return {"agent": agent, "model": model, "effort": effort, "lean": effort == "low", "rung": rung}
 
 
+def careful(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
+    """`plan` with no `routine` rung (a low effort whose ability is only guessed) for a review and for work at
+    `--risk critical`: its model runs at its next effort instead, whichever step put it there. What the request names
+    stays: `--effort`, a role or `[review]` that writes one, a preset."""
+    route, own = req.route or {}, req.caller in ("ccx-review", "ccx-test-review")          # ccx's own review run
+    review = own or (req.label or "").startswith("review:") or route.get("role") == "review"
+    if req.pinned or not (review or req.risk == "critical" or route.get("careful")):
+        return plan
+    named = (req.model, req.effort)          # a role can write an effort and leave the model to ccx
+    if own:                                  # its model and effort are named only where [review] writes them
+        rc = cfg.get("review") or {} if req.caller == "ccx-test-review" else {}
+        rung = f"{req.to}:{req.model}:{req.effort}"
+        if not (modeltable.in_review(p, cfg, rung) or req.effort == rc.get("tests_effort")
+                or rung == rc.get("tests_model")):
+            named = None
+    out, raised = [], set()
+    for x in plan:
+        effort = x["effort"]
+        if named is None or effort != named[1] or named[0] not in (None, x["model"]):
+            effort = learn.not_routine(p, x["agent"], x["model"], effort)
+        if effort != x["effort"]:
+            x = {**x, **_rung_spec(f"{x['agent']}:{x['model']}:{effort}"), "careful_from": x["rung"]}
+            raised.add(x["rung"])
+        if x["rung"] not in raised or x["rung"] not in [o["rung"] for o in out]:
+            out.append(x)
+    if len(out) < len(plan):                 # two became one: the climb goes on above it
+        out += [_rung_spec(r) for r in learn.ladder_after(p, out[-1]["rung"], len(plan) - len(out))]
+    return out
+
+
 def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
     """Ordered list of rung specs: first attempt, then the escalation path."""
     if req.model:
@@ -468,6 +498,9 @@ def plan_changes(planned: str, plan: list[dict], cheap: bool, routed: dict | Non
         out.append(f"cheap-first dispatch: starts on {pre.get('rung')}, then the planned rungs")
     if pre.get("substituted_for"):
         out.append(f"model not available on this account: {pre['substituted_for']} -> {pre['rung']}")
+    if pre.get("careful_from"):
+        out.append(f"a review or critical work, never an effort whose ability is only guessed: {pre['careful_from']} "
+                   f"-> {pre['rung']}")
     if first.get("rung") and pre.get("rung") and first["rung"] != pre["rung"]:
         out.append(f"daily budget: {pre['rung']} skipped, starts on {first['rung']}")
     return out
@@ -955,6 +988,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple
             raise ValueError("role other: no different model configured for the only available vendor")
     if not model or not effort:
         raise ValueError(f"role {name}: no model/effort configured for {agent}")
+    if (name == "review" or spec.get("risk") == "critical") and not spec.get("effort") and role["effort"] == "auto":
+        effort = learn.not_routine(p, agent, model, effort)      # as the run itself does (`careful`)
     if model_fallback:
         default_tier = next((t for t in (tier, "T1", "T2", "T3", "T4")
                              if cfg["tiers"].get(t, {}).get(agent, {}).get("model") == model), tier)
