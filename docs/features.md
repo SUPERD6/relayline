@@ -1846,7 +1846,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     them was added, changed or taken out, the next git command there could run what the sub-agent wrote. So the run ends
     there with kind `env` and `git_held`: no check, no review, no other agent takes over, nothing is accepted or merged,
     and ccx starts **no git and no sub-agent in that repository** (its linked worktrees included) until a person has
-    looked. Open `.git/config` in an editor (run no git there before), put right what you do not want, and type
+    looked. Open the file `ccx held` names, most often `.git/config`, in an editor (run no git there before), put right what you do not want, and type
     `ccx held --kind git --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
     you: the command wants a terminal with no agent around it. When ccx can write nowhere in its hub that it stopped (a
     full disk), it says so at once and on the receipt: the process it happened in still starts no git there, but the next
@@ -1854,7 +1854,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     with husky sets `core.hooksPath` the first time: that stops a run once too. Git that you, the lead or an already
     running sub-agent start yourselves is not stopped, and neither is the first git of a review that starts while the
     check command is still running, nor git that ccx starts for another run in the same repository before the turn of the
-    sub-agent that wrote it has ended. A repository the run itself makes counts too. The checks ccx runs outside a
+    sub-agent that wrote it has ended. A repository the run itself makes counts too, and so do these settings in a repository around
+    this one, where git would go on to. The checks ccx runs outside a
     run (a pipeline, a merged batch, `ccx q accept`, `ccx relay continue`) and a relayed session are compared the same
     way; such a check does not pass. Another run that is at work in the repository when that happens ends the same way:
     it keeps its receipt, and nothing of it is checked or accepted before the OK.

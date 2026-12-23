@@ -80,11 +80,11 @@ def test_any_other_key_is_only_said(key):
 
 
 def test_every_git_command_in_a_project_asks_first():
-    """`exe_path("git")` itself is left to the file that reads a config from outside the repository, and to the version
+    """`exe_path("git")` itself is left to the file that reads a config from outside the repository and asks git which one it takes, and to the version
     check and the path handed to a check that only starts when the repository is free."""
     left = {f.relative_to(ROOT).as_posix(): n for f in (ROOT / "ccx").rglob("*.py")
             if (n := len(re.findall(r"""exe_path\(["']git["']\)""", f.read_text(encoding="utf-8"))))}
-    assert left == {"ccx/gitconfig.py": 1, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
+    assert left == {"ccx/gitconfig.py": 2, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
     bare = [f.name for f in (ROOT / "ccx").rglob("*.py")
             if re.search(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["']git["']""", f.read_text(encoding="utf-8"))]
     assert bare == []
@@ -271,7 +271,7 @@ class TestTheRunEndsThere(Held):
     def test_what_to_do_about_it_is_the_same_everywhere(self):
         words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
         base = {"run_id": "r1", "kind": "env", "ok": False, "mode": "write", "to": "codex"}
-        for held, has, lacks in ((["core.pager"], ".git/config", "write to its hub"),
+        for held, has, lacks in ((["core.pager"], "the file `ccx held` names", "write to its hub"),
                                  ([gitconfig.NOT_KEPT, "core.pager"], "write to its hub", "--kind git --ok"),
                                  ([gitconfig.NOT_READ], "the file `ccx held` names", ".git/config")):
             rec = {**base, "git_held": held}
@@ -898,6 +898,74 @@ class TestWhatCounts(Held):
                         form(at / name / "HEAD")
                         return at / name
                     self.assertTrue(self.in_a_folder(made, self.work / f"{form.__name__}{len(name)}")[0])
+
+    def test_a_path_in_a_pointer_file_is_read_as_git_reads_it(self):
+        def made(at):
+            (at / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (at / "commondir").write_bytes(b"../store" + end + b"\n")
+            store = self.work / ("store" + end.decode().rstrip("\0"))
+            for d in ("objects", "refs"):
+                (store / d).mkdir(parents=True, exist_ok=True)
+            (store / "config").write_text("[core]\n\tfsmonitor = ./run-me\n", encoding="utf-8")
+            return at
+        for n, end in enumerate((b"", b"\0", b" ")):
+            with self.subTest(end=end):
+                if end == b" " and os.name == "nt":
+                    continue                             # no folder there has a space at its end
+                self.assertTrue(self.in_a_folder(made, self.work / f"sub{n}")[0])
+
+    @unittest.skipIf(os.name == "nt", "no folder there has a space at its end")
+    def test_a_worktree_led_away_by_one_space_counts(self):
+        wt = self.top / "wt"
+        git(self.work, "worktree", "add", "-q", str(wt))
+        before, rec = gitconfig.state(wt), {}
+        own = self.work / ".git" / "worktrees" / "wt"
+        other = own.with_name("wt ")
+        shutil.copytree(own, other)
+        for d in ("objects", "refs"):
+            (other / d).mkdir()
+        (other / "commondir").unlink()
+        (other / "config").write_text("[core]\n\tfsmonitor = ./run-me\n", encoding="utf-8")
+        with open(wt / ".git", "w", encoding="utf-8") as f:
+            f.write(f"gitdir: {other}\n")
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(gitconfig.settle(before, wt, "r1", rec))
+            self.assertIsNotNone(holds.held(wt))
+        self.assertEqual(rec["git_held"], [gitconfig.MOVED])
+
+    def test_what_git_says_counts_when_ccx_reads_the_folders_in_another_way(self):
+        (self.work / "sub").mkdir()
+        with mock.patch.object(holds, "_places", lambda at: iter(())):       # ccx sees no git folder at all
+            before, rec = gitconfig.state(self.work / "sub"), {}
+            self.assertIsNone(before.taken)
+            repo(self.work / "sub")
+            with mock.patch.dict(os.environ, self.env):
+                self.assertTrue(gitconfig.settle(before, self.work / "sub", "r1", rec))
+        self.assertEqual(rec["git_held"], [gitconfig.MOVED])
+
+    def test_a_closed_git_folder_further_up_does_not_end_the_comparison(self):
+        (self.top / ".git").mkdir()
+        inside = str((self.top / ".git").resolve())
+        for name in ("exists", "is_dir", "is_file"):         # as Python 3.11 to 3.13 do it
+            def refuse(path, *a, real=getattr(Path, name), **k):
+                if str(path).startswith(inside + os.sep):
+                    raise PermissionError(13, "no", str(path))
+                return real(path, *a, **k)
+            patch = mock.patch.object(Path, name, refuse)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.assertEqual(self.after(lambda: git(self.work, "config", "user.email", "x@example.com"))[0], False)
+        held, rec = self.after(lambda: git(self.work, "config", "core.fsmonitor", "./run-me"))
+        self.assertEqual((held, rec["git_held"]), (True, ["core.fsmonitor"]))
+
+    def test_a_file_called_head_further_up_holds_no_other_project(self):
+        (self.top / "HEAD").write_text("notes\n", encoding="utf-8")
+        other = self.top / "other"
+        other.mkdir()
+        self.after(lambda: (self.work / ".git" / "HEAD").write_text("broken\n", encoding="utf-8"))
+        with mock.patch.dict(os.environ, self.env):
+            self.assertIsNotNone(holds.held(self.work))
+            self.assertIsNone(holds.held(other))
 
     def test_an_outer_repository_git_would_go_on_to_is_watched(self):
         inner = self.work / "sub"

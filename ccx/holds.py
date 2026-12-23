@@ -38,28 +38,28 @@ class Held(FileNotFoundError):
 
 
 def _path_in(f: Path) -> str:
-    text = os.fsdecode(f.read_bytes())
-    if "\0" in text:
-        raise ValueError(f"no path in {f}")
-    return text
+    """As git reads it: without the ends of line behind it, up to a NUL. A space is part of a path."""
+    return os.fsdecode(f.read_bytes().rstrip(b"\r\n").partition(b"\0")[0])
 
 
 def _follow(own: Path) -> tuple[Path, Path]:
     """(the git folder its worktrees share, this working tree's own one) for a `.git` folder or file, valid or not."""
     if own.is_file():
-        own = own.parent / _path_in(own).partition("gitdir:")[2].strip()
+        own = own.parent / _path_in(own).partition("gitdir: ")[2]
     own = own.resolve()
     link = own / "commondir"
-    return (own / _path_in(link).strip()).resolve() if link.is_file() else own, own
+    return (own / _path_in(link)).resolve() if link.is_file() else own, own
 
 
 def _places(at: Path) -> Iterator[tuple[Path, Path]]:
     """(folder, where its git folder would be) from `at` up, in the order git tries them: `.git`, and after one that git
     passes over the folder itself (a bare repository, or a git folder)."""
     for top in (at, *at.parents):
-        for name, place in ((".git", top / ".git"), ("HEAD", top)):
-            if os.path.lexists(top / name):
-                yield top, place
+        if os.path.lexists(top / ".git"):
+            yield top, top / ".git"
+        # a file called HEAD alone is nothing of git's
+        if os.path.lexists(top / "HEAD") and any(os.path.lexists(top / x) for x in ("refs", "commondir")):
+            yield top, top
 
 
 def _git_takes(common: Path, own: Path) -> bool:
@@ -104,13 +104,11 @@ def git_folders(cwd: Path | str) -> list[tuple[Path, Path]]:
     """Every git folder from `cwd` up, nearest first, as repo_dirs names them (without the first), and also those git
     passes over: what is missing there can be put right later."""
     out = []
-    for top, place in _places(Path(cwd).resolve()):
+    for _, place in _places(Path(cwd).resolve()):
         try:
-            dirs = _follow(place)
+            out.append(_follow(place))
         except (OSError, ValueError, RuntimeError):
-            dirs = place, place
-        if place != top or os.path.lexists(dirs[0] / "refs"):        # a file called HEAD alone is nothing of git's
-            out.append(dirs)
+            out.append((place, place))
     return out
 
 

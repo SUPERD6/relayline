@@ -13,6 +13,7 @@ said so (`holds.py`, `ccx held --kind git --ok`). ccx never puts the file back.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -58,9 +59,10 @@ Dirs = tuple[Path, Path]        # (the git folder the worktrees share, this work
 
 
 class State(dict):
-    """config file -> its keys, None when git cannot read it. Of every git folder from the run's folder up, `taken` (the
-    one git goes by) first: a run can make git pass over that one and take another."""
+    """config file -> its keys, None when it cannot be read. Of every git folder from the run's folder up, `taken` (the
+    one git goes by) first: a run can make git pass over that one and take another. `asked`: what git itself says."""
     taken: Dirs | None = None
+    asked: Dirs | None = None
 
 
 def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
@@ -77,9 +79,32 @@ def _folders(cwd: Path) -> tuple[Dirs | None, list[Dirs]]:
         return None, []
 
 
+def _ask(cwd: Path) -> Dirs | None:
+    """`taken` in git's own words, None when it takes none or refuses. ccx reads the folders by itself as well, for it
+    has to know them where it must not start git; this is for what git reads in another way. These two questions start
+    no program, whatever the config says: no index, no working tree, no alias, no pager."""
+    r = subprocess.run([exe_path("git"), "rev-parse", "--git-common-dir", "--absolute-git-dir"], cwd=cwd,
+                       capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=20)
+    said = [os.fsdecode(x.rstrip(b"\r")) for x in r.stdout.split(b"\n")]
+    try:
+        return ((cwd / said[0]).resolve(), Path(said[1]).resolve()) if r.returncode == 0 and len(said) == 3 else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _same(a: Dirs | None, b: Dirs | None) -> bool:
+    try:
+        return a == b or bool(a and b) and all(os.path.samefile(x, y) for x, y in zip(a, b, strict=True))
+    except OSError:
+        return False
+
+
 def _read(path: Path) -> dict[str, list[str]] | None:
-    if not path.exists():
-        return {}
+    try:
+        if not path.exists():
+            return {}
+    except OSError:                                      # in a folder that is closed to us (Python up to 3.13)
+        return None
     # from the top of the drive: inside a repository git reads that one's config first, and stops if it is broken.
     # With the files it includes: a change there counts as much, and only `include.path` would show
     r = subprocess.run([exe_path("git"), "config", "--file", str(path), "--includes", "--list", "-z"],
@@ -100,10 +125,11 @@ def state(cwd: Path) -> State | None:
     holds the values: keep it in memory, never write it to a record."""
     taken, all_of_them = _folders(cwd)
     try:
+        asked = _ask(cwd)
         out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
     except (OSError, subprocess.SubprocessError):
         return None
-    out.taken = taken
+    out.taken, out.asked = taken, asked
     return out
 
 
@@ -129,8 +155,15 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
     if before is None:
         return names, risky, look_at
     look = dict(before)
+    led_away = False
     if cwd:
         now, there = _folders(cwd)
+        try:
+            asked = _ask(cwd)
+        except (OSError, subprocess.SubprocessError):
+            asked = None
+        # where git took none before (or refused), it may take what ccx sees there as well
+        led_away = not _same(asked, before.asked) and (before.asked or not _same(asked, now))
         if now and not before.taken:                     # made during the run
             look = {f: before.get(f, {}) for f in _files(*now)} | look
         more = [d for d in there if not {*_files(*d)} <= {*look}]
@@ -162,6 +195,9 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                     look_at = look_at or path
                 elif not only_risky:
                     names.add(_shown(k))
+    if led_away and not risky:                           # with a config git cannot read it says nothing either
+        risky.add(MOVED)
+        look_at = _files(*(asked or before.taken or before.asked))[0]
     return names | risky, risky, look_at
 
 
@@ -206,9 +242,7 @@ def way_out(record: dict) -> str:
     """What a person does about `git_held`, after "a person": for the lines that point to said_held."""
     if not_kept(record):
         return "looks at .git/config and lets ccx write to its hub again"
-    if record["git_held"][:1] == [NOT_READ]:
-        return "looks at the file `ccx held` names, then types `ccx held --kind git --ok`"
-    return "looks at .git/config, then types `ccx held --kind git --ok`"
+    return "looks at the file `ccx held` names, then types `ccx held --kind git --ok`"
 
 
 def note(out: dict, names: list[str] | None, held: list[str] | None = None) -> None:
@@ -237,5 +271,5 @@ def said_held(names: list[str]) -> str:
             + ("the next run would not know of it: start no git and no sub-agent in this repository until a person "
                "has opened its .git/config in an editor and put right what is not wanted" if names[:1] == [NOT_KEPT] else
                "ccx starts no git and no sub-agent in this repository until a person has looked: run no git here "
-               "either, ask the person to open the repository's .git/config in an editor and then type "
+               "either, ask the person to open the file `ccx held` names in an editor and then type "
                "`ccx held --kind git --ok` in a terminal"))
