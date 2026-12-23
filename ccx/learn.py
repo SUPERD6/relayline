@@ -96,6 +96,21 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
+def not_routine(p: Paths, agent: str, model: str, effort: str) -> str:
+    """The effort for a review or for work at risk critical: `effort`, or the model's weakest one, no weaker, that
+    priors.toml does not mark `routine` (a low effort whose ability is only guessed) when it is."""
+    try:
+        rows = [r for r in module(p, "routing").load_priors()["rungs"] if (r["agent"], r["model"]) == (agent, model)]
+    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is marked
+        return effort
+    marked = max((r["theta"] for r in rows if r["effort"] == effort and r.get("routine")), default=None)
+    if marked is None:
+        return effort
+    # a model that replaced two old ones (`ccx models use`) has the rungs of both: never down to the weaker one's
+    return min((r for r in rows if not r.get("routine") and r["theta"] >= marked), key=lambda r: r["theta"],
+               default={"effort": effort})["effort"]
+
+
 def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
     """(agent, model) -> the price a person wrote for it: prices."<model>" in [providers.<agent>], or in
     [pay_per_token.<agent>]. Not three usable numbers (input, cached, output): none."""
@@ -132,11 +147,14 @@ def _priors(p: Paths, tr) -> dict:
     return pri
 
 
-def _listed(pri: dict, allow, keep: str | None = None) -> dict:
+def _listed(pri: dict, allow, keep: str | None = None, careful: bool = False) -> dict:
     """The price rows routing may choose from. `allow` (security.allowed_models, #1059): a function (agent, model) ->
     bool; only the rungs it accepts stay, so a pick and its ladder never name a model the list does not allow (not a
     pick that is then refused). `keep`: a rung that stays whatever the list says (the lead's own, which ccx does not
-    start). None = no list: `pri` itself."""
+    start). `careful`: without the rungs marked `routine`. None = no list: `pri` itself, but for that."""
+    if careful:
+        pri = {**pri, "rungs": [r for r in pri["rungs"] if not r.get("routine")
+                                or f"{r['agent']}:{r['model']}:{r['effort']}" == keep]}
     if allow is None:
         return pri
     return {**pri, "rungs": [r for r in pri["rungs"]
@@ -147,9 +165,9 @@ def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool 
          max_escalations: int = 1, mode: str | None = None, kind: str | None = None, quota: dict | None = None,
          risk: str | None = None, allow=None) -> dict:
     """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}. With `allow`, raises ValueError when no
-    allowed rung is left for `agents`."""
+    allowed rung is left for `agents`. At risk critical never a `routine` rung (see `not_routine`)."""
     tr = module(p, "routing")
-    pri, st = _listed(_priors(p, tr), allow), tr.load_state()
+    pri, st = _listed(_priors(p, tr), allow, careful=risk == "critical"), tr.load_state()
     kw = dict(tradeoff=model_tradeoff(tradeoff), verifiable=verifiable, max_escalations=max_escalations)
     try:
         res = tr.route(b, pri, st, agents, mode=mode, kind=kind or task_kind(mode), quota=known_quota(quota, p),
@@ -210,7 +228,7 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
         return None                                      # an older installed skill copy
     q = known_quota(quota, p)
     tradeoff = model_tradeoff(tradeoff)
-    pri, st = _listed(_priors(p, tr), allow, lead), tr.load_state()
+    pri, st = _listed(_priors(p, tr), allow, lead, risk == "critical"), tr.load_state()
     try:
         out = tr.three_way(b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns, tradeoff=tradeoff,
                            needs=tuple(needs), quota=q, kind=kind, risk=risk, lead_ctx=lead_ctx)
@@ -222,6 +240,9 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
         if not allow(agent, model):      # the lead's own rung was kept for the comparison: not a rung ccx may start
             out.update(recommend="self", why="doing it yourself: the cheapest delegation would use "
                        f"{agent}:{model}, which is not in security.allowed_models")
+    if risk == "critical" and out.get("recommend") == "delegate":        # the lead's own rung may be a guessed low one
+        agent, model, effort = split_rung(out["rung"])
+        out["rung"] = f"{agent}:{model}:{not_routine(p, agent, model, effort)}"
     out["quota"] = q
     out["how"] = _how(out, b)
     return out
@@ -306,8 +327,8 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     keys = [tr.rung_key(r) for r in rows]
     if rung not in keys:
         return []
-    if rows[keys.index(rung)].get("unmeasured"):      # a guess says nothing about which other model is stronger: the
-        rows = [r for r in rows if r["model"] == start_model]      # model that was named keeps the work, at more effort
+    if rows[keys.index(rung)].get("unmeasured"):      # a guess, a few outcomes or not: no word on which other model is
+        rows = [r for r in rows if r["model"] == start_model]      # stronger; the named one keeps the work, at more effort
         keys = [tr.rung_key(r) for r in rows]
     i = keys.index(rung)
     out, top = [], th(rows[i])
@@ -506,7 +527,7 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
 def _no_price(ae) -> bool:
     """`ae_usd` gives no price: None, or a bad number (`inf`, `NaN`, too large for a float), which #1158 reads as "not
     known" as well (#1240)."""
-    from .ledger import _bad_num          # a function import: ledger imports this module
+    from .metering import _bad_num
     return ae is None or _bad_num(ae)
 
 
