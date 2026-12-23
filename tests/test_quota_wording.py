@@ -18,7 +18,8 @@ from test_adapters import AdapterEnv
 from ccx import quota, ui
 from ccx.agents.antigravity import parse_antigravity
 from ccx.quota_signals import parse_reset_time
-from ccx.runners import Invocation, classify, execute
+from ccx.cliparts import Invocation, classify
+from ccx.runners import execute
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 22, 10, 0, tzinfo=UTC).timestamp()

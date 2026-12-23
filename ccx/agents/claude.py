@@ -9,7 +9,8 @@ import os
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, claude_home
-from ..runners import AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, match_hint, usage_dict
+from ..cliparts import AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, match_hint, usage_dict
+from . import bin_argv
 from .base import Adapter
 from .modelargs import finder
 

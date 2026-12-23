@@ -45,9 +45,40 @@ def _last_turn(path, state_file=None):
     return _last_turn_claude(path, state_file) if state_file is not None else _last_turn_claude(path)
 
 
-def _latest_user(path):
-    from ..user_words import latest_claude
-    return latest_claude(path)
+_ADDED = ("[ccx ", "[ccx-", "<system-reminder>", "<command-name>", "<local-command")       # what a tool or ccx puts in the person's place
+
+
+def _latest_user(path: Path) -> str:
+    """Read only user text, never tool results or meta/hook/ccx-injected turns."""
+    from .. import transcript
+    latest = ""
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "user":
+                continue
+            if any(event.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary")):
+                continue
+            message = event.get("message")
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content")
+            if isinstance(content, str):
+                raw = content
+            elif isinstance(content, list):
+                raw = "\n".join(c["text"] for c in content if isinstance(c, dict)
+                                and c.get("type") == "text" and isinstance(c.get("text"), str))
+            else:
+                continue
+            # Remove known injected blocks before checking for injected whole messages.
+            raw = transcript._ADDED_BLOCKS.sub("", raw)
+            if not raw.strip() or raw.lstrip().startswith((*transcript._INJECTED, *_ADDED)):
+                continue
+            latest = raw
+    return latest
 
 
 def _stream_floor(stdout):
@@ -181,7 +212,7 @@ def _claude_usage(lines) -> dict:
     """Sum of assistant messages' usage, each message once (one message spans several events/lines): its last line, which
     in a transcript holds the final output count (#818; an early row has the stream's placeholder)."""
     from ..config import loads_deep_safe
-    from ..runners import usage_dict
+    from ..cliparts import usage_dict
     by_id, tot = {}, usage_dict()
     for line in lines:
         if '"usage"' not in line or '"assistant"' not in line:
@@ -215,7 +246,7 @@ def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
     Never the stream (#818): its output_tokens are placeholders written when a message starts. No transcript (no
     session id, an ephemeral run, a file moved or gone) or nothing in the window: nothing, so the usage is unknown. The
     lines also give each request's own usage (`close_dead` prices them per request)."""
-    from ..runners import usage_dict
+    from ..cliparts import usage_dict
     if not (sid and cwd):
         return usage_dict(), []
     from ..reqstats import attempt_lines
@@ -261,7 +292,7 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
     the messages it touched."""
     from .. import tailread
     from ..hookbudget import check
-    from ..runners import usage_dict
+    from ..cliparts import usage_dict
     key = str(transcript)
     try:
         allst = json.loads(statef.read_text(encoding="utf-8"))
@@ -323,7 +354,7 @@ def _last_turn_claude_inc(transcript: Path, statef: Path):
 
 
 def _last_turn_claude_whole(transcript: Path) -> tuple[dict, str, int] | None:
-    from ..runners import usage_dict
+    from ..cliparts import usage_dict
     last, turns, seen = None, 0, set()
     try:
         lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()

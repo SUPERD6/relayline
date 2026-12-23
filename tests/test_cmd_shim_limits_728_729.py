@@ -13,7 +13,8 @@ import ccx.runners  # noqa: F401  (import order: runners loads the adapters)
 from ccx import semantic_cli
 from ccx.agents.claude import claude_invocation
 from ccx.delegate import env_failure, env_hint
-from ccx.runners import Invocation, execute
+from ccx.cliparts import Invocation
+from ccx.runners import execute
 from ccx.semantic_cli import CMD_LINE_MAX, cmd_line_len, launch_argv, through_shim
 
 _ORIGINAL = semantic_cli.delayed_expansion_on      # the autouse fixture patches the module attribute

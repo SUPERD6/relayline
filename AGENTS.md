@@ -18,7 +18,8 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   `receipt.py` (what a run says when it is over), `envfail.py` (a broken machine or a failed task),
   `plan.py` (which rungs, fallback), `workspace.py` (worktree, check, undo), `verdicts.py` (verify, probable
   verdicts), `review.py` (independent review), `agents/<name>.py` (one adapter per CLI: argv,
-  parser, files, vendor, capabilities), `runners.py` (running a CLI, shared parsing),
+  parser, files, vendor, capabilities), `runners.py` (running a CLI), `cliparts.py` (what an
+  adapter builds and hands back: command, outcome, refusal words),
   `learn.py` (bridge to the skills), `memory.py` / `project.py` (shared + project memory, handoff),
   `sync.py` (wiring into both tools), `ledger.py` / `usage.py` / `report.py` (accounting, dashboard),
   `console/` (read-only panels of `ccx ui`, docs/panels.md),

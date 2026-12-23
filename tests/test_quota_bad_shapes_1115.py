@@ -10,7 +10,6 @@ from unittest import mock
 
 from test_ccx import Env
 
-from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
 from ccx import quota, quotaprobe
 from ccx.config import Paths
 

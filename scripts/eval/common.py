@@ -18,7 +18,8 @@ sys.path.insert(0, str(ROOT))
 
 from ccx import ledger  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
-from ccx.runners import bin_argv, group_flags, kill_tree  # noqa: E402
+from ccx.agents import bin_argv  # noqa: E402
+from ccx.runners import group_flags, kill_tree  # noqa: E402
 
 CCX = f'python "{ROOT.as_posix()}/ccx.py"'
 HIDDEN = "test_zz_hidden_eval.py"

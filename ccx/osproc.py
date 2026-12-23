@@ -1,5 +1,5 @@
 """Finding a helper program, running one for its text, and asking whether a process still runs: about this computer, not
-about any AI tool. ccx/runners.py keeps the names it had: `which`, `exe_path` and `pid_alive`."""
+about any AI tool. ccx/runners.py keeps the names it had (`which`, `exe_path`, `pid_alive`, `kill_tree`, `group_flags`)."""
 from __future__ import annotations
 
 import os
@@ -120,3 +120,28 @@ def _same_image(pid: int, child: str | None) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return r.stdout.strip().strip('"').split('","')[0].lower() == want
+
+
+def group_flags() -> dict:
+    """Popen arguments that start a child in its own process group, so it and everything it starts (a .cmd shim's
+    real CLI, the CLI's own tool processes) can be stopped together by kill_tree."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def kill_tree(pid: int | None) -> bool:
+    """Kill a process started with group_flags() and every process under it: Windows `taskkill /T /F`, POSIX its
+    process group (start_new_session makes the group id the child's pid, and the group outlives its leader)."""
+    if not pid:
+        return False
+    try:
+        if os.name == "nt":
+            r = subprocess.run([exe_path("taskkill"), "/PID", str(int(pid)), "/T", "/F"], capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=30)
+            return r.returncode == 0
+        import signal
+        os.killpg(int(pid), signal.SIGKILL)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False

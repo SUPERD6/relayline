@@ -474,10 +474,10 @@ def _stops_file(p) -> Path:
 
 def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict:
     """Why an attempt was taken for a quota stop (H2): Claude's rejected rate_limit_event as it came, else the hint
-    (runners.quota_hint) that matched and the words around it. Kept so a wrong call ("quota" in a task's own
+    (cliparts.quota_hint) that matched and the words around it. Kept so a wrong call ("quota" in a task's own
     text, a new wording of a real limit) can be found and the hints corrected, without spending quota to test."""
     from .quota_signals import _RESET_RE, _RESET_TODAY_RE
-    from .runners import quota_hint
+    from .cliparts import quota_hint
     if cli == "claude":
         for line in stdout.splitlines():
             if '"rate_limit_event"' not in line:
@@ -550,7 +550,7 @@ def at_start(p) -> dict:
 
 def summary(p) -> str:
     """Read-only doctor line: Unknown stays Unknown and expired windows never imply zero use."""
-    from .runners import find_bin
+    from .agents import find_bin
     pr = pressure(p)
     parts = []
     for ag in refresh_order():

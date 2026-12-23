@@ -210,7 +210,7 @@ def _sessions_readable() -> tuple[str, ...]:
 
 
 def _installed_readable() -> list[str]:
-    from ..runners import find_bin
+    from ..agents import find_bin
     return [a for a in _readable() if find_bin(a)]
 
 
@@ -233,7 +233,7 @@ def cmd_fresh(a) -> int:
     import subprocess
     import sys
     from .. import project
-    from ..runners import bin_argv
+    from ..agents import bin_argv
     root = project.find_root() or learn.cp_root(Path.cwd())
     agent = a.as_ or _caller(None)
     if agent not in leads():

@@ -36,7 +36,7 @@ import baseline_arms as BL
 import baseline_tasks as BT
 import long_environment as LE
 from common import ROOT, append_jsonl, read_jsonl
-from ccx import runners as R
+from ccx.cliparts import match_hint
 
 ARMS = ("self", "ccxlong")
 N = 4
@@ -568,9 +568,9 @@ def env_failure(fin: dict, err: str, rc: int, records: list[dict]) -> str | None
     if not fin and rc not in (0, -9) or any(turn.get("is_error") for turn in turns):     # -9: our own timeout kill
         texts.append(_TRACE_LOCATION.sub("", err or ""))
     for text in texts:
-        if R.match_hint(text, _AUTH_TEXT):
+        if match_hint(text, _AUTH_TEXT):
             return "auth"
-        if R.match_hint(text, _QUOTA_TEXT):
+        if match_hint(text, _QUOTA_TEXT):
             return "quota"
     for rec in records:
         # The last attempt's kind only: an earlier rung that hit quota may be followed by one that ran fine.

@@ -14,7 +14,7 @@ import pytest
 
 from ccx import relaypack, takeover_run
 from ccx.config import Paths, load_config
-from ccx.runners import Outcome
+from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 
@@ -484,7 +484,7 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet"
     from types import SimpleNamespace
     from ccx import plan
     monkeypatch.setenv("CCX_HUB", str(tmp_path))
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "x" if name in ("claude", tool) else None)
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "x" if name in ("claude", tool) else None)
     p = Paths(tmp_path)
     cfg = load_config(p)
     cfg["security"]["allowed_models"] = list(allowed)

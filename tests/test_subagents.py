@@ -93,7 +93,7 @@ class TestRuns(Env):
         self.assertIsNone(_spend_watch(p, load_config(p), "claude", spec, record, 0, None, self.work)())  # $2 default
 
     def test_claude_result_counts_its_sub_agents(self):
-        from ccx.runners import parse_claude
+        from ccx.agents.claude import parse_claude
         res = {"type": "result", "session_id": "s", "structured_output": {"status": "done", "summary": "ok"},
                "usage": {"input_tokens": 4, "cache_creation_input_tokens": 11582, "cache_read_input_tokens": 10377,
                          "output_tokens": 914, "cache_creation": {"ephemeral_1h_input_tokens": 11582}},

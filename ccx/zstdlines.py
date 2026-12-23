@@ -5,7 +5,7 @@ RolloutResult per file, in the order given, holding only the lines that contain 
 
 Two routes, same answer: Python >= 3.14 with `compression.zstd` (standard library, one file at a time), or one Node
 process that decodes a batch of files as a stream (Node >= 22.15 has zlib zstd; the Node is found by
-context_share._node). Neither route reads a whole file into memory. docs/DESIGN.md says where they differ.
+`_node`). Neither route reads a whole file into memory. docs/DESIGN.md says where they differ.
 
 `CCX_ZSTD_DECODER=none` makes `decoder_available()` say "none" (an experimental way to switch the reading off, and
 the test default in tests/conftest.py); any other value means automatic.
@@ -15,12 +15,15 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
+
+from .osproc import which
 
 HEAD_BYTES = 4096            # an over-long line is only looked at through its first 4 KB
 CHUNK_BYTES = 1 << 20        # one @@data block from Node is at most this big
@@ -65,9 +68,25 @@ def _py_zstd():
         return None
 
 
-def _node():
-    from .context_share import _node as find      # the one place that knows how to find Node (and #727)
-    return find()
+def _node() -> tuple[list[str], dict] | None:
+    """A Node with zlib zstd: $CCX_NODE, `node` on PATH, or the Electron that ships dsh (its launcher names it)."""
+    override = os.environ.get("CCX_NODE")
+    if override:
+        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
+            override = which(override)        # a bare name: PATH decides, never the current directory (#727)
+        return ([override], {}) if override else None
+    node = which("node")
+    if node:
+        return [node], {}
+    from .agents import find_bin
+    launcher = find_bin("dsh")
+    if launcher and Path(launcher).suffix.lower() == ".cmd" and Path(launcher).exists():
+        m = re.search(r'"%~dp0([^"]+\.exe)"', Path(launcher).read_text(encoding="utf-8", errors="replace"))
+        if m:
+            exe = (Path(launcher).parent / m.group(1)).resolve()
+            if exe.exists():
+                return [str(exe)], {"ELECTRON_RUN_AS_NODE": "1"}
+    return None
 
 
 # Nodes this process has found unusable, by argv, and why. A Node says so itself when it starts (`@@nozstd <word>`):
@@ -339,7 +358,7 @@ class _Batch:
         self.threads: list[threading.Thread] = []
 
     def _kill(self) -> None:
-        from .runners import kill_tree
+        from .osproc import kill_tree
         if self.proc and self.proc.poll() is None:
             kill_tree(self.pid)            # the whole tree: a node behind a .cmd shim is two processes
             try:
@@ -423,7 +442,7 @@ class _Batch:
     def _start(self, argv: list[str], extra: dict, req: bytes) -> bool:
         """Start our Node with the request on its stdin, the watchdog and the reader running first. False: it did
         not start."""
-        from .runners import group_flags
+        from .osproc import group_flags
         env = {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
         env.update(extra)
         try:

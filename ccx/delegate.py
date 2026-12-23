@@ -37,7 +37,8 @@ from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_repo_settings_off, subagent_switches)
-from .runners import BUILDERS, CLOCK_BASE_AT_START, Outcome, clock_base, execute, proc_start, usage_dict, wall_now, without_launcher_vars
+from .cliparts import Outcome, usage_dict
+from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401

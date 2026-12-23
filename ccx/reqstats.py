@@ -132,7 +132,7 @@ def claude_request_usages(lines) -> list[dict]:
 
 def _usages_by_id(lines) -> dict:
     """`claude_request_usages` keyed by message id (a message without an id gets its position), in order."""
-    from .runners import usage_dict
+    from .cliparts import usage_dict
     by_id: dict = {}
     order: list = []
     for line in lines:
@@ -379,7 +379,7 @@ def session_total(sid: str | None, cwd: Path | str | None, home: Path | None = N
                     raise ValueError(k)
                 n += x
             return n
-        from .runners import usage_dict
+        from .cliparts import usage_dict
         return {"usage": usage_dict(fresh=tot("inputTokens"), write=tot("cacheCreationInputTokens"),
                                     write_1h=tot("cacheCreationEphemeral1hInputTokens"),
                                     cached=tot("cacheReadInputTokens"), out=tot("outputTokens")),

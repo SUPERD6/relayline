@@ -222,7 +222,7 @@ def one(job_file: Path) -> None:
     from ccx.review_tests import run_review, unknown
     from ccx.review_contract import reviewer
     from ccx.agents import same_vendor
-    from ccx.runners import find_bin
+    from ccx.agents import find_bin
     job = json.loads(job_file.read_text(encoding="utf-8"))
     p = Paths(Path(job["hub"]))
     cfg = load_config(p)

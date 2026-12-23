@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, learn, ledger, ledger_repair, pipeline, relay_lock, review, tokenflow, ui, ways, workspace
+from ccx import agents, cli, learn, ledger, ledger_repair, pipeline, relay_lock, review, tokenflow, ui, ways, workspace
 from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.delegate import Request
@@ -230,7 +230,7 @@ def test_the_review_finds_the_first_runs_task_after_the_moment(chain):
 
 
 def test_a_review_whose_task_cannot_be_found_says_so_to_the_reviewer_and_in_its_result(chain, tmp_path, monkeypatch):
-    from ccx import delegate, runners
+    from ccx import delegate
     p, fix = chain
     record_of(p, "r1").write_text('{"resumed_from": "r', encoding="utf-8")
     asked = []
@@ -239,7 +239,7 @@ def test_a_review_whose_task_cannot_be_found_says_so_to_the_reviewer_and_in_its_
         asked.append(req.brief)
         return {"run_id": "rev", "ok": True, "agent": "claude", "attempts": [{"agent": "claude", "model": "haiku"}],
                 "result": {"status": "done", "summary": "REVIEW: pass"}}
-    monkeypatch.setattr(runners, "find_bin", lambda a: a == "claude")
+    monkeypatch.setattr(agents, "find_bin", lambda a: a == "claude")
     monkeypatch.setattr(delegate, "run", answer)
     monkeypatch.setattr(review, "changes", lambda *a: (["a.py"], "+x = 2"))
     rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}

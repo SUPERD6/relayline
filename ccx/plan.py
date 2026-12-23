@@ -903,7 +903,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple
         if ranked["eligible"]:
             selected["to"] = ranked["eligible"][0]
         else:
-            from .runners import find_bin
+            from .agents import find_bin
             if not find_bin(build_agent):
                 raise ValueError("role other: no available reviewer CLI")
             selected["to"], different = build_agent, build_model

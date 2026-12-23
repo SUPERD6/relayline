@@ -9,7 +9,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-from ccx.runners import Invocation, execute
+from ccx.cliparts import Invocation
+from ccx.runners import execute
 
 NASTY_PATH = "proj & calc %PATH%"
 SCHEMA = '{"type":"object","properties":{"a":{"type":"string"}}}'

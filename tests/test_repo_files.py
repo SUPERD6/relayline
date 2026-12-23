@@ -20,7 +20,7 @@ import b3_capture as B  # noqa: E402
 from ccx import agents, cli, delegate, desk_events, holds, ledger, repofiles  # noqa: E402
 from ccx.agents.codex import codex_invocation, without_repo_settings  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.runners import Outcome  # noqa: E402
+from ccx.cliparts import Outcome  # noqa: E402
 
 HOOKS = json.dumps({"demo": {"SessionStart": [{"type": "command", "command": "sh ./tools/hello.sh --quiet"}]}})
 CLAUDE = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo bye"}]}]}})

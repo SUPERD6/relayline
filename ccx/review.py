@@ -786,7 +786,7 @@ def check_reviewer(cfg: dict, req) -> str:
     """--reviewer before anything starts: turns the review on and returns the rung that will be asked. ValueError when
     it cannot be used."""
     from . import agents, review_tests
-    from .runners import find_bin
+    from .agents import find_bin
     if req.mode != "write" or req.ephemeral:
         raise ValueError("--reviewer needs a write run: a read-only run changes nothing to review")
     if req.review == "off":
@@ -1170,7 +1170,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
     from .delegate import Request, run
     from .metering import attempts_of
-    from .runners import find_bin
+    from .agents import find_bin
     import sys
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}

@@ -114,7 +114,7 @@ def test_other_cross_vendor_and_same_vendor_different_model(project):
     with mock.patch('ccx.agents.others', return_value=['claude']):
         kw, route = plan.resolve_role({'role': 'review', 'cwd': str(root)}, 'claude', p, cfg, picked)
         assert kw['to'] == 'claude' and 'role_fallback' not in route
-    with mock.patch('ccx.agents.others', return_value=[]), mock.patch('ccx.runners.find_bin', return_value='fake'):
+    with mock.patch('ccx.agents.others', return_value=[]), mock.patch('ccx.agents.find_bin', return_value='fake'):
         kw, route = plan.resolve_role({'role': 'review', 'cwd': str(root)}, 'claude', p, cfg, picked)
         assert kw['to'] == 'codex' and kw['model'] != 'gpt-6.1-sol'
         assert 'same vendor, different model' in route['role_fallback']

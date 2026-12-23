@@ -410,7 +410,7 @@ def cmd_agents(a) -> int:
     """What each agent CLI can do, which vendor it is, and whether ccx tests it on a real machine (I2, I8).
     --now: which of them can take work now (ccx/available.py)."""
     from .. import agents
-    from ..runners import find_bin
+    from ..agents import find_bin
     cfg = load_config(paths())
     if a.now or a.refresh:
         from .. import available

@@ -6,7 +6,7 @@ import os
 
 from . import tiermodels
 from .config import DELEGATE_AGENTS, paths
-from .runners import find_bin
+from .agents import find_bin
 
 
 def installed_agents() -> list[str]:

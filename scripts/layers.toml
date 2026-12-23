@@ -5,15 +5,12 @@
 # Wrong-way imports that existed on 2026-12-22 (#1589). Do not add one. Once an import is gone the check asks to delete
 # its line; lower the number in tests/test_layers.py by one with it.
 known = [
-    "agents.now_sessions -> context_share",
     "config -> agents",
     "config -> agents.acp",
     "project -> handoff_receipt",
     "queue -> accept",
     "queue -> autonomy",
     "queue -> verdicts",
-    "user_words -> context_share",
-    "zstdlines -> context_share",
 ]
 
 # An open pull request adds or removes these. Once it is merged, delete the line of one it removed (lower the number in
@@ -70,12 +67,14 @@ tools = [
     "agents.gemini",
     "agents.modelargs",
     "agents.now_sessions",
+    "agents.rollout_codex",
     "agents.sessions_claude",
     "agents.sessions_codex",
     "agents.takeover_claude",
     "agents.agy_transcript",
     "agents.takeover_codex",
     "childenv",
+    "cliparts",
     "credential_guard",
     "ghpriv",
     "lead",
@@ -96,7 +95,6 @@ tools = [
     "tiermodels",
     "transcript",
     "usage",
-    "user_words",
     "worktree_files",
     "zstdlines",
 ]
@@ -200,6 +198,7 @@ work = [
     "trial",
     "unfinished",
     "untracked",
+    "user_words",
     "verdicts",
     "verify_list",
     "wake",

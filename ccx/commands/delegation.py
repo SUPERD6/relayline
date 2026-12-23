@@ -21,7 +21,8 @@ from ..assessment import exit_ok
 from ..delegate import ModelNotAllowed, Request, check_listed, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
-from ..runners import exe_path, find_bin
+from ..agents import find_bin
+from ..runners import exe_path
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
@@ -988,7 +989,7 @@ def cmd_send(a) -> int:
     codex = find_bin("codex")
     if not codex:
         raise FileNotFoundError("codex CLI not found")
-    from ..runners import bin_argv
+    from ..agents import bin_argv
     if a.list or not a.thread:
         from ..usage import codex_threads
         unread: list = []

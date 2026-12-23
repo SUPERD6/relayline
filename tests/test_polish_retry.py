@@ -240,9 +240,9 @@ class TestUiEnvAndStart(Env):
 
 # ---- 5. sync's dry run: one line for a missing Codex config; dsh found only inside its app is optional
 def _located_dsh(monkeypatch, where="C:/Apps/DeepSeek/resources/runtime/cli/bin/dsh.cmd"):
-    from ccx import runners
-    real = runners.find_bin
-    monkeypatch.setattr(runners, "find_bin", lambda a: where if a == "dsh" else real(a))
+    from ccx import agents
+    real = agents.find_bin
+    monkeypatch.setattr(agents, "find_bin", lambda a: where if a == "dsh" else real(a))
     monkeypatch.delenv("CCX_DSH_BIN", raising=False)
     import shutil
     real_which = shutil.which

@@ -1,5 +1,5 @@
 """#1142: every adapter module can be the first thing imported in a fresh process. The adapters and ccx.runners
-import each other (runners pulls the adapters in at its very end), so this only worked when runners came first."""
+imported each other once, so this only worked when runners came first."""
 import os
 import subprocess
 import sys

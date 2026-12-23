@@ -1104,7 +1104,7 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
 def _lead_ready(agent: str) -> bool:
     """A lead is offered on the switch-lead panel only where its CLI is installed (dsh since U7, all of them #1199)."""
     try:
-        from .runners import find_bin
+        from .agents import find_bin
         return bool(find_bin(agent))
     except Exception:  # noqa: BLE001
         return False

@@ -28,7 +28,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ccx import allowlist, delegate, runners                                # noqa: E402
-from ccx.agents import acp, get, own_model                                    # noqa: E402
+from ccx.agents import acp, command_name, get, own_model                                    # noqa: E402
 from ccx.config import load_config                                          # noqa: E402
 
 TEXT = "ok"
@@ -55,7 +55,7 @@ def still_there(procs: dict[int, str | None]) -> list[int]:
 
 
 def one(agent: str, way: str, model: str, effort: str, cfg: dict, stop: bool, timeout: int) -> dict:
-    name = f"{runners.command_name(agent)}.txt"
+    name = f"{command_name(agent)}.txt"
     task = LONGER if stop else f"Create a file {name} in the current folder that holds exactly this text: {TEXT}\n" \
                                "Do nothing else."
     with tempfile.TemporaryDirectory(prefix="ccx-compare-", ignore_cleanup_errors=True) as d:

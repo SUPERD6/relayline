@@ -105,7 +105,7 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
     waiting for the person to stop typing there."""
     import subprocess
     import time as _t
-    from ..runners import bin_argv, find_bin
+    from ..agents import bin_argv, find_bin
     from ..usage import thread_activity
     if not find_bin("codex"):
         raise FileNotFoundError("codex CLI not found")

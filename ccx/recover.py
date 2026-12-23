@@ -20,7 +20,8 @@ from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
 from .osproc import _same_image
-from .runners import _start_matches, ccx_alive, pid_alive, same_process, usage_dict
+from .cliparts import usage_dict
+from .runners import _start_matches, ccx_alive, pid_alive, same_process
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
 SWEEP_DAYS = 14            # only runs this young are looked at

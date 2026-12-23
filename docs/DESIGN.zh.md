@@ -78,7 +78,7 @@
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
      （`runners.kill_tree`）。
    - 路线 1，Python >= 3.14 且有 `compression.zstd`：一次一个文件，用 `ZstdFile.readline(limit)`。路线 2，任何带 zlib zstd
-     的 Node（>= 22.15，找法同 `context_share._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
+     的 Node（>= 22.15，找法同 `zstdlines._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
      `@@end <i> ...`），所以行里无论写什么都不会被当成协议。`decoder_available()` 不起任何进程；
      `CCX_ZSTD_DECODER=none` 让它回答“没有”。
    - 两条路线都把多个 frame 算同一个文件、只按 `\n` 切行、留下带 needle 的行，再在 Python 里过滤

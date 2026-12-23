@@ -32,7 +32,7 @@ if sys.version_info >= (3, 11):
 from . import memory
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .marked import BEGIN, END, upsert_block
-from .runners import bin_argv, find_bin
+from .agents import bin_argv, find_bin
 from .semantic_cli import direct_argv
 
 
@@ -154,7 +154,7 @@ def partners(agent: str) -> list[str]:
     """The installed agents of another vendor that `--to auto` hands this lead's sub-tasks to (agents.auto_routed),
     named in its memory block instead of a tool the person may not have (#1199). None: the block names no tool."""
     from . import agents
-    from .runners import find_bin
+    from .agents import find_bin
     return [n for n in agents.auto_routed() if not agents.same_vendor(n, agent) and find_bin(n)]
 
 
@@ -219,7 +219,7 @@ IMPORTS = {"claude"}       # context files that load `@path` themselves, so the 
 def on_path(agent: str) -> bool:
     """Installed where the person runs it: on PATH (or an explicit CCX_<AGENT>_BIN), not only found inside an
     installed app (an adapter's `locate`, e.g. the DeepSeek desktop app's own dsh)."""
-    from .runners import path_bin
+    from .agents import path_bin
     return bool(os.environ.get(f"CCX_{agent.upper()}_BIN") or path_bin(agent))
 
 
@@ -237,7 +237,7 @@ def memory_targets(include_located: bool = False) -> list[tuple[str, Path]]:
     ~/.dsh/AGENTS.md for a dsh the person never ran): only when its file already has ccx's block (connected before),
     or with include_located (uninstall, which takes blocks out)."""
     from . import agents
-    from .runners import find_bin
+    from .agents import find_bin
     out = []
     for ad in agents.all_adapters():
         if not (ad.can_lead and ad.home):
@@ -253,7 +253,7 @@ def memory_targets(include_located: bool = False) -> list[tuple[str, Path]]:
 def located_only() -> list[tuple[str, str]]:
     """(agent, where) for lead-capable community tools found only inside an installed app and not connected."""
     from . import agents
-    from .runners import find_bin
+    from .agents import find_bin
     out = []
     for ad in agents.all_adapters():
         if ad.can_lead and ad.home and ad.support != "official" and not on_path(ad.name):
@@ -270,7 +270,7 @@ def sync_memory(p: Paths, plan: Plan) -> None:
         if not p.memory_index.exists():
             plan.warnings.append(f"external snapshot {p.memory_index} does not exist")
         plan.actions.append(f"(skip) snapshot {p.memory_index} is external: both tools already load it")
-        from .runners import find_bin as find_now      # looked up now (a test patches ccx.runners); not a local `find_bin`
+        from .agents import find_bin as find_now      # looked up now (a test patches ccx.agents); not a local `find_bin`
         # include_located: this only warns and writes nothing, so a dsh found only inside its app is still told
         from .agents import get
         for agent, cf in memory_targets(include_located=True):

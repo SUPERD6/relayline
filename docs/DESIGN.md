@@ -114,7 +114,7 @@ mechanism; the content stays on their own machine.
      that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
      stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).
    - Route 1, Python >= 3.14 with `compression.zstd`: one file at a time, `ZstdFile.readline(limit)`. Route 2, any
-     Node with zlib zstd (>= 22.15, found as `context_share._node` does): one process decodes a batch of files and
+     Node with zlib zstd (>= 22.15, found as `zstdlines._node` does): one process decodes a batch of files and
      streams back length-prefixed blocks (`@@data <i> <n>`, `@@end <i> ...`), so no line, whatever it contains, can
      be mistaken for protocol. `decoder_available()` starts nothing; `CCX_ZSTD_DECODER=none` makes it say "none".
    - Both routes treat several frames as one file, cut lines on `\n` only, keep lines

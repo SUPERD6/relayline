@@ -13,10 +13,13 @@ Source of 0.3.0-rc.4 read 2026-12-22, not run: all of the above still holds. New
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, usage_dict
+from . import bin_argv
 from .base import Adapter, ends_with
 from .modelargs import finder
 
@@ -151,8 +154,26 @@ def locate_desktop() -> str | None:
 
 
 def dsh_home() -> Path:
-    import os
     return Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh")
+
+
+def _flat(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def _long(p: Path) -> Path:
+    """Windows: dsh's folder names repeat the whole project path, so its files pass the 260-character limit."""
+    s = str(p.resolve())
+    return Path("\\\\?\\" + s) if os.name == "nt" and not s.startswith("\\\\") else p
+
+
+def _dsh_sessions(root: Path) -> list[Path]:
+    """dsh keeps a folder per working directory (its path with separators turned into '-'), newest first."""
+    base = _long(dsh_home() / "sessions")
+    want = _flat(str(root.resolve()))
+    dirs = [d for d in base.iterdir() if d.is_dir() and _flat(d.name) == want] if base.exists() else []
+    files = [f for d in dirs for f in d.glob("*/session.v4.jsonl.zstd")]
+    return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
 
 
 # Model arguments (#1081, security.allowed_models): dsh 0.2.1-rc.3 has no model flag (ccx sets the model in a patch

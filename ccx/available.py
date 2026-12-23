@@ -94,7 +94,7 @@ def ask_cli(agent: str, run) -> dict:
     """Ask one installed tool for its version and login with its own commands: no model, no tokens. `run(argv)` ->
     (exit code, output), -1 when it did not start or timed out. Saves nothing (`remember` does), so several tools
     can be asked at once."""
-    from .runners import bin_argv
+    from .agents import bin_argv
     argv = bin_argv(agent)
     rc, out = run([*argv, "--version"])
     got = {"rc": rc, "version": out.splitlines()[0] if out else "", "logged_in": None, "said": ""}
@@ -157,7 +157,7 @@ def _asked_rows(p, agent: str) -> list[dict]:
 def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     """{"quota": [...]} and / or {"models": [...], "version"}, or {"error"}; `want` says which. No model is asked."""
     from . import childenv
-    from .runners import bin_argv
+    from .agents import bin_argv
     ad, env = agents.get(agent), childenv.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
     got: dict = {}
     if "models" in want:
@@ -281,7 +281,7 @@ def version_number(text: str) -> str | None:
 
 def _binary(agent: str) -> list:
     """The installed program as found now: another path, time or size means the saved version may be wrong."""
-    from .runners import find_bin
+    from .agents import find_bin
     found = str(find_bin(agent))
     try:
         st = Path(found).stat()

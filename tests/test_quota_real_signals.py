@@ -13,7 +13,7 @@ from test_ccx import Env, FAKES, ROOT
 from test_repo_hygiene import find_personal_data
 from ccx import quota
 from ccx.config import Paths
-from ccx.runners import parse_claude
+from ccx.agents.claude import parse_claude
 
 
 DATA = Path(__file__).parent / "data" / "real_signals"

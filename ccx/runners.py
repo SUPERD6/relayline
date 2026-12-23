@@ -3,19 +3,23 @@ command line, its output, where its files are, what it can do) lives in ccx/agen
 from __future__ import annotations
 
 import json
-import locale
 import os
-import re
 import socket
 import subprocess
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
+
+from .agents import all_adapters
+from .cliparts import Invocation, Outcome, decode_output, quota_hint
 from .config import loads_deep_safe
-from .osproc import exe_path, pid_alive, which
+from .osproc import exe_path, group_flags, kill_tree, pid_alive, which  # noqa: F401 — the names it had
+
+# what the adapters say, by agent name
+BUILDERS = {a.name: a.build for a in all_adapters()}
+PARSERS = {a.name: a.parse for a in all_adapters()}
+TESTED_VERSIONS = {a.name: a.tested_version for a in all_adapters()}
 
 
 LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID")
@@ -41,228 +45,6 @@ def real_objects(env: Mapping[str, str] | None = None, attrs: str | None = None)
             **({"GIT_ATTR_SOURCE": attrs} if attrs else {})}
 
 
-def decode_output(data: bytes) -> str:
-    """Text an agent CLI wrote (its stdout, stderr or an output file), without losing a character (#335).
-
-    UTF-8 first (what Codex, Claude and DeepSeek write). A line that is mostly UTF-8 with a stray bad byte stays
-    UTF-8; a line with more bad bytes than valid UTF-8 characters is tried in this machine's locale encoding
-    (cp936/GBK on a Chinese Windows, where a CLI that follows the code page writes it). Bytes still undecodable are
-    kept visible as \\xNN instead of becoming U+FFFD, which could never be turned back (best effort: a fragment of
-    such a line that happens to be valid UTF-8 is shown as that character). Newlines are normalised the way
-    text-mode pipes did (\\r\\n and \\r become \\n)."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        loose = data.decode("utf-8", errors="surrogateescape")       # bad bytes become U+DC80..U+DCFF
-        bad = sum(1 for c in loose if "\udc80" <= c <= "\udcff")
-        good = sum(1 for c in loose if ord(c) > 127) - bad
-        text = None
-        if good <= bad:
-            try:
-                text = data.decode(locale.getpreferredencoding(False))
-            except (UnicodeDecodeError, LookupError):
-                pass
-        if text is None:
-            text = "".join(f"\\x{ord(c) - 0xDC00:02x}" if "\udc80" <= c <= "\udcff" else c for c in loose)
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
-AUTH_HINTS = ("401", "unauthorized", "not logged in", "login", "authenticate", "api key")
-QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resource_exhausted", "too many requests",
-               "limit reached", "credits", "exhausted your capacity")
-# an account out of allowance or money, said without any of the words above: Claude Code's "You've hit your weekly limit"
-# (or daily, Opus, ...), Codex's "You hit your spend cap", agy's "prepaid balance is insufficient", Anthropic's "credit
-# balance is too low". DeepSeek's "Insufficient Balance" counts only with its 402: the words alone are everyday payment code
-_OUT_OF_ALLOWANCE = re.compile(r"hit your (?:\S+ ){0,2}(?:limit|cap)\b|prepaid balance|credit balance is too low"
-                               r"|\b402\b.{0,60}?insufficient balance", re.I)
-# limits that are no account's allowance, so nobody is out of quota ("Disk quota exceeded" is EDQUOT, "Disc" on macOS);
-# of the token limits only the one on a single answer: "daily token limit reached" is the account's
-_NOT_ACCOUNT = re.compile(r"\bdis[ck] quota\b|\b(?:tool[ -](?:calls?|use)|watch(?:er)?|context(?: window| length)?"
-                          r"|(?:output|max(?:imum)?)[ -]tokens?|steps?|turns?|file size) limit\b(?: reached\b)?", re.I)
-
-
-MODEL_HINTS = ("model is not supported", "is not supported when using", "model_not_found", "model not found",
-               "does not exist or you do not have access", "unsupported model", "not available for your",
-               "invalid model", "unknown model")
-
-
-def match_hint(text: str, hints: tuple[str, ...]) -> tuple[str, int] | None:
-    """Return the first matching hint and its position, preserving hint-list priority.
-
-    Text hints keep substring matching; numeric hints reject adjacent ASCII letters/digits so ASCII identifiers
-    and longer numbers cannot look like HTTP statuses. Non-ASCII text, underscores and punctuation are valid boundaries.
-    """
-    low = (text or "").lower()
-    for hint in hints:
-        numeric = hint.isdigit()
-        # Keep numeric offsets in the original text; lowercasing can expand a letter (e.g. U+0130).
-        source = (text or "") if numeric else low
-        i = source.find(hint)
-        while i != -1:
-            end = i + len(hint)
-            if not numeric or (
-                (i == 0 or not (source[i - 1].isascii() and source[i - 1].isalnum()))
-                and (end == len(source) or not (source[end].isascii() and source[end].isalnum()))
-            ):
-                return hint, i
-            i = source.find(hint, i + 1)
-    return None
-
-
-def quota_hint(text: str) -> tuple[str, int] | None:
-    """The words that say the account is out of allowance, and where they are in `text`; None when nothing does."""
-    text = _NOT_ACCOUNT.sub(lambda m: " " * len(m.group()), text or "")        # same length: positions stay valid
-    hit = match_hint(text, QUOTA_HINTS)
-    if hit:
-        return hit
-    m = _OUT_OF_ALLOWANCE.search(text)
-    return (m.group().lower(), m.start()) if m else None
-
-
-def classify(text: str) -> str:
-    if match_hint(text, MODEL_HINTS):
-        return "model"          # this account can't use this model: try another model, not a stronger effort
-    if quota_hint(text):
-        return "quota"
-    if match_hint(text, AUTH_HINTS):
-        return "auth"
-    return "error"
-
-
-def _adapter(agent: str):
-    try:
-        from .agents import NAMES, get
-        return get(agent) if agent in NAMES else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def command_name(agent: str) -> str:
-    ad = _adapter(agent)
-    return (ad.command if ad else "") or agent
-
-
-def path_bin(agent: str) -> str | None:
-    """The agent's program on PATH, by the name its adapter gives."""
-    name = command_name(agent)
-    return which(name) or (which(name + ".cmd") if os.name == "nt" else None)
-
-
-def find_bin(agent: str) -> str | None:
-    override = os.environ.get(f"CCX_{agent.upper()}_BIN")
-    if override:
-        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
-            return which(override)             # a bare program name: PATH decides, never the current directory
-        return override
-    found = path_bin(agent)
-    if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
-        return found
-    ad = _adapter(agent)                  # not on PATH: the adapter may know where its app keeps it
-    return ad.locate() if ad and ad.locate else None
-
-
-def bin_argv(agent: str) -> list[str]:
-    """argv prefix for the agent. Overrides may be 'python path/to/fake.py'."""
-    b = find_bin(agent)
-    if not b:
-        raise FileNotFoundError(
-            f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN.")
-    if b.endswith(".py"):
-        import sys
-        return [sys.executable, b]
-    return [b]
-
-
-@lru_cache(maxsize=None)
-def cli_version(agent: str) -> str:
-    """First line of `<agent> --version`, "" when unknown. Cached per process."""
-    try:
-        r = subprocess.run([*bin_argv(agent), "--version"], capture_output=True, text=True, timeout=20,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
-
-
-@dataclass
-class Invocation:
-    argv: list[str]
-    stdin: str
-    cwd: Path
-    last_message_file: Path | None = None
-    spill_dir: Path | None = None        # where a long --settings JSON goes as a file (#585); None = always inline
-    settings_file: Path | None = None    # the file ccx wrote for `--settings` (the credential guard may rewrite it)
-    receipt: dict | None = None          # task and dispatch IDs of this launch, for delegate.run
-
-
-@dataclass
-class Outcome:
-    ok: bool
-    session_id: str | None = None
-    result: dict | None = None
-    raw_text: str = ""
-    usage: dict = field(default_factory=dict)
-    cost_usd: float | None = None
-    error: str | None = None
-    auth_problem: bool = False
-    kind: str = "ok"            # ok | quota | auth | error | timeout
-    retry_after: str | None = None
-    permission_denials: int | None = None   # tool calls the CLI refused (Claude's result event); None: not reported
-    stalled: bool = False       # kind "timeout" because no stdout line came for stall_sec (run.stall_minutes)
-    # #392 timing (None: the process never started, or no stdout line came): when the CLI process started and when
-    # its first stdout line arrived, wall clock (UTC ISO 8601); startup_seconds is the gap on a monotonic clock. That
-    # line is usually the CLI's start event (Claude's system init, Codex's thread.started): process start-up, not the
-    # first model request's latency; a non-JSON warning line printed first counts as well
-    started_at: str | None = None
-    first_event_at: str | None = None
-    startup_seconds: float | None = None
-    # #817 (Claude only, never written to a record): the last request's own usage (`result.usage`) when `usage` above
-    # is the session's `modelUsage` totals; None when `usage` came from `result.usage` alone (no modelUsage), which a
-    # resumed session must not have an earlier total subtracted from
-    cumulative_from: dict | None = None
-    # #1691 (never written to a record): what the steps of this process added up to (all 0: none said), when `usage` is
-    # a total that counts a resumed conversation from its start (Antigravity's `result`)
-    own_usage: dict | None = None
-    receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
-    usage_unsaid: bool = False   # it worked and never said what it used: its cost is unknown, however it ended
-    exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
-
-
-# Usage is normalized to the same four buckets for every agent (billing differs per bucket):
-#   input_tokens        fresh, uncached input
-#   cache_write_tokens  input written to the prompt cache (Anthropic bills 1.25x input for 5-minute,
-#                       2x for 1-hour entries; cache_write_1h_tokens is the 1-hour part)
-#   cached_input_tokens input read from the cache (~0.1x input)
-#   output_tokens       output incl. reasoning
-# OpenAI/Codex reports cached tokens INSIDE input_tokens; Anthropic reports them separately.
-def usage_dict(fresh=0, write=0, write_1h=0, cached=0, out=0) -> dict:
-    return {"input_tokens": int(fresh), "cache_write_tokens": int(write), "cache_write_1h_tokens": int(write_1h),
-            "cached_input_tokens": int(cached), "output_tokens": int(out)}
-
-
-def _json_from_text(text: str) -> dict | None:
-    if not text:
-        return None
-    t = text.strip()
-    if t.startswith("```"):
-        t = t.strip("`")
-        t = t[t.find("{"):] if "{" in t else t
-    try:
-        v = loads_deep_safe(t)
-        return v if isinstance(v, dict) else None
-    except ValueError:
-        a, b = t.find("{"), t.rfind("}")
-        if a != -1 and b > a:
-            try:
-                v = loads_deep_safe(t[a:b + 1])
-                return v if isinstance(v, dict) else None
-            except ValueError:
-                return None
-    return None
-
-
-
-
 def _first_session_id(agent: str, line: str) -> str | None:
     try:
         ev = loads_deep_safe(line)
@@ -275,106 +57,6 @@ def _first_session_id(agent: str, line: str) -> str | None:
     if agent != "codex":
         return ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
     return None
-
-
-def group_flags() -> dict:
-    """Popen arguments that start a child in its own process group, so it and everything it starts (a .cmd shim's
-    real CLI, the CLI's own tool processes) can be stopped together by kill_tree."""
-    if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    return {"start_new_session": True}
-
-
-ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
-ASK_IN_OWN_GROUP = True         # False in agents/acp_client.py, itself a run's process: what stops the run ends the question too
-
-
-def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
-    """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
-    output lines up to the first one `done` accepts, or all of them; TimeoutError after `timeout` seconds. It runs in an
-    empty folder. Its input is closed when it is done; if it does not end by that, or is late, it is killed with what it
-    started (on Windows not what outlives a parent that has already ended; without a group of its own, on POSIX, only
-    the program itself: the rest goes with the caller's group)."""
-    import queue
-    import tempfile
-    import threading
-    lines: queue.Queue = queue.Queue()
-
-    def read():
-        # in a thread: a program it left behind can hold the output open after it has ended (Windows cannot find such
-        # an orphan by its parent), and the caller must not wait for that one
-        try:
-            for line in proc.stdout:
-                lines.put(line.rstrip("\r\n"))
-        except (OSError, ValueError):
-            pass
-        lines.put(None)
-    with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as tmp:
-        until = time.monotonic() + timeout
-        proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                                **(group_flags() if ASK_IN_OWN_GROUP else {}))
-        reader = threading.Thread(target=read, daemon=True)
-        reader.start()
-        out: list[str] = []
-        try:
-            try:
-                for message in send:
-                    proc.stdin.write(json.dumps(message) + "\n")
-                if send:
-                    proc.stdin.flush()
-                else:
-                    proc.stdin.close()
-            except OSError:                # it ended at once: what it printed says why
-                pass
-            while True:
-                try:
-                    left = until - time.monotonic()
-                    if left <= 0:          # also for one that never stops printing
-                        raise queue.Empty
-                    line = lines.get(timeout=left)
-                except queue.Empty:
-                    kill_tree(proc.pid)
-                    raise TimeoutError(f"no answer within {timeout:g} s") from None
-                if line is None:
-                    return out
-                out.append(line)
-                if done(line):
-                    return out
-        finally:
-            try:
-                proc.stdin.close()         # the end of its input is its sign to stop
-            except OSError:
-                pass
-            try:
-                proc.wait(3)
-            except subprocess.TimeoutExpired:
-                if not kill_tree(proc.pid):
-                    proc.kill()
-                try:
-                    proc.wait(5)
-                except subprocess.TimeoutExpired:
-                    pass
-            reader.join(1)
-            if not reader.is_alive():
-                proc.stdout.close()
-
-
-def kill_tree(pid: int | None) -> bool:
-    """Kill a process started with group_flags() and every process under it: Windows `taskkill /T /F`, POSIX its
-    process group (start_new_session makes the group id the child's pid, and the group outlives its leader)."""
-    if not pid:
-        return False
-    try:
-        if os.name == "nt":
-            r = subprocess.run([exe_path("taskkill"), "/PID", str(int(pid)), "/T", "/F"], capture_output=True,
-                               stdin=subprocess.DEVNULL, timeout=30)
-            return r.returncode == 0
-        import signal
-        os.killpg(int(pid), signal.SIGKILL)
-        return True
-    except (OSError, subprocess.SubprocessError):
-        return False
 
 
 # #911: a Windows Job Object around a check's process tree, so a timeout or `ccx stop` also ends the orphans that
@@ -1290,14 +972,3 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         from .quota_signals import parse_reset_time
         oc.retry_after = parse_reset_time(oc.error)
     return oc, so, se
-
-
-# per-agent builders and parsers, from the adapters (imported last: they use the shared pieces above)
-from .agents import all_adapters as _adapters  # noqa: E402
-from .agents.claude import claude_invocation, parse_claude  # noqa: E402,F401
-from .agents.codex import CODEX_KEEP, _codex_kept_settings, codex_invocation, parse_codex  # noqa: E402,F401
-from .agents.gemini import GEMINI_P, gemini_invocation, parse_gemini  # noqa: E402,F401
-
-BUILDERS = {a.name: a.build for a in _adapters()}
-PARSERS = {a.name: a.parse for a in _adapters()}
-TESTED_VERSIONS = {a.name: a.tested_version for a in _adapters()}

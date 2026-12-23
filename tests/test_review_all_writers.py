@@ -10,7 +10,7 @@ from test_autonomy import GIT_ENV, L2, git, work_repo
 from test_projects import run_ccx, run_env
 from test_third_vendor import FAKES, _path_with_only_python_and_git
 
-from ccx import automerge, delegate, ledger, recover, review, review_tests, workspace
+from ccx import agents, automerge, delegate, ledger, recover, review, review_tests, workspace
 from ccx.config import paths
 from ccx.delegate import Request
 
@@ -512,7 +512,6 @@ def test_resumed_provider_keeps_the_vendor_at_each_attempt(checkout, monkeypatch
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests", "legacy", "redirected", "unknown_reviewer",
                                   "legacy_writer_named_codex", "legacy_reviewer_named_gemini"])
 def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, monkeypatch, mode):
-    from ccx import runners
     p = paths()
     prev = {"run_id": "first", "attempts": [{"agent": "builder", "vendor": "anthropic"}]}
     if mode == "legacy":
@@ -538,7 +537,7 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         return {"run_id": "review", "ok": True, "agent": actual, "result": result,
                 **({"provider": "gemini"} if mode == "legacy_reviewer_named_gemini" else {})}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("codex", "gemini", "claude"))
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("codex", "gemini", "claude"))
     monkeypatch.setattr(delegate, "run", answer)
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
@@ -570,7 +569,6 @@ def _write_passing_test(tree):
 
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests", "test_confirm"])
 def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypatch, mode):
-    from ccx import runners
     rec = {"run_id": "change", "to": "claude", "tier": "T2", "ok": True, "cwd": str(tmp_path),
            "attempts": [{"agent": "codex"}, {"agent": "claude"}],
            "check": {"cmd": "python a.py", "passed": True, "exit": 0}}
@@ -591,7 +589,7 @@ def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypat
                 "attempts": [{"agent": "claude", "vendor": "anthropic", "model": "sonnet", "effort": "high"}],
                 "result": {"status": "done", "summary": "REVIEW: pass"}}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a == "gemini")
+    monkeypatch.setattr(agents, "find_bin", lambda a: a == "gemini")
     monkeypatch.setattr(delegate, "run", answer)
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     if mode == "test_confirm":
@@ -618,7 +616,6 @@ def test_redirected_review_identifies_the_returning_reviewer(tmp_path, monkeypat
 @pytest.mark.parametrize("mode", ["read", "confirm", "tests"])
 @pytest.mark.parametrize("receipt", ["anonymous", "conflict", "missing_last"])
 def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypatch, mode, receipt):
-    from ccx import runners
     rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}
     cfg = {"review": {"mode": "tests" if mode == "tests" else "read", "must_needs_repro": "confirm",
                       "by": {"codex": "claude:haiku:low"}, "also": ["gemini:other:low"]}}
@@ -639,7 +636,7 @@ def test_success_without_reviewer_identity_is_not_independent(tmp_path, monkeypa
             identity = {"agent": req.to, "attempts": [{"agent": req.to}, None]}
         return {"run_id": receipt, "ok": True, "result": {"status": "done", "summary": "REVIEW: pass"}, **identity}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("claude", "gemini"))
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "gemini"))
     monkeypatch.setattr(delegate, "run", answer)
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
@@ -807,7 +804,6 @@ def test_test_review_checks_every_test_author(tmp_path, history, independent):
     {"current": {"n": 1, "vendor": "anthropic"}},
 ])
 def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved):
-    from ccx import runners
     prev = {"run_id": "second", "resumed_from": "gone", **saved,
             "attempts": [{"agent": "builder", "vendor": "openai"}]}
     rec = {"run_id": "third", "attempts": [{"agent": "codex"}]}
@@ -819,7 +815,7 @@ def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved)
         asked.append(req.to)
         return {"run_id": "review", "ok": True, "agent": req.to, "result": {"summary": "REVIEW: pass"}}
 
-    monkeypatch.setattr(runners, "find_bin", lambda a: a in ("claude", "gemini"))
+    monkeypatch.setattr(agents, "find_bin", lambda a: a in ("claude", "gemini"))
     monkeypatch.setattr(delegate, "run", answer)
     monkeypatch.setattr(review, "changes", lambda *args: (["a.py"], "+x = 2"))
     req = Request(to="codex", brief="set x to 2", cwd=tmp_path, review="on")
