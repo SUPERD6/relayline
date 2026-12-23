@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import agents, board, printed, projects, sessions
+from .assessment import task_program
 from .gitpaths import _group, worktree_repo
 from .project import _HEAD, _order
 from .runroot import project_root
@@ -301,7 +302,7 @@ def check_view(c: dict | None) -> dict | None:
         return None
     return {"cmd": c.get("cmd"), "passed": c.get("passed"), "exit": c.get("exit"),
             "tail": str(c.get("tail") or "")[-TAIL_MAX:], "broken": c.get("broken") or None,
-            "weak": c.get("weak") or None, "unchanged_tree": bool(c.get("unchanged_tree")),
+            "weak": c.get("weak") or task_program(c) or None, "unchanged_tree": bool(c.get("unchanged_tree")),
             "reason": c.get("reason") or None,
             **{k: c[k] for k in ("stopped", "started") if k in c}}
 

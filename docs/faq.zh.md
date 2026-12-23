@@ -32,6 +32,10 @@
 
 **两个模型能直接讨论吗？** 能，有几种方式：`ccx ask` 问一次第二意见，`ccx resume` 在同一个子会话里追问，`ccx say --to codex --now` 把消息推进正在运行的 Codex 会话（在它两轮之间送到；桌面应用里还没实际跑过，`ccx send` 也可以），同一项目里开着的会话用留言板（`ccx say`）互相留言。选错代价高的决定可以用 `ccx discuss`：不同厂商的模型最多讨论 3 轮（一家出方案、一家挑错、一家裁判），轮与轮之间只传要点；主导开之前会先问你。
 
+**在另一个项目里面的仓库里，我的队列、留言板、记忆或交接不见了。** 都还在。从 #1425 起，放在别的项目文件夹里的仓库用自己的一份；以前自己没有 `.ccx/context.md` 的，用的是外层项目的。
+只要它自己还是空的，`ccx q`、`ccx board`、`ccx say`、`ccx reply`、`ccx mem add --project`、`ccx project`、`ccx inbox`、`ccx handoff` 和 `ccx fresh` 就会在标准错误输出里说外层项目的那份在哪，比如 `/work/outer/.ccx`。
+以前在这里用过它的，到 `/work/outer` 里运行这条命令（有 `--cwd` 的也可以加 `--cwd /work/outer`）就能接着用；没用过的，什么也没少。
+
 **运行记录 JSON 里的中文显示成 `���`？** 中文 Windows 上，Python 往管道打印时用代码页（cp936/GBK），读管道的工具按 UTF-8 解码就会显示成 `���`；ccx 写的文件本身是 UTF-8，没有坏。用 `ccx show <run>` 读，或者给跑你自己 Python 单行命令的 shell 设 `PYTHONUTF8=1`。ccx 读子智能体 CLI 的输出（stdout、stderr、Codex 的最后一条消息）时先按 UTF-8，不行再按本机代码页，解不开的字节保留成 `\xNN`，不替换掉（#335）。
 
 ## 同类项目对比

@@ -29,10 +29,10 @@ class AcceptEnv(QEnv):
         git(self.work, "commit", "-qm", "base")
         git(self.work, "checkout", "-q", "-b", "work")
 
-    def piece(self, title, files, deps=(), check="python -c \"print(1)\"", record=None, status="done", base=None):
+    def piece(self, title, files, deps=(), check="python -c \"print(1)\"", record=None, status="done", base=None, day="20261029"):
         """A queue item whose run worked in its own worktree and committed `files` there ({name: text})."""
         it = wq.add(self.work, title, title, deps=list(deps))
-        run_id = f"20261029-1200{len(wq.load(self.work)['order']):02d}-{it['id']}"
+        run_id = f"{day}-1200{len(wq.load(self.work)['order']):02d}-{it['id']}"
         info: dict = {}
         wt = make_worktree(self.work, run_id, base=base, base_info=info)
         record = {**info, **(record or {})}
@@ -235,11 +235,14 @@ class TestAccept(AcceptEnv):
                                     encoding="utf-8")
         go = wq.add(self.work, "still running", "x")["id"]
         wq.update(self.work, go, status="doing", live="20261029-140000-live")
-        out = self.accept(nc, rf, un, rv, go, code=2)
+        odd = self.piece("check not counted", {"o.txt": "o\n"}, record={                     # settled before the queue asked
+            "check": {"cmd": "build", "passed": True, "exit": 0, "program_from_task_dir": "build.bat"}})
+        out = self.accept(nc, rf, un, rv, go, odd, code=2)
         why = {r["id"]: r["why"] for r in out["refused"]}
         self.assertIn("changed nothing", why[nc])
         self.assertIn("review failed", why[rf])
-        self.assertIn("not verified", why[un])
+        self.assertIn("not verified: no check passed", why[un])
+        self.assertIn("not verified: its check passed but is not counted: the check may have run build.bat", why[odd])
         self.assertIn("review is still running", why[rv])
         self.assertIn("still running", why[go])
         self.assertEqual(out["accepted"], [])
@@ -248,6 +251,22 @@ class TestAccept(AcceptEnv):
         cmd, _ = self.joint()
         out = self.accept(un, "--check", cmd)
         self.assertEqual([x["id"] for x in out["accepted"]], [un])
+
+    def test_all_ready_names_the_unverified_pieces_it_leaves(self):
+        self.repo()
+        check = {"cmd": "python -c \"print(1)\"", "passed": True, "exit": 0, "program_from_task_dir": "build.bat"}
+        good = self.piece("good", {"a.txt": "a\n"})
+        odd = self.piece("check not counted", {"o.txt": "o\n"}, status="unverified", record={"check": check})
+        none = self.piece("no check", {"n.txt": "n\n"}, status="unverified", check=None)
+        out = self.accept("--all-ready")
+        self.assertEqual([x["id"] for x in out["accepted"]], [good])
+        left = {x["id"]: x["why"] for x in out["left_unverified"]}
+        self.assertEqual(list(left), [odd, none])
+        self.assertIn("build.bat", left[odd])
+        for i, why in left.items():
+            self.assertTrue(why.endswith(f"then `ccx q accept {i}`"), why)
+        self.assertEqual([x["id"] for x in self.accept(odd)["accepted"]], [odd])                 # named: your yes
+        self.assertEqual([x["id"] for x in self.accept("--all-ready")["left_unverified"]], [none])
 
     def test_never_into_a_protected_branch_without_a_yes(self):
         q1, _, _ = self.batch()
