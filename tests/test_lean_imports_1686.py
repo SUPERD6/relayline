@@ -147,3 +147,37 @@ class TestHooksSkipTheUI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# the sizes of ccx's module-level tables once the parser for these command modules is built (ALL: the whole parser)
+TABLES = """
+import json, sys, types
+sys.path.insert(0, sys.argv[1])
+from ccx import cli
+cli.build_parser(only=None if sys.argv[2] == "ALL" else tuple(sys.argv[2].split(",")))
+out = {}
+for name, m in list(sys.modules.items()):
+    if name.startswith("ccx") and isinstance(m, types.ModuleType):
+        for k, v in vars(m).items():
+            if isinstance(v, (dict, list, set)) and not k.startswith("__"):
+                out[name + "." + k] = len(v)
+print(json.dumps(out))
+"""
+
+
+class TestEachCommandAloneMissesNothing(unittest.TestCase):
+    """A table another module fills when it is imported (holds.fingerprints from repofiles) is as full with only the
+    command's own module as with every one: a command run alone does not quietly do a step less (#1760)."""
+
+    def tables(self, only):
+        r = subprocess.run([sys.executable, "-c", TABLES, str(ROOT), only], capture_output=True, text=True,
+                           cwd=ROOT, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_every_command_module_alone(self):
+        full = self.tables("ALL")
+        for mod in commands.NAMES:
+            with self.subTest(module=mod):
+                alone = self.tables(mod)
+                self.assertEqual({k: (n, full[k]) for k, n in alone.items() if k in full and n != full[k]}, {})

@@ -299,9 +299,12 @@ def test_a_git_folder_that_is_none_does_not_hide_what_is_above(repo, monkeypatch
 
 def test_the_command_knows_these_kinds_by_itself(repo, monkeypatch):
     """`ccx held --ok` in a process of its own keeps the yes only when it can say what the content is."""
-    code = "from ccx import cli, holds; print(sorted(holds.fingerprints))"
+    # what `ccx held ...` loads in a process of its own, since #1686 only its own command module (#1760)
+    code = ("from ccx import cli, holds; cli.parse(['held', '--ok', 'antigravity']); "
+            "print(sorted(holds.fingerprints), sorted(holds.now_there))")
     out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent.parent, capture_output=True, text=True)
-    assert out.stdout.strip() == str(sorted(a.name for a in agents.all_adapters() if a.repo_files)), out.stderr
+    kinds = sorted(a.name for a in agents.all_adapters() if a.repo_files)
+    assert out.stdout.strip() == f"{kinds} {kinds}", out.stderr
 
 
 def test_what_ccx_cannot_look_through_is_never_started_in_a_read_run(repo, monkeypatch):

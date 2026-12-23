@@ -10,3 +10,6 @@
   due, the web UI is imported inside the start hook's 2 s: measured on a hub with 1,200 run records, no bytecode
   cache, the waiting count 15 minutes old, `mem delta` took 0.95 s (median of 5; 1.22 s before this change, which
   imported the UI on every start).
+- `ccx held --ok` run on its own keeps the yes again: `ccx/commands/held.py` imports `ccx/repofiles.py`, which fills
+  the table that says what a hold's content is; before, only another command module happened to (#1760). A test
+  builds the parser for each command module alone and checks every ccx table is as full as with all of them.
