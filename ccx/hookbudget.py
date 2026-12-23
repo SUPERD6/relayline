@@ -41,9 +41,31 @@ def using(budget):
         _local.budget = old
 
 
+class Late(BaseException):
+    """A step's own share of the hook's time (`within`) ran out; the step that asked for the share catches it."""
+
+
 def check():
     if b := getattr(_local, "budget", None):
         b.check()
+        share = getattr(_local, "share", None)
+        if share is not None and b.clock() >= share:
+            raise Late()
+
+
+@contextmanager
+def within(seconds: float):
+    """Give the steps inside at most `seconds` of the running hook's time: past that, `check()` raises Late (#1746).
+    Outside a hook command (no budget) it limits nothing."""
+    b = getattr(_local, "budget", None)
+    old = getattr(_local, "share", None)
+    if b is not None:
+        end = b.clock() + seconds
+        _local.share = end if old is None else min(old, end)
+    try:
+        yield
+    finally:
+        _local.share = old
 
 
 def checkpoint(text, on_saved=None):
