@@ -133,6 +133,34 @@ def find_root(start: Path | None = None, *, git: GitDirs | None = None) -> Path 
     return None
 
 
+# where each is kept in .ccx/; `ccx project compact` moves the journal's lines to the archive
+KEPT = {"queue": ("queue/queue.jsonl",), "message board": ("board.jsonl",),
+        "memory": ("journal.jsonl", "journal.archive.jsonl"),
+        "handoffs": ("handoffs/*.md", "handoff.md")}
+
+
+def left_outside(start: Path, what: str) -> Path | None:
+    """The project around this repository, when that one has something of `what` (KEPT) and this repository has nothing
+    of it yet: before #1425 ccx used the outer one here, unless this repository had a .ccx/context.md. Looks at files
+    alone, no git process; a bare repository and one with its git dir elsewhere are left out."""
+    def has(d: Path) -> bool:
+        return any(f.is_file() and f.stat().st_size for pattern in KEPT[what] for f in (d / ".ccx").glob(pattern))
+    try:
+        folders = [start.resolve(), *start.resolve().parents]
+        top = next((i for i, d in enumerate(folders) if (d / ".git").exists()), None)
+        # `.git` is a file in a linked worktree and in a submodule: those never used the outer one
+        if top is None or not (folders[top] / ".git").is_dir() or any(has(d) for d in folders[:top + 1]):
+            return None
+        for d in folders[top + 1:]:
+            if (d / ".ccx" / "context.md").exists():
+                return d if has(d) else None
+            if (d / ".git").exists():
+                return None
+    except OSError:
+        pass
+    return None
+
+
 def _git_ignores(root: Path, pattern: str) -> bool:
     """True if git already ignores what the pattern covers (e.g. the whole `.ccx/` is ignored)."""
     probe = pattern.replace("*", "x") + ("x" if pattern.endswith("/") else "")
