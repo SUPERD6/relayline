@@ -611,6 +611,15 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
             return stale()
+        if rec.get("git_held") and not rec.get("attempts") and not rec.get("review_of"):
+            # #1681: held just before its first attempt: like a piece refused before it started (Held, below). Not so a
+            # held fix round (review_of): the work before it was done and paid for
+            why = str(rec.get("error") or gitconfig.said_held(rec["git_held"]))
+            if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why)):
+                return stale()
+            if got is not None:
+                got["stop"] = {"stopped": "held", "ask": why}
+            return {"id": it["id"], "skipped": why, "run": rec["run_id"]}
         if rec.get("kind") == "stale_receipt":
             # Our worker finished without a usable result. A plain q run can resume it next time.
             # Charge this dispatch's work, but never write back over a newer dispatch.

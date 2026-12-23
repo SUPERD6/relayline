@@ -56,6 +56,14 @@ def interrupted_identity(record: dict, attempt: dict) -> dict | None:
     return fields
 
 
+def never_sent(rec: dict) -> bool:
+    """No sub-agent of this run was ever started with its text (held or stopped before the first attempt, or its
+    program did not start): #1681, #1715. False when the record does not say."""
+    tried = rec.get("attempts")
+    return (isinstance(tried, list) and not rec.get("current")
+            and all(isinstance(a, dict) and "(ccx launch " in str(a.get("error")) for a in tried))
+
+
 def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     """Each attempt uses its own provider/model, including cross-provider fallback."""
     billing_config(cfg)
