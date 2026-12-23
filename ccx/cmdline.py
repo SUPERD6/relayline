@@ -1,24 +1,25 @@
-"""The arguments as they were given to `bin/ccx.cmd`, line breaks and all (#1837).
+"""The arguments as they were given to `ccx.cmd`, line breaks and all (#1837).
 
 cmd.exe, which runs every batch file, ends its command line at the first line break: of a handoff in three lines `%*`
-holds the first, and ccx would keep that one and say that all is well. The whole line is in `CMDCMDLINE`; ccx.cmd hands
-it over as CCX_CMDLINE. Where that holds a line break there are two ways: ccx.cmd is the whole command and what arrived is
-exactly its first line, then the rest is put back; anything else is refused, never a part kept as if it were all, also at
-the price of a command that had lost nothing (`ccx now && other "one<break>two"`: from the line alone that looks like a
-text with a quote in it). Where it holds none, a text may still have been cut: typed into a window, from a variable, or
-within a batch file. What python.exe itself was given then mostly ends inside a quote, and is refused too."""
+holds the first, and ccx would keep that one and say that all is well. The line that cmd.exe itself was started with is
+whole, and Windows tells it, so it is read from there; that needs no help from the batch file, which can be anyone's.
+Where it holds a line break there are two ways: ccx.cmd is the whole command and what arrived is exactly its first line,
+then the rest is put back; anything else is refused, never a part kept as if it were all, also at the price of a command
+that had lost nothing (`ccx now && other "one<break>two"`: from the line alone that looks like a text with a quote in it).
+Where it holds none a text may still have been cut: by the cmd.exe that started this one, as it does for each side of a
+`|`, whose line is looked at too; or typed into a window, from a variable, within a batch file. What python.exe itself was
+given then mostly ends inside a quote, and is refused as well."""
 from __future__ import annotations
 
 import os
 import re
 
-NAME = "CCX_CMDLINE"
 _CMD = re.compile(r'\s*(?:"[^"]*cmd(?:\.exe)?"|[^\s"]*cmd(?:\.exe)?)\s+(?:/\w\S*\s+)*?/([ck])\s*(.*)\Z', re.I | re.S)
 _SELF = re.compile(r'\s*(?:"(?:[^"]*[\\/])?ccx(?:\.cmd)?"|(?:[^\s"]*[\\/])?ccx(?:\.cmd)?)(?:\s+(.*))?\Z', re.I | re.S)
 _MAYBE = "it cannot be seen whether the whole text arrived"
 _CUT = ("{}: cmd.exe, which runs ccx.cmd, ends a command at its first line break, and what it left out cannot be put back "
-        "for certain. Nothing was done. Give the text in one line, or in a file where the command takes "
-        "one (for example `ccx handoff --file`), or start ccx another way (`python ccx.py`, or the ccx.exe pip installs)")
+        "for certain. Nothing was done. Give the text in one line, or in a file where the command takes one "
+        "(for example `ccx handoff --file`), or start `python ccx.py`, or the ccx.exe pip installs, without cmd.exe")
 
 
 def split(line: str) -> tuple[list[str], bool, str]:
@@ -66,17 +67,19 @@ def _body(text: str) -> str:
     return head + tail
 
 
-def whole(args: list[str], line: str | None, raw: str = "") -> list[str]:
-    """`args`, or all of what was given when cmd.exe cut it. ValueError when a part is lost, or may be. `raw`: the same
-    arguments as python.exe got them, not taken apart."""
-    line, raw = (line or "").rstrip(), raw.strip()
-    if line == "?":                                     # ccx.cmd could not read it
-        raise ValueError(_CUT.format(_MAYBE))
+def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
+    """`args`, or all of what was given when cmd.exe cut it. ValueError when a part is lost, or may be. `lines`: what the
+    cmd.exe that ran ccx was started with, then the cmd.exe that started that one, and so on. `raw`: `args` as python.exe
+    got them, not taken apart."""
+    line, *outer = [x.rstrip() for x in lines] or [""]
+    raw = raw.strip()
     m = _CMD.match(line)
     text = _body(m[2]).rstrip() if m else line
     if not re.search(r"[\r\n]", text):
-        meant = re.search(r'(?:^|\s)"[^"]*\\"\Z', raw)      # `--cwd "C:\x\"` was meant to be closed
-        if not split(raw)[1] and raw not in line and not meant:
+        if args and any(re.search(r"[\r\n]", x) for x in outer):
+            raise ValueError(_CUT.format(_MAYBE))
+        meant = re.search(r'(?:^|\s)"(?:\w:|\.{0,2}\\)[^"]*\\"\Z', raw)              # `--cwd "C:\x\"` was meant to be closed
+        if not split(raw)[1] and not meant and not line.rstrip('" ').endswith(raw.rstrip('" ')):
             raise ValueError(_CUT.format("the command ends inside a quote, so " + _MAYBE))
         return args
     if m and m[1].lower() == "c" and (own := _SELF.match(text) or _SELF.match(m[2])):           # /k: a window, where later commands see the same line
@@ -86,17 +89,51 @@ def whole(args: list[str], line: str | None, raw: str = "") -> list[str]:
     raise ValueError(_CUT.format(_MAYBE))
 
 
-def _raw() -> str:
-    """What this process was started with, behind the name of the script."""
-    if os.name != "nt":
-        return ""
+def _processes(args: list[str]) -> tuple[list[str], str]:
+    """(`lines`, `raw`) for `whole`, asked of Windows; none where it does not say."""
+    if os.name != "nt" or not args:
+        return [], ""
     import ctypes
-    get = ctypes.windll.kernel32.GetCommandLineW
-    get.restype = ctypes.c_wchar_p
-    return re.split(r'ccx\.py"?(?=\s|\Z)', get() or "", maxsplit=1)[-1]
+    from ctypes import wintypes as wt
+    kernel, query = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll").NtQueryInformationProcess
+    kernel.OpenProcess.restype = wt.HANDLE
+    kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    query.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.ULONG, ctypes.POINTER(wt.ULONG)]
+    query.restype = ctypes.c_long
+
+    class Text(ctypes.Structure):
+        _fields_ = [("bytes", wt.USHORT), ("room", wt.USHORT), ("at", ctypes.c_void_p)]
+
+    def ask(pid: int) -> tuple[str, str, int]:
+        """(path of the program, its command line, who started it)."""
+        handle = kernel.OpenProcess(0x1000, False, pid)     # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return "", "", 0
+        try:
+            said = []
+            for what in (27, 60):                           # ProcessImageFileName, ProcessCommandLineInformation (Windows 8.1)
+                buf = ctypes.create_string_buffer(70000)    # a command line is 32767 characters at the most
+                bad = query(handle, what, buf, len(buf), None)
+                t = Text.from_buffer(buf)
+                said.append("" if bad or not t.at else ctypes.wstring_at(t.at, t.bytes // 2))
+            basic = (ctypes.c_void_p * 6)()
+            return said[0], said[1], 0 if query(handle, 0, basic, ctypes.sizeof(basic), None) else basic[5] or 0
+        finally:
+            kernel.CloseHandle(handle)
+
+    lines: list[str] = []
+    pid, raw = os.getppid(), re.split(r'ccx\.(?:py|exe)"?(?=\s|\Z)', ask(os.getpid())[1], maxsplit=1)[-1]
+    for _ in range(9):
+        program, line, above = ask(pid)
+        if program.lower().endswith("\\cmd.exe"):
+            lines.append(line)
+        elif lines or split(line)[0][-len(args):] != args:
+            break                                           # not one that only passes on what it got, as python.exe of a venv does
+        pid = above
+    return lines, raw
 
 
 def given(args: list[str]) -> list[str]:
-    """`whole` for this process, when ccx.cmd started it; what it starts does not get the variable."""
-    line = os.environ.pop(NAME, None)
-    return args if line is None else whole(args, line, _raw())
+    """`whole` for this process."""
+    return whole(args, *_processes(args))

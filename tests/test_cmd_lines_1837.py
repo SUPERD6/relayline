@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cmdline
+from ccx import cli, cmdline
 
 ROOT = Path(__file__).resolve().parent.parent
 THREE = "one\ntwo\nthree"
@@ -19,7 +19,7 @@ CUT = "it cannot be seen whether the whole text arrived"
 
 def got(line, *args, raw=""):
     try:
-        return cmdline.whole(list(args), line, raw)
+        return cmdline.whole(list(args), [line] if isinstance(line, str) else line, raw)
     except ValueError as e:
         return CUT if CUT in str(e) else str(e)
 
@@ -35,7 +35,7 @@ def got(line, *args, raw=""):
     (f'{C} /c ""{S}" handoff "say \\"hi\\"\nC:\\x\\\\" b"', ["handoff", 'say "hi"'], ["handoff", 'say "hi"\nC:\\x\\', "b"]),
     (f'{C} /c ""{S}" handoff "100% & more!\n%PATH% ^ | > x""', ["handoff", "100% & more!"], ["handoff", "100% & more!\n%PATH% ^ | > x"]),
     # nothing is cut
-    (None, ["now"], ["now"]), ("", ["now"], ["now"]), (C, ["now"], ["now"]), (f'{C} /c ""{S}" now"\r\n', ["now"], ["now"]),
+    ([], ["now"], ["now"]), ("", ["now"], ["now"]), (C, ["now"], ["now"]), (f'{C} /c ""{S}" now"\r\n', ["now"], ["now"]),
     (f'{C} /c ""{S}" handoff "one two""', ["handoff", "one two"], ["handoff", "one two"]),
     ("cmd /c \"ccx now\n\"", ["now"], ["now"]), ('cmd /c "cd x && ccx now --x "a b"\n"', ["now", "--x", "a b"], ["now", "--x", "a b"]),
     # nothing is, perhaps, but that cannot be told from a text with quotes in it, or one that a batch file passed on
@@ -100,9 +100,18 @@ def test_what_python_was_given_ends_inside_a_quote(line, raw, args, want):
     assert got(line, *args, raw=raw) == want
 
 
-def test_a_line_that_could_not_be_read_is_refused():
-    with pytest.raises(ValueError, match="cannot be seen whether"):
-        cmdline.whole(["now"], "?")
+@pytest.mark.parametrize("lines, raw, args, want", [
+    # each side of a | , and what `for /f` runs, gets a cmd.exe of its own, whose line has the first line only
+    ([f'{C}  /S /D /c" "{S}" handoff "run "a "', f'{C} /c ""{S}" handoff "run "a | b" now\ntwo""'], 'handoff "run "a ', ["handoff", "run a"], CUT),
+    ([f'{C}  /S /D /c" "{S}" handoff "on " "', f'{C} /c ""{S}" handoff "on " | " it\ntwo""'], 'handoff "on " ', ["handoff", "on "], CUT),
+    ([f'{C} /c ccx handoff "one"', f'{C} /c ""C:\\w\\my.cmd" "{THREE}""'], 'handoff "one"', ["handoff", "one"], CUT),
+    ([f'{C} /c ccx now', f'{C} /c my.cmd', f'{C} /c "my.cmd "{THREE}""'], "now", ["now"], CUT),
+    ([f'{C}  /S /D /c" ccx now "', C], "now ", ["now"], ["now"]), ([f'{C} /c "ccx now"', f'{C} /c "x"\r\n'], "now", ["now"], ["now"]),
+    # nothing of what a variable held behind its first line is in the line
+    ([f'{C} /c "ccx handoff --to claude "note %TEXT%""'], 'handoff --to claude "note ', ["handoff", "--to", "claude", "note "], CUT),
+    ([C], 'handoff "say \\"', ["handoff", 'say "'], CUT)])
+def test_the_cmd_that_started_this_one_is_looked_at(lines, raw, args, want):
+    assert got(lines, *args, raw=raw) == want
 
 
 @pytest.mark.parametrize("args", [
@@ -111,22 +120,38 @@ def test_split_reads_what_python_writes(args):
     assert cmdline.split(subprocess.list2cmdline(args))[:2] == (args, True)
 
 
-def run(*args, **env):
-    return subprocess.run([sys.executable, str(ROOT / "ccx.py"), *args], capture_output=True, text=True, encoding="utf-8",
-                          env={**os.environ, **env})
+def test_ccx_stops_before_it_does_anything(monkeypatch, capsys):
+    monkeypatch.setattr(cmdline, "_processes", lambda args: ([f'{C} /c "cd x & ccx handoff "{THREE}""'], ""))
+    monkeypatch.setattr(sys, "argv", ["ccx.py", "handoff", "one"])
+    monkeypatch.setattr(cli, "parse", lambda argv: pytest.fail("went on"))
+    assert cli.main() == 3
+    said = json.loads(capsys.readouterr().out)
+    assert said["ok"] is False and CUT in said["error"] and "--file" in said["error"]
 
 
-def test_ccx_stops_before_it_does_anything():
-    p = run("handoff", "one", CCX_CMDLINE=f'{C} /c "cd x & ccx handoff "{THREE}""')
-    assert p.returncode == 3 and json.loads(p.stdout)["ok"] is False
-    assert CUT in json.loads(p.stdout)["error"] and "--file" in p.stdout
+def test_ccx_goes_on_with_the_whole_text(monkeypatch):
+    monkeypatch.setattr(cmdline, "_processes", lambda args: ([f'{C} /c ""{S}" handoff "{THREE}""'], ""))
+    monkeypatch.setattr(sys, "argv", ["ccx.py", "handoff", "one"])
+    monkeypatch.setattr(cli, "parse", lambda argv: (_ for _ in ()).throw(KeyError(tuple(argv))))
+    with pytest.raises(KeyError) as e:
+        cli.main()
+    assert e.value.args[0] == ("handoff", THREE) and sys.argv == ["ccx.py", "handoff", THREE]     # a run in the background is started from sys.argv
 
 
 # ---- the real cmd.exe -------------------------------------------------------------------------------------------
 win = pytest.mark.skipif(os.name != "nt", reason="cmd.exe is Windows-only")
-SHOW = ("import json, os, sys\nsys.path.insert(0, {!r})\nfrom ccx import cmdline\n"
-        "try: print(json.dumps(cmdline.given(sys.argv[1:])))\n"
-        "except ValueError as e: print(json.dumps(str(e)))\nassert 'CCX_CMDLINE' not in os.environ\n")
+SHOW = ("import json, sys\nfrom pathlib import Path\nsys.path.insert(0, {!r})\nfrom ccx import cmdline\n"
+        "try: said = cmdline.given(sys.argv[1:])\nexcept ValueError as e: said = str(e)\n"
+        "with open(Path(__file__).with_name('said'), 'a', encoding='utf-8') as f: f.write(json.dumps(said) + '\\n')\n"
+        "print(json.dumps(said))\n")
+
+
+def said(script):
+    """What ccx had each time it was started; its output may be piped or written elsewhere."""
+    f = script.parent.parent / "said"
+    lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    f.unlink(missing_ok=True)
+    return [json.loads(x) for x in lines]
 
 
 @pytest.fixture
@@ -153,11 +178,9 @@ def through(shell, script, text, tmp_path):
                   f"& '{script}' handoff --to claude $t end")
         argv = [exe, "-NoProfile", "-NonInteractive", "-Command", run_it]
     p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=120)
-    said = p.stdout or "".join(x.read_text(encoding="utf-8") for x in Path.cwd().glob("B*"))      # `> B` in a text: cmd.exe writes there
-    if not said and p.returncode and p.stderr and ">" in text:
-        return None                                     # no such file, says cmd.exe: ccx was not started
-    assert said.strip(), (p.returncode, p.stderr)
-    return json.loads(said)
+    had = said(script)
+    assert len(had) == 1 or not had and p.returncode and p.stderr, (had, p.returncode, p.stdout, p.stderr)
+    return had[0] if had else None                      # None: ccx was not started, and cmd.exe says so
 
 
 @win
@@ -176,7 +199,8 @@ def test_lines_without_a_blank(script, shell, tmp_path):
 
 
 @win
-@pytest.mark.parametrize("text", ['say "a & b"\ntwo', 'run "x && y" now\ntwo', 'rename "A -> B"\ntwo', 'one\nrun "x && y"', 'say "hi there"\ntwo'])
+@pytest.mark.parametrize("text", ['say "a & b"\ntwo', 'run "x && y" now\ntwo', 'rename "A -> B"\ntwo', 'one\nrun "x && y"', 'say "hi there"\ntwo',
+                                  'run "a | b" now\ntwo', 'run "pytest -q | tail" first\nthen fix X', 'split on " | " first\ntwo', '"x | y"\ntwo'])
 @pytest.mark.parametrize("shell", ["CreateProcess", "powershell", "pwsh"])
 def test_quotes_in_the_text(script, shell, text, tmp_path, monkeypatch):
     """PowerShell drops the quotes, for every program, and so a text can be two arguments; no line is lost without a word."""
@@ -186,16 +210,31 @@ def test_quotes_in_the_text(script, shell, text, tmp_path, monkeypatch):
 
 
 @win
-@pytest.mark.parametrize("n", [7000, 7800, 7900, 7950, 8000, 8020, 8040, 8060, 8080, 8100])
-def test_a_long_single_line_arrives_as_before(script, n):
-    """The line is read once more (CMDCMDLINE); that must not make the limit lower than it was."""
-    text = "x" * (n - len(str(script)))
-    before = script.with_name("before.cmd")               # the same file without what this was fixed with
-    kept = [x for x in script.read_text(encoding="utf-8").splitlines() if "CMDLINE" not in x and "EnableDelayed" not in x]
-    before.write_text("\r\n".join(kept).replace("setlocal DisableDelayedExpansion", "setlocal") + "\r\n", encoding="utf-8", newline="")
-    old, now = (subprocess.run([str(x), "handoff", text], capture_output=True, text=True, encoding="utf-8") for x in (before, script))
-    if old.stdout.strip():
-        assert now.stdout.strip() and json.loads(now.stdout) == ["handoff", text], (n, now.returncode, now.stdout[:200], now.stderr[:300])
+@pytest.mark.parametrize("shell", ["CreateProcess", "powershell", "pwsh"])
+def test_a_ccx_cmd_of_the_persons_own(script, shell, tmp_path):
+    """Two lines, a fixed python.exe: it does not have to know about this. A venv's python.exe starts another one."""
+    own = tmp_path / "own" / "ccx.cmd"
+    own.parent.mkdir()
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "venv")], check=True)
+    for exe in (sys.executable, tmp_path / "venv" / "Scripts" / "python.exe"):
+        own.write_text(f'@echo off\r\n"{exe}" -X utf8 "{script.parent.parent / "ccx.py"}" %*\r\n', encoding="utf-8", newline="")
+        shutil.copy(own, script)
+        assert through(shell, script, THREE + " .", tmp_path) == ["handoff", "--to", "claude", THREE + " .", "end"], exe
+
+
+@win
+def test_in_a_pipe(script, tmp_path):
+    def run(command, *want):
+        p = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", cwd=tmp_path)
+        assert [x if isinstance(x, list) else CUT in x and CUT for x in said(script)] == list(want), (command, p.stdout, p.stderr)
+    run(f'cmd.exe /c ""{script}" handoff "a b" | more"', ["handoff", "a b"])
+    run(f'cmd.exe /c "echo x | "{script}" now"', ["now"])
+    run(f'cmd.exe /c ""{script}" handoff "one\ntwo" | more"', CUT)
+    other = tmp_path / "other.cmd"
+    for body in (f'call "{script}" handoff "%~1" | findstr o', f'for /f "delims=" %%i in (\'""{script}" handoff "%~1""\') do echo %%i'):
+        other.write_text(f'@echo off\r\n{body}\r\n', encoding="utf-8")
+        run([str(other), "one two"], ["handoff", "one two"])
+        run([str(other), "one x\ntwo"], CUT)
 
 
 @win
@@ -224,8 +263,7 @@ def test_within_a_longer_command_it_is_refused(script, tmp_path):
     for command, why in ((f'"{script}" handoff A->B\nC', CUT), (f'cd /d "{tmp_path}" && "{script}" handoff "say \\"a & b\\"\ntwo"', CUT),
                          (f'cd /d "{tmp_path}" && "{script}" handoff "50%\ntwo"', CUT)):
         p = subprocess.run(f'cmd.exe /c "{command}"', capture_output=True, text=True, encoding="utf-8", cwd=tmp_path)
-        shown = p.stdout + "".join(x.read_text(encoding="utf-8") for x in tmp_path.glob("B"))
-        assert why in shown, (command, p.stdout, p.stderr)
+        assert why in said(script)[-1], (command, p.stdout, p.stderr)
     p = subprocess.run(["cmd.exe", "/q"], input=f'"{script}" handoff "one\ntwo"\n"{script}" now\n', capture_output=True, text=True, encoding="utf-8")
     assert CUT in p.stdout and '["now"]' in p.stdout, (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c ""{script}" mem add "one" 2>&1 && echo "x\ny""', capture_output=True, text=True, encoding="utf-8")

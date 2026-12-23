@@ -5,13 +5,7 @@ rem directory itself, but an EMPTY PATH entry (a leading `;`, a `;;` in the midd
 rem the user PATH) or a `.` entry resolves to it, so a python.exe found in the current directory is refused below.
 rem The helper variables are cleared on the last line (cmd.exe expands the line before running it), so ccx and the
 rem programs it starts get the environment they were given.
-rem cmd.exe ends the command line of a batch file at its first line break, so the arguments below lack the rest of a text of
-rem several lines. ccx gets the whole line beside it (CCX_CMDLINE, taken out of the environment again) and puts the rest back, or
-rem refuses (#1837, ccx/cmdline.py). Read with delayed expansion, which is off again below: it would eat a `!` there.
-setlocal EnableDelayedExpansion
-set "CCX_CMDLINE=?"
-set "CCX_CMDLINE=!CMDCMDLINE!"
-setlocal DisableDelayedExpansion
+setlocal
 set "CCX_PY="
 for %%P in (python.exe) do set "CCX_PY=%%~$PATH:P"
 if not defined CCX_PY (echo ccx needs Python 3.11 or newer, available on PATH as python.exe; a python.bat/python.cmd shim is not used here, run "python ccx.py" instead 1>&2 & exit /b 1)
