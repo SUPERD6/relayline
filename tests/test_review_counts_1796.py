@@ -235,8 +235,17 @@ class TestAReviewerThatCannotBeAsked(Base):
             "gemini", [f"codex:{LUNA}:high: its model is not in security.allowed_models"]))
 
     def test_also_written_as_one_text(self):
-        rv, why = self.said('also = "codx:x:low"')
+        rv, why = self.said('also = "codex:gpt-6-luna:high"')
         self.assertEqual((rv["verdict"], len(why)), ("pass", 1))
+        self.assertIn("[review] also takes a list", why[0])
+
+    def test_a_wrong_pin_hides_no_other_reason_and_does_not_stop_reviewer(self):
+        self.allow("codex:an-unpriced-model")
+        rv, why = self.said('by = { claude = "codex" }')
+        self.assertEqual((rv["verdict"], why[0]), ("pass", "codex: not written as agent:model:effort"))
+        self.assertIn("security.allowed_models", why[1])
+        cfg = {**load_config(paths()), "security": {}, "review": {"by": {"claude": "codex:luna"}}}
+        self.assertEqual(review.named_reviewer(cfg, "codex", lambda a: True)[0], "codex")
 
     def test_a_wrong_one_in_also(self):
         rv, why = self.said(f'also = ["codx:x:low", "codex:{LUNA}:high"]')
