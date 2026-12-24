@@ -73,6 +73,10 @@ def test_where_the_work_began(tmp_path):
     assert began({"run_id": "a", "resumed_from": "took"}) == "c1"
     assert review_task.first_commit(p, {"run_id": "a", "route": {"carried_on": {"began": "c1", "began_unsure": "x"}}}) == ("c1", "x")
     assert review_task.first_commit(p, {"run_id": "a", "route": {"carried_on": {"began_unsure": "x"}}}, {"head": "now"}) == ("now", "x")
+    # taken over from one whose record is damaged, or begun again; its edit was committed; resumed, with the same route
+    for n, (route, unsure) in enumerate((({"carried_on": {"began_unsure": "x"}}, "x"), ({"again_of": "gone"}, "gone"))):
+        ran(f"took{n}", "c7", route=route)
+        assert review_task.first_commit(p, {"run_id": "a", "resumed_from": f"took{n}", "route": route}, {"head": "now"}) == ("c7", unsure)
     ran("its-review", None, label="review:first", ephemeral=True)
     assert began({"run_id": "a", "resumed_from": "its-review"}) == "c0"
     for label, own in (("review:first", False), ("ask", True)):                      # a label of the person's; no review
@@ -92,6 +96,15 @@ def test_where_the_work_began(tmp_path):
     ran("later", "c6", resumed_from="second")
     (p.runs / "later" / "undo.json").write_text(json.dumps({**snap, "head": "c6"}))
     assert review_task.rules_from(p, {"head": "now"}, {"run_id": "a", "resumed_from": "later"}) == snap
+
+
+def test_the_run_of_a_pipeline_that_was_cut_off_is_found_with_where_the_work_began(tmp_path):
+    from ccx.pipeline_resume import _find_run
+    p = Paths(tmp_path)
+    for rid, of in (("1", {"id": "w", "stage": "docs"}), ("2", {"id": "w", "stage": "docs", "began": "c0"}), ("3", {"id": "w"}), ("4", "w")):
+        (p.runs / rid).mkdir(parents=True)
+        (p.runs / rid / "run.json").write_text(json.dumps({"run_id": rid, "state": "running", "pipeline": of}))
+    assert _find_run(p, "w", "docs", {"costs": {}}, open_only=True) == "2"
 
 
 def test_when_it_cannot_be_told_that_is_said_where_there_are_rules(tmp_path, monkeypatch):

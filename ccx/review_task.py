@@ -142,7 +142,7 @@ def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str,
     from: a resume, a hand-over, work begun again (`again_of`), a merged run it was spun off from, a pipeline or a
     conversation of ccx's (`began`). A new task in an old session is work of its own.
     `snap`: its undo snapshot, when not written yet."""
-    commit, seen, rid = "", set(), str(record.get("run_id"))
+    commit, unsure, seen, rid = "", "", set(), str(record.get("run_id"))
     while rid not in seen:
         seen.add(rid)
         try:
@@ -160,10 +160,12 @@ def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str,
         on = route["carried_on"] if isinstance(route.get("carried_on"), dict) else {}
         if line.get("began"):
             return str(line["began"]), ""
-        if on.get("began") or on.get("began_unsure"):
-            return str(on.get("began") or commit), str(on.get("began_unsure") or "")
-        before = route.get("again_of") or (None if record.get("continued") else record.get("resumed_from") or record.get("merge_of")
-                                           or _reviewed(record))
+        unsure = str(on.get("began_unsure") or unsure)
+        if on.get("began"):
+            return str(on["began"]), unsure
+        # first what it resumes, whose route it has too: that one tells more when the run `again_of` cannot be read
+        before = (None if record.get("continued") else record.get("resumed_from")) or route.get("again_of") or (
+            None if record.get("continued") else record.get("merge_of") or _reviewed(record))
         if not before:
             break
         rid = str(before)
@@ -173,7 +175,7 @@ def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str,
             return commit, rid
         if not isinstance(record, dict):
             return commit, rid
-    return commit, ""
+    return commit, unsure
 
 
 def _reviewed(record: dict) -> str:

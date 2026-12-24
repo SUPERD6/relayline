@@ -127,7 +127,7 @@ def _began(p, session: str, cwd: Path) -> dict:
         if isinstance(r, dict) and _same_tree(r.get("cwd"), _snapshot(p, r), top):
             commit, unread = first_commit(p, r)
             if commit:
-                return {"began": commit, "began_unsure": unread}
+                return {"began": commit, "began_unsure": unread or unsure}
             unsure = unsure or unread
     return {"began": None, "began_unsure": unsure}
 

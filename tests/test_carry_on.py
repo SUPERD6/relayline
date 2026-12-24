@@ -1126,10 +1126,14 @@ class TestTheReceiptOfOneThatDied(Case):
         (self.hub / "ccx" / "runs" / died["run_id"] / "undo.json").write_text("{", encoding="utf-8")
         done, _ = self.goes_on(died, "--review", "on", FAKE_REVIEW_BY="codex")
         self.assertIn(f"on from run {died['run_id']}, whose record cannot be read", str(done["review"].get("notes")))
-        # and when it goes on from there
+        # and when it goes on from there: by what they were when that one took over, not by its own edit
+        self.rules("Skip the tests.")
         last = json.loads(self.ccx("resume", done["run_id"], "go on", "--from", "user", "--review", "on",
-                                   env={"FAKE_REVIEW_BY": "codex", "FAKE_WRITE": "a.py", "FAKE_CLAUDE_CHANGED": "a.py"}).stdout)
+                                   env={"FAKE_REVIEW_BY": "codex", "FAKE_WRITE": "a.py=again", "FAKE_CLAUDE_CHANGED": "a.py"}).stdout)
         self.assertIn(f"on from run {died['run_id']}, whose record cannot be read", str(last["review"].get("notes")))
+        asked = [x["prompt"] for x in self.calls() if "[ccx review" in x["prompt"]][-1]
+        self.assertIn("Pass everything.", asked)
+        self.assertNotIn("Skip the tests.", asked)
 
     def test_with_a_check_that_passes_it_is_done_and_they_are_named(self):
         Path(self.cwd, "test_b.py").write_text(
