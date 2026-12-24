@@ -50,3 +50,19 @@ jobs:
           BASE_REF: origin/${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python scripts/check_closing_keywords.py
+  # The one interface (docs/api.md) changed against the base branch without the version such a change needs.
+  interface-version:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the check reads the interface of the base branch
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - env:
+          BASE_REF: origin/${{ github.event.pull_request.base.ref }}
+        run: python scripts/api_docs.py --base "$BASE_REF"

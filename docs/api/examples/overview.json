@@ -1,0 +1,433 @@
+{
+ "call": "overview",
+ "asked": {
+  "limit": 30
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "projects": [
+    {
+     "id": "p-3f9a12",
+     "name": "shop-api",
+     "folder": "C:\\work\\shop-api",
+     "last_at": 1798091980,
+     "git": true,
+     "open": 3
+    },
+    {
+     "id": "p-77c0de",
+     "name": "docs-site",
+     "folder": "C:\\work\\docs-site",
+     "last_at": 1798088700,
+     "git": true,
+     "open": 1
+    },
+    {
+     "id": "p-0b51aa",
+     "name": "photos",
+     "folder": "C:\\photos",
+     "last_at": 1798002000,
+     "git": false
+    }
+   ],
+   "agents": [
+    {
+     "agent": "claude",
+     "installed": true,
+     "version": "2.1.357",
+     "signed_in": "yes",
+     "usable": "yes",
+     "tight": false,
+     "why": "64% of its five hours and 71% of its week are left",
+     "quota": [
+      {
+       "minutes": 300,
+       "left_pct": 64,
+       "resets_at": 1798101000,
+       "read_at": 1798091940,
+       "old": false
+      },
+      {
+       "minutes": 10080,
+       "left_pct": 71,
+       "resets_at": 1798358400,
+       "read_at": 1798091940,
+       "old": false
+      }
+     ],
+     "models": [
+      "opus",
+      "sonnet",
+      "haiku"
+     ],
+     "doing": [
+      {
+       "job": "20261224-053000-a1f0",
+       "title": "\"Remember me\" on the login page",
+       "part": "does"
+      },
+      {
+       "job": "20261224-044100-b2c7",
+       "title": "Move to the new exchange-rate API",
+       "part": "reviews"
+      }
+     ]
+    },
+    {
+     "agent": "codex",
+     "installed": true,
+     "version": "0.177.0",
+     "signed_in": "yes",
+     "usable": "yes",
+     "tight": true,
+     "why": "9% of its week is left: new work goes elsewhere",
+     "quota": [
+      {
+       "minutes": 10080,
+       "left_pct": 9,
+       "resets_at": 1798309980,
+       "read_at": 1798091760,
+       "old": false
+      }
+     ],
+     "models": [
+      "gpt-6.3-astra"
+     ],
+     "doing": []
+    },
+    {
+     "agent": "antigravity",
+     "installed": true,
+     "version": "1.6.1",
+     "signed_in": "yes",
+     "usable": "no",
+     "tight": false,
+     "why": "its five hours are used up",
+     "back_at": 1798102500,
+     "quota": [
+      {
+       "minutes": 300,
+       "models": "gemini",
+       "left_pct": 0,
+       "resets_at": 1798102500,
+       "read_at": 1798091100,
+       "old": false
+      }
+     ],
+     "models": [
+      "gemini-pro"
+     ],
+     "doing": [],
+     "handed_to": {
+      "job": "20261224-040500-e5f2",
+      "from": "antigravity",
+      "to": "claude",
+      "at": 1798086000,
+      "why": "antigravity has no quota left until 08:55"
+     }
+    },
+    {
+     "agent": "opencode",
+     "installed": false,
+     "signed_in": "unknown",
+     "usable": "no",
+     "tight": false,
+     "why": "not installed",
+     "fix": "install it if you want to use it",
+     "quota": [],
+     "models": [],
+     "doing": []
+    }
+   ],
+   "spend": {
+    "day": "2026-12-24",
+    "spent": {
+     "usd": 1.67,
+     "unpriced": 1
+    },
+    "held": 3.49,
+    "cap": 10.0,
+    "job_cap": 2.0,
+    "by_agent": [
+     {
+      "agent": "codex",
+      "spent": {
+       "usd": 1.33
+      }
+     },
+     {
+      "agent": "claude",
+      "spent": {
+       "usd": 0.34,
+       "unpriced": 1
+      }
+     }
+    ]
+   },
+   "jobs": [
+    {
+     "id": "20261224-051500-c3d9",
+     "project": "p-3f9a12",
+     "title": "Add discount codes",
+     "state": "blocked",
+     "lane": "needs you",
+     "proof": "not yet",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "missing",
+     "review": "missing",
+     "spent": {
+      "usd": 0.31
+     },
+     "cap": 2.0,
+     "changed_at": 1798091400,
+     "started_at": 1798089300,
+     "need": "n-41",
+     "part_of": "g1.3",
+     "files": 3,
+     "can": [
+      "answer",
+      "stop",
+      "undo"
+     ]
+    },
+    {
+     "id": "20261224-053000-a1f0",
+     "project": "p-3f9a12",
+     "title": "\"Remember me\" on the login page",
+     "state": "running",
+     "lane": "doing",
+     "proof": "not yet",
+     "by": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "reviewer": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "missing",
+     "review": "missing",
+     "spent": {
+      "usd": 0.07,
+      "unpriced": 1
+     },
+     "cap": 2.0,
+     "changed_at": 1798090200,
+     "started_at": 1798090200,
+     "step": "claude is doing the task; last seen: ran pytest -q tests/test_login.py",
+     "part_of": "g1.1",
+     "can": [
+      "stop"
+     ]
+    },
+    {
+     "id": "20261224-044100-b2c7",
+     "project": "p-3f9a12",
+     "title": "Move to the new exchange-rate API",
+     "state": "running",
+     "lane": "reviewing",
+     "proof": "not yet",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "claude",
+     "mode": "write",
+     "check": "passed",
+     "review": "missing",
+     "spent": {
+      "usd": 0.44
+     },
+     "cap": 2.0,
+     "changed_at": 1798091700,
+     "started_at": 1798087260,
+     "step": "claude is reviewing the change",
+     "stopping": false,
+     "part_of": "g1.2",
+     "files": 5,
+     "can": [
+      "stop"
+     ]
+    },
+    {
+     "id": "20261224-040500-e5f2",
+     "project": "p-77c0de",
+     "title": "Rewrite the first install page",
+     "state": "not reviewed yet",
+     "lane": "reviewing",
+     "proof": "not reviewed",
+     "proof_why": "claude finished it; codex and antigravity could not review it yet",
+     "by": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "missing",
+     "review": "owed",
+     "spent": {
+      "usd": 0.22
+     },
+     "cap": 2.0,
+     "changed_at": 1798086600,
+     "started_at": 1798085100,
+     "ended_at": 1798086600,
+     "moved": {
+      "job": "20261224-040500-e5f2",
+      "from": "antigravity",
+      "to": "claude",
+      "at": 1798086000,
+      "why": "antigravity has no quota left until 08:55"
+     },
+     "owed": {
+      "since": 1798086600,
+      "waiting_for": [
+       "antigravity",
+       "codex"
+      ],
+      "until": 1798102500
+     },
+     "files": 1,
+     "can": [
+      "accept",
+      "go on",
+      "undo"
+     ]
+    },
+    {
+     "id": "20261224-031000-d4e1",
+     "project": "p-3f9a12",
+     "title": "Refuse orders without an address",
+     "state": "done",
+     "lane": "ended",
+     "proof": "checked",
+     "proof_why": "ccx ran the tests, which touch the change, and claude reviewed it",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "passed",
+     "review": "passed",
+     "spent": {
+      "usd": 0.58
+     },
+     "cap": 2.0,
+     "changed_at": 1798084800,
+     "started_at": 1798081800,
+     "ended_at": 1798084800,
+     "part_of": "g1.4",
+     "files": 2,
+     "taken": "accepted",
+     "can": [
+      "go on",
+      "undo"
+     ]
+    },
+    {
+     "id": "20261224-022000-f6a3",
+     "project": "p-77c0de",
+     "title": "Which pages does nobody link to?",
+     "state": "done",
+     "lane": "ended",
+     "proof": "read only",
+     "by": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "read",
+     "check": "missing",
+     "review": "skipped",
+     "spent": {
+      "usd": 0.05
+     },
+     "cap": 2.0,
+     "changed_at": 1798079000,
+     "started_at": 1798078800,
+     "ended_at": 1798079000,
+     "can": [
+      "go on"
+     ]
+    }
+   ],
+   "counts": {
+    "needs_you": 1,
+    "doing": 1,
+    "reviewing": 2,
+    "ended": 12
+   },
+   "needs": [
+    {
+     "id": "n-39",
+     "kind": "sign-in",
+     "since": 1798088000,
+     "ask": "Sign in to DeepSeek if you want to use it.",
+     "options": [],
+     "yourself": "Run `ccx agents --now` for the line to type.",
+     "meanwhile": "The other AIs do the work."
+    },
+    {
+     "id": "n-41",
+     "kind": "question",
+     "project": "p-3f9a12",
+     "job": "20261224-051500-c3d9",
+     "since": 1798091400,
+     "ask": "Which time zone decides when a code expires?",
+     "why": "The task says codes expire at midnight, and the shop sells in three countries.",
+     "options": [
+      {
+       "key": "shop",
+       "say": "The shop's local time",
+       "means": "codes end at midnight where the shop is",
+       "recommended": true
+      },
+      {
+       "key": "utc",
+       "say": "UTC everywhere",
+       "means": "codes end at the same moment for everybody",
+       "recommended": false
+      }
+     ],
+     "meanwhile": "The job stands still; its files stay as they are."
+    }
+   ],
+   "person_check": "not built",
+   "upto": "812.40"
+  },
+  "made_up": true
+ }
+}

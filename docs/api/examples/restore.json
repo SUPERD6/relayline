@@ -1,0 +1,56 @@
+{
+ "call": "restore",
+ "asked": {
+  "job": "20261224-031000-d4e1",
+  "request_id": "w-1006"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "done": {
+    "did": true,
+    "say": "The 2 files are back.",
+    "job": {
+     "id": "20261224-031000-d4e1",
+     "project": "p-3f9a12",
+     "title": "Refuse orders without an address",
+     "state": "done",
+     "lane": "ended",
+     "proof": "checked",
+     "proof_why": "ccx ran the tests, which touch the change, and claude reviewed it",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "passed",
+     "review": "passed",
+     "spent": {
+      "usd": 0.58
+     },
+     "cap": 2.0,
+     "changed_at": 1798092130,
+     "started_at": 1798081800,
+     "ended_at": 1798084800,
+     "part_of": "g1.4",
+     "files": 2,
+     "taken": "accepted",
+     "can": [
+      "go on",
+      "undo"
+     ]
+    }
+   }
+  },
+  "made_up": true
+ }
+}

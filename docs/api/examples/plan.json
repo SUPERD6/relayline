@@ -1,0 +1,127 @@
+{
+ "call": "plan",
+ "asked": {
+  "text": "Split this up, not Antigravity: refactor sign-in and payment, Codex writes, Claude reviews",
+  "project": "p-3f9a12",
+  "wish": {
+   "pace": "best",
+   "after": [
+    "20261224-053000-a1f0"
+   ]
+  }
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "plan": {
+    "id": "plan-9c1e",
+    "wish": {
+     "task": "refactor sign-in and payment",
+     "to": {
+      "agent": "codex"
+     },
+     "reviewer": {
+      "agent": "claude"
+     },
+     "no_review": false,
+     "not_these": [
+      "antigravity"
+     ],
+     "split": true,
+     "insist": false,
+     "pace": "best",
+     "mode": "write",
+     "tell_first": false,
+     "after": [
+      "20261224-053000-a1f0"
+     ]
+    },
+    "project": {
+     "id": "p-3f9a12",
+     "name": "shop-api",
+     "last_at": 1798091980,
+     "git": true,
+     "open": 3
+    },
+    "title": "Refactor sign-in and payment",
+    "mode": "write",
+    "by": {
+     "agent": "codex",
+     "model": "gpt-6.3-astra",
+     "effort": "high"
+    },
+    "why": "named",
+    "why_say": "you named codex",
+    "reviewer": {
+     "agent": "claude",
+     "model": "sonnet",
+     "effort": "medium"
+    },
+    "why_review": "named",
+    "split": true,
+    "why_split": "two parts that share no file, each longer than ten minutes",
+    "pieces": [
+     {
+      "key": "a",
+      "title": "API and data",
+      "by": {
+       "agent": "codex",
+       "model": "gpt-6.3-astra",
+       "effort": "high"
+      },
+      "may_touch": [
+       "app/api",
+       "app/models"
+      ],
+      "must_not_touch": [
+       "web"
+      ],
+      "done_when": "tests/test_api.py passes",
+      "after": []
+     },
+     {
+      "key": "b",
+      "title": "The page",
+      "by": {
+       "agent": "claude",
+       "model": "sonnet",
+       "effort": "medium"
+      },
+      "may_touch": [
+       "web"
+      ],
+      "must_not_touch": [
+       "app/models"
+      ],
+      "done_when": "every button works when clicked",
+      "after": [
+       "a"
+      ]
+     }
+    ],
+    "cost": {
+     "usd": 0.77
+    },
+    "strongest": {
+     "usd": 1.4
+    },
+    "cost_from": "records",
+    "can_undo": true,
+    "notes": [
+     "quota low"
+    ],
+    "others": [
+     {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     }
+    ],
+    "until": 1798092900
+   }
+  },
+  "made_up": true
+ }
+}

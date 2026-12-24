@@ -1,0 +1,67 @@
+{
+ "call": "accept",
+ "asked": {
+  "job": "20261224-040500-e5f2",
+  "ok": true,
+  "say": "Needed today.",
+  "request_id": "w-1003"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "done": {
+    "did": true,
+    "say": "Taken before it was reviewed. The review still comes, and you hear about it if it finds something.",
+    "job": {
+     "id": "20261224-040500-e5f2",
+     "project": "p-77c0de",
+     "title": "Rewrite the first install page",
+     "state": "not reviewed yet",
+     "lane": "reviewing",
+     "proof": "not reviewed",
+     "proof_why": "claude finished it; codex and antigravity could not review it yet",
+     "by": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "missing",
+     "review": "owed",
+     "spent": {
+      "usd": 0.22
+     },
+     "cap": 2.0,
+     "changed_at": 1798092040,
+     "started_at": 1798085100,
+     "ended_at": 1798086600,
+     "moved": {
+      "job": "20261224-040500-e5f2",
+      "from": "antigravity",
+      "to": "claude",
+      "at": 1798086000,
+      "why": "antigravity has no quota left until 08:55"
+     },
+     "owed": {
+      "since": 1798086600,
+      "waiting_for": [
+       "antigravity",
+       "codex"
+      ],
+      "until": 1798102500
+     },
+     "files": 1,
+     "can": [
+      "go on",
+      "undo"
+     ],
+     "taken": "accepted unreviewed"
+    }
+   }
+  },
+  "made_up": true
+ }
+}

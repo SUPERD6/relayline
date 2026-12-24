@@ -1,0 +1,18 @@
+{
+ "call": "text",
+ "asked": {
+  "id": "20261224-031000-d4e1",
+  "what": "diff",
+  "from": 0
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "text": "--- a/app/orders.py\n+++ b/app/orders.py\n@@ -10,2 +10,3 @@\n+    address = (order.address or \"\").strip()\n",
+   "next": 20000
+  },
+  "made_up": true
+ }
+}

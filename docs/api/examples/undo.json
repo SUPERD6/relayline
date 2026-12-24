@@ -1,0 +1,63 @@
+{
+ "call": "undo",
+ "asked": {
+  "job": "20261224-031000-d4e1",
+  "request_id": "w-1005"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "done": {
+    "did": false,
+    "say": "The computer has to know that it is you.",
+    "job": {
+     "id": "20261224-031000-d4e1",
+     "project": "p-3f9a12",
+     "title": "Refuse orders without an address",
+     "state": "done",
+     "lane": "ended",
+     "proof": "checked",
+     "proof_why": "ccx ran the tests, which touch the change, and claude reviewed it",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "passed",
+     "review": "passed",
+     "spent": {
+      "usd": 0.58
+     },
+     "cap": 2.0,
+     "changed_at": 1798084800,
+     "started_at": 1798081800,
+     "ended_at": 1798084800,
+     "part_of": "g1.4",
+     "files": 2,
+     "taken": "accepted",
+     "can": [
+      "go on",
+      "undo"
+     ]
+    },
+    "confirm": {
+     "token": "c-51d0",
+     "kind": "person",
+     "state": "yours",
+     "say": "Undo \"Refuse orders without an address\": 2 files in shop-api go back to how they were at 03:10. A copy is kept.",
+     "until": 1798092120
+    }
+   }
+  },
+  "made_up": true
+ }
+}

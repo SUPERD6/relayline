@@ -1,0 +1,153 @@
+"""The one interface of ccx as data (ccx/data/api.json, docs/api.md): the command line, the MCP tools and the web page are
+to ask and answer in these calls, fields and words. This module reads it, says whether a value fits it, and what a newer
+version of it would break. It knows nothing of how a call is answered.
+
+A type is `text`, `id`, `number`, `usd`, `flag`, `time` (seconds since 1970), `out` (what the call gives), `word:NAME`,
+the name of an object, or `list:` before one of these."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+FILE = Path(__file__).resolve().parent / "data" / "api.json"
+PLAIN = {"text": str, "id": str, "number": (int, float), "usd": (int, float), "flag": bool, "time": (int, float)}
+SAID = ("en", "zh")          # wording: may change without a new version
+
+
+def load() -> dict:
+    return json.loads(FILE.read_text(encoding="utf-8"))
+
+
+def shape(spec):
+    """The specification without its wording, the lists of words as sorted names."""
+    if not isinstance(spec, dict):
+        return spec
+    return {k: sorted(v) if k == "words" and "en" in spec else shape(v) for k, v in spec.items() if k not in SAID}
+
+
+def faults(spec: dict, kind: str, value, at: str = "", *, out: dict | None = None) -> list[str]:
+    """What is wrong with `value` as a `kind`; [] when it fits. Also a field or word the specification does not have: ccx
+    must not send one. (Who reads an answer passes over what it does not know.) `out`: the fields of the call it answers."""
+    at = at or kind
+    if kind.startswith("list:"):
+        if not isinstance(value, list):
+            return [f"{at}: not a list"]
+        return [x for i, v in enumerate(value) for x in faults(spec, kind[5:], v, f"{at}[{i}]", out=out)]
+    if kind.startswith("word:"):
+        known = spec["words"][kind[5:]]["words"]
+        return [] if isinstance(value, str) and value in known else [f"{at}: {value!r} is not one of {', '.join(known)}"]
+    if kind in PLAIN:
+        fits = isinstance(value, PLAIN[kind]) and isinstance(value, bool) == (kind == "flag")
+        return [] if fits and not (isinstance(value, float) and not math.isfinite(value)) else [f"{at}: not a {kind}"]
+    return fields_faults(spec, out or {} if kind == "out" else spec["objects"][kind]["fields"], value, at, out=out)
+
+
+def fields_faults(spec: dict, fields: dict, value, at: str, *, out: dict | None = None) -> list[str]:
+    if not isinstance(value, dict):
+        return [f"{at}: not an object"]
+    bad = [f"{at}.{k}: not in the specification" for k in value if k not in fields]
+    for name, rule in fields.items():
+        if name in value:
+            bad += faults(spec, rule["type"], value[name], f"{at}.{name}", out=out)
+        elif not rule.get("optional"):
+            bad.append(f"{at}.{name}: missing")
+    return bad
+
+
+def asked_faults(spec: dict, call: str, args) -> list[str]:
+    """What is wrong with the arguments of a call."""
+    if call not in spec["calls"]:
+        return [f"{call}: no such call"]
+    return fields_faults(spec, {**spec["objects"]["asked"]["fields"], **spec["calls"][call]["in"]}, args, call)
+
+
+def answer_faults(spec: dict, call: str, answer) -> list[str]:
+    """What is wrong with a whole answer to a call, envelope and all."""
+    bad = faults(spec, "envelope", answer, call, out=spec["calls"][call]["out"])
+    if not bad and ("data" in answer, "error" in answer) != (answer["ok"], not answer["ok"]):
+        bad.append(f"{call}: `data` goes with ok, `error` with not ok")
+    return bad
+
+
+def number(version: str) -> tuple[int, int]:
+    major, minor = version.split(".")
+    return int(major), int(minor)
+
+
+def _sent(old: dict, new: dict, at: str) -> list[str]:
+    """Fields ccx sends: none may go, change its type, or be missing where it was always there."""
+    out = []
+    for name, was in old.items():
+        now = new.get(name)
+        if now is None:
+            out.append(f"{at}.{name} is gone")
+        elif now["type"] != was["type"]:
+            out.append(f"{at}.{name} was {was['type']}, is {now['type']}")
+        elif now.get("optional") and not was.get("optional"):
+            out.append(f"{at}.{name} may be missing now")
+    return out
+
+
+def _taken(old: dict, new: dict, at: str) -> list[str]:
+    """Fields a caller sends: what it sent before must still do."""
+    out = []
+    for name, was in old.items():
+        if (now := new.get(name)) is None:
+            out.append(f"{at}.{name} is gone")
+        elif now["type"] != was["type"]:
+            out.append(f"{at}.{name} was {was['type']}, is {now['type']}")
+    return out + [f"{at}.{name} is asked for now" for name, now in new.items()
+                  if not now.get("optional") and (name not in old or old[name].get("optional"))]
+
+
+def _named(spec: dict, side: str) -> set[str]:
+    """The objects that callers send (side `in`), with those inside them."""
+    found: set[str] = {"asked"} if side == "in" else {"envelope", "problem"}
+    todo = [f["type"] for c in spec["calls"].values() for f in c[side].values()]
+    while todo:
+        name = todo.pop().removeprefix("list:")
+        if name in spec["objects"] and name not in found:
+            found.add(name)
+            todo += [f["type"] for f in spec["objects"][name]["fields"].values()]
+    return found
+
+
+def breaks(old: dict, new: dict) -> list[str]:
+    """What somebody who was written for `old` would trip over in `new`. Additions are none."""
+    out = []
+    for name, was in old["words"].items():
+        now = new["words"].get(name, {"words": {}})
+        out += [f"word {name}: {w!r} is gone" for w in was["words"] if w not in now["words"]]
+    callers = _named(old, "in")
+    for name, was in old["objects"].items():
+        now = new["objects"].get(name)
+        if now is None:
+            out.append(f"object {name} is gone")
+            continue
+        out += _sent(was["fields"], now["fields"], name)
+        if name in callers:
+            out += [x for x in _taken(was["fields"], now["fields"], name) if x not in out]
+    for name, was in old["calls"].items():
+        now = new["calls"].get(name)
+        if now is None:
+            out.append(f"call {name} is gone")
+            continue
+        out += _taken(was["in"], now["in"], f"{name} (asked)") + _sent(was["out"], now["out"], f"{name} (answered)")
+        out += [f"{name}: {k} was {was[k]}, is {now[k]}" for k in ("kind", "who") if was[k] != now[k]]
+    return out
+
+
+def verdict(old: dict, new: dict) -> str | None:
+    """Why `new` may not take the place of `old`; None when it may."""
+    was, now = number(old["version"]), number(new["version"])
+    if shape(old) == shape(new):
+        return None
+    if now < was:
+        return f"the version went back from {old['version']} to {new['version']}"
+    if now == was:
+        return (f"the interface changed and its version is still {old['version']}: raise it to {was[0]}.{was[1] + 1} when "
+                f"something was only added, to {was[0] + 1}.0 otherwise")
+    if now[0] == was[0] and (bad := breaks(old, new)):
+        return f"{old['version']} to {new['version']} may only add, but: " + "; ".join(bad)
+    return None

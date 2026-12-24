@@ -1,0 +1,70 @@
+{
+ "call": "job",
+ "asked": {
+  "id": "20261224-012000-aa01"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "job": {
+    "id": "20261224-012000-aa01",
+    "project": "p-0b51aa",
+    "title": "Sort the photos by year",
+    "state": "interrupted",
+    "lane": "ended",
+    "proof": "own word",
+    "proof_why": "it broke off; nothing was checked",
+    "by": {
+     "agent": "antigravity",
+     "model": "gemini-pro"
+    },
+    "asked_by": "user",
+    "mode": "write",
+    "check": "missing",
+    "review": "missing",
+    "spent": {
+     "unpriced": 1
+    },
+    "changed_at": 1798077000,
+    "started_at": 1798075200,
+    "ended_at": 1798077000,
+    "files": 40,
+    "can": [
+     "go on",
+     "undo"
+    ]
+   },
+   "asked": "Sort the photos into one folder per year.",
+   "problem": "The computer was restarted while it worked.",
+   "files": [
+    {
+     "path": "2024/beach.jpg",
+     "change": "renamed"
+    }
+   ],
+   "files_from": "record",
+   "findings": [],
+   "steps": [
+    {
+     "at": 1798075200,
+     "what": "wrote",
+     "by": {
+      "agent": "antigravity",
+      "model": "gemini-pro"
+     },
+     "say": "Began with 2024."
+    },
+    {
+     "what": "stopped",
+     "say": "Its ccx process ended in the middle."
+    }
+   ],
+   "own_copy": false,
+   "sessions": [],
+   "diff": false
+  },
+  "made_up": true
+ }
+}

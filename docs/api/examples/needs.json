@@ -1,0 +1,40 @@
+{
+ "call": "needs",
+ "asked": {
+  "project": "p-3f9a12"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "needs": [
+    {
+     "id": "n-41",
+     "kind": "question",
+     "project": "p-3f9a12",
+     "job": "20261224-051500-c3d9",
+     "since": 1798091400,
+     "ask": "Which time zone decides when a code expires?",
+     "why": "The task says codes expire at midnight, and the shop sells in three countries.",
+     "options": [
+      {
+       "key": "shop",
+       "say": "The shop's local time",
+       "means": "codes end at midnight where the shop is",
+       "recommended": true
+      },
+      {
+       "key": "utc",
+       "say": "UTC everywhere",
+       "means": "codes end at the same moment for everybody",
+       "recommended": false
+      }
+     ],
+     "meanwhile": "The job stands still; its files stay as they are."
+    }
+   ]
+  },
+  "made_up": true
+ }
+}

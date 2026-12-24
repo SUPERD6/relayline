@@ -1,0 +1,86 @@
+{
+ "call": "map",
+ "asked": {
+  "project": "p-3f9a12",
+  "under": "g1"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "nodes": [
+    {
+     "id": "g1.1",
+     "title": "Remember me",
+     "state": "doing",
+     "by": [
+      "claude"
+     ],
+     "jobs": [
+      "20261224-053000-a1f0"
+     ],
+     "after": [],
+     "children": 0,
+     "parent": "g1",
+     "spent": {
+      "usd": 0.07,
+      "unpriced": 1
+     },
+     "at": 1798090200
+    },
+    {
+     "id": "g1.2",
+     "title": "New exchange-rate API",
+     "state": "doing",
+     "by": [
+      "codex"
+     ],
+     "jobs": [
+      "20261224-044100-b2c7"
+     ],
+     "after": [],
+     "children": 0,
+     "parent": "g1",
+     "at": 1798091700
+    },
+    {
+     "id": "g1.3",
+     "title": "Discount codes",
+     "state": "needs you",
+     "by": [
+      "codex"
+     ],
+     "jobs": [
+      "20261224-051500-c3d9"
+     ],
+     "after": [
+      "g1.4"
+     ],
+     "children": 0,
+     "parent": "g1",
+     "at": 1798091400
+    },
+    {
+     "id": "g1.4",
+     "title": "Refuse orders without an address",
+     "state": "done",
+     "by": [
+      "codex"
+     ],
+     "jobs": [
+      "20261224-031000-d4e1"
+     ],
+     "after": [],
+     "children": 0,
+     "parent": "g1",
+     "spent": {
+      "usd": 0.58
+     },
+     "at": 1798084800
+    }
+   ]
+  },
+  "made_up": true
+ }
+}

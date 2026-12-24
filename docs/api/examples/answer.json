@@ -1,0 +1,54 @@
+{
+ "call": "answer",
+ "asked": {
+  "need": "n-41",
+  "option": "shop",
+  "say": "And show the zone on the page.",
+  "request_id": "w-1007"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "done": {
+    "did": true,
+    "say": "codex goes on with your answer.",
+    "job": {
+     "id": "20261224-051500-c3d9",
+     "project": "p-3f9a12",
+     "title": "Add discount codes",
+     "state": "running",
+     "lane": "doing",
+     "proof": "not yet",
+     "by": {
+      "agent": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high"
+     },
+     "reviewer": {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     },
+     "asked_by": "user",
+     "mode": "write",
+     "check": "missing",
+     "review": "missing",
+     "spent": {
+      "usd": 0.31
+     },
+     "cap": 2.0,
+     "changed_at": 1798092020,
+     "started_at": 1798089300,
+     "part_of": "g1.3",
+     "files": 3,
+     "can": [
+      "stop"
+     ]
+    }
+   }
+  },
+  "made_up": true
+ }
+}

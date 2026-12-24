@@ -1,0 +1,25 @@
+{
+ "call": "confirm",
+ "asked": {
+  "token": "c-51d0"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "done": {
+    "did": false,
+    "say": "Waiting for the check on the computer.",
+    "confirm": {
+     "token": "c-51d0",
+     "kind": "person",
+     "state": "asked",
+     "say": "Undo \"Refuse orders without an address\": 2 files in shop-api go back to how they were at 03:10. A copy is kept.",
+     "until": 1798092120
+    }
+   }
+  },
+  "made_up": true
+ }
+}

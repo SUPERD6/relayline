@@ -1,0 +1,28 @@
+{
+ "call": "stop",
+ "asked": {
+  "project": "p-3f9a12",
+  "request_id": "w-1002"
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "stopped": [
+    "20261224-053000-a1f0"
+   ],
+   "stopping": [
+    "20261224-044100-b2c7"
+   ],
+   "failed": [
+    {
+     "job": "20261224-051500-c3d9",
+     "why": "it was started on another computer",
+     "yourself": "Run `ccx stop` on that computer."
+    }
+   ]
+  },
+  "made_up": true
+ }
+}

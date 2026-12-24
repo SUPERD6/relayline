@@ -1,0 +1,99 @@
+{
+ "call": "changes",
+ "asked": {
+  "since": "790.11",
+  "project": "p-3f9a12",
+  "wait": 50
+ },
+ "answer": {
+  "api": "1.0",
+  "at": 1798092005,
+  "ok": true,
+  "data": {
+   "changes": [
+    {
+     "job": {
+      "id": "20261224-044100-b2c7",
+      "project": "p-3f9a12",
+      "title": "Move to the new exchange-rate API",
+      "state": "running",
+      "lane": "reviewing",
+      "proof": "not yet",
+      "by": {
+       "agent": "codex",
+       "model": "gpt-6.3-astra",
+       "effort": "high"
+      },
+      "reviewer": {
+       "agent": "claude",
+       "model": "sonnet",
+       "effort": "medium"
+      },
+      "asked_by": "claude",
+      "mode": "write",
+      "check": "passed",
+      "review": "missing",
+      "spent": {
+       "usd": 0.44
+      },
+      "cap": 2.0,
+      "changed_at": 1798091700,
+      "started_at": 1798087260,
+      "step": "claude is reviewing the change",
+      "stopping": false,
+      "part_of": "g1.2",
+      "files": 5,
+      "can": [
+       "stop"
+      ]
+     },
+     "was": "running"
+    },
+    {
+     "job": {
+      "id": "20261224-051500-c3d9",
+      "project": "p-3f9a12",
+      "title": "Add discount codes",
+      "state": "blocked",
+      "lane": "needs you",
+      "proof": "not yet",
+      "by": {
+       "agent": "codex",
+       "model": "gpt-6.3-astra",
+       "effort": "high"
+      },
+      "reviewer": {
+       "agent": "claude",
+       "model": "sonnet",
+       "effort": "medium"
+      },
+      "asked_by": "user",
+      "mode": "write",
+      "check": "missing",
+      "review": "missing",
+      "spent": {
+       "usd": 0.31
+      },
+      "cap": 2.0,
+      "changed_at": 1798091400,
+      "started_at": 1798089300,
+      "need": "n-41",
+      "part_of": "g1.3",
+      "files": 3,
+      "can": [
+       "answer",
+       "stop",
+       "undo"
+      ]
+     },
+     "was": "running"
+    }
+   ],
+   "upto": "812.40",
+   "more": false,
+   "needs": 2,
+   "agents": false
+  },
+  "made_up": true
+ }
+}
