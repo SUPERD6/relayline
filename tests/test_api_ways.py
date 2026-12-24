@@ -116,6 +116,18 @@ class TestTheWebPage(Calls):
         self.assertEqual(self.post("accept", {"job": jid, "seen": row["rev"], "ok": True, "request_id": "2"})["data"]["done"]["job"]["taken"], "yes")
         self.assertEqual(self.post("nothing", {})["error"]["code"], "bad_request")
 
+    def test_a_page_that_a_sub_agent_opened_is_not_the_person(self):
+        with writes("a.py=x = 1"):
+            row = self.ended(self.ask("start", plan=self.ask("plan", wish={"task": "x", "to": {"agent": "codex"}, "mode": "write"})["plan"]["id"], request_id="s")["done"]["job"]["id"])
+        with mock.patch.dict(os.environ, {"CCX_DEPTH": "1"}):
+            took = self.post("accept", {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "a"})
+            undo = self.post("undo", {"job": row["id"], "seen": row["rev"], "request_id": "u"})
+        self.assertNotIn("Taken", json.dumps(took))
+        self.assertFalse(undo["ok"], undo)
+        self.assertIsNone(self.ask("job", id=row["id"])["job"].get("taken"))
+        with mock.patch.dict(os.environ, {"CCX_DEPTH": "1"}):          # and where the command itself is turned down, that is the answer
+            self.assertIn("only the person", self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="b"))
+
     def test_a_page_that_asks_is_open(self):
         with mock.patch.object(self.srv, "beat", wraps=self.srv.beat) as beat:
             self.post("look", {})

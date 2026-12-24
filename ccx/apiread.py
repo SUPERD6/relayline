@@ -16,7 +16,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, ledger, projects, needsyou, queue, review_tests, viewdata, waiting
+from . import agents, available, ledger, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -419,12 +419,12 @@ class Reads:
                          yourself=f'ccx q decide {held["id"]} --answer "..."')
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
-        stopped = {f.rec["run_id"] for f in good.values() if needsyou.git_stop(f.rec) and f.job.id in {n.get("job") for n in out}}
         for x in asks:
-            if not x["test"] and not waiting.told(x, stopped):
+            if not x["test"]:
+                job = of_run.get(x["id"]) if x["kind"] == "held" else None
                 need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
                      project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
-                     job=of_run.get(x["id"]) if x["kind"] == "held" else None, yourself=clean(x["cmd"] or x["do"]))
+                     job=job if job and not good[job].running else None, yourself=clean(x["cmd"] or x["do"]))
         if lost:
             self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))

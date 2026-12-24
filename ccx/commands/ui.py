@@ -13,7 +13,9 @@ from .common import _out
 
 def _interface(p):
     from ..api import Api, Caller
-    return Api(p).at(Caller("person"))
+    from ..nested import inside_job
+    # a page that a sub-agent opened is that sub-agent, not the person
+    return Api(p).at(Caller("ai", "subagent", Path.cwd()) if inside_job(p, sure=True) else Caller("person"))
 
 
 def _serve(p, project, days: float, a) -> int:
