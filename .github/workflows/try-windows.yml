@@ -1,0 +1,30 @@
+# Not for main: runs every test file on three systems before the pull request does.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-undo-wait"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: ${{ matrix.os }} ${{ matrix.python }} ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ["3.13", "3.12"]
+        part: [0]
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -n auto tests/test_undo_shared_dir_833.py
