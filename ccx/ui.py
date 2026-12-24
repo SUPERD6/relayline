@@ -84,7 +84,7 @@ import traceback
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
 from . import uiactions
@@ -2576,7 +2576,7 @@ class UI:
                 if urlsplit(self.path).path.startswith("/api/v1/") and ui.api:
                     return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
                 if ui.chat:
-                    return self._send(404, b'{"error":"not found"}')
+                    return self._attach() if urlsplit(self.path).path == "/api/attach" else self._send(404, b'{"error":"not found"}')
                 if urlsplit(self.path).path == "/api/agent-friendly":
                     return self._agent_setting()
                 if urlsplit(self.path).path == "/api/suggestion":
@@ -2616,6 +2616,19 @@ class UI:
                 if not isinstance(body, dict):
                     raise ValueError("a JSON object")
                 return body
+
+            def _attach(self):
+                """A file the person pasted into or dropped on the chat page; `name`, `lang` and `not_secret` in the address."""
+                from .chatdesk_files import FILE_MAX
+                if not self._same_origin():
+                    return self._deny("origin")
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= FILE_MAX:
+                    return self._send(413, b'{"error":"size"}')
+                self._drained = True
+                data = self.rfile.read(n)
+                ui.beat(hidden=ui.hidden)
+                return self._send(200, json.dumps(ui.api.attach(dict(parse_qsl(urlsplit(self.path).query)), data)).encode())
 
             def _v1(self, name: str):
                 """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""

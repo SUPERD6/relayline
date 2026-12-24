@@ -252,6 +252,8 @@ shells = [
     "apiread",
     "apistart",
     "chatdesk",
+    "chatdesk_files",
+    "chatdesk_window",
     "chatdesk_hear",
     "chatdesk_sample",
     "cli",
@@ -311,7 +313,7 @@ extras = []
 # what answers its calls: nobody else may use these
 behind = ["apidoes", "apijobs", "apiread", "apistart", "filemoves"]
 # files in ccx/ui_static/ that ask ccx/api.py alone. A new page goes here
-pages = ["chat-strings.json", "chat.css", "chat.html", "chat.js"]
+pages = ["chat-strings.json", "chat.css", "chat.html", "chat.ico", "chat.js"]
 # the files there that were before it, and ask the older server. Nothing may be added
 old_pages = ["agent-strings.json", "agent.css", "agent.html", "agent.js", "app.css", "app.js", "index.html", "stream_surface.js",
              "strings.json", "workbench.css", "workbench.html", "workbench.js"]

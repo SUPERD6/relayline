@@ -8,6 +8,7 @@ import pytest
 
 from ccx import ui
 from ccx.commands.ui import _chat
+from test_chat_page import KEY
 from test_api_writes import HANGS, Writes, writes
 from test_ui_runs import HeadlessBrowser
 
@@ -23,21 +24,25 @@ class TestFromASentenceToAResult(Writes):
         self.addCleanup(self.srv.httpd.server_close)
         self.addCleanup(self.srv.httpd.shutdown)
 
-    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
-    def test_said_shown_started_read_taken_and_undone(self):
+    def page(self):
         b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], Path(self.tmp.name) / "browser")
         self.addCleanup(b.close)
+        b.call("Page.navigate", {"url": self.srv.url})
+        b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
+        b.evaluate("localStorage.setItem('ccx-chat-lang','zh')")
+        if b.evaluate("document.documentElement.lang") != "zh-CN":
+            b.evaluate("document.getElementById('lang').click()")
+        return b
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_said_shown_started_read_taken_and_undone(self):
+        b = self.page()
         there = "!!document.querySelector('#job [data-f=%s]')"
         shown = "document.getElementById('job').innerText"
 
         def click(f, at="#job"):
             b.wait_for(FREE)
             b.evaluate(f"document.querySelector('{at} [data-f={f}]').click()")
-        b.call("Page.navigate", {"url": self.srv.url})
-        b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
-        b.evaluate("localStorage.setItem('ccx-chat-lang','zh')")
-        if b.evaluate("document.documentElement.lang") != "zh-CN":
-            b.evaluate("document.getElementById('lang').click()")
         self.assertTrue(b.evaluate("document.getElementById('demo').hidden"))
         b.evaluate(SAY % "Codex 写，Claude 审。在 a.py 里加上 x")
         b.wait_for("!!document.querySelector('[data-f=start]')")
@@ -83,6 +88,48 @@ class TestFromASentenceToAResult(Writes):
             b.wait_for(there % "accept")
         self.assertEqual((self.work / "b.py").read_text(), "y = 2")
         self.shot(b, "list")
+        # stopped to say something, and somebody else takes it over with that
+        b.evaluate("document.querySelector('[data-f=close]').click()")
+        b.evaluate(SAY % "Codex 写，不用审。在 c.py 里加上 z")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        with writes(**HANGS):
+            click("start", "#reply")
+            b.wait_for(there % "stopsay")
+        click("stopsay")
+        b.wait_for("document.activeElement.id==='words'")
+        b.evaluate("(()=>{const w=document.getElementById('words'),n=document.getElementById('next');w.value='写成 3';w.dispatchEvent(new Event('input'));n.value='claude';n.dispatchEvent(new Event('change'))})()")
+        self.shot(b, "hand-over")
+        with writes("c.py=z = 3"):
+            click("sendform")
+            b.wait_for(there % "accept")
+        self.assertEqual(((self.work / "c.py").read_text(), self.ask("look")["jobs"][0]["by"]["agent"]), ("z = 3", "claude"))
+        self.shot(b, "handed-over")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_a_pasted_screenshot_and_a_dropped_file_reach_the_ai(self):
+        b = self.page()
+        b.evaluate("document.getElementById('say').value='Codex 写，不用审。照截图改 a.py'")
+        given = """(async()=>{const c=document.createElement('canvas');c.width=320;c.height=200;const g=c.getContext('2d');g.fillStyle='#ddd';g.fillRect(0,0,320,200);g.fillStyle='#a33';g.fillRect(40,60,240,60);
+            const png=await new Promise(r=>c.toBlob(r)),of=(...f)=>{const d=new DataTransfer();f.forEach(x=>d.items.add(x));return d};
+            document.getElementById('say').dispatchEvent(new ClipboardEvent('paste',{clipboardData:of(new File([png],'image.png',{type:'image/png'})),bubbles:true,cancelable:true}));
+            document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:of(new File(['x is 1'],'需求.txt',{type:'text/plain'}),new File(['%s'],'env.txt')),bubbles:true,cancelable:true}))})()""" % KEY
+        b.evaluate(given)
+        b.wait_for("document.querySelectorAll('#files li').length===3 && document.querySelectorAll('#files .wait').length===0 && !!document.querySelector('#files img')")
+        self.assertIn("env.txt 里好像有密码或密钥", b.evaluate("document.querySelector('#files .warm').innerText"))
+        self.shot(b, "files")
+        b.evaluate("document.getElementById('box').requestSubmit()")                    # not while one is not taken
+        self.assertFalse(b.evaluate("document.getElementById('toast').hidden"))
+        b.evaluate("document.querySelector('#files [data-f=drop2]').click()")
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        self.shot(b, "files-plan")
+        with writes("a.py=x = 1"):
+            b.evaluate("document.querySelector('[data-f=start]').click()")
+            b.wait_for("!!document.querySelector('#job [data-f=accept]')")
+        kept = sorted(p.name.split("-", 1)[1] for p in (self.work / ".ccx" / "attached").iterdir() if p.name != ".gitignore")
+        self.assertEqual((kept, b.evaluate("document.querySelectorAll('#files li').length")), (["image.png", "需求.txt"], 0))
+        self.assertIn("image.png", b.evaluate("document.querySelector('#job .mine').innerText"))
+        self.shot(b, "files-job")
 
     def shot(self, b, name):
         if folder := os.environ.get("CHAT_SHOTS"):

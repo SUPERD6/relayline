@@ -60,6 +60,12 @@ main.open #job {grid-column:2; grid-row:1 / span 2}
 #box:focus-within {border-color:var(--accent); box-shadow:0 0 0 1px var(--accent)}
 #say {display:block; width:100%; border:0; outline:0; resize:none; background:none; padding:14px 16px 6px; min-height:62px; max-height:40vh}
 ::placeholder {color:var(--muted); opacity:1}
+.bag {display:flex; flex-wrap:wrap; gap:8px; padding:4px 14px 2px}
+.bag li {display:flex; align-items:center; gap:8px; max-width:100%; border:1px solid var(--line); border-radius:9px; padding:4px 4px 4px 10px; font-size:14px; overflow-wrap:anywhere}
+.bag img {width:56px; height:42px; object-fit:cover; border-radius:5px; margin-left:-5px}
+.bag .wait {color:var(--muted)} .bag .warm {background:var(--sand); border-color:var(--warm); flex-wrap:wrap}
+.bag button {min-height:30px; padding:2px 8px}
+.drop #box {border-color:var(--accent); box-shadow:0 0 0 2px var(--accent)}
 .row {display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:6px 10px 10px 14px}
 .row label {font-size:15px; color:var(--muted)}
 .row select {color:var(--ink)}
@@ -129,7 +135,9 @@ code {background:var(--rail); border-radius:6px; padding:1px 7px; font:14px/1.6 
 .steps {display:grid; gap:6px; padding:4px 0; font-size:15px}
 summary {cursor:pointer; color:var(--muted); font-size:15px; padding:4px 0}
 #job textarea {width:100%; border:1px solid var(--edge); border-radius:9px; background:var(--paper); padding:9px 12px; resize:vertical; min-height:70px}
-#toast {position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:9; max-width:92vw; background:var(--ink); color:var(--paper); border-radius:9px; padding:9px 16px}
+.next {font-size:15px; color:var(--muted)} .next select {color:var(--ink); margin-left:5px}
+#jobForm .bag {padding-inline:0}
+#toast {position:fixed; left:50%; bottom:22px; transform:translateX(-50%); z-index:9; max-width:92vw; background:var(--ink); color:var(--paper); border-radius:9px; padding:9px 16px; pointer-events:none}
 
 @media (max-width:1000px) {
   main.open {grid-template-columns:minmax(0,1fr); max-width:860px}

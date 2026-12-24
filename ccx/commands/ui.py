@@ -26,6 +26,23 @@ def _chat(p, made_up: bool):
     return Page(_interface(p))
 
 
+def _window(url: str) -> bool:
+    from ..chatdesk_window import open_window
+    return open_window(url)
+
+
+def _icon() -> int:
+    from ..chatdesk_window import make_icon
+    try:
+        made = make_icon()
+    except OSError as e:
+        print(f"ccx ui: no icon was made: {e}", file=sys.stderr)
+        return 1
+    _out({"icon": str(made)})
+    print("next: double-click it; delete it like any other icon", file=sys.stderr)
+    return 0
+
+
 def _serve(p, project, days: float, a) -> int:
     if find_spec("ccx.ui") is None:       # the pages can be taken out; every other command goes on without them
         print("ccx ui: the pages are not in this copy of ccx. Every other command works without them: ccx -h",
@@ -42,6 +59,12 @@ def _serve(p, project, days: float, a) -> int:
         print(f"next: open {out} in a browser", file=sys.stderr, flush=True)
         return 0
     chat, made_up = getattr(a, "chat", False), getattr(a, "demo", False)
+    if sys.stderr is None:                # opened from the desktop icon: no terminal to say anything in
+        try:
+            p.state.mkdir(parents=True, exist_ok=True)
+            sys.stdout = sys.stderr = open(p.state / "ui-window.log", "w", encoding="utf-8", buffering=1)
+        except OSError:
+            pass
     srv = ui.UI(p, project, days, port=a.port, workbench=workbench, chat=chat, parse=getattr(a, "parse", None),
                 api=lambda: _chat(p, made_up) if chat else _interface(p))
     print(f"ccx ui: {srv.url}", flush=True)
@@ -53,7 +76,7 @@ def _serve(p, project, days: float, a) -> int:
            "nothing starts an agent" if workbench else
            "buttons that change something show their ccx command and run it on a second click")
           + "; stops on its own about a minute after the page is closed, up to 5 minutes if it was a background tab (or Ctrl+C)", file=sys.stderr, flush=True)
-    if not a.no_open:
+    if not a.no_open and not (getattr(a, "window", False) and _window(srv.url)):
         ui.open_browser(srv.url)
     try:
         why = srv.serve()
@@ -113,10 +136,15 @@ def cmd_ui(a) -> int:
         print("--changes only prints: it goes with --project and --days, not --export, --demo or --workbench",
               file=sys.stderr)
         return 2
+    if (getattr(a, "window", False) or getattr(a, "icon", False)) and not getattr(a, "chat", False):
+        print("--window and --icon go with --chat", file=sys.stderr)
+        return 2
     if getattr(a, "chat", False):
         if changes or a.export or getattr(a, "workbench", False):
             print("--chat is a live page of its own: use it without --changes, --export or --workbench", file=sys.stderr)
             return 2
+        if getattr(a, "icon", False):
+            return _icon()
         return _serve(paths(), None, 7, a)       # with --demo its data is in memory: no demo folder, and the hub is not read
     if getattr(a, "demo", False):
         return cmd_demo(a)
@@ -187,6 +215,8 @@ def register(sub) -> None:
                    "starts an agent)")
     u.add_argument("--chat", action="store_true", help="experimental: one box to say what you want done and one screen "
                    "of who is doing what; with --demo on made-up data, where no AI starts")
+    u.add_argument("--window", action="store_true", help="with --chat: open it as a window of its own (Chrome or Edge; without one, a tab)")
+    u.add_argument("--icon", action="store_true", help="with --chat: put an icon on the desktop that opens that window, and stop (Windows)")
     u.add_argument("--port", type=int, default=0, help="default: a random free port")
     u.add_argument("--days", type=float, default=7, help="runs from the last N days")
     u.add_argument("--export", metavar="FILE", help="write a static snapshot page instead of serving")

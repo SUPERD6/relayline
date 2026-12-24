@@ -446,6 +446,11 @@ class Sample:
         if asked.get("mode") == "write" and j["mode"] == "read":
             reviewer, why = j.get("then") or (None, "small")
             j.update(mode="write", first=False, reviewer=reviewer, why_review=why, undoable=self._git(j))
+        if (to := asked.get("to")) and to["agent"] != j["by"]["agent"]:
+            new = _by(to["agent"], to.get("model") or next(a["models"][0] for a in self.agents() if a["agent"] == to["agent"]))
+            if (j.get("reviewer") or {}).get("agent") == new["agent"]:
+                j["reviewer"] = j["by"]
+            j.update(by=new, moved={"from": j["by"], "to": new})
         return self._did(_w("接着做了。", "It goes on."), self._run(j, asked.get("say")))
 
     @staticmethod

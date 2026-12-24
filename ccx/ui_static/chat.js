@@ -76,13 +76,52 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let jobId = null, job = null, asked = 0, form = null, confirm = null;
+  let jobId = null, job = null, asked = 0, form = null, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {};
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
   const here = () => data.agents.filter(a => a.installed);
   const place = id => data.projects.find(p => p.id === id)?.name || "";
   const colon = () => zh() ? "：" : ": ";
+
+  /* ---- files: pasted, dropped or picked, for the box or for what is said about a job. ccx keeps them; a call names them by id. */
+  const FILE_MAX = 20000000, bags = {}, bag = k => bags[k] ||= [];
+  const holder = at => form && $("job").contains(at) ? formKey(form) : "box";
+  const waiting = k => bag(k).some(f => !f.id) && (toast(t("e_files")), true);
+  const attached = k => ({attached: bag(k).length ? bag(k).map(f => f.id) : undefined});
+  /* What was planned without this file, or with one that is gone, is planned again. */
+  function changed(k) {
+    draw();
+    if (k !== "box" || bag(k).some(f => !f.id)) return;
+    if (busy) later.push(() => changed(k)); else if (answer && !answer.secret) again();
+  }
+  function add(k, files) {
+    for (const file of files) {
+      if (file.size > FILE_MAX) { toast(t("file_big", {n: file.name})); continue; }
+      const f = {file, name: file.name};
+      bag(k).push(f);
+      if (file.type.startsWith("image/")) { const r = new FileReader(); r.onload = () => { f.view = r.result; draw(); }; r.readAsDataURL(file); }
+      upload(k, f);
+    }
+    draw();
+  }
+  async function upload(k, f, sure) {
+    f.secret = false; draw();
+    let out = {};
+    try {
+      const r = await fetch("/api/attach?" + new URLSearchParams({name: f.name, lang, ...(sure && {not_secret: "1"})}), {method: "POST", headers: {"X-CCX-Token": key, "Content-Type": "application/octet-stream"}, body: f.file});
+      out = await r.json();
+    } catch { /* told of below */ }
+    if (!bag(k).includes(f)) return;
+    if (out.ok) f.id = out.data.id; else if (out.error?.code === "secret") f.secret = true; else { drop(k, f); return toast(out.error?.say || t("file_bad", {n: f.name})); }
+    changed(k);
+  }
+  function drop(k, f) { bags[k] = bag(k).filter(x => x !== f); changed(k); }
+  const filesView = k => bag(k).length > 0 && h("ul.bag", bag(k).map((f, i) => h("li", {class: f.secret ? "warm" : f.id ? "" : "wait"}, f.view && h("img", {src: f.view, alt: ""}),
+    h("span", f.id ? f.name : t(f.secret ? "file_secret" : "file_wait", {n: f.name})), f.secret && h("button.link", {"data-f": "sure" + i, onclick: () => upload(k, f, true)}, t("not_secret")),
+    h("button.quiet", {"data-f": "drop" + i, "aria-label": t("file_remove", {n: f.name}), onclick: () => drop(k, f)}, "×"))));
+  const fileSign = k => bag(k).map(f => [f.name, f.id, f.secret, !!f.view]);
+  function pickFiles(k) { const from = $("file"); from.onchange = () => { add(k, [...from.files]); from.value = ""; }; from.click(); }
 
   /* ---- who is doing what */
   const when = ts => new Date(ts * 1000).toLocaleString(zh() ? "zh-CN" : "en-US", {weekday: Math.abs(ts - clock()) > 72000 ? "short" : undefined, hour: "2-digit", minute: "2-digit"});
@@ -138,8 +177,9 @@
   const flag = text => cleared === text && {not_secret: true};
   /* Only the answer to the last question counts: one that comes late, or for a text that was changed meanwhile, is dropped. */
   async function plan(more) {
-    const mine = ++seq, now = body(more);
+    const mine = ++seq, now = {...body(more), ...attached("box")};
     if (!now.text.trim() || now.text.length > TEXT_MAX) { busy = false; draw(); toast(t(now.text.trim() ? "e_too_long" : "e_empty")); return $("say").focus(); }
+    if (waiting("box")) { busy = false; return draw(); }
     busy = true; draw();
     try {
       const out = await call("plan", {...now, ...flag(now.text)});
@@ -149,6 +189,7 @@
     } catch (e) {
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else oops(e);
+      if (e.code === "not_found" && now.attached) bags.box = [];
     }
     idle();
   }
@@ -163,18 +204,19 @@
   async function start(first) {
     const mine = seq;
     let p = answer;
+    if (waiting("box")) return;
     busy = true; draw();
     try {
       if (first && !p.wish.tell_first) {
         const same = x => JSON.stringify([x.plan?.by, x.project]);
-        const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, ...flag(sent.text)});
+        const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, ...attached("box"), ...flag(sent.text)});
         if (mine !== seq) return;
         answer = next;
         if (same(next) !== same(p)) return idle();        // not what was shown: show it first
         p = next;
       }
       const {done} = await write("start", {plan: p.plan.id});
-      if (mine === seq) { reset(); $("say").value = ""; draw(); }
+      if (mine === seq) { reset(); $("say").value = ""; bags.box = []; draw(); }
       await took(done);
     } catch (e) {
       if (mine !== seq) return toast(t("e_start", {why: why(e)}));             // the text has changed since: it is still said
@@ -303,23 +345,26 @@
   }
   /* What is being written stays in a part of its own that nothing redraws, and is kept when the form is closed. */
   const formKey = f => f.job + " " + f.kind;
-  function openForm(j, kind) { form = {job: j.job.id, kind, need: j.job.need, seen: j.job.rev}; draw(); $("words").focus(); }
+  function openForm(j, kind) { form = {job: j.job.id, kind, need: j.job.need, seen: j.job.rev, by: j.job.by?.agent, half: j.job.state === "stopped"}; draw(); $("words").focus(); }
   async function sendForm(sure) {
     const f = form, box = $("words"), say = box.value;
-    if (!say.trim() || say.length > TEXT_MAX) { if (say.trim()) toast(t("e_too_long")); return box.focus(); }
+    if (!say.trim() && !f.to && !f.half || say.length > TEXT_MAX) { if (say.trim()) toast(t("e_too_long")); return box.focus(); }
+    if (waiting(formKey(f))) return;
     try {
-      const clear = sure === true && {not_secret: true};
-      const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}) : await act("go_on", {job: f.job, say, seen: f.seen, ...clear});
+      const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
+      const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear});
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
-      delete drafts[formKey(f)];
+      delete drafts[formKey(f)]; delete bags[formKey(f)];
       if (form === f) { form = null; draw(); $("job").focus({preventScroll: true}); }
     } catch { f.secret = true; draw(); $("words").focus(); }
   }
   function formView() {
     const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; }});
     box.value = drafts[formKey(f)] || "";
-    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
-      h("div.acts", h("button.primary", {"data-f": "sendform", "data-busy": "", onclick: () => sendForm()}, t(f.kind === "answer" ? "answer_send" : "more_send")), h("button.quiet", {"data-f": "closeform", onclick: () => { form = null; draw(); $("job").focus({preventScroll: true}); }}, t("cancel"))));
+    const next = f.kind === "go_on" && h("label.next", t("next_who"), " ", h("select", {id: "next", "data-f": "next", onchange: e => { f.to = e.target.value; }}, h("option", {value: ""}, t("next_same", {who: name(f.by)})),
+      here().filter(a => a.agent !== f.by).map(a => h("option", {value: a.agent, selected: a.agent === f.to}, name(a.agent)))));
+    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, filesView(formKey(f)), next, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
+      h("div.acts", h("button.primary", {"data-f": "sendform", "data-busy": "", onclick: () => sendForm()}, t(f.kind === "answer" ? "answer_send" : "more_send")), h("button.quiet", {"data-f": "clip", onclick: () => pickFiles(formKey(f))}, t("attach")), h("button.quiet", {"data-f": "closeform", onclick: () => { form = null; draw(); $("job").focus({preventScroll: true}); }}, t("cancel"))));
   }
   function way(j) {
     const read = j.mode === "read", steps = [t(read ? "w_look" : "w_do", {who: name(j.by?.agent)}), j.reviewer && t("w_review", {who: name(j.reviewer.agent)}), t("w_done")].filter(Boolean), here = inReview(j) ? 1 : 0;
@@ -329,8 +374,8 @@
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));
     const seen = {job: id, seen: j.rev}, over = !["stopped", "interrupted", "not_started"].includes(j.state);
     return [can("accept") && b("accept", j.mode === "read" ? "got_it" : j.proof === "not_reviewed" ? "accept_unreviewed" : "accept", () => act("accept", {...seen, ok: true}), ".primary"),
-      can("go_on") && (over ? b("more", "more", () => openForm(job, "go_on")) : b("goon", "go_on", () => act("go_on", seen), ".primary")), can("go_on") && over && j.mode === "read" && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
-      can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && b("stop", "stop", () => act("stop", {job: id}))].filter(Boolean);
+      can("go_on") && [!over && b("goon", "go_on", () => act("go_on", seen), ".primary"), b("more", over ? "more" : "go_on_say", () => openForm(job, "go_on"))], can("go_on") && over && j.mode === "read" && b("change", "now_change", () => act("go_on", {...seen, mode: "write"})),
+      can("undo") && b("undo", "undo", () => act("undo", seen)), can("bring_back") && b("restore", "restore", () => act("undo", {...seen, back: true})), can("stop") && !j.stopping && [b("stop", "stop", () => act("stop", {job: id})), b("stopsay", "stop_say", async () => { if (await act("stop", {job: id})) { halted = id; draw(); } })]].filter(Boolean);
   }
   const event = e => h("li", h("b", word("step_", e.what)), " ", [e.by ? name(e.by.agent) : word("by_", e.who), e.at && when(e.at)].filter(Boolean).join(" · "), e.say && [colon(), e.say], e.ok === false && [" ", h("span.tag.bad", t("not_ok"))]);
   function result(d) {
@@ -386,8 +431,10 @@
     root.lang = zh() ? "zh-CN" : "en"; document.title = t("title");
     $("lang").textContent = t("lang"); $("lang").title = t("lang_title"); $("theme").textContent = t(dark() ? "theme_light" : "theme_dark");
     if (!data) return;
+    if (halted && halted === job?.job.id && !form && job.job.can.includes("go_on")) { halted = null; return openForm(job, "go_on"); }
+    if (halted !== jobId) halted = null;
     $("demo").textContent = t("demo"); $("demo").hidden = !data.made_up;
-    $("hello").textContent = t("hello"); $("hello").hidden = data.jobs.length > 0; $("sayLabel").textContent = t("say_label"); $("say").placeholder = t("say_hint"); $("inWord").textContent = t("in");
+    $("hello").textContent = t("hello"); $("hello").hidden = data.jobs.length > 0; $("sayLabel").textContent = t("say_label"); $("say").placeholder = t("say_hint"); $("inWord").textContent = t("in"); $("clip").textContent = t("attach");
     $("send").textContent = t(busy ? "sending" : "send"); $("send").dataset.busy = "";
     const w = wish(), set = w.to || w.reviewer || w.no_review;
     $("who").textContent = set ? t("who_set", {who: [w.to ? name(w.to.agent) : t("auto"), w.no_review ? t("no_review") : w.reviewer && t("o_review", {who: name(w.reviewer.agent)})].filter(Boolean).join(zh() ? "，" : ", ")}) : t("who_auto");
@@ -396,11 +443,12 @@
     const minute = Math.floor(clock() / 60), stray = confirm && (!confirm.job || confirm.job !== job?.job.id);
     put("agents", [data.agents, data.spend, open.quota], agents);
     put("pick", [w, here().map(a => [a.agent, a.models])], picker);
+    put("files", fileSign("box"), () => [filesView("box")]);
     put("reply", [answer, stray && confirm], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
     put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
     $("main").classList.toggle("open", !!job); $("job").hidden = !job;
     put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : []);
-    put("jobForm", form && [formKey(form), !!form.secret], () => form ? formView() : []);
+    put("jobForm", form && [formKey(form), !!form.secret, fileSign(formKey(form))], () => form ? formView() : []);
     put("jobFoot", job && [job.job.spent, job.job.lane, job.job.state, job.sessions, job.steps, raw], () => job ? jobFoot() : []);
     for (const n of document.querySelectorAll("[data-busy]")) n.setAttribute("aria-disabled", String(busy));
   }
@@ -434,6 +482,12 @@
   $("say").addEventListener("input", () => { if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
   const project = id => { if (busy) return later.push(() => project(id)); $("project").value = id; own = true; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
+  $("clip").addEventListener("click", () => pickFiles("box"));
+  /* Text that was copied together with its picture (a table, a page) stays text. */
+  addEventListener("paste", e => { const c = e.clipboardData, files = [...c.files]; if (files.length && !c.types.includes("text/plain")) { e.preventDefault(); add(holder(e.target), files); } });
+  const drag = on => e => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); root.classList.toggle("drop", on); } };
+  addEventListener("dragover", drag(true)); addEventListener("dragleave", e => { if (!e.relatedTarget) drag(false)(e); });
+  addEventListener("drop", e => { drag(false)(e); if (e.dataTransfer.files.length) add(holder(e.target), [...e.dataTransfer.files]); });
   $("who").addEventListener("click", () => openPick(!open.pick));
   $("lang").addEventListener("click", () => { lang = zh() ? "en" : "zh"; store(localStorage, "ccx-chat-lang", lang); draw(); load(); const same = () => { if (answer && !answer.secret) again(); }; if (busy) later.push(same); else same(); });
   $("theme").addEventListener("click", () => { root.dataset.theme = dark() ? "light" : "dark"; store(localStorage, "ccx-chat-theme", root.dataset.theme); draw(); });
