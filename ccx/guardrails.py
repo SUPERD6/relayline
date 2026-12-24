@@ -44,14 +44,14 @@ _NOT_ASKED = "git did not say which of these it tracks; archived ones may show a
 
 def _dir_size(path: Path) -> int:
     total = 0
-    if not path.exists() or gitpaths._is_link_or_reparse(path):
+    if not path.exists() or gitpaths.is_link_or_reparse(path):
         return 0
     for root_str, dirs, files in os.walk(path, followlinks=False):
         rpath = Path(root_str)
-        dirs[:] = [d for d in dirs if not gitpaths._is_link_or_reparse(rpath / d)]
+        dirs[:] = [d for d in dirs if not gitpaths.is_link_or_reparse(rpath / d)]
         for name in files:
             item = rpath / name
-            if gitpaths._is_link_or_reparse(item):
+            if gitpaths.is_link_or_reparse(item):
                 continue
             try:
                 total += item.stat().st_size
@@ -126,11 +126,11 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> di
     hdir = root / ".ccx" / "handoffs"
     archive_dir = tidy.folder(root)
     restored = tidy.restored(root)
-    if not gitpaths._path_stays_inside(hdir, root):
+    if not gitpaths.path_stays_inside(hdir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
-    if not gitpaths._path_stays_inside(archive_dir, root):
+    if not gitpaths.path_stays_inside(archive_dir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/archives", "error": "unsafe_symlink_or_reparse"}]}
@@ -142,7 +142,7 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> di
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
 
-    files = sorted((f for f in hdir.glob("*.md") if not gitpaths._is_link_or_reparse(f) and f.is_file()), key=project._order)
+    files = sorted((f for f in hdir.glob("*.md") if not gitpaths.is_link_or_reparse(f) and f.is_file()), key=project._order)
     seen = project._seen(root)
     tracked = _tracked(hdir)
     keep_count = max(1, keep_handoffs) if keep_handoffs > 0 else 0
@@ -235,11 +235,11 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = 
     rdir = root / ".ccx" / "reports"
     archive_dir = tidy.folder(root)
     restored = tidy.restored(root)
-    if not gitpaths._path_stays_inside(rdir, root):
+    if not gitpaths.path_stays_inside(rdir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/reports", "error": "unsafe_symlink_or_reparse"}]}
-    if not gitpaths._path_stays_inside(archive_dir, root):
+    if not gitpaths.path_stays_inside(archive_dir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/archives", "error": "unsafe_symlink_or_reparse"}]}
@@ -272,14 +272,14 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = 
         safe_dirs = []
         for d in sorted(dirs):
             dp = cur / d
-            if gitpaths._is_link_or_reparse(dp):
+            if gitpaths.is_link_or_reparse(dp):
                 errors.append({"rel": dp.relative_to(rdir).as_posix(), "error": "skipped_symlink_or_reparse"})
             else:
                 safe_dirs.append(d)
         dirs[:] = safe_dirs
         for name in sorted(files):
             item = cur / name
-            if gitpaths._is_link_or_reparse(item):
+            if gitpaths.is_link_or_reparse(item):
                 errors.append({"rel": item.relative_to(rdir).as_posix(), "error": "skipped_symlink_or_reparse"})
                 continue
             try:
@@ -312,7 +312,7 @@ def _put_away(root: Path, handoffs: dict, reports: dict, look: Callable[[], tupl
     `look` finds the candidates again: only what still is one when the pack is ready is removed."""
     hdir = root / ".ccx" / "handoffs"
     sides = {n: n[:-len(".md")] + ".items.json" for n in handoffs["candidates"]}
-    sides = {n: s for n, s in sides.items() if (hdir / s).is_file() and not gitpaths._is_link_or_reparse(hdir / s)}
+    sides = {n: s for n, s in sides.items() if (hdir / s).is_file() and not gitpaths.is_link_or_reparse(hdir / s)}
     # a handoff's items first: they are made again from its text, which goes only when they have gone (tidy._drop)
     names = [_HANDOFFS + x for n in handoffs["candidates"] for x in (sides.get(n), n) if x]
     names += [_REPORTS + r["rel"] for r in reports["candidates"]]
@@ -413,7 +413,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
     wt_inside = workspace.canonical(root / ".ccx" / "worktrees")
 
     for d in p.runs.iterdir():
-        if not d.is_dir() or gitpaths._is_link_or_reparse(d):
+        if not d.is_dir() or gitpaths.is_link_or_reparse(d):
             continue
         seen_run_dirs.add(d.name)
         rf = d / "run.json"
@@ -540,7 +540,7 @@ def _made_by_tool(wt_path: Path, rel: str) -> bool:
     at = wt_path
     for x in parts:
         at = at / x
-        if gitpaths._is_link_or_reparse(at) or not at.is_dir():
+        if gitpaths.is_link_or_reparse(at) or not at.is_dir():
             return False
         try:
             if (at / "pyvenv.cfg").is_file():       # (some tag it too: that does not cover someone's own file in it)
@@ -612,7 +612,7 @@ def _has_concurrent_run_for_worktree(
     except OSError:
         return True
     for d in entries:
-        if not d.is_dir() or gitpaths._is_link_or_reparse(d):
+        if not d.is_dir() or gitpaths.is_link_or_reparse(d):
             continue
         is_new = d.name not in known_run_dirs
         rf = d / "run.json"

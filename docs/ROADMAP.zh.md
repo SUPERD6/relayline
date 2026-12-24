@@ -37,7 +37,7 @@ OpenAI 官方插件已经能从 Claude Code 派活给 Codex。relayline 不和�
 | 2. 取舍地图 | 一张表：哪类任务用哪种做法能在哪一维赢、其他维最多输多少。分流器照表选，没证明的格默认「自己做」 | 12 格里没有一格已证明 | 发布时：底线格仍是「没测」（付费对照推迟到发布后，见阶段 5），肥上下文格只有冒烟结果（正式诊断在发布后），其余格如实标状态 |
 | 3. 高级开关藏起来 | 默认路径只留安装、接力、检查与回执、共享记忆、账本；实验开关保留，但不出现在首屏和日常命令里 | `ccx -h` 只列日常命令（[#927](https://github.com/SUPERD6/relayline/pull/927) 起 13 条，原 15 条），`ccx advanced` 列全部；安装要三步 | 一行安装加一条 `ccx setup`；不用记任何命令 |
 
-三层都不删任何东西：「藏」指不放在 README 前两屏、不放在日常命令列表里，集中到一页（[T4-2](https://github.com/SUPERD6/relayline/issues/551)），每个开关标一个标签。
+「藏」不等于删（要删走 [CONTRIBUTING](../CONTRIBUTING.zh.md) 里「核心功能不丢」的四步），指不放在 README 前两屏、不放在日常命令列表里，集中到一页（[T4-2](https://github.com/SUPERD6/relayline/issues/551)），每个开关标一个标签。
 
 ## 取舍地图
 
@@ -59,7 +59,7 @@ OpenAI 官方插件已经能从 Claude Code 派活给 Codex。relayline 不和�
 | 7 | 高风险改动 + 别家阅读式审查 | 更准 | **已证伪倾向**：29 张自检回执 15 张错，审查全放过 | 从地图上划掉 | 不测 | — | — | — |
 | 8 | 高风险改动 + 执行式敏感检查 | 更准（回执可信） | **没测**（B 组最终是 Unknown，没有可用的行） | 回执假阳性点估计 ≤ 2% 且上界 ≤ 5% | 用新评测的行（#600 之后，即发布后，[#705](https://github.com/SUPERD6/relayline/issues/705)） | $0 | 3 | [#538](https://github.com/SUPERD6/relayline/issues/538) |
 | 9 | 派活时带共享上下文和记忆 | 派出去不掉准确率 | **实测 Pass**：第二轮新题（Codex 与 Claude 子 agent）和第一轮都过：上下文 4/21 → 20/21，记忆 2/18 → 16/18（第一轮，Codex）；第二轮每组 b/c 41–44 / 0。Codex 有两轮，Claude 一侧一轮。比的是带不带上下文，不是比自己做更准。见[地图](map.zh.md) | 精确 McNemar，Holm 校正后显著 | Claude 子 agent 再做第二轮 | 约 $2 | 还差一轮 | [#536](https://github.com/SUPERD6/relayline/issues/536) |
-| 10 | 额度用完，换一家接着干 | 更快（少等） | **没测；到目前真实事件 0 次。** 原始做法是等重置后自动续。发布前的演示是手动触发的，明确标注，不计入这 5 次（[#620](https://github.com/SUPERD6/relayline/issues/620)） | ≥ 5 次真实事件，≥ 80% 接上并做完；另报少等了多久 | 记自然事件（不可能有对照臂） | $0 | 一直在攒 | R1–R8（[#520](https://github.com/SUPERD6/relayline/issues/520)–[#527](https://github.com/SUPERD6/relayline/issues/527)）、[#541](https://github.com/SUPERD6/relayline/issues/541) |
+| 10 | 额度用完，换一家接着干 | 更快（少等） | **没测。** 主导自己的对话到目前真实事件 0 次；派出去的活真碰到过一次，换另一家做完了（2026-12-23）。原始做法是等重置后自动续。发布前的演示是手动触发的，明确标注，不计入这 5 次（[#620](https://github.com/SUPERD6/relayline/issues/620)） | ≥ 5 次真实事件，≥ 80% 接上并做完；另报少等了多久 | 记自然事件（不可能有对照臂） | $0 | 一直在攒 | R1–R8（[#520](https://github.com/SUPERD6/relayline/issues/520)–[#527](https://github.com/SUPERD6/relayline/issues/527)）、[#541](https://github.com/SUPERD6/relayline/issues/541) |
 | 11 | 主导上下文太肥时接力到新会话 | 省主导额度 | **没测。** 线索：主导花费的 99% 是重读 | 只能做前后对比，最多到「有线索」 | 每周重算「每次请求重读多少」 | $0 | 5 | [#532](https://github.com/SUPERD6/relayline/issues/532) |
 
 ### 分流器（草案，没有格过线之前全部默认关）
@@ -137,7 +137,7 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 八件事：[#520](https://github.com/SUPERD6/relayline/issues/520) 真实事件登记模板 · [#521](https://github.com/SUPERD6/relayline/issues/521) 目标自动带上 · [#522](https://github.com/SUPERD6/relayline/issues/522) 包里带检查命令并出执行式回执 · [#523](https://github.com/SUPERD6/relayline/issues/523) 另一家会话开场提示 ·
 [#524](https://github.com/SUPERD6/relayline/issues/524) 接力路径记账 · [#525](https://github.com/SUPERD6/relayline/issues/525) Codex → Claude 方向（Codex hooks 文档里没有额度钩子，只能覆盖 `ccx` 启动的 Codex 会话）· [#526](https://github.com/SUPERD6/relayline/issues/526) 每日额度事件页与 R1 一致 ·
 [#527](https://github.com/SUPERD6/relayline/issues/527) `docs/relay.md` 开头重写成三步。R1 现在就能开，只等事件；R2、R3 必须在验证帖之前完成；R4 最好完成；R5–R8 可以放到信号闸门之后。另有
-[#541](https://github.com/SUPERD6/relayline/issues/541) 真实使用日页 · [#542](https://github.com/SUPERD6/relayline/issues/542) 发版准备（先备好 0.8.0、再备好 0.8.1；维护者 2026-11-30 把 **0.8.2** 发上了 PyPI，0.8.0 和 0.8.1 没有上传；agent 不碰凭据）· [#543](https://github.com/SUPERD6/relayline/issues/543) setup 与 Codex 插件走查。真实额度事件到目前是 0 次，所以演示改用一次手动触发的真跑（见阶段 4）。这两周除了本表和真实使用里碰到的问题，不合入新功能；新的接力行为默认关。
+[#541](https://github.com/SUPERD6/relayline/issues/541) 真实使用日页 · [#542](https://github.com/SUPERD6/relayline/issues/542) 发版准备（先备好 0.8.0、再备好 0.8.1；维护者 2026-11-30 把 **0.8.2** 发上了 PyPI，0.8.0 和 0.8.1 没有上传；agent 不碰凭据）· [#543](https://github.com/SUPERD6/relayline/issues/543) setup 与 Codex 插件走查。定这个计划时真实额度事件是 0 次，所以演示改用一次手动触发的真跑（见阶段 4）。这两周除了本表和真实使用里碰到的问题，不合入新功能；新的接力行为默认关。
 **状态 2026-12-01：** R1 只等事件（真实事件 0 次）；R2–R6 和 R8 已合并（[#573](https://github.com/SUPERD6/relayline/pull/573)、[#570](https://github.com/SUPERD6/relayline/pull/570)、[#574](https://github.com/SUPERD6/relayline/pull/574)、[#576](https://github.com/SUPERD6/relayline/pull/576)、[#578](https://github.com/SUPERD6/relayline/pull/578)、[#579](https://github.com/SUPERD6/relayline/pull/579)）；R7（#526）等第一次真实事件；#541 的 `ccx report --daily --real-use` 已合并（[#577](https://github.com/SUPERD6/relayline/pull/577)），连续 14 天出页还没做；#543 已完成（[#597](https://github.com/SUPERD6/relayline/pull/597)）；手动触发的演示已完成（[#625](https://github.com/SUPERD6/relayline/pull/625)）。
 
 ### 阶段 3：地图第一版
@@ -146,7 +146,7 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 
 ### 阶段 4：简化、首屏、软发布
 [#550](https://github.com/SUPERD6/relayline/issues/550) README 首屏 · [#551](https://github.com/SUPERD6/relayline/issues/551) `docs/advanced.md` · [#552](https://github.com/SUPERD6/relayline/issues/552) setup 一问 · [#553](https://github.com/SUPERD6/relayline/issues/553) 真实事件的 60 秒演示 · [#554](https://github.com/SUPERD6/relayline/issues/554) 验证帖草稿（人看过并发出，agent 只起草）·
-[#555](https://github.com/SUPERD6/relayline/issues/555) 新手走查（维护者本人做）。**状态 2026-12-01：** #550、#551、#552、#620、#621 已完成（PR [#598](https://github.com/SUPERD6/relayline/pull/598)、[#722](https://github.com/SUPERD6/relayline/pull/722)，[#582](https://github.com/SUPERD6/relayline/pull/582)，[#581](https://github.com/SUPERD6/relayline/pull/581)，[#625](https://github.com/SUPERD6/relayline/pull/625)，[#624](https://github.com/SUPERD6/relayline/pull/624)）。#555：只有一个编码 agent 照 PyPI 上 0.8.2 的 README 走过一遍（约 1 分 08 秒，只能当下限：没有 pipx、没装插件、没跑 `ccx setup`），它发现的问题开成了 #735–#741；真人走查还没做。#554：草稿由维护者看过再发（目标 12-22）。#553 等真实额度事件，没有事件就不剪「真实」版。演示必须录真实事件，写日期、两个 CLI 版本和提交号；不拿回放冒充真实。因为真实事件是 0 次，发布前新增两件：[#620](https://github.com/SUPERD6/relayline/issues/620) 手动触发的接力演示（一次真跑，明确标「手动触发」，不计入第 10 格要求的 5 次真实事件，也不冒充 #553 的「真实事件」版）和 [#621](https://github.com/SUPERD6/relayline/issues/621) macOS/Linux 从零安装到第一张回执的走查（用 CI 跑；目前只在 Windows 上走过）。
+[#555](https://github.com/SUPERD6/relayline/issues/555) 新手走查（维护者本人做）。**状态 2026-12-01：** #550、#551、#552、#620、#621 已完成（PR [#598](https://github.com/SUPERD6/relayline/pull/598)、[#722](https://github.com/SUPERD6/relayline/pull/722)，[#582](https://github.com/SUPERD6/relayline/pull/582)，[#581](https://github.com/SUPERD6/relayline/pull/581)，[#625](https://github.com/SUPERD6/relayline/pull/625)，[#624](https://github.com/SUPERD6/relayline/pull/624)）。#555：只有一个编码 agent 照 PyPI 上 0.8.2 的 README 走过一遍（约 1 分 08 秒，只能当下限：没有 pipx、没装插件、没跑 `ccx setup`），它发现的问题开成了 #735–#741；真人走查还没做。#554：草稿由维护者看过再发（目标 12-22）。#553 等真实额度事件，没有事件就不剪「真实」版。演示必须录真实事件，写日期、两个 CLI 版本和提交号；不拿回放冒充真实。因为当时真实事件是 0 次，发布前新增两件：[#620](https://github.com/SUPERD6/relayline/issues/620) 手动触发的接力演示（一次真跑，明确标「手动触发」，不计入第 10 格要求的 5 次真实事件，也不冒充 #553 的「真实事件」版）和 [#621](https://github.com/SUPERD6/relayline/issues/621) macOS/Linux 从零安装到第一张回执的走查（用 CI 跑；目前只在 Windows 上走过）。
 
 **2026-12-08 新增，和各阶段并行，不进它们的验收：**
 - 瘦身（[#919](https://github.com/SUPERD6/relayline/issues/919)，不删任何东西）：帮助文字缩短（[#927](https://github.com/SUPERD6/relayline/pull/927)）和模型名改从 `[tiers]` 读（[#929](https://github.com/SUPERD6/relayline/pull/929)）已合入；剩下不改行为的几条。
@@ -166,7 +166,7 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 预登记 PR [#600](https://github.com/SUPERD6/relayline/pull/600) 保持 draft、不冻结；以后要跑之前，先用中性 `self` 臂（[#629](https://github.com/SUPERD6/relayline/issues/629)）做新的试测、至少 20 对，再做新的独立审查和 PIN。因此 issue 里写的一个条件已经过期：#561 的验收「底线对照有判定」。#558（文章）的依赖 T1-2（#537，已完成）和 T3-4（#547）：正式诊断要到发布后才有结果，文章相应部分写「没测」；文章和首屏把底线写成「没测」。评测脚本修复 [#616](https://github.com/SUPERD6/relayline/issues/616)、[#617](https://github.com/SUPERD6/relayline/issues/617) 留在发布前。#600 里的「便宜先做」（H-B）探索（约 $17，不设 Pass/Fail）在阶段 7。
 
 ### 阶段 6：公开发布
-[#561](https://github.com/SUPERD6/relayline/issues/561) 公开发布 · [#562](https://github.com/SUPERD6/relayline/issues/562) 发布当天巡查。0.8.2 已于 2026-11-30 发上 PyPI（[#542](https://github.com/SUPERD6/relayline/issues/542)）；之后主分支又合并了一批修复，下一个版本还没发。发布前维护者本人还要发验证帖（[#554](https://github.com/SUPERD6/relayline/issues/554)，目标 12-22）并做新手走查（[#555](https://github.com/SUPERD6/relayline/issues/555)，真人部分没做）。日期不变：验证帖 12-22、信号闸门 01-09、公开发布 2027-01-19。移到阶段 7：[#560](https://github.com/SUPERD6/relayline/issues/560) 确认轮（仅当正式诊断过了进入条件：主导那家花费比 ≤ 0.7，做对数不少于自己做减 2，不比自带子 agent 臂差；没过就不跑，第 4 格写「诊断未见优势」，效率主张收到「不添乱」）。
+[#561](https://github.com/SUPERD6/relayline/issues/561) 公开发布 · [#562](https://github.com/SUPERD6/relayline/issues/562) 发布当天巡查。0.8.2 已于 2026-11-30 发上 PyPI（[#542](https://github.com/SUPERD6/relayline/issues/542)）；之后主分支又合并了一批修复，下一个版本还没发。发布前维护者本人还要发验证帖（[#554](https://github.com/SUPERD6/relayline/issues/554)，目标 12-22）并做新手走查（[#555](https://github.com/SUPERD6/relayline/issues/555)，真人部分没做）。日期不变（2026-12-01 时）：验证帖 12-22（2026-12-24 起不定日期，见调整记录）、信号闸门 01-09、公开发布 2027-01-19。移到阶段 7：[#560](https://github.com/SUPERD6/relayline/issues/560) 确认轮（仅当正式诊断过了进入条件：主导那家花费比 ≤ 0.7，做对数不少于自己做减 2，不比自带子 agent 臂差；没过就不跑，第 4 格写「诊断未见优势」，效率主张收到「不添乱」）。
 
 ### 阶段 7：发布后
 [#563](https://github.com/SUPERD6/relayline/issues/563) 技术报告（主线：委派评测里的基线偏差；先做文献检索）· [#564](https://github.com/SUPERD6/relayline/issues/564) 并行格（有条件）· [#565](https://github.com/SUPERD6/relayline/issues/565) 默认值变更（每个一条决策记录）· [#566](https://github.com/SUPERD6/relayline/issues/566) 别家当主导的对照 ·
@@ -188,6 +188,8 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 其他退出条件：到 12-20 仍没有真实额度事件 → 验证帖推迟（不拿回放冒充真实；手动触发的演示 #620 标明「手动触发」，不能顶替真实事件）；真实事件里钩子始终不触发 → 最多修两轮，然后改成半自动的「说一句接力」，并去掉「自动」两个字；
 官方做了跨厂商接力 → 立刻重估；底线 Fail（只有发布后跑了对照才可能出现）→ 见阶段 5；发布前没有底线判定 → 首屏写「没测」，不写「不比自己做差」；任何一次真实事件出现两个 agent 同时写同一分支 → 把接力从 setup 推荐项里拿掉，直到修好并有测试；累计到 $380 → 停下汇报。
 时间滑了一周以上就砍范围不砍纪律：机械小活实验和确认轮已经移到发布后（2026-11-29），最后才动发布日期。
+
+关于第一条的真实额度事件：要写到一半撞上额度，另一家接着做完，审查也独立，才算。**还没达成：** 2026-12-23 ccx 在真实额度上换过一次家，另一家做完了，但当时还没开始写文件，审查也不独立；写到一半撞上额度仍没验证。（第 10 格的次数另有标准。）
 
 ## 交接规则
 
@@ -216,3 +218,5 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 | 2026-12-16 | 加入四件：两种用法（点名分工；一句「分工做」或换一家打开就自动做）、不写死哪一家、本地工作台、全部合入后再统一真实测试。只有一处提前：Antigravity 适配器（#609）从阶段 7 挪到现在，先用假命令行做；其余阶段、日期和证据结论没有重排 | 维护者 2026-12-16 定：整个产品要能主动用也能自动用；用什么做、用什么审是个人偏好，不进默认；先做完再测，发版另定。工作台是之前已同意的，这里补记 | [#1199](https://github.com/SUPERD6/relayline/issues/1199) · [#1200](https://github.com/SUPERD6/relayline/issues/1200) · [#1201](https://github.com/SUPERD6/relayline/issues/1201) · [#609](https://github.com/SUPERD6/relayline/issues/609) · [#1189](https://github.com/SUPERD6/relayline/pull/1189) · 本 PR |
 | 2026-12-19 | 本机 MCP 交接先用离线示例验证 | 允许不同客户端异步交流，又不让一条消息触发执行 | [#1442](https://github.com/SUPERD6/relayline/issues/1442) |
 | 2026-12-22 | A/B 自己做抽样默认关（`ab_self_rate` 0.1 改 0），是统筹在 2026-12-22 瘦身方案里定的削减；维护者 2026-12-22 同意（回答的问题里写明了代价） | 省额度：没有新实测，也不声称有。代价：日常 A/B 样本（[#532](https://github.com/SUPERD6/relayline/issues/532)）不再积累，想要时用 `ccx config set defaults.ab_self_rate 0.1` 打开 | [#1530](https://github.com/SUPERD6/relayline/issues/1530) [#1557](https://github.com/SUPERD6/relayline/pull/1557) |
+| 2026-12-24 | 命令和选项可以走四步删掉（原来是「什么都不删」）；目前一个都没删 | 命令只增不减；维护者 2026-12-24 同意 | [CONTRIBUTING](../CONTRIBUTING.zh.md)「核心功能不丢」 |
+| 2026-12-24 | 「第一次真实额度事件」写清怎样才算：写到一半撞上额度，另一家做完，审查独立。仍算没完成 | ccx 自己在真实额度上换家只有一次（2026-12-23），当时还没开始写文件，审查也不独立；打勾会让人以为整条路都试过。原定 12-22 的验证帖不定日期：等写到一半撞额度也验证过、发新版本时再说 | [#526](https://github.com/SUPERD6/relayline/issues/526) [#1891](https://github.com/SUPERD6/relayline/pull/1891) |

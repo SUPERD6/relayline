@@ -1,0 +1,1 @@
+- Tests only: two git hooks tests no longer fail where the temporary folder is behind a link, as on macOS (#1899).
