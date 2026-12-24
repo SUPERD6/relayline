@@ -113,6 +113,12 @@ def refuse(times, real, error=PermissionError("in use")):
 
 
 def fails(f, error, use):
+    since = time.monotonic()
+    _fails(f, error, use)
+    assert time.monotonic() - since < 5           # it gives up: half a second, and what a slow machine adds
+
+
+def _fails(f, error, use):
     if f.name == "cursors.json" and isinstance(error, PermissionError):
         return use()            # in use: not worth losing the notes that are about to be shown
     with pytest.raises(type(error)):

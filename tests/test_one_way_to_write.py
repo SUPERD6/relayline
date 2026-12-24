@@ -79,15 +79,16 @@ def _whole_files(tree) -> set[str]:
         named = {t.id for a in ast.walk(f) if isinstance(a, ast.Assign) and _is_json(a.value, ()) for t in a.targets
                  if isinstance(t, ast.Name)}
         calls = [c for c in ast.walk(f) if isinstance(c, ast.Call)]
-        modes = {str(a.value)[:1] for c in calls if _called(c) in ("open", "fdopen")
-                 for a in [*c.args, *(k.value for k in c.keywords if k.arg == "mode")] if isinstance(a, ast.Constant)}
+        modes = {str(a.value)[:1] for c in calls if _called(c) in ("open", "fdopen")          # open(name, mode), name.open(mode)
+                 for a in [*c.args[isinstance(c.func, ast.Name) or _called(c) == "fdopen":][:1],
+                           *(k.value for k in c.keywords if k.arg == "mode")] if isinstance(a, ast.Constant)}
         adds = "a" in modes or any(_called(c) == "open_append" for c in calls)
         for c in ast.walk(f):
             if id(c) in inner or not isinstance(c, ast.Call):
                 continue
             name = _called(c)
             whole = [a for a in c.args if _json_text(a, named)]
-            line = adds or name == "write" and "w" not in modes and any(isinstance(a, ast.BinOp) and _json_text(a.left, named) for a in whole)
+            line = adds or name == "write" and not modes & {"w", "x"} and any(isinstance(a, ast.BinOp) and _json_text(a.left, named) for a in whole)
             if (whole and (name in ("write_text", "write_bytes") or name.lstrip("_").startswith("write") and not line)
                     or name == "dump" and getattr(getattr(c.func, "value", None), "id", "") == "json"):
                 found.add(f.name)
@@ -109,6 +110,8 @@ def test_a_json_file_is_written_through_jsonfile_only():
     ("fh.write(json.dumps(x))", True), ("_write(f, json.dumps(x, indent=1) + '\\n')", True), ("t = json.dumps(x)\n    _write(f, t)", True),
     ("with f.open('a') as out:\n        out.write(json.dumps(x))", False), ("n = name(json.dumps(x))\n    _write(n, x)", False),
     ("with open(f, 'w') as out:\n        out.write(json.dumps(x) + '\\n')", True),
+    ("with open('a.json', 'w') as out:\n        out.write(json.dumps(x))", True),
+    ("with f.open('x') as out:\n        out.write(json.dumps(x) + '\\n')", True),
     ("with f.open(mode='w') as out:\n        out.write(json.dumps(x) + '\\n')", True), ("json.dump(x, f)", True), ("f.write_bytes(_dumps(x).encode())", True),
     ("f.write_text('hello')", False), ("log.write(json.dumps(x) + '\\n')", False), ("atomic_json(f, x)", False)])
 def test_what_the_check_sees(text, found):
@@ -207,6 +210,23 @@ def test_only_what_can_be_done_without_is_not_waited_for(tmp_path, monkeypatch):
     assert len(waited) == 1
 
 
+@pytest.mark.parametrize("number, written", [(errno.EINVAL, True), (errno.EIO, False)])
+def test_a_disk_that_cannot_be_waited_for_is_written_all_the_same(tmp_path, monkeypatch, number, written):
+    """Some network and user-made file systems have no fsync; a failing disk is something else."""
+    f = tmp_path / "here" / "a.json"
+    jsonfile.atomic_json(f, {"n": 1})
+
+    def no(fd):
+        raise OSError(number, "fsync")
+    monkeypatch.setattr(os, "fsync", no)
+    if written:
+        jsonfile.atomic_json(f, {"n": 2})
+    else:
+        with pytest.raises(OSError):
+            jsonfile.atomic_json(f, {"n": 2})
+    assert jsonfile.read_json(f) == ({"n": 2 if written else 1}, "") and os.listdir(f.parent) == ["a.json"]
+
+
 def test_what_is_written_is_read_back(tmp_path):
     f = tmp_path / "new" / "a.json"
     for value in ({"名字": "大肥鱼"}, {"a file name that is no text": "\udcff"}):
@@ -254,7 +274,7 @@ def test_a_start_clears_what_a_killed_write_left(tmp_path):
     p = Paths(tmp_path)
     old, young, other = (p.state / x for x in ("a.json." + "0" * 32 + ".tmp", "ways/b.json." + "1" * 32 + ".tmp", "mine.tmp"))
     theirs = p.state / "agent-home" / ("t.json." + "2" * 32 + ".tmp")
-    for f in (old, young, other, theirs, p.state / "resources" / old.name, p.state / "ways" / "w-1" / old.name,
+    for f in (old, young, other, theirs, p.state / "resources" / old.name, p.state / "ways" / "w-1" / "trees" / old.name,
               p.runs / "r1" / old.name):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("{", encoding="utf-8")

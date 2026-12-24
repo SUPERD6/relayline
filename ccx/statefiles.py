@@ -52,11 +52,11 @@ def row(p) -> tuple[str, str]:
 
 
 def clear_left(p) -> None:
-    """What a ccx that was killed while writing left (`<name>.<32 hex>.tmp`, jsonfile), in `_folders` and those of the
-    newest runs. Never another program's, and never one that may still be written. OSError when one cannot
+    """What a ccx that was killed while writing left (`<name>.<32 hex>.tmp`, jsonfile), in `_folders`, the pipelines' lists of
+    files and the newest runs. Never another program's, and never one that may still be written. OSError when one cannot
     be removed."""
     failed = None
-    for folder in _folders(p) + _runs(p):
+    for folder in [*_folders(p), *(p.state / "ways").glob("*/trees"), *_runs(p)]:
         check()
         for f in folder.glob("*.tmp"):
             if not re.search(r"\.[0-9a-f]{32}\.tmp$", f.name):

@@ -101,6 +101,7 @@ def test_a_damaged_catalog_leaves_no_project_without_its_level(tmp_path, capsys,
     out = run_ccx(env, *run)[1]
     assert (out["delegated"], out["autonomy"]["source"]) == (False, autonomy.NO_CATALOG) and "ccx doctor" in out["why"]
     assert plain_l0(p, load_config(p), tmp_path)["level"] == "L0" and "ccx projects scan" in projects.problem(p)
+    assert (level(None, "L1")["level"], level(None)["level"]) == ("L1", "L0")            # said for this one run
     with pytest.raises(ValueError, match="nothing was set"):
         autonomy.set_level(p, "L2", "desk-pet")
     with pytest.raises(ValueError, match="--root DIR"):             # which folders it was made from went with it

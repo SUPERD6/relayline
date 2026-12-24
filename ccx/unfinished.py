@@ -176,7 +176,7 @@ def _blind(p, root: Path, top: Path, f: Path, now: str, wrong: str) -> dict:
            "that nobody checked is not known, so nothing is merged on top (上一次验收中断了，它的记录又读不出：不知道有没有"
            "留下没检查过的合并，所以不往上叠)")
     return {"id": None, "ref": now if here else None, "into": name, "record": str(f), "why": why,
-            "next": f"{seen}: when the newest is checked and right, or taken back, delete {f} and accept again "
+            "next": f"{seen}: when {'the newest' if there else 'the newest on each'} is checked and right, or taken back, delete {f} and accept again "
                     "(看一眼最近的合并，没问题或撤回之后，删掉这个文件再验收)",
             "elsewhere": f"the record {f} of an accept into {name} that was cut off cannot be read ({wrong}): "
                          "an accept into that branch stops and says what to do (另一个分支上中断过的验收，记录读不出)"}

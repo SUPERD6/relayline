@@ -5,7 +5,6 @@ routing can be tuned from real numbers instead of guesses.
 """
 from __future__ import annotations
 
-import errno
 import hashlib
 import itertools
 import json
@@ -23,7 +22,7 @@ from . import hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_text
-from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
+from .logfile import loads_line, log_lines, open_append, read_log_text, replace, to_disk, write_log_text
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
                        attempts_of, billing_config, cost_unknown, day_lost, day_part, quota_units, usage_unread)
 from .rungs import model_of
@@ -329,7 +328,7 @@ def _merge_side(p: Paths) -> int:
         with open_append(p.ledger) as out:
             out.flush()                 # the separator open_append may have written; then bytes, as they were read
             out.buffer.write(("\n".join(line for _, line in placed) + "\n").encode("utf-8", "surrogateescape"))
-            _to_disk(out)
+            to_disk(out)
     elif placed:
         write_log_text(p.ledger.with_name("ledger.jsonl.bak-merge"), "\n".join(main) + "\n")
         new = _in_place(main, placed)
@@ -341,30 +340,17 @@ def _merge_side(p: Paths) -> int:
         tmp = p.ledger.with_name("ledger.jsonl.merge.tmp")
         write_log_text(tmp, "\n".join(new) + "\n")
         with open(tmp, "ab") as out:
-            _to_disk(out)
+            to_disk(out)
         replace(tmp, p.ledger)
     elif done and p.ledger.exists():        # merged by an earlier try that could not delete them, or not reach the disk
         with open(p.ledger, "ab") as out:
-            _to_disk(out)
+            to_disk(out)
     for f in done:
         try:
             f.unlink()
         except OSError:
             pass
     return len(placed)
-
-
-def _to_disk(f) -> None:
-    """The rows are on the disk before the files they came from are deleted (a power cut). OSError when they may not be
-    (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`. A file system
-    that has no such call is not waited for. (After an input/output error the next call may succeed all the same on
-    Linux; ccx cannot see that.)"""
-    f.flush()
-    try:
-        os.fsync(f.fileno())
-    except OSError as e:
-        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", None)):
-            raise
 
 
 def _merge_soon(p: Paths) -> None:
