@@ -127,6 +127,35 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertNotIn("mcp_off", out)
         self.assertNotIn("started without MCP servers", self.ccx("show", out["run_id"]).stdout)
 
+    def test_a_named_server_it_went_without_brings_them_back_once(self):
+        ask = {"FAKE_STATUS_CODEX": "blocked_then_done", "FAKE_QUESTION": "I need Research-Literature to look them up"}
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "check the cites",
+                     env=ask)
+        first, second = self.calls()[-2:]
+        self.assertEqual(len(_off(first["argv"])), 2)
+        self.assertIn("resume", second["argv"])                          # the same session goes on, servers on
+        self.assertEqual(_off(second["argv"]), [])
+        self.assertIn("You said you need research-literature", second["prompt"])
+        self.assertEqual(out.get("status"), "done")
+        self.assertEqual(out["mcp_retry"]["servers"], ["research-literature"])
+        self.assertEqual(out["mcp_retry"]["off"], ["node_repl", "research-literature"])
+        self.assertNotIn("mcp_off", out)
+        self.assertIn("went on with MCP servers on after the sub-agent asked for: research-literature",
+                      self.ccx("show", out["run_id"]).stdout)
+
+    def test_only_once_and_only_for_a_server_it_went_without(self):
+        n = len(self.calls())
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x",
+                     env={"FAKE_STATUS_CODEX": "blocked", "FAKE_QUESTION": "need node_repl"})
+        asked = [c for c in self.calls()[n:] if "You said you need" in c["prompt"]]
+        self.assertEqual(len(asked), 1)                                   # still blocked after it: not a second time
+        self.assertEqual(out["mcp_retry"]["servers"], ["node_repl"])
+        n = len(self.calls())
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "review y",
+                     env={"FAKE_STATUS_CODEX": "blocked", "FAKE_QUESTION": "need node_replay or a browser"})
+        self.assertFalse([c for c in self.calls()[n:] if "You said you need" in c["prompt"]])
+        self.assertNotIn("mcp_retry", out)
+
     def test_a_child_with_another_home_gets_no_override(self):
         home = self.hub / "user"                     # ccx would read <home>/.codex, the child <agent home>/.codex
         (home / ".codex").mkdir(parents=True)

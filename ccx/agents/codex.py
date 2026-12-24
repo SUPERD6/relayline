@@ -264,8 +264,16 @@ def mcp_off_note(names: list[str]) -> str:
     return ("[ccx note: tools] This run starts without the MCP servers of the machine's Codex settings ("
             + ", ".join(names) + "). If the task cannot be done well without one of them (looking up papers, "
             "reverse engineering a program, driving a browser or the desktop, reading this machine's processes), "
-            "do not make up for it some other way: say so in open_questions, naming the server, so the lead can "
-            "run it again with --mcp.\n\n")
+            "do not make up for it some other way: say so in open_questions, naming the server: ccx then goes on once "
+            "with the servers on (the lead can also run it again with --mcp).\n\n")
+
+
+def mcp_asked_for(off, result) -> list[str]:
+    """The servers of `off` (an attempt's mcp_off) that the sub-agent names in its open_questions, as a whole word
+    (a name is letters, digits, _ and -: user_mcp_servers), in the order of `off`."""
+    qs = result.get("open_questions") if isinstance(result, dict) else None
+    text = "\n".join(map(str, qs)) if isinstance(qs, list) else str(qs or "")
+    return [n for n in (off or []) if text and re.search(rf"(?<![A-Za-z0-9_-]){re.escape(n)}(?![A-Za-z0-9_-])", text, re.I)]
 
 
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,

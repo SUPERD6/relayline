@@ -424,7 +424,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
     for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held",    # #1215, #1217, #1216: what this resume found
-                "mcp_off"):                                                            # the person's MCP servers this run went without
+                "mcp_off", "mcp_retry"):                                               # the person's MCP servers this run went without, and
+        #                                                                                the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):
