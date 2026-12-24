@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, apiread, apispec, available, holds, ledger, projects, queue, queuecopy, viewdata
+from ccx import apijobs, apiread, apispec, available, holds, ledger, projects, queue, queuecopy, runroot, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -301,8 +301,9 @@ class TestReads(AdapterEnv):
         self.assertEqual(do, "To go on, type in a terminal: `ccx resume RID`. That takes a new part of what is left today; when nothing is, wait until "
                          "tomorrow or raise the setting run.paid_daily_usd.")
         piece = {"label": "q:k1", "parent_run": "q-1"}
-        self.assertIn(f"`ccx q --cwd {self.work} run --retry k1 --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
-        self.assertIn(f"`ccx q --cwd {self.work} run --retry k1`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
+        there = runroot.in_folder(str(self.work))                      # in quotes on Windows
+        self.assertIn(f"`ccx q{there} run --retry k1 --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
+        self.assertIn(f"`ccx q{there} run --retry k1`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
         self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens, **piece)[1])                 # `ccx q run` has no such cap
 
     def test_a_job_whose_folder_is_gone_does_not_go_on(self):
