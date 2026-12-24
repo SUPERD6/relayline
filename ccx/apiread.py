@@ -199,7 +199,7 @@ class Reads:
 
     def _ledger(self) -> list[dict]:
         rows = self.rd.ledger_rows()
-        if self.rd.skipped.get(self.p.ledger) or not all(isinstance(r, dict) for r in rows):
+        if any(n and f == self.p.ledger for f, n in self.rd.skipped.items()) or not all(isinstance(r, dict) for r in rows):
             self.unread.add("spend")
         return [r for r in rows if isinstance(r, dict)]
 
@@ -229,7 +229,7 @@ class Reads:
         for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
                 q = queue.from_events(root, self.rd.records(queue.journal(root), queue.read_event))
-                if self.rd.skipped.get(queue.journal(root)):
+                if any(n and f == queue.journal(root) for f, n in self.rd.skipped.items()):
                     self.unread.add("needs")
             except DAMAGED:
                 self.unread.add("needs")
@@ -394,7 +394,7 @@ class Reads:
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
             elif asked := f._asks():
-                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), **of, yourself=f'ccx resume {rid} "..."')
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), **of, yourself=f"Type `ccx resume {rid}` and your answer after it, in quotes.")
             elif cap:
                 need("cap", rid, "cap", **of, yourself=f"ccx resume {rid} --max-usd N")
             elif rec.get("kind") == "quota":
