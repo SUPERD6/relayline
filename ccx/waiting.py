@@ -8,6 +8,7 @@ Reads only: no git, no other program, no network. The words come from AIs, repos
 line breaks, terminal codes or half characters, so a terminal, a page and a session's start can show it."""
 from __future__ import annotations
 
+import contextlib
 from itertools import chain
 from pathlib import Path
 
@@ -130,10 +131,10 @@ def _queues(p, project, home, counted=()):
             if (not home or _about(root, home)) and _has_its_own(root) and (waits := _worth_a_look(root)):
                 rows.append(lambda root=root, waits=waits: _queue(p, root, waits))
         except ODD:                                          # held by another program, or damaged
-            try:
-                shut.add(queue.journal(root, p))
-            except ODD:
-                shut.add(f)
+            shut.add(f)
+            with contextlib.suppress(*ODD):
+                if queue.journal(root, p) in counted:        # the page read the project's own file
+                    shut.discard(f)
     return rows, len(shut.difference(counted))
 
 
