@@ -111,7 +111,8 @@ def clean(res: dict) -> bool:
 
 def quota_reassigned(res: dict) -> bool:
     fallback = res.get("quota_fallback") or {}
-    return bool(fallback.get("from") and fallback.get("to") == res.get("agent"))
+    # or somebody after that one did it, whatever stopped it
+    return bool(fallback.get("from") and (fallback.get("to") == res.get("agent") or fallback.get("to") and res.get("went_through")))
 
 
 def review_not_run(res: dict) -> bool:
@@ -146,7 +147,8 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append(f"reassigned {fallback['from']}→{fallback['to']} (quota)")
     elif (res.get("takeover") or {}).get("to"):
         notes.append(f"{res['takeover']['from']} stopped midway, {res['takeover']['to']} went on")
-    elif crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")), None):
+    elif crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")
+                         and m["to"].split(":")[0] == res.get("agent")), None):        # it did start
         notes.append(f"reassigned {crowded['from'].split(':')[0]}→{crowded['to'].split(':')[0]} (its model at capacity)")
     elif res.get("substituted_for"):
         before = res["substituted_for"]

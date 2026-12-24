@@ -1957,7 +1957,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 - Whoever takes over gets its own model by the rules under a quota stop, above: never a weaker one than you named; by the
   job's difficulty; or from its tier or the nearest stronger one that has a model for that agent (one filled tier is
   enough, but such a tool comes after those with a model in every tier).
-- What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
+- What it was sent is kept as `prompt-takeover.md` (`prompt-takeover-2.md` after a second move) beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
   models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
   model of the other one), and when one could not be read it is `unknown`. An Antigravity older than

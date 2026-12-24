@@ -604,6 +604,33 @@ def test_who_had_the_job(rec, tried, through):
     assert takeover_run.went_through(rec) == through
 
 
+def test_the_fix_round_after_a_model_at_capacity_still_says_who_had_it():
+    before = [{"agent": "claude", "end": "capacity"}, {"agent": "codex", "end": "ok"}]
+    rec = {"hands_before": before, "attempts": [{"agent": "codex", "kind": "ok"}]}
+    assert takeover_run.went_through(rec) == ["claude (its model at capacity)", "codex"]
+    assert takeover_run.went_through({**rec, "quota_fallback": {"from": "claude", "to": "codex"}}) == []      # said there
+    assert takeover_run.went_through({**rec, "hands_before": [{"agent": "claude", "end": "blocked"}, before[1]]}) == []      # its ladder
+
+
+def test_the_earliest_reset_is_one_still_to_come():
+    now = time.time()
+    rec = {"attempts": [{"agent": "claude", "kind": "quota", "retry_after": now - 7200}, {"agent": "codex", "kind": "quota", "retry_after": now + 7200},
+                        {"agent": "antigravity", "kind": "quota", "retry_after": now + 3600}]}
+    with mock.patch("ccx.quota.pressure", return_value={"pace": {}}):
+        left = takeover_run.nobody_left(None, rec, "nobody else")
+    assert left["resets_at"] == now + 3600
+    assert "claude: out of quota, there again since" in left["why"] and "codex: out of quota until" in left["why"]
+
+
+def test_a_crowd_that_was_not_left_is_not_a_move():
+    from ccx import leadview, mcp_jobs
+    rec = {"agent": "claude", "attempts": [{"agent": "claude", "kind": "capacity"}],
+           "capacity_recovery": [{"from": "claude:a:high", "to": "codex:b:high", "action": "switch", "same_vendor": False}]}
+    assert "reassigned" not in " ".join(leadview.receipt_notes(rec)) and mcp_jobs._moved(rec) == {}     # ended before it could be put right
+    takeover_run.crowd_not_left(rec, "a disk is full")
+    assert (rec["capacity_recovery"][0]["to"], rec["capacity_recovery"][0]["action"]) == (None, "stop")
+
+
 @pytest.mark.parametrize("kinds,now,move", [
     (["error", "quota"], "antigravity", ("codex", "antigravity")), (["quota", "capacity"], "antigravity", ("codex", "antigravity")),
     (["quota", "error"], None, ("claude", "codex")), (["quota"], None, None), (["blocked", "ok"], None, None)])

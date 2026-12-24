@@ -115,8 +115,9 @@ def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
     if move := last_move(rec):
         return move
+    had = [a.get("agent") for a in ledger.attempts_of(rec)]
     for m in reversed(_capacity(rec)):                     # a model at capacity; by rung
-        if m.get("to") and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
+        if m.get("to") and (not had or m["to"].split(":")[0] in had) and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
             return {"from": m["from"].split(":")[0], "to": m["to"].split(":")[0]}
     return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
 

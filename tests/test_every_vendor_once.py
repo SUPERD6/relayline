@@ -36,6 +36,10 @@ class Three(moves.Moves):
         self.assertEqual(out["went_through"], ["claude (out of quota)", "codex (out of quota)", "antigravity"])
         self.assertIn("reassigned claude (out of quota)→codex (out of quota)→antigravity", out["recap"])
         self.assertEqual(leadview.receipt_status(out), "partial")
+        folder = self.hub / "ccx" / "runs" / rec["run_id"]
+        self.assertEqual([rec["quota_fallback"]["before"]["prompt"], rec["quota_fallback"]["prompt"]],
+                         ["prompt-takeover.md", "prompt-takeover-2.md"])
+        self.assertTrue((folder / "prompt-takeover.md").exists() and (folder / "prompt-takeover-2.md").exists())
         self.assertEqual(mcp_jobs._path(rec, mcp_jobs._moved(rec)), "claude (out of quota) -> codex (out of quota) -> antigravity")
         self.assertEqual([(x["from"], x["to"], x["reason"]) for x in ui._run_notices(rec)["substitutions"]],
                          [("claude", "codex", "quota"), ("codex", "antigravity", "quota")])
@@ -50,6 +54,7 @@ class Three(moves.Moves):
                     out, rec = self.opus(env={"FAKE_STATUS_CLAUDE": claude, "FAKE_STATUS_CODEX": codex})
                     self.assertEqual(out["went_through"], [first, says, "antigravity"], rec["attempts"])
                     self.assertTrue(out["ok"])
+                    self.assertEqual(leadview.receipt_status(out), "done" if claude == "vanish" and codex == "vanish" else "partial")
 
     def fresh(self):
         """Nobody's quota is known to be used up any more."""
@@ -92,8 +97,6 @@ class Three(moves.Moves):
         why = rec["quota_no_switch"]["why"]
         for agent in ("claude", "codex", "antigravity"):
             self.assertIn(f"{agent}: out of quota", why)
-        self.assertEqual(rec["quota_no_switch"]["resets_at"], min(
-            x for x in (rec["quota_fallback"]["before"]["resets_at"], rec["quota_fallback"]["resets_at"]) if x))
         self.assertIn("nobody went on: ", out["recap"])
 
     def test_the_cap_is_the_jobs_and_starts_no_third_one_when_it_is_spent(self):

@@ -945,6 +945,7 @@ def _nobody_went_on(record: dict, why: str) -> None:
 def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     """#1876: one of ccx's own writes met a full disk where the run could not go on. What is known is written into the
     room kept for it, and returned either way, so that the receipt has the sub-agent's answer."""
+    from . import takeover_run
     room, record, oc = beat.room, beat.record, beat.outcome
     room.give()
     if record is None:
@@ -972,13 +973,12 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
             record.update(who, tier=cur.get("tier") or "rung")
         elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
-            from . import takeover_run
             record["to"], record["session_id"], moving, record["takeover"] = beat.before
-            takeover_run.crowd_not_left(record, why)
             if not record["takeover"]:
                 del record["takeover"]
             if moving:
                 takeover_run.nobody_went_on(record, {**moving, "not_switched": f"nobody took over: {why}"[:300]})
+        takeover_run.crowd_not_left(record, why)
         daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
         record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
@@ -1570,9 +1570,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or requested["agent"]
         record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
         if prev.get("quota_fallback"):
-            record["quota_fallback"] = {k: v for k, v in prev["quota_fallback"].items() if k != "prompt"}
+            record["quota_fallback"] = takeover.without_prompt(prev["quota_fallback"])
         if (prev.get("takeover") or {}).get("to"):
-            record["takeover"] = {k: v for k, v in prev["takeover"].items() if k != "prompt"}     # that file is the earlier run's
+            record["takeover"] = takeover.without_prompt(prev["takeover"])
         record["hands_before"] = takeover.hands(prev)
     from .archive import start_resumed
     if queue_id:
@@ -2417,8 +2417,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
-                **({} if target else takeover.crowded(p, record, "; ".join(f"{ag}: {w}" if ag else w for ag, w in unfit.items())
-                                                      or stays or takeover.why_not(p, cfg, to, tried=takeover.tried(record), takeover=wide))),
+                **({} if target else takeover.crowded(p, record, unfit.pop("", None) or stays or takeover.why_not(
+                    p, cfg, to, tried=takeover.tried(record), unfit=unfit, takeover=wide))),
                 **capacity.transition(spec, remaining[0] if remaining else None, cfg)})
             _write_record(run_dir, record)
             if not remaining:

@@ -1154,7 +1154,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   结果里写明选中的那家当时是什么情况（`takeover.chosen`）；没人能接时，写明每一家为什么不行。
 - 接手的那家用它自己的型号，规则和上面额度用完那一段一样：不比你点名的弱；按难度；或者从它的档位或最近的更强一档里
   取给那家配的型号（配了一档就够，但排在每档都配了的后面）。
-- 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
+- 发给它的原文存成 `prompt-takeover.md`（第二次换家是 `prompt-takeover-2.md`），和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
   一份时仍算能用，标 `tight`（换给它接手时用另一份额度的型号）；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
 - Claude 的某个型号也可能单独用完（“You've hit your Opus limit”），别的型号还能用。这时只跳过这个名字的型号，直到它重置，

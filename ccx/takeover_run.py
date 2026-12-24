@@ -123,11 +123,20 @@ def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None
 def keep_prompt(run_dir, text: str) -> str | None:
     """Keep what the agent that goes on was sent, with secrets masked; the file's name, None when it could not be written."""
     from .transcript import redact
+    name, n = PROMPT, 1
+    while (run_dir / name).exists():             # one file for each that went on
+        n += 1
+        name = PROMPT.replace(".", f"-{n}.")
     try:
-        (run_dir / PROMPT).write_text(redact(text), encoding="utf-8", errors="replace")
-        return PROMPT
+        (run_dir / name).write_text(redact(text), encoding="utf-8", errors="replace")
+        return name
     except OSError:
         return None
+
+
+def without_prompt(move: dict) -> dict:
+    """For the fix round's record: that file is in the earlier run's folder."""
+    return {k: without_prompt(v) if k == "before" and isinstance(v, dict) else v for k, v in move.items() if k != "prompt"}
 
 
 LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway"}
@@ -164,10 +173,13 @@ def last_move(record: dict) -> dict:
 
 def went_through(record: dict) -> list[str]:
     """["claude (out of quota)", "codex (out of quota)", "antigravity"] when more than two had the job, else []: with two the
-    receipt's own keys say it (`quota_fallback`, `takeover`, `capacity_recovery`)."""
+    receipt's own keys say it (`quota_fallback`, `takeover`, `capacity_recovery`), except in the fix round after a model
+    was at capacity: that entry stays with the earlier run."""
     had = _with_the_one_at_work(record)
+    unsaid = len(had) == 2 and len(hands({"hands_before": record.get("hands_before")})) == 2 and had[0]["end"] in LEFT and not any(
+        (record.get(k) or {}).get("to") for k in ("quota_fallback", "takeover"))
     return [x["agent"] + (f" ({LEFT[x['end']]})" if x["end"] in LEFT and n + 1 < len(had) else "") for n, x in enumerate(had)
-            ] if len(had) > 2 else []
+            ] if len(had) > 2 or unsaid else []
 
 
 def resets_at(p, agent: str, said) -> float | None:
@@ -182,11 +194,14 @@ def nobody_left(p, record: dict, why: str) -> dict:
     how each of them ended, and the first of their quotas that is there again."""
     from .quota import reset_text
     had = [{**x, "resets_at": resets_at(p, x["agent"], x["resets_at"]) if x["end"] == "quota" else None} for x in hands(record)]
-    last, out = had[-1]["agent"], {}
+    last, out, now = had[-1]["agent"], {}, time.time()
+
+    def when(at) -> str:
+        return "" if not at else f" until {reset_text(at)}" if at > now else f", there again since {reset_text(at)}"
     if len(had) > 1:
         why = "; ".join([*(f"{x['agent']}: {LEFT.get(x['end'], 'could not do it')}"
-                           + (f" until {reset_text(x['resets_at'])}" if x["resets_at"] else "") for x in had), why])
-    if first := min((x["resets_at"] for x in had if x["resets_at"]), default=None):
+                           + when(x["resets_at"]) for x in had), why])
+    if first := min((x["resets_at"] for x in had if x["resets_at"] and x["resets_at"] > now), default=None):
         out["resets_at"] = first
     return {"from": last, "why": why, **out, "message": f"{last} 限额已停，没有改派（{why}）"
             + (f"；接过这件活的几家里，最早 {reset_text(first)} 重置" if first else "")}

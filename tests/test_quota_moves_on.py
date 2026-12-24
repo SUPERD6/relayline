@@ -220,8 +220,7 @@ class TestANamedModel(Moves):
     def test_the_second_one_out_of_quota_ends_it_and_says_so(self):
         out, rec = self.opus(env={"FAKE_STATUS": "quota"})
         self.assertEqual((rec["quota_fallback"]["to"], rec["quota_no_switch"]["from"]), ("codex", "codex"))
-        self.assertRegex(rec["quota_no_switch"]["why"], r"^claude: out of quota until .*; codex: out of quota.*; no other tool")
-        self.assertEqual(rec["quota_no_switch"]["resets_at"], rec["quota_fallback"]["resets_at"])
+        self.assertRegex(rec["quota_no_switch"]["why"], r"^claude: out of quota.*; codex: out of quota.*; no other tool")
         self.assertFalse(out["ok"])
 
     def test_a_program_that_is_cut_off_is_held_to_the_same(self):
@@ -249,7 +248,7 @@ class TestANamedModel(Moves):
         out, rec = self.opus(env={**OUT, "FAKE_CAPACITY_MODELS": "all"})
         self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("claude", "quota"), ("codex", "capacity")])
         self.assertEqual(out["capacity_recovery"][-1]["action"], "stop")
-        self.assertRegex(out["capacity_recovery"][-1]["why"], "^claude: out of quota until .*; codex: its model at capacity; ")
+        self.assertRegex(out["capacity_recovery"][-1]["why"], "^claude: out of quota.*; codex: its model at capacity; ")
 
     def test_every_other_agent_gets_its_own_reason(self):
         self.env["CCX_GEMINI_BIN"] = str(FAKES / "fake_gemini.py")
