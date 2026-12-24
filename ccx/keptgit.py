@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from pathlib import Path
 
-from .osproc import exe_path
+from .osproc import git_exe
 
 BIG_BYTES = 20 << 20         # files over this are named, never copied
 # what git takes from a git command or a hook that ccx was started by: it is about another repository
@@ -73,8 +73,8 @@ def _with_index(store: Path, its: dict[str, str]) -> None:
         with reading(its):
             env = {**env_of(os.environ), "GIT_INDEX_FILE": str(part)}
         for args in (["read-tree", "HEAD"], ["update-index", "-q", "--refresh"]):       # the second: read each file once
-            r = subprocess.run([exe_path("git"), *args], cwd=its["GIT_WORK_TREE"], env=env, capture_output=True,
-                               stdin=subprocess.DEVNULL)
+            r = subprocess.run([git_exe(its["GIT_WORK_TREE"]), *args], cwd=its["GIT_WORK_TREE"], env=env,
+                               capture_output=True, stdin=subprocess.DEVNULL)
             if args[0] == "read-tree" and r.returncode:
                 raise OSError(" ".join(r.stderr.decode("utf-8", "replace").split())[-200:] or "git read-tree failed")
         os.replace(part, store / "index")

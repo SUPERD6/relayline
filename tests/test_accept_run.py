@@ -165,8 +165,17 @@ def test_the_project_it_was_given_from(proj):
     assert out["into"] == "side" and (other / "a.txt").read_text() == "two\n" and proj.state() == before
 
 
+@pytest.fixture
+def somebody():
+    """The id of a process that is alive and did not start this ccx: a run of this test's own process would be the one that
+    the command comes from (ccx/onlyperson.py)."""
+    p = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    yield p.pid
+    p.communicate(b"\n", timeout=20)
+
+
 @pytest.mark.parametrize("kind", ["read", "in place", "unknown", "running"])
-def test_what_is_nothing_to_land_leaves_no_row(proj, kind):
+def test_what_is_nothing_to_land_leaves_no_row(proj, somebody, kind):
     if kind == "read":
         run = proj.run_it("", "run", "--to", "codex", "--mode", "read", "--review", "off", "look")[0]["run_id"]
     elif kind == "in place":
@@ -176,22 +185,23 @@ def test_what_is_nothing_to_land_leaves_no_row(proj, kind):
         rec = proj.give("open('a.txt','w').write('two\\n')", "change a")
         run = rec["run_id"]
         (proj.runs / run / "run.json").write_text(json.dumps(
-            {**rec, "state": "running", "ccx_pid": os.getpid(), "ccx_start": None, "ok": None}), encoding="utf-8")
+            {**rec, "state": "running", "ccx_pid": somebody, "ccx_start": None, "ok": None}), encoding="utf-8")
     else:
         run = "20200101-000000-abcd"
     before = proj.state()
-    assert proj.accept(run, code=2)["refused"], kind
+    said = proj.accept(run, code=2)["refused"]
+    assert isinstance(said, list) and said, kind
     assert proj.state() == before
 
 
-def test_a_run_at_work_in_the_copy_or_in_the_project_stops_it(proj):
+def test_a_run_at_work_in_the_copy_or_in_the_project_stops_it(proj, somebody):
     rec = proj.give("open('a.txt','w').write('two\\n')", "change a")
     for where in (rec["cwd"], str(proj.work)):
         d = proj.runs / "20991231-000000-beef"
         d.mkdir(exist_ok=True)
         from ccx.runners import proc_start
         (d / "run.json").write_text(json.dumps({"run_id": d.name, "state": "running", "mode": "write", "cwd": where,
-                                                "ccx_pid": os.getpid(), "ccx_start": proc_start(os.getpid())}), encoding="utf-8")
+                                                "ccx_pid": somebody, "ccx_start": proc_start(somebody)}), encoding="utf-8")
         before = proj.state()
         assert d.name in json.dumps(proj.accept(rec["run_id"], code=2)["refused"]) and proj.state() == before
 

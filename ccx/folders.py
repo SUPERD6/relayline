@@ -24,7 +24,7 @@ from .config import Paths
 from .gitpaths import canonical
 from .keptgit import env_for, kept, reading
 from .logfile import replace
-from .osproc import exe_path
+from .osproc import git_exe
 from .snapshots import Failed, Store
 
 WHOLE_S, PACK_S = 900.0, 120.0       # seconds for all git calls of one copy, of putting the store's files together
@@ -177,7 +177,7 @@ def _whole(g: snapshots.Git, store: Path, top: Path) -> tuple[str, list[dict]]:
 
 def _copy(p: Paths, run_dir: Path, cwd: Path) -> tuple[dict, dict]:
     """Copy the whole folder -> (the snapshot for undo.json, the record for events.jsonl)."""
-    exe_path("git")                                 # an OSError that names it
+    git_exe(cwd)                                    # an OSError that names it
     top = canonical(cwd)
     if top.is_relative_to(canonical(p.state)):
         raise Failed("it is where ccx keeps its own records")

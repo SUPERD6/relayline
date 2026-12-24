@@ -205,13 +205,8 @@ def test_disk_full(home, where):
 
 
 def test_git_is_not_installed(home):
-    real = folders.exe_path
-
-    def gone(name):
-        if name == "git":
-            raise FileNotFoundError(errno.ENOENT, "not found", "git")
-        return real(name)
-    code, text = in_process(home, mock.patch.object(folders, "exe_path", gone))
+    gone = mock.Mock(side_effect=FileNotFoundError(errno.ENOENT, "not found", "git"))
+    code, text = in_process(home, mock.patch.object(folders, "git_exe", gone))
     assert code and not home.called.exists() and "git is not installed" in text and "--no-copy" in text, text
 
 
