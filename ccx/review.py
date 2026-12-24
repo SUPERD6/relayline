@@ -1241,6 +1241,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if not why:
         return
     if rv.skip_when_clean(rc):        # #427, default off: a clean run's automatic review is not started
+        from . import walk
         from .workspace import commit_state
         try:
             cs = commit_state(cwd, snap)
@@ -1256,6 +1257,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                          committed=committed, claimed=res.get("files_changed") or [],
                                          unread=rv.unreadable((snap or {}).get("repo"), actual, diff),
                                          status=rv.name_status(cwd, snap, actual))
+        if not walk.clean(record.get("walk")):
+            miss.append("going through the page left something to look into")
         record["review_skip"] = {"unmet": miss}
         if not miss:
             record["review"] = {"verdict": "skipped", "reason": why, "skipped": clean_text}

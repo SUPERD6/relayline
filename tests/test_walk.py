@@ -363,6 +363,81 @@ def test_somebody_elses_page_at_the_address_is_left_alone(shop):
         s.server_close()
 
 
+def test_two_jobs_at_one_fixed_address_take_turns(shop, monkeypatch):
+    """Else the second takes the first one's page, still on its way up, for its own (its own server went to another port)."""
+    shop.playwright(True)
+    port, there = _free(), []
+    walk.set_for(shop.p, shop.work, "page", f"http://127.0.0.1:{port}/")
+
+    class Page:
+        ended, left = threading.Event(), False
+
+        def __init__(self, *a):
+            there.append("up")
+            assert there.count("up") - there.count("down") == 1, there
+            time.sleep(0.5)
+
+        def wait_until_up(self, *a):
+            return ""
+
+        def close(self):
+            there.append("down")
+    monkeypatch.setattr(walk, "_Page", Page)
+    monkeypatch.setattr(walk, "_drive", lambda job, *a: ({"steps": [{"ok": True}] * len(job.get("steps") or [])}, ""))
+    plan = type("P", (), {"setup": walk.set_up(shop.p, shop.work), "top": shop.work})
+    got = []
+
+    def one():
+        got.append(walk._through(plan, shop.p, {}, shop.work, [], [{"open": "/"}], "t", shop.work / "stop")["state"])
+    jobs = [threading.Thread(target=one) for _ in range(3)]
+    [j.start() for j in jobs]
+    [j.join(30) for j in jobs]
+    assert got == ["passed"] * 3 and there == ["up", "down"] * 3
+    from ccx import oslock
+    lock = oslock.take(shop.p.state / f"walk-{port}.lock", 1, RuntimeError)
+    try:
+        monkeypatch.setattr(walk, "TURN_S", 0.6)
+        out = walk._through(plan, shop.p, {}, shop.work, [], [{"open": "/"}], "t", shop.work / "stop")
+        assert out["state"] == "not_walked" and "already answers" in out["why"]
+    finally:
+        oslock.let_go(lock)
+
+
+def test_a_stop_after_the_agent_is_done_is_said(shop, monkeypatch):
+    from ccx import delegate
+    shop.playwright(True)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    was = delegate._left_unchanged
+
+    def look(p, record):                                    # called between the agent's end and the page
+        (p.runs / record["run_id"] / "stop.request").write_text("", encoding="utf-8")
+        return was(p, record)
+    monkeypatch.setattr(delegate, "_left_unchanged", look)
+    rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}])
+    assert rec["ok"] and "`ccx stop` came first" in rec["walk"]["why"]
+
+
+def test_a_folder_git_says_nothing_about_is_not_called_not_set_up(shop, monkeypatch):
+    from ccx.project import GitDirs
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    monkeypatch.setattr(walk, "git_dirs", lambda c: GitDirs(c, None, None, TimeoutError()))
+    with pytest.raises(ValueError, match="which project"):
+        walk.set_up(shop.p, shop.work)
+
+
+def test_what_a_reviewer_should_look_into_is_not_clean():
+    ok = {"state": "passed", "steps": [{"ok": True, "changed": ["text"]}]}
+    assert walk.clean(None) and walk.clean({"state": "not_needed"}) and walk.clean(ok)
+    for w in ({"state": "not_walked", "why": "x"}, {"state": "stuck", "steps": []}, {**ok, "not_touched": ["Save"]},
+              {**ok, "steps": [{"ok": True, "changed": []}]}, {**ok, "steps": [{"ok": True, "errors": ["x"]}]}):
+        assert not walk.clean(w), w
+
+
+def test_without_a_check_the_way_on_is_not_to_run_the_page():
+    said = own_files.then({"run_id": "r1", "check": {"cmd": "", "own_files_changed": ["walk.json"]}})
+    assert "look over the change" in said and "``" not in said
+
+
 def test_what_counts_as_this_computer():
     for ok in ("http://127.0.0.1:3/x", "http://localhost/", "ws://[::1]:3/", "data:text/plain,a", "http://a.localhost/"):
         assert walk_drive.local(ok), ok
@@ -519,6 +594,14 @@ const b = document.createElement('button'); b.textContent = 'Save'; b.onclick = 
     assert w["state"] == "passed" and not w["steps"][1].get("other"), w
     assert w["steps"][3]["note"] == "it went on to http://127.0.0.1:" + w["steps"][3]["at"].split(":")[2]
     assert "Settings" in w["not_touched"] and "went on to" in walk.brief_note(w)
+    assert "step 4 was sent on to another address" in walk.line(w)
+    out = {"index.html": "<h1>x</h1><script>console.error('\\ud83d')</script>", "关 于.html": "<h1>x</h1>",
+           "away.html": "<script>location.replace('http://192.0.2.1/login')</script>"}
+    w = page.go(out, [{"open": "/关 于.html"}, {"open": "/away.html"}])["walk"]
+    assert w["state"] == "stuck" and "not on this computer" in w["steps"][1]["why"], w
+    assert w["steps"][0]["ok"] and "sent_on" not in w["steps"][0]
+    w = page.go(out, [{"open": "/"}])["walk"]
+    assert w["state"] == "passed" and w["steps"][0]["errors"], w
 
 
 @real

@@ -15,7 +15,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 FIND_S = 5.0                 # how long a text may take to appear
 SETTLE_S = 2.0               # how long a page may go on loading after a step
@@ -213,9 +213,12 @@ class Walk:
         to = urljoin(self.job["url"], where)
         r = self.page.goto(to, timeout=20_000, wait_until="load")
         self._settle()                                         # a page may send you on by itself, to a login for example
-        now = short(self.page.url)
+        now, asked = (unquote(short(x)).rstrip("/") for x in (self.page.url, to))       # the browser writes %E5 for a letter
+        self.sent = now != asked
+        if not local(self.page.url):
+            return "it went on to an address that is not on this computer", ""
         return (f"the page answered {r.status}" if r is not None and r.status >= 400 else "",
-                f"it went on to {now}" if now.rstrip("/") != short(to).rstrip("/") else "")
+                f"it went on to {short(self.page.url)}" if self.sent else "")
 
     def _see(self, text: str) -> tuple[str, str]:
         at, _ = self._find([self.page.get_by_text(text)])
@@ -223,7 +226,7 @@ class Walk:
 
     def step(self, n: int, step: dict) -> dict:
         kind = next(k for k in ("open", "click", "fill", "see") if k in step)
-        self.before, self.other = self._seen() if kind == "fill" else None, False
+        self.before, self.other, self.sent = self._seen() if kind == "fill" else None, False, False
         out = {"ok": False}
         try:
             wrong, note = (self._fill(step["fill"], step["with"]) if kind == "fill" else
@@ -241,6 +244,8 @@ class Walk:
                               if None not in (before[k], after[k]) and before[k] != after[k]]
         if self.other or self.other is None and not out.get("changed"):
             out["other"] = True
+        if self.sent:
+            out["sent_on"] = True
         out["at"] = short(after["address"])
         if self.errors:
             out["errors"], self.errors = self.errors, []
@@ -265,7 +270,7 @@ def main(job_file: str) -> int:
 
     def write() -> None:
         tmp = out.with_suffix(".tmp")
-        tmp.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+        tmp.write_bytes(json.dumps(done, ensure_ascii=False).encode("utf-8", "replace"))      # a page may cut an emoji in two
         tmp.replace(out)
     try:
         from playwright.sync_api import sync_playwright

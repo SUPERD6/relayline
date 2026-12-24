@@ -149,8 +149,8 @@ def accept_with(rec: dict) -> list[str]:
 def then(rec: dict) -> str:
     """How to go on: the work of the run `rec` need not be done again."""
     c, ok = rec["check"], accept_with(rec)
-    return (f"{c.get('broken') or said(c['own_files_changed'])}: `{c.get('cmd')}` in the run's folder, and when it "
-            f"passes " + " and ".join(f"`{x}`" for x in ok) + (", both in the project's folder" if ok[1:] else ""))
+    again = f"`{c['cmd']}` in the run's folder, and when it passes" if c.get("cmd") else "look over the change, and when it is right"
+    return (f"{c.get('broken') or said(c['own_files_changed'])}: {again} " + " and ".join(f"`{x}`" for x in ok) + (", both in the project's folder" if ok[1:] else ""))
 
 
 def note(out: dict, seen: dict) -> None:

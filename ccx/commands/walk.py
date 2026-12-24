@@ -9,6 +9,9 @@ from .common import _out
 from .held import _a_person
 
 
+EXAMPLE = '--start "npm run dev -- --port {port}" --url "http://localhost:{port}/"'
+
+
 def cmd_walk(a) -> int:
     p, folder = paths(), Path(a.dir or ".").resolve()
     if a.what == "show":
@@ -31,12 +34,12 @@ def cmd_walk(a) -> int:
             _out({"project": str(walk.home(folder)), "was_on": walk.forget(p, folder)})
             return 0
         if not a.start or not a.url:
-            raise ValueError('ccx walk set --start "npm run dev" --url http://localhost:5173/')
+            raise ValueError(f"ccx walk set {EXAMPLE}")
         _out({"project": str(walk.home(folder)), **walk.set_for(p, folder, a.start, a.url),
               "next": "write runs here that change a page are gone through before the review"})
         return 0
     _out({"project": str(walk.home(folder)), "on": bool(now := walk.set_up(p, folder)), **(now or {}),
-          **({} if now else {"next": 'a person types: ccx walk set --start "npm run dev" --url http://localhost:5173/'})})
+          **({} if now else {"next": f"a person types: ccx walk set {EXAMPLE}"})})
     return 0
 
 

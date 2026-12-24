@@ -379,7 +379,7 @@ def _walk_through(plan: walk.Plan, req: Request, p: Paths, cfg: dict, record: di
     if longer := record["walk"].pop("own_files_longer", None):
         record["own_files_longer"] = sorted({*longer, *(record.get("own_files_longer") or [])})
     if changed := record["walk"].pop("own_files_changed", None):
-        check = record.setdefault("check", {"cmd": plan.setup["start"], "exit": None, "tail": ""})
+        check = record.setdefault("check", {"cmd": "", "exit": None, "tail": ""})
         own_files.spoil(check, changed)
         record["kind"] = "check_broken"
 
@@ -2786,6 +2786,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _walk_through(walking, req, p, cfg, record, cwd, run_dir, stop_file)
             look_at_git_config()                  # the page's code ran, as in a check
             check_passed = None if record.get("kind") == "check_broken" else check_passed
+        elif oc.ok and stop_file.exists():
+            record["walk"] = {"state": walk.NOT_WALKED, "why": walk.WHY["stopped"]}
     if record.get("git_held") and oc.ok:          # the check did it
         oc, check_passed = _git_stop(oc, record), None
     if (run_dir / "final.lock").exists():

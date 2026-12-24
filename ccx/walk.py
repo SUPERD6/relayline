@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
-from . import childenv, fence, gitconfig, own_files
+from . import childenv, fence, gitconfig, oslock, own_files
 from .config import Paths
 from .gitpaths import worktree_repo
 from .jsonfile import atomic_json
@@ -28,6 +28,7 @@ from .walk_drive import local, short
 PASSED, STUCK, NOT_WALKED, NOT_NEEDED = "passed", "stuck", "not_walked", "not_needed"
 STEPS, TEXT, FILE_BYTES = 12, 200, 20_000
 START_S, WALK_S = 60, 180           # to answer at its address; for all steps
+TURN_S = START_S + WALK_S + 60      # for another job's page at the same address to be done
 NAMES = 12                          # how many names no step touched are listed
 PAGE_FILES = (".html", ".htm", ".css", ".scss", ".sass", ".less", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue",
               ".svelte", ".astro", ".mdx", ".php", ".phtml", ".cshtml", ".razor", ".jsp", ".jinja", ".jinja2", ".j2", ".hbs",
@@ -65,6 +66,8 @@ def home(cwd: Path) -> Path:
     if repo := worktree_repo(cwd):
         return repo
     d = git_dirs(cwd)
+    if d.error:
+        raise ValueError(f"git did not say which project {cwd} belongs to ({type(d.error).__name__})")
     if d.common and d.own != d.common and d.common.name == ".git":
         return d.common.parent.resolve()
     return (d.top or cwd).resolve()
@@ -395,7 +398,8 @@ class _Page:
 
     def close(self) -> None:
         self.off.set()
-        self.thread.join(20)
+        self.thread.join(40)
+        self.left = self.left or self.thread.is_alive()
 
 
 def _drive(job: dict, to: Path, env: dict, timeout: float, stop: Path) -> tuple[dict, str]:
@@ -447,7 +451,7 @@ def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: s
         return _not("held", mine, task)
     own = own_files.look(p)
     try:
-        out = _through(plan, cfg, to, mine, steps, task, stop)
+        out = _through(plan, p, cfg, to, mine, steps, task, stop)
     except Exception as e:  # noqa: BLE001 - said; the comparison below is made all the same
         out = _not(f"broke_off: {type(e).__name__}: {e}"[:300], mine, task)
     if earlier and "steps" in out:
@@ -458,7 +462,7 @@ def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: s
     return out
 
 
-def _through(plan: Plan, cfg: dict, to: Path, mine: list[str], steps: list[dict], task: str, stop: Path) -> dict:
+def _through(plan: Plan, p: Paths, cfg: dict, to: Path, mine: list[str], steps: list[dict], task: str, stop: Path) -> dict:
     env, left = _env(cfg), len(steps)
     probe, broke = _drive({"probe": True}, to, env, 60, stop)
     if probe.get("cannot") or broke:
@@ -470,6 +474,30 @@ def _through(plan: Plan, cfg: dict, to: Path, mine: list[str], steps: list[dict]
     for n, x in enumerate(steps, 1 - len(steps) + left):
         if "open" in x and urlsplit(urljoin(url, x["open"]))[:2] != urlsplit(url)[:2]:
             return _not(f"its steps cannot be read (step {n} opens another address than the project's page)", mine, task)
+    if "{port}" in plan.setup["url"]:
+        return _at(plan, env, to, mine, steps, left, task, stop, url, start)
+    # one address for all: two jobs at once would each take the other's page for their own
+    if not (turn := _turn(p.state / f"walk-{urlsplit(url).port}.lock", stop)):
+        return _not("stopped" if stop.exists() else f"in_use: {url}", mine, task)
+    try:
+        return _at(plan, env, to, mine, steps, left, task, stop, url, start)
+    finally:
+        oslock.let_go(turn)
+
+
+def _turn(lock: Path, stop: Path):
+    """The lock, once the job that has it is done; None when it is not in all the time one may take, or `ccx stop` came."""
+    end = time.monotonic() + TURN_S
+    while time.monotonic() < end and not stop.exists():
+        try:
+            return oslock.take(lock, 0.5, lambda: oslock.Busy("another job's page is there"))
+        except oslock.Busy:
+            continue
+    return None
+
+
+def _at(plan: Plan, env: dict, to: Path, mine: list[str], steps: list[dict], left: int, task: str, stop: Path, url: str,
+        start: str) -> dict:
     if _taken(url):
         return _not(f"in_use: {url}", mine, task)
     page, went = _Page(start, plan.top, env, to), {"steps": []}
@@ -479,7 +507,9 @@ def _through(plan: Plan, cfg: dict, to: Path, mine: list[str], steps: list[dict]
             went, broke = _drive({"url": url, "steps": steps, "browser": os.environ.get("CCX_UI_BROWSER") or ""},
                                  to, env, WALK_S, stop)
     finally:
+        by_itself = page.ended.is_set()
         page.close()
+    page.left = page.left or by_itself and _taken(url)          # it put the page in the background and returned
     done = went["steps"]
     if went.get("cannot") or not done:
         out = _not(went.get("cannot") or broke or "broke_off", mine, task, went.get("said") or "")
@@ -512,6 +542,13 @@ def _not(why: str, files: list[str], task: str, more: str = "") -> dict:
     return out
 
 
+def clean(w: dict | None) -> bool:
+    """Nothing in it that a reviewer should look into."""
+    return (not w or w["state"] == NOT_NEEDED
+            or w["state"] == PASSED and not w.get("not_touched") and not any(
+                s.get("errors") or s.get("other") or s.get("sent_on") or s.get("changed") == [] for s in w["steps"]))
+
+
 # ---- how it is said
 
 def line(w: dict) -> str:
@@ -530,6 +567,8 @@ def line(w: dict) -> str:
         said += f"; errors at {bad} step{'s' if bad > 1 else ''}"
     if idle := [str(n) for n, s in enumerate(w.get("steps") or [], 1) if s.get("changed") == []]:
         said += f"; nothing changed at step {', '.join(idle)}"
+    if sent := [str(n) for n, s in enumerate(w.get("steps") or [], 1) if s.get("sent_on")]:
+        said += f"; step {', '.join(sent)} was sent on to another address"
     if other := [str(n) for n, s in enumerate(w.get("steps") or [], 1) if s.get("other")]:
         said += f"; step {', '.join(other)} may have clicked something else"
     if w.get("not_touched"):
@@ -572,4 +611,4 @@ def brief_note(w: dict | None) -> str:
             f"the steps: name it in one [note].\n{fence.block(text)}")
 
 
-__all__ = ["begin", "brief_note", "forget", "go", "line", "load", "rows", "set_for", "set_up", "short", "take", "tidy"]
+__all__ = ["begin", "brief_note", "clean", "forget", "go", "line", "load", "rows", "set_for", "set_up", "short", "take", "tidy"]

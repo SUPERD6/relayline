@@ -19,8 +19,8 @@ picture of each.
 ccx walk set --start "npm run dev -- --port {port}" --url "http://localhost:{port}/"
 ```
 
-`{port}` is a free port ccx picks; you may write a fixed one in both instead. The command has to go on running until ccx ends
-it; one that puts the page in the background and returns does not work. It runs at the top of the repository, one page for each
+`{port}` is a free port ccx picks; you may write a fixed one in both instead, and then jobs that run at once go through their pages one after the other. The command has to go on running until ccx ends
+it; one that puts the page in the background and returns does not work, and may leave the page running (the result says so). It runs at the top of the repository, one page for each
 repository. On Windows a script of the project is written `.\serve.bat`. `ccx walk` says how it is set here, `ccx walk off` ends it.
 
 Only a person at a terminal can set it. It is kept in your own ccx folder, and what a file in the project says about it is
