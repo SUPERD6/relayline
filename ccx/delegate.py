@@ -1213,7 +1213,6 @@ def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
 
 
 @quota.reading_scope()
-@_with_beat
 def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict | None:
     """Put into the record what a write run changed; the snapshot it began from."""
     snap = None
@@ -1236,6 +1235,7 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
     return snap
 
 
+@_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, dispatch_guard
     cfg = load_config(p)
