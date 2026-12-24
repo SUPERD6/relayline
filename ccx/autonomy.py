@@ -173,7 +173,7 @@ def git_tops(start: Path) -> list[Path]:
     try:
         r = subprocess.run([git_exe(start), "rev-parse", "--path-format=absolute", "--show-toplevel",
                             "--git-common-dir"], cwd=start, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=20)
+                           errors="replace", stdin=subprocess.DEVNULL, env=real_objects(), timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return []
     return _tops_from(r.stdout if r.returncode == 0 else "")
