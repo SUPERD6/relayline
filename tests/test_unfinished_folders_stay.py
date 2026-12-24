@@ -9,9 +9,9 @@ import time
 
 import pytest
 
-from ccx import closing, guardrails, project, queue
+from ccx import closing, guardrails, ledger, project, queue
 from test_guardrails_1500 import git
-from test_project_close import proj, record, worktree  # noqa: F401
+from test_project_close import chat, proj, record, worktree  # noqa: F401
 from test_tidy import REPO
 from test_tidy_auto import ON
 
@@ -235,27 +235,51 @@ def test_a_piece_judged_wrong_keeps_its_folder_until_it_is_given_up(proj, way, a
     assert not wt.exists()
 
 
+@pytest.mark.parametrize("said, ok", [("yes", True), ("yes", False), ("given up", True), ("no to the one before", True)])
 @pytest.mark.parametrize("way", ["prune", "close"])
-def test_a_repair_nobody_judged_keeps_the_folder(proj, way):  # noqa: F811
+def test_a_later_run_nobody_said_yes_to_keeps_the_folder(proj, way, said, ok):  # noqa: F811
+    """`ccx resume` of a run whose piece is finished: the queue does not hear of it."""
     root, p = proj
     a, b, c = (f"20261224-1{n}1010-aaaa" for n in range(3))
     wt = done(root, root, p, a)
-    queue.update(root, "q1", verdict=True, verdict_run=a)           # accepted; then b goes on with it and is judged wrong
+    queue.update(root, "q1", verdict=said != "given up", verdict_run=a, **({"status": "failed"} if said == "given up" else {}))
 
-    def run(rid, up):
-        record(p, wt, rid, label="q:q1", resumed_from=up, state="finished", ok=True, kind="ok", result={"status": "done"},
-               attempts=[{"agent": "codex", "kind": "ok"}])
+    def run(rid, up, ok=True):
+        record(p, wt, rid, label="q:q1", resumed_from=up, state="finished", ok=ok, kind="ok" if ok else "partial",
+               result={"status": "done" if ok else "partial"}, attempts=[{"agent": "codex", "kind": "ok"}])
         with open(p.ledger, "a", encoding="utf-8") as f:
             f.write(json.dumps({"run_id": rid, "label": "q:q1", "cwd": str(wt), "ts": time.time(), "to": "codex"}) + "\n")
-    run(b, a)
-    verify(root, p, b, "0")
-    run(c, b)                                                       # the repair of that: passed, nobody said yes
-    assert "nobody judged" in str(closing.preview(root, p)["unfinished"])
+    if said == "no to the one before":
+        run(b, a)
+        verify(root, p, b, "0")
+    run(c, b if said == "no to the one before" else a, ok)
+    assert [(u["kind"], u["id"]) for u in closing.preview(root, p)["unfinished"]] == [("run", c)]
     put_away(root, p, way)
     assert wt.exists()
     verify(root, p, c, "1")
+    assert closing.preview(root, p)["unfinished"] == []
     put_away(root, p, way)
     assert not wt.exists()
+
+
+def test_what_ends_the_wait_for_a_later_run(proj):  # noqa: F811
+    root, p = proj
+    a, b, new = "20261224-101010-aaaa", "20261224-111010-aaaa", "20261224-121010-aaaa"
+    wt = done(root, root, p, a)
+    queue.update(root, "q1", verdict=True, verdict_run=a)
+    chat(p, wt, b, "s-1")
+    rec = {**ledger.read_record(p.runs / b / "run.json"), "label": "q:q1", "resumed_from": a}
+    ledger.write_record(p.runs / b, rec)
+    record(p, root, new, label="q:q2", resumed_from=b, continued=True)          # another piece, in the same conversation
+    left = closing.preview(root, p)
+    assert [u["id"] for u in left["unfinished"]] == [b] and next(c for c in left["chats"] if c["whose"] == "you")["count"] == 0
+    assert not [c for c in left["chats"] if c["whose"] == "ccx"]                 # its conversation is needed to go on with it
+    ledger.write_record(p.runs / b, {**rec, "dismissed": {"note": "a test"}})
+    left = closing.preview(root, p)
+    assert left["unfinished"] == [] and [c["count"] for c in left["chats"] if c["whose"] == "ccx"] == [1]
+    record(p, root, a, label="q:q1")
+    ledger.write_record(p.runs / b, {**rec, "cwd": str(root)})                  # not in a worktree: there is none to keep
+    assert closing.preview(root, p)["unfinished"] == []
 
 
 @pytest.mark.parametrize("way", ["prune", "close"])

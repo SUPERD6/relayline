@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from . import archive, assessment, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
+from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
 from .transcript import claude_project_dirs
 
@@ -160,9 +160,6 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
             state = "was rejected" if it.get("rejected") else (
                 "is done and not merged" if it.get("verdict") is not False else "was judged wrong and not put right")
             out.append((i, "queue", f"{it.get('title') or i}: {state}"))
-        elif (new := it.get("latest_run")) and new != (it.get("verdict_run") or it.get("run")) and (
-                assessment.assess(ledger.load_run(p, new))["decision"] != "accepted"):
-            out.append((i, "queue", f"{it.get('title') or i}: nobody judged its repair {new}"))
         else:
             continue
         if isinstance(it.get("worktree"), str):
@@ -267,8 +264,12 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     """(the list, the worktrees that must stay, the runs with conversations to archive, those with output to pack)."""
     here = _runs(root, p)
     unfinished, leave, going_on = _open_work(root, p, here, cwd)
-    if worktrees:
-        leave |= needed(root, p)[0]
+    places, _, later = needed(root, p)
+    leave |= places
+    going_on |= set(later)
+    unfinished += [{"kind": "run", "id": r, "text": "went on with a finished piece, and nobody said yes to it",
+                    "next": f"ccx show {r}, then ccx verify {r} --ok 1; or, when it does not matter any more: "
+                            f"ccx verify {r} --dismiss"} for r in later]
     got = guardrails.prune_project(root, p, current_cwd=cwd, leave=leave, **_ALL)
     theirs = guardrails.not_ccxs(root, cwd, leave) if worktrees else []      # (all stay then; looking takes a while)
     unfinished += _left_over(root, cwd, got, theirs)
@@ -330,23 +331,25 @@ def command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
     return f"ccx {words}" + (f"  ({note})" if note else "")
 
 
-def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict]]:
+def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[str]]:
     """(the worktrees that something unfinished needs, whatever is in them; why all of them count as needed, when the
-    queue of this project cannot be read). Runs count of any project. One made for a piece of a queue is let go only when
-    this project's queue noted that run for a piece that is finished: ccx puts the worktrees of all projects in a repository
-    into one place, and what another queue says is not known here. So is a worktree whose run has no record to read."""
+    queue of this project cannot be read; the runs that went on with a finished piece and that nobody said yes to). Runs
+    count of any project. The worktree of a piece of a queue is let go only when this project's queue noted a run there for a
+    piece that is finished, and nothing after that waits for a word: ccx puts the worktrees of all projects in a repository
+    into one place, and what another queue says is not known here. One whose run has no record to read stays too."""
     runs, trees = guardrails.runs_places(p), guardrails.checkouts(root)
     try:
         pieces, places, _ = _pieces(root, p)
         noted = queue.runs_named(root)
     except (OSError, ValueError) as e:
-        return (frozenset((*(cwd for _, cwd, open_, _ in runs if open_), *trees)),
-                [{"path": str(queue.journal(root)), "error": f"the queue cannot be read, so all worktrees stay: {e}"}])
-    unfinished, ids = {i for i, _, _ in pieces}, {rid for rid, *_ in runs}
-    over = {cwd for rid, cwd, _, piece in runs if (piece, rid) in noted}        # (a later `ccx resume` works there too)
-    places += [cwd for _, cwd, open_, piece in runs if open_ or piece and (piece in unfinished or cwd not in over)]
-    places += [t for t in trees if workspace.made_by_ccx(t) and t.name not in ids]
-    return frozenset(places), []
+        return (frozenset((*(r.cwd for r in runs if r.open), *trees)),
+                [{"path": str(queue.journal(root)), "error": f"the queue cannot be read, so all worktrees stay: {e}"}], [])
+    unfinished = {i for i, _, _ in pieces}
+    ours = {r.cwd for r in runs if (r.piece, r.run_id) in noted}
+    later = [r for r in runs if r.piece and r.cwd in ours and not r.over and (r.piece, r.run_id) not in noted]
+    places += [r.cwd for r in (*later, *(r for r in runs if r.open or r.piece and (r.piece in unfinished or r.cwd not in ours)))]
+    places += [t for t in trees if workspace.made_by_ccx(t) and t.name not in {r.run_id for r in runs}]
+    return frozenset(places), [], [r.run_id for r in later if r.cwd in trees[1:] and not r.open and r.piece not in unfinished]
 
 
 def with_way_back(pack: dict, root: Path, cwd: Path | None) -> dict:

@@ -866,7 +866,7 @@ def cmd_project(a) -> int:
                 raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
             _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
             return 0
-        leave, unread = (frozenset(), []) if a.no_worktrees else closing.needed(root, paths())
+        leave, unread, _ = (frozenset(), [], []) if a.no_worktrees else closing.needed(root, paths())
         out = guardrails.prune_project(
             root,
             paths(),

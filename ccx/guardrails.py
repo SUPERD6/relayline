@@ -11,9 +11,10 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
-from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, packs, project, recover, runners, tidy, workspace
+from . import (assessment, gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, packs, project, recover, runners, tidy,
+               workspace)
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -987,9 +988,16 @@ def checkouts(root: Path) -> list[Path]:
     return list(dict.fromkeys(out))
 
 
-def runs_places(p: Paths) -> list[tuple[str, Path, bool, str]]:
-    """The runs of all projects: (id, where it worked, is it open: at work, or cut off and nobody went on with it or set it
-    aside; the piece of a queue it was for, or "")."""
+class RunAt(NamedTuple):
+    run_id: str
+    cwd: Path
+    piece: str          # of a queue; "": it was for none
+    open: bool          # at work, or cut off and nobody went on with it or set it aside
+    over: bool          # someone said yes to it, set it aside or went on from it
+
+
+def runs_places(p: Paths) -> list[RunAt]:
+    """The runs of all projects whose record can be read, and where each worked."""
     seen, gone_on = [], set()
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         try:
@@ -997,12 +1005,14 @@ def runs_places(p: Paths) -> list[tuple[str, Path, bool, str]]:
             cwd = workspace.canonical(Path(rec["cwd"]))
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):        # RuntimeError: too deep, or links in a circle
             continue
-        if isinstance(rec.get("resumed_from"), str):
+        if isinstance(rec.get("resumed_from"), str) and not rec.get("continued"):       # (that is a new piece of work)
             gone_on.add(rec["resumed_from"])
         cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
         label = str(rec.get("label") or "")
-        seen.append((d.name, cwd, cut_off, recover.may_be_at_work(rec, d), label[2:] if label.startswith("q:") else ""))
-    return [(rid, cwd, at_work or (cut_off and rid not in gone_on), piece) for rid, cwd, cut_off, at_work, piece in seen]
+        yes = bool(rec.get("dismissed")) or assessment.assess(rec)["decision"] == "accepted"
+        seen.append((RunAt(d.name, cwd, label[2:] if label.startswith("q:") else "", recover.may_be_at_work(rec, d), yes), cut_off))
+    return [r._replace(open=r.open or (cut_off and r.run_id not in gone_on), over=r.over or r.run_id in gone_on)
+            for r, cut_off in seen]
 
 
 def as_typed(path: Path | str) -> str | None:
