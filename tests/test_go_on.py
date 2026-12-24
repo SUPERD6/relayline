@@ -377,9 +377,10 @@ class GoesOn(Env):
             with self.subTest(kept), no:
                 go_on.go(self.p)
                 error = self.p.state / "go-on-error.txt"
-                self.assertIn("PermissionError", error.read_text(encoding="utf-8"))
-                error.unlink()
+                self.assertEqual(error.exists(), kept is None, "before its time it is not even looked at")
+                standby.stumbled(self.p, time.time() + go_on.AGAIN_S, [rid] if kept else [])
             self.assertEqual((self.waits()[rid]["at"], self.waits()[rid].get("quiet")), (kept, None))
+        self.assertIn("PermissionError", error.read_text(encoding="utf-8"))
         self.assertEqual(self.resumed, [])
         with no:
             standby.stumbled(self.p, time.time() + go_on.AGAIN_S, [rid])
@@ -389,18 +390,30 @@ class GoesOn(Env):
     def test_a_stop_while_the_run_is_being_closed_holds(self):
         """It has ended, and ccx has not yet written down that it goes on."""
         real = standby.Watch._settle
-        for argv, listed in ((("stop",), True), (("stop",), False), (("verify", "--ok", "1"), True), (("verify", "--dismiss"), True)):
+        for argv, listed in ((("stop", "RUN"), True), (("stop", "RUN"), False), (("stop", "RUN", "--abandon"), False),
+                             (("verify", "RUN", "--ok", "1"), True), (("verify", "RUN", "--dismiss"), True), (("stop", "--all"), True)):
             said = []
 
             def settle(watch, rec, cfg):
                 if not listed:                                  # switched on only while it worked
                     waitlist.clear(self.p)
-                said.append(self.ccx(argv[0], rec["run_id"], *argv[1:]))
+                said.append(self.ccx(*(rec["run_id"] if x == "RUN" else x for x in argv)))
                 real(watch, rec, cfg)
             with self.subTest(argv, listed=listed), mock.patch.object(standby.Watch, "_settle", settle):
                 rid, got = self.stopped()
                 self.assertEqual((said[0][0], self.waits(), self.windows.none()), (0 if listed else 2, {}, True))
                 self.assertIn("called off", got["go_on"])
+
+    def test_what_cannot_be_looked_up_when_it_ends_is_said_and_not_kept(self):
+        real = standby.Watch._settle
+
+        def settle(watch, rec, cfg):
+            with mock.patch.object(ledger, "read_verdicts", mock.Mock(side_effect=PermissionError("in use"))):
+                real(watch, rec, cfg)
+        with mock.patch.object(standby.Watch, "_settle", settle):
+            _, got = self.stopped()
+        self.assertIn("in use", got["go_on"])
+        self.assertEqual((self.waits(), self.windows.none()), ({}, True))
 
     def test_stopped_while_the_limit_hit_does_not_wait(self):
         real = standby.Watch._settle
@@ -515,6 +528,14 @@ class GoesOn(Env):
         new, rc, got = said[0]
         self.assertEqual((rc, got["stopped"]), (2, False))
         self.assertIn(f"ccx stop {new}", got["why"])
+
+        def fails(args, log, env):                              # it has started, and ccx fails right after
+            standby.stumbled(self.p, time.time() + go_on.AGAIN_S)
+            return starting(args, log, env)
+        rid, _ = self.stopped()
+        with mock.patch.object(common, "detach", fails):
+            self.rings()
+        self.assertIn(f"ccx stop {said[1][0]}", said[1][2]["why"])
 
     def test_the_conversation_that_gave_the_work_hears_of_the_end(self):
         with mock.patch.dict(os.environ, CCX_LEAD_SESSION="the-lead"):

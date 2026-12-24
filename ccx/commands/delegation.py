@@ -1727,6 +1727,9 @@ def cmd_stop(a) -> int:
 
     def called_off(out: dict, run_id: str | None = None) -> dict:
         """Nor does it go on by itself (docs/go-on.md). What was to."""
+        with suppress(OSError, ValueError):             # its ccx may be about to put it on the list
+            if run_id and ledger.load_run(p, run_id).get("kind") == "quota":
+                (p.runs / run_id / "stop.request").touch()
         try:
             return waitlist.clear(p, run_id)
         except (oslock.Busy, OSError) as e:
@@ -1744,11 +1747,8 @@ def cmd_stop(a) -> int:
         out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
     else:
         out = stop_for_cli(p, a.run_id, a.wait, abandon=a.abandon)
-        ended = out.get("why") == "not running: nothing to stop"
-        if ended and ledger.load_run(p, a.run_id).get("kind") == "quota":       # its ccx may be about to put it on the list
-            (p.runs / a.run_id / "stop.request").touch()
         waited = called_off(out, a.run_id).get(a.run_id)
-        if waited and ended:
+        if waited and out.get("why") == "not running: nothing to stop":
             if new := waited.get("new"):
                 out["why"] = f"It had already ended, and goes on by itself right now: ccx stop {new}"
             else:

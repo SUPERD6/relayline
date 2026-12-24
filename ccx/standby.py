@@ -176,9 +176,13 @@ class Watch:
             at = None
         with waitlist.lock(self.p):
             got = waitlist.read(self.p)
-            if at and _settled(self.p, ledger.load_run(self.p, rec["run_id"]), ledger.read_verdicts(self.p)):
-                at, why = None, "it was called off"     # after it had ended, before this
             mine = got["runs"].pop(rec["run_id"], {})
+            try:                                        # called off after it had ended, before this
+                if at and (dispatch_mark(self.p).exists()
+                           or _settled(self.p, ledger.load_run(self.p, rec["run_id"]), ledger.read_verdicts(self.p))):
+                    at, why = None, "it was called off"
+            except (OSError, ValueError) as e:
+                at, why = None, str(e)[:300]
             idle = 0 if _tokens(rec)["tokens"] >= NOTHING_DONE else mine.get("idle", 0)
             if at and idle >= TRIES:
                 at, why = None, f"it went on by itself {idle} times in a row and got nowhere"
@@ -241,6 +245,8 @@ def due(p, cfg: dict, failed, now: float | None = None) -> tuple[list[dict], dic
 
 def _due(p, cfg: dict, rid: str, e: dict, verdicts: dict, now: float) -> dict | str | None:
     """One of them: what goes on, why it never will, or None: it waits."""
+    if (e.get("at") or 0) > now:
+        return None
     try:
         rec = ledger.load_run(p, rid)
     except (FileNotFoundError, ValueError):
@@ -248,7 +254,7 @@ def _due(p, cfg: dict, rid: str, e: dict, verdicts: dict, now: float) -> dict | 
     if rec.get("state") == "running":
         return None                                     # at work, or its ccx cannot be asked: the next sweep closes it
     at, _ = back_at(rec)
-    if (when := e.get("at") or at) and when > now:       # none kept: its ccx ended before it could, or was cut off again
+    if not e.get("at") and at and at > now:              # none kept: its ccx ended before it could, or was cut off again
         return None
     cut = _cut(p, rid, e) if rec.get("kind") == "interrupted" else None
     if not cut and not at:
