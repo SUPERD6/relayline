@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import modelswaps
+from .inplace import rewrite
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -142,7 +143,7 @@ def save_hub(path: Path) -> Path:
     """Remember the hub location for this machine (never inside the repo)."""
     f = user_config_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(f'# written by `ccx init --hub`\nhub = {toml_string(str(path))}\n', encoding="utf-8")
+    rewrite(f, f'# written by `ccx init --hub`\nhub = {toml_string(str(path))}\n'.encode())
     return f
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import printed
 from .config import DEFAULT_TIERS, ROLE_DEFAULTS, Paths, _deep_merge, load_config
+from .inplace import rewrite
 from .rungs import EFFORT_NAMES, split_rung
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
@@ -223,7 +224,7 @@ def set_role(p: Paths, cwd: Path, name: str, value: str | None, *, project: bool
         raise ValueError(f"{path}: refusing to change content outside role sections")
     if value is not None or path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(result.encode("utf-8"))
+        rewrite(path, result.encode("utf-8"))
     return {"role": name, "value": value, "source": str(path),
             **_told(p, name, value, (data.get("roles") or {}).get(name), cwd, project)}
 
