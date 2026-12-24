@@ -32,7 +32,7 @@ def cmd_projects(a) -> int:
         if gone := [n for n in autonomy.hub_levels(p)[0].get("projects") or {} if n not in names]:
             out["levels_of_no_project"] = gone
             out["levels_next"] = ("a level is set for each of these names and no project here has it: when one is called "
-                                  "something else now, set its level again (`ccx autonomy set LEVEL --project NAME`) "
+                                  "something else now, set its level again (`ccx autonomy set LEVEL --project NAME`)"
                                   "; one that is gone needs nothing (这些名字设过级别，但目录里没有：改了名的要重设一次，删掉了的不用管)")
         _out(out)
         return 0

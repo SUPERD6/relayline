@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .logfile import replace
+from .logfile import replace, to_disk
 
 
 LEFT_S = 3600.0          # a `.tmp` older than this was left by a process that was killed: no write takes that long
@@ -46,8 +46,7 @@ def atomic_text(path: Path, text: str, until: float | None = None, *, cache: boo
         with tmp.open("w", encoding="utf-8", newline="") as f:
             f.write(text)
             if not cache:
-                f.flush()
-                os.fsync(f.fileno())
+                to_disk(f)
         if until is None:
             replace(tmp, path)      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
         else:
