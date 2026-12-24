@@ -81,6 +81,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "codex_subagent.write_reach": choice("codex_subagent.write_reach", "project, network or config", "project", "network",
                                          "config"),
     "security.credential_dirs": folders(),
+    "claude_subagent.stay_in_folder": on_off("claude_subagent.stay_in_folder"),
     "security.allowed_models": (
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
         {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "
