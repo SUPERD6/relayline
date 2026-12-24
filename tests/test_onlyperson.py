@@ -28,7 +28,7 @@ MAY = {
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
     "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "task resume | resume | batch | route | bench | way | stop",
+        "task resume | batch | route | bench | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "walk",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
@@ -112,6 +112,13 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
                                   "init", "undo r1", "skills install"])
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None
+
+
+@pytest.mark.parametrize("line", ["run --to codex --mode write do it", "resume r1 go on"])
+def test_a_job_that_cannot_be_undone_is_not_begun_by_a_sub_agent(repo, inside, capsys, line):
+    assert onlyperson.asked(cli.parse(line.split())) is None
+    code, out = ask(capsys, *line.split(), "--no-copy")
+    assert (code, json.loads(out)["refused"]) == (2, "only the person") and waiting.asks(paths())[0] == []
 
 
 def test_a_setting_stays_as_it_was_and_the_person_can_type_the_line(repo, inside, monkeypatch, capsys):

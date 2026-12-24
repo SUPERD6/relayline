@@ -543,6 +543,7 @@ def test_the_folder_is_gone(home, tmp_path):
 
 
 def test_no_room_for_the_copy(home):
+    home.config.write_text("[snapshots]\nno_git = true\n[run]\nmin_free_mb = 0\n", encoding="utf-8")   # that look is an earlier one
     usage = mock.Mock(free=folders.ROOM + 100)
     code, text = in_process(home, mock.patch.object(folders.shutil, "disk_usage", return_value=usage))
     assert code and not home.called.exists() and "disk is full" in text and "MB free" in text, text

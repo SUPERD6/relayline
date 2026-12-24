@@ -310,7 +310,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         nonlocal no_net, no_more
         try:
             got = run(req, p)
-        except diskroom.DiskFull as e:
+        except diskroom.NotStarted as e:
             no_more = str(e)
             return None
         if got.get("offline"):

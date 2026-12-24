@@ -1955,8 +1955,8 @@ def _absent(skipped: list[dict]) -> bool:
 
 
 def _why(e: Exception) -> str:
-    """For a receipt; what a person has to do about held git settings (#1656) is not cut off."""
-    return str(e) if isinstance(e, holds.Held) else f"{type(e).__name__}: {e}"[:300]
+    """For a receipt; what a person has to do, about held git settings (#1656) or a run that did not start, is not cut off."""
+    return str(e) if isinstance(e, (holds.Held, diskroom.NotStarted)) else f"{type(e).__name__}: {e}"[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,

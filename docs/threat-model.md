@@ -104,7 +104,7 @@ files, and clearing files or records away (`ccx/onlyperson.py`). These count too
   whether a command comes from inside a job, it holds back only the ones it would tell you of below, unless you sit at the
   terminal.
 - **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
-  `--proposal` and `--rules-ok` on `ccx run`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
+  `--proposal` and `--rules-ok` on `ccx run`, `--no-copy` on `ccx run` and `ccx resume`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
   `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`. It is told to
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.

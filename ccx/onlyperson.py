@@ -69,7 +69,8 @@ TABLE = {
     ("archive", None): (lambda a: a.apply and "delete", False),
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
-    **{x: (_yes("approved", "autonomy", "proposal", "rules_ok"), False) for x in (("run", None), ("q", "run"), ("q", "resume"))},
+    **{x: (_yes("approved", "autonomy", "proposal", "rules_ok", "no_copy"), False)      # no_copy: it cannot be undone then
+       for x in (("run", None), ("resume", None), ("q", "run"), ("q", "resume"))},
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),
     ("q", "decide"): (lambda a: "yes", False),

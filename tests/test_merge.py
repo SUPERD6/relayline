@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import diskroom, merge  # noqa: E402
+from ccx import diskroom, folders, merge  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
 from test_adapters import AdapterEnv  # noqa: E402
@@ -382,15 +382,16 @@ def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):
     assert [rid for rid, _ in fake.started] == ["R1", "R2"] and out["offline"] == "R2"
 
 
+@pytest.mark.parametrize("why", [diskroom.DiskFull, folders.NoCopy])
 @pytest.mark.parametrize("nth", [1, 2])                             # the follow-up; a piece on its own
-def test_no_space_for_a_later_run_keeps_what_is_done(monkeypatch, nth):
+def test_no_space_for_a_later_run_keeps_what_is_done(monkeypatch, nth, why):
     fake = _Fake(monkeypatch, [False] * 9, [(None, "")] * 3)
     usual, asked = fake._run, []
 
     def run(r, p):
         asked.append(r)
         if len(asked) >= nth:
-            raise diskroom.DiskFull("not started: 60 MB more must be free")
+            raise why("not started: 60 MB more must be free")
         return usual(r, p)
     monkeypatch.setattr("ccx.delegate.run", run)
     reqs = [req("a"), req("b", check="c"), req("c", check="c"), req("d")]     # d: not a word of it
