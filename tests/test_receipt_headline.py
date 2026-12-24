@@ -47,6 +47,7 @@ def tries(*rungs, **more):
 
 CHEAP = 'cheap-first dispatch: starts on claude:haiku:low, then the planned rungs'
 BUDGET = 'daily budget: claude:sonnet:low skipped, starts on codex:gpt:low'
+PAID = 'paid use past the plan: claude:sonnet:low skipped, starts on codex:gpt:low'
 OTHER = 'security.allowed_models: codex:x:high left out of the plan (codex allows: gpt)'
 OWN = 'security.allowed_models: claude:sonnet:low left out of the plan (claude allows: opus)'
 QUOTA, MIDWAY = {'quota_fallback': {'from': 'claude', 'to': 'codex'}}, {'takeover': {'from': 'claude', 'to': 'codex'}}
@@ -81,6 +82,7 @@ QUOTA, MIDWAY = {'quota_fallback': {'from': 'claude', 'to': 'codex'}}, {'takeove
      'claude:sonnet:low is not available on this account; an earlier try did not pass'),
     (tries('claude'), None),                                                            # its model is not on record
     (tries('codex gpt', rung_why={'changes': [BUDGET]}), BUDGET),
+    (tries('codex gpt', rung_why={'changes': [PAID]}), PAID),
     (tries('claude opus', rung_why={'changes': [OTHER, OWN]}), OWN),
     (tries('codex gpt', resumed_from='r0'), 'it changed in an earlier round'),
     (tries('codex gpt'), 'the reason is not on record'),

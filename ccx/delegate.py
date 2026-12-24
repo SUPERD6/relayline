@@ -880,8 +880,8 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     req.rungs_not_installed = [x["rung"] for x in gone]
     plan = [x for x in plan if x not in gone]
     if not plan:
-        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget, "
-                           f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
+        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget "
+                           f"or quota, or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
     if req.mode == "read":        # one whose read-only limit does not hold is no later rung either
@@ -934,14 +934,48 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
-        # first_plan writes into the route, which a resume shares with the run's record
-        route = {"route": dict(req.route)} if req.route is not None else {}
-        first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
+        _try_plan(req, p, cfg)
     except (ModelNotAllowed, NotInstalled):
         raise
     except ValueError as e:
         if req.before_start or req.reviewed_by and isinstance(e, NoRungLeft):
             raise
+
+
+def check_left(req: Request, p: Paths, cfg: dict, *, spends_yes: bool = False) -> None:
+    """Raise when no agent of `req` has budget or quota left to start with, going by a fresh reading. For a caller that
+    makes a folder before run(), or uses up a one-time yes (`spends_yes`): then whatever else would stop the first plan."""
+    from . import available, quotaprobe
+    from .agents import own_model
+    to = req.provider or req.to
+    quotaprobe.maybe_refresh(p, cfg, [to], (req.route or {}).get("quota"))
+    if spends_yes or daymoney.limits(cfg, to) or available.paid_hold(p, cfg, to, (own_model(to) or {}).get("model")):
+        try:
+            _try_plan(req, p, cfg)
+        except (NoRungLeft, NotInstalled):
+            raise
+        except (ValueError, OSError):          # run() refuses it itself, and keeps a record of it
+            if spends_yes:
+                raise
+        if spends_yes:
+            holds.free(req.cwd, "git")
+
+
+def note_paid(p: Paths, cfg: dict, record: dict) -> None:
+    """Say on the record when the run went, or may have gone, on for real money past a plan."""
+    from .available import paid_note
+    try:
+        if note := paid_note(p, cfg, record["attempts"]):
+            record["paid_overflow"] = note
+    except Exception:  # noqa: BLE001 — a note, never a reason to lose the result
+        pass
+
+
+def _try_plan(req: Request, p: Paths, cfg: dict) -> None:
+    """Raise what first_plan would, and change nothing."""
+    # first_plan writes into the route, which a resume shares with the run's record
+    route = {"route": dict(req.route)} if req.route is not None else {}
+    first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
 
 
 class NotInstalled(FileNotFoundError):
@@ -1051,12 +1085,35 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
+def _past_plan(p: Paths, cfg: dict, spec: dict, record: dict, later: list[dict]) -> tuple[None, dict] | None:
+    """As daymoney.start, for the next agent of the ladder whose plan is nearly used up by now and would go on for money.
+    The record says it too: a run whose check failed ends with the answer it had, one that goes on says who was passed over."""
+    from . import quotaprobe
+    from .available import paid_hold, paid_why, why_not_paid
+    if not record["attempts"] or record["attempts"][-1].get("agent") == spec["agent"] or daymoney.limits(cfg, spec["agent"]):
+        return None                             # the first one was looked at in the plan, and one paid per token has no plan
+    quota.read_again(p, spec["agent"])          # the attempts before it may have taken hours
+    quotaprobe.maybe_refresh(p, cfg, [spec["agent"]])
+    if not (why := why_not_paid(p, cfg, spec["agent"], spec["model"])):
+        return None
+    skip = next((n for n, x in enumerate(later) if x["agent"] != spec["agent"]), None)
+    if skip is None:
+        record["not_started"] = {"agent": spec["agent"], "why": why}
+    elif (held := paid_hold(p, cfg, spec["agent"], spec["model"])) and (
+            said := f"{spec['agent']} was passed over: {paid_why(held)}") not in record.setdefault("passed_over", []):
+        record["passed_over"].append(said)          # another one goes on: nothing for the lead to do
+    last = record["attempts"][-1].get("kind")
+    return None, {"why": why, "kind": last if last not in (None, "ok") else "error", "skip": skip}
+
+
 def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
     """What a run ends with that may not start its next attempt (daymoney.start). An answer that was fine stays."""
     if oc and oc.ok:
         return oc
     last = f"; the last attempt: {oc.error}" if oc and oc.error else ""
-    return Outcome(ok=False, kind=unpaid["kind"], error=f"not started: {unpaid['why']}{last}"[:400])
+    same = bool(oc) and oc.kind == unpaid["kind"]           # it says how the last attempt ended: then with its details
+    return Outcome(ok=False, kind=unpaid["kind"], error=f"not started: {unpaid['why']}{last}"[:400],
+                   stalled=same and oc.stalled, auth_problem=same and oc.auth_problem)
 
 
 def _offline_stop(oc: Outcome, record: dict, cfg: dict, cli: str | None, env: dict, *said: str) -> bool:
@@ -1524,6 +1581,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     jobcost.usual(req, cfg)
     if not told and not cont:
         jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
+    check_left(req, p, cfg)      # nor for one that has no budget or quota left
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     require_space(cfg, p, req.cwd)
     if req.before_start:
@@ -1691,8 +1749,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
-    from . import quota, quotaprobe
-    quotaprobe.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
         from .roles import effort_receipt
         req.route["role_effort_reason"] = effort_receipt(req.route)
@@ -2062,7 +2118,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kept_back = held.why
             _write_record(run_dir, record)
             break
-        day, unpaid = daymoney.start(p, cfg, to, req, record, lambda: _write_record(run_dir, record), plan[i + 1:], _spent(record))
+        day, unpaid = _past_plan(p, cfg, spec, record, plan[i + 1:]) or daymoney.start(p, cfg, to, req, record, lambda: _write_record(run_dir, record), plan[i + 1:], _spent(record))
         if (run_dir / "final.lock").exists():       # given up while it waited for that
             return _closed_by_another(p, run_id, run_dir)
         if unpaid and unpaid["skip"] is not None:   # the ladder goes on with an agent this money is not for
@@ -2419,7 +2475,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             timeout_detail = timeout_context(cli, so, run_snapshot(p, record))
         if cli == "claude" and not foreign and "rate_limit_event" in so:
             try:                       # Claude's quota windows only show up here: keep them for pacing
-                from . import quota
                 quota.save_claude(p, quota.rate_limit_events(so))
             except Exception:  # noqa: BLE001
                 pass
@@ -2549,7 +2604,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
-                from . import quota
                 evidence = quota.stop_evidence(cli, so, se, oc.error)
                 record["attempts"][-1]["quota_stop"] = evidence
                 record["quota_stop"] = {"agent": to, "resets_at": oc.retry_after, **evidence}
@@ -2912,6 +2966,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stalled"] = True
     if stop_file.exists():
         record["stop_requested"] = True
+    note_paid(p, cfg, record)
     check_passed = None
     # a write run that says done/partial but left the tree as it found it (no edit, no new file, no commit of its
     # own): measured before ccx's check runs on this attempt (the in-loop check's own measure when it ran there),

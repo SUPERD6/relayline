@@ -222,6 +222,11 @@ self_output_per_request = 100
 auto_refresh_min = 60     # stale readings: one tiny probe; 0/false disables / 超过 60 分钟刷新，0/false 关
 probe_timeout = 15        # seconds per quota probe / 单家配额探针超时秒数
 avoid_above = 0.8         # any window > 80%, or projected > 100%, sorts last / 任一窗口用量或预测超线则降序
+paid_overflow = []       # what you say of paid use past the plan, e.g. ["claude=off", "codex=2026-12-31"]: off / on = you
+                         # looked at the switch; ok or a day = it may go on for real money. Not said and not readable
+                         # counts as on, and then a window over avoid_above gets no new work without your yes
+                         # 用完套餐会不会接着扣真钱：off / on 是你看过开关；ok 或日期是你同意接着花。读不到又没说的当它开着，
+                         # 额度过了 avoid_above 就不再派给它，要接着用得你点头
 routing = "on"           # off keeps the previous routing / off 关闭配额排序
 
 # Cold-start table (#426, experimental; used only with routing.cold_start = true, shipped false). When task-routing has

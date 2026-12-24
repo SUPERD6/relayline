@@ -419,6 +419,8 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
                 w.say(f"  {r['agent']:7s} {'ok' if r['ok'] else 'FAILED'}  {r.get('model') or r.get('error', '')}")
         except (json.JSONDecodeError, KeyError):
             w.say(buf.getvalue())
+    if advanced and not w.yes:
+        ask_paid(w, agents)
     _finish(w, agents, logged_out)
     return 0
 
@@ -432,6 +434,46 @@ def _login_todo(logged_out: list[str]) -> list[str]:
     return [f"log in to {a}: {login_hint(a)}" for a in logged_out]
 
 
+def _paid_unseen(agents: list[str]) -> tuple[dict, list]:
+    """(settings, the installed tools of which nothing says whether they go on for real money past the plan)."""
+    from .available import paid_state
+    from .config import load_config
+    p = paths()
+    cfg = load_config(p)
+    states = {a: paid_state(p, cfg, a) for a in agents}
+    return cfg, [a for a, st in states.items() if st and st["source"] == "assumed" and not st["agreed"]]
+
+
+def ask_paid(w: Wizard, agents: list[str]) -> None:
+    """What ccx cannot read the person looks at once; until then it counts as on (ccx/overflow.py)."""
+    from . import overflow
+    from .agents import get
+    from .lang import say
+    from .settings import set_setting
+    cfg, unseen = _paid_unseen(agents)
+    for a in unseen:
+        word = w.text(say("setup_paid_ask", paths(), agent=get(a).display(), where=get(a).paid_where), "").strip().lower()
+        if word in ("on", "off"):
+            said = {**overflow.said(cfg), a: word}
+            set_setting(paths(), overflow.KEY, ";".join(f"{k}={v}" for k, v in said.items()))
+            cfg.setdefault("quota", {})["paid_overflow"] = [f"{k}={v}" for k, v in said.items()]
+
+
+def paid_todo(agents: list[str]) -> list[str]:
+    """The same as lines to read, for the paths that do not ask."""
+    from . import overflow
+    from .agents import get
+    from .lang import say
+    cfg, unseen = _paid_unseen(agents)
+    if not unseen:
+        return []
+    said = {**overflow.said(cfg), **dict.fromkeys(unseen, "on/off")}     # not a value: copied as it is, it is refused
+    items = ";".join(f"{k}={v}" for k, v in said.items())
+    p = paths()
+    return [say("setup_paid_look", p), *[f"  {get(a).display()}: {get(a).paid_where}" for a in unseen],
+            "  " + say("setup_paid_tell", p, command=f'ccx config set {overflow.KEY} "{items}"'), "  " + say("setup_paid_until", p)]
+
+
 def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
     """Blocking items first (a CLI not logged in: the first delegation would fail), then the first delegation."""
     todo = _login_todo(logged_out)
@@ -439,6 +481,8 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
         w.say("\nBefore your first delegation:")
         for i, t in enumerate(todo, 1):
             w.say(f"  {i}. {t}")
+    if look := paid_todo(agents):
+        w.say("\n" + "\n".join(look))
     w.say("\nYour first delegation (from a project folder containing README.md, inside Claude Code or Codex, or a terminal):")
     for line in first_lines(agents, "  "):
         w.say(line)
@@ -475,6 +519,8 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
                for a in PLUGIN_COMMANDS if a in agents and a not in _plugged() for line in plugin_manual(a)]]
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
+    for line in paid_todo(agents):
+        w.say("  " + line)
     w.say("  Then your first delegation:")
     for line in first_lines(agents, "    "):
         w.say(line)

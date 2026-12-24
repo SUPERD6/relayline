@@ -23,10 +23,12 @@ Work that is not due a review (a small change with a check that covers it) is ne
 
 **When it happens.** ccx keeps no program running for this. A command of ccx, the start of a session that has the ccx
 hooks, and an open `ccx ui` each look whether a review is owed, at most every two minutes, and then make it in the
-background. If you do none of these, nothing happens until you do. It asks no company for its quota: it goes by what is
-on record on this machine, and after a refusal it waits at least ten minutes. When this computer
-has no network or too little space, ccx stops looking for that moment and tries again later; that is no failure. One that
-fails five times for another reason (its own copy fills the disk, say) waits for you, and says so.
+background. If you do none of these, nothing happens until you do. Whether to wait it decides by what is on record on
+this machine (only Antigravity, which keeps no such record, is asked for its numbers when it may go on for money past
+its plan). Right before a review, an old reading is refreshed as before any run (`quota.auto_refresh_min`), and after a
+refusal it waits at least ten minutes. When this computer has no network or too little space, ccx stops looking for
+that moment and tries again later; that is no failure. One that fails five times for another reason (its own copy fills
+the disk, say) waits for you, and says so.
 
 ```bash
 ccx owed              # what is not reviewed yet, why, and whom it waits for

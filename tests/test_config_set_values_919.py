@@ -112,6 +112,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {v: f"quota.auto_refresh_min needs a _quota_minutes: could not convert string to float: {v!r}"
          for v in ("", "off", "no", "true", "abc")}),
     "quota.avoid_above": number("quota.avoid_above"),
+    "quota.paid_overflow": (
+        {"claude=off": ["claude=off"], " claude = ok ; codex=2026-12-31": ["claude=ok", "codex=2026-12-31"]},
+        {v: f"quota.paid_overflow needs a list of agent=on|off|ok|YYYY-MM-DD: {v!r} is not AGENT=on, AGENT=off, AGENT=ok or "
+            "AGENT=YYYY-MM-DD, with AGENT one of codex, claude, antigravity" for v in ("claude", "claude=maybe", "claude=2026-13-01", "nobody=off", "dsh=ok")}),
     "quota.probe_timeout": (
         {"15": 15.0, "0.5": 0.5, " 3 ": 3.0},
         {**{v: "quota.probe_timeout must be a finite positive number" for v in ("0", "-1", "inf", "nan")},
