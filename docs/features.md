@@ -1858,8 +1858,11 @@ other agent with its own reason. The rules:
   one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
   `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
   tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
-  in the worst case be tried by every tool you have set up. One that goes on and turns out to be logged out, or runs out of
-  time, still ends the job (#1910). Tried with fake CLIs only.
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
+- **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
+  the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
+  out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
+  where it is. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.

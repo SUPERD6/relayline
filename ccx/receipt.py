@@ -432,8 +432,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
         if record.get(key):
             out[key] = record[key]
+    from .takeover_run import logins
+    if needs := logins(record):              # also when another agent went on and did the job
+        out["needs_login"] = needs
     if record.get("auth_problem"):
-        out["hint"] = f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
+        out["hint"] = "; ".join(needs) or f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
     if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step
         m = record["max_usd"]
         out["max_usd"] = {**m, "note": "budget cap reached"}

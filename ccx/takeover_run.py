@@ -41,6 +41,24 @@ def stopped_midway(oc) -> bool:
             and oc.exit_code not in (None, 0))
 
 
+def way_on(cfg: dict, agent: str, oc) -> str | None:
+    """Who is asked to go on after `agent` ended without a result: "crash" = whom defaults.crash_fallback names (it stopped
+    midway), "quota" or "" = as after a quota stop (its service refused the login: it did no more either). None: nobody."""
+    if stopped_midway(oc):
+        return "crash" if enabled(cfg, agent) else None
+    if bool(oc) and not oc.ok and oc.kind == "auth" and not oc.result:
+        return "quota" if enabled(cfg) else ""
+    return None
+
+
+def logins(record: dict) -> list[str]:
+    """What the person has to do for each agent that had this job and looked logged out when it stopped."""
+    from .agents import NAMES, get
+    return [f"{ag} looks logged out: " + (f"log in once with {get(ag).login_hint()}" if ag in NAMES else
+                                          f"its key was refused, check the one that [providers.{ag}] names")
+            for ag in dict.fromkeys(x["agent"] for x in hands(record) if x["end"] == "auth")]
+
+
 def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) -> list[str]:
     """Programs the stopped agent (its recorded pid and start) started that still run after a short wait: then nobody
     else may edit its files. Only named, never ended (on Windows the link to the agent is evidence, not proof)."""
@@ -139,7 +157,7 @@ def without_prompt(move: dict) -> dict:
     return {k: without_prompt(v) if k == "before" and isinstance(v, dict) else v for k, v in move.items() if k != "prompt"}
 
 
-LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway"}
+LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway", "auth": "logged out"}
 
 
 def hands(record: dict) -> list[dict]:
@@ -221,7 +239,7 @@ def crowd_not_left(record: dict, why: str) -> None:
 
 
 def nobody_went_on(record: dict, note: dict) -> None:
-    """`note`: {"from", ..., "not_switched"} of an agent that stopped midway. The one that had taken over may be the one."""
+    """`note`: {"from", ..., "not_switched"} of an agent that stopped midway or was logged out. The one that had taken over may be the one."""
     if (record.get("takeover") or {}).get("to"):
         record["takeover"]["then"] = {**note, "to": None}
     else:

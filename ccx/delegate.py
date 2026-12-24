@@ -2648,12 +2648,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        if not req.ephemeral and takeover.enabled(cfg, to) and takeover.stopped_midway(oc) and not stop_file.exists():
-            # the agent's program ended without a result and no rung of its own is left: another vendor's agent
-            # goes on from the files as they are
-            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
+        wide = None if req.ephemeral or stop_file.exists() else takeover.way_on(cfg, to, oc)
+        if wide is not None:        # no result and no rung of its own left: another vendor's agent goes on from the files as they are
+            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **({"logged_out": True} if oc.kind == "auth" else {})}
             stay, left = stays, None if stays else takeover.still_running(*ended)
-            fb, listed, unfit = (None, None, {}) if left or stay else next_agent("crash")
+            fb, listed, unfit = (None, None, {}) if left or stay else next_agent(wide)
             held = look_at_git_config()     # the wait above took a while, too
             next_prompt = takeover_prompt(oc) if fb and not held else None
             if next_prompt:
@@ -2672,7 +2671,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if left:                # it may be what changed them, and may do so again after the person has looked
                     stay = f"{takeover.why_not(p, cfg, to, left=left)}; {stay}"
             not_switched = "nobody took over: " + (stay or takeover.why_not(
-                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit))
+                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit, takeover=wide))
             takeover.nobody_went_on(record, {**note, "not_switched": not_switched})
             _write_record(run_dir, record)
         break

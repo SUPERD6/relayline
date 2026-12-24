@@ -6,7 +6,8 @@ import unittest
 from unittest import mock
 
 import test_quota_moves_on as moves
-from ccx import leadview, mcp_jobs, ui
+from ccx import leadview, mcp_jobs, takeover_run, ui
+from ccx.cliparts import Outcome
 from ccx.config import Paths
 from ccx.delegate import Request, _nobody_went_on, run
 from test_ccx import FAKES
@@ -119,6 +120,38 @@ class Three(moves.Moves):
         _nobody_went_on(rec, "stopped")
         self.assertEqual(rec["quota_fallback"], {"from": "claude", "to": "codex"})
         self.assertEqual(rec["quota_no_switch"]["from"], "codex")
+
+    def test_one_that_is_logged_out_is_passed_over_and_named(self):
+        """#1910: the one asked first, or one that was to go on. Only the person can log in, so the receipt says so."""
+        out, rec = self.opus(env={"FAKE_STATUS_CLAUDE": "auth"})
+        self.assertEqual(self.went(rec), [("claude", "auth"), ("codex", "ok")])
+        self.assertEqual((out["ok"], out["takeover"]["to"], len(out["needs_login"])), (True, "codex", 1))
+        self.assertIn("claude was logged out, codex went on", out["recap"])
+        self.assertIn("claude looks logged out: log in once with `claude`, then /login", out["recap"])
+        self.assertFalse(leadview.clean({**out, "check": {"passed": True}}))
+        self.fresh()
+        out, rec = self.opus(env={**moves.OUT, "FAKE_STATUS_CODEX": "auth"})
+        self.assertEqual(self.went(rec), [("claude", "quota"), ("codex", "auth"), ("antigravity", "ok")])
+        self.assertEqual(out["went_through"], ["claude (out of quota)", "codex (logged out)", "antigravity"])
+        self.assertIn("codex looks logged out: log in once with `codex login`", out["recap"])
+
+    def test_logged_out_and_nobody_else(self):
+        self.env.pop("CCX_ANTIGRAVITY_BIN")
+        out, rec = self.opus(env={"FAKE_STATUS_CLAUDE": "auth", "FAKE_STATUS_CODEX": "auth"})
+        self.assertEqual((out["ok"], self.went(rec)), (False, [("claude", "auth"), ("codex", "auth")]))
+        self.assertEqual([x.split()[0] for x in out["needs_login"]], ["claude", "codex"])
+        self.assertIn("codex was logged out; nobody took over: ", out["recap"])
+        self.fresh()
+        out, rec = self.opus("--no-fallback", env={"FAKE_STATUS_CLAUDE": "auth"})
+        self.assertEqual(self.went(rec), [("claude", "auth")])
+        self.assertIn("--no-fallback", rec["takeover"]["not_switched"])
+
+    def test_one_that_ran_out_of_time_is_not_left(self):
+        """It may still be writing: the job stops there, as before."""
+        for kind, way in (("timeout", None), ("env", None), ("error", "crash"), ("auth", "quota")):
+            oc = Outcome(ok=False, kind=kind, exit_code=1)
+            self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": True}}, "codex", oc), way, kind)
+        self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": False}}, "codex", Outcome(ok=False, kind="auth")), "")
 
     def test_no_fallback_still_stays(self):
         out, rec = self.opus("--no-fallback")

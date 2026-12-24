@@ -33,6 +33,7 @@ mechanism; the content stays on their own machine.
      - quota or rate limit: another vendor's agent goes on, never on a weaker model than the one named for it (or standing in for that one), a resume included.
        Each has one turn, whatever stopped the one before (its quota, its program, its model at capacity), the fix round included (a resume leaves its first agent only for the first two); when all
        have had theirs or none can, `quota_no_switch` says how each ended and why nobody goes on. `went_through` names them in order;
+     - logged out (`auth`): passed over by the same rules; `needs_login` tells the person whom to log in. A time-out moves nothing;
      - between the agents `[defaults] crash_fallback` names (as shipped the two tried for real, Claude and Antigravity): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
        agent goes on from the files as they are (`takeover` in the result), picked among those that can take work now
