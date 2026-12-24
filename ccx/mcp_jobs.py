@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, diskroom, gitconfig, handdown, holds, ledger, nested, putoff, runners
+from . import check_reach, config, diskroom, gitconfig, handdown, holds, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
@@ -36,7 +36,8 @@ LIVE = 4                    # jobs of one room at the same time
 STARTING = 120              # seconds a start may take before it leaves a trace (`ccx run --bg` itself is given 90)
 DAMAGED = (*nested.UNREADABLE, KeyError, TypeError, AttributeError)             # also a record without what a record has
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
-          "stopped", "interrupted", "not started")         # of a job; docs/mcp-jobs.md says what each means. Add, never rename
+          "stopped", "interrupted", "not started", "not reviewed yet")
+# of a job; docs/mcp-jobs.md says what each means. Add at the end, never rename
 ENDED = STATES[2:10]                                        # these do not change any more
 OURS = ("user", "ccx", "ccx-review", "unknown")           # what records call the person and ccx itself
 AGAIN = "tell the person; when they have done it, send the same call again"
@@ -1238,6 +1239,8 @@ class Jobs:
             return "stopped"
         if rec.get("git_held") and rec.get("kind") == "env":       # #1656: whatever its AI said, it was not checked
             return "failed"
+        if owed.is_owed(rec) and (rec.get("result") or {}).get("status") == "done":
+            return "not reviewed yet"                      # changes by itself once somebody could review it
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
@@ -1283,7 +1286,11 @@ class Jobs:
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
+            "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
             "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
+            **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
+               {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
+            "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
@@ -1371,7 +1378,9 @@ class Jobs:
             text = self._later_edits(rec) + text if text else ""
         elif part == "check":
             check = rec.get("check") or {}
-            text = f"passed: {check.get('passed')}\n{check.get('tail') or ''}" if check else ""
+            text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
+            text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
+            text += check.get("tail") or ""
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
@@ -1460,6 +1469,15 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
+            if not running and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
+                out = self._ccx("stop", rec["run_id"], "--wait", "10")
+                gone = out.get("stopped")
+                what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
+                return self._short(a["id"], *self._record(a["id"])) | {
+                    "stop": what + (" is not known to have stopped" if out.get("status") == "stop_unknown" else
+                                    " was stopped; files may be half changed" if out.get("stopped") and out.get("followed_from") else
+                                    " had already ended" if out.get("fix_run") or gone and out.get("had_ended") else
+                                    " was stopped" if gone else " was told to stop")}
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")

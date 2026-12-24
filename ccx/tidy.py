@@ -290,12 +290,20 @@ def _recent(root: Path, now: float) -> dict[str, float]:
     return {n: ts for n, ts in got.items() if ledger._is_finite_num(ts) and now - ts < RESTORED_DAYS * 86400.0}
 
 
-def restored(root: Path) -> set[str]:
-    """Names (under `root`) brought back in the last 30 days: not put away again at once."""
+def restored(root: Path) -> tuple[set[str], str]:
+    """(names under `root` that were brought back in the last 30 days, not to be put away again at once; why that may not be
+    all of them, or ""). No name in a list is later than the list itself, so a damaged one older than that hides nothing."""
     try:
-        return set(_recent(root, time.time()))
-    except (OSError, ValueError):
-        return set()
+        now = time.time()
+        names = set(_recent(root, now))
+        bad = [f for f in tailread.damaged(_restored_file(root)) if now - f.stat().st_mtime < RESTORED_DAYS * 86400.0]
+    except OSError as e:                        # it may be a good one: nothing to remove
+        return set(), (f"the list of what was brought back lately cannot be read ({e}), so that cannot be left alone: nothing "
+                       "is put away by itself until it can be read")
+    return names, "" if not bad else (
+        f"the list of what was brought back lately was damaged ({', '.join(map(str, bad))}), so that cannot be left alone. "
+        "Nothing is put away by itself until that is 30 days ago. Once you remove what is named here it goes on, and may put "
+        "away again what you brought back")
 
 
 def bring_back(root: Path | None, runs: Path, what: str) -> dict:
@@ -329,9 +337,10 @@ def _bring_pack_back(root: Path, f: Path) -> dict:
         shown = (made.get("about") or {}).get("shown") if isinstance(made.get("about"), dict) else None
         marks = {who: hit for who, had in (shown.items() if isinstance(shown, dict) else ())
                  if isinstance(had, list) and (hit := [n for n in had if isinstance(n, str) and n in coming])}
+        # First, and all of them: were it written after, one cut off here would leave files that look old and not named.
+        tailread.save_json(_restored_file(root), {**before, **dict.fromkeys(names, now)}, tries=30)
         with project.shown_before(root, marks):
             got = packs.restore(f, root)
-        jsonfile.atomic_json(_restored_file(root), {**before, **dict.fromkeys((*got["restored"], *got["there"]), now)})
     return {"pack": str(f), **got}
 
 

@@ -45,8 +45,8 @@ def test_selfchecks_ask_for_targeted_runs_and_one_full_check_at_the_end():
 
 def test_review_fix_round_asks_for_targeted_tests_not_the_whole_check():
     import inspect
-    from ccx import delegate
-    src = inspect.getsource(delegate)
+    from ccx import delegate, fixrounds
+    src = inspect.getsource(delegate) + inspect.getsource(fixrounds)
     assert "run the checks again" not in src
     assert "re-run only the tests touching" in src and "not the whole check, ccx runs that itself" in src
 

@@ -2,7 +2,7 @@
 
 English · [中文](advanced.zh.md) · back to the [README](../README.md) · only the everyday ones: [settings](settings.md)
 
-The README and `ccx -h` show the short path: install, `ccx setup`, `ccx run`, `ccx show`, `ccx verify`. Everything else
+The README and `ccx -h` show the short path: install, `ccx setup`, `ccx run`, `ccx show`. Everything else
 is here. **Nothing was removed**: each command, option and config key below still works as before; they are only
 kept off the default path. The contents of this page come from `python ccx.py -h`, each command's `-h` and
 `config/tiers.toml` (ccx 0.8.2); when they disagree with this page, they win.
@@ -41,20 +41,18 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `doctor --self-check [AGENT]` | run Claude Code and Codex against a pretend service on this computer: options, answers, read-only limit; no login, no quota | Experimental |
 | `doctor --codex-rule` | print a rule that lets a sandboxed Codex lead run ccx outside its sandbox | Experimental (not yet checked on a real run) |
 | `run` | delegate one task to the other agent (all options below) | Measured: see [Measured](measured.md) |
+| `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
 | `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--reviewer`, `--check`, `--tier`, `--no-escalate`, `--no-fallback`, `--budget`, `--max-usd`, `--max-tokens`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file` | Shipped |
 | `stop` | stop a running delegation (its whole process tree). `--wait`. A run counts as stopped only when its process is confirmed gone; otherwise `status: stop_unknown`, exit 2, with what to check next (#1340). `--abandon`: stop tracking the run without ending its process, recorded as `abandoned` (experimental, fake CLIs only) | Shipped |
 | `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
-| `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
-| `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--workbench` opens the [workbench](workbench.md) instead, where a reply, an accept or a return is previewed, then written on a second click (experimental) | Shipped (`--workbench`: experimental) |
-| `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
-| `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--skip-session`, `--no-model`, `--max-chars`), `--unfinished` (read-only: lists every piece of work that stopped mid-task in this folder in the last 72 h), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
-| `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
 
 ### Memory and context
 
 | Command | What it is for | Label |
 |---|---|---|
+| `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
+| `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--skip-session`, `--no-model`, `--max-chars`), `--unfinished` (read-only: lists every piece of work that stopped mid-task in this folder in the last 72 h), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
 | `ctx` | per-project context file every sub-agent reads: `show`, `add`; to create it use `project init` (`ctx init` does the same and is not recommended) | Shipped |
 | `project` | the project layer (`.ccx/`): `init`, `status`, `compact` | Shipped |
 | `fresh` | hand a long conversation to a fresh one of the same tool: `--as`, `--session`, `--note`, `--no-model`, `--max-chars`, `--launch`; `--minutes`, `--b`, `--risk` only with `lead.model_by_task` | Shipped; the model-by-task part is Measured, not recommended (Unknown) |
@@ -65,6 +63,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 
 | Command | What it is for | Label |
 |---|---|---|
+| `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
 | `stats` | tokens and time per agent and tier: `--summary`, `--days` | Shipped |
 | `report` | static HTML dashboard; `--days`, `--out`, `--no-lead`, `--publish`, `--include-evals`; `--daily [DAY]` (+ `--tz`, `--quota-events`, `--quota-workspace`, `--quota-split`, `--real-use`) writes one Markdown page for a day | Shipped; a saving is shown only after `ccx trial` measured one |
 | `quota` | subscription quota by pace: `--probe`, `--refresh`, `--backfill` | Shipped (probe display); routing on the readings Experimental (fake CLIs and replayed samples only) |
@@ -101,6 +100,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `now` | show open work in this project, read-only | Experimental |
 | `held` | what ccx stopped until a person has looked, and where to look; `--ok`: you looked, it goes on (for a person in a terminal, [how far that is checked](threat-model.md#settings-a-repository-brings-itself)). `--kind`, a folder: only that; `--lang zh\|en`: the language it asks in | Shipped |
 | `walk` | go through a changed page's steps in a browser before the review, a picture of each: `set --start CMD --url ADDRESS` (for a person in a terminal), `off`, `show RUN`; nothing: how it is set here. Needs Playwright next to ccx ([walk.md](walk.md)) | Experimental, off until set |
+| `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
 
 `ccx q hold q1 --question "Keep the old parser?" --options yes,no` pauses that piece until answered.
 Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in
@@ -202,10 +202,11 @@ Defaults are the shipped values in `config/tiers.toml`.
 |---|---|---|
 | `review.mode` (`read`) | `tests`: independent task-derived tests; legacy `auto`, `on`, `off` still valid | `read`: Shipped; `tests`: Measured, not recommended (Fail: 0/15 confirmed catches; [test review](test-review.md)) |
 | `review.tests_model`, `review.tests_effort` (empty) | model and effort of the test reviewer; only with `mode = "tests"` | Measured, not recommended (as `tests`) |
+| `review.late` (`false`) | work due a review that nobody from another company can give now is "not reviewed yet" and reviewed later (`ccx owed`, [late review](late-review.md)) | Experimental (stand-in agents only) |
 | `review.contract_diag` (`false`) | offline contract diagnostic; never changes verdicts ([diag](review-contract-diag.md)) | Experimental |
 | `review.skip_when_clean` (`false`), `review.skip_max_files` (3), `review.skip_max_lines` (49) | skip an automatic review when the run is clean | Experimental (effect Unknown, [#427](features.md#experimental-skip-the-review-when-the-run-is-clean-review-skip_when_clean-off-until-measured)) |
 | `escalate.on_self_checked` (`review`) | when `--check` passed only on tests the sub-agent wrote: `review`, `rung` or `off` | Shipped. `review` is the default because in pg1 the check passed in all 18 hidden-test failures; a later pg3b replay shows review did not catch them ([Measured](measured.md)), so it is not proof the default works |
-| `check.baseline` (`off`), `check.sensitivity` (`off`) | rerun a failed check on the clean dispatch tree (`on_fail`); compare passing checks too (`warn`, `escalate`) ([check baseline](check-baseline.md)) | Experimental |
+| `check.baseline` (`off`), `check.sensitivity` (`off`) | rerun a failed check on the clean dispatch tree (`on_fail`); compare passing checks too (`warn`, `escalate`); run a passing check again without the change (`reach`) ([check baseline](check-baseline.md)) | Experimental |
 | `check.plan_commands` (`[]`) | commands a check written into a plan or by an agent may run (`ccx q add --plan`, `ccx batch`, a piece's own check in `ccx q accept`; the parts of a sub-agent's SPLIT drop any check they carry and take their parent's), separated by `;` in `ccx config set` (the whole list is replaced; compared exactly after trimming spaces; a command that holds `;` goes into `tiers.toml` by hand). `[]` = none: such a check may then only look at files: `{"file_exists": "path"}`, `{"file_contains": {"path": ..., "text": ...}}`, `{"changed_only": ["src/*"]}` (paths stay inside the folder the check runs in); a command in it is not run, the piece has no check (not verified) and `check_not_run` says why; `ccx q add --plan` warns when it is added. A `--check` you type is not limited ([threat model](threat-model.md), `ccx/plan_check.py`) | On by default (engineering check with fake CLIs; not run against a real CLI) |
 | `check.no_cwd_exe` (`false`) | Windows only: a `--check` run by cmd.exe never takes a bare program name (`git`, `ruff`) from the task directory first; use it on untrusted repos, then a program in the repo root needs `.\name` ([check shell](check-shell.md), [threat model](threat-model.md)) | Experimental (engineering check with fake programs; no measured effect; off by default; applies to the whole process tree under the check) |
 | `check.skip_new_programs` (`true`) | Windows only: a program file (`.exe`, `.com`, `.bat`, `.cmd`) that came in during the run and is named like one on PATH is not the one a `--check` finds; `false`: only labelled ([check shell](check-shell.md), [threat model](threat-model.md)) | On by default (security fix, #774; engineering check with fake programs) |

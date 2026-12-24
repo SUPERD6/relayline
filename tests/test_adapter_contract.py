@@ -33,13 +33,21 @@ WAYS = (Way("headless", "antigravity", "fake_antigravity.py", False),
         Way("acp", "antigravity", "fake_antigravity.py", True))
 
 
+def stat_of(pid: int) -> list[str]:
+    """Its state, parent and process group, and more; [] where there is no /proc or no such process."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()
+    except OSError:
+        return []
+
+
 def gone(pid: int) -> bool:
     if not runners.pid_alive(pid):
         return True
-    try:        # a killed orphan nobody has collected yet (a container without an init) is not running
-        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0] == "Z"
-    except OSError:
-        return os.name != "nt" and not runners.pid_alive(pid)
+    # Z: a killed orphan nobody has collected yet (a container without an init) is not running; X: being collected now (#1947)
+    if stat := stat_of(pid):
+        return stat[0] in ("Z", "X")
+    return os.name != "nt" and not runners.pid_alive(pid)
 
 
 class Contract:
@@ -120,9 +128,10 @@ class Contract:
         pids = [int(x) for x in self.pids.read_text(encoding="utf-8").split()]
         self.assertEqual(len(pids), 2)                       # the agent and a process it started
         end = time.monotonic() + 10
-        while time.monotonic() < end and not all(map(gone, pids)):
+        while (left := [p for p in pids if not gone(p)]) and time.monotonic() < end:
             time.sleep(0.05)
-        self.assertEqual([p for p in pids if not gone(p)], [])
+        self.assertEqual(left, [], "still running 10 s later (state, parent, process group): " + "; ".join(
+            f"{'the agent' if p == pids[0] else 'what it started'} {stat_of(p)[:3]}" for p in left))
 
     def test_5_out_of_quota_is_recognised(self):
         oc = self.go("quota")
@@ -163,6 +172,13 @@ class Contract:
 
 class TestHeadless(Contract, unittest.TestCase):
     way = WAYS[0]
+
+
+class TestGone(unittest.TestCase):
+    def test_one_that_is_being_collected_is_gone(self):
+        for state, is_gone in (("S", False), ("D", False), ("Z", True), ("X", True)):
+            with self.subTest(state), mock.patch.object(Path, "read_text", return_value=f"7 (a ) b) {state} 1 7 7"):
+                self.assertEqual(gone(os.getpid()), is_gone)
 
 
 class TestAcp(Contract, unittest.TestCase):

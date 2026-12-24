@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import test_ccx
+from _own_sleep import own_sleep
 
 FAKES = Path(__file__).resolve().parent / "fakes"
 WRITER = """import json, sys
@@ -47,7 +48,8 @@ class TestReadingWhileAFakeAppends(unittest.TestCase):
         self.env = SimpleNamespace(log=log)
 
     def calls(self, **read):
-        with mock.patch.object(Path, "read_text", **read) as self.read, mock.patch("time.sleep") as self.sleep:
+        self.sleep = mock.Mock()
+        with mock.patch.object(Path, "read_text", **read) as self.read, mock.patch("time.sleep", own_sleep(self.sleep)):
             return test_ccx.Env.calls(self.env)
 
     def test_permission_error_twice_then_the_lines(self):

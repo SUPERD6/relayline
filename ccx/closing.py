@@ -123,6 +123,15 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             out.append({"kind": "run", "id": r["run_id"], "text": "was cut off and nobody went on with it",
                         "next": f"ccx resume {r['run_id']} --brief-file FILE; or, when it does not matter any more: "
                                 f"ccx verify {r['run_id']} --dismiss"})
+        elif r["review"] == "owed":                 # (the fix of what the review finds goes on in its conversation)
+            out.append({"kind": "run", "id": r["run_id"], "text": "waits for its review (`ccx owed`)",
+                        "next": (r["by_hand"] or f"ccx owed --run {r['run_id']}") + (
+                            "; you said yes to it already: --anyway closes the project without that review" if r["judged"] else
+                            f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss")})
+        elif r["review"] == "problems":             # (a run that went on from it may have failed, or only looked)
+            out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said yes "
+                        "or no to this run since", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
+                        f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
         else:
             continue
         needs.append(r["cwd"])
@@ -177,7 +186,7 @@ def _left_over(root: Path, cwd: Path | None, got: dict, theirs: list[dict]) -> l
     out, state = [], {w["path"]: w["state"] for w in theirs}
     for w in got["worktrees"]["kept"]:
         # one that stays for its name alone: is there work in it?
-        if why := _WORK_LEFT.get(state.get(w["path"], "") if w["reason"] == "non_ccx_branch" else w["reason"]):
+        if why := _WORK_LEFT.get(state.get(w["path"], "") if w["reason"] == "non_ccx_branch" else w.get("state", w["reason"])):
             at = guardrails.as_typed(w["path"])
             out.append({"kind": "worktree", "id": w.get("branch") or w["path"], "text": f"{w['path']}: {why}",
                         "next": f"git -C {at} status" if at else f"git status  (typed in {w['path']})"})
@@ -369,7 +378,9 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     # The record of the run it was made for, whose name it has, and at that place: in a project that was moved with its
     # worktrees the records name the places they had; that some other run looked in there says nothing.
     known = {(r.run_id, tree(r)) for r in runs}
-    places += [t for t in trees if workspace.made_by_ccx(t) and (t.name, t) not in known]
+    # (where ccx puts them, as it is spelled in `trees`: another name when one of these folders is a link)
+    spots = {d for c in (*trees, workspace.canonical(root)) for d in workspace.worktree_places(c)}
+    places += [t for t in trees if (workspace.made_by_ccx(t) or not spots.isdisjoint(t.parents)) and (t.name, t) not in known]
     return frozenset(places), [], [(r, sorted(ours[tree(r)])) for r in later
                                    if tree(r) in linked and not r.open and r.piece not in unfinished]
 
@@ -431,12 +442,34 @@ def _close(root: Path, p: Paths, anyway: bool, worktrees: bool, cwd: Path | None
             "bring_back": command(root, cwd, "project reopen")}
 
 
-def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
+def _output_packed(p: Paths, rid: str) -> bool:
+    return bool(tidy._raw_packs(p.runs / rid))
+
+
+def _lost(root: Path, p: Paths, cwd: Path | None) -> str:
+    """What to say when the list of closed projects was damaged, now or before; "" when it was not."""
+    bad = tailread.damaged(_marks_file(p))
+    if not bad:
+        return ""
+    runs = sorted((r["run_id"] for r in _runs(root, p) if _output_packed(p, r["run_id"])), reverse=True)
+    said = f" (runs here with their output put away: {', '.join(runs[:20])}" + (" ...)" if runs[20:] else ")") if runs else ""
+    return (
+        f"the list of closed projects was damaged ({', '.join(map(str, bad))}). What was put away is still there: "
+        f"`{command(root, cwd, 'project prune')}` lists the packs in {tidy.folder(root)}, and the same with `--restore NAME` gives "
+        "one back, the newest first (with a run id: that run's output); `ccx archive --restore RUN_ID` gives a run's "
+        f"conversations back{said}. That list is for all your projects: remove the damaged file, so that this is not said "
+        "again, only when you have back what you want from each one you closed")
+
+
+def reopen(root: Path, p: Paths, *, anyway: bool = False, cwd: Path | None = None) -> dict:
     """What `close` put away, back where it was; worktrees are not made again. When something cannot come back the
     project stays closed, so that it can be tried again; `anyway` lists it again all the same."""
     with _lock(root):
         mark = marks(p).get(_key(root))
+        lost = _lost(root, p, cwd)
         if not mark:
+            if lost:
+                raise ValueError(f"whether {root} was closed is not known: {lost}")
             raise ValueError(f"{root} was not closed with `ccx project close`; `ccx project prune` lists its packs")
         errors: list[dict] = []
         out = {"files": _files_back(root, p, mark["since"], errors, anyway), "run_output": _output_back(p, mark["runs"], errors),
@@ -446,6 +479,7 @@ def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
             _set_mark(p, root, None)
     return {"schema": SCHEMA, "project": str(root), "mode": "reopened" if done else "partly", **out,
             **({"errors": errors[:_NAMED_MAX], "errors_total": len(errors)} if errors else {}),
+            **({"note": f"it may have been closed before that too: {lost}"} if lost else {}),
             **({} if done else {"next": "some of it did not come back, so the project still counts as closed: run it again, or "
                                         "add --anyway"})}
 
@@ -481,7 +515,7 @@ def _output_back(p: Paths, runs: list[str], errors: list[dict]) -> int:
     back = 0
     for rid in runs:
         try:
-            if not tidy._raw_packs(p.runs / rid):
+            if not _output_packed(p, rid):
                 continue                                # it was named before anything went, and then never packed
             got = tidy.bring_back(None, p.runs, rid)
         except (OSError, ValueError, oslock.Busy) as e:

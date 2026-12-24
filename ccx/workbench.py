@@ -97,7 +97,7 @@ def _totals(rec: dict) -> dict:
     return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
 
 
-def _state(rec, item, facts, now, beat, conflict, undone):
+def _state(rec, item, facts, now, beat, conflict, undone, verdict=None):
     """Status, allowed decisions. Manual receipt never implies permission to merge a branch."""
     if conflict:
         return "conflict", []
@@ -120,6 +120,8 @@ def _state(rec, item, facts, now, beat, conflict, undone):
         return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
     if facts["execution"] == "running":
         return ("running" if beat and now - beat < viewdata.STALE_MIN * 60 else "stale"), []
+    if facts["decision"] == "accepted" and needsyou.late_issues(rec, verdict):
+        return "rework", []  # accepted before anybody reviewed it, and the review that came later found problems
     if facts["decision"] == "accepted" and queue.awaiting_merge(item):
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
@@ -142,7 +144,7 @@ def _state(rec, item, facts, now, beat, conflict, undone):
         return "unverified", ["reject"] if item.get("worktree") else ["accept", "reject"]
     if item and (item.get("status") != "done" or item.get("worktree") and not item.get("merged")):
         return "blocked", ["reject"]  # do not release a dependency whose files are still on a branch
-    if facts["check"] != "passed":
+    if facts["check"] != "passed" or facts["review"] == "owed":
         return "unverified", ["accept", "reject"]
     return "review", ["accept", "reject"]
 
@@ -198,7 +200,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
             owner_alive = runners.ccx_alive(rec)
         activity = _recent_activity(rd, run_dir, rec)
     live = max(beat or 0, stamp or 0) if owner_alive is not False else 0
-    status, actions = _state(rec, item, facts, now, live, conflict, undone)
+    status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict)
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
