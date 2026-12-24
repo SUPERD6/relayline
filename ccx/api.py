@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import apispec, viewdata
 from .apidoes import Does
-from .apiread import Caller, Reads, Refused, Shared, nowhere
+from .apiread import Caller, Reads, Refused, Seen, Shared
 from .lang import LANGS, current, say
 
 __all__ = ["Api", "At", "Caller", "broke"]
@@ -93,7 +93,10 @@ class Api:
             answer["error"] = {"code": exc.code, "say": str(exc), **({"next": exc.then} if exc.then else {})}
         except sqlite3.DatabaseError as exc:
             answer |= broke(name, exc, self.p, lang)
-            answer["error"]["say"] = say("api_store", self.p, lang=lang, file="state/api.db")
+            if Seen(self.p).damaged():                     # not when it is another file of ccx's, or somebody writes to it
+                answer["error"]["say"] = say("api_store", self.p, lang=lang, file="state/api.db")
+            elif "locked" in str(exc) and "busy" in rule["errors"]:
+                answer["error"] = {"code": "busy", "say": say("api_yes_acting", self.p, lang=lang)}
         except Exception as exc:  # noqa: BLE001 — a page or an AI gets an answer, not a broken connection
             answer |= broke(name, exc, self.p, lang)
         return answer
@@ -118,5 +121,4 @@ class Api:
         if name not in LOOKS and viewdata.is_demo(self.p):
             raise Refused("cannot", say("api_only_made_up", self.p, lang=lang))
         with self._desk() as desk:
-            data = desk.calls[name]({**args, "lang": lang or current(self.p)}, caller)      # looked up once, not for each sentence
-            return nowhere(data, [*sorted(desk.reads.roots, key=lambda r: -len(str(r))), self.p.hub, Path.home()]) if caller.far else data
+            return desk.calls[name]({**args, "lang": lang or current(self.p)}, caller)      # looked up once, not for each sentence

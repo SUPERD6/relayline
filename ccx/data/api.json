@@ -329,7 +329,7 @@
    "fields": {
     "id": {"type": "id", "en": "Stays the same while the folder does", "zh": "文件夹不变它就不变"},
     "name": {"type": "text", "en": "Short name", "zh": "名字"},
-    "folder": {"type": "text", "optional": true, "en": "Its folder; never to a caller from another computer", "zh": "文件夹；从别的电脑、手机来问的不给"},
+    "folder": {"type": "text", "optional": true, "en": "Its folder on this computer", "zh": "它在这台电脑上的文件夹"},
     "last_at": {"type": "time", "optional": true, "en": "Last time something happened in it", "zh": "最近一次有动静"},
     "git": {"type": "flag", "optional": true, "en": "Is it a Git repository", "zh": "是不是 Git 仓库"},
     "open": {"type": "number", "optional": true, "en": "Jobs not over", "zh": "没结束的活有几件"}
@@ -679,7 +679,7 @@
     "reviewer_said": {"type": "text", "optional": true, "en": "What the reviewer says", "zh": "审的人怎么说"},
     "views": {"type": "list:view", "en": "What other AIs said to it", "zh": "别的 AI 的看法", "optional": true},
     "steps": {"type": "list:event", "en": "What happened, oldest first", "zh": "经过，按时间", "optional": true},
-    "folder": {"type": "text", "optional": true, "en": "The copy it worked in; never to a caller from another computer", "zh": "它干活用的副本；从别的电脑、手机来问的不给"},
+    "folder": {"type": "text", "optional": true, "en": "The copy it worked in", "zh": "它干活用的副本"},
     "sessions": {"type": "list:session", "en": "Its conversations, the last one first", "zh": "它干活的那几段对话，最近的在前", "optional": true}
    }
   },

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -266,6 +267,36 @@ class TestAccept(Writes):
         self.assertEqual((out["in_folder"], (self.work / "b.py").exists()), ("no", False))
         self.no("changed", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
 
+    def cut(self, name, **args):
+        with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.api.call(name, args, ME)
+
+    def test_taken_again_after_an_undo_was_cut_off(self):
+        row = self.copied("b.py=y = 2")
+        self.cut("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
+        half = self.ask("job", id=row["id"])["job"]
+        self.cut("confirm", token=self.ask("undo", job=row["id"], seen=half["rev"], request_id="2")["done"]["confirm"]["token"])
+        self.assertFalse((self.work / "b.py").exists())
+        self.no("changed", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")          # the undo was the newer word
+        self.assertFalse((self.work / "b.py").exists())
+        half = self.ask("job", id=row["id"])["job"]
+        got = self.ask("accept", job=row["id"], seen=half["rev"], ok=True, request_id="3")["done"]["job"]
+        self.assertEqual((got["in_folder"], (self.work / "b.py").exists()), ("yes", True))
+
+    def test_what_was_saved_after_it_was_cut_off_stays(self):
+        row = self.copied("a.py=x = 1;b.py=y = 2")
+        self.cut("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
+        (self.work / "a.py").write_text("mine", encoding="utf-8")
+        done = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
+        self.assertEqual((done["job"]["in_folder"], (self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("yes", "mine", "y = 2"))
+        self.assertIn("a.py", done["say"])
+
+    def test_an_error_before_anything_moved_leaves_nothing_half_done(self):
+        row = self.copied("b.py=y = 2")
+        with mock.patch.object(filemoves, "_swap", side_effect=PermissionError(13, "Permission denied")):
+            self.no("cannot", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
+        self.assertEqual(self.ask("job", id=row["id"])["job"]["in_folder"], "no")
+
     def test_what_is_in_but_not_on_record_is_unsure(self):
         row = self.copied("b.py=y = 2")
         full = OSError(28, "No space left on device")
@@ -382,6 +413,31 @@ class TestUndo(Writes):
         self.assertEqual((now["undone"], "bring_back" in now["can"]), (True, False))
         self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id="b2")
         self.assertFalse((self.work / "new.py").exists())
+
+    def test_two_yeses_at_once_undo_once(self):
+        row = self.copied("b.py=y = 2")
+        row = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]["job"]
+        token, real, moves, said = self.ask("undo", job=row["id"], seen=row["rev"], request_id="2")["done"]["confirm"]["token"], filemoves.move_taken, [], []
+
+        def slowly(*args):
+            moves.append(1)
+            time.sleep(1)
+            return real(*args)
+        with mock.patch.object(filemoves, "move_taken", slowly):
+            both = [threading.Thread(target=lambda: said.append(self.ask("confirm", token=token)["done"]["did"])) for _ in range(2)]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join()
+        self.assertEqual((moves, said), ([1], [True, True]))
+
+    def test_brought_back_but_not_on_record(self):
+        row = self.made("a.py=x = 1")
+        done = self.undone(row)[1]()
+        with mock.patch.object(filemoves.ledger, "append_event", side_effect=OSError(28, "No space left")):
+            self.no("unsure", "undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
+        self.assertTrue(self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["did"])
+        self.assertEqual((self.work / "a.py").read_text(), "x = 1")
 
     def test_killed_between_the_undo_and_its_note(self):
         row = self.made("a.py=x = 1")

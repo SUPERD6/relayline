@@ -169,7 +169,7 @@ class Facts:
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
             self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"] or self.cut_off
-            self.undo = {"undone": self.copy["moved"]} if out else {}
+            self.undo = kept({"undone": self.copy["moved"], "undo_left": {"theirs": self.copy["left"]} if self.copy.get("left") else None}) if out else {}
         if self.state == "done" and self.proof != "checked":
             self.state = "said_done"
 
@@ -338,6 +338,8 @@ class Facts:
                     unknown += 1
                 elif ledger._is_finite_num(a.get("ae_usd")):
                     usd, priced = usd + a["ae_usd"], True
+                elif a.get("ae_usd") is not None:          # no number: it cost something
+                    unknown += 1
             review = _dict(rec.get("review"))
             if ledger._is_finite_num(review.get("usd")):
                 usd, priced = usd + review["usd"], True

@@ -181,6 +181,10 @@ class Does:
             raise Refused("bad_request", "give exactly one of job, project, all")
         if caller.kind == "ai" and a.get("all"):
             raise Refused("not_allowed", self._say("not_yours", a))
+        with self.reads.seen.hurry():
+            return self._stop(a, caller)
+
+    def _stop(self, a: dict, caller: Caller) -> dict:
         def note(kept):
             with contextlib.suppress(sqlite3.Error):       # a stop waits for no record of it
                 self._note(a, caller, kept=kept)
@@ -268,6 +272,8 @@ class Does:
         out = self._done(f.job.id, caller, a, key, **words)
         if ok and f.proof == "not_reviewed":
             out["done"]["say"] += self._say("taken_unreviewed", a)
+        if key == "taken_in" and (left := filemoves.taken(self.p, f.work).get("left")):
+            out["done"]["say"] += self._say("left_yours", a, files=line(", ".join(left), 400))
         return out
 
     def _decide(self, a: dict, caller: Caller, begun: dict | None) -> tuple[Facts, str, dict]:
@@ -275,7 +281,7 @@ class Does:
         ok = a["ok"]
         f, row = self.reads._one(a["job"], caller, a.get("lang"))
         # what that try did itself is no news: its files are there, or its word is. Another word given since is
-        its_own = begun and f.rec["run_id"] == begun["run"] and (f.cut_off or f.landed and not begun["landed"] or f.verdict)
+        its_own = begun and f.rec["run_id"] == begun["run"] and (f.copy.get("to") or f.landed and not begun["landed"] or f.verdict)
         if row["rev"] != a["seen"] and not (its_own and (f.taken == begun["taken"] or (f.verdict or {}).get("ok") is ok)):
             raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         self._over(f, a)
@@ -288,7 +294,7 @@ class Does:
             self._note(a, caller, kept={"run": rec["run_id"], "landed": f.landed, "taken": f.taken})
         if ok:
             key = "taken_read" if f.work.get("mode") != "write" else "taken_here"
-            if f.waits or begun and f.apart:
+            if f.waits or f.cut_off or begun and f.apart:
                 key, words = "taken_in", {"n": self._bring_in(f, a, caller), "where": f.job.root.name}
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
@@ -443,7 +449,7 @@ class Does:
         def same(plan):
             if {k: plan.get(k) or [] for k in UNDO_LISTS} != shown["plan"]:
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
-        if begun and f.cut_off and f.work["run_id"] == shown["run"]:
+        if begun and f.copy.get("to") is False and f.work["run_id"] == shown["run"]:
             with self._moving(a):
                 filemoves.move_taken(self.p, f.work, False)
             return
@@ -470,8 +476,12 @@ class Does:
         with self._alone(self.reads._one(a["job"], caller, a.get("lang"))[0].job.id, a):
             _, begun = self._before("undo", a, caller)
             f, row = self.reads._one(a["job"], caller, a.get("lang"))
-            goes_on = begun and begun["run"] == f.work["run_id"] and f.cut_off
+            mine = begun and begun["run"] == f.work["run_id"]
+            goes_on = mine and f.copy.get("to")
             if "undone" not in f.undo and not goes_on:
+                if mine and not f.cut_off:                 # the files came back, and only noting that had failed
+                    self._note(a, caller, job=f.job.id)
+                    return self._done(f.job.id, caller, a, "back_before")
                 raise Refused("cannot", self._say("not_undone", a))
             if row["rev"] != a["seen"] and not goes_on:
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))

@@ -201,7 +201,8 @@ def _put_back(top: Path, moves: list[tuple]) -> list[str]:
 
 def taken(p, rec: dict) -> dict:
     """{ts, files, names, tree, in, to} of what a job's round left in its copy and was brought into the project. `in`: it is
-    there; `to` is only there while files are moved, or when that was cut off; `moved`: when it was taken out or in again."""
+    there; `to` is only there while files are moved, or when that was cut off; `moved`: when it was taken out or in again;
+    `left`: files the person had saved meanwhile, which stayed as they were."""
     return _json(p.runs / str(rec["run_id"]) / TAKEN)
 
 
@@ -211,10 +212,14 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool) -> None:
     moves = [(n, *((was, d / WAS / str(i)), (now, d / NOW / str(i)))[0 if into else 1],
               *((was, d / WAS / str(i)), (now, d / NOW / str(i)))[1 if into else 0]) for i, (n, was, now) in enumerate(state["items"])]
     before = (d / TAKEN).exists()
+    left = []
+    if "to" in state:                                      # cut off before: what the person saved since is theirs, and the rest is finished
+        left = [n for n, was, _, to, _ in moves if (_print(top / n) or None) not in (was, to)]
+        moves = [m for m in moves if m[0] not in left]
     atomic_json(d / TAKEN, {**state, "to": into}, ascii=True)
     try:
         _swap(top, moves)
-    except Cannot:
+    except (Cannot, OSError):                              # an OSError here is one from before any file was moved
         with contextlib.suppress(OSError):
             if before:
                 atomic_json(d / TAKEN, state, ascii=True)
@@ -222,7 +227,7 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool) -> None:
                 (d / TAKEN).unlink()
         raise
     with _afterwards():
-        atomic_json(d / TAKEN, {**{k: v for k, v in state.items() if k != "to"}, "in": into,
+        atomic_json(d / TAKEN, {**{k: v for k, v in state.items() if k not in ("to", "left")}, "in": into, **({"left": left} if left else {}),
                                 **({"moved": time.time()} if "moved" in state or not into else {})}, ascii=True)
 
 

@@ -163,7 +163,10 @@ def _imports():
     for f in (ROOT / "ccx").rglob("*.py"):
         me = f.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
         found = out.setdefault(me.removeprefix("ccx.").removesuffix(".__init__"), set())
-        for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        names = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+                 if a.name in ("ccx.api", "api")}          # what ccx/api.py is called there
+        for n in ast.walk(tree):
             if isinstance(n, ast.Import):
                 found |= {a.name.removeprefix("ccx.") for a in n.names}
             elif isinstance(n, ast.ImportFrom):
@@ -172,8 +175,8 @@ def _imports():
                 mod = ".".join(x for x in at if x) if n.level or (n.module or "").split(".")[0] == "ccx" else n.module
                 found |= {mod} | {f"{mod}.{a.name}".lstrip(".") for a in n.names}
             elif isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(r"(ccx)?\.+\w+", n.value):
-                found.add(n.value.removeprefix("ccx").lstrip("."))            # importlib.import_module("ccx.x")
-            elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "api":
+                found |= {n.value.removeprefix("ccx").lstrip("."), "a module by its name"}                    # importlib.import_module("ccx.x")
+            elif isinstance(n, ast.Attribute) and ast.unparse(n.value) in names:
                 found.add(f"api.{n.attr}")
     return out
 
@@ -186,7 +189,7 @@ def test_there_is_one_way_in():
         if me != "api" and me not in rule["behind"]:
             assert found & set(rule["behind"]) == set(), f"{me} goes past ccx/api.py"
     for me, also in rule["front"].items():
-        past = {x for x in imports[me] if x in imports and x not in ("", "commands")} - {"api", *also}
+        past = {x for x in imports[me] if (x in imports or " " in x) and x not in ("", "commands")} - {"api", *also}
         assert "api" in imports[me] and not past, f"{me} goes past ccx/api.py: {past}"
     known = {"api", *rule["behind"], *rule["front"], *rule["hands_over"]}
     assert {me for me, found in imports.items() if "api" in found} <= known, "a new module that uses the interface goes into `front`"
@@ -210,15 +213,15 @@ def test_a_page_asks_nothing_else():
 
 
 def past(text):
-    """What a page asks of its server beside the interface."""
-    asked = set(re.findall(r"\bapi/([a-z0-9_-]*)", text)) - {"v1", "alive"}
-    return asked | set(re.findall(r"""api["'`]|api/v1/[^"'`]*\.\.""", text))
+    """What a page asks beside the interface: it may ask with a text that begins with one of these two, and in no other way."""
+    asks = re.findall(r"(?:\bfetch|\bEventSource|\bWebSocket|\bsendBeacon|\.open)\s*\(\s*([^)]*)", text)
+    return {x for x in asks if not re.match(r"""["'`]/api/(v1/|alive\b)""", x)} | set(re.findall(r"XMLHttpRequest|\.\./", text))
 
 
 def test_the_guard_sees_a_page_that_goes_past():
     assert past('fetch("/api/v1/look"); fetch(`/api/alive?hidden=1`)') == set()
-    assert past('fetch("/api/overview"); get(base + "/api/" + name)') == {"overview", ""}
-    for text in ('fetch("api/overview")', 'fetch("/api" + "/overview")', 'fetch("/api/v1/../overview")'):
+    for text in ('fetch("/api/overview")', 'fetch("api/overview")', 'fetch("/api" + "/overview")', 'fetch("/api/v1/../overview")', 'fetch(at + "x")',
+                 'fetch("/api/v1" + "/../runs")', 'fetch("/settings")', 'new EventSource("/events")', 'fetch("https://example.invalid")'):
         assert past(text), text
 
 
@@ -228,7 +231,10 @@ def test_the_guard_sees_every_way_to_write_it(tmp_path, monkeypatch):
     for n, line in enumerate(ways):
         (tmp_path / "ccx" / "commands" / f"x{n}.py").write_text(line + "\n", encoding="utf-8")
     (tmp_path / "ccx" / "commands" / "y.py").write_text("from .api import cmd_api\nfrom .. import api\napi.apiread\n", encoding="utf-8")
+    for n, line in enumerate(("from .. import api as it\nit.Reads", "import ccx.api as it\nit.Reads", "import ccx.api\nccx.api.Reads")):
+        (tmp_path / "ccx" / "commands" / f"z{n}.py").write_text(line + "\n", encoding="utf-8")
     monkeypatch.setitem(globals(), "ROOT", tmp_path)
     found = _imports()
     assert all("apiread" in found[f"commands.x{n}"] for n in range(len(ways))), found
     assert {"commands.api", "api", "api.apiread"} <= found["commands.y"]
+    assert all("api.Reads" in found[f"commands.z{n}"] for n in range(3)), found

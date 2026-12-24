@@ -134,6 +134,14 @@ class TestPlan(Calls):
         self.assertEqual(then(model, "do:claude:opus")[1]["by"]["model"], "opus")
         self.assertEqual(then(model, "as_typed")[1]["by"]["model"], "opuss")
         self.no("bad_request", "plan", wish={"task": task, "to": {"agent": "codex"}, "not_these": ["codex"]})
+        self.no("bad_request", "plan", wish={"task": task, "reviewer": {"agent": "codex"}, "not_these": ["codex"]})
+        both = {**model, "reviewer": {"agent": "claude"}}  # two questions, one after the other
+        wish = then(both, "review:codex")[0]
+        plan = self.ask("plan", wish=wish, picked="as_typed")["plan"]
+        self.assertEqual((plan["by"]["model"], plan["reviewer"]["agent"]), ("opuss", "codex"))
+        for who in ("codex", "claude"):                    # nobody is named to do it: not the one that is to review it
+            plan = self.ask("plan", wish={"task": task, "reviewer": {"agent": who}})["plan"]
+            self.assertNotEqual((plan["by"]["agent"], plan["reviewer"]["agent"]), (who, who))
 
     def test_which_project(self):
         other = Path(self.tmp.name) / "other"

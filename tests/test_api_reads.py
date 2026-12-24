@@ -1,10 +1,13 @@
 """The calls of the one interface that only ask (ccx/api.py): real jobs by fake AIs, and made-up records for what is hard to
 bring about. Every answer is held against ccx/data/api.json. No model call."""
+import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -290,11 +293,6 @@ class TestReads(AdapterEnv):
         with self.assertRaises(ValueError):
             Caller("ai")
 
-    def test_folders_stay_on_this_computer(self):
-        self.record()
-        self.assertEqual(self.ask("look")["projects"][0]["folder"], str(self.work.resolve()))
-        self.assertNotIn(str(self.work), json.dumps(self.ask("look", caller=Caller("person", far=True))["projects"]))
-
     def test_keys_are_blacked_out(self):
         key = "sk-ant-api03-" + "a1B2" * 12
         rid = self.record(label=f"use {key}", error=f"token={key}", ok=False, kind="error", result={"status": "failed", "summary": f"said {key}"},
@@ -376,19 +374,22 @@ class TestReads(AdapterEnv):
 
     def test_what_is_half_there_is_said_to_be_unread(self):
         self.record()
+        upto = self.ask("look")["upto"]
         now, store, journal = time.time(), projects.store(self.p), queue.journal(self.work.resolve())
         for file, text, part in (
                 (self.p.ledger, '{"ts": %f, "run_id": "x", "ae_by_agent": {"codex": 5\n' % now, "spend"),
                 (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": "five"}}\n' % now, "spend"),
                 (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": NaN}}\n' % now, "spend"),
                 (journal, '{"broken": \n', "needs"), (journal, None, "needs"),
-                *((store, x, "projects") for x in ('{"projects": [', "[]", '{"projects": 5}'))):
+                (self.p.ledger, '{"ae_by_agent": {"codex": 5}}\n', "spend"), (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": -5}}\n' % now, "spend"),
+                *((store, x, "projects") for x in ('{"projects": [', "[]", '{"projects": 5}', '{"projects": [5]}'))):
             with self.subTest(file=file.name, text=text):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 before = file.read_bytes() if file.exists() else None
                 file.unlink(missing_ok=True)
                 file.mkdir() if text is None else file.write_text(text, encoding="utf-8")
                 it = Api(self.p)
+                self.assertIn(part, self.ask("changes", since=upto, api=self.api)["again"])        # who only asks for news hears of it
                 for _ in range(2):                         # a second look does not take it for read
                     got = self.ask("look", api=it)
                     self.assertEqual((got.get("unread"), len(got["jobs"])), ([part], 1))
@@ -398,16 +399,23 @@ class TestReads(AdapterEnv):
                 file.rmdir() if text is None else file.unlink()
                 if before is not None:
                     file.write_bytes(before)
+                upto = self.ask("look")["upto"]
+
+    def test_an_amount_that_is_no_number_is_not_nothing(self):
+        rid = self.record(attempts=[{"agent": "codex", "rung": "codex:gpt-x:low", "ae_usd": "x"}])
+        self.assertEqual(self.row(rid)["spent"], {"unpriced": 1})
 
     def test_a_record_that_breaks_is_not_shown_as_it_was(self):
         good, bad = self.record(), self.record()
-        self.ask("look")
+        upto = self.ask("look")["upto"]
         (self.p.runs / bad / "run.json").write_text('{"state": "runn', encoding="utf-8")
         got = self.ask("look")
         self.assertEqual({j["id"]: j["state"] for j in got["jobs"]}, {good: "said_done", bad: "unreadable"})
         for caller, more in ((Caller("ai", "claude", self.work), {}), (ME, {"project": viewdata._pid(self.work)})):
             mine = self.ask("look", caller=caller, **more)
             self.assertEqual(([j["id"] for j in mine["jobs"]], mine["unread"]), ([good], ["jobs"]))     # whose it is nobody can tell
+            news = self.ask("changes", caller=caller, since=upto, **more)
+            self.assertEqual((news["jobs"], "jobs" in news["again"]), ([], True))
 
     def test_settings_that_make_no_sense(self):
         self.record()
@@ -417,17 +425,6 @@ class TestReads(AdapterEnv):
             with self.subTest(text=text):
                 file.write_text(text, encoding="utf-8")
                 self.assertEqual(len(self.ask("look", api=Api(self.p))["jobs"]), 1)
-
-    def test_somebody_far_away_sees_no_folder_of_this_computer(self):
-        deep = f"{self.work}/x"
-        refused = self.record(kind="refused", ok=False, result=None, error=f"look at {deep}", for_the_person=f"open {deep}/settings.json")
-        failed = self.record(ok=False, kind="error", error=f"cannot open {deep}", check={"cmd": f"{self.work}/run.sh", "passed": False, "exit": 1})
-        far = Caller("person", far=True)
-        for rid in (refused, failed):
-            self.assertIn(str(self.work), json.dumps(self.ask("job", id=rid)))
-            told = json.dumps([self.ask("job", caller=far, id=rid), self.ask("look", caller=far)])
-            self.assertNotIn(str(self.work), told)
-            self.assertNotIn(str(self.p.hub), told)
 
     def test_many_who_wait_look_once(self):
         self.record()
@@ -443,7 +440,37 @@ class TestReads(AdapterEnv):
                 t.start()
             for t in waits:
                 t.join()
-        self.assertLessEqual(len(looks), 5 + 6)            # one look each, then one for all of them every 1.5 s; else 20 and more
+        self.assertLessEqual(len(looks), 5 + 5)            # one look each, then one for all of them every 1.5 s; else 20 and more
+
+    def test_news_that_somebody_else_saw_first(self):
+        """The one who waits passes over its own look then, not the news."""
+        self.record()
+        upto, got = self.ask("look")["upto"], []
+        waits = threading.Thread(target=lambda: got.append((self.ask("changes", {"since": upto, "wait": 20}), time.monotonic())))
+        waits.start()
+        time.sleep(0.7)
+        rid, began = self.record(), time.monotonic()
+        self.ask("look")                                   # notes it
+        waits.join()
+        self.assertEqual([j["id"] for j in got[0][0]["jobs"]], [rid])
+        self.assertLess(got[0][1] - began, 4)
+
+    def test_two_at_once_read_with_two_of_them(self):
+        """What one has read half is never in the answer of the other."""
+        self.record()
+        real, at, inside = apiread.Reads._now, [], threading.Barrier(2, timeout=20)
+
+        def now(reads, *args, **more):
+            at.append(reads)
+            inside.wait()                                  # both are in the middle of it
+            return real(reads, *args, **more)
+        with mock.patch.object(apiread.Reads, "_now", now):
+            both = [threading.Thread(target=self.ask, args=("look",)) for _ in range(2)]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join()
+        self.assertEqual(len({id(x) for x in at}), 2)
 
     def test_a_quota_that_moved_is_one_piece_of_news(self):
         self.record()
@@ -453,15 +480,34 @@ class TestReads(AdapterEnv):
             r = json.loads(json.dumps(real(*a, **k), default=str))
             r["agents"][0]["quota"] = [{"window": "5h", "used": used[0], "resets_at": 1900000000, "at": 1798000000, "old": False}]
             return r
+        shared = apiread.Shared()
+        two = [(apiread.Reads(self.p, shared=shared), x) for x in ("en", "zh")]
         with mock.patch.object(available, "survey", survey):
-            upto = {x: self.ask("look", lang=x)["upto"] for x in ("en", "zh")}
-            used[0], self.api.shared.agents["at"] = 0.6, -1e9
+            upto = [r._now(x)["upto"] for r, x in two]
+            used[0], shared.agents["at"] = 0.6, -1e9
+            told = []
             for _ in range(4):
-                for x, news in upto.items():
-                    got = self.ask("changes", {"since": news}, lang=x)
-                    upto[x], used = got["upto"], [*used, "agents" in got["again"]]
-        self.assertLessEqual(sum(used[1:]), 3)
-        self.assertEqual(used[-2:], [False, False])
+                for n, (r, x) in enumerate(two):
+                    got = r._now(x, since=upto[n])
+                    upto[n] = got["upto"]
+                    told.append(any(k == "agents" for _, k, _ in got["news"]))
+        self.assertEqual(told, [True, True] + [False] * 6)
+
+    def test_two_languages_read_the_same_quota(self):
+        """One that has just been read is not older news for whoever asks in another language."""
+        self.record()
+        real, used, shared = available.survey, [0.5], apiread.Shared()
+
+        def survey(*a, **k):
+            r = json.loads(json.dumps(real(*a, **k), default=str))
+            r["agents"][0]["quota"] = [{"window": "5h", "used": used[0], "resets_at": 1900000000, "at": 1798000000, "old": False}]
+            used[0] += 0.01                                # every reading is another
+            return r
+        first, second = apiread.Reads(self.p, shared=shared), apiread.Reads(self.p, shared=shared)
+        with mock.patch.object(available, "survey", survey):
+            upto = first._now("en")["upto"]
+            second._now("en")
+            self.assertEqual(first._now("en", since=upto)["news"], [])
 
     def test_without_its_own_file_it_still_shows_and_stops(self):
         rid = self.record()
@@ -473,6 +519,17 @@ class TestReads(AdapterEnv):
         self.assertEqual(([j["id"] for j in got["jobs"]], got["unread"]), ([rid], ["jobs"]))
         self.assertEqual(self.ask("stop", {"all": True, "request_id": "1"})["failed"], [])
         self.assertIn("state/api.db", self.no("unreadable", "start", {"plan": "x", "request_id": "2"}))
+
+    def test_a_file_in_use_is_not_called_damaged(self):
+        self.record()
+        self.ask("look")
+        with closing(sqlite3.connect(self.p.state / "api.db", isolation_level=None)) as db, mock.patch.object(apiread.Seen, "hurry", contextlib.nullcontext):
+            db.execute("BEGIN EXCLUSIVE")
+            for desk in self.api.free:
+                desk.reads.seen.patience = 0.2
+            self.assertNotIn("api.db", self.no("busy", "start", {"plan": "x", "request_id": "2"}))
+        with mock.patch.object(self.api.free[0].reads, "_now", side_effect=sqlite3.DatabaseError("file is not a database")):       # another file of ccx's
+            self.assertNotIn("api.db", self.no("unreadable", "look", {}))
 
     def test_an_ai_in_a_folder_of_its_project(self):
         rid = self.record()

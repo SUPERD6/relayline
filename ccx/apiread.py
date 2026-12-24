@@ -3,6 +3,7 @@ and nothing is written to a job's record, but that a job whose ccx process died 
 The one thing kept is which version of each row was last seen (state/api.db), so that `changes` can say what is new whoever asks."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -49,11 +50,28 @@ class Seen:
     for all callers, so none of them has to remember anything but its `upto`."""
 
     def __init__(self, p):
-        self.file = p.state / "api.db"
+        self.file, self.patience = p.state / "api.db", 10.0          # seconds, when another process writes to it
+
+    @contextlib.contextmanager
+    def hurry(self):
+        self.patience = 0.5
+        try:
+            yield
+        finally:
+            self.patience = 10.0
+
+    def damaged(self) -> bool:
+        try:
+            with closing(sqlite3.connect(self.file, timeout=1)) as db:
+                return db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok"
+        except sqlite3.OperationalError:                   # somebody writes to it, or it cannot be opened
+            return False
+        except sqlite3.DatabaseError:
+            return True
 
     def _db(self):
         self.file.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.file, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self.file, timeout=self.patience, isolation_level=None)
         db.execute("CREATE TABLE IF NOT EXISTS store (id TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS went_on (run TEXT PRIMARY KEY, after TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS came (job TEXT, call TEXT, at REAL, came TEXT)")
@@ -122,10 +140,10 @@ class Caller:
     """Who asks, told from the connection and never from an argument. kind: `person` (at the page of this computer), `line`
     (the command line, where an AI can type too) or `ai`, which sees its own project and may do less."""
 
-    def __init__(self, kind: str, name: str | None = None, project: Path | None = None, far: bool = False):
+    def __init__(self, kind: str, name: str | None = None, project: Path | None = None):
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
-        self.kind, self.name, self.far = kind, name, far
+        self.kind, self.name = kind, name
         self.project = viewdata._pid(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:
@@ -135,19 +153,6 @@ class Caller:
         if asked and asked != self.project:
             raise Refused("not_allowed", say("api_other_project", lang=lang))
         return self.project
-
-
-def nowhere(x, roots: list[Path]):
-    """The answer without where its folders are, for a caller at another computer."""
-    if isinstance(x, dict):
-        return {k: nowhere(v, roots) for k, v in x.items()}
-    if isinstance(x, list):
-        return [nowhere(v, roots) for v in x]
-    if isinstance(x, str):
-        for root in roots:
-            for at in {str(root), root.as_posix()}:
-                x = x.replace(at + "/", "").replace(at + "\\", "").replace(at, root.name)
-    return x
 
 
 class Shared:
@@ -166,7 +171,6 @@ class Reads:
         self.unread: set[str] = set()                      # the parts of the last answer that hold something ccx could not read
         self.p, self.rd, self.seen, self.shared = p, Reader(p, keep_last=False), Seen(p), shared or Shared()
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
-        self.roots: list[Path] = []                        # the folders of all projects
         self.does = set(does)                              # does: the calls whose buttons are named
 
     # ---- everything as it is now ----
@@ -188,6 +192,8 @@ class Reads:
         if file.exists() and not (isinstance(got, dict) and isinstance(got.get("projects") or [], list)):
             self.unread.add("projects")
             return {}
+        if got and not all(isinstance(e, dict) and e.get("path") for e in got.get("projects") or []):
+            self.unread.add("projects")
         return self._try("projects", lambda: viewdata._catalog(self.rd), {})
 
     def _ledger(self) -> list[dict]:
@@ -250,7 +256,7 @@ class Reads:
                       "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}, "by_agent": []}),
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
-        parts = {part: (None, value if part == "spend" else [{k: v for k, v in x.items() if k not in said} for x in value])
+        parts = {part: (None, [part in self.unread, value if part == "spend" else [{k: v for k, v in x.items() if k not in said} for x in value]])
                  for part, value in everything.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
@@ -285,7 +291,6 @@ class Reads:
             last[pid] = max(last.get(pid, 0), when(e.get("last_active")) or 0)
             if root == folder or pid not in named:
                 named[pid] = str(e.get("name") or "")
-        self.roots = [r for r in roots.values() if r]
         return sorted((kept({"id": pid, "name": line(named.get(pid) or root.name, 80) or str(root), "folder": str(root),
                              "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0)})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
@@ -332,6 +337,9 @@ class Reads:
         day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         usd, unknown, priced = {}, {}, set()
         for r in self.booked:
+            if not r.get("type") and not when(r.get("ts")):        # it may be of today
+                self.unread.add("spend")
+                unknown["?"] = unknown.get("?", 0) + 1
             if r.get("type") or (when(r.get("ts")) or 0) < day.timestamp():
                 continue
             by, n = r.get("ae_by_agent") or {}, r.get("ae_unknown") or 0
@@ -339,7 +347,7 @@ class Reads:
                 self.unread.add("spend")
                 by, n = {}, 1
             for name, x in by.items():
-                if ledger._is_finite_num(x):
+                if ledger._is_finite_num(x) and x >= 0:
                     usd[name] = usd.get(name, 0) + x
                     priced.add(name)
                 else:
@@ -444,7 +452,7 @@ class Reads:
         bad = [x for x in PARTS if x in only and (x in everything["unread"] or x == "jobs" and lost)]
         out: dict = {"upto": everything["upto"], **({"unread": bad} if bad else {})}
         if "projects" in only:
-            out["projects"] = [{k: v for k, v in x.items() if k != "folder" or not caller.far} for x in everything["projects"]
+            out["projects"] = [x for x in everything["projects"]
                                if caller.kind != "ai" or x["id"] == scope]
         if "agents" in only:
             out["agents"] = [self._agent(x, caller, everything) for x in everything["agents"]]
@@ -468,9 +476,7 @@ class Reads:
 
     @staticmethod
     def _agent(x: dict, caller: Caller, everything: dict) -> dict:
-        """An AI is not told the titles of other projects' jobs, and `fix` names a file of this computer."""
-        if caller.far:
-            x = {k: v for k, v in x.items() if k != "fix"}
+        """An AI is not told the titles of other projects' jobs."""
         if caller.kind != "ai":
             return x
         mine = {jid for jid, (pid, _) in everything["rows"].items() if pid == caller.project}
@@ -479,40 +485,42 @@ class Reads:
             x.pop("handed_to", None)
         return x
 
-    def changes(self, a: dict, caller: Caller, stop=None) -> dict:
+    def changes(self, a: dict, caller: Caller) -> dict:
         wait = a.get("wait", 0)
         if not 0 <= wait <= 50:
             raise Refused("bad_request", "wait: 0 to 50")
         scope, looked, since = caller.scope(a.get("project"), a.get("lang")), time.monotonic(), a["since"]
         until, everything = looked + wait, None
 
-        def rest(seconds):
-            (stop.wait if stop else time.sleep)(max(0, min(seconds, until - time.monotonic())))
-            return until > time.monotonic() and not (stop and stop.is_set())
+        def rest() -> bool:
+            time.sleep(max(0, min(POLL, until - time.monotonic())))
+            return until > time.monotonic()
         while True:
             with self.shared.turn:                         # somebody else who waits may have looked just now
                 quiet = everything and self.shared.looked > looked and self._stands_at(since)
-                looked = max(looked, self.shared.looked)
                 if not quiet:
                     everything = self._now(a.get("lang"), since=since)
-            if a.get("project"):
-                self._known(everything, scope, a.get("lang"))
+                looked = max(looked, self.shared.looked)
             if quiet:
-                if rest(POLL):
+                if rest():
                     continue
                 return {"jobs": [], "again": [], "more": False, "upto": since}
+            if a.get("project"):
+                self._known(everything, scope, a.get("lang"))
             news, rows = everything["news"], everything["rows"]
             if news is None:
-                if everything["upto"] == since == "0.0" and rest(POLL):        # nothing can be kept, and the caller has it all
+                if everything["upto"] == since == "0.0" and rest():        # nothing can be kept, and the caller has it all
                     continue
                 return {"jobs": [], "again": list(PARTS), "upto": everything["upto"], "more": False}
-            news = [(kind, k, n) for kind, k, n in news if kind == "part" or k not in rows or scope in (None, rows[k][0])]
+            # a record that broke says no more whose it is: whoever asks for one project reads the list again
+            news = [(kind, k, n) for kind, k, n in news if kind == "part" or k not in rows or scope is None or rows[k][0] in (scope, None)]
             page, more = news[:NEWS], len(news) > NEWS
             since = f"{since.partition('.')[0]}.{page[-1][2]}" if more else everything["upto"]
-            if page or not rest(POLL):
-                jobs = [self._row(caller, everything["facts"].get(k), rows[k][1]) for kind, k, _ in page if kind == "jobs" and k in rows]
+            if page or not rest():
+                jobs = [self._row(caller, everything["facts"].get(k), rows[k][1]) for kind, k, _ in page
+                        if kind == "jobs" and k in rows and scope in (None, rows[k][0])]
                 again = [part for part in PARTS if ("part", part) in {(kind, k) for kind, k, _ in page}]
-                if any(kind == "jobs" and k not in rows for kind, k, _ in page):       # one is gone: the list has to say so
+                if any(kind == "jobs" and (k not in rows or scope not in (None, rows[k][0])) for kind, k, _ in page):       # one is gone: the list has to say so
                     again.append("jobs")
                 return {"jobs": jobs, "again": again, "more": more, "upto": since}
 
@@ -534,10 +542,7 @@ class Reads:
 
     def job(self, a: dict, caller: Caller) -> dict:
         f, row = self._one(a["id"], caller, a.get("lang"))
-        out = f.detail()
-        if caller.far:
-            out.pop("folder", None)
-        return {"job": row, **out}
+        return {"job": row, **f.detail()}
 
     def text(self, a: dict, caller: Caller) -> dict:
         mark = re.fullmatch(r"c(\d{1,12})", a.get("from", "c0"))

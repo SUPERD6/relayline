@@ -50,7 +50,8 @@ breaks or gets old is replaced; the interface stays.
    never `all`. MCP calls are an AI's, and so is a command typed inside a job or in an AI's
    conversation. **Neither the page nor the command line proves that it
    is you**: "only you" means that ccx turns down an AI it recognizes. So ccx notes where each yes came from, and shows it (`event.who`).
-9. **Who looks may be far from that computer.** Paths are relative to the project; a full path (`folder`) never goes to another computer.
+9. **All of it is for who sits at that computer.** Answers may name its folders. Nothing from another computer or a phone is connected yet; before that is,
+   what may leave the computer has to be settled.
 10. ccx does not make sense of sentences: whoever takes the person's words turns them into a `wish` first. When `plan` answers `ask`, call `plan` again with the `wish` and `project` it gave and the key in `picked`. Nothing waits in between.
 
 Any call may also be sent `lang` (`en` or `zh`): the sentences ccx writes are in that language. The fixed words are never translated; a
@@ -85,7 +86,7 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 - A job done in a copy comes into your project folder as uncommitted changes when you take it: committing them is up to you.
 - `undo` takes back the last round of a job that has several, or everything it brought in from a copy; its question says what stays.
 - `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again. If ccx is killed
-  just as an undo ends, `back` is not offered either; the files are then still under `.ccx/undo/`.
+  just as an undo ends, `back` is not offered either; killed while `back` puts files into the folder it worked in, the row does not tell; the files are then still under `.ccx/undo/`.
 - What git ignores, and a repository inside the project, is not brought in from a copy: a repository inside is named and turned down,
   ignored files stay in the copy without a word.
 - Taking a piece of a queue merges its branch, which is a commit, and may take minutes: when the answer is `unsure`, send the same again.
@@ -197,7 +198,7 @@ you get:
 | `reviewer_said` | `text`, may be missing | What the reviewer says |
 | `views` | `list:view`, may be missing | What other AIs said to it |
 | `steps` | `list:event`, may be missing | What happened, oldest first |
-| `folder` | `text`, may be missing | The copy it worked in; never to a caller from another computer |
+| `folder` | `text`, may be missing | The copy it worked in |
 | `sessions` | `list:session`, may be missing | Its conversations, the last one first |
 
 It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
@@ -460,7 +461,7 @@ A project ccx knows.
 |---|---|---|
 | `id` | `id` | Stays the same while the folder does |
 | `name` | `text` | Short name |
-| `folder` | `text`, may be missing | Its folder; never to a caller from another computer |
+| `folder` | `text`, may be missing | Its folder on this computer |
 | `last_at` | `time`, may be missing | Last time something happened in it |
 | `git` | `flag`, may be missing | Is it a Git repository |
 | `open` | `number`, may be missing | Jobs not over |

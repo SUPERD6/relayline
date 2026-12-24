@@ -164,22 +164,25 @@ class Plans:
         barred, rows = wish.get("not_these") or [], {x["agent"]: x for x in agents if x["installed"] and x["signed_in"] != "no"}
         free = [x for x in rows if rows[x]["usable"] != "no" and x in NAMES and x not in barred]
         does, reviews = wish.get("to") or {}, wish.get("reviewer") or {}
+        writes = not wish.get("tell_first") and (wish.get("mode") or infer_mode(wish["task"])[0]) == "write"
         unreviewed = [] if caller.kind == "ai" else ["no_review"]          # that is the person's to say
 
         def ask(key, options, **words):
             said = [{"key": k, "say": say("api_pick_" + k.partition(":")[0], self.p, lang=lang, who=k.partition(":")[2])} for k in options]
             return self._need(key, key, said, lang, **words)
-        if does and does["agent"] in barred:
-            raise Refused("bad_request", "wish: `to` is one of `not_these`")
+        for key, who in (("to", does), ("reviewer", reviews)):
+            if who and who["agent"] in barred:
+                raise Refused("bad_request", f"wish: `{key}` is one of `not_these`")
         for part, who in (("do", does), ("review", reviews)):
             other = [f"{part}:{x}" for x in free if x != (reviews if part == "do" else does).get("agent")]
             if who and who["agent"] not in rows:
                 return ask("gone", [*other, *(["any"] if part == "do" else unreviewed)], names=who["agent"])
-            listed = [m for m in rows[who["agent"]]["models"] if m != who["model"]] if who.get("model") and not as_typed else []
-            if listed and who["model"] not in rows[who["agent"]]["models"]:
-                return ask("model", [*(f"{part}:{who['agent']}:{m}" for m in listed[:ASKED]), "as_typed"], who=who["agent"], model=who["model"])
-        if reviews and wish.get("mode") != "read" and reviews["agent"] in ([does["agent"]] if does else free if len(free) == 1 else []):
+        if reviews and writes and not wish.get("no_review") and reviews["agent"] in ([does["agent"]] if does else free if len(free) == 1 else []):
             return ask("same", [*(f"review:{x}" for x in free if x != reviews["agent"]), *unreviewed], names=reviews["agent"])
+        for part, who in (("do", does), ("review", reviews)):          # last: `as_typed` is no part of the wish
+            listed = rows[who["agent"]]["models"] if who.get("model") and not as_typed else []
+            if listed and who["model"] not in listed:
+                return ask("model", [*(f"{part}:{who['agent']}:{m}" for m in listed[:ASKED]), "as_typed"], who=who["agent"], model=who["model"])
         return None
 
     @staticmethod
@@ -232,10 +235,12 @@ class Plans:
             a["flags"].append("--no-fallback")             # else one of them could take over
         free = [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES]
         out = jobs.dry(a)
-        if out["to"] in barred:
-            if not free:
+        judge = wish["reviewer"]["agent"] if a.get("reviewer") and not wish.get("to") else None          # it does not judge its own work
+        if out["to"] in (*barred, judge):
+            others = [x for x in free if x != judge]
+            if not others:
                 raise Refused("cannot", say("api_nobody_left", self.p, lang=lang))
-            a["to"] = free[0]
+            a["to"] = others[0]
             out = jobs.dry(a)
         by = worker(out["first_rung"])
         if (wish.get("to") or {}).get("effort") and not wish["to"].get("model"):       # an effort counts only beside a model
@@ -257,7 +262,7 @@ class Plans:
                "small" if tier == "T1" else "big" if tier in ("T3", "T4") else "best_placed")
         now = time.time()
         plan = kept({
-            "id": "plan-" + uuid.uuid4().hex[:10], "project": {k: v for k, v in project.items() if k != "folder" or not caller.far},
+            "id": "plan-" + uuid.uuid4().hex[:10], "project": project,
             "title": line(next((x for x in wish["task"].splitlines() if x.strip()), ""), 80), "mode": mode, "by": by, "why": why,
             "why_say": line(reasons_text(out.get("rung_why") or {}), 400) if said_in != "zh" else None, "reviewer": reviewer, "why_review": why_review,
             "cost": cost, "cost_from": "unknown" if not cost else "records" if (out.get("route") or {}).get("p") is not None else "defaults",
