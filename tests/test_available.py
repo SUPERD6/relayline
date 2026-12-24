@@ -498,6 +498,8 @@ def test_a_refusal_is_settled_for_good_by_a_later_yes(monkeypatch):
     for _ in range(2):
         r = row("antigravity")
         assert r["login"] == {"state": "unknown", "source": None, "at": None} and "log_in" not in r
+    monkeypatch.setattr(time, "time", lambda: real() - 7200)               # the clock was ahead when it said yes
+    assert row("antigravity")["login"]["source"] == "last_run"
 
 
 def test_what_to_do_about_a_key_names_the_key(monkeypatch):

@@ -451,7 +451,7 @@ class Reads:
         cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
         flag = "--budget" if rec.get("kind") == "over_budget" else livecap.flag(cap)
         there = ""
-        if cap and flag != "--max-tokens" and (piece := capped_piece(rec)):            # a queue has no cap in tokens
+        if cap and flag != "--max-tokens" and (piece := capped_piece(rec)):            # `ccx q run` takes no cap in tokens
             cmd, there = piece, "" if " --cwd " in piece else say("api_do_there", self.p, lang=lang)
         if day := cap.get("day"):
             name = isinstance(day, dict) and day.get("setting")
