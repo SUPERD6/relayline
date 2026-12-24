@@ -991,7 +991,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if why:
             fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         # another tool that went on after a limit and failed at the work itself: that is a try
-        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=rec.get("kind") in PRESSURE_KINDS)
+        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=_held_up(rec))
         if fields["status"] == "todo":
             fields.pop("why", None)
         again = nod.goes_on(standing, fields, limited)
@@ -1153,6 +1153,11 @@ def _pressure(rec: dict | None) -> str | None:
     return (rec or {}).get("kind") if (rec or {}).get("kind") in PRESSURE_KINDS else None
 
 
+def _held_up(rec: dict) -> bool:
+    """Did a limit, a login or this computer (no network) end the run, not the work itself?"""
+    return rec.get("kind") in PRESSURE_KINDS or bool(rec.get("offline"))
+
+
 def _over_budget(root: Path, batch=None) -> dict | None:
     return _budget_stop(wq.load(root), batch)
 
@@ -1206,14 +1211,14 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
 
 def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | None:
     """The stop when this run met a usage limit, a missing login or a broken machine. Under a yes to the whole list only a
-    held repository stops all; anything else is noted there, and the pieces for other tools go on."""
+    held repository or a lost network stops all; anything else is noted there, and the pieces for other tools go on."""
     if not (kind := _pressure(rec)):
         return None
     stop = _backpressure(kind, rec)
-    if not standing or rec.get("git_held"):
+    if not standing or rec.get("git_held") or rec.get("offline"):
         return stop
     met = [x for x in rec.get("attempts") or [] if x.get("kind") in PRESSURE_KINDS]
-    standing.limited(it, stop, rec.get("kind") in PRESSURE_KINDS, all(type(x.get("retry_after")) in (int, float) for x in met))
+    standing.limited(it, stop, _held_up(rec), all(type(x.get("retry_after")) in (int, float) for x in met))
     return None
 
 
@@ -1816,7 +1821,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     status, why = _settle(last, stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
                               **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
-                                          pressure=last.get("kind") in PRESSURE_KINDS)}
+                                          pressure=_held_up(last))}
                     if fields["status"] == "todo":
                         fields.pop("why", None)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],
