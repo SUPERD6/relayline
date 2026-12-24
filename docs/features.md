@@ -1874,7 +1874,8 @@ other agent with its own reason. The rules:
   tier counts as good enough for that tier. The named one belongs to the lowest tier whose model of its own agent is no
   weaker (one model in several tiers: to the highest of them); filled in at T4, Antigravity can take over whatever T4 covers. With no model there, the reason names the line to add.
   Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
-  quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
+  quota ran out, also when it had climbed or stood in for one the account lacks; in a fix round, and in a job that waited and
+  goes on by itself, the one its first agent had. When the account turns out not to have
   the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its

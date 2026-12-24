@@ -1014,6 +1014,8 @@ def test_when_the_quota_is_back_goes_by_the_fullest_window(monkeypatch):
     monkeypatch.setattr("ccx.quota.pressure", lambda p: {"pace": pace})
     assert [takeover_run.resets_at(None, ag, None) for ag in ("codex", "claude", "agy")] == [now + 3600, now + 1800, None]
     assert takeover_run.resets_at(None, "codex", 5.0) == 5.0
+    pace["dsh"] = {"5h": {"used": None, "resets_at": now - 60}, "week": {"used": 0.3, "resets_at": now + 86400}}
+    assert takeover_run.resets_at(None, "dsh", None) is None                    # which one is used up is not among them
     rec = {"attempts": [{"agent": "codex", "kind": "quota"}]}
     assert takeover_run.nobody_left(None, rec, "x")["resets_at"] == now + 3600
     assert takeover_run.nobody_left(None, {**rec, "waited_for": ["codex", "claude"]}, "x")["resets_at"] == now + 1800
@@ -1023,7 +1025,8 @@ def test_what_a_run_takes_along_of_those_before_it():
     prev = {"attempts": [{"agent": "claude", "model": "opus", "kind": "quota"}, {"agent": "codex", "kind": "quota"}],
             "waited_for": ["antigravity"], "as_able_as": {"agent": "claude"}}
     asked = {"requested_agent": "codex", "requested_model": "sol"}
-    for fix_round, why, keys in ((False, None, set()), (False, "quota", {"waited_for", "as_able_as"}), (True, None, {"hands_before"}),
+    for fix_round, why, keys in ((False, None, set()), (False, "quota", {"waited_for", "as_able_as"}),
+                                 (True, None, {"hands_before", "waited_for", "as_able_as"}),
                                  (False, "restart", {"hands_before", "waited_for", "as_able_as"})):
         rec = {**asked, **({"went_on": {"why": why}} if why else {})}
         takeover_run.take_along(rec, prev, fix_round)
@@ -1037,5 +1040,6 @@ def test_how_able_the_next_one_has_to_be():
     rec = {}
     assert takeover_run.held_to(rec, {**a, "rung": "claude:m:high"}, True)["floor"] == a
     assert takeover_run.held_to(rec, {**b, "floor": a}, False)["floor"] == a
+    assert takeover_run.held_to({"as_able_as": a}, {**b, "instead_of": "x"}, False)["floor"] == a       # picked by difficulty
     assert takeover_run.held_to({"as_able_as": a}, b, True)["floor"] == a                # it waited, and goes on in b's conversation
     assert takeover_run.held_to(rec, c, False)["floor"] == c == rec["as_able_as"]        # it had climbed to this one since

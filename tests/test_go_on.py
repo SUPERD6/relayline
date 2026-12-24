@@ -312,7 +312,8 @@ class GoesOn(Env):
 
     def test_it_goes_back_to_the_model_it_began_with_however_often_it_waits(self):
         """And not to a stronger one than the last one's each time, or to none when no model of the first is as strong."""
-        for how in (("--model", "sonnet", "--effort", "high"), ("--model", "opus", "--effort", "max"), ("--tier", "T3")):
+        for how in (("--model", "sonnet", "--effort", "high"), ("--model", "opus", "--effort", "max"), ("--tier", "T3"),
+                    ("--b", "4"), ("--b", "9")):
             with self.subTest(how):
                 rid = self.two_tried(how=how)
                 began, other = (a["rung"] for a in self.rec(rid)["attempts"])
@@ -334,6 +335,21 @@ class GoesOn(Env):
             f.unlink()
         self.rings()
         self.assertEqual((self.last()["resumed_from"], self.last()["ok"]), (rid, True))
+
+    def test_what_was_asked_since_is_not_lost_when_it_starts_over(self):
+        """The last one was refused before it had a conversation, and its run was a follow-up: nobody is there to say it again."""
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="done"):
+            first = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "write", "--review", "off", "add b.py")[1]
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota", FAKE_STATUS_CODEX="quota", FAKE_NO_THREAD="1"):
+            rid = self.ccx("resume", first["run_id"], "and also c.py")[1]["run_id"]
+        self.assertEqual((self.agents(rid), self.rec(rid).get("session_id")), (["claude", "codex"], None))
+        for f in self.p.state.glob("quota*"):
+            f.unlink()
+        self.rings()
+        new = self.last()
+        self.assertEqual((new["resumed_from"], new["ok"]), (rid, True))
+        for words in ("add b.py", "and also c.py"):
+            self.assertEqual(self.calls()[-1]["prompt"].count(words), 1)
 
     def test_a_job_whose_cap_two_vendors_used_up_is_not_started_again(self):
         rid = self.two_tried("quota", "--max-usd", "0.7")

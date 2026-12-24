@@ -199,8 +199,8 @@ def tried(record: dict) -> tuple[str, ...]:
 def take_along(record: dict, prev: dict, fix_round: bool) -> None:
     """What a run knows of those that had the job in `prev`, the run it goes on from. A review's fix round, and a run that goes
     on by itself after a power cut (ccx/standby.py), are still the same turn: nobody gets the job a second time. After a limit
-    that was waited for each may have one more turn; whose limits those were is kept (`nobody_left`), and how able the job's
-    agent has to be (`held_to`). A resume that a person types begins anew."""
+    that was waited for each may have one more turn. Kept in all three: how able the job's agent has to be (`held_to`) and whose
+    limits it waits for (`nobody_left`). A resume that a person types begins anew."""
     why = (record.get("went_on") or {}).get("why")
     if fix_round or why == "restart":
         first = (prev.get("attempts") or [{}])[0]
@@ -211,7 +211,7 @@ def take_along(record: dict, prev: dict, fix_round: bool) -> None:
         if (prev.get("takeover") or {}).get("to"):
             record["takeover"] = without_prompt(prev["takeover"])
         record["hands_before"] = hands(prev)
-    if why:
+    if fix_round or why:
         waited = [*(prev.get("waited_for") or []), *(x["agent"] for x in hands(prev) if x["end"] == "quota")]
         record["waited_for"] = list(dict.fromkeys(waited))
         if prev.get("as_able_as"):
@@ -222,7 +222,7 @@ def held_to(record: dict, spec: dict, first: bool) -> dict:
     """`spec`, the rung that stopped, with the one the next may not be weaker than as its "floor" (plan._no_weaker): the one the job
     left its first agent with, or a stronger one it climbed to since. Kept in record["as_able_as"], so that a job that waits and
     goes on by itself, more than once perhaps, can go back to the model it began with and does not climb from vendor to vendor."""
-    if not record.get("as_able_as") or not (first or spec.get("floor")):
+    if not record.get("as_able_as") or not (first or spec.get("floor") or spec.get("instead_of")):     # neither: it climbed
         record["as_able_as"] = {k: spec.get(k) for k in ("agent", "model", "effort")}
     return {**spec, "floor": record["as_able_as"]}
 
@@ -250,10 +250,12 @@ def went_through(record: dict) -> list[str]:
 
 
 def resets_at(p, agent: str, said) -> float | None:
-    """When the quota of `agent` is there again: what its own stop `said`, else the end of the window that was the fullest."""
+    """When the quota of `agent` is there again: what its own stop `said`, else the end of the window that was the fullest.
+    None when that was not half full: the one that is used up is not among what ccx has read."""
     from . import quota
     windows = quota.pressure(p)["pace"].get(agent) or {}
-    return said or max(((min(w.get("used") or 0, 1), w.get("resets_at") or 0) for w in windows.values()), default=(0, 0))[1] or None
+    used, at = max(((min(w.get("used") or 0, 1), w.get("resets_at") or 0) for w in windows.values()), default=(0, 0))
+    return said or (at if used >= 0.5 else None) or None
 
 
 def nobody_left(p, record: dict, why: str) -> dict:

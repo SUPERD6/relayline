@@ -1155,7 +1155,7 @@ RESTART_NOTE = ("(An earlier run of this task, {run_id}, ended before its sub-ag
 
 
 FRESH_NOTE = ("run {run_id} had no session to continue (it ended before its sub-agent had one: cut off, or failed before "
-              "that): this run started a new session and sent it the task as first given, with these words")
+              "that): this run started a new session and sent it the task as first given, what was asked since, and these words")
 SESSION_NOT_HELD = ("ccx could not hold this session for the run ({why}): another ccx starting a run in it at the same "
                     "moment would not have been turned away")
 BRANCH_NOTE = ("the run being continued worked on branch `{was}`; `{now}` is checked out now and the work went on there "
@@ -1178,7 +1178,7 @@ def _since_then(p: Paths, prev: dict, report: bool = True) -> str:
             asked.append((f.read_text(encoding="utf-8").strip(), f))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
-        if rec.get("went_on_from"):
+        if rec.get("went_on_from") or rec.get("fresh_session"):
             break                           # its brief.md holds all that was asked before it
         try:
             rec = ledger.load_run(p, rec["resumed_from"]) if rec.get("resumed_from") else None
@@ -1269,9 +1269,9 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
 
 
 def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) -> str:
-    """#1215: what a new session is sent in place of a run that never had one: the task as first given, a note that the
-    earlier run ended before it had a session, and the words of this resume (left out when they already hold the task,
-    as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
+    """#1215: what a new session is sent in place of a run that never had one: the task as first given with what was asked
+    since (nobody may be there to say it again, ccx/standby.py), a note that the earlier run ended before it had a session,
+    and the words of this resume (left out when they already hold the task, as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
     started it anew (that one is named: continue it) or when the task text cannot be read."""
     rid = prev.get("run_id")
     if prev.get("kind") == "refused" and not prev.get("mode"):     # refused by the command: no settings to start with
@@ -1290,11 +1290,11 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
             f"is no conversation to continue, and its task text ({p.runs / str(rid) / 'brief.md'}) cannot be read to "
             f"start one anew. Send the task again as a new run: `ccx run --to {prev.get('to') or 'AGENT'} --mode "
             f"{prev.get('mode') or 'write'} --brief-file FILE` (look at `git status` first for anything it already changed)")
-    words = (words or "").strip()
+    words, since = (words or "").strip(), _since_then(p, prev, report=False)
     note = RESTART_NOTE.format(run_id=rid)
     if words and task in words:
         return f"{words}\n\n{note}"
-    return f"{task}\n\n{note}" + (f"\n\n{words}" if words else "")
+    return f"{task}{since}\n\n{note}" + (f"\n\n{words}" if words else "")
 
 
 def check_resumable(p: Paths, prev: dict, continued: bool = False) -> None:
@@ -2648,7 +2648,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["route"] = req.route             # skill_failed starts one when the run had none
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
-                       **({"tier": spec["tier"]} if spec.get("tier") else {})}
+                       **{k: spec[k] for k in ("tier", "instead_of") if spec.get(k)}}
             if new:
                 swaps += 1
                 plan = plan[:i + 1] + [new] + [x for x in plan[i + 1:] if x["model"] != spec["model"]]
