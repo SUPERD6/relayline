@@ -157,7 +157,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
         "model": last.get("model") or record.get("model"),
         "state": _state(last.get("kind") or record.get("kind"), record),
         "why": _line(why, SIZES["why"])}.items() if v}
-    text = task if task is not None else _task_text(p, record)
+    text = task if task is not None else task_text(p, record)
     if text:
         pack["task"] = _block(text, SIZES["task"])
     where = {"cwd": str(cwd), "branch": _git(cwd, "branch", "--show-current"), "head": _git(cwd, "rev-parse", "--short", "HEAD")}
@@ -253,7 +253,7 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     return "\n".join(t for _, t in parts)[:limit]
 
 
-def _task_text(p: Paths, prev: dict) -> str | None:
+def task_text(p: Paths, prev: dict) -> str | None:
     """#1215: the task as it was first given (brief.md) to the run being continued, or to the run it continued, followed
     back; None when none of them has it (a run older than brief.md, a folder cleaned by hand)."""
     rid, seen = prev.get("run_id"), set()

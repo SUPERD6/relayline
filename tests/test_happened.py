@@ -74,6 +74,14 @@ def test_a_line_for_each_thing_and_none_twice(run, rec):
     assert happened.missing(rows(run), happened.facts(run, rec)) == [] and events.trouble(run) is None
 
 
+def test_a_review_that_comes_later_is_a_line_of_its_own(run, rec):
+    for review in ({"verdict": "not-run", "owed": True, "error": "not reviewed yet: x"},
+                   {"verdict": "not-run", "owed": True, "error": "not reviewed yet: y"},
+                   {"verdict": "pass", "by": "claude", "late": True}):
+        ledger.write_record(run, {**rec, "review": review})
+    assert [x for _, x in happened.lines(run, None) if "review" in x] == ["not reviewed yet: nobody could", "reviewed by claude: pass"]
+
+
 def test_the_second_yes_is_a_line_of_its_own(run, rec):
     rec.update(state="finished", verdict={"ok": True, "soft": True, "ts": 5.0, "who": "ccx"})
     ledger.write_record(run, rec)

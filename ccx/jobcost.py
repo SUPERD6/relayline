@@ -292,6 +292,26 @@ def more(spent: float, cap: float) -> float:
     return math.ceil(round((spent + max(cap, 0.5)) * 100, 6)) / 100
 
 
+def later(p, req, rec: dict, counted: dict) -> None:
+    """For a review of `rec`, or the fix round after it, that comes when the job may have gone on (ccx/latereview.py): the
+    caps last named for the job, and in the `chain_*` what all of it cost but `counted`, which whoever runs `req` adds
+    before asking whether a cap is reached. A piece of the queue has the queue's own budget."""
+    if str(rec.get("label") or "").startswith("q:"):
+        req.caps_given = tuple(rec.get("caps_given") or ())         # no limit was named, too: `usual` leaves it alone
+        return
+    try:
+        take_over(p, req, rec)
+    except JobSpent:
+        pass                               # the caller's own look finds the same, and writes it down
+    if req.max_usd is None and req.max_tokens is None:
+        return
+    mine = _tokens(counted)
+    for k, own in (("chain_usd", _spent(counted)), ("chain_tokens", mine["tokens"]), ("chain_cache_reads", mine["cache_reads"]),
+                   ("chain_unknown", _unknown(counted)),
+                   ("chain_unread", _unread(counted) + int((counted.get("review") or {}).get("used_unknown") or 0))):
+        setattr(req, k, max(0, getattr(req, k) - own))
+
+
 def raised(rec: dict) -> list[str]:
     """The option a resume of this run needs because its job has used up its cap: as much again on top. [] when there is
     something left, or no cap."""

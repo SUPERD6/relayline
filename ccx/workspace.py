@@ -1734,11 +1734,15 @@ def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: boo
         return False
 
 
-def handoff_visible(cwd: Path, timeout: float) -> bool:
+def handoff_visible(cwd: Path, timeout: float, ignored: list[str] | None = None) -> bool:
     """Whether the trees being compared cover the hand-off. They record no ignored file, no `.ccx/` below the top
     one, and nothing uncommitted inside a submodule or another repository. Without a baseline for those, their
-    presence leaves the contribution uncertain."""
+    presence leaves the contribution uncertain. `ignored`: gets the ignored files and folders ("dir/") instead, from the
+    top of the repository, for a caller that looks out for them itself."""
     def seen(entry: bytes) -> bool:
+        if ignored is not None and entry.startswith(b"! "):
+            ignored.append(entry[2:].decode("utf-8", "surrogateescape"))
+            return True
         # v2: ignored entries start with "! ", tracked entries give the submodule state after the XY flags.
         if entry.startswith(b"? "):
             path = entry[2:]
@@ -1808,6 +1812,31 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         return out is not None and all(seen(x) for x in out.split(b"\0") if x)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
+
+
+def handover_border(cwd: Path, timeout: float) -> dict:
+    """The files as one company's agent hands them to the next one, for its attempt's record: `handover_tree`, and as a
+    git blob the names .gitignore kept out of it then (`handover_ignored`): who wrote those is not known, should they be
+    in the change later. {} when something else is hidden there (handoff_visible) or git cannot tell."""
+    import tempfile
+    names: list[str] = []
+    try:
+        if not handoff_visible(cwd, timeout, names):
+            return {}
+        tree = full_tree(cwd, timeout=timeout)
+        if not tree or not handoff_content_matches(cwd, tree, timeout):
+            return {}
+        if not names:
+            return {"handover_tree": tree}
+        with tempfile.TemporaryDirectory(prefix="ccx-border-") as d:
+            f = Path(d) / "ignored"
+            f.write_bytes("\0".join(names).encode("utf-8", "surrogateescape"))
+            r = run_tree([git_exe(cwd), "hash-object", "-w", "--no-filters", str(f)], cwd=cwd, timeout=timeout,
+                         stdin=subprocess.DEVNULL, env=real_objects())
+        blob = r.stdout.decode().strip()
+        return {"handover_tree": tree, "handover_ignored": blob} if r.returncode == 0 and blob else {}
+    except Exception:  # noqa: BLE001 — not known, so not guessed; the run goes on
+        return {}
 
 
 def has_content_baseline(snap: dict | None) -> bool:
@@ -1884,6 +1913,20 @@ def _names(names: list[str]) -> str:
     return shown + (f" (+{len(names) - UNDO_NAMES_MAX} more, {len(names)} in all)" if len(names) > UNDO_NAMES_MAX else "")
 
 
+def _never_ran(run_dir: Path, snap: dict) -> bool:
+    """A run that got as far as its copy (ccx/folders.py: `store`, made before run.json is) and no further, turned down
+    or cut off: its record comes before its AI, so nothing in the folder is its work."""
+    if _has_end(snap) or not snap.get("store"):
+        return False
+    try:
+        (run_dir / "run.json").stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
               joined: dict | None = None, of: list[str] | None = None, group: set[str] | None = None) -> list[dict] | None:
     """The trees runs left (undo.json's `after`) that count as "when the run ended" for this undo: its own, and
@@ -1907,7 +1950,7 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
             other = json.loads(text) if wanted else None
         except (OSError, ValueError):
             continue
-        if not isinstance(other, dict) or other.get("repo") != snap.get("repo"):
+        if not isinstance(other, dict) or other.get("repo") != snap.get("repo") or _never_ran(d, other):
             continue
         if broken is not None and other.get("chain_broken"):
             broken[d.name] = other

@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ccx import cli, delegate, gitconfig, holds, ledger, readwatch, receipt, runners, ui, workspace  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
+from _own_sleep import own_sleep  # noqa: E402
 from test_ccx import Env  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from test_git_config_warning_1656 import Base, git, repo  # noqa: E402
@@ -923,7 +924,7 @@ class TestWhatCounts(Held):
                 return None
             return real(at, *more)
         with mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, name, read), \
-                mock.patch.object(gitconfig.time, "sleep", sleep):
+                mock.patch.object(gitconfig.time, "sleep", own_sleep(sleep)):
             yield
 
     def test_a_file_that_cannot_be_read_for_a_moment_is_read_again(self):

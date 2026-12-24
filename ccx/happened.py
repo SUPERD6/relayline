@@ -75,7 +75,7 @@ def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
     if review := _dict(rec.get("review")):
         found = review.get("issues")
         out.append(("review", "ccx", _data(run=review.get("run_id"), verdict=review.get("verdict"), by=review.get("by"),
-                                           issues=len(found) if isinstance(found, list) else found)))
+                                           owed=review.get("owed") or None, issues=len(found) if isinstance(found, list) else found)))
     asked, why = read_json(run_dir / "stop.request")
     if asked or why:
         who, more = _by(asked or {})
@@ -199,6 +199,8 @@ def _words(kind: str, who, d: dict) -> str:
     if kind == "check":
         said = "stopped" if d.get("stopped") else "does not count" if d.get("broken") else "passed" if d.get("passed") else "failed"
         return f"check{'' if d.get('counts') else ' ' + str(d.get('n'))}: {said}{took}" + (" (the one that counts)" if d.get("counts") else "")
+    if kind == "review" and d.get("verdict") == "not-run":
+        return "not reviewed" + (" yet: nobody could" if d.get("owed") else "")
     if kind == "review":
         return f"reviewed by {d.get('by') or '?'}: {d.get('verdict')}" + (f", {d['issues']} found" if d.get("issues") else "")
     if kind == "stop":

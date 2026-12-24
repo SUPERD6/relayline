@@ -256,6 +256,45 @@ def leave_out(record: dict) -> None:
                if q["items"].get(i, {}).get("adopted") and not q["items"][i].get("merged") else [])
 
 
+def piece_of(record: dict) -> dict:
+    """The queue item whose run this is, {} when there is none."""
+    for root, item_id in _verdict_queues(record):
+        it = wq.load(root)["items"].get(item_id, {})
+        if it.get("run") == record.get("run_id"):
+            return it
+    return {}
+
+
+def late_review(record: dict) -> None:
+    """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
+    companies reviewed for each other goes on waiting for the person."""
+    from .assessment import check_status, review_status
+    if (review_status(record) != "passed" or check_status(record) in ("failed", "broken")
+            or (record.get("result") or {}).get("status") != "done"):
+        return
+    for root, item_id in _verdict_queues(record):
+        wq.update_of_run(root, item_id, record["run_id"],
+                         lambda it: {"status": "done"} if it.get("status") == "unverified" else None)
+        wq.settle(root)
+
+
+def late_cost(record: dict, usd: float, unknown: bool = False) -> None:
+    """What a late review of this piece, or the fix after it, cost: the piece's budget counts it too. `unknown`: some of
+    it is not known, so the figure is a floor (#1061)."""
+    for root, item_id in _verdict_queues(record) if usd or unknown else []:
+        wq.update_of_run(root, item_id, record["run_id"], lambda it: {
+            "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6), **({"cost_unknown": True} if unknown else {})})
+
+
+def late_fix(record: dict, fix: dict) -> None:
+    """`fix` put right what a late review found in the piece of `record`: from now it is what the piece is. Done when
+    its own review passed, else it goes on waiting for that or for the person."""
+    for root, item_id in _verdict_queues(record):
+        now = {"run": fix["run_id"], "agent": fix.get("to"), "summary": str((fix.get("result") or {}).get("summary") or "")[:300]}
+        wq.update_of_run(root, item_id, record["run_id"], lambda it: now if it.get("status") == "unverified" else None)
+    late_review(fix)
+
+
 def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
     """(is this run a resume of `first`, directly or through other resumes (a fix round is one too)?, why that cannot
     be told). Not one that only goes on in the same session with a new piece (`continued`)."""

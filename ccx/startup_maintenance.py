@@ -123,6 +123,14 @@ def _refreshes(p, due: bool) -> None:
         hooktimeout.note(e, "project catalog refresh")
     try:
         check()
+        from . import owed
+        if owed.ids(p):
+            from .latereview import kick
+            kick(p)
+    except Exception as e:  # noqa: BLE001
+        hooktimeout.note(e, "late reviews")
+    try:
+        check()
         from . import newmodels
         from .config import load_config
         newmodels.check_later(p, cfg or load_config(p))

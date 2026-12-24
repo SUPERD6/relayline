@@ -123,6 +123,15 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             out.append({"kind": "run", "id": r["run_id"], "text": "was cut off and nobody went on with it",
                         "next": f"ccx resume {r['run_id']} --brief-file FILE; or, when it does not matter any more: "
                                 f"ccx verify {r['run_id']} --dismiss"})
+        elif r["review"] == "owed":                 # (the fix of what the review finds goes on in its conversation)
+            out.append({"kind": "run", "id": r["run_id"], "text": "waits for its review (`ccx owed`)",
+                        "next": (r["by_hand"] or f"ccx owed --run {r['run_id']}") + (
+                            "; you said yes to it already: --anyway closes the project without that review" if r["judged"] else
+                            f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss")})
+        elif r["review"] == "problems":             # (a run that went on from it may have failed, or only looked)
+            out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said yes "
+                        "or no to this run since", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
+                        f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1; to give it up: --ok 0"})
         else:
             continue
         needs.append(r["cwd"])
@@ -177,7 +186,7 @@ def _left_over(root: Path, cwd: Path | None, got: dict, theirs: list[dict]) -> l
     out, state = [], {w["path"]: w["state"] for w in theirs}
     for w in got["worktrees"]["kept"]:
         # one that stays for its name alone: is there work in it?
-        if why := _WORK_LEFT.get(state.get(w["path"], "") if w["reason"] == "non_ccx_branch" else w["reason"]):
+        if why := _WORK_LEFT.get(state.get(w["path"], "") if w["reason"] == "non_ccx_branch" else w.get("state", w["reason"])):
             at = guardrails.as_typed(w["path"])
             out.append({"kind": "worktree", "id": w.get("branch") or w["path"], "text": f"{w['path']}: {why}",
                         "next": f"git -C {at} status" if at else f"git status  (typed in {w['path']})"})

@@ -97,7 +97,7 @@ def _totals(rec: dict) -> dict:
     return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
 
 
-def _state(rec, item, facts, now, beat, conflict, undone, apart=False):
+def _state(rec, item, facts, now, beat, conflict, undone, verdict=None, apart=False):
     """Status, allowed decisions. Manual receipt never implies permission to merge a branch. apart: a run nobody queued,
     whose change is still only in its own copy."""
     if conflict:
@@ -121,6 +121,8 @@ def _state(rec, item, facts, now, beat, conflict, undone, apart=False):
         return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
     if facts["execution"] == "running":
         return ("running" if beat and now - beat < viewdata.STALE_MIN * 60 else "stale"), []
+    if facts["decision"] == "accepted" and needsyou.late_issues(rec, verdict):
+        return "rework", []  # accepted before anybody reviewed it, and the review that came later found problems
     if facts["decision"] == "accepted" and (queue.awaiting_merge(item) or apart):
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
@@ -144,7 +146,7 @@ def _state(rec, item, facts, now, beat, conflict, undone, apart=False):
     if item and (item.get("status") != "done" or item.get("worktree") and not item.get("merged")):
         return "blocked", ["reject"]  # do not release a dependency whose files are still on a branch
     yes = [] if apart else ["accept"]
-    return "unverified" if facts["check"] != "passed" else "review", [*yes, "reject"]
+    return "unverified" if facts["check"] != "passed" or facts["review"] == "owed" else "review", [*yes, "reject"]
 
 
 def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
@@ -202,7 +204,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     if run_dir and not undone and not item:
         apart = (notin.waits(run_dir, rec, verdict) if facts["decision"] == "accepted" else
                  notin.project_of(rec) if Path(str(rec.get("cwd"))).is_dir() else None)
-    status, actions = _state(rec, item, facts, now, live, conflict, undone, bool(apart))
+    status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict, bool(apart))
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:

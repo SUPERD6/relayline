@@ -581,6 +581,7 @@ def test_a_child_the_agent_left_behind_is_seen():
 def test_reviewers():
     assert takeover_run.reviewers({"review": {"by": "claude:sonnet:high", "first_by": "gemini:pro:high"}}) == ("claude", "gemini")
     assert takeover_run.reviewers({"review": {"by": "claude:sonnet:high"}}) == ("claude",)
+    assert takeover_run.reviewers({"review": {"by": "codex:luna:low + claude:haiku:low + codex:luna:high"}}) == ("codex", "claude")
 
 
 @pytest.mark.parametrize("prev", [
