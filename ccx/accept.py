@@ -1207,16 +1207,16 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     row: dict = {"id": it["id"], "run": run_id}
     if pin is not None and (branch != pin.get("branch") or _look(root, ref) != (True, tip)):
         return {**row, "key": "refused", "why": "the approved branch moved before landing"}
-    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True, approved=pin)
+    left: list[str] = []
+    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True, approved=pin, out=left)
+    if left:
+        row["left_out"] = staging.said(left)
     event = {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target,
              "branch": branch}
     if err or not sha:
         ledger.append_event(p, {**event, "result": "commit_failed", "error": err, "ts": time.time()})
         return {**row, "key": "failed", "why": f"could not commit its worktree, nothing merged: {err}"}
     event.update({"from": tip, "ts": time.time()})
-    out = staging.left_out(wt)
-    if out:
-        row["left_out"] = staging.said(out)
 
     def changed(why: str) -> str:
         see = (f"look at `git status` in the project (on {_on(root)} now) before going on "
@@ -1233,7 +1233,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         same = sha == pin["head"]
         if not same and pin["dirty"]:
             same = autonomy._git(wt, "rev-list", "--parents", "-n1", sha) == (0, f"{sha} {pin['head']}")
-        if not same or not autonomy.committed_matches(wt, sha, pin["tree"], out):
+        if not same or not autonomy.committed_matches(wt, sha, pin["tree"], left):
             kept = f"; commit {sha[:12]} remains on the piece's branch {branch}" if sha != pin["head"] else ""
             return refused(f"the commit or its contents changed after approval{kept}")
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before

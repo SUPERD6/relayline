@@ -421,8 +421,10 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
     if again:
         return [f"ccx already merged {branch} once, up to {meet[:12]}, and the start recorded for this run is not that "
                 "commit (or cannot be read), so what was reviewed and what a merge would bring in are not the same "
-                "changes (这条分支已经自动合过一次，这次运行记录的起点不是合过的那个提交，或者读不出来，审过的改动和实际会合进去"
-                f"的改动不是同一份；看过之后可以手动合). {_by_hand(repo, branch, wt)}"]
+                "changes; an uncommitted file that was in the worktree when it started counts too, one that ccx left out "
+                "of the merge as well (这条分支已经自动合过一次，这次运行记录的起点不是合过的那个提交，或者读不出来，审过的改动和"
+                "实际会合进去的改动不是同一份；开始时 worktree 里就有没提交的文件也算，包括上次合并没提交的那种；"
+                f"看过之后可以手动合). {_by_hand(repo, branch, wt)}"]
     if meet == began:
         return [f"the worktree of {branch} had changes before this run that its review did not look at (an edit, a "
                 "commit, or a new file git does not ignore), or the start recorded for this run cannot be read (#1071; "
@@ -740,14 +742,15 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
-def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | None = None) -> tuple[str | None, str | None]:
+def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | None = None,
+               out: list[str] | None = None) -> tuple[str | None, str | None]:
     """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
     which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
     new file from the commit; a failed `git add -A` stops here instead of committing what it left staged. HEAD is
     read before anything is committed: with nothing to commit that is the answer, otherwise the new commit's parent
     must be it (a commit that came and went on the branch meanwhile would leave its history in the merge). New files
-    that look like keys stay out (ccx/staging.py): the caller asks staging.left_out which, and names them."""
+    that look like keys stay out (ccx/staging.py): their paths are added to `out`, for the caller to name."""
     rc, pre = _git(wt, "rev-parse", "HEAD")
     if rc != 0 or not pre:
         return None, f"cannot read the worktree's HEAD: {pre[-300:] or 'no output'}"
@@ -758,14 +761,16 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
         return None, "the approved worktree changed before staging"
     if not wdirty:
         return pre, None
-    rc, msg, out = staging.add_all(_git, wt)
+    rc, msg, left = staging.add_all(_git, wt)
+    if out is not None:
+        out += left
     if rc != 0:
         return None, f"git add -A failed: {msg[-300:] or f'exit {rc}, no output'}"
     if approved is not None:
         rc, tree = _git(wt, "write-tree")
-        if rc != 0 or not staging.same_but(wt, approved["tree"], tree, out):
+        if rc != 0 or not staging.same_but(wt, approved["tree"], tree, left):
             return None, "the worktree changed during staging. Changes are staged, nothing committed"
-    if out and _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
+    if left and _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
         return pre, None                      # they were all there was
     rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
     if rc != 0:
@@ -793,7 +798,7 @@ def committed_matches(wt: Path, sha: str, checked: str, out: list[str] | None = 
     anything under `.ccx/` that differs (before the commit), and checked_tree keeps a tracked `.ccx/` file as
     indexed, so a tree that passed it is the same id as the commit unless something was written since; a write under
     `.ccx/` in that window is committed by `git add -A` and must not be excused. `out`: the files ccx left out of the
-    commit (staging.left_out), the only ones it may lack."""
+    commit (commit_sha says which), the only ones it may lack."""
     rc, tree = _git(wt, "rev-parse", f"{sha}^{{tree}}")
     if rc != 0 or not tree:
         return None

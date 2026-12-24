@@ -728,7 +728,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            out = {"id": it["id"], "split_into": kids}
+            out = {"id": it["id"], "split_into": kids, **lanes.commit_said(rec)}
             gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
             return out
         attempt, why = _settle(rec, stopped)
@@ -754,8 +754,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             out.update(worktree=fields["worktree"], branch=fields.get("branch"))
             if sha:
                 out["commit"] = sha
-            if rec.get("left_out"):
-                out["left_out"] = rec["left_out"]
+            out.update(lanes.commit_said(rec))
         if resume:
             out["restored"] = restored(resume, rec)
         return out
@@ -1501,7 +1500,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                    **(_stop_words(last) if why == wq.STOPPED else {}))
                     if where["worktree"]:
                         row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}),
-                                   **({"left_out": last["left_out"]} if last.get("left_out") else {}))
+                                   **lanes.commit_said(last))
                     done.append(row)
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on

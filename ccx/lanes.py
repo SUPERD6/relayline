@@ -65,7 +65,8 @@ def used(rec: dict) -> int:
 
 def commit_block(rec: dict) -> str | None:
     """Inside a ccx worktree, one commit per piece, so a piece is undone with `git revert <sha>` there. New files that look
-    like keys stay out of it: rec["left_out"] then says which (staging.said)."""
+    like keys stay out of it: rec["left_out"] then says which (staging.said). rec["not_committed"]: why there is no
+    commit though there was something to commit."""
     cwd = rec.get("cwd") or ""
     if rec.get("mode") != "write" or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
         return None
@@ -73,18 +74,27 @@ def commit_block(rec: dict) -> str | None:
     _, dirty = _git(wt, "status", "--porcelain")
     if not dirty:
         return None
-    rc, _, out = staging.add_all(_git, wt)
+    rc, why, out = staging.add_all(_git, wt)
     if out:
         rec["left_out"] = staging.said(out)
     if rc != 0:
+        rec["not_committed"] = f"git add failed: {why[-300:] or f'exit {rc}, no output'}"
         return None
+    if _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
+        return None                                  # nothing besides those files, or only line ends git evens out
     state = "ok" if rec.get("ok") and (rec.get("kind") or "ok") == "ok" else (rec.get("kind") or "failed")
-    rc, _ = _git(wt, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit", "-qm",
-                 f"ccx run {rec['run_id']}: {rec.get('label') or 'piece'} ({state})")
+    rc, why = _git(wt, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit", "-qm",
+                   f"ccx run {rec['run_id']}: {rec.get('label') or 'piece'} ({state})")
     if rc != 0:
+        rec["not_committed"] = f"git commit failed: {why[-300:] or f'exit {rc}, no output'}"
         return None
     _, sha = _git(wt, "rev-parse", "HEAD")
     return sha or None
+
+
+def commit_said(rec: dict) -> dict:
+    """What an answer about the piece says besides its commit: the files left out of it, why there is none."""
+    return {k: rec[k] for k in ("left_out", "not_committed") if rec.get(k)}
 
 
 def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
@@ -104,8 +114,7 @@ def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
             if sha:
                 res["commit"] = sha
                 res.pop("commit_state", None)       # the receipt's "left uncommitted" no longer holds
-            if rec.get("left_out"):
-                res["left_out"] = rec["left_out"]
+            res.update(commit_said(rec))
         ok = bool(rec and rec.get("ok") and (rec.get("result") or {}).get("status") == "done"
                   and (rec.get("kind") or "ok") not in BAD_KINDS and rec.get("session_id"))
         if not ok:

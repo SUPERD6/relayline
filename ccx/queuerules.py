@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import decisions, ledger, project, queue as wq
+from . import decisions, ledger, project, queue as wq, staging
 from .config import paths
 from .modes import resolve_mode
 
@@ -180,10 +180,20 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
             say.append(f"What waits on {', '.join(free)} no longer waits for it, and goes on without that work unless "
                        "you merged it yourself")
         out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
+    if keys := _keys_left(root, ids):
+        out["left_out"] = keys
     out.update(wq.settle(root))
     from .ability import after_verdict
     after_verdict(paths())
     return out
+
+
+def _keys_left(root: Path, ids: list[str]) -> dict:
+    """{piece: the files in its worktree that look like keys and were never committed}: a merge by hand has none of them."""
+    items = wq.load(root)["items"]
+    trees = {i: Path(items[i]["worktree"]) for i in ids if items[i].get("worktree")}
+    found = {i: staging.said(staging.left_out(wt)) for i, wt in trees.items() if wt.is_dir()}
+    return {i: keys for i, keys in found.items() if keys}
 
 
 def check_run_verdict(record: dict, p=None) -> None:

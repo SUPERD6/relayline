@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -11,10 +12,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_accept_own_changes import OwnEnv, line  # noqa: E402
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
+from test_queue_pipeline import QEnv  # noqa: E402
 
-from ccx import automerge, autonomy, lanes, staging  # noqa: E402
+from ccx import automerge, autonomy, lanes, queue as wq, staging  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.keyfiles import is_key  # noqa: E402
+from ccx.leadview import compact_commit_state  # noqa: E402
+from ccx.queuerules import finish_done  # noqa: E402
 from ccx.receipt import commit_note  # noqa: E402
 from ccx.workspace import commit_state, full_tree  # noqa: E402
 
@@ -51,6 +55,32 @@ def test_a_piece_is_committed_without_it(tmp_path):
     assert (wt / ".env").read_text(encoding="utf-8") == FAKE and (wt / "sub dir/server.pem").exists()
 
 
+LIM = {"max_blocks": 3, "max_tokens": 1}
+
+
+def test_what_a_lane_and_the_queue_say_about_it(tmp_path):
+    _, run_id = repo_with_run(tmp_path)
+    rec = {**record_of(run_id), "mode": "write"}
+    put(rec["cwd"])
+    row, = lanes.walk([{"id": "q1"}], lambda it, warm: ({"id": "q1"}, rec), LIM)
+    assert row["commit"] and row["left_out"]["files"] == [".env"] and "not_committed" not in row
+    assert lanes.commit_said(rec) == {"left_out": row["left_out"]}
+    assert lanes.commit_block(rec) is None and "not_committed" not in rec        # nothing else is there: no failure
+
+
+def test_a_piece_that_could_not_be_committed_says_why(tmp_path, monkeypatch):
+    _, run_id = repo_with_run(tmp_path)
+    rec = {**record_of(run_id), "mode": "write"}
+    monkeypatch.setattr(staging, "add_all", lambda git, wt: (1, "too many to leave out", [".env"]))
+    row, = lanes.walk([{"id": "q1"}], lambda it, warm: ({"id": "q1"}, rec), LIM)
+    assert "commit" not in row and "too many to leave out" in row["not_committed"] and row["left_out"]["files"] == [".env"]
+
+
+def test_the_short_receipt_names_it_too():
+    out, _ = compact_commit_state({"state": "committed", "files": [], "left_out": staging.said([".env"])})
+    assert out["left_out"]["files"] == [".env"]
+
+
 def test_the_automatic_merge_leaves_it_out_and_names_it(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
@@ -68,10 +98,20 @@ def test_the_automatic_merge_leaves_it_out_and_names_it(tmp_path):
     (".env", True), ("a/b/.ENV.local", True), ("prod.env", True), ("Server.PEM", True), ("id_ed25519", True),
     ("deploy/id_rsa_new", True), (".ssh/config", True), (".aws/anything", True), ("credentials.json", True),
     ("conf/secrets.yaml", True), ("钥匙/服务器.key", True),
+    ("x/oauth_creds.json", True), (".claude.json", True), ("ci/deploy.token", True), (".config/gh/hosts.yml", True),
+    ("GitHub CLI/hosts.yml", True), ("inventory/hosts.yml", False), ("docs/secret-santa.txt", False),
+    ("tokens.json", False),
     (".env.example", False), ("id_rsa.pub", False), ("env.py", False), ("credentials.py", False),
     ("docs/secrets.yaml.md", False), ("keys.txt", False), ("environment.yml", False), ("ssh/config", False)])
 def test_names(name, key):
     assert is_key(name) is key
+
+
+def test_every_sign_in_sub_agents_may_not_read_is_a_key_here_too():
+    from ccx.credential_guard import LOGINS_BY_VARIABLE, OTHER_LOGINS
+    bare = {"hosts.yml"}                     # GH_CONFIG_DIR's own file: which folder that is, only the variable says
+    names = {*OTHER_LOGINS, *(name for _, name in LOGINS_BY_VARIABLE)} - bare
+    assert [n for n in sorted(names) if not is_key(n.replace("*", "x"))] == []
 
 
 @pytest.fixture
@@ -113,6 +153,67 @@ def test_one_that_comes_while_git_is_adding_is_taken_out_again(repo):
             put(wt)
         return autonomy._git(wt, *args, **kw)
     assert staging.add_all(late, repo) == (0, "", [".env"]) and staged(repo) == ["A\tb.py"]
+
+
+@pytest.mark.parametrize("how", ["moved", "renamed", "moved and changed", "copied"])
+def test_one_git_has_that_was_moved_is_not_lost(repo, how):
+    new = {"moved": "certs/server.pem", "renamed": "tls.pem", "moved and changed": "certs/server.pem", "copied": "b.pem"}[how]
+    put(repo, new, "new\n" if how == "moved and changed" else "old\n")
+    if how != "copied":
+        (repo / "server.pem").unlink()
+    assert staging.left_out(repo) == []
+    assert staging.add_all(autonomy._git, repo) == (0, "", [])
+    assert sorted(staged(repo)) == [f"A\t{new}", *([] if how == "copied" else ["D\tserver.pem"])]
+
+
+def test_a_move_does_not_let_another_new_one_in(repo):
+    put(repo, "certs/server.pem", "old\n"), put(repo), put(repo, "other.pem", "not the old one\n")
+    (repo / "server.pem").unlink()
+    git(repo, "add", "-A")                   # what is staged is asked about by its content too
+    assert staging.add_all(autonomy._git, repo) == (0, "", [".env", "other.pem"])
+    assert staged(repo) == ["A\tcerts/server.pem", "D\tserver.pem"]
+
+
+@pytest.mark.parametrize("project_is_a_worktree", [False, True])
+def test_one_a_run_took_out_of_git_stays_in_the_project(repo, tmp_path, project_is_a_worktree):
+    """Its worktree's last commit does not have it any more; the project, or the commit the worktree began at, does."""
+    project = repo
+    if project_is_a_worktree:
+        project = tmp_path / "p"
+        git(repo, "worktree", "add", "-q", "-b", "project", str(project))
+        git(repo, "rm", "-q", "server.pem"), git(repo, "commit", "-qm", "not in the main folder")
+    wt = tmp_path / "w"
+    git(project, "worktree", "add", "-q", "-b", "piece", str(wt))
+    git(wt, "rm", "-q", "--cached", "server.pem"), git(wt, "commit", "-qm", "the run did this")
+    put(wt, "server.pem", "changed since\n"), put(wt, "new.pem")
+    assert staging.left_out(wt) == ["new.pem"]
+    assert staging.add_all(autonomy._git, wt) == (0, "", ["new.pem"]) and staged(wt) == ["A\tserver.pem"]
+
+
+def test_one_that_a_merge_brings_in_is_not_new(repo):
+    git(repo, "checkout", "-q", "-b", "other")
+    put(repo, "theirs.pem", "theirs\n"), git(repo, "add", "."), git(repo, "commit", "-qm", "theirs")
+    git(repo, "checkout", "-q", "-"), put(repo, "b.py", "y = 1\n"), git(repo, "add", "."), git(repo, "commit", "-qm", "ours")
+    git(repo, "merge", "-q", "--no-commit", "--no-ff", "other")
+    assert staging.add_all(autonomy._git, repo) == (0, "", []) and staged(repo) == ["A\ttheirs.pem"]
+
+
+def test_more_than_one_command_line_holds_stages_nothing(repo, monkeypatch):
+    put(repo), put(repo, "b.py", "y = 1\n")
+    monkeypatch.setattr(staging, "ARGS_MAX", len(":(top,exclude,literal).env") + 2)      # the whole argument counts
+    rc, why, out = staging.add_all(autonomy._git, repo)
+    assert rc == 1 and "too many to leave out" in why and out == [".env"] and staged(repo) == [""]
+
+
+def test_an_ignored_one_that_was_staged_by_force_is_still_named(repo):
+    """Once it is out of the index git does not list it any more, so nobody can ask afterwards."""
+    put(repo, ".gitignore", ".env\n"), put(repo), put(repo, "b.py", "y = 1\n")
+    git(repo, "add", "-f", ".env")
+    pin = {"head": git(repo, "rev-parse", "HEAD"), "dirty": True, "tree": full_tree(repo)}
+    out = []
+    sha, why = autonomy.commit_sha(repo, "m", approved=pin, out=out)
+    assert sha and why is None and out == [".env"] and ".env" not in names_in(repo)
+    assert staging.left_out(repo) == [] and autonomy.committed_matches(repo, sha, pin["tree"], out) is True
 
 
 def test_from_a_subfolder_the_whole_worktree_counts(repo):
@@ -182,3 +283,51 @@ class TestAccept(OwnEnv):
         self.assertNotIn(".env", names_in(self.work))
         self.assertFalse((self.work / ".env").exists())
         self.assertTrue((Path(wt) / ".env").exists())
+
+    def test_a_piece_you_merged_yourself_names_it_when_you_say_so(self):
+        q, wt = self.one(put)
+        git(self.work, "merge", "-q", "--no-edit", git(wt, "rev-parse", "--abbrev-ref", "HEAD"))
+        self.assertEqual(finish_done(self.work, [q], [])["left_out"][q]["files"], [".env"])
+
+
+class TestQueueRun(QEnv):
+    """The whole command, with a fake agent that writes one."""
+    def setUp(self):
+        super().setUp()
+        self.git_init()
+
+    def piece(self, to):
+        return self.q("add", "piece", "--brief", "BIG: write a piece", "--minutes", "5", "--mode", "write", "--to", to)["id"]
+
+    def test_the_answer_of_a_run_names_it(self):
+        self.piece("codex"), self.piece("codex")             # two writers at a time: each in a worktree
+        rows = self.q("run", env={"FAKE_WRITE": ".env=" + FAKE, "FAKE_TOUCH": "1"})["results"]
+        self.assertEqual([r["left_out"]["files"] for r in rows], [[".env"]] * 2, rows)
+        for r in rows:
+            self.assertNotIn(".env", names_in(r["worktree"]))
+            self.assertTrue(r["commit"] and (Path(r["worktree"]) / ".env").exists())
+
+    def test_the_answer_of_a_piece_that_was_split_names_it(self):
+        i = self.piece("claude")
+        self.q("add", "other", "--brief", "small", "--minutes", "5", "--mode", "write", "--to", "claude")
+        parts = json.dumps([{"title": "one", "brief": "port one"}, {"title": "two", "brief": "port two", "deps": [0]}])
+        rows = self.q("run", env={"FAKE_WRITE": ".env=" + FAKE, "FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})["results"]
+        row, = [r for r in rows if r["id"] == i]
+        self.assertEqual((len(row["split_into"]), row["left_out"]["files"]), (2, [".env"]), row)
+
+    def test_the_answer_of_a_resume_names_it(self):
+        i = self.piece("codex")
+        wq.update(self.work, i, status="doing")
+        rid = time.strftime("%Y%m%d-%H%M%S") + "-keys"
+        wt = self.work.parent / ".ccx-worktrees" / self.work.name / rid
+        git(self.work, "worktree", "add", "-q", "-b", f"ccx/{rid}", str(wt))
+        put(wt), put(wt, "made.txt", "x")
+        d = self.hub / "ccx" / "runs" / rid
+        d.mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps({
+            "run_id": rid, "label": f"q:{i}", "cwd": str(wt), "ok": True, "state": "finished", "kind": "ok",
+            "mode": "write", "to": "codex", "attempts": [], "result": {"status": "done", "summary": "made it"}}),
+            encoding="utf-8")
+        row = self.q("resume")["results"][0]
+        self.assertEqual((row["restored"], row["left_out"]["files"]), ("finished", [".env"]), row)
+        self.assertTrue(row["commit"])

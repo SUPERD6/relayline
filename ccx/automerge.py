@@ -220,7 +220,10 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     moved = autonomy._unverified(rec, wt, since, run_id)   # #1054: again, the comparison being the last step before the commit
     if moved:
         return {**out, "can_merge": False, "why_not": moved}
-    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
+    left: list[str] = []
+    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}", out=left)
+    if left:
+        out["left_out"] = staging.said(left)
     if err is not None or sha is None:
         return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err or 'unknown'}"]}
     bent = autonomy._not_straight(p, rec, run_id, start, repo, sha, branch, wt)   # again, on the very commit that gets merged
@@ -229,7 +232,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     # #1077: the comparison above is a look at the working tree; writes landing between it and the commit are
     # committed too. So the last word is on the commit itself, and that commit (by sha) is what gets merged. A
     # mismatch leaves the commit on the branch: nothing is rolled back or deleted.
-    same = autonomy.committed_matches(wt, sha, rec.get("checked_tree") or "", staging.left_out(wt))
+    same = autonomy.committed_matches(wt, sha, rec.get("checked_tree") or "", left)
     if same is not True:
         look = f"the commit {sha[:12]} stays on {branch}: look at it with `git -C \"{wt}\" show {sha[:12]}`; "
         if same is None:
