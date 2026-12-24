@@ -58,6 +58,7 @@ def place(tmp_path, monkeypatch):
     ("autonomy.json", "f.write_text('{}')"),
     ("grants.jsonl", "f.write_bytes(f.read_bytes().replace(b'1', b'3'))"),
     ("grants.jsonl", "f.unlink()"),
+    ("modules.json", "f.write_text('{}')"),
     ("queues/begun.json", "f.unlink()"),
     (f"queues/{A}.jsonl", "f.write_bytes(f.read_bytes().replace(b'claim', b'done'))"),
     (f"queues/{A}.jsonl", "f.write_bytes(f.read_bytes().replace(b'{\"ev\": \"claim\"}\\n', b''))"),

@@ -460,6 +460,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
                              **({"error": rec["error"]} if rec.get("kind") == NOT_STARTED else {}),
+                             **({"agent_not_proven": rec["agent_not_proven"]} if rec.get("agent_not_proven") else {}),
                              **_missing(_unknown_n(_attempts(rec)))})
         gitconfig.note(out["steps"][-1], rec.get("git_config_changed"), rec.get("git_held"))
         own_files.note(out["steps"][-1], own_files.of_run(rec))

@@ -157,7 +157,8 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
                           f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M tokens) "
-                          f"to [{'providers' if provider_of(cfg, ag) else 'pay_per_token'}.{ag}] in your tiers.toml")
+                          f"to [{'providers' if provider_of(cfg, ag) else 'pay_per_token'}.{ag}] in your tiers.toml"
+                          + (", and name that model with --model" if spec["model"] == "default" else ""))
         elif spec["model"] in modeltable.in_use(p).get(ag, {}).values() and not modeltable.followed(p):
             why = why or (f"{ag}: the routing table in use has the old model's price for {spec['model']!r}, so its "
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
@@ -683,9 +684,11 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
 
 def _each_reason(why: dict[str, str | None]) -> str | None:
     """"codex, gemini: <reason>; dsh: <reason>": a reason that several share is said once."""
+    from .agents import not_proven
     said: dict[str, list[str]] = {}
     for ag, w in why.items():
         if w:
+            w = "goes on only when you name it, it was not tried with a real account" if not_proven(ag) else w
             said.setdefault(w, []).append(ag)
     return "; ".join(f"{', '.join(agents)}: {w}" for w, agents in said.items()) or None
 

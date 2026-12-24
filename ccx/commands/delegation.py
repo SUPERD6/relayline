@@ -20,8 +20,8 @@ from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, 
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
-from ..delegate import (ModelNotAllowed, NotInstalled, NotReadOnly, Request, check_left, check_listed, require_installed,
-                        require_space, run)
+from ..delegate import (ModelNotAllowed, ModuleHeld, NotInstalled, NotReadOnly, Request, can_start, check_left, check_listed,
+                        require_installed, require_space, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -962,8 +962,9 @@ def _run_task(a, admission, held) -> int:
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
             require_space(cfg, p, Path(a.cwd or os.getcwd()))
-            check_left(Request(brief=text, **asked), p, cfg,
-                       spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
+            first = Request(brief=text, **asked)
+            can_start(first, to, cfg)
+            check_left(first, p, cfg, spends_yes=not admission and bool(a.grant is not None or a.approved or person_proposal))
     approved = bool(admission or a.approved or person_proposal)
     if not admission and kw is not None and not dry_run and (a.grant is not None or (auto and approved)):
         project = proj["name"] if proj else None
@@ -1266,7 +1267,7 @@ def cmd_ask(a) -> int:
     _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "takeover", "needs_login", "changed_meanwhile",
                                    "stay_in_folder",
                                    "git_config_changed", "git_held", "git_config_not_compared", "needs_lead",
-                                  "disk_full", "offline", "not_saved", "paid_overflow")
+                                  "disk_full", "offline", "not_saved", "paid_overflow", "agent_not_proven")
              if k in c or k in always},
           **({"note": note} if note else {}), **{k: c[k] for k in ("read_guard_unchecked",) if k in c}})
     human_tail(c.get("for_the_person", "").splitlines())
@@ -1854,6 +1855,9 @@ def cmd_batch(a) -> int:
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        except ModuleHeld as e:                  # ... that is off, or not started in this folder
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "module"})
+            continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
             continue
@@ -1948,8 +1952,8 @@ def cmd_batch(a) -> int:
 
 
 def _absent(skipped: list[dict]) -> bool:
-    """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
-    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused) for s in skipped)
+    """A task of the plan was left out because its agent's program is not on this machine (#1658), or is a module not to start."""
+    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused, "module") for s in skipped)
 
 
 def _why(e: Exception) -> str:

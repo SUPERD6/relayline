@@ -864,7 +864,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了，到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家、`dsh` 和按量付费的模块）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接、不带 `--retry` 的 `ccx q run --max-usd` 给每件活统一加的上限，不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了（模块按它的 `unknown_run_usd` 算），到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。`[run] paid_daily_usd`（0 = 不设）再给它们全部定一个每天的总数，不管用的是哪把密钥；各账号自己的上限照样管。包月订阅不算在这里：`[run] max_usd` 管的是每件活的 token 按官方 API 价折算出来的数，不是你真付的钱。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
@@ -1142,8 +1142,8 @@ ccx config set quota.paid_overflow "claude=off;codex=2026-12-31"
   `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮：突然断掉时，写的那家写了名字才换，也只换给写了名字的；额度用完时换给上面说的会问的任何一家（`false` 时都不换）。
   审过这件活的那家排到最后：活不断比审查先到位要紧。真轮到它接时，它那次审查不算数了（`review_void`），改完的由没写过的那家来审，没有就算没审。
   Antigravity 要 `tiers.toml` 里有它的型号（和这件活同一档或更高）才接得了；出厂没有填，所以在你填上之前，只能从 Antigravity
-  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 和 `[providers.*]`
-  里的各家从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
+  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh`、`[providers.*]`
+  里的各家和按量付费的模块从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
   它改到一半的文件按 git 看到的列进 `files_changed`（#1860），失败回执的 `next` 里给出整条 `ccx run --carry-on ...` 命令，让现在能接活的另一家从断的地方接着做，`hint` 里写接之前先确认什么；
   派活时给的验收命令、上限、审查者都带上（上限从头算）；各家 shell 读法不一或含密钥的不写进去，在 `hint` 里点名让你再给一次。
   给不出命令时 `hint` 写明原因：没有谁能接、读不到它的对话、是队列里的块（用 `ccx q run` 重新开始）、派活时要求只留在这一家（#1853；只用假 CLI 试过）。

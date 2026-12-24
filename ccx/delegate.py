@@ -32,12 +32,12 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
+from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, gitstate, holds, lang, learn, ledger, livecap
 from . import handover, jobcost, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch, recover, repofiles, stayin, subagents, walk
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
-from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
+from .config import (DELEGATE_AGENTS, MODULES, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
@@ -704,6 +704,8 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
     # the lead's Claude Code inbox (ccx/wake.py): a sub-agent holding it could post into the lead's conversation
     for k in ("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"):
         env.pop(k, None)
+    off_names = set((MODULES.get(to) or {}).get("env_off") or ())     # they would undo the permissions ccx starts it with
+    env = {k: v for k, v in env.items() if k.upper() not in off_names}
     if to == "claude" and not provider and (off := off_provider_lead(env, cfg)) is not None:
         before, env = env, off
         scrubbed = "lead_on_provider", before, dict(env)
@@ -811,6 +813,39 @@ def _reviewer_rungs_text(req: Request) -> str:
     return f"fix round: {', '.join(req.reviewer_rungs or [])} left out of the plan ({who})"
 
 
+def _module_refused(req: Request, to: str, cwd: Path, cfg: dict, record: dict | None = None) -> str | None:
+    """Why a module is not started in `cwd`: the person's own settings let it do more than ccx asks for, or (a writing task)
+    the project tracks a link that leads out of it. Also when nobody can tell. `record`: the run's, which then says so."""
+    why = _module_held(req, to, cwd, cfg) if to in MODULES else None
+    if why and record is not None:
+        record["not_started"] = {"agent": to, "why": why}
+    return why
+
+
+def _module_held(req: Request, to: str, cwd: Path, cfg: dict) -> str | None:
+    if why := repofiles.opened(MODULES[to], req.mode, cwd, list(cfg["permissions"][to][req.mode])):
+        return why
+    if req.mode != "write":
+        return None
+    try:
+        out = gitstate.links_out(cwd)
+    except (ValueError, OSError) as e:         # OSError: no git on this machine
+        return f"{to} gets no writing task here: whether a link leads out of this project cannot be told ({e})"
+    return (f"{to} would write through a link that leads out of this project ({'; '.join(out[:3])}): its own limit goes by "
+            "the name of a path. Remove the link, or give this to another agent") if out else None
+
+
+class ModuleHeld(NoRungLeft):
+    """The agent asked for is a module that is off, or that is not started in this folder. Nothing was started."""
+
+
+def can_start(req: Request, to: str, cfg: dict) -> None:
+    """Raise when `to` was a module and is off now (a queued task, a role or a script may still name it), or is one that is
+    not started in this folder."""
+    if why := agents.gone(to, cfg) or _module_refused(req, to, Path(req.cwd), cfg):
+        raise ModuleHeld(why)
+
+
 def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[dict], dict, bool, dict, list[dict]]:
     """(rungs to try, routing's first rung, cheap-first dispatch on, provider envs, rungs before the budget): the steps run() takes before
     anything starts, shared with `ccx run --dry-run` so both name the same first rung (#379).
@@ -831,6 +866,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.route = {k: v for k, v in old.items() if k not in ("routing_error", "fallback")}
         if back := {k: v for k, v in back.items() if k not in ("routing_error", "not_considered")}:
             req.route["fallback"] = back
+    can_start(req, req.to, cfg)
     plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
@@ -924,11 +960,12 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     NotReadOnly for read-only work on a tool whose read-only limit does not hold (its self-check).
     security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
-    every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
+    every refusal. Otherwise leave other refusals to the real call, except a setting or a module that starts nothing here. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
     stayin.check(cfg)
+    can_start(req, req.provider or req.to, cfg)
     if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, req.provider or req.to)):
         raise NotReadOnly(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
@@ -1362,8 +1399,15 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
 
 def check_resumable(p: Paths, prev: dict, continued: bool = False) -> None:
     """`ccx resume --bg` before it detaches (#1215): raise NothingToResume as the run itself would."""
+    _agent_is_there(prev, load_config(p))
     if not continued and not prev.get("session_id"):
         _restart_brief(p, prev, "")
+
+
+def _agent_is_there(prev: dict, cfg: dict) -> None:
+    why = agents.gone(prev.get("to"), cfg)
+    if why:
+        raise ValueError(why)
 
 
 def _branch(cwd: Path) -> str | None:
@@ -1485,6 +1529,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
     not_held = None
     if prev:
+        if not req.handover:                 # another agent takes the job over: the one before need not be there
+            _agent_is_there(prev, cfg)
         # #1216: held from here, before anything is prepared, until this call returns (_with_beat lets go)
         hold = take_session(p, {**prev, "mode": req.mode} if req.handover else prev, claims=req.explicit_session, not_agent=req.not_agent)
         beat.after.callback(hold)
@@ -1604,12 +1650,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stale_base = None
     base_info = {}
     if req.worktree and req.mode == "write" and not prev:
-        try:              # a worktree starts from a commit: say so when the project has work it will not see
-            from . import gitstate
-            if gitstate.in_git(cwd) and not gitstate.clean(cwd):
-                stale_base = gitstate.BASE_NOTE
-        except Exception:  # noqa: BLE001 — a note only; never stops the run
-            stale_base = None
+        stale_base = gitstate.base_note(cwd)
         cwd = make_worktree(cwd, run_id, base_info=base_info, base=req.worktree_base)
         if stale_base and base_info.get("worktree_base") == "upstream":
             # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
@@ -2063,6 +2104,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
             break
         to = spec["agent"]
+        if why := _module_refused(req, to, cwd, cfg, record):      # again: this may be a worktree, or another agent than the one asked for
+            oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why       # the last attempt's kind stays, as above
+            _write_record(run_dir, record)
+            break
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
         foreign = provider_of(cfg, to) is not None  # ... whether or not it has an env table (#954)
         record.pop("subagent_tools", None)
@@ -2269,6 +2314,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
+        inv.argv[:] = repofiles.watched(inv.argv, cli, cwd)
         mcp_warned = readmcp.launched(record, inv, cli, req.mode, cfg, mcp_warned)   # mcp_off, #778 read_mcp_tools
         env = {**extra, **(run_env(req.mode) if run_env else {})}
         if git_env_on:
@@ -2339,6 +2385,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
         beat.before = record["to"], record.get("session_id"), moving, record.get("takeover")
         record.update(to=to, session_id=session)
+        agents.note_proof(record, to)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
                              "tier": spec.get("tier"),

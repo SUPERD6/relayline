@@ -1555,7 +1555,7 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
-**Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
+**Pay-per-token agents** (the providers in `[providers.*]`, `dsh` and modules billed `per_token`) spend real money, so each has a `daily_usd` cap
 (default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
@@ -1563,7 +1563,7 @@ address it goes to, never by the key; `account = "a name"` in the agent's table 
 `--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
-on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight. Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight (a module: its `unknown_run_usd`). Not covered: what is spent with that key outside ccx, and the request that goes over the line.
 `[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
 Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
@@ -1941,8 +1941,8 @@ other agent with its own reason. The rules:
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
-  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` and
-  the agents in `[providers.*]` never take over (they are paid per token). A
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh`,
+  the agents in `[providers.*]` and modules billed `per_token` never take over (they are paid per token). A
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and

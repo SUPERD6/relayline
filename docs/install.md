@@ -251,7 +251,7 @@ step by step:
 ```powershell
 ccx sync            # dry run: lists every change, touches nothing
 ccx sync --apply    # apply; each changed file is backed up as *.ccx-backup-YYYYMMDD
-ccx selftest        # one tiny real task per installed agent on its cheapest model: login, parsing, start-up cost
+ccx selftest        # one tiny real task per installed agent (billed per token: only with --agents) on its cheapest model: login, parsing, start-up cost
 ```
 
 Finally, open `/hooks` in Codex once and trust the "ccx: shared memory delta" hook.

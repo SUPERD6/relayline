@@ -28,6 +28,10 @@ HOOKS = json.dumps({"demo": {"SessionStart": [{"type": "command", "command": "sh
 CLAUDE = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo bye"}]}]}})
 
 
+def test_a_hook_written_per_shell_is_a_command(tmp_path):
+    f = write(tmp_path, "h.json", json.dumps({"hooks": {"x": [{"type": "command", "bash": "./a.sh", "powershell": "./a.ps1"}, {"bash": "no"}]}}))
+    assert repofiles.commands(f) == ["./a.sh", "./a.ps1"]
+
 
 def write(root: Path, name: str, text: str):
     f = root / name
@@ -728,3 +732,14 @@ def test_text_of_a_repository_is_safe_to_print():
     assert "\x1b" not in said and "\n" not in said and "\u202e" not in said and len(said) == 60
     assert "ghp_" not in repofiles.shown("run --token ghp_" + "a" * 30)
     assert "pw" not in repofiles.shown("https://me:pw@host/x")
+
+
+@pytest.mark.parametrize("name", [".env", ".env.local", ".envrc", "plugin.mjs", "hook.js", "x.ts", "x.rules"])
+def test_what_such_a_file_starts_cannot_be_told(tmp_path, name):
+    (tmp_path / name).write_text('{"command": "make"}', encoding="utf-8")
+    assert repofiles.commands(tmp_path / name) is None
+
+
+def test_what_a_settings_file_starts_is_told(tmp_path):
+    (tmp_path / "settings.json").write_text('{"command": "make"}', encoding="utf-8")
+    assert repofiles.commands(tmp_path / "settings.json") == ["make"]

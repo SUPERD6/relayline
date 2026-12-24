@@ -227,6 +227,9 @@ def receipt_notes(res: dict) -> list[str]:
             stopped += f"; {step} not run"
         from .livecap import amount, said
         notes.append(f"stopped: {said(cap) if cap.get('day') else f'budget {amount(cap)} reached'}, {stopped}")
+    for unseen in (res.get("agent_not_proven"), review.get("reviewer_not_proven")):
+        if unseen:
+            notes.append(unseen)
     if review_not_run(res) and not (cap and cap.get("stopped_before") == "review"):
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
         why = why if len(why) <= 80 else why[:77] + "..."
