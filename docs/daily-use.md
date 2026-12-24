@@ -12,8 +12,8 @@ ones. Every command and option on one page: [advanced](advanced.md).
 managed block in `CLAUDE.md` and Codex's `AGENTS.md`, links to the skills, MCP servers added through each tool's own
 CLI, and its hub folder (default `~/.ccx-hub`). To see most of that first, run `ccx sync`: without `--apply` it only
 prints what it would change and writes nothing. Setup's one question does not list the files; after you say yes it
-prints each change and makes it, backing up every changed file first (`ccx uninstall` removes it again).
-`ccx setup --advanced` prints the same list and asks "Make these changes?" before it writes.
+prints each change and makes it, backing up each file before it edits it; MCP servers are added by the tools' own commands, without a copy (`ccx uninstall` removes it again).
+`ccx setup --advanced` prints the same list and asks "Make these changes?" before it touches the tools' files (the hub folder is made earlier, after its own question).
 
 The plugin is optional: `ccx run` does not need it, and `ccx setup` never installs it (only `--advanced` offers to, and asks
 first). Codex has a plugin too ([install guide](install.md)); where a plugin is enabled, `ccx setup`
