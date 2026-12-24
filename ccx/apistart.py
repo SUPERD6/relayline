@@ -144,12 +144,19 @@ class Plans:
             raise Refused("bad_request", "to, reviewer: agent, model, effort")
         if args.get("check") and args["check"] not in self.checks:
             raise Refused("bad_request", say("api_no_check", self.p, lang=a.get("lang")))
+
+    def reviewer(self, who: dict, lang) -> str:
+        """The reviewer the caller named, as ccx takes it: an effort counts only beside a model, so that is filled in."""
+        spec = named(who)
         try:
-            args.get("reviewer") and named_reviewer(self.reads.rd.cfg(), args["reviewer"], find_bin)
-        except NoModel as exc:
-            raise Refused("cannot", say("api_reviewer_model", self.p, lang=a.get("lang"), agent=exc.args[1], file=str(self.p.user_tiers))) from None
+            if not who.get("model"):
+                agent, model, _ = named_reviewer(self.reads.rd.cfg(), who["agent"], find_bin)
+                return named({"agent": agent, "model": model, "effort": who["effort"]}) if who.get("effort") else spec
+        except NoModel:
+            raise Refused("cannot", say("api_reviewer_model", self.p, lang=lang, agent=who["agent"], file=str(self.p.user_tiers))) from None
         except ValueError:                                 # what else is wrong with it ccx says when the job is to start
             pass
+        return spec
 
     def no_secret(self, words, a: dict, caller: Caller, lang) -> None:
         """Refused, not blacked out: the person should know. Only a person can say that it is none."""
@@ -234,7 +241,7 @@ class Plans:
         if wish.get("no_review"):                          # also when it only says what it means to do: going on keeps it
             a["flags"] += ["--review", "off"]
         elif mode == "write" and wish.get("reviewer"):
-            a["reviewer"] = named(wish["reviewer"])
+            a["reviewer"] = self.reviewer(wish["reviewer"], lang)
         if barred:
             a["flags"].append("--no-fallback")             # else one of them could take over
         free = [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES]

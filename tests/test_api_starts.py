@@ -118,8 +118,19 @@ class TestPlan(Calls):
         for more in ("", '[tiers.T4]\nantigravity = { model = "m4", effort = "default" }\n'):        # it reviews with the one of T1
             self.settings(more)
             self.assertRegex(self.no("cannot", "plan", wish=wish, lang="zh"), "antigravity 没有审查用的型号：在 .*tiers.toml 的 T1 里")
+            self.no("cannot", "plan", wish={**wish, "reviewer": {"agent": "antigravity", "effort": "high"}})
+        for more in ({"mode": "read"}, {"tell_first": True}, {"no_review": True}):                      # nobody reviews
+            self.assertIn("plan", self.ask("plan", wish={**wish, **more}), more)
+        got = self.ask("plan", wish={**wish, "to": {"agent": "antigravity"}})                          # asked first
+        self.assertIn("ask", got)
         self.settings('[review]\nalso = ["antigravity:mm:high"]\n[security]\nallowed_models = ["codex:other", "antigravity:mm"]\n')
         self.assertNotIn("antigravity", self.no("cannot", "plan", wish=wish))      # it has one; the refusal is about codex
+
+    def test_a_reviewer_with_an_effort_and_no_model(self):
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "codex"}}
+        plain = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude"}})["plan"]["reviewer"]
+        got = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude", "effort": "low"}})["plan"]["reviewer"]
+        self.assertEqual(got, {**plain, "effort": "low"})
 
     def test_who_is_left_out_takes_no_part(self):
         first = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]

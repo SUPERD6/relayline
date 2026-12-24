@@ -646,10 +646,7 @@ def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str)
 
 
 class NoModel(ValueError):
-    """(what to tell the person, the tool): it was named as the reviewer and ccx has no model for it."""
-
-    def __str__(self) -> str:
-        return self.args[0]
+    """The tool named as the reviewer has none that ccx knows of."""
 
 
 def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
@@ -688,7 +685,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"({agent} allows: {', '.join(verdict['allowed_models'])})")
     else:
         if not known:
-            raise NoModel(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL", agent)
+            raise NoModel(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
         known = ([k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
                  or [split_rung(x) for x in _routed(paths(), agent, allowlist.predicate(cfg))])
         if not known:

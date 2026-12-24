@@ -157,6 +157,8 @@ class Does:
             if rec.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
             self.plans.fits(args, a)
+            if a.get("reviewer") and args["mode"] == "write":
+                args["reviewer"] = self.plans.reviewer(a["reviewer"], lang)
 
         def first():
             if row["rev"] != a.get("seen", row["rev"]):

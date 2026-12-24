@@ -779,7 +779,7 @@ What you should know before it starts. Words may be added.
 |---|---|
 | `quota_low` | the one you want has little quota left |
 | `quota_out` | the one you want has none left |
-| `signed_out` | nobody is signed in to the one you want on this computer |
+| `signed_out` | nobody is signed in, on this computer, to the one that would do it |
 | `no_undo` | it cannot be taken back afterwards |
 | `cost_unknown` | its cost cannot be told |
 | `not_split` | you asked to divide it: ccx cannot do that yet, one AI does all of it |
