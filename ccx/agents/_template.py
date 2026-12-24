@@ -107,6 +107,7 @@ ADAPTER = Adapter(
                                           # programs (hooks, MCP servers); find out before the first real use, see
                                           # CONTRIBUTING.md
     repo_files_off=False,                 # True: `invocation` leaves them out of read runs; False: ccx asks a person
+    services=(),                          # where its model is reached, e.g. ("https://api.example.com",)
     label="",                             # the name people read ("" = NAME), e.g. "Example CLI"
     login_files=(),                       # files under home() that exist once logged in (never read); () = the
                                           # login state shows as Unknown (unless login_env or doctor says more)

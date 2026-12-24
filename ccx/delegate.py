@@ -26,13 +26,14 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import handover, jobcost, metering, plan_check, queuecopy, quota, readmcp, readwatch, recover, repofiles, subagents
+from . import handover, jobcost, metering, netlook, plan_check, queuecopy, quota, readmcp, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -42,7 +43,7 @@ from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
-from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
+from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, named_write_tools, no_shell,
@@ -803,6 +804,12 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                            f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
+    if req.mode == "read":        # one whose read-only limit does not hold is no later rung either
+        unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := agents.unsafe_to_read(p, cfg, ag))}
+        plan = [x for x in plan if x["agent"] not in unsafe]
+        if not plan:
+            raise NotReadOnly("not started, this work is read-only: " + "; ".join(unsafe.values()))
+        req.not_read_only = "; ".join(unsafe.values()) or None
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -815,14 +822,34 @@ def _stopped_by_list(record: dict, item: dict) -> None:
     record["model_allowlist"] = item
 
 
+def _not_to_start(req: Request, p: Paths, cfg: dict, spec: dict, record: dict) -> str | None:
+    """The last look before a model starts, whichever step put this rung in the plan: why it does not, also in `record`.
+    #1059: first_plan has already left out the ones ccx adds that are not in the list, so that does not fire in practice;
+    it holds for a step added later. Read-only: a self-check that ended after this run began, or a switch that asked
+    nobody's readiness."""
+    gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
+    if not gate["allowed"]:
+        step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
+        _stopped_by_list(record, {"step": step, "agent": gate["agent"], "wanted": gate["wanted"],
+                                  "why": gate["why"], "action": "stop"})
+        return f"{step} {gate['why']}"
+    if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, spec["agent"])):
+        record["not_read_only"] = unsafe
+        return f"not given to {spec['rung']}, this work is read-only: {unsafe}"
+    return None
+
+
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
+    NotReadOnly for read-only work on a tool whose read-only limit does not hold (its self-check).
     security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
     every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
+    if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, req.provider or req.to)):
+        raise NotReadOnly(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
@@ -839,6 +866,13 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
 class NotInstalled(FileNotFoundError):
     """#1658: no agent this run may start on has its program on this machine: the one asked for, or, when that one is
     not to be used now, what would take its place. No sub-agent was started and no record says `running`."""
+    refused = "not_installed"
+
+
+class NotReadOnly(NotInstalled):
+    """The work is read-only, and the self-check of the tool that would get it could write a file in such work
+    (agents.unsafe_to_read). It ends as a missing program does: nothing began, the piece stays as it was."""
+    refused = "not_read_only"
 
 
 def require_installed(cfg: dict, agent: str) -> None:
@@ -846,6 +880,16 @@ def require_installed(cfg: dict, agent: str) -> None:
     why = not_installed(cfg, agent)
     if why:
         raise NotInstalled(why)
+
+
+def work_dirs(cwd: Path) -> tuple[Path, Path]:
+    """Where a sub-agent and its check write."""
+    return cwd, Path(tempfile.gettempdir())
+
+
+def require_space(cfg: dict, p: Paths, cwd: Path) -> None:
+    """Raise DiskFull when a disk a run needs is nearly full; before a one-time yes is spent, as above."""
+    diskroom.enough(cfg, p.runs, *work_dirs(cwd))
 
 
 def not_installed(cfg: dict, agent: str) -> str | None:
@@ -926,6 +970,20 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
+def _offline_stop(oc: Outcome, record: dict, cfg: dict, cli: str | None, env: dict, *said: str) -> bool:
+    """The attempt (of `cli`, run with `env`) lost its connection and no tool's service can be reached: another agent or
+    rung would fail the same way. One stopped by a limit keeps its kind. No `cli`: it went to a provider's address, which
+    may be a server in the house; ccx cannot tell."""
+    if (not cli or oc.ok or oc.kind not in ("error", "timeout") or not (cfg.get("run") or {}).get("offline_stop", True)
+            or not netlook.sounds_offline(oc.error, *(s[-4000:] for s in said)) or not netlook.offline(cli, env)):
+        return False
+    record["offline"] = OFFLINE
+    if oc.kind == "error":
+        oc.kind = record["attempts"][-1]["kind"] = "env"
+        record["env_error"] = f"{OFFLINE} ({(oc.error or 'the connection was lost')[:200]})"
+    return True
+
+
 def _nobody_went_on(record: dict, why: str) -> None:
     """After a quota stop another agent was to go on, and never started."""
     gone = record.pop("quota_fallback")["from"]
@@ -938,8 +996,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     room, record, oc = beat.room, beat.record, beat.outcome
     room.give()
     if record is None:
-        raise diskroom.DiskFull(f"not started, no sub-agent ran: a disk is full ({e}). Free some space and run the same "
-                                "command again") from e
+        raise diskroom.DiskFull(f"not started, this run sent nothing: a disk is full ({e}). Free some space") from e
     if beat.done:                          # its end is written; only what comes after that is missing
         return record
     room.mark()
@@ -959,6 +1016,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                                        "usage": (oc and oc.usage) or {}, "usage_partial": True, "cost_usd": None,
                                        "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
                                        "retry_after": oc and oc.retry_after,
+                                       **({"exit_code": oc.exit_code} if oc and not oc.ok else {}),
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
             record.update(who, tier=cur.get("tier") or "rung")
         elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
@@ -1320,6 +1378,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if not told and not cont:
         jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
+    require_space(cfg, p, req.cwd)
     if req.before_start:
         req.before_start(req, prev, not_held)
         req.before_start = None
@@ -1332,7 +1391,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     task_id = queue_id or req.task or previous_task or run_id
     run_dir = p.runs / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    beat.room = room = diskroom.Room(run_dir)
+    beat.room = room = diskroom.Room(run_dir, *work_dirs(req.cwd))
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
@@ -1504,6 +1563,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
+        **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg else None,
@@ -1806,17 +1866,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         plan[i:] = careful(req, p, cfg, plan[i:])                # a model swapped in or a fallback on the way, too
         spec = plan[i]
-        # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
-        # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
-        # "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
-        gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
-        if not gate["allowed"]:
-            step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
-            _stopped_by_list(record, {"step": step, "agent": gate["agent"], "wanted": gate["wanted"],
-                                      "why": gate["why"], "action": "stop"})
-            if oc is None:
-                oc = Outcome(ok=False, kind="refused", error=f"{step} {gate['why']}")
-            kept_back = f"{step} {gate['why']}"
+        if why := _not_to_start(req, p, cfg, spec, record):
+            # not kind "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
+            oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why
             _write_record(run_dir, record)
             break
         to = spec["agent"]
@@ -2308,11 +2360,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "agent": to, "vendor": vendor, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
             "effort": spec["effort"], "ok": oc.ok, "kind": oc.kind, "seconds": dt, "usage": oc.usage,
             **({"timeout_context": timeout_detail} if timeout_detail is not None else {}),
-            **({"stalled": True} if oc.stalled else {}),
-            **({"tree_job": oc.tree_job} if oc.tree_job else {}),       # #1885
-            # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
-            **({"started_at": oc.started_at, "first_event_at": oc.first_event_at,
-                "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
+            **oc.how_it_went(),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
             "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
@@ -2394,6 +2442,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc.kind = "env"
             record["attempts"][-1]["kind"] = "env"
             record["env_error"] = env_why
+            break
+        if _offline_stop(oc, record, cfg, None if foreign else cli, child_env, se, so):
             break
         rejected = _policy_rejections(se) if status == "blocked" else []
         if rejected:

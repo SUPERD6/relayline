@@ -1,17 +1,18 @@
 """What waits for the person and is no run, piece or message of its own, so that no list showed it: a job an AI asked for
-over MCP that needs their yes, a repository or an AI tool ccx stopped until they have looked, a question ccx put on a GitHub
-issue, a work queue with something in it that ccx did not write (`ccx q confirm`). One list, read by `ccx now` (through the
-workbench's index), both web pages and the line a session starts with; what a finished run or a piece asks is told by
-needsyou.py and workbench.py, and a message to the person by board.py.
+over MCP that needs their yes, a command only they may give that a sub-agent typed, a repository or an AI tool ccx stopped
+until they have looked, a question ccx put on a GitHub issue, a work queue with something in it that ccx did not write
+(`ccx q confirm`). One list, read by `ccx now` (through the workbench's index), both web pages and the line a session starts
+with; what a finished run or a piece asks is told by needsyou.py and workbench.py, and a message to the person by board.py.
 
 Reads only: no git, no other program, no network. The words come from AIs, repositories and issues: what leaves here has no
 line breaks, terminal codes or half characters, so a terminal, a page and a session's start can show it."""
 from __future__ import annotations
 
+import contextlib
 from itertools import chain
 from pathlib import Path
 
-from . import holds, intake, printed, putoff, queue, queuecopy, runroot, viewdata
+from . import holds, intake, onlyperson, printed, putoff, queue, queuecopy, runroot, viewdata
 from .gitpaths import _group
 from .hookbudget import check
 
@@ -19,17 +20,18 @@ AGAIN = "then tell {who} to send the job again"
 ODD = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError)
 
 
-def asks(p, project: Path | None = None, scratch=()) -> tuple[list[dict], int]:
+def asks(p, project: Path | None = None, scratch=(), counted=()) -> tuple[list[dict], int]:
     """(what waits, newest first; how many records of it could not be read).
-    Each: kind (job | held | issue | queue), id, title, why, `do` (what the person does, in words), `need` (which of the page's
+    Each: kind (job | big | held | issue | queue), id, title, why, `do` (what the person does, in words), `need` (which of the page's
     sentences says that: ask_<need>), cmd (the exact line to type, or None), look_at, of (a hold's kind: git, or the AI
     whose settings changed), url, who (the AI that asked), at, path, root (the project it is about, a Path; None: not known, so it
-    is told everywhere), test (that is a temporary folder). `project`: only what is about its repository."""
+    is told everywhere), test (that is a temporary folder). `project`: only what is about its repository. `counted`:
+    files the caller could not open and has counted already."""
     out, bad = [], 0
     home, here = _group(project.resolve()) if project else None, set()
     if project:                                              # also a hold on a repository around it
         here = {h["file"] for h in holds.held_all(project)}
-    for of in (_jobs, _held, _issues, lambda p: _queues(p, project, home)):
+    for of in (_jobs, _big, _held, _issues, lambda p: _queues(p, project, home, counted)):
         try:
             found, unread = of(p)
         except ODD:
@@ -89,6 +91,19 @@ def _job(r):
     return _row("job", r["id"], r["title"], why, do, need, r["at"], cmd=cmd, who=who), r["project"], None
 
 
+def _big(p):
+    rows, bad = onlyperson.waiting(p)
+    return [lambda r=r: _only(r) for r in rows], bad
+
+
+def _only(r):
+    cmd, leave = r["line"], f"if not, leave it: it is gone from this list after {onlyperson.DAYS} days"
+    do = f"if you agree, type `{cmd}` in a terminal; {leave}" if cmd else (
+        f"if you agree, do it yourself in {holds.plain(r['folder'])}: it cannot be shown as one line that is safe to copy; {leave}")
+    return (_row("big", r["id"], r["said"], f"only you may {onlyperson.WORDS[r['what']]}", do,
+                 f"big_{r['what']}" if cmd else "big_other", r["at"], cmd=cmd, who=r["who"] or None), r["folder"], None)
+
+
 def _held(p):
     return [lambda h=h: _hold(h) for h in holds.holds()], 0
 
@@ -114,12 +129,14 @@ def _issue(key, e):
                  url=url if url.startswith("https://") else None), None, None)
 
 
-def _queues(p, project, home):
+def _queues(p, project, home, counted=()):
     """`home`: only the queues of that repository are read."""
-    rows, bad, seen = [], 0, set()
-    for root in chain([project.resolve()] if project else [], queuecopy.with_a_queue(p)):
+    rows, shut, seen = [], set(), set()
+    mine = [(here := project.resolve(), queuecopy.file_for(p, here))] if project else []
+    for root, f in chain(mine, queuecopy.with_a_queue(p)):
         check()
-        bad += root is None
+        if root is None:
+            shut.add(f)
         if root is None or root in seen:
             continue
         seen.add(root)
@@ -127,8 +144,11 @@ def _queues(p, project, home):
             if (not home or _about(root, home)) and _has_its_own(root) and (waits := _worth_a_look(root)):
                 rows.append(lambda root=root, waits=waits: _queue(p, root, waits))
         except ODD:                                          # held by another program, or damaged
-            bad += 1
-    return rows, bad
+            shut.add(f)
+            with contextlib.suppress(*ODD):
+                if queue.journal(root, p) in counted:        # the page read the project's own file
+                    shut.discard(f)
+    return rows, len(shut.difference(counted))
 
 
 def _has_its_own(root: Path) -> bool:

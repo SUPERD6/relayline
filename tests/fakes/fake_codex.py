@@ -124,6 +124,12 @@ if not os.environ.get("FAKE_NO_THREAD"):      # FAKE_NO_THREAD: a run that never
 print(json.dumps({"type": "turn.started"}), flush=True)
 if mode == "vanish":    # ended from outside mid-run (#1214), before anything reached its session file
     os._exit(137)
+if mode == "offline":    # as codex-cli 0.164.0 and 0.180.0 with no network (2026-12-24): it says so and never ends
+    for _ in range(int(float(os.environ.get("FAKE_HANG_S") or 30) * 5)):
+        print(json.dumps({"type": "error", "message": "Reconnecting... waiting for network (Connection failed: error "
+                                                      "sending request)"}), flush=True)
+        time.sleep(0.2)
+    sys.exit(1)
 if mode == "api_error":  # the service answered the first request with an error at once: nothing spent (#1240)
     print(json.dumps({"type": "error", "message": "unexpected status 400 Bad Request: malformed request"}))
     print(json.dumps({"type": "turn.failed", "error": {"message": "unexpected status 400 Bad Request: malformed request"}}))

@@ -42,18 +42,19 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     from .agents import readiness, require_ready
     agents = list(dict.fromkeys(agents))
     states = readiness(p, cfg, agents) if require_ready(cfg) else {}
+    broken = {ag for ag, state in states.items() if state.get("broken")}        # by its self-check (ccx/selfcheck.py)
     ready_agents = [ag for ag in agents if states.get(ag, {}).get("installed") and
-                    states[ag]["logged_in"] is not False]
+                    states[ag]["logged_in"] is not False and ag not in broken]
     unready = {ag: state["why"] for ag, state in states.items()
-               if not state["installed"] or state["logged_in"] is False}
+               if not state["installed"] or state["logged_in"] is False or ag in broken}
     unknown = {ag: state["why"] for ag, state in states.items()
-               if state["installed"] and state["logged_in"] is None}
+               if state["installed"] and state["logged_in"] is None and ag not in broken}
     why = "; ".join([*unready.values(), *unknown.values()])
     if states and not ready_agents:
         why += "; all candidates lack readiness evidence; retaining the existing fallback order"
-        why += "; " + "; ".join(f"no login evidence for {ag}, trying anyway" for ag in agents)
+        why += "; " + "; ".join(f"no login evidence for {ag}, trying anyway" for ag in agents if ag not in broken)
     # Only stable three-state evidence is public; cache timestamps, paths and sources stay internal.
-    public_states = {ag: {"state": "ready" if state["ready"] else
+    public_states = {ag: {"state": "broken" if ag in broken else "ready" if state["ready"] else
                          "not_logged_in" if state["logged_in"] is False else "unknown", "why": state["why"]}
                      for ag, state in states.items()}
     readiness_info = {"readiness": public_states, "unready": unready, "unknown": unknown,
@@ -84,7 +85,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     available = [ag for ag in eligible_agents if ag not in tight]
     if not available:
         # No ready subscription has room: missing login evidence must not discard a healthy fallback.
-        available = [ag for ag in agents if ag not in tight]
+        available = [ag for ag in agents if ag not in tight and ag not in broken]
         if available and readiness_info:
             readiness_info["why"] += "; " + "; ".join(
                 f"no login evidence for {ag}, trying anyway" for ag in available if ag in unready)
@@ -436,6 +437,8 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
                 why = f"not logged in ({ranked['unready'][default]})"
             else:
                 why = "not eligible"
+            if (ranked.get("readiness") or {}).get(default, {}).get("state") == "broken":
+                why = ranked["unready"][default]
             why_agent += f"; {default} skipped: {why}; first eligible: {agent}"
     if quota and src == "task-routing":
         why_agent += f"; quota: {quota}"
@@ -565,8 +568,8 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: 
 
 def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (),
                        takeover: bool | str = False) -> tuple[dict, list[str], list[str]]:
-    """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
-    to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
+    """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out or broken). Such
+    a one is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
     from .agents import has_any_model, others, same_vendor
     pool = others(agent, cfg, model=has_any_model) if takeover else others(agent, cfg)
     if takeover:
@@ -580,7 +583,7 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     pool = [ag for ag in pool
             if not any(same_vendor(ag, x, cfg) for x in exclude)]
     ranked = quota_candidates(p, cfg, pool)
-    out = sorted(ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") == "not_logged_in")
+    out = sorted(ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") in ("not_logged_in", "broken"))
     return ranked, [ag for ag in ranked["eligible"] if ag not in out], out
 
 
@@ -625,8 +628,11 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
     from .agents import others, same_vendor
     ranked, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
     unfit, empty = unfit or {}, _without_a_model(cfg, agent, exclude)
+
+    def left_out(ag: str) -> str:
+        return ranked["unready"][ag] if ranked["readiness"][ag]["state"] == "broken" else "not logged in"
     if not takeover:
-        why = {ag: unfit.get(ag) or ("not logged in" if ag in out else None if ag in candidates else "little quota left")
+        why = {ag: unfit.get(ag) or (left_out(ag) if ag in out else None if ag in candidates else "little quota left")
                for ag in ranked["candidates"]}
         for ag in others(agent, cfg):
             if ag not in why and not any(same_vendor(ag, x, cfg) for x in exclude):
@@ -637,7 +643,7 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
     groups, known = _who_can_now(p, cfg, ranked, candidates)
     able = {ag for g in groups for ag in g}
     none = "no model is set up for it that ccx may use"
-    why = {ag: unfit.get(ag, none) if ag in able else known.get(ag) or ("not logged in" if ag in out else "little quota left")
+    why = {ag: unfit.get(ag, none) if ag in able else known.get(ag) or (left_out(ag) if ag in out else "little quota left")
            for ag in ranked["candidates"]}
     for ag in empty:
         why.setdefault(ag, unfit.get(ag, none))
@@ -665,12 +671,18 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     A takeover asks who can take work now (`_who_can_now`): one that cannot is never tried, and one whose quota is
     unknown or nearly gone only when none with quota left can be used."""
     from . import allowlist
+    from .agents import unsafe_to_read
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
     without = _without_a_model(cfg, failed["agent"], exclude) if why is not None else []
+    unsafe = {ag: line for ag in dict.fromkeys([*(ranked.get("candidates") or []), *candidates])
+              if (line := unsafe_to_read(p, cfg, ag))} if req.mode == "read" else {}
+    if why is not None:
+        why.update(unsafe)
     if without:                          # only to say which tier to give them a model in
         _rung_among(req, p, cfg, failed, without, allow, takeover, why)
     groups, known = _who_can_now(p, cfg, ranked, candidates, fresh=True) if takeover else ([candidates], {})
+    groups = [[ag for ag in group if ag not in unsafe] for group in groups]
     if not any(groups):
         return None
     if ranked.get("why") and req.route is not None:
@@ -1028,13 +1040,14 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple
         ready_why = ranked.get("why", "")
         from .agents import require_ready
         if (require_ready(cfg) and ranked["eligible"] and
-                all(ranked.get("readiness", {}).get(ag, {}).get("state") == "not_logged_in"
+                all(ranked.get("readiness", {}).get(ag, {}).get("state") in ("not_logged_in", "broken")
                     for ag in ranked["eligible"])):
             # Only an explicit negative login result vetoes a review vendor; Unknown still crosses vendors.
             reviewers = ranked["eligible"]
             ranked["eligible"] = []
             ready_why = "; ".join([*(ranked.get("unready") or {}).values(), *(
-                f"reviewer vendor {ag}: no login evidence → same-vendor other model" for ag in reviewers)])
+                f"reviewer vendor {ag}: {'self-check failed' if ranked['readiness'][ag]['state'] == 'broken' else 'no login evidence'}"
+                " → same-vendor other model" for ag in reviewers)])
         if ranked["eligible"]:
             selected["to"] = ranked["eligible"][0]
         else:
