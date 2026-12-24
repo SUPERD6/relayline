@@ -162,7 +162,7 @@ class TestOneCompanyWroteIt(Late):
         first = self.one_vendor()[1]["run_id"]
         self.git("add", "one.py", "two.py")
         self.git("commit", "-q", "-m", "first")
-        self.one_vendor()
+        first = min(first, self.one_vendor()[1]["run_id"])                         # within one second the names are in any order
         self.quota("codex", 0.1)
         self.says("codex", "api_error")
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.netlook.offline", return_value=True), \
