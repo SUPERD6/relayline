@@ -121,9 +121,13 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         c = rec.get("check") or {}
         if c.get("own_files_changed"):
             ok, *then = own_files.accept_with(rec)
-            why = {"files": ", ".join(c["own_files_changed"]), "cmd": c.get("cmd") or "", "ok": ok}
-            return {"kind": "decide", "what": "a_own_files", "buttons": [show],
-                    "why": ["w_own_files_q", {**why, "then": then[0]}] if then else ["w_own_files", why]}
+            why = {"files": ", ".join(c["own_files_changed"]), "ok": ok, **({"then": then[0]} if then else {})}
+            text = "w_own_files" + ("_q" if then else "")
+            if c.get("cmd"):
+                why["cmd"] = c["cmd"]
+            else:                                    # it was the page of `ccx walk`: there is no check to run again
+                text += "_page"
+            return {"kind": "decide", "what": "a_own_files", "buttons": [show], "why": [text, why]}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
                                                                                          "why": c.get("broken") or ""}],
                 "buttons": [show, _btn("b_new_check", f'ccx resume {rid} --brief-file FILE --check "..."', "primary")]}
@@ -170,6 +174,8 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         from .envfail import disk_full, env_cause
         if disk_full(err):
             why = "w_env_disk"
+        elif rec.get("offline"):
+            why = "w_env_offline"
         elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
         return {"kind": "decide", "what": "a_env",

@@ -11,7 +11,8 @@ from .config import paths
 from .modes import resolve_mode
 
 
-def _root(a) -> Path:
+def root_of(a) -> Path:
+    """The project whose queue a command is about: `--cwd`, else the folder it was typed in."""
     root = project.find_root(Path(a.cwd) if getattr(a, "cwd", None) else None)
     if root:
         return root

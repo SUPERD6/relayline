@@ -62,11 +62,19 @@ def lead_identity(env=None, cfg: dict | None = None) -> str:
     return "user"
 
 
+def a_person() -> bool:
+    """At a terminal, with no agent around it. CCX_LEAD can say an agent is there, not that none is."""
+    env = {k: v for k, v in os.environ.items() if k != "CCX_LEAD"}
+    return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
+            and "CCX_PARENT_RUN" not in env and env.get("CCX_ROLE") != "subagent"
+            and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
+
+
 def caused_by() -> str:
     """Whoever is behind this command, in the words of events.jsonl (events.WHO)."""
     if _from_page:
         return "page"
-    return "ai" if lead_identity() != "user" else "line" if sys.stdin and sys.stdin.isatty() else "unknown"
+    return "line" if a_person() else "ai" if lead_identity() != "user" else "unknown"
 
 
 def lead_session_id(caller: str | None = None) -> str | None:

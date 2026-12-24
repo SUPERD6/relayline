@@ -184,9 +184,10 @@ provides the same data for UI work; this change adds no page or frontend control
 
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
-asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
+asked for over MCP that need your yes ([docs](mcp-jobs.md)); commands only you may give that a sub-agent typed
+([docs](threat-model.md)); a repository or an AI tool's settings ccx stopped at until you have
 looked (`ccx held`); questions put on a GitHub issue (`ccx intake`; shown in every project); and what ccx did not write in the
-work queue (`ccx q confirm`). The last four are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
+work queue (`ccx q confirm`). The last five are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -1473,7 +1474,7 @@ same-vendor, different-model fallback. Its `why` says `reviewer vendor claude: n
 (with the corresponding vendor). A role's model from the old vendor (e.g. `other:haiku:auto` falling back to Codex)
 is replaced by a model from the fallback vendor's tier table, with the actual model and tier explained in `why`.
 Explicit CLI/model choices remain explicit.
-Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`) and `why`, without
+Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`, `broken`) and `why`, without
 cache timestamps, file paths or probe metadata. Existing quota fields and decisions retain main's live
 projections and expiry checks; unchanged evidence does not imply identical quota values at different times.
 Readiness checks only file existence: `CODEX_HOME/auth.json`, `CLAUDE_CONFIG_DIR/.credentials.json`,
@@ -1892,6 +1893,41 @@ not delegations: they create no run directory or ledger row, and do not enter le
 `freshness` and `projected_at_reset`, keeping usage/reset fields; showing the UI never probes. The page
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
+
+### Self-check after an update (experimental)
+
+An update of Claude Code or Codex can drop an option ccx uses, print its answers in another form, or change what
+read-only means. `ccx doctor --self-check` finds that out before real work does: it runs each of the two twice (once
+allowed to write, once read-only), started by `ccx run` with your permission settings, but with a folder and a home of
+their own, a made-up key and a pretend service on this computer. No login is read and no quota is used; the service is
+also set as the proxy, and refuses whatever the tool tries to reach through it. About 2 to 3 seconds per tool on
+Linux, 7 to 15 on Windows. Looked at with the real Claude Code 2.1.358, Codex 0.164.0 and 0.180.0, none of them logged
+in, on Linux, on GitHub's Windows machines and, Codex only, on its macOS ones; not on a person's own Windows machine.
+
+- It happens by itself (`routing.self_check`, on as shipped; `ccx config set routing.self_check off`): at session start
+  and at `ccx run`, ccx looks at the program files (nobody waits) and, when one changed or was last looked at a day ago,
+  checks it in the background (a day later, the same version that passed is only asked for its version;
+  the whole check runs again when its version could not be read, now or last time, or its read-only limit could have been looked
+  at and was not). `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
+- A tool that clearly failed, twice in a row (a file written in read-only work counts at once), gets no new work: `--to auto`, a takeover and the choice of a reviewer go to
+  the others, and the receipt, `ccx agents --now` and the next session start say why. One you name (`--to codex`) still
+  runs, with a warning; only when its read-only limit did not hold is read-only work refused, named or not. When all
+  that could take the work failed, it is handed out as before. (With `routing.require_ready` off, only that refusal stays.)
+- That refusal does not depend on the switch: a check you ran by hand counts too. It holds for a resume, a takeover, a later
+  step of the same run, a question, a discussion and a named reviewer as well. When nothing starts, the error says it; when
+  a run went on without that tool, the receipt does, in `not_read_only` or, when nobody took over, `quota_no_switch`.
+- It ends by itself: another version of the program counts as not checked, and a failed one is looked at again each day or
+  with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason, a
+  full disk or another problem of this computer, or a pretend service the tool does not understand is "not checked" and
+  changes nothing: it does not clear what an earlier check of the same version
+  found, and only a check that saw the read-only limit hold clears that it did not.
+- An option the tool calls deprecated is noted in `ccx doctor`; the work goes on.
+- It looks at one way of starting each tool: the model of your highest tier, without MCP servers and sub-agents. What
+  changed only elsewhere (the lean start of Codex's lowest tier, say) it does not see.
+- Not checked: Gemini CLI, Antigravity and dsh (no pretend service), Claude Code on macOS (it may look into the keychain),
+  and on Windows Codex's read-only limit (setting up its sandbox may ask for an administrator). It cannot see whether the
+  real service, your login or your quota works.
+- What it found is kept in `<hub>/ccx/cli-check.json`.
 
 ### Which AI can take work now (`ccx agents --now`)
 
@@ -2418,12 +2454,18 @@ check = "python -m pytest -q tests/test_parser.py"
 ```
 
 Put global assignments in `<hub>/ccx/tiers.toml`; `.ccx/roles.toml` uses the same `[roles]` format and overrides
-individual assignments and defaults per key for this checkout. Names use letters, digits, `_` or `-`, starting
+individual assignments for this checkout; its defaults count only where they are stricter (below). Names use letters, digits, `_` or `-`, starting
 with a letter. `defaults` is reserved. Supported defaults: `mode`, `worktree`, `review`, `check`; none are enabled
 implicitly. Explicit CLI flags win, including `--no-worktree`, `--review off`, `--mode read`, and `--check`.
 `--to` naming another agent also releases the role's old model assignment unless `--model` is given.
 Argparse's accepted abbreviations (such as `--che`) have the same precedence; `route.explicit_flags` records
 their full option names. `roles set/unset` preserve every byte outside role sections, including array tables.
+
+**A project's file can only make a run stricter.** It comes with the repository, so of `mode`, `review` and `worktree` it
+adds only what is at least as strict as your own default, or as ccx without one: `mode = "read"`, a review that is `on`
+instead of `auto` or `off`, `worktree = true`. Anything looser is not taken: `ccx roles` lists it under `looser`, and a run
+that would have been different says so on stderr and in its receipt. If you do want it, give the option on the command
+line or put the default into the hub's file. Which agent and model a role uses may still come from the project.
 
 **Check authority:** a check executes in ccx's host shell, outside the worker's sandbox. Project `check` values
 remain visible with their source in `defaults`, but are not adopted automatically. `effective_defaults` keeps
@@ -2461,7 +2503,9 @@ When the merged role table is empty, JSON stays on stdout; stderr adds three cop
 examples and a reminder that `--project` saves project-level assignments. Nonempty tables keep their output.
 
 An optional `.ccx/briefs/templates/build.md` can contain `Implement: {task}` and an explicit “Only change” scope.
-Only literal `{task}` is substituted, so JSON/code braces survive. The expanded brief includes the project's
+Only literal `{task}` is substituted, so JSON/code braces survive; a template without it gets the task at its end. A
+template that leads out of the project (a link) is not read, and ccx says so. The expanded brief says which file the words
+around the task come from and that they cannot ask for more than the task. It includes the project's
 `AGENTS.md` path, a scope reminder and the effective check. Explicit `--brief-file` supplies a complete brief and
 skips templating. With no template the task is passed unchanged. Templates are sized after the original task is
 routed, so their boilerplate does not inflate difficulty.

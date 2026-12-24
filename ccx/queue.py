@@ -386,18 +386,22 @@ def _events(lines, *, skip_damaged=True, file: Path | None = None):
         yield event
 
 
+def _finite(v) -> bool:
+    from .ledger import _is_finite_num
+    return _is_finite_num(v)
+
+
 def read_event(line: str) -> dict | None:
     """One queue line for a reader that shows the rest and counts what it could not read (the page, the workbench,
     `ccx now`): an event `from_events` can replay, or None. `load`, which writers trust, refuses instead (#1447)."""
-    from .ledger import _is_finite_num
     from .memory import loads_line
     try:
         ev = loads_line(line.strip())
     except json.JSONDecodeError:
         return None
-    if not isinstance(ev, dict) or not _is_finite_num(ev.get("ts")) or not _is_finite_num(ev.get("updated", 0)):
+    if not isinstance(ev, dict) or not _finite(ev.get("ts")) or not _finite(ev.get("updated", 0)):
         return None
-    if (ev.get("cost_usd") is not None and not _is_finite_num(ev["cost_usd"])
+    if (ev.get("cost_usd") is not None and not _finite(ev["cost_usd"])
             or any(not isinstance(ev.get(k), (str, type(None))) for k in ("run", "worktree"))):
         return None                     # it would stop whoever adds the costs up or looks the run or its folder up (#1667)
     known = ev.get("ev") in ("meta", "queue") or ev.get("ev") in ("add", "update") and isinstance(ev.get("id"), str)
@@ -426,7 +430,7 @@ def _fits(v, kind) -> bool:
         return isinstance(v, dict) and all(
             _fits(v.get(k.rstrip("?")), x) or k.endswith("?") and v.get(k[:-1]) is None for k, x in kind.items())
     if kind in (int, float):
-        return (type(v) is int or kind is float and type(v) is float and math.isfinite(v)) and v >= 0
+        return (type(v) is int or kind is float) and _finite(v) and v >= 0
     return isinstance(v, kind)
 
 
@@ -565,7 +569,7 @@ def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str =
             for r in rows:
                 if r["id"] == "budget":
                     b = after["budget_usd"]
-                    why = None if b is None or type(b) in (int, float) and 0 <= b < math.inf else "it is not an amount"
+                    why = None if b is None or _finite(b) and b >= 0 else "it is not an amount"
                 else:
                     new = MUST if r["pieces"] else {k for ev in chosen if ev.get("id") == r["id"] for k in ev}
                     why = _unsound(after["items"][r["id"]], after["items"], {*new, *MAY} if new is MUST else new)

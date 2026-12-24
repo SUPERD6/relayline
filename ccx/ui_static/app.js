@@ -259,9 +259,9 @@
     return `<a class="${KCLS[kind]}" href="${link}"><span class="kchip k-${kind}">${t("k_" + kind)}</span><b>${action}</b>`
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
   }
-  /* what waits for the person and is no piece or message (ccx/waiting.py): a job an AI wants to start, a stop until they
-     have looked, a question on a GitHub issue, a line in a work queue that ccx did not write. Nothing here can be
-     answered on the page, so each says what to do or type */
+  /* what waits for the person and is no piece or message (ccx/waiting.py): a job an AI wants to start, what only they may
+     decide, a stop until they have looked, a question on a GitHub issue, a line in a work queue that ccx did not write.
+     Nothing here can be answered on the page, so each says what to do or type */
   function asks() { return ((D && D.asks) || []).filter(a => TESTS || !a.test); }
   function askHTML(list) {
     return list.map(a => {
@@ -269,7 +269,7 @@
       return `<div class="askrow"><span class="kchip k-decide">${t("k_decide")}</span><b>${t("ask_t_" + a.kind, p)}</b><span class="where">${esc(a.project)}</span>`
         + `<span class="said">${esc(a.title)}</span><span class="do">${t("ask_" + a.need, p)}${a.cmd ? ` <code class="mono">${esc(a.cmd)}</code>` : ""}`
         + (a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.id)}</a>` : "")
-        + `${a.kind === "job" && !["job_other", "job_again"].includes(a.need) ? " " + t("ask_again", p) : ""}</span></div>`;
+        + `${a.kind === "job" && !["job_other", "job_again"].includes(a.need) ? " " + t("ask_again", p) : ""}${a.kind === "big" ? " " + t("ask_leave") : ""}</span></div>`;
     }).join("");
   }
   /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */
@@ -1420,7 +1420,7 @@
     if (!CHATPROJECT && projects.length) selectChatProject(projects[0].id);
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
     return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview">${t("chat_preview")}</button>`
-      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.check_notice ? `<p role="note">${esc(CHATPREP.role.check_notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")}</button></div>` : "")
+      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")}</button></div>` : "")
       + chatOutcome() + `</section>`;
   }
   function repaintChat() {

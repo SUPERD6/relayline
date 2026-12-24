@@ -32,7 +32,7 @@ def book(p: Paths) -> list | None:
     side = side_stamp(p)                         # #1679: rows kept in side files (rare) change it as well
     from .holds import FOLDERS
     asked = []
-    for f in (p.state / "put-off", *(p.state / x for x in FOLDERS), p.state / "intake.json"):
+    for f in (p.state / "put-off", p.state / "only-person", *(p.state / x for x in FOLDERS), p.state / "intake.json"):
         try:
             asked.append(f.stat().st_mtime_ns)
         except OSError:

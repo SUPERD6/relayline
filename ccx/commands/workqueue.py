@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -10,15 +11,15 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
-    queue as wq, resources, verdicts, waitcount
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, onlyperson, own_files, plan_check, \
+    printed, queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
-from ..delegate import NotInstalled, Request, not_installed, run
+from ..delegate import NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
+from ..queuerules import _check_retry, _check_retry_options, _mode, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
 from ..stop import DispatchStopped, asked, queue_runner, stop_check_state, stopped_hint
@@ -32,7 +33,7 @@ def cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
         return run_action(paths(), a)
-    root = _root(a)
+    root = root_of(a)
     if a.q_cmd == "add":
         if a.plan:
             with user_file(a.plan, "--plan"):
@@ -143,6 +144,11 @@ def cmd_q(a) -> int:
                 return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
                                       os.environ.get(BG))
             try:
+                require_space(load_config(p), p, root)
+            except diskroom.DiskFull as e:
+                return _refused_batch(a, root, {"delegated": False, "refused": "disk_full", "why": str(e)},
+                                      os.environ.get(BG))
+            try:
                 a.admission = prepare(p, a) if a.grant is not None else None
                 refusal = None if a.admission else dispatch_grant(p, a, dispatch_op(a, root))
             except grants.Refused as exc:
@@ -199,16 +205,49 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
+def _money(root: Path) -> tuple[float, float] | None:
+    """(what the queue may spend, what it has spent); None: that cannot be read."""
+    try:
+        q = wq.load(root)
+        return math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+        return None
+
+
+def _more(was, now) -> bool:
+    """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
+    return was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
+
+
+def _asks_whose(root: Path) -> bool:
+    """Is the question whose queue this folder has still open? Also when that cannot be read."""
+    try:
+        return any(w["what"] == "moved" for w in wq.to_confirm(root, wait=0.2))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return True
+
+
 def _confirm(a, root: Path) -> int:
     """`ccx q confirm`: shown first, then done with the code for exactly what was shown. Not for a sub-agent: its own
     lines are what this is about."""
+    from ..lead import a_person
     from ..nested import inside_job
-    if why := inside_job(paths()):
+    if (why := inside_job(paths())) and not (why.startswith("ccx cannot tell") and a_person()):
         raise ValueError(f"only the person or the lead can confirm this, not a job of ccx: {why}")
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
-    out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    was, moved = _money(root), bool(a.code) and _asks_whose(root)
+    try:
+        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    except BaseException:                                   # it can have been written already
+        if was and _more(was, _money(root)) or moved and not _asks_whose(root):
+            onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
+        raise
     if "to_confirm" not in out:
+        rows = out.get("confirmed") or out.get("set_aside")
+        if rows[0]["what"] == "moved" or _more(was, _money(root)):
+            ids = sorted((r["id"] for r in rows), key=lambda i: i != "budget")
+            onlyperson.did(" ".join(["ccx q confirm", *ids[:8], *["…"][:len(ids) > 8], "--ok", str(int(a.ok))]))
         waitcount.outdated(paths())
         _out({**out, **wq.settle(root)} if a.ok else out)
         return 0
@@ -627,9 +666,10 @@ def _retry_hint(fields: dict, cfg: dict) -> dict:
     return {}
 
 
-def _not_here(it: dict, why: str) -> dict:
-    """The answer for a piece whose AI has no program on this machine: it stays as it was, the other pieces run."""
-    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": "not_installed"}
+def _not_here(it: dict, why: str, refused: str = NotInstalled.refused) -> dict:
+    """The answer for a piece whose AI has no program on this machine, or cannot be kept to reading: it stays as it was,
+    the other pieces run."""
+    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": refused}
 
 
 def _none_here(a, p, root: Path) -> str | None:
@@ -862,7 +902,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             except OUT_OF_REACH as e2:
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
-                return {**_not_here(it, why), **left}
+                return {**_not_here(it, why, e.refused), **left}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
                                "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
@@ -948,6 +988,8 @@ def _pressure(rec: dict | None) -> str | None:
     for x in (rec or {}).get("attempts") or []:
         if x.get("kind") in PRESSURE_KINDS:
             return x["kind"]
+    if (rec or {}).get("offline"):             # whatever ended it (Codex waits for the network until its time limit)
+        return "env"
     return (rec or {}).get("kind") if (rec or {}).get("kind") in PRESSURE_KINDS else None
 
 
@@ -984,6 +1026,10 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
     if (rec or {}).get("git_held"):
         return {"stopped": "backpressure", "kind": kind, "run": rid, "ask": said_held(rec["git_held"])}
+    if (rec or {}).get("offline"):
+        return {"stopped": "backpressure", "kind": kind, "run": rid,
+                "ask": f"this computer has no network (see `ccx show {rid}`): nothing new was started; once it is back run "
+                       "`ccx q run`"}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "
