@@ -208,6 +208,39 @@ def test_a_worktree_of_the_persons_own_that_is_gone(proj):
     assert runs(show(proj, "a.txt")) == [([run], False)] and not show(proj, ".gitignore")["jobs"]
 
 
+def test_a_copy_made_from_a_worktree_of_the_persons_own(proj):
+    wt = proj.work.parent / "wt"
+    proj.git("worktree", "add", "-q", str(wt))
+    main, proj.work = proj.work, wt
+    run = proj.give(put("a.txt", "2\n"), "change it")["run_id"]
+    proj.work = main
+    for cwd in (main, wt):
+        assert runs(show(proj, "a.txt", cwd=cwd)) == [([run], True)], cwd
+    proj.git("worktree", "remove", "--force", str(wt))
+    assert runs(show(proj, "a.txt")) == [([run], True)]
+
+
+def test_a_project_that_was_moved_or_is_gone(proj):
+    run = proj.give(put("a.txt", "2\n"), "change it")["run_id"]
+    moved = proj.work.with_name("moved")
+    proj.work.rename(moved)
+    assert runs(show(proj, "a.txt", cwd=moved)) == [([run], True)]
+    assert show(proj, proj.work / "a.txt", cwd=moved, code=1)["not_checked"]["runs"] == [run]
+    moved.rename(proj.work)
+
+
+def test_worktrees_of_a_repository_without_a_folder(proj):
+    bare = proj.work.parent / "bare.git"
+    proj.git("clone", "-q", "--bare", str(proj.work), str(bare))
+    one, two = proj.work.parent / "w1", proj.work.parent / "w2"
+    for wt in (one, two):
+        proj.git("worktree", "add", "-q", "-b", wt.name, str(wt), cwd=bare)
+    main, proj.work = proj.work, one
+    run = proj.run_it(put("a.txt", "2\n"), *HERE, "change it")[0]["run_id"]
+    proj.work = main
+    assert runs(show(proj, "a.txt", cwd=two)) == [([run], False)]
+
+
 def test_a_folder_that_was_put_in_git_later(home):
     one = home.run_it("open('a.py','w').write('x')")[0]["run_id"]
     for args in (("init", "-q"), ("add", "a.py"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "1")):
