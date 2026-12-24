@@ -1,0 +1,44 @@
+name: try-git-bash
+on:
+  push:
+    branches: [try/windows-git-bash]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: does ccx start in Git Bash and in PowerShell, per way of installing it
+        shell: pwsh
+        run: |
+          python -m pip -q install pipx uv
+          $bash = "C:\Program Files\Git\bin\bash.exe"
+          $base = $env:PATH
+          $env:PYTHONUTF8 = "1"
+          function Look($name, $dir) {
+            $env:PATH = "$dir;$base"
+            Write-Host "=== $name : $dir"
+            Get-ChildItem $dir -Filter "ccx*" | ForEach-Object { Write-Host "   file $($_.Name)" }
+            & $bash -c 'command -v ccx; ccx --version'; Write-Host "   git bash rc $LASTEXITCODE"
+            & $bash -lc 'command -v ccx; ccx --version'; Write-Host "   git bash login shell rc $LASTEXITCODE"
+            powershell -NoProfile -Command "ccx --version; exit `$LASTEXITCODE"; Write-Host "   Windows PowerShell rc $LASTEXITCODE"
+            cmd /d /c "ccx --version"; Write-Host "   cmd rc $LASTEXITCODE"
+            $env:PATH = $base
+          }
+          & $bash -c 'command -v ccx || echo "no ccx before: good"'
+          $env:PIPX_HOME = "$env:RUNNER_TEMP\px1"; $env:PIPX_BIN_DIR = "$env:RUNNER_TEMP\b1"
+          python -m pipx install . | Out-Null; Look "pipx" $env:PIPX_BIN_DIR
+          python -m venv "$env:RUNNER_TEMP\v"; & "$env:RUNNER_TEMP\v\Scripts\python.exe" -m pip -q install . ; Look "pip in a venv" "$env:RUNNER_TEMP\v\Scripts"
+          $env:UV_TOOL_DIR = "$env:RUNNER_TEMP\uvt"; $env:UV_TOOL_BIN_DIR = "$env:RUNNER_TEMP\b2"
+          python -m uv tool install . ; Look "uv tool" $env:UV_TOOL_BIN_DIR
+          $env:PIPX_HOME = "$env:RUNNER_TEMP\px2"; $env:PIPX_BIN_DIR = "$env:RUNNER_TEMP\b3"
+          python -m pipx install --force --editable . | Out-Null; Look "clone, install.ps1 with pipx" $env:PIPX_BIN_DIR
+          Look "clone, its bin folder on PATH" "$PWD\bin"
+          $own = "$env:RUNNER_TEMP\own"; New-Item -ItemType Directory $own | Out-Null
+          Set-Content "$own\ccx.cmd" "@echo off`r`npython -X utf8 `"$PWD\ccx.py`" %*"; Look "a ccx.cmd put there by hand" $own
+          exit 0
