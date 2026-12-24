@@ -290,7 +290,7 @@ ccx stop --all                        # pause this hub and stop active delegatio
 ccx stop --lift                       # confirm in a terminal or pass --yes (person only)
                                       # (during the check or review it starts nothing more and ends when that step ends)
 ccx task status | resume <task>       # long tasks: one command continues the interrupted step (hands off on quota)
-ccx handoff --by claude --to codex "what's done / decided / next" [--next "task 5" ...]   # switch leads
+ccx handoff --by claude --to codex "what's done / decided / next" [--next "task 5" ...]   # switch leads; longer: --file FILE
 ccx lead                                     # what each turn of your lead conversations re-reads and costs
 ccx lead --breakdown | --cache | --suggest   # each re-read part / where the cache broke / a model for the lead itself
 ccx sum -- python -m pytest -q               # run a command, show the lead only what matters (tests: failures); full output in .ccx/sum/
@@ -411,7 +411,7 @@ ccx say --to codex --now "msg"   # message a live Codex desktop / interactive se
                                  # for agents); send pushes the text as is. In the Codex desktop app say --now is
                                  # experimental (not verified): use send to reach a desktop app window
 ccx say --to codex|claude|deepseek|all "msg"   # the board: open sessions in this project see it on their next turn
-ccx board [--thread T] / ccx reply <id> "msg"  # read what is new for you / answer one (docs/board.md)
+ccx board [--thread T] / ccx reply <id> "msg"  # read what is new for you / answer one (docs/board.md); longer: --file FILE, also on say
 ccx peek codex|claude|deepseek        # shared work context: what another tool's open session here has been doing
 ccx run --context auto|on|off ...     # attach the lead's recent work to a delegated task (auto: write tasks only)
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
