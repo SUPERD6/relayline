@@ -10,6 +10,11 @@ def _line(text: str) -> str:
     return text
 
 
+def new(item: dict, question: str, options=()) -> dict:
+    """The next question on a piece, not written yet."""
+    return {"id": f"{item['id']}.{len(item.get('questions', [])) + 1}", "question": _line(question), "options": list(options)}
+
+
 def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
     choices = [_line(s.strip()) for s in options.split(",")] if options is not None else []
     with queue._lock(root):
@@ -24,10 +29,9 @@ def hold(root: Path, piece: str, question: str, options: str | None) -> dict:
             raise ValueError(f"{i} is {item['status']}, not waiting for dispatch")
         if pending := queue.open_question(item):
             raise ValueError(f"{i} already waits on {pending['id']}")
-        previous = item.get("questions", [])
-        new = {"id": f"{i}.{len(previous) + 1}", "question": _line(question), "options": choices}
-        queue._append(root, {"ev": "update", "id": i, "questions": [*previous, new]})
-        return new
+        asked = new(item, question, choices)
+        queue._append(root, {"ev": "update", "id": i, "questions": [*item.get("questions", []), asked]})
+        return asked
 
 
 def decide(root: Path, question_id: str, answer: str) -> dict:

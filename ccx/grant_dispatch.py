@@ -129,7 +129,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
         elif it["status"] not in states:
             continue
         pieces[i] = dict(title=it.get("title"), to=it.get("to") or "auto", status=it["status"],
-                         mode=queuerules._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
+                         mode=queuerules.mode_of(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
     if not live and not pieces:
         raise BatchNotReady("no pieces in this batch, check ccx q ls or add work with ccx q add")
     if not live:
@@ -141,7 +141,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
             if not ready and not any(it["status"] == "doing" for it in pieces.values()):
                 raise BatchNotReady("no ready pieces, check ccx q ls for dependencies and unanswered questions")
         if (not any(it["status"] == "doing" for it in pieces.values())
-                and Holds(p, lambda q: limit, lambda it: queuerules._mode(it)["mode"]).none_fits(q, fit)):
+                and Holds(p, lambda q: limit, lambda it: queuerules.mode_of(it)["mode"]).none_fits(q, fit)):
             raise BatchNotReady("what is left of the queue budget does not cover what a piece usually costs here, "
                                 "review the limit with ccx q budget USD before approving")
         if preview is not None:  # advisory only, not part of the target rechecked at admission
@@ -228,6 +228,9 @@ def prepare(p, a):
 
 class Batch:
     """The same approved work for both schedulers. Only recovery can set a new session to resume."""
+    ask_budget = "approve a new batch with a sufficient budget"
+    ask_more = "approve a new batch for {ids}"
+
     def __init__(self, snapshot, retry):
         self.pieces = snapshot["pieces"]
         self.limit = snapshot["budget_usd"]
@@ -243,6 +246,9 @@ class Batch:
     def allows(self, item):
         pin = self.pieces.get(item["id"])
         return pin is not None and pin["work"] == fingerprint(item)
+
+    def over(self, q):
+        """A yes used once is not taken back (nod.Nod.over)."""
 
     def budget(self, q):
         current = q["budget_usd"]

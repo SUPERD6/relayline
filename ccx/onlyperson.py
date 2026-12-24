@@ -80,6 +80,7 @@ TABLE = {
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),
     ("q", "decide"): (lambda a: "yes", False),
+    ("q", "nod"): (lambda a: "yes", False),                 # to take it back too: a piece added later would need no yes
     ("verify", None): (lambda a: (a.ok or a.dismiss or a.sample and not a.list) and "yes", False),     # --ok 0 says no
     ("held", None): (_yes("ok"), False),
 }

@@ -564,9 +564,12 @@ class TestSharedFolderEndToEnd(Env):
         proc = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "run", "--from", "claude", "--to", "codex",
                                  "--tier", "T2", "--mode", "write", "edit"], cwd=self.work, text=True, encoding="utf-8",
                                 env={**self.env, "FAKE_STATUS": "hang", "FAKE_HANG_S": "5",
-                                     "FAKE_WRITE": "mine.py=by agent"},
+                                     "FAKE_WRITE_FIRST": "mine.py=by agent"},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        time.sleep(2.5)
+        by = time.monotonic() + 60        # not a fixed time: a slow machine takes longer to begin (#1936)
+        while "by agent" not in (self.work / "mine.py").read_text(encoding="utf-8"):
+            assert proc.poll() is None and time.monotonic() < by, "the agent wrote nothing"
+            time.sleep(0.05)
         (self.work / "other_session.json").write_text("{}", encoding="utf-8")          # during the run
         stdout, _ = proc.communicate(timeout=120)
         run_id = json.loads(stdout)["run_id"]

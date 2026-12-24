@@ -108,6 +108,16 @@ Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. 
 `answer_conflict`. Run `ccx q run` again to send the question and answer when the piece is ready.
 While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with `q decide` before using `q done`.
 
+`ccx q nod` is one yes to every piece that is open now, and to the parts one of them is split into. `ccx q run --bg` then
+works through them without asking again, also when it is started again after a restart. A piece that fails is tried again
+with a note of what was tried, up to `defaults.queue_failure_limit` times (3), and not again after the same error twice
+running. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
+and after `ccx q decide` and `ccx q run` it goes on in the same conversation. A usage limit counts as no try. The answer of
+`ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
+later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
+the queue runs whatever is ready again. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
+at L0, changing files. Experimental: run with fake CLIs only.
+
 ### Maintenance (`ccx -h --all` lists names only)
 
 | Command | What it is for | Label |
@@ -155,7 +165,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
 --budget --request-id --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run
---into-protected`), `q done` (`--ok --note`), `q confirm` (`--all --ok --code`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
+--into-protected`), `q done` (`--ok --note`), `q confirm` (`--all --ok --code`), `q nod` (`--off`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx
 --turns-left --requests --needs --quota`). All are **Shipped** except `--quota` on `route` and `propose`, which is **Experimental** (quota ordering: fake CLIs and replayed samples only); read `ccx <command> -h`.
 

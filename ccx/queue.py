@@ -415,6 +415,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
        **dict.fromkeys(("budget_usd", "cost_usd", "max_usd"), float), "verdict": bool, "files": [str], "uses": [str],
+       "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "cap_hit": {"said": str, "day?": bool, "usd?": float},
@@ -464,10 +465,11 @@ def _nested(v, left: int = 20) -> bool:
 def _strays(seen) -> dict[str, list[tuple[bytes, dict]]]:
     """The lines ccx did not write, by the piece (or "budget") they are about. A line that could not do anything if it
     counted (damaged, or of a kind or for a number that ccx does not have) is left out."""
+    from .queuecopy import OWN
     out: dict[str, list] = {}
     for line in seen.strays:
         ev = read_event(line.decode("utf-8", "surrogateescape"))
-        if ev is None or ev["ev"] == "queue" or ev["ev"] == "meta" and "budget_usd" not in ev:
+        if ev is None or ev["ev"] == "queue" or ev["ev"] == "meta" and ("budget_usd" not in ev or OWN & ev.keys()):
             continue
         i = "budget" if ev["ev"] == "meta" else ev["id"]
         if _nested(ev):
@@ -614,6 +616,13 @@ def from_events(root: Path, events) -> dict:
             it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
             it["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
+            said, nod = ev.get("confirmed"), meta.get("nod")
+            if isinstance(said, dict) and said.get("ok") and isinstance(nod, dict):
+                # lines that ccx did not write came in: the yes to the list (ccx/nod.py) was not to these pieces, and to
+                # nothing any more when it is about the budget
+                ids, out = said.get("ids"), nod.get("not")          # the page reads a file that ccx has no copy of too
+                known = isinstance(ids, list) and all(isinstance(i, str) and i in items for i in ids)
+                meta["nod"] = {**nod, "not": [*(out if isinstance(out, list) else ()), *ids]} if known else {**nod, "pieces": {}}
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
 
@@ -761,6 +770,17 @@ def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
             if usd is None or not math.isfinite(usd) or (current is not None and usd > current):
                 raise BudgetRaise(current)
         _append(root, {"ev": "meta", "budget_usd": usd})
+
+
+def set_meta(root: Path, key: str, make) -> tuple[dict, object]:
+    """Write `make(the queue as it is now)` as the queue's own `key`, under its lock; None writes nothing.
+    -> (that queue, what was written)."""
+    with _lock(root):
+        q = load(root)
+        value = make(q)
+        if value is not None:
+            _append(root, {"ev": "meta", key: value})
+        return q, value
 
 
 def spent(q: dict) -> float:
@@ -1436,7 +1456,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
                            to=parent.get("to"), budget_usd=share)
             it |= {} if cap is None else {"max_usd": cap}
             ids.append(it["id"])
-            rows.append({"ev": "add", **it})
+            rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
                                     "summary": f"split into {', '.join(ids)}"}])
     return ids

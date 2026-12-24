@@ -186,6 +186,7 @@ work = [
     "merge",
     "namecheck",
     "nested",
+    "nod",
     "onlyperson",
     "newmodels",
     "paidreview",

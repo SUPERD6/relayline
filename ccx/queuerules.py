@@ -19,7 +19,7 @@ def root_of(a) -> Path:
     return Path(getattr(a, "cwd", None) or os.getcwd())
 
 
-def _mode(it: dict) -> dict:
+def mode_of(it: dict) -> dict:
     """An item's read/write mode, decided the same way when `q run` counts its writers and when it runs: from its
     own words (task-split's title for a piece without a brief), never from SPLIT_HINT, whose "JSON list" read as
     analysis and made a plain "Disk backend" piece read-only."""
