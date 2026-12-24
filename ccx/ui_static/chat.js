@@ -60,13 +60,13 @@
   /* A call that changes something carries an id of its own. When no answer came, the same click again is the same wish: for a
      while the very same call goes out once more, also when the job looks different by now, and is not done twice. A stop always
      is a new one, as other jobs may be running by then. */
-  const unanswered = {}, AGAIN_MS = 120000;
+  const unanswered = {}, AGAIN_MS = 120000, UNSURE = ["net", "server", "unsure"];
   async function write(name, body) {
     const sign = name + JSON.stringify({...body, seen: undefined}), old = unanswered[sign];
     const sent = old && name !== "stop" && performance.now() - old.at < AGAIN_MS ? old.sent : {...body, request_id: [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("")};
     unanswered[sign] = {sent, at: performance.now()};
     try { const out = await call(name, sent); delete unanswered[sign]; return out; }
-    catch (e) { if (!["net", "server", "unsure"].includes(e.code)) delete unanswered[sign]; throw e; }
+    catch (e) { if (!UNSURE.includes(e.code)) delete unanswered[sign]; throw e; }
   }
   let toastId;
   function toast(text) { $("toast").textContent = text; $("toast").hidden = false; clearTimeout(toastId); toastId = setTimeout(() => { $("toast").hidden = true; }, 3000 + 60 * text.length); }
@@ -76,7 +76,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let jobId = null, job = null, asked = 0, form = null, sending = null, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
+  let jobId = null, job = null, asked = 0, form = null, sending = null, maybe = {}, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {};
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
@@ -362,7 +362,7 @@
       const out = await write(name, body);
       ok = true;
       if (name === "stop") { ok = !out.failed.length; const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
-    } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } oops(e); resend(e, files, body); await load(); }
+    } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } if (name === "answer" && UNSURE.includes(e.code)) maybe[body.need] = true; oops(e); resend(e, files, body); await load(); }
     acting = false; idle();
     return ok;
   }
@@ -381,7 +381,7 @@
     const bare = !say.trim() && (bag(formKey(f)).length > 0 || !f.to && !f.half);            // to go on as before needs no words
     if (bare || say.length > TEXT_MAX) { toast(t(!bare ? "e_too_long" : f.kind === "answer" ? "e_no_answer" : "e_empty")); return box.focus(); }
     const k = formKey(f), used = [...bag(k)], still = () => form && formKey(form) === k;        // it may have been closed and opened again
-    if (waiting(k)) return;
+    if (busy || waiting(k)) return;
     sending = k; box.readOnly = locked(k);
     try {
       const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
@@ -404,7 +404,7 @@
     box.value = drafts[formKey(f)] || ""; box.readOnly = locked(formKey(f));
     const next = f.kind === "go_on" && h("label.next", t("next_who"), " ", h("select", {id: "next", "data-f": "next", onchange: e => { f.to = e.target.value; }}, h("option", {value: ""}, t("next_same", {who: name(f.by)})),
       here().filter(a => a.agent !== f.by).map(a => h("option", {value: a.agent, selected: a.agent === f.to}, name(a.agent)))));
-    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, h("div", {id: "formFiles"}), settled() && h("p.note", t("answered")), next, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
+    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, h("div", {id: "formFiles"}), settled() && h("p.note", t(maybe[f.need] ? "answered_maybe" : "answered")), next, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
       h("div.acts", !settled() && h("button.primary", {"data-f": "sendform", "data-busy": "", onclick: () => sendForm()}, t(f.kind === "answer" ? "answer_send" : "more_send")), h("button.quiet", {"data-f": "clip", onclick: () => pickFiles(formKey(f))}, t("attach")), h("button.quiet", {"data-f": "closeform", onclick: closeForm}, t("cancel"))));
   }
   function way(j) {

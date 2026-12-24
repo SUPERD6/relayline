@@ -577,7 +577,7 @@ def test_an_answer_to_a_question_without_a_job_is_never_lost_in_silence(served, 
         # on its way: no file is taken that nothing would keep, and closing, another language or a second click make no new box to type in
         b.evaluate("(()=>{const d=new DataTransfer();d.items.add(new File(['x'],'late.txt'));document.getElementById('words').dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))})()")
         assert b.evaluate("document.getElementById('formFiles').innerText") == ""
-        for again in ("document.getElementById('lang').click()", f"document.querySelector('[data-f=closeform]').click();{own}.click()", f"{own}.click()"):
+        for again in ("document.getElementById('lang').click()", f"document.querySelector('[data-f=closeform]').click();{own}.click()", f"{own}.click()", send):
             b.evaluate(again)
             assert b.evaluate(locked), again
         b.evaluate("go()")
@@ -603,8 +603,25 @@ def test_a_question_answered_elsewhere_while_an_answer_is_written_says_so(served
         b.wait_for("!!document.querySelector('#job [data-f^=own]')")
         b.evaluate("(()=>{document.querySelector('#job [data-f^=own]').click();const w=document.getElementById('words');w.value='the shop';w.dispatchEvent(new Event('input'))})()")
         assert post(served, API + "answer", {"need": "n-41", "say": "UTC", "request_id": "x"})[1]["ok"]
-        b.wait_for("document.getElementById('jobForm').innerText.includes('no longer waits')")
+        b.wait_for("document.getElementById('jobForm').innerText.includes('was not sent')")
         assert b.evaluate("document.getElementById('words').value") == "the shop" and not b.evaluate("!!document.querySelector('[data-f=sendform]')")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_an_answer_that_arrived_without_a_word_back_is_not_called_unsent(served, tmp_path):
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("!!document.querySelector('[data-f=s1]')")
+        b.evaluate("document.documentElement.lang === 'en' || document.getElementById('lang').click()")
+        b.evaluate("(()=>{const real=window.fetch;window.fetch=async(u,o)=>{const r=await real(u,o);if(u.endsWith('/answer'))throw new Error('cut');return r};document.querySelector('[data-f=s1]').click()})()")
+        b.wait_for("!!document.querySelector('#job [data-f^=own]')")
+        b.evaluate("(()=>{document.querySelector('#job [data-f^=own]').click();const w=document.getElementById('words');w.value='the shop';w.dispatchEvent(new Event('input'));document.querySelector('[data-f=sendform]').click()})()")
+        b.wait_for("document.getElementById('jobForm').innerText.includes('no longer waits')")
+        said = b.evaluate("document.getElementById('jobForm').innerText")
+        assert "probably did" in said and "not sent" not in said and b.evaluate("document.getElementById('words').value") == "the shop"
     finally:
         b.close()
 
