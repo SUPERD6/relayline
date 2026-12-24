@@ -19,7 +19,7 @@ from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
-from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
+from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, require_space, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -915,6 +915,7 @@ def _run_task(a, admission, held) -> int:
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
         if not dry_run:
             require_installed(cfg, kw.get("provider") or kw["to"])       # #1658: also before a yes is used up
+            require_space(cfg, p, Path(a.cwd or os.getcwd()))
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     approved = bool(admission or a.approved or person_proposal)
@@ -1810,7 +1811,7 @@ def cmd_batch(a) -> int:
                 bad.append(True)
                 return {"label": r.label, "ok": False, "error": _why(e), **own}, None
             bad.append(not exit_ok(rec))
-            if rec.get("kind") == "env":
+            if rec.get("kind") == "env" or rec.get("offline"):
                 env_hit.append(rec["run_id"])
             return {**compact(rec, cfg), **own}, rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)

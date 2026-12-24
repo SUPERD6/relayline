@@ -841,6 +841,16 @@ def require_installed(cfg: dict, agent: str) -> None:
         raise NotInstalled(why)
 
 
+def work_dirs(cwd: Path) -> tuple[Path, Path]:
+    """Where a sub-agent and its check write."""
+    return cwd, Path(tempfile.gettempdir())
+
+
+def require_space(cfg: dict, p: Paths, cwd: Path) -> None:
+    """Raise DiskFull when a disk a run needs is nearly full; before a one-time yes is spent, as above."""
+    diskroom.enough(cfg, p.runs, *work_dirs(cwd))
+
+
 def not_installed(cfg: dict, agent: str) -> str | None:
     """agents.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
     is left to the checks that know it."""
@@ -919,11 +929,11 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
-def _offline_stop(oc: Outcome, record: dict, cfg: dict, *said: str) -> bool:
-    """The attempt lost its connection and no tool's service can be reached: another agent or rung would fail the same way.
-    One stopped by a limit keeps its kind."""
+def _offline_stop(oc: Outcome, record: dict, cfg: dict, env: dict, *said: str) -> bool:
+    """The attempt (run with `env`) lost its connection and no tool's service can be reached: another agent or rung would
+    fail the same way. One stopped by a limit keeps its kind."""
     if (oc.ok or oc.kind not in ("error", "timeout") or not (cfg.get("run") or {}).get("offline_stop", True)
-            or not netlook.sounds_offline(oc.error, *(s[-4000:] for s in said)) or not netlook.offline()):
+            or not netlook.sounds_offline(oc.error, *(s[-4000:] for s in said)) or not netlook.offline(env)):
         return False
     record["offline"] = OFFLINE
     if oc.kind == "error":
@@ -1293,12 +1303,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
+    require_space(cfg, p, req.cwd)
     if req.before_start:
         req.before_start(req, prev, not_held)
         req.before_start = None
 
-    work_dirs = (req.cwd, Path(tempfile.gettempdir()))
-    diskroom.enough(cfg, p.runs, *work_dirs)
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
     # A resume gets a new run folder, but the same task. A warm session takes a new task.
@@ -1307,7 +1316,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     task_id = queue_id or req.task or previous_task or run_id
     run_dir = p.runs / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    beat.room = room = diskroom.Room(run_dir, *work_dirs)
+    beat.room = room = diskroom.Room(run_dir, *work_dirs(req.cwd))
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
@@ -2133,7 +2142,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         ended = (record.get("pid"), record.get("pid_start"))        # for what it may have left running (takeover_run)
         record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
         _write_record(run_dir, record)
-        dt = round(max(0.0, time.time() - t0 - oc.slept_s), 1)
+        dt = round(time.time() - t0, 1)
         from .credential_guard import note_denials, observed_denials
         # counts go on `guard` (appended below) and the run totals; an exception before that append leaves totals
         # one attempt ahead of a recovered attempt's copy (rare; recover.close_dead keeps the launch evidence)
@@ -2275,7 +2284,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"timeout_context": timeout_detail} if timeout_detail is not None else {}),
             **({"stalled": True} if oc.stalled else {}),
             **({"tree_job": oc.tree_job} if oc.tree_job else {}),       # #1885
-            **({"slept": oc.slept_s} if oc.slept_s else {}),             # not in `seconds`, nor in the time limit
+            **({"slept": oc.slept_s} if oc.slept_s else {}),             # part of `seconds`, not of the time limit
             # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
             **({"started_at": oc.started_at, "first_event_at": oc.first_event_at,
                 "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
@@ -2361,7 +2370,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["attempts"][-1]["kind"] = "env"
             record["env_error"] = env_why
             break
-        if _offline_stop(oc, record, cfg, se, so):
+        if _offline_stop(oc, record, cfg, child_env, se, so):
             break
         rejected = _policy_rejections(se) if status == "blocked" else []
         if rejected:

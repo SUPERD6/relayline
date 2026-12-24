@@ -878,6 +878,8 @@ def _pressure(rec: dict | None) -> str | None:
     for x in (rec or {}).get("attempts") or []:
         if x.get("kind") in PRESSURE_KINDS:
             return x["kind"]
+    if (rec or {}).get("offline"):             # whatever ended it (Codex waits for the network until its time limit)
+        return "env"
     return (rec or {}).get("kind") if (rec or {}).get("kind") in PRESSURE_KINDS else None
 
 
@@ -914,6 +916,10 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
     if (rec or {}).get("git_held"):
         return {"stopped": "backpressure", "kind": kind, "run": rid, "ask": said_held(rec["git_held"])}
+    if (rec or {}).get("offline"):
+        return {"stopped": "backpressure", "kind": kind, "run": rid,
+                "ask": f"this computer has no network (see `ccx show {rid}`): nothing new was started; once it is back run "
+                       "`ccx q run`"}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "

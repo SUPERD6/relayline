@@ -5,10 +5,12 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import sys
 import threading
 import time
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -18,8 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_full_disk_1876 import TestFullDisk as _Disk  # noqa: E402
 
-from ccx import awake, diskroom, needsyou, netlook, runners, workspace  # noqa: E402
+from ccx import awake, diskroom, envfail, needsyou, netlook, runners, workspace  # noqa: E402
 from ccx.agents import get  # noqa: E402
+from ccx.commands import workqueue  # noqa: E402
 from ccx.cliparts import Invocation  # noqa: E402
 
 NIGHT = 8 * 3600
@@ -41,10 +44,18 @@ def clock(monkeypatch):
     return c
 
 
-def after(seconds, do):
-    t = threading.Timer(seconds, do)
-    t.daemon = True
-    t.start()
+def sleeps_once(there: Path, clock):
+    """The computer sleeps for a night once the program wrote that file (so its limits are already running)."""
+    def wait():
+        end = time.monotonic() + 60
+        while not there.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        time.sleep(1.5)
+        clock.jumped += NIGHT
+    threading.Thread(target=wait, daemon=True).start()
+
+
+STARTED = "import time; open('started', 'w').close(); print('{}', flush=True); "
 
 
 def test_awake_counts_a_late_look_as_sleep(clock):
@@ -74,50 +85,66 @@ def execute(tmp_path, code, timeout, stall=0.0):
 
 
 def test_a_night_does_not_use_up_the_time_limit(tmp_path, clock):
-    after(1.5, lambda: setattr(clock, "jumped", NIGHT))
-    oc, _ = execute(tmp_path, "import time; time.sleep(4)", timeout=60, stall=30)
+    sleeps_once(tmp_path / "started", clock)
+    oc, _ = execute(tmp_path, STARTED + "time.sleep(5)", timeout=60, stall=30)
     assert oc.kind != "timeout" and not oc.stalled
     assert abs(oc.slept_s - NIGHT) <= 3
 
 
 @pytest.mark.serial
 def test_the_time_limit_still_ends_it_after_a_night(tmp_path, clock):
-    after(1, lambda: setattr(clock, "jumped", NIGHT))
-    oc, took = execute(tmp_path, "import time; time.sleep(60)", timeout=5)
-    assert oc.kind == "timeout" and 4 < took < 25
+    sleeps_once(tmp_path / "started", clock)
+    oc, took = execute(tmp_path, STARTED + "time.sleep(60)", timeout=8)
+    assert oc.kind == "timeout" and 7 < took < 30 and oc.slept_s > NIGHT - 5
 
 
 @pytest.mark.serial
 def test_a_hung_one_is_still_stopped_after_a_night(tmp_path, clock):
-    after(1, lambda: setattr(clock, "jumped", NIGHT))
-    oc, took = execute(tmp_path, "import time; print('{}', flush=True); time.sleep(60)", timeout=300, stall=4)
-    assert oc.kind == "timeout" and oc.stalled and took < 25
+    sleeps_once(tmp_path / "started", clock)
+    oc, took = execute(tmp_path, STARTED + "time.sleep(60)", timeout=300, stall=6)
+    assert oc.kind == "timeout" and oc.stalled and took < 30 and oc.slept_s > NIGHT - 5
 
 
 def test_a_check_is_not_cut_off_by_a_night(tmp_path, clock):
-    after(1.5, lambda: setattr(clock, "jumped", NIGHT))
-    r = workspace._run_tree([sys.executable, "-c", "import time; time.sleep(4); print('done')"], timeout=60, text=True)
-    assert r.returncode == 0 and r.stdout.strip() == "done" and abs(r.slept_s - NIGHT) <= 3
+    sleeps_once(tmp_path / "started", clock)
+    (tmp_path / "check.py").write_text(STARTED + "time.sleep(5)", encoding="utf-8")
+    out = workspace.run_check(f'"{sys.executable}" check.py', tmp_path, timeout=60)
+    assert out["passed"], out
+    assert abs(out["slept"] - NIGHT) <= 5
+    assert 3 < out["seconds"] - out["slept"] < 45                  # `seconds` has the sleep in it, on every system
+
+
+def test_a_check_with_no_sleep_says_nothing_of_it(tmp_path):
+    assert "slept" not in workspace.run_check(f'"{sys.executable}" -c "pass"', tmp_path, timeout=60)
 
 
 # ---------------------------------------------------------------- is anybody there
 @pytest.fixture
 def looks(monkeypatch):
-    """netlook on made-up services: `looks(urls, proxy)` -> offline()?"""
+    """`looks([port, ...], proxy)` -> offline()? The services are on this computer. The TLS part is a made-up one: it
+    sends a word and holds when it gets one back."""
+    class Tls:
+        def wrap_socket(self, s, server_hostname):
+            s.sendall(b"hello")
+            if s.recv(16) != b"hi":
+                raise OSError("not what a service says")
+            return s
     monkeypatch.delenv("CCX_NO_NET_LOOK", raising=False)
+    monkeypatch.setattr(netlook, "AGAIN", 0.1)
+    monkeypatch.setattr(ssl, "create_default_context", Tls)
 
-    def go(*urls, proxy=None):
-        monkeypatch.setattr(netlook, "services", lambda env: list(urls))
-        monkeypatch.setattr(netlook, "_proxy", lambda scheme: proxy)
-        return netlook.offline()
+    def go(*ports, proxy=None, env=None):
+        monkeypatch.setattr(netlook, "services", lambda: [f"https://127.0.0.1:{n}" for n in ports])
+        monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy} if proxy else {})
+        return netlook.offline(env or {})
     return go
 
 
 class Server:
-    """Takes connections on this computer and says `said` to each."""
-    def __init__(self, said=b""):
+    """Takes connections on this computer; each thing it gets is answered with the next of `says` (one per packet)."""
+    def __init__(self, says):
         self.s = socket.create_server(("127.0.0.1", 0))
-        self.port, self.said = self.s.getsockname()[1], said
+        self.port, self.says, self.taken = self.s.getsockname()[1], says, 0
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -126,19 +153,25 @@ class Server:
                 c, _ = self.s.accept()
             except OSError:
                 return
-            if self.said:
-                c.recv(4096)
-                c.sendall(self.said)
-            c.close()
+            self.taken += 1
+            with c:
+                try:
+                    for packets in self.says:
+                        c.recv(4096)
+                        for one in packets:
+                            c.sendall(one)
+                            time.sleep(0.05)
+                except OSError:
+                    pass
 
 
 @pytest.fixture
 def server():
     made = []
 
-    def make(said=b""):
-        made.append(Server(said))
-        return made[-1].port
+    def make(*says):
+        made.append(Server(says))
+        return made[-1]
     yield make
     for m in made:
         m.s.close()
@@ -149,33 +182,51 @@ def nobody():
         return s.getsockname()[1]
 
 
+HI = [b"hi"]
+
+
 def test_one_that_answers_is_enough(looks, server):
-    assert looks(f"http://127.0.0.1:{nobody()}", f"http://127.0.0.1:{server()}") is False
+    assert looks(nobody(), server(HI).port) is False
 
 
-def test_nobody_answers(looks):
-    assert looks(f"http://127.0.0.1:{nobody()}", f"https://127.0.0.1:{nobody()}") is True
+def test_nobody_answers_twice(looks):
+    assert looks(nobody(), nobody()) is True
 
 
-def test_a_connection_closed_before_any_tls_is_nobody(looks, server):
-    assert looks(f"https://127.0.0.1:{server()}") is True        # a local proxy program that is up while the network is not
+def test_back_on_the_network_at_the_second_look(looks, monkeypatch):
+    seen = []
+    monkeypatch.setattr(netlook, "_nobody", lambda: not seen.append(1) and len(seen) == 1)
+    assert looks() is False and len(seen) == 2
 
 
-@pytest.mark.parametrize("said, off", [(b"HTTP/1.1 200 ok\r\n\r\n", False), (b"HTTP/1.1 407 login\r\n\r\n", False),
-                                       (b"HTTP/1.1 503 nowhere\r\n\r\n", True), (b"what?", True)])
-def test_through_a_proxy(looks, server, said, off):
-    assert looks(f"http://127.0.0.1:{nobody()}", proxy=f"http://127.0.0.1:{server(said)}") is off
+def test_a_connection_closed_at_once_is_nobody(looks, server):
+    assert looks(server().port) is True                     # a proxy program that is up while the network is not
 
 
-def test_what_cannot_be_looked_at_is_not_called_offline(looks):
-    assert looks("https://127.0.0.1:1", proxy="socks5://127.0.0.1:1") is False
-    assert looks() is False
+@pytest.mark.parametrize("says, off", [
+    ([[b"HTTP/1.1 200 ok\r\nX: 1\r\n\r\n"], HI], False),
+    ([[b"HTTP/1.1 200 ok\r\n", b"X: 1\r\n", b"\r\n"], HI], False),         # its answer in several packets
+    ([[b"HTTP/1.1 200 ok\r\n\r\n"]], True),                                # says yes to everything, leads nowhere
+    ([[b"HTTP/1.1 407 login\r\n\r\n"]], False), ([[b"HTTP/1.1 503 nowhere\r\n\r\n"]], True), ([[b"what?"]], True)])
+def test_through_a_proxy(looks, server, says, off):
+    assert looks(nobody(), proxy=f"http://127.0.0.1:{server(*says).port}") is off
 
 
-def test_services_of_every_tool_and_the_persons_own():
-    urls = netlook.services({"ANTHROPIC_BASE_URL": "https://gate.example", "OPENAI_BASE_URL": "http://localhost:11434/v1"})
-    assert {"https://api.anthropic.com", "https://gate.example"} <= set(urls)
-    assert not [u for u in urls if "localhost" in u or "$" in u]
+@pytest.mark.parametrize("proxy", ["socks5://127.0.0.1:1", "https://127.0.0.1:1", "http://[::1"])
+def test_a_proxy_it_cannot_look_through_is_not_called_offline(looks, proxy):
+    assert looks(nobody(), proxy=proxy) is False
+
+
+@pytest.mark.parametrize("env", [{"ANTHROPIC_BASE_URL": "https://gate.example"}, {"OPENAI_BASE_URL": "http://localhost:1"},
+                                 {"CLAUDE_CODE_USE_BEDROCK": "1"}])
+def test_an_attempt_that_went_elsewhere_is_not_judged_by_the_tools_own_services(looks, env):
+    assert looks(nobody(), env=env) is False
+    assert looks(nobody(), env=dict.fromkeys(env, "")) is True
+
+
+def test_services_of_every_tool():
+    urls = netlook.services()
+    assert {"https://api.anthropic.com", "https://chatgpt.com"} <= set(urls)
     assert all(get(name).services for name in ("claude", "codex", "antigravity"))
 
 
@@ -185,12 +236,32 @@ def test_the_words_real_tools_ended_with():
     assert not netlook.sounds_offline("unexpected status 400 Bad Request", None, "")
 
 
+@pytest.mark.parametrize("total, free, refused", [(0, 0, False), (10**9, 10**6, True), (10**9, 10**9, False)])
+def test_a_folder_that_cannot_say_its_size_is_not_a_full_disk(tmp_path, monkeypatch, total, free, refused):
+    usage = type(shutil.disk_usage(tmp_path))(total, total - free, free)
+    monkeypatch.setattr(diskroom.shutil, "disk_usage", lambda d: usage)
+    room = diskroom.Room(tmp_path, tmp_path)
+    assert room.again() is True                                       # 1 MB is enough to have run a check
+    room.give()
+    if refused:
+        with pytest.raises(diskroom.DiskFull, match="99 MB more must be free"):
+            diskroom.enough({"run": {"min_free_mb": 100}}, tmp_path)
+    else:
+        diskroom.enough({"run": {"min_free_mb": 100}}, tmp_path)
+
+
+def test_a_queue_stops_at_a_run_that_waited_for_the_network():
+    rec = {"run_id": "r1", "kind": "timeout", "offline": envfail.OFFLINE, "attempts": [{"kind": "timeout"}]}
+    assert workqueue._pressure(rec) == "env"
+    assert "no network" in workqueue._backpressure("env", rec)["ask"]
+
+
 # ---------------------------------------------------------------- whole runs
 class TestFaults(_Disk):
     """`_Disk` for its helpers; its own tests are not run again here."""
     def go_(self, *argv, off=True, **env):
         os.environ.update(env)
-        with mock.patch.object(netlook, "offline", lambda: off):
+        with mock.patch.object(netlook, "offline", lambda env: off):
             return self.ccx_here("run", "--from", "user", "--mode", "write", *argv, "write b.py")
 
     def record(self, out):
@@ -219,7 +290,7 @@ class TestFaults(_Disk):
         _, out = self.go_("--to", "claude", "--review", "off", off=False, FAKE_STATUS_CLAUDE="offline")
         rec = self.record(out)
         self.assertNotIn("offline", rec)
-        self.assertNotEqual(rec["attempts"][0]["kind"], "env")
+        self.assertGreater(len(rec["attempts"]), 1)          # another one is tried: what offline above did not do
 
     def test_the_switch_puts_it_back_as_it_was(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
@@ -248,9 +319,22 @@ class TestFaults(_Disk):
         with self.disk_with(30):
             rc, out = self.go_("--to", "claude", "--review", "off")
         self.assertNotEqual(rc, 0)
-        self.assertIn("only 30 MB are free", out["error"])
-        self.assertIn("Free 70 MB more", out["error"])
+        self.assertIn("70 MB more must be free", out["error"])
         self.assertEqual((self.calls(), list(self.hub.glob("ccx/runs/*/run.json"))), ([], []))
+
+    def test_resume_without_the_fix_is_refused(self):
+        _, out = self.go_("--to", "claude", "--review", "off", FAKE_STATUS_CLAUDE="offline")
+        before = len(self.calls())
+        rc, again = self.ccx_here("resume", out["run_id"], "go on")
+        self.assertEqual((rc != 0, again["resumed"], len(self.calls())), (True, False, before))
+        self.assertIn("no network", again["needs_lead"])
+
+    def test_a_review_that_met_it_asks_no_other_reviewer(self):
+        _, out = self.go_("--to", "codex", "--review", "on", FAKE_STATUS_CLAUDE="offline", FAKE_STATUS_CODEX="done")
+        rec = self.record(out)
+        self.assertEqual(rec["review"]["verdict"], "not-run")
+        reviews = [json.loads(f.read_text(encoding="utf-8")) for f in self.hub.glob("ccx/runs/*/run.json")]
+        self.assertEqual(len([r for r in reviews if str(r.get("label")).startswith("review:")]), 1)
 
     def test_enough_disk_or_not_looked_at_starts(self):
         with self.disk_with(130):

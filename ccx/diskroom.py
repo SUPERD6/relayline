@@ -25,11 +25,12 @@ def is_full(e: BaseException) -> bool:
 
 
 def free_mb(folder: Path) -> float | None:
-    """What this user may still write there; None = cannot be told."""
+    """What is free on its disk; None = cannot be told (some mounted folders say 0 of 0)."""
     try:
-        return shutil.disk_usage(next(d for d in (folder, *folder.parents) if d.is_dir())).free / 1e6
+        disk = shutil.disk_usage(next(d for d in (folder, *folder.parents) if d.is_dir()))
     except (OSError, StopIteration):
         return None
+    return disk.free / 1e6 if disk.total else None
 
 
 def enough(cfg: dict, *folders: Path) -> None:
@@ -42,9 +43,9 @@ def enough(cfg: dict, *folders: Path) -> None:
     for folder in folders:
         free = free_mb(folder)
         if free is not None and free < need_mb:
-            raise DiskFull(f"not started, no sub-agent ran: only {free:.0f} MB are free on the disk of {folder}, and a run "
-                           f"needs {need_mb:g} MB (run.min_free_mb). Free {need_mb - free:.0f} MB more there and run the "
-                           "same command again")
+            raise DiskFull(f"not started: {need_mb - free:.0f} MB more must be free on the disk of {folder} (it has {free:.0f} "
+                           f"of the {need_mb:g} MB in run.min_free_mb). No sub-agent ran. Free some space and run the same "
+                           "command again, or lower run.min_free_mb when that disk is small on purpose")
 
 
 class Room:
