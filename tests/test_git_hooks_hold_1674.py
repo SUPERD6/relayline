@@ -91,6 +91,24 @@ class TestWhatCounts(Hooks):
         with self.seen("hooks/post-checkout", at=wt):
             self.hook(self.hooks, "post-checkout")
 
+    def test_a_device_instead_of_a_folder_is_no_hooks(self):
+        """#1840: `core.hooksPath nul`, and a working tree made during the run. Elsewhere a file stands for the device."""
+        git(self.work, "config", "core.hooksPath", "nul")
+        real, nul = os.scandir, []
+
+        def scandir(at):
+            if Path(at).name != "nul":
+                return real(at)
+            nul.append(at)
+            raise OSError(22, "Incorrect function")
+        with mock.patch.object(gitconfig.os, "scandir", scandir), self.seen():
+            for tree in (self.work, self.top / "wt"):
+                if tree != self.work:
+                    git(self.work, "worktree", "add", "-q", str(tree))
+                if os.name != "nt":
+                    (tree / "nul").touch()
+        self.assertIn(self.top.resolve() / "wt" / "nul", nul)
+
     def test_a_name_that_is_not_plain_is_not_shown(self):
         with self.seen("hooks/…"):
             self.hook(self.hooks, "ghp_" + "x" * 80)

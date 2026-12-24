@@ -244,6 +244,9 @@ def _hook_files(folder: Path) -> Hooks | None:
     except (FileNotFoundError, NotADirectoryError):
         return {}
     except OSError:
+        with suppress(OSError):                          # `nul`, for no hooks: Python 3.13 has another error for it
+            if not stat.S_ISDIR(os.stat(folder).st_mode):
+                return {}
         return None
     return out
 
