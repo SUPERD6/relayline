@@ -8,7 +8,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import __version__, cmdline, commands, diskroom, hooktimeout
+from . import __version__, cmdline, commands, diskroom, hooktimeout, onlyperson
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -228,8 +228,8 @@ def _say_left_outside(a) -> None:
         pass
 
 
-def _with_late_reviews(a) -> int:
-    """Run the command. A review ccx still owes is looked at in the background, before it (it may run for hours: `ccx
+def _with_late_reviews(a, run) -> int:
+    """`run` the command `a`. A review ccx still owes is looked at in the background, before it (it may run for hours: `ccx
     ui`) and after it (it may have left one). Nothing owed: one look into a folder."""
     from .config import paths
     from .owed import ids
@@ -240,7 +240,7 @@ def _with_late_reviews(a) -> int:
             kick(p)
     look()
     try:
-        return a.fn(a)
+        return run()
     finally:
         look()
 
@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
         _say_left_outside(a)
-        return _with_late_reviews(a)
+        return _with_late_reviews(a, lambda: onlyperson.through(a, argv, a.fn))
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}
