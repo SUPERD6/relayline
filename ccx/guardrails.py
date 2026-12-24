@@ -125,12 +125,11 @@ def _plain(name: str) -> str:
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False, closing: bool = False) -> dict:
+def _prune_handoffs(root: Path, *, keep_handoffs: int, restored: set[str], auto: bool = False, closing: bool = False) -> dict:
     """`auto`: nobody looks at the list first, so what is in git and the newest of each two tools stay too. `closing`:
     what is in git stays, what was brought back lately does not."""
     hdir = root / ".ccx" / "handoffs"
     archive_dir = tidy.folder(root)
-    restored = set() if closing else tidy.restored(root)
     if not gitpaths.path_stays_inside(hdir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
@@ -239,10 +238,10 @@ def _in_git(names: list[str]) -> dict:
             "tracked_note": "these are in git: once archived, `git status` shows them as deleted"} if names else {}
 
 
-def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = False, closing: bool = False) -> dict:
+def _prune_reports(root: Path, *, keep_days: float, now_ts: float, restored: set[str], auto: bool = False,
+                   closing: bool = False) -> dict:
     rdir = root / ".ccx" / "reports"
     archive_dir = tidy.folder(root)
-    restored = set() if closing else tidy.restored(root)
     careful = auto or closing                   # leaves what is in a git
     if not gitpaths.path_stays_inside(rdir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
@@ -739,8 +738,7 @@ def _prune_worktrees(
 
         root_can = workspace.canonical(root)
         cur_can = workspace.canonical(current_cwd) if current_cwd else None
-        wt_sibling = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
-        wt_inside = workspace.canonical(root / ".ccx" / "worktrees")
+        wt_sibling, wt_inside = workspace.worktree_places(root)
         base = _base_ref(root)
 
         parsed = _parse_worktrees(listed.stdout)
@@ -884,23 +882,25 @@ def prune_project(
 
     root_can = workspace.canonical(root)
     now_ts = time.time()
-    unknown = "" if closing else tidy.restored_unknown(root_can)
-    if unknown and auto:
-        raise ValueError(unknown)
+    unknown: list[str] = []                     # why it is not known what was brought back lately
 
     def look() -> tuple[dict, dict]:
-        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs, auto=auto, closing=closing),
-                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts, auto=auto, closing=closing))
-
-    def still() -> tuple[dict, dict]:
-        return ({"candidates": []},) * 2 if auto and tidy.restored_unknown(root_can) else look()
+        restored, why = (set(), "") if closing else tidy.restored(root_can)     # read once for both, and judged by that
+        if why:
+            unknown.append(why)
+            if auto:
+                return {"candidates": []}, {"candidates": []}
+        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs, restored=restored, auto=auto, closing=closing),
+                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts, restored=restored, auto=auto, closing=closing))
     handoffs, reports = look()
+    if auto and unknown:
+        raise ValueError(unknown[0])
     if auto and 0 < (few := len(handoffs["candidates"])) < AUTO_MIN_HANDOFFS:       # not a pack a day with one in it
         handoffs.update(candidates=[], waiting_for_more=few)
-    pack = _put_away(root_can, handoffs, reports, still) if apply else {}
+    pack = _put_away(root_can, handoffs, reports, look) if apply else {}
     handoffs.pop("shown", None)
-    if unknown:                                 # by hand the list is looked at first: said there, and it goes on
-        handoffs["errors"].append({"name": "restored.json", "error": unknown})
+    if unknown:                                 # by hand, where the list is looked at first, it goes on
+        handoffs["errors"].append({"name": "restored.json", "error": unknown[0]})
     if prune_worktrees:
         runs, worktrees = _prune_worktrees(
             root_can, p, keep_runs_days=keep_runs_days, now_ts=now_ts, apply=apply, current_cwd=current_cwd,
@@ -944,8 +944,7 @@ def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = froze
             continue
     # ccx's own, of this checkout and of any other: those are for `ccx project prune` there
     # (`root` by itself: for a submodule git names its git folder as the first one)
-    ccxs = {workspace.canonical(d) for c in ([root, *(c for c, _ in items)] if top == root else ())
-            for d in (c.parent / workspace.SIBLING_WORKTREE_DIR / c.name, c / ".ccx" / "worktrees")}
+    ccxs = {d for c in ([root, *(c for c, _ in items)] if top == root else ()) for d in workspace.worktree_places(c)}
     found = []
     # The first one is the main checkout, also when the project is a linked worktree itself.
     for wt, item in items[1:]:

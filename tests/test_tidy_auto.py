@@ -247,18 +247,21 @@ def test_what_came_back_is_not_taken_again_while_the_list_of_it_cannot_be_read(p
     a = report(root, "a.log")
     tidy.bring_back(root, p.runs, guardrails.tidy_now(p, root, ON)["pack"])
     (tidy.folder(root) / "auto.json").unlink()
-    listed, read, asked = tidy.folder(root) / "restored.json", type(a).read_text, []
+    listed, read, asked = tidy.folder(root) / "restored.json", tidy.tailread.read_json, []
 
-    def refuse(self, *args, **kw):              # from the start, or from the moment on that it was found good
-        if self.name == listed.name:
+    report(root, "b.log")                       # something to put away, so that it is asked a second time
+
+    def refuse(path):                           # from the start, or once the pack is ready
+        if path == listed:
             asked.append(1)
             if len(asked) >= from_call:
-                raise PermissionError(13, "in use", str(self))
-        return read(self, *args, **kw)
-    monkeypatch.setattr(type(a), "read_text", refuse)
+                raise PermissionError(13, "in use", str(path))
+        return read(path)
+    monkeypatch.setattr(tidy.tailread, "read_json", refuse)
     out = guardrails.tidy_now(p, root, ON)
-    assert a.exists() and len(asked) >= from_call and "remove" not in out.get("error", ""), out
-    assert from_call == 2 or out["state"] == "failed" and "cannot be read" in out["error"], out
+    assert a.exists() and (root / ".ccx" / "reports" / "b.log").exists() and len(asked) == from_call, out
+    said = out["error"] if from_call == 1 else out["errors"][0]["error"]
+    assert out["state"] == ("failed" if from_call == 1 else "done") and "cannot be read" in said and "remove" not in said, out
 
 
 def test_a_restore_that_is_cut_off_has_named_the_files_already(proj, monkeypatch):  # noqa: F811

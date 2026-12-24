@@ -372,13 +372,15 @@ def test_a_project_moved_with_its_worktrees_keeps_what_is_not_finished(proj, way
     assert there.exists()
 
 
-@pytest.mark.parametrize("where", ["sibling", "inside"])
+@pytest.mark.parametrize("where", ["sibling", "by_name", "inside"])
 @pytest.mark.parametrize("way", ["prune", "close"])
 def test_a_project_moved_with_worktrees_that_lie_behind_a_link(proj, way, where, monkeypatch):  # noqa: F811
     root, p = proj
     store = root.parent / "store"
     store.mkdir()
-    link = root / ".ccx" / "worktrees" if where == "inside" else root.parent / ".ccx-worktrees"
+    beside = root.parent / ".ccx-worktrees"
+    link = {"sibling": beside, "by_name": beside / root.name, "inside": root / ".ccx" / "worktrees"}[where]
+    link.parent.mkdir(exist_ok=True)
     try:
         link.symlink_to(os.path.relpath(store, link.parent), target_is_directory=True)
     except OSError:

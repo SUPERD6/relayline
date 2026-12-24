@@ -370,8 +370,7 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     # worktrees the records name the places they had; that some other run looked in there says nothing.
     known = {(r.run_id, tree(r)) for r in runs}
     # (where ccx puts them, as it is spelled in `trees`: another name when one of these folders is a link)
-    spots = {workspace.canonical(d) for c in (*trees, workspace.canonical(root))
-             for d in (c.parent / workspace.SIBLING_WORKTREE_DIR, c / ".ccx" / "worktrees")}
+    spots = {d for c in (*trees, workspace.canonical(root)) for d in workspace.worktree_places(c)}
     places += [t for t in trees if (workspace.made_by_ccx(t) or not spots.isdisjoint(t.parents)) and (t.name, t) not in known]
     return frozenset(places), [], [(r, sorted(ours[tree(r)])) for r in later
                                    if tree(r) in linked and not r.open and r.piece not in unfinished]
@@ -434,14 +433,23 @@ def _close(root: Path, p: Paths, anyway: bool, worktrees: bool, cwd: Path | None
             "bring_back": command(root, cwd, "project reopen")}
 
 
+def _output_packed(p: Paths, rid: str) -> bool:
+    return bool(tidy._raw_packs(p.runs / rid))
+
+
 def _lost(root: Path, p: Paths, cwd: Path | None) -> str:
     """What to say when the list of closed projects was damaged, now or before; "" when it was not."""
     bad = tailread.damaged(_marks_file(p))
-    return "" if not bad else (
+    if not bad:
+        return ""
+    runs = sorted((r["run_id"] for r in _runs(root, p) if _output_packed(p, r["run_id"])), reverse=True)
+    said = f" (runs here with their output put away: {', '.join(runs[:20])}" + (" ...)" if runs[20:] else ")") if runs else ""
+    return (
         f"the list of closed projects was damaged ({', '.join(map(str, bad))}). What was put away is still there: "
-        f"`{command(root, cwd, 'project prune')}` lists the packs, and the same with `--restore NAME` gives one back, the newest "
-        "first (with a run id: that run's output); `ccx archive --restore RUN_ID` gives a run's conversations back (run ids "
-        f"are the names of the folders in {p.runs}). Once you have everything, remove the damaged file, so that this is not said again")
+        f"`{command(root, cwd, 'project prune')}` lists the packs in {tidy.folder(root)}, and the same with `--restore NAME` gives "
+        "one back, the newest first (with a run id: that run's output); `ccx archive --restore RUN_ID` gives a run's "
+        f"conversations back{said}. That list is for all your projects: remove the damaged file, so that this is not said "
+        "again, only when you have back what you want from each one you closed")
 
 
 def reopen(root: Path, p: Paths, *, anyway: bool = False, cwd: Path | None = None) -> dict:
@@ -498,7 +506,7 @@ def _output_back(p: Paths, runs: list[str], errors: list[dict]) -> int:
     back = 0
     for rid in runs:
         try:
-            if not tidy._raw_packs(p.runs / rid):
+            if not _output_packed(p, rid):
                 continue                                # it was named before anything went, and then never packed
             got = tidy.bring_back(None, p.runs, rid)
         except (OSError, ValueError, oslock.Busy) as e:

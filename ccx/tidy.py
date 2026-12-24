@@ -290,23 +290,17 @@ def _recent(root: Path, now: float) -> dict[str, float]:
     return {n: ts for n, ts in got.items() if ledger._is_finite_num(ts) and now - ts < RESTORED_DAYS * 86400.0}
 
 
-def restored(root: Path) -> set[str]:
-    """Names (under `root`) brought back in the last 30 days: not put away again at once."""
+def restored(root: Path) -> tuple[set[str], str]:
+    """(names under `root` that were brought back in the last 30 days, not to be put away again at once; why that may not be
+    all of them, or ""). No name in a list is later than the list itself, so a damaged one older than that hides nothing."""
     try:
-        return set(_recent(root, time.time()))
-    except (OSError, ValueError):
-        return set()
-
-
-def restored_unknown(root: Path) -> str:
-    """Why it is not known what was brought back in the last 30 days, "" when it is. What a list names came back before
-    the list was written, so a damaged one that is older says nothing any more."""
-    try:
-        bad = [f for f in tailread.damaged(_restored_file(root)) if time.time() - f.stat().st_mtime < RESTORED_DAYS * 86400.0]
+        now = time.time()
+        names = set(_recent(root, now))
+        bad = [f for f in tailread.damaged(_restored_file(root)) if now - f.stat().st_mtime < RESTORED_DAYS * 86400.0]
     except OSError as e:                        # it may be a good one: nothing to remove
-        return (f"the list of what was brought back lately cannot be read ({e}), so that cannot be left alone: nothing is put "
-                "away by itself until it can be read")
-    return "" if not bad else (
+        return set(), (f"the list of what was brought back lately cannot be read ({e}), so that cannot be left alone: nothing "
+                       "is put away by itself until it can be read")
+    return names, "" if not bad else (
         f"the list of what was brought back lately was damaged ({', '.join(map(str, bad))}), so that cannot be left alone. "
         "Nothing is put away by itself until that is 30 days ago. Once you remove what is named here it goes on, and may put "
         "away again what you brought back")
