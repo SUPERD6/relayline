@@ -2348,7 +2348,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                                                    t0), fresh_session=not resume_id))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
-        if before_handoff and oc.started_at:       # who wrote which part, for a review of the parts (ccx/owed.py)
+        if before_handoff and oc.started_at and owed.on(cfg):       # who wrote which part, for a review of the parts (ccx/owed.py)
             record["attempts"][-1]["handover_tree"] = before_handoff[1]
         record["session_id"] = session
         record["tier"] = spec.get("tier", "rung")

@@ -1301,7 +1301,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         try:
             cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
         except ValueError as e:       # it was usable when the run began
-            record["review"] = {"verdict": "not-run", "reason": why, "error": str(e)}
+            waiting = done_for_today(p, cfg, {req.reviewer: str(e)}, writers) if late else []
+            record["review"] = owed.mark(why, str(e), waiting) if waiting else {
+                "verdict": "not-run", "reason": why, "error": str(e)}
             return
         cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
         if saved is None and any(vendor(cands[0][0], cfg) == w.vendor for w in writers):
@@ -1397,7 +1399,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # unknown (#1060, #1124): attempts with no price, learn.cost_unknown; unread (#1769): with tokens not read
     usd, tried, unknown, unread = 0.0, [], 0, 0
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
-    stopped = "none could be"
+    stopped, no_money = "none could be", []
     for agent, model, effort in cands:
         if len(tried) == 3 or len(tried) == 2 and not per_token(cfg, agent):
             continue                  # two, and the one billed per token that was written for when they cannot
@@ -1409,6 +1411,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if nothing_left:
             stopped = f"{agent}:{model}:{effort}: {nothing_left}"
             unusable[f"{agent}:{model}:{effort}"] = nothing_left
+            no_money.append(agent)
             continue
         rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
@@ -1434,13 +1437,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if not tried:
         not_run(f"no reviewer was started: {stopped}")
         if late:
-            record["review"].update(owed.mark(why, stopped, [{"who": a} for a in dict.fromkeys(x.split(":")[0] for x in unusable)]))
+            record["review"].update(owed.mark(why, stopped, [{"who": a} for a in dict.fromkeys(no_money)]))
         return
     if spent and v["verdict"] == "not-run":
         v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
                       + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) >= 2 else
                          " and no reviewer on another quota may be asked") + f" ({v['error']})")[:300]
-    if late and v["verdict"] == "not-run" and not rev.get("git_held"):
+    if late and v["verdict"] == "not-run" and not rev.get("git_held") and not rev.get("disk_full"):
         out = {x["who"]: x for x in owed.able(p, cfg, [split_rung(x) for x in tried])[1]}
         v.update(owed.mark(why, v["error"].removeprefix("not reviewed: "),
                            [out.get(a) or {"who": a} for a in dict.fromkeys(x.split(":")[0] for x in tried)],

@@ -488,7 +488,7 @@ def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
         elif out.get("status") != "stop_unknown":
             gone = all(r["stopped"] for r in rows) and not owed.being_made(p, run_id)
             waits = owed.is_owed(ledger.load_run(p, run_id))
-            out.update({"stopped": gone, **({} if gone else {"requested": True}),
+            out.update({"stopped": gone, **({} if gone else {"requested": True}), **({} if waits else {"had_ended": True}),
                         "why": "the work had ended and is as it was; its late review " + (
                             "was told to stop and starts nothing more" if not gone else
                             "was stopped" if waits else "had just ended too, and nothing more is started")})

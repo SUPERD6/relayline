@@ -17,6 +17,7 @@ def _row(p, rec: dict) -> dict:
     for key in ("since", "until"):
         if review.get(key):
             row[key] = time.strftime("%Y-%m-%d %H:%M", time.localtime(review[key]))
+    row["left_to_you"] = owed.left_to_you(rec)
     row["being_reviewed"] = True if owed.being_made(p, rec["run_id"]) else None
     return {k: v for k, v in row.items() if v not in (None, "", [])}
 

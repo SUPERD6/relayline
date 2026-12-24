@@ -339,6 +339,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         if owed.is_owed(record):
             out["review"].update({k: rv[k] for k in ("owed", "since", "waiting_for", "until") if rv.get(k)})
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
+                f"not reviewed yet, so not finished: {left}. Say so" if (left := owed.left_to_you(record)) else
                 "not reviewed yet, so not finished: ccx reviews it by itself once another company's agent can "
                 "(`ccx owed`). Say so; do not review it yourself in its place")
         elif rv.get("mutual"):

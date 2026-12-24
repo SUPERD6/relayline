@@ -112,7 +112,11 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False) -> 
                 continue
             rec = ledger.look_record(p.runs / rec["run_id"] / "run.json")[0]      # the ones before it took their time
             if rec and owed.waits(p, rec):
-                out.append(pay(p, cfg, rec, note))
+                try:
+                    out.append(pay(p, cfg, rec, note))
+                except Exception as e:  # noqa: BLE001 — a full disk, a file in use: the others still get their turn
+                    out.append({"run_id": rec["run_id"], "review": review_word(rec["review"]),
+                                "why": f"{type(e).__name__}: {e}"[:300]})
         if out:
             _looked(p).touch()                            # what this wrote is no new debt for `kick`
     return out
@@ -168,7 +172,12 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         why = str(review.get("error") or "").removeprefix("not reviewed yet: ")
         _still_owed(p, rid, why, [{"who": a} for a in review.get("waiting_for") or []], review)
         return {"run_id": rid, "review": review_word(rec["review"]), "why": why}
-    done = _settle(p, rid, review, kind)
+    try:
+        done = _settle(p, rid, review, kind)
+    except Exception:                                     # it was paid for and could not be written down
+        with suppress(OSError):
+            _failed(p, rid, note, quota=False)            # not every two minutes
+        raise
     out = {"run_id": rid, "review": review_word(review)}
     if done and done.get("kind") in ("review_issues", "review_failed"):
         out["fix"] = _fix(p, cfg, done, note)
@@ -462,8 +471,10 @@ def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict |
         if not owed.is_owed(rec):
             return
         old = rec["review"]
-        new = {k: v for k, v in old.items() if k not in ("until", "waiting_for", "quota")}
+        new = {k: v for k, v in old.items() if k not in ("until", "waiting_for", "quota", "by_hand")}
         new.update({k: v for k, v in owed.mark(old.get("reason"), why, waiting).items() if k != "since"})
+        if owed.read(p, rid).get("tries", 0) >= MAX_TRIES:
+            new["by_hand"] = True
         if tried:                                         # what it cost is not lost
             new.update(_together([old, tried]))
         if new != old:
@@ -477,7 +488,7 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
     with ledger.verdict_lock(p, rid):
         rec = ledger.load_run(p, rid)
         if not owed.is_owed(rec):
-            _drop(p, rid)
+            owed.drop(p, rid)
             return None
         old = rec["review"]
         rec["review"] = {**_as_the_whole(p, rec, review), **_together([old, review]), "reason": old.get("reason"),
@@ -490,7 +501,7 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
                             "by": review.get("by"), "usd": review.get("usd"), "ts": time.time()})
     _count(rec, review)
     if not kind:                                          # else _fix still needs the note
-        _drop(p, rid)
+        owed.drop(p, rid)
         try:
             from . import archive, queuerules
             queuerules.late_review(rec)
@@ -569,7 +580,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
                 asked = replace(delegate.fix_request(req, rec), before_start=last_look)
                 fix = delegate.link_fix(p, rec, delegate.run(asked, p))
                 _take_over(p, rec, fix)
-                _drop(p, rid)
+                owed.drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
                 why = str(e)[:300] or type(e).__name__
@@ -577,14 +588,8 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
         if release:
             release()
     _change(p, rid, fix_round_not_started=why, max_usd=rec.get("max_usd"))
-    _drop(p, rid)
+    owed.drop(p, rid)
     return f"not started: {why}"
-
-
-def _drop(p: Paths, rid: str) -> None:
-    """The record says how it went. Windows cannot delete a note that somebody reads just then: `owed.owing` does later."""
-    with suppress(OSError):
-        owed.drop(p, rid)
 
 
 def _change(p: Paths, rid: str, **fields) -> None:

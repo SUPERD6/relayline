@@ -360,7 +360,7 @@ def _how_it_ended(rec: dict) -> tuple[str, str | None]:
     said = assess(rec)
     if said["check"] in ("failed", "broken") or said["review"] == "issues":
         return "failed", None
-    if unverified_write(rec) or said["review"] == "owed":
+    if unverified_write(rec) or said["review"] in ("owed", "mutual"):
         return "unverified", None
     return "done", None
 

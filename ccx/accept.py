@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, check_programs, gitconfig, landing, ledger, own_files, plan_check, queue as wq, unfinished
-from .assessment import assess
+from .assessment import assess, late_problems
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
 from .verdicts import check_not_counted, evidence
@@ -133,6 +133,9 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if review_running(p, now["run_id"]):
         return "its review is still running: wait for it"
     said = assess(now)
+    if late_problems(now, v):
+        return (f"you accepted it before it was reviewed, and its later review found issues: fix it (`ccx resume "
+                f"{now['run_id']}`), or say again that it is ok (`ccx verify {now['run_id']} --ok 1`)")
     if said["decision"] != "accepted" and (said["check"] in ("failed", "broken") or said["review"] == "issues"):
         # #1134: a piece left `done` while its run's check failed or its review found issues (an item settled before
         # these were read, or edited): only your verdict lands it, a --check given here does not

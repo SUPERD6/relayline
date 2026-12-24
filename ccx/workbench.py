@@ -120,10 +120,10 @@ def _state(rec, item, facts, now, beat, conflict, undone, verdict=None):
         return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
     if facts["execution"] == "running":
         return ("running" if beat and now - beat < viewdata.STALE_MIN * 60 else "stale"), []
-    if facts["decision"] == "accepted" and queue.awaiting_merge(item):
-        return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] == "accepted" and needsyou.late_issues(rec, verdict):
         return "rework", []  # accepted before anybody reviewed it, and the review that came later found problems
+    if facts["decision"] == "accepted" and queue.awaiting_merge(item):
+        return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
     if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):

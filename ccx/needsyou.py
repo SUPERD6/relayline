@@ -5,8 +5,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import leadview, ledger, own_files
-from .assessment import review_shown
+from . import leadview, ledger, own_files, owed
+from .assessment import late_problems, review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -33,15 +33,11 @@ def _who_rung(rung: str | None) -> str:
 
 
 def late_issues(rec: dict, verdict: dict | None) -> dict | None:
-    """A review that came later (ccx/latereview.py) found problems and no fix round took them: the person is told, also
-    when they had accepted the work before. Their word after the review ends it."""
-    review = rec.get("review") or {}
-    if not review.get("late") or not rec.get("fix_round_not_started") or review_shown(review) != "issues" \
-            or rec.get("dismissed"):
+    """assessment.late_problems: the person is told, also when they had accepted the work before."""
+    if not late_problems(rec, verdict):
         return None
-    said = [v for v in (rec.get("verdict"), verdict) if isinstance(v, dict) and v.get("ok") is not None]
-    if any((v.get("ts") or 0) > (review.get("at") or 0) or v.get("ok") is False for v in said):
-        return None
+    review = rec["review"]
+    said = any(isinstance(v, dict) and v.get("ok") is not None for v in (rec.get("verdict"), verdict))
     rid, found = rec["run_id"], "; ".join(review.get("issues") or [])[:300]
     return {"kind": "decide", "what": "a_late_issues", "issues": review.get("issues") or [],
             "why": ["w_late_issues_accepted" if said else "w_late_issues",
@@ -170,7 +166,8 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
         review = rec.get("review") or {}
         seen = review_shown(review)
-        why = (["w_owed", {"s": str(review.get("error") or "").removeprefix("not reviewed yet: ")}] if seen == "owed" else
+        waits = str(review.get("error") or "").removeprefix("not reviewed yet: ")
+        why = (["w_owed_by_hand" if owed.left_to_you(rec) else "w_owed", {"s": waits}] if seen == "owed" else
                ["w_mutual", {}] if seen == "mutual" else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
         return {"kind": "review", "what": "a_review", "why": why,
                 "reasons": True,

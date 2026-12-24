@@ -25,7 +25,7 @@ Work that is not due a review (a small change with a check that covers it) is ne
 hooks, and an open `ccx ui` each look whether a review is owed, at most every two minutes, and then make it in the
 background. If you do none of these, nothing happens until you do. It asks no company for its quota: it goes by what is
 on record on this machine, and after a refusal it waits at least ten minutes. One that fails five times for another
-reason waits for you.
+reason waits for you, and says so.
 
 ```bash
 ccx owed              # what is not reviewed yet, why, and whom it waits for
@@ -43,7 +43,8 @@ restart too.
 reviewed again. ccx asks you instead, and starts nothing, when the files were changed since, when you already accepted or
 rejected the work, when it had its round of fixes before, when the run's spending cap is reached, or when it is not
 known whether the run changed settings of the repository that start programs. A review that comes to no clear answer ends
-the wait too, as it does right after a run: it says so and never counts as a pass.
+the wait too, as it does right after a run: it says so and never counts as a pass. A piece of
+the queue you had accepted before is held back by `ccx q accept` until you say again that it is ok.
 
 **When the work went on meanwhile.** A resume that carried on from exactly what the run left is reviewed together with it,
 once for both. A new task in the same session, or a resume after somebody else's commit or edit, settles nothing for the

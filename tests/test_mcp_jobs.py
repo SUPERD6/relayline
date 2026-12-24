@@ -1716,6 +1716,8 @@ class TestJobs(AdapterEnv):
         for said, state in (({"stopped": True}, f"{review} was stopped"), ({"requested": True}, f"{review} was told to stop"),
                             ({"stopped": True, "followed_from": "r"}, f"{fix} was stopped; files may be half changed"),
                             ({"stopped": False, "fix_run": "f"}, f"{fix} had already ended"),
+                            ({"stopped": True, "had_ended": True}, f"{review} had already ended"),
+                            ({"requested": True, "had_ended": True}, f"{review} was told to stop"),
                             ({"stopped": False, "status": "stop_unknown"}, f"{review} is not known to have stopped")):
             with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
                     mock.patch.object(jobs, "_record", return_value=({"run_id": "r"}, False)), \

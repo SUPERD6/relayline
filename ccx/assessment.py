@@ -245,6 +245,17 @@ def given_up(record: dict) -> bool:
     return bool(v.get("ok") is False and not v.get("soft") or record.get("dismissed"))
 
 
+def late_problems(record: dict, verdict: dict | None = None) -> bool:
+    """A review that came later (ccx/latereview.py) found problems, no fix round took them, and nobody has said since
+    what is to become of the work. `verdict`: one that is not in the record."""
+    review = record.get("review") or {}
+    if (not review.get("late") or not record.get("fix_round_not_started") or review_shown(review) != "issues"
+            or record.get("dismissed")):
+        return False
+    said = [v for v in (record.get("verdict"), verdict) if isinstance(v, dict) and v.get("ok") is not None]
+    return not any((v.get("ts") or 0) > (review.get("at") or 0) or v.get("ok") is False for v in said)
+
+
 def review_shown(review: object) -> str:
     """See the module docstring."""
     verdict = review.get("verdict") if isinstance(review, dict) else None

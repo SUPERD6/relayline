@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ledger
@@ -34,6 +34,17 @@ def on(cfg: dict) -> bool:
 
 def is_owed(record: object) -> bool:
     return review_status(record) == "owed"
+
+
+def left_to_you(record: dict) -> str:
+    """Why ccx does not review this by itself any more, with what to do; "" while it does."""
+    review = record.get("review") or {}
+    if review.get("not_kept"):
+        return "ccx cannot review it later, its files were not kept: look at the change yourself"
+    if review.get("by_hand"):
+        return (f"ccx does not try again by itself: `ccx owed --run {record['run_id']}` does, or look at the change "
+                "yourself")
+    return ""
 
 
 def undone(p: Paths, run_id: str) -> bool:
@@ -126,13 +137,16 @@ def making(p: Paths, run_id: str, me: dict):
     try:
         yield
     finally:
-        if note := read(p, run_id):                       # not the one of a review that is settled
-            write(p, run_id, {k: v for k, v in note.items() if k != "making"})
-        _stop_file(p, run_id).unlink(missing_ok=True)
+        with suppress(OSError):                           # `being_made` asks whether that process is there
+            if note := read(p, run_id):                   # not the one of a review that is settled
+                write(p, run_id, {k: v for k, v in note.items() if k != "making"})
+            _stop_file(p, run_id).unlink(missing_ok=True)
 
 
 def drop(p: Paths, run_id: str) -> None:
-    file_of(p, run_id).unlink(missing_ok=True)
+    """The record says how it went. Windows cannot delete a file that somebody reads just then: `owing` tries again."""
+    with suppress(OSError):
+        file_of(p, run_id).unlink(missing_ok=True)
 
 
 def parts(record: dict, prev: dict | None, unbroken: bool, end: str) -> list[dict] | None:
@@ -177,6 +191,8 @@ def keep(p: Paths, record: dict, cwd: Path, snap: dict | None, prev: dict | None
             record["written"] = parts(record, prev, bool((snap or {}).get("chain_from")), end)
         if not is_owed(record):
             return
+        if not end:
+            record["review"]["not_kept"] = "git could not store the files as they are now"
         dirs = repo_dirs(cwd)
         write(p, rid, {"run_id": rid, "cwd": str(cwd), "tree": end, "git": str(dirs[1]) if dirs else None,
                        "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None})

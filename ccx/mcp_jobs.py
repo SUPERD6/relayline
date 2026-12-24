@@ -1403,12 +1403,13 @@ class Jobs:
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
             if not running and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
                 out = self._ccx("stop", rec["run_id"], "--wait", "10")
+                gone = out.get("stopped")
                 what = "the fix after its late review" if out.get("followed_from") or out.get("fix_run") else "its late review"
                 return self._short(a["id"], *self._record(a["id"])) | {
                     "stop": what + (" is not known to have stopped" if out.get("status") == "stop_unknown" else
                                     " was stopped; files may be half changed" if out.get("stopped") and out.get("followed_from") else
-                                    " was stopped" if out.get("stopped") else
-                                    " had already ended" if out.get("fix_run") else " was told to stop")}
+                                    " had already ended" if out.get("fix_run") or gone and out.get("had_ended") else
+                                    " was stopped" if gone else " was told to stop")}
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")

@@ -61,7 +61,9 @@ def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: di
     cap = daily_cap(cfg, agent)
     if cap is None:
         return {}, ""
-    here = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record) if a.get("agent") == agent)     # not in the ledger yet
+    here = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record) if a.get("agent") == agent)
+    if here and any(r.get("run_id") == record.get("run_id") and not r.get("type") for r in ledger.rows(p)):
+        here = 0                                  # a review that comes later: `spent_today` has it, if it was today
     left = [(cap - ledger.spent_today(p, agent) - here, f"{agent}: today's budget is used up (daily_usd = {cap:g})")]
     if req.max_usd is not None:
         left.append((req.max_usd - req.chain_usd - _spent(record) - usd,
