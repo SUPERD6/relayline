@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import ledger
@@ -39,7 +40,7 @@ def undone(p: Paths, run_id: str) -> bool:
     return (p.runs / run_id / "undone.json").exists()
 
 
-def _waits(p: Paths, record: dict) -> bool:
+def waits(p: Paths, record: dict) -> bool:
     return is_owed(record) and not given_up(record) and not undone(p, record["run_id"])
 
 
@@ -94,10 +95,40 @@ def write(p: Paths, run_id: str, note: dict) -> None:
 
 
 def being_made(p: Paths, run_id: str) -> bool:
-    """Is somebody reviewing this run right now (latereview._ask)?"""
+    """Is somebody at the late review of this run right now, or at what comes of it (latereview.pay)?"""
     from .runners import ccx_alive
     at = read(p, run_id).get("making")
     return isinstance(at, dict) and ccx_alive(at)
+
+
+def _stop_file(p: Paths, run_id: str) -> Path:
+    return p.state / FOLDER / f"{run_id}.stop"
+
+
+def ask_to_stop(p: Paths, run_id: str) -> bool:
+    """`ccx stop` on a finished run: when its late review is being made, tell that one to end. Not the run's own
+    stop.request, which would say that the work was stopped."""
+    if not being_made(p, run_id):
+        return False
+    _stop_file(p, run_id).touch()
+    return True
+
+
+def asked_to_stop(p: Paths, run_id: str) -> bool:
+    return _stop_file(p, run_id).exists()
+
+
+@contextmanager
+def making(p: Paths, run_id: str, me: dict):
+    """`me` (runners.ccx_alive's fields) is at the review of this run as long as this lasts."""
+    _stop_file(p, run_id).unlink(missing_ok=True)
+    write(p, run_id, {**read(p, run_id), "making": me})
+    try:
+        yield
+    finally:
+        if note := read(p, run_id):                       # not the one of a review that is settled
+            write(p, run_id, {k: v for k, v in note.items() if k != "making"})
+        _stop_file(p, run_id).unlink(missing_ok=True)
 
 
 def drop(p: Paths, run_id: str) -> None:
@@ -165,7 +196,7 @@ def owing(p: Paths) -> list[tuple[dict, dict]]:
             continue                                    # it cannot be read now: the debt stays
         if rec.get("state") == "running":
             continue                                    # it is just being closed
-        if _waits(p, rec):
+        if waits(p, rec):
             out.append((rec, read(p, rid)))
         else:
             drop(p, rid)
@@ -183,7 +214,7 @@ def restore(p: Paths, days: float = 60) -> int:
         if name in have or not name[:8].isdigit() or name[:8] < since:
             continue
         rec, _ = ledger.look_record(p.runs / name / "run.json")
-        if rec and rec.get("run_id") == name and rec.get("state") != "running" and _waits(p, rec):
+        if rec and rec.get("run_id") == name and rec.get("state") != "running" and waits(p, rec):
             write(p, name, {"run_id": name, "cwd": rec.get("cwd"), "tree": rec.get("written_end"), "git": None,
                             "tries": 0, "next_try": 0, "again": None})
             n += 1

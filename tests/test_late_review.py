@@ -1,16 +1,19 @@
 """[review] late: work nobody from another company can review now is "not reviewed yet", and reviewed later (ccx/owed.py,
 ccx/latereview.py). Fake CLIs only."""
 import json
+import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from ccx import queue as wq
 from ccx import archive, assessment, automerge, guardrails, latereview, owed, quota
-from ccx.config import Paths
+from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
 from ccx.receipt import compact
@@ -302,6 +305,7 @@ class TestOneCompanyWroteIt(Late):
                 rid, _ = self.went_on(review=review, **more)
                 self.assertEqual([(x["run_id"], x["review"]) for x in self.pay()], [(rid, word)])
                 self.assertEqual((self.reviews(), owed.ids(self.p)), ([], []))
+                self.assertEqual(Jobs._state(self.rec(rid), False), "review found problems" if word == "issues" else "done")
 
     def test_a_fix_of_the_run_that_went_on_is_waited_for(self):
         self.went_on(review={"verdict": "issues", "issues": ["[must] x"]}, kind="review_issues")
@@ -351,6 +355,31 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(_act(now, None, time.time(), None)["why"][0], "w_late_issues_accepted")
         self.assertEqual(self.pay(), [])
 
+    def test_a_stop_after_the_verdict_and_before_the_fix(self):
+        _, rec = self.one_vendor(more=({"files": {"two.py": "fixed = 1\n"}},))
+        rid, me = rec["run_id"], {"ccx_pid": os.getpid(), "host": socket.gethostname()}
+        note = owed.read(self.p, rid)
+        found = {"verdict": "issues", "issues": ["[must] x"], "by": "codex:x"}
+
+        def looked(*_):                                       # the stop comes after the last of the ordinary checks
+            self.assertTrue(owed.ask_to_stop(self.p, rid))
+        with mock.patch.dict(os.environ, self.env), owed.making(self.p, rid, me), \
+                mock.patch.object(latereview, "_why_no_fix", looked):
+            got = latereview._fix(self.p, load_config(self.p), latereview._settle(self.p, rid, found, "review_issues"), note)
+        self.assertIn("it was stopped", got)
+        self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
+        self.assertIn("it was stopped", self.rec(rid)["fix_round_not_started"])
+        self.assertFalse(owed.ask_to_stop(self.p, rid))       # nobody is at it any more
+
+    def test_a_pause_of_everything_is_no_failure_of_the_review(self):
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.1)
+        self.ccx("stop", "--all")
+        self.assertIn("paused", self.pay()[0]["why"])
+        self.assertEqual(owed.read(self.p, rec["run_id"])["tries"], 0)
+        self.j("stop", "--lift", "--yes")
+        self.assertEqual(self.pay()[0]["review"], "pass")
+
     def queued(self, *more):
         """One piece of the queue, in a worktree of its own: (its id, a look at it)."""
         (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
@@ -396,6 +425,20 @@ class TestOneCompanyWroteIt(Late):
         self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": TWO + "# fixed\n"}})
         i, it, _ = self.fixed_piece()
         self.assertEqual(it()["status"], "done")
+
+    def test_a_piece_whose_fix_broke_off_still_says_what_was_found(self):
+        self.two_places()
+        self.steps("codex", *[{"quota": True}] * 2)
+        self.steps("claude", *[{"files": {"one.py": ONE, "two.py": TWO}}] * 2,
+                   *[{"files": {"two.py": "half = 1\n"}, "status": "blocked"}] * 2)
+        i, it = self.queued()
+        first = it()["run"]
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "issues", "issues", "issues")
+        self.assertIn("did not fix it", self.pay(first)[0]["fix"])
+        self.assertEqual((it()["run"], it()["status"]), (first, "unverified"))
+        r = self.ccx("q", "--cwd", str(self.repo), "accept", i)
+        self.assertIn("review found issues", r.stdout + r.stderr)
 
     def test_a_piece_in_a_worktree_goes_in_with_its_fix(self):
         self.two_places()
@@ -565,6 +608,19 @@ class TestTwoCompaniesWroteIt(Late):
         self.bring_back("codex")
         self.assertEqual(self.pay()[0]["review"], "reviewed by each other")
         self.assertEqual([x["who"] for x in self.reviews()], ["claude", "codex", "codex"])
+
+    def test_a_half_that_was_paid_for_still_counts_when_a_third_one_reviews_the_whole(self):
+        _, rec = self.two_vendors()
+        self.bring_back("codex")
+        self.says("codex", "quota")
+        self.pay()
+        half, = owed.read(self.p, rec["run_id"])["parts_done"].values()
+        self.assertGreater(half["usd"], 0)
+        self.quota("codex", 1.0)
+        self.there("gemini")
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        self.assertGreater(self.rec(rec["run_id"])["review"]["usd"], half["usd"])
+        self.assertEqual([x["who"] for x in self.reviews()], ["claude", "codex", "gemini"])
 
     def test_problems_in_one_half_go_back_and_the_fix_is_reviewed_the_same_way(self):
         self.steps("codex", {"files": {"one.py": ONE}, "quota": True})

@@ -135,6 +135,10 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
         return False
 
 
+def _fix_may_come(p: Paths, rec: dict) -> bool:
+    return _fix_round_pending(p, rec) or owed.being_made(p, rec["run_id"])
+
+
 def _request(run_dir, host: str) -> None:
     (run_dir / "stop.request").write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": host}),
                                           encoding="utf-8")
@@ -447,7 +451,14 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
             raise ValueError(f"No running queue {run_id}. Check `ccx q ls --long`.")
         out = rows.pop()
     else:
+        late = owed.ask_to_stop(p, run_id)         # a finished run whose late review is being made: that is ended
+        rows = _stop_members(p, run_id, wait) if late else []
         out = _single(p, run_id, wait)
+        if late and "followed_from" not in out:
+            gone = not owed.being_made(p, run_id)
+            return {**out, "stopped": gone, **({} if gone else {"requested": True}), **({"children": rows} if rows else {}),
+                    "why": "the work had ended and is as it was; its late review " + (
+                        "was stopped" if gone else "was told to stop and starts nothing more")}
         # a followed fix round (#847) is `out` itself, not also one of its children: asked twice, a check that takes
         # longer than a moment to end made the same accepted request `stop_unknown`, exit 2 (#1864)
         rows = _stop_members(p, run_id, wait, done=out["run_id"] if "followed_from" in out else None)
@@ -514,7 +525,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                 out["resume"] = way_on(rec)
             return out
         fix = _running_fix_round(p, rec)
-        pending = not fix and _fix_round_pending(p, rec)
+        pending = not fix and _fix_may_come(p, rec)
         if pending:
             # the fix round's run.json appears some time after its parent ends (not a few ms: fixrounds.FIX_ROUND_GRACE):
             # look for it for as long as ccx stop waits anyway
@@ -522,7 +533,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             while time.time() < end:
                 time.sleep(0.2)
                 fix = _running_fix_round(p, rec)
-                if fix or not _fix_round_pending(p, rec):
+                if fix or not _fix_may_come(p, rec):
                     break
         if fix:
             # the run itself ended when its review found problems; ccx is now running the fix round as a run of its own

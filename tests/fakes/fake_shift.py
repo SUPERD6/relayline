@@ -1,7 +1,7 @@
 """Runs another fake after doing what a plan says, for work that changes hands and reviews that come later.
 
 `fake_shift.py <agent> <plan folder> <fake>` stands for the agent's program. <plan folder>/<agent>.<n>.json is one
-step for each call that does work: {"files": {name: text}, "quota": true}. It writes the files and, with "quota", ends as the
+step for each call that does work: {"files": {name: text}, "quota": true, "status": "blocked"}. It writes the files and, with "quota", ends as the
 fake does when its limit is reached. No step left: it does nothing more than the fake. A call that reviews is written to
 <plan folder>/reviews.jsonl (who, the prompt, the files it finds) and answers with the next word of <agent>.says
 ("pass", "issues", "quota", or "hang": no answer for a minute; one per line; "pass" when none is left)."""
@@ -47,7 +47,7 @@ if works and not {"--version", "login"} & set(argv):
             break
         for name, text in (step.get("files") or {}).items():
             Path(name).write_text(text, encoding="utf-8")
-        os.environ[f"FAKE_STATUS_{agent.upper()}"] = "quota" if step.get("quota") else "done"
+        os.environ[f"FAKE_STATUS_{agent.upper()}"] = "quota" if step.get("quota") else step.get("status", "done")
 sys.path.insert(0, str(Path(fake).parent))
 sys.argv = [fake, *argv]
 runpy.run_path(fake, run_name="__main__")

@@ -1388,10 +1388,10 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
-            if not running and owed.is_owed(rec) and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
+            if not running and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
                 out = self._ccx("stop", rec["run_id"], "--wait", "10")
                 return self._short(a["id"], *self._record(a["id"])) | {
-                    "stop": "its review was stopped" if out.get("stopped") else "its review is not known to have stopped"}
+                    "stop": "its late review was stopped" if out.get("stopped") else "its late review was told to stop"}
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
