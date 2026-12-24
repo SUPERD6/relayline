@@ -355,22 +355,18 @@ def test_a_pack_in_a_runs_folder_that_ccx_did_not_write_removes_nothing(proj):
     assert (d / "run.json").read_bytes() == rec and (d / "raw-output-2.zip").exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="a POSIX script")
-def test_prune_starts_no_program_a_git_setting_names(tmp_path):
-    root, mark, hook = tmp_path / "proj", tmp_path / "ran", tmp_path / "hook"
-    (root / ".ccx" / "reports").mkdir(parents=True)
+def test_prune_asks_git_without_the_program_its_settings_name(proj, monkeypatch):
+    root, p = proj
     report(root, "a.log")
-    hook.write_text(f"#!/bin/sh\ntouch '{mark}'\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
-    for args in (("init", "-q"), ("add", "."), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"),
-                 ("config", "core.fsmonitor", str(hook)), ("update-index", "--fsmonitor"), ("status",)):
-        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
-    if not mark.exists():
-        pytest.skip("this git does not start it")
-    mark.unlink()
-    assert guardrails._git(root, "status", "--porcelain").returncode == 0
-    guardrails.prune_project(root, Paths(tmp_path / "hub"), apply=True)
-    assert not mark.exists()
+    asked, real = [], subprocess.run
+
+    def noted(argv, *args, **kw):
+        asked.append(list(argv))
+        return real(argv, *args, **kw)
+    monkeypatch.setattr(guardrails.subprocess, "run", noted)
+    prune(root, p)
+    asked = [a for a in asked if "ls-files" in a]
+    assert asked and all(a[1:3] == ["-c", "core.fsmonitor=false"] for a in asked)
 
 
 @pytest.mark.parametrize("what", ["unlink", "open"])
