@@ -630,7 +630,14 @@ class TestRunAndResume(DispatchEnv):
         ledger.write_record(folder, {**self.rec(rid), "session_id": None})
         argv = ["resume", rid, "now inspect beta"]
         gid = self.issue(argv)
+        original = (folder / "brief.md").read_bytes()
         (folder / "brief.md").write_text("changed on disk", encoding="utf-8")
+        self.refused(self.run_it(argv, gid), gid, "changed")
+        (folder / "brief.md").write_bytes(original)
+        (folder / "follow-up.md").write_text("asked since " + "x" * 5000, encoding="utf-8")
+        gid = self.issue(argv)
+        with (folder / "follow-up.md").open("a", encoding="utf-8") as f:
+            f.write("added on disk")
         self.refused(self.run_it(argv, gid), gid, "changed")
         self.assertEqual(len(self.calls()), 1)
 

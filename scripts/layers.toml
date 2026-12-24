@@ -17,6 +17,7 @@ moving = [
 # helpers that know nothing about ccx's work or about one AI tool
 base = [
     "__init__",
+    "alarm",
     "allowlist",
     "awake",
     "cmdline",
@@ -144,6 +145,7 @@ records = [
     "resources",
     "tidy",
     "uiactions",
+    "waitlist",
 ]
 # plan, run, check, review, judge, land, undo, hand over
 work = [
@@ -226,6 +228,7 @@ work = [
     "small_tasks",
     "staging",
     "startup_maintenance",
+    "standby",
     "stillthere",
     "stop",
     "summarize",
@@ -234,6 +237,7 @@ work = [
     "timeouts",
     "trial",
     "unfinished",
+    "unattended",
     "untracked",
     "user_words",
     "verdicts",
@@ -281,6 +285,7 @@ shells = [
     "commands.common",
     "commands.delegation",
     "commands.discuss",
+    "commands.go_on",
     "commands.held",
     "commands.install",
     "commands.intake",

@@ -894,9 +894,7 @@ def _usable(p: Paths, spec: dict, allow=None, req: Request | None = None) -> dic
         if sub:
             new = _rung_spec(f"{spec['agent']}:{sub[0]}:{sub[1]}")
             new["substituted_for"] = spec["rung"]
-            if spec.get("tier"):
-                new["tier"] = spec["tier"]
-            return new
+            return new | {k: spec[k] for k in ("tier", "instead_of") if spec.get(k)}
     return spec
 
 

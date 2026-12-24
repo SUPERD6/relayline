@@ -157,11 +157,15 @@ def test_a_line_that_names_no_folder_settles_it_from_anywhere(repo, inside, monk
 def test_a_path_from_here_gives_no_line_where_the_line_names_no_folder(repo, inside, capsys):
     ask(capsys, "setup", "--yes", "--hub", "../b")
     ask(capsys, "setup", "--yes", "--hub=b")
+    ask(capsys, "setup", "--restore", "pack.zip", "--yes")
+    ask(capsys, "setup", "--restore", "/srv/pack.zip", "--yes")
     ask(capsys, "config", "set", "report.publish_dir", "./b")
     ask(capsys, "setup", "--yes", "--hub", "/srv/b")
     ask(capsys, "config", "set", "board.github", "me/tasks")
     assert sorted(str(x["cmd"]) for x in waiting.asks(paths())[0]) == [
-        "None", "None", "None", "ccx config set board.github me/tasks", "ccx setup --yes --hub /srv/b"]
+        "None", "None", "None", "None", "ccx config set board.github me/tasks", "ccx setup --restore /srv/pack.zip",
+        "ccx setup --yes --hub /srv/b"]
+    assert onlyperson.asked(cli.parse(["setup", "--restore", "/srv/pack.zip"])) == ("settings", True)
 
 
 def test_another_hub_is_another_set_of_limits(repo, inside, tmp_path, capsys):

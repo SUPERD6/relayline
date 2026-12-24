@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import diskroom, gitconfig, jobcost, own_files
+from .ledger import OWN_LABELS
 from .plan import DayUsedUp
 
 if TYPE_CHECKING:
@@ -28,7 +29,7 @@ WAYS = ("solo", "plan_build", "two_versions")
 BY_RISK = {"low": "solo", "visible": "plan_build", "critical": "two_versions"}
 MIN_JUDGED = 5            # below this many judged pieces a rate is shown but does not steer anything
 LOW_FIRST_RIGHT = 0.5     # a builder right the first time less often than this gets a planner on its side
-INTERNAL = ("review:", "discuss:", "way:", "quota-probe", "selftest", "handoff-from-transcript")
+INTERNAL = OWN_LABELS
 
 PLAN = """[ccx way {wid}: plan] You plan, another agent builds, and afterwards you accept or reject its change.
 Do not edit anything; read what you need.

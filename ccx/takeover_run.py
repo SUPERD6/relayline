@@ -9,6 +9,7 @@ from pathlib import Path
 from .metering import attempts_of
 from .plan import NOT_KNOWN, who
 from .printed import SINGLE_MARKS, one_line, word
+from .unattended import keep_limits
 
 PROMPT = "prompt-takeover.md"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
@@ -176,7 +177,7 @@ def how_left(x: dict) -> str:
 
 def hands(record: dict) -> list[dict]:
     """The agents that had this job in their hands, in order: {"agent", "end": the kind of its last attempt, "login" when its login was
-    refused for sure}. A review's fix round has those of the run it fixes in `hands_before`."""
+    refused for sure}. `hands_before`: those of the run this one goes on from as the same turn (`take_along`)."""
     before = record.get("hands_before")
     before = [x for x in before if isinstance(x, dict) and x.get("agent")] if isinstance(before, list) else []
     out = [{**x, "end": x["end"] if isinstance(x.get("end"), str) else None} for x in before]
@@ -193,6 +194,38 @@ def hands(record: dict) -> list[dict]:
 def tried(record: dict) -> tuple[str, ...]:
     """Who does not get this job again: everyone who had it. Each vendor has one turn, so a job ends."""
     return tuple(dict.fromkeys(x["agent"] for x in hands(record)))
+
+
+def take_along(record: dict, prev: dict, fix_round: bool) -> None:
+    """What a run knows of those that had the job in `prev`, the run it goes on from. A review's fix round, and a run that goes
+    on by itself after a power cut (ccx/standby.py), are still the same turn: nobody gets the job a second time. After a limit
+    that was waited for each may have one more turn. Kept in all three: how able the job's agent has to be (`held_to`) and whose
+    limits it waits for (`nobody_left`). A resume that a person types begins anew."""
+    why = (record.get("went_on") or {}).get("why")
+    if fix_round or why == "restart":
+        first = (prev.get("attempts") or [{}])[0]
+        record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or record["requested_agent"]
+        record["requested_model"] = prev.get("requested_model") or first.get("model") or record["requested_model"]
+        if prev.get("quota_fallback"):
+            record["quota_fallback"] = without_prompt(prev["quota_fallback"])
+        if (prev.get("takeover") or {}).get("to"):
+            record["takeover"] = without_prompt(prev["takeover"])
+        record["hands_before"] = hands(prev)
+    if fix_round or why:
+        waited = [*(prev.get("waited_for") or []), *(x["agent"] for x in hands(prev) if x["end"] == "quota")]
+        record["waited_for"] = list(dict.fromkeys(waited))
+        if prev.get("as_able_as"):
+            record["as_able_as"] = prev["as_able_as"]
+
+
+def held_to(record: dict, spec: dict, first: bool) -> dict:
+    """`spec`, the rung that stopped, with the one the next may not be weaker than as its "floor" (plan._no_weaker): the one the job
+    left its first agent with, or a stronger one it climbed to since. Kept in record["as_able_as"], so that a job that waits and
+    goes on by itself, more than once perhaps, can go back to the model it began with and does not climb from vendor to vendor."""
+    stands_in = spec.get("floor") or spec.get("instead_of") or spec.get("substituted_for")      # for another; it did not climb
+    if not record.get("as_able_as") or not (first or stands_in):
+        record["as_able_as"] = {k: spec.get(k) for k in ("agent", "model", "effort")}
+    return {**spec, "floor": record["as_able_as"]}
 
 
 def _with_the_one_at_work(record: dict) -> list[dict]:
@@ -218,10 +251,12 @@ def went_through(record: dict) -> list[str]:
 
 
 def resets_at(p, agent: str, said) -> float | None:
-    """When the quota of `agent` is there again: what its own stop `said`, else the latest window on record."""
+    """When the quota of `agent` is there again: what its own stop `said`, else the end of the window that was the fullest.
+    None when that was not half full: the one that is used up is not among what ccx has read."""
     from . import quota
     windows = quota.pressure(p)["pace"].get(agent) or {}
-    return said or max((w.get("resets_at") or 0 for w in windows.values()), default=0) or None
+    used, at = max(((min(w.get("used") or 0, 1), w.get("resets_at") or 0) for w in windows.values()), default=(0, 0))
+    return said or (at if used >= 0.5 else None) or None
 
 
 def nobody_left(p, record: dict, why: str) -> dict:
@@ -236,7 +271,8 @@ def nobody_left(p, record: dict, why: str) -> dict:
     if len(had) > 1:
         why = "; ".join([*(f"{x['agent']}: {LEFT.get(x['end'], 'could not do it')}"
                            + when(x["resets_at"]) for x in had), why])
-    if first := min((x["resets_at"] for x in had if x["resets_at"] and x["resets_at"] > now), default=None):
+    ats = [*(x["resets_at"] for x in had), *(resets_at(p, ag, None) for ag in record.get("waited_for") or [] if ag not in tried(record))]
+    if first := min((at for at in ats if at and at > now), default=None):
         out["resets_at"] = first
     return {"from": last, "why": why, **out, "message": f"{last} 限额已停，没有改派（{why}）"
             + (f"；接过这件活的几家里，最早 {reset_text(first)} 重置" if first else "")}
@@ -346,6 +382,7 @@ def inherit(req, prev: dict) -> None:
                      "the run it goes on from was started to stay with this agent (--no-fallback, or a step of ccx that keeps "
                      "its agent)" if prev.get("no_fallback")
                      else "the run it goes on from is older than this rule and does not say whether another vendor may take over")
+    keep_limits(req, prev)
 
 
 def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,

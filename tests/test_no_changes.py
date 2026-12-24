@@ -132,10 +132,10 @@ class TestNoChanges(Env):
 
 class TestUnquote(unittest.TestCase):
     def test_git_quoted_names(self):
-        from ccx.workspace import _unquote
-        self.assertEqual(_unquote('"\\347\\254\\224\\350\\256\\260.txt"'), "笔记.txt")
-        self.assertEqual(_unquote('"a\\"b.txt"'), 'a"b.txt')
-        self.assertEqual(_unquote("plain.txt"), "plain.txt")
+        from ccx.workspace import unquoted
+        self.assertEqual(unquoted('"\\347\\254\\224\\350\\256\\260.txt"'), "笔记.txt")
+        self.assertEqual(unquoted('"a\\"b.txt"'), 'a"b.txt')
+        self.assertEqual(unquoted("plain.txt"), "plain.txt")
 
 
 class TestNoChangesDownstream(unittest.TestCase):

@@ -1,9 +1,9 @@
-"""#1005: `_unquote` reads a C-quoted name written with core.quotepath=false: the non-ASCII characters stay as they
+"""#1005: `unquoted` reads a C-quoted name written with core.quotepath=false: the non-ASCII characters stay as they
 are inside the quotes, only the double quote, backslash and control characters are escaped. Pure string tests: no
 file system, no git."""
 import pytest
 
-from ccx.workspace import _cquote, _readable, _unquote
+from ccx.workspace import _cquote, _readable, unquoted
 
 ZH = "中文"          # two Chinese characters
 BS = "\\"
@@ -19,7 +19,7 @@ BS = "\\"
     ('"\U0001f600\\"b"', '\U0001f600"b'),                     # outside the BMP
 ])
 def test_raw_non_ascii_inside_quotes_is_read_back(quoted, real):
-    assert _unquote(quoted) == real
+    assert unquoted(quoted) == real
 
 
 @pytest.mark.parametrize("quoted, real", [
@@ -33,7 +33,7 @@ def test_raw_non_ascii_inside_quotes_is_read_back(quoted, real):
     ('"u\\\\u4e2d"', "u" + BS + "u4e2d"),                     # a real backslash followed by "u4e2d" stays literal
 ])
 def test_existing_forms_are_unchanged(quoted, real):
-    assert _unquote(quoted) == real
+    assert unquoted(quoted) == real
 
 
 @pytest.mark.parametrize("name", [
@@ -41,18 +41,18 @@ def test_existing_forms_are_unchanged(quoted, real):
     '"' + ZH + '"', "\U0001f600" + '"', "café\r",
 ])
 def test_round_trip(name):
-    assert _unquote(_cquote(name.encode("utf-8"))) == name
+    assert unquoted(_cquote(name.encode("utf-8"))) == name
 
 
 def test_broken_input_still_raises_value_error_and_is_not_readable():
     for bad in ('"\\377"', '"' + ZH + '\\377"', '"\\"', '"\\x4"'):
         with pytest.raises(ValueError):
-            _unquote(bad)
+            unquoted(bad)
         assert not _readable(bad)
 
 
 def test_lone_surrogate_stays_an_escape_literal_as_before():
     # a lone surrogate (from surrogateescape) has no UTF-8 form: it stays the text \udce4, like before the fix
     name = '"a\udce4\\"b"'
-    assert _unquote(name) == "a" + BS + 'udce4"b'
+    assert unquoted(name) == "a" + BS + 'udce4"b'
     assert _readable(name) is True

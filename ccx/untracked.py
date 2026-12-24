@@ -8,7 +8,7 @@ import stat
 import subprocess
 from pathlib import Path
 
-from .gitpaths import _readable, _unquote, z_names
+from .gitpaths import _readable, unquoted, z_names
 from .runners import git_exe, real_objects
 
 MARKS_MAX = 5000                # untracked files marked one by one; of the rest only a later write time counts
@@ -30,7 +30,7 @@ def blobs(repo: Path, raw: list[str]) -> dict[str, str]:
     """{name: the id git would give its text now} of these untracked files, to tell later which were committed as they
     are; without those that are links or behind one, not there, too many or too long, and those after one that git
     cannot read."""
-    left, names, real = MARK_HASH_TOTAL, [], [_unquote(x) for x in raw[:MARKS_MAX] if _readable(x)]
+    left, names, real = MARK_HASH_TOTAL, [], [unquoted(x) for x in raw[:MARKS_MAX] if _readable(x)]
     outside = _behind_link(repo, real)
     for n in real:
         if n in outside or n.startswith('"') or "\n" in n or "\r" in n:      # git takes one name a line, "..." as quoted
@@ -135,7 +135,7 @@ def _was_behind(mark) -> bool:
 def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
     (past MARKS_MAX) is told by its write time alone."""
-    left, real = MARK_HASH_TOTAL, {n: _unquote(n) for n in names if _readable(n)}
+    left, real = MARK_HASH_TOTAL, {n: unquoted(n) for n in names if _readable(n)}
     outside = _behind_link(repo, list(real.values()))
     out = {n: None for n, r in real.items() if r in outside}
     for n in names[:MARKS_MAX]:
@@ -158,13 +158,13 @@ def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | Non
 def _marks_now(repo: Path, marks: dict) -> dict[str, str | list]:
     """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
     out = {}
-    outside = _behind_link(repo, [_unquote(n) for n in marks])
+    outside = _behind_link(repo, [unquoted(n) for n in marks])
     for n, was in marks.items():
         try:
-            if was is not None and _unquote(n) not in outside:
-                out[n] = _mark(repo / _unquote(n), isinstance(was, str))
+            if was is not None and unquoted(n) not in outside:
+                out[n] = _mark(repo / unquoted(n), isinstance(was, str))
             elif _was_behind(was):
-                out[n] = _mark_behind(repo / _unquote(n))
+                out[n] = _mark_behind(repo / unquoted(n))
         except (OSError, ValueError):
             pass
     return out
@@ -190,7 +190,7 @@ def untracked_changed(snap: dict) -> dict[str, str]:
     repo, out = Path(snap["repo"]), {}
     ended = snap.get("end_marks")
     left_alone = {n for n, m in marks.items() if m is not None and isinstance(ended, dict) and ended.get(n) == m}
-    names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw) and raw not in left_alone}
+    names = {raw: unquoted(raw) for raw in snap.get("untracked") or [] if _readable(raw) and raw not in left_alone}
     outside = _behind_link(repo, list(names.values()))
     for raw, n in names.items():
         if n.startswith(".ccx/"):
@@ -232,4 +232,4 @@ def untracked_by_run(snap: dict) -> dict[str, bool]:
         return {}
     ours = {n: m for n, m in start.items() if m is not None and _readable(n) and ended.get(n) != m}
     now = _marks_now(Path(snap["repo"]), ours) if ours else {}
-    return {_unquote(n): now.get(n) == ended.get(n) for n in ours}
+    return {unquoted(n): now.get(n) == ended.get(n) for n in ours}

@@ -447,7 +447,7 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
 
 def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool = False) -> int:
     """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
-    from . import backup
+    from . import backup, onlyperson
     from .config import load_config
     if hub or advanced:
         raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
@@ -470,7 +470,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     if not w.ask("Put it back?"):
         w.say("  Nothing was changed.")
         return 0
-    got = backup.restore(p, path)
+    got = backup.restore(p, path, onlyperson.a_yes)
     w.say(f"  done: {got['restored']} files" + (f"; {got['ledger_rows_kept']} later rows of the ledger kept" if got["ledger_rows_kept"] else ""))
     if got["aside"]:
         w.say(f"  what was there: {got['aside']}")
@@ -482,8 +482,8 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
              ((load_config(p).get("projects") or {}).get("roots") or []) if not Path(r).expanduser().exists()]
     todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
-    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup and was not taken over, because it allows "
-             f"ccx more than this computer does now: `ccx config set {key} ...` if you want it" for key, was in got["yes_not_taken"]]
+    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup and was not taken over: what ccx may do and "
+             f"spend here stays as you set it here. `ccx config set {key} ...` if you want it" for key, was in got["yes_not_taken"]]
     todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
              "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
     todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "
