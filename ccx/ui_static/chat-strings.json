@@ -56,15 +56,18 @@
     "n_not_split": "You asked to split it. ccx cannot do that yet, so one AI does all of it.",
     "n_says_first": "This time it only says what it would do and touches no file. It goes on once you agree.", "now_change": "Go ahead and change it",
     "said": "In {who}'s own words", "g_unsure": "Cannot tell which step", "state_said_done": "It says it is done",
-    "e_start": "The last one did not start: {why}", "steps": "Step by step", "not_ok": "not passed", "no_findings": "Looked at, no problem found.",
-    "step_wrote": "Worked on it", "step_handed_over": "Handed over", "step_checked": "Checked", "step_reviewed": "Reviewed", "step_fixed": "Fixed",
-    "step_stopped": "Stopped", "step_taken": "Accepted", "step_turned_down": "Turned down", "step_undone": "Undone", "step_brought_back": "Brought back",
-    "by_ai": "an AI", "by_ccx": "ccx", "by_page": "clicked on the page", "by_line": "command line", "by_unknown": "source not recorded",
+    "e_start": "The last one did not start: {why}", "steps": "Step by step", "not_ok": "not passed", "step_wrote": "Worked on it",
+    "step_handed_over": "Handed over", "step_checked": "Checked", "step_reviewed": "Reviewed", "step_fixed": "Fixed", "step_stopped": "Stopped",
+    "step_taken": "Accepted", "step_turned_down": "Turned down", "step_undone": "Undone", "step_brought_back": "Brought back", "by_ai": "an AI",
+    "by_ccx": "ccx", "by_page": "clicked on the page", "by_line": "command line", "by_unknown": "source not recorded",
     "e_bad_request": "That did not work. Reload the page and try again.", "e_ended": "This page's address is no longer valid. Run ccx ui --chat again.",
     "e_net": "No answer came, so it may or may not have gone through. Clicking again will not do it twice.",
     "e_not_allowed": "That cannot be done from here.", "e_busy": "Another change is under way. Try again in a moment.",
     "e_unreadable": "The records cannot be read.", "e_unsure": "It cannot be told whether that went through. Look at the job before you click again.",
-    "e_not_built": "That is not there yet.", "e_changed": "It has changed in the meantime. Look again.", "e_cannot": "That cannot be done."
+    "e_not_built": "That is not there yet.", "e_changed": "It has changed in the meantime. Look again.", "e_cannot": "That cannot be done.",
+    "moved_named": "You named {a}; it stopped half way and {b} did the rest", "review_passed": "Reviewed, no problem found.",
+    "review_issues": "It found problems.", "review_mutual": "Each of two AIs reviewed the other's half.",
+    "review_not_independent": "Not reviewed by another company, so it does not count."
   },
   "zh": {
     "title": "relayline 聊天框", "demo": "示例数据", "offline": "和 ccx 的连接断了，正在重试。", "ended": "这个网页地址已经失效，请重新运行 ccx ui --chat。", "lang": "English",
@@ -99,11 +102,12 @@
     "views": "别的 AI 怎么看", "view_ok": "赞成", "view_no": "反对", "in_copy": "改动还在副本里，你收下才会放进项目。", "without": "不用 {who}", "pace_fast": "这次要快",
     "pace_cheap": "这次要省", "pace_best": "这次要做到最好", "rev_if_big": "改动大了才审", "rev_always": "你设了每次都审", "no_rev_if_big": "改动小，只跑了测试。", "no_rev_always": "没有审查记录。",
     "n_not_split": "你说要拆开：ccx 还不会拆，由一家全做。", "n_says_first": "这次它只说打算，不动文件。你看过、同意了再接着做。", "now_change": "就这么改", "said": "{who} 自己说", "g_unsure": "说不准在哪一步",
-    "state_said_done": "它说做完了", "e_start": "刚才那件没开工：{why}", "steps": "经过", "not_ok": "没通过", "no_findings": "看过了，没查出问题。", "step_wrote": "动手做",
-    "step_handed_over": "换人接手", "step_checked": "检查", "step_reviewed": "审查", "step_fixed": "返工", "step_stopped": "停了", "step_taken": "收下",
-    "step_turned_down": "没收下", "step_undone": "撤回", "step_brought_back": "找回来", "by_ai": "AI", "by_ccx": "ccx", "by_page": "网页上点的", "by_line": "命令行",
-    "by_unknown": "没记从哪来", "e_bad_request": "没成功。刷新一下网页再试。", "e_ended": "这个网页地址已经失效，请重新运行 ccx ui --chat。", "e_net": "没等到回应，不知道成没成。再点一次不会重复做。",
-    "e_not_allowed": "在这里不能做这件事。", "e_busy": "正有别的改动，过一会儿再点。", "e_unreadable": "记录读不出来。", "e_unsure": "说不准办没办成。先看一眼那件活，再决定要不要重点。", "e_not_built": "这个还没做好。",
-    "e_changed": "它刚才有了变化，请再看一眼。", "e_cannot": "这个办不了。"
+    "state_said_done": "它说做完了", "e_start": "刚才那件没开工：{why}", "steps": "经过", "not_ok": "没通过", "step_wrote": "动手做", "step_handed_over": "换人接手",
+    "step_checked": "检查", "step_reviewed": "审查", "step_fixed": "返工", "step_stopped": "停了", "step_taken": "收下", "step_turned_down": "没收下",
+    "step_undone": "撤回", "step_brought_back": "找回来", "by_ai": "AI", "by_ccx": "ccx", "by_page": "网页上点的", "by_line": "命令行", "by_unknown": "没记从哪来",
+    "e_bad_request": "没成功。刷新一下网页再试。", "e_ended": "这个网页地址已经失效，请重新运行 ccx ui --chat。", "e_net": "没等到回应，不知道成没成。再点一次不会重复做。", "e_not_allowed": "在这里不能做这件事。",
+    "e_busy": "正有别的改动，过一会儿再点。", "e_unreadable": "记录读不出来。", "e_unsure": "说不准办没办成。先看一眼那件活，再决定要不要重点。", "e_not_built": "这个还没做好。", "e_changed": "它刚才有了变化，请再看一眼。",
+    "e_cannot": "这个办不了。", "moved_named": "你点的是 {a}，它做到一半停了，后面是 {b} 做的", "review_passed": "审过了，没查出问题。", "review_issues": "查出了问题。",
+    "review_mutual": "两家各审了对方写的那半。", "review_not_independent": "审的不是别家，不算审过。"
   }
 }

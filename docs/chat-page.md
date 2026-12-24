@@ -18,9 +18,10 @@ ccx ui --chat --demo
 
 - **Say it in your own words.** "Fix the export button, Codex writes, Claude reviews", "这次要快"
   (fast this time), "tell me the plan first". Who, which model, who reviews, and fast or cheap are read by a few set
-  phrases (`ccx/hear.py`), with no model call. They count only at the beginning of a clause. A name anywhere else is asked
-  about, one question after the other, and nothing starts meanwhile. What is not said is left to ccx.
-- **Before anything starts** you see the task as it was heard, in your own words, and who does it and why, who reviews,
+  phrases (`ccx/hear.py`), with no model call. They count when they are a clause of their own ("Claude reviews", "not Codex"),
+  or begin the text ("Have Codex fix …"). A name anywhere else is asked about, one question after the other, unless it plainly
+  belongs to the task ("the Codex log"). Nothing starts meanwhile. What is not said is left to ccx.
+- **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" are left out), and who does it and why, who reviews,
   whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
 - **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
@@ -54,5 +55,5 @@ use as well (being written, on trial). It uses eleven calls: `look`, `changes`, 
 `undo`, `answer`, `confirm`. It shows only the buttons a job's `can` allows, and shows a word it does not know as "cannot tell".
 
 `chatdesk.Page` takes one object with `call(name, asked)`, which answers in the interface's envelope. The made-up one is
-`ccx/chatdesk_sample.py`; the real one takes its place later. The one thing the page adds is `not_secret`: the person's word that
-a text holds no key. It ends at `ccx/chatdesk.py`.
+`ccx/chatdesk_sample.py`; the real one takes its place later. Until then `ccx/chatdesk.py` looks for
+keys itself; `not_secret`, the person's word that a text holds none, is passed on.

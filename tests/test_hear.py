@@ -20,32 +20,27 @@ BOTH = {"to": "codex", "reviewer": "claude"}
 
 
 @pytest.mark.parametrize("text, heard, task", [
+    # a clause of its own is an order, and is left out of the task
     ("给登录页加一个记住我的勾选框，Codex 写 Claude 审", BOTH, "给登录页加一个记住我的勾选框"),
-    ("用 Codex 给设置页加深色模式，写完给 Claude 看看", BOTH, "给设置页加深色模式"),
-    ("支付这块让 codex 干，干完了 claude 过一遍", BOTH, "支付这块"),
-    ("你让 Codex 去把那个登录页的 bug 修了呗，修完以后让 Claude 帮我瞅一眼有没有问题", BOTH, "把那个登录页的 bug 修了呗"),
+    ("把登录改成手机号，codex来写，claude来审，先出方案", {**BOTH, "tell_first": True}, "把登录改成手机号"),
+    ("登录页要改，Codex 写，Claude 审，记得加测试", BOTH, "登录页要改，记得加测试"),
     ("Claude 审 Codex 写，改一下价格显示", BOTH, "改一下价格显示"),
-    ("请 Claude 把关，Codex 负责改登录页", BOTH, "改登录页"),
-    ("Have Codex fix the login bug and let Claude review it", BOTH, "fix the login bug"),
     ("Fix the export button. Codex writes, Claude reviews.", BOTH, "Fix the export button."),
     ("let codex do it, claude reviews: fix footer", BOTH, "fix footer"),
     ("Gemini 做，Codex 检查，改导航栏颜色", {"to": "antigravity", "reviewer": "codex"}, "改导航栏颜色"),
-    ("把 Claude 换成 Codex 来做这个导出功能", {"to": "codex", "not_these": ["claude"]}, "做这个导出功能"),
-    ("I want Codex on this: fix the export button", {"to": "codex"}, "fix the export button"),
-    ("Ask Codex why the build fails", {"to": "codex"}, "why the build fails"),
-    ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "no_review": True}, "refactor the parser"),
-    ("I'd rather not have Claude touch this, let Codex fix the header", {"to": "codex", "not_these": ["claude"]}, "fix the header"),
-    # reviewing, or what another one wrote, is the job itself
-    ("让 Codex 审一下 app.py", {"to": "codex"}, "审一下 app.py"),
-    ("让 Claude 审一下 Codex 写的代码", {"to": "claude"}, "审一下 Codex 写的代码"),
-    ("Have Claude review what Codex wrote", {"to": "claude"}, "review what Codex wrote"),
-    ("Codex 写的登录页有 bug，让 Claude 修", {"to": "claude"}, "Codex 写的登录页有 bug"),
-    # a no
+    ("修一下导出，用 Codex", {"to": "codex"}, "修一下导出"),
+    ("用「Codex」写，修登录", {"to": "codex"}, "修登录"),
     ("别用 Codex，把 README 翻成英文", {"not_these": ["codex"]}, "把 README 翻成英文"),
-    ("不要再让 Codex 碰支付模块了，修一下导出", {"not_these": ["codex"]}, "修一下导出"),
-    ("Use anyone but Codex to fix the footer", {"not_these": ["codex"]}, "fix the footer"),
+    ("请别用 Codex，重构支付模块", {"not_these": ["codex"]}, "重构支付模块"),
+    ("don't use Codex, rewrite the readme", {"not_these": ["codex"]}, "rewrite the readme"),
+    ("Migrate the DB. Don't let Gemini touch it. Codex does it and Claude reviews.", {**BOTH, "not_these": ["antigravity"]}, "Migrate the DB."),
     ("别让 Claude 写，Claude 审就行，修登录", {"reviewer": "claude"}, "修登录"),
-    ("让 Claude 别动数据库，只改前端", {"to": "claude"}, "别动数据库，只改前端"),
+    # at the beginning, with the task behind it: heard, and stays in the task
+    ("你让 Codex 去把那个登录页的 bug 修了呗，Claude 审", BOTH, "你让 Codex 去把那个登录页的 bug 修了呗"),
+    ("用 Codex 给设置页加深色模式，写完给 Claude 看看", BOTH, "用 Codex 给设置页加深色模式"),
+    ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "no_review": True}, "use opus to refactor the parser"),
+    ("让 Codex 审一下 app.py", {"to": "codex"}, "让 Codex 审一下 app.py"),
+    ("Have Claude review what Codex wrote", {"to": "claude"}, "Have Claude review what Codex wrote"),
     # nobody named
     ("分工做：把支付模块换成新接口", {"split": True}, "把支付模块换成新接口"),
     ("这次要快，修一下首页报错", {"pace": "fast"}, "修一下首页报错"),
@@ -57,20 +52,50 @@ def test_an_order_is_heard_and_the_rest_is_the_task(text, heard, task):
 
 @pytest.mark.parametrize("text", [
     "把首页加载弄快一点", "修一下 Codex 的日志解析", "给 Claude 适配器加个超时", "看看 codex_log.py 为什么报错", "修一下昨天 Codex 写的那段代码", "修一下 Claude 别名的解析",
-    "加一个不用审查就能发布的开关", "add a switch to publish without review", "fix what Codex wrote yesterday", "菜单加三项：发布，撤回，不用审查", "加个「用 Claude 登录」的按钮",
-    "Add three buttons: approve, reject and skip review", "Make the homepage clean, simple and fast", "If the file exists then skip it", "这个报错：\nfoo(a,b)\n  then  bar",
+    "加一个不用审查就能发布的开关", "add a switch to publish without review", "fix what Codex wrote yesterday", "加个「用 Claude 登录」的按钮", "加个按钮「Codex 写，Claude 审」",
+    "Add three buttons: approve, reject and skip review", "Make the homepage clean, simple and fast", "If the file exists then skip it", "这个报错：\nfoo(a,b)\n  then  bar", "Write a haiku about spring",
 ])
 def test_words_of_the_task_are_not_orders(text):
     assert hear(text) == {"wish": {"task": text}, "asks": []}
 
 
 @pytest.mark.parametrize("text", [
-    "Codex 或者 Claude 都行，修导出按钮", "Codex 和 Claude 写，修导出按钮", "Compare Codex and Claude", "Nobody except Claude should touch billing, fix the rounding", "除了 Claude 谁都别动计费，修一下小数",
-    "加一个按钮，点一下就让 Codex 跑测试", "写个脚本，每天晚上让 Claude 整理日志", "Build a script to have Codex fix lint errors nightly", "加一个开关，不让 Codex 联网", "把文档里的 Claude 换成 Codex",
-    "Codex 改动太大了，帮我还原", "Codex writes files to the wrong folder", "Claude must not touch the API, just fix the CSS",
+    "Codex 或者 Claude 都行，修导出按钮", "Compare Codex and Claude", "Nobody except Claude should touch billing, fix the rounding", "除了 Claude 谁都别动计费，修一下小数",
+    # a no that is not heard as a no
+    "Fix the footer, no need for Codex to do it", "要不用 Codex 吧，修登录", "要不要让 Codex 来做？修登录", "让 Codex 别写了，改一下首页", "Have Codex stay out of this, fix the header",
+    "Don't let Codex touch the tests, have it fix the header", "不要再让 Codex 碰支付模块了，修一下导出", "让 Claude 别动数据库，只改前端",
+    # a name that is a part of what is wanted
+    "Show a badge when Claude reviews", "Let Claude users sign in with a passkey", "Use Claude as the default model in settings", "找 Claude 相关的代码，都删掉", "Codex 上下文太长，压缩一下",
+    "Codex 实现有问题，重写一下", "页脚加一句本站由 Claude 开发", "Codex 检查更新失败，修一下", "When a ticket comes in, let Codex handle it, and post the answer", "每次提交，让 Claude 审",
+    "加三个按钮：发布，撤回，Claude 审", "加一个按钮，点一下就让 Codex 跑测试", "Build a script to have Codex fix lint errors nightly", "把文档里的 Claude 换成 Codex", "Codex 改动太大了，帮我还原",
 ])
 def test_a_name_that_is_not_clear_is_asked_about_and_the_text_stays_whole(text):
-    assert _said(text) == {"ask": ["unclear"]} and hear(text)["wish"]["task"] == text
+    got = _said(text)
+    assert set(got) == {"ask"} and set(got["ask"]) == {"unclear"} and hear(text)["wish"]["task"] == text
+
+
+@pytest.mark.parametrize("text", ["Add buttons Approve, Reject, Skip review", "菜单加三项：发布，撤回，不用审查"])
+def test_no_review_in_a_list_is_asked_about(text):
+    assert _said(text) == {"ask": ["no_review"]} and hear(text)["wish"]["task"] == text
+
+
+@pytest.mark.parametrize("text", ["修登录，不需要 Claude 审", "修登录，跳过 Claude 审", "Codex 写，不用 Claude 审，修登录", "Fix the footer, skip Claude review"])
+def test_who_is_not_to_review_does_not_and_no_answer_loses_that(text):
+    got = understand(text)
+    offered = choices(got["wish"], got["ask"], AGENTS)
+    assert got["ask"]["part"] == "review" and "0/no_review" in offered
+    for key in offered:
+        wish = understand(text, got["wish"], key)["wish"]
+        assert wish.get("no_review") or wish["reviewer"]["agent"] != "claude"
+
+
+def test_a_model_that_was_named_is_kept():
+    wish = hear("Codex 写，Opus 审，改登录")["wish"]
+    assert wish["reviewer"] == {"agent": "claude", "model": "opus"}
+    got = understand("Opus 写，Sonnet 审，重构登录")
+    assert got["wish"]["to"] == {"agent": "claude", "model": "opus"} and got["ask"]["about"] == "same"
+    assert "0/do:claude/opus" in choices({}, understand("I'd like Opus for this, fix the header")["ask"], AGENTS)
+    assert hear("用 gpt-5-mini 写，改首页")["asks"] == [{"about": "unknown", "agents": ["gpt-5-mini"], "part": "do"}]
 
 
 def _walk(text, first=0, wish=None):
@@ -86,19 +111,21 @@ def _walk(text, first=0, wish=None):
 def test_every_question_is_asked_one_after_the_other():
     asked, got = _walk("让 Kimi 写，Qwen 审，修登录")
     assert asked == ["unknown", "unknown"] and got == {"wish": {"task": "修登录", "to": {"agent": "claude"}, "reviewer": {"agent": "codex"}}, "ask": None}
-    asked, got = _walk("分工做，Codex 写前端，Claude 写后端，Claude 审")
-    assert asked == ["several"] and got["wish"] == {"split": True, "task": "Codex 写前端，Claude 写后端", "to": {"agent": "codex"}, "reviewer": {"agent": "claude"}}
+    asked, got = _walk("Codex 写登录页，Claude 检查错误提示有没有翻译")
+    assert asked == ["unclear", "unclear"] and got["wish"] == {"task": "Codex 写登录页，Claude 检查错误提示有没有翻译", "to": {"agent": "codex"}, "reviewer": {"agent": "claude"}}
     asked, got = _walk("让 Kimi 写")
     assert asked == ["unknown"] and got["ask"]["about"] == "task"                # still nothing said to do
 
 
 def test_every_offered_answer_leads_on():
-    for text in ("Codex 或者 Claude 都行，修导出按钮", "Claude 来写 Claude 审，修登录", "让 Kimi 写个脚本", "Codex 审，Claude 也审，修登录", "不用 Claude 审了，直接改导航栏",
+    for text in ("Codex 写，别用 Claude，Claude 审，改登录", "菜单加三项：发布，撤回，不用审查", "Codex 或者 Claude 都行，修导出按钮", "Claude 来写 Claude 审，修登录", "让 Kimi 写个脚本", "Codex 审，Claude 也审，修登录", "不用 Claude 审了，直接改导航栏",
                  "别让 Codex 写，用 Codex，修登录"):
         got = understand(text)
         for i in range(len(choices(got["wish"], got["ask"], AGENTS))):
-            assert _walk(text, first=i)[1]["ask"] is None, (text, i)
-    for key in ("do", "do:", "do:kimi", "any:claude", "split:claude,codex", "delete", ""):
+            end = _walk(text, first=i)[1]
+            to, reviewer = ((end["wish"].get(k) or {}).get("agent") for k in ("to", "reviewer"))
+            assert end["ask"] is None and (to is None or to != reviewer) and not {to, reviewer} & set(end["wish"].get("not_these", [])), (text, i)
+    for key in ("do", "do:", "do:kimi", "do:claude/", "do:claude/a b", "not:", "any:claude", "split:claude,codex", "delete", ""):
         with pytest.raises(ValueError):
             pick({"task": "x"}, key)
     for picked in ("x/do:codex", "do:codex", "0/delete"):
@@ -123,7 +150,7 @@ def test_the_one_who_reviews_is_never_dropped_in_silence():
 
 
 def test_a_long_text_does_not_hold_the_page_up():
-    for text in ("嗯" * 8000, "写完以后" * 2000 + "Codex", " " * 7990 + "Codex x", "让 Codex" + " " * 7900 + "y", "Codex 写 " * 900, "x. " * 2600, "不要再" * 2600 + "Codex"):
+    for text in ("嗯" * 8000, "写完以后" * 2000 + "Codex", " " * 7990 + "Codex x", "让 Codex" + " " * 7900 + "y", "Codex 写 " * 900, "x. " * 2600, "不要再" * 2600 + "Codex", "，".join(["我想" * 16 + "Codex"] * 200)):
         began = time.perf_counter()
         hear(text)
-        assert time.perf_counter() - began < 10, text[:20]                       # about one second; without a bound it was minutes
+        assert time.perf_counter() - began < 3, text[:20]

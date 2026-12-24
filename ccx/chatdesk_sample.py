@@ -286,7 +286,7 @@ class Sample:
             got = hear.understand(text, clicked, key)
         except ValueError:
             raise BAD from None
-        got = got if got["ask"] else self._nobody_left(got["wish"])
+        got = got if got["ask"] else self._no_such_model(got["wish"]) or self._nobody_left(got["wish"])
         wish, project = got["wish"], self._which(text, asked)
         out = {"wish": wish, **({"project": project["id"]} if project else {})}
         ask = self._ask(wish, got["ask"]) if got["ask"] else None if project else self._ask_project()
@@ -302,6 +302,18 @@ class Sample:
         return {**out, "plan": plan}
 
     @staticmethod
+    def _no_such_model(wish: dict) -> dict | None:
+        """A model that was named is used or asked about, never quietly swapped for another. "pro" is short for "gemini-pro"."""
+        for part, k in (("do", "to"), ("review", "reviewer")):
+            who = wish.get(k) or {}
+            if model := who.get("model"):
+                full = next((m[0] for m in MODELS[who["agent"]] if m[0] == model or m[0].endswith("-" + model)), None)
+                if not full:
+                    return {"wish": {n: v for n, v in wish.items() if n != k}, "ask": {"about": "unknown", "agents": [f"{LABEL[who['agent']]} {model}"], "part": part, "n": "same"}}
+                who["model"] = full
+        return None
+
+    @staticmethod
     def _nobody_left(wish: dict) -> dict:
         """Nobody named to do it, and the only one who may is to review it, or everyone is ruled out: that is asked, too."""
         may = [a for a in MODELS if a not in wish.get("not_these", [])]
@@ -314,10 +326,10 @@ class Sample:
 
     @staticmethod
     def _known(wish: dict) -> None:
-        """Only AIs and models there are."""
+        """Only AIs there are."""
         for k in ("to", "reviewer"):
             who = wish.get(k)
-            if who is not None and not (isinstance(who, dict) and who.get("agent") in MODELS and who.get("model") in (None, *(m[0] for m in MODELS[who["agent"]]))):
+            if who is not None and not (isinstance(who, dict) and who.get("agent") in MODELS and isinstance(who.get("model", ""), str)):
                 raise BAD
         if not isinstance(wish.get("not_these", []), list) or not isinstance(wish.get("task", ""), str):
             raise BAD
@@ -339,22 +351,26 @@ class Sample:
     @staticmethod
     def _ask(wish: dict, ask: dict) -> dict:
         zh, en = (sep.join(LABEL.get(a, a) for a in ask["agents"]) for sep in ("、", ", "))
-        words = {"several": _w(f"你说了 {zh}，让哪个做？", f"You named {en}. Who should do it?"), "unclear": _w(f"你提到了 {zh}，让谁做什么？" if len(ask["agents"]) > 1 else f"你提到了 {zh}，要它做什么？", f"You mentioned {en}. What is it for?"),
+        words = {"several": _w(f"你说了 {zh}，让哪个做？", f"You named {en}. Who should do it?"),
+                 "unclear": _w(f"你提到了 {zh}，要{'谁' if len(ask['agents']) > 1 else '它'}做什么？", f"You mentioned {en}. What for?"),
                  "reviewer": _w(f"你点了不止一个来审：{zh}。要哪个？", f"You named more than one reviewer: {en}. Which one?"),
                  "same": _w(f"{zh} 不能审自己写的。换谁审？", f"{en} should not review its own work. Who reviews?"),
-                 "unknown": _w(f"这里没接 {zh}。换谁？", f"{en} is not connected here. Who instead?"), "both": _w(f"{zh} 到底用不用？", f"Should {en} be used or not?"),
+                 "unknown": _w(f"{zh} 在这里用不上。换谁？", f"{en} cannot be used here. Who instead?"), "both": _w(f"{zh} 到底用不用？", f"Should {en} be used or not?"),
                  "nobody": _w("你说哪家都不用。那让谁做？", "You ruled out every AI. Who should do it?"),
+                 "no_review": _w("「不用审」是说这件活不用审，还是活里的一句话？", "“No review”: is that for this job, or a part of the task?"),
                  "task": _w("听到了谁来做，还没听到要做什么。要做什么？", "I heard who, but not what. What needs doing?")}
-        if ask.get("part") == "review":
-            words["unclear"] = _w(f"不要 {zh} 审。换别人审，还是不另请人审？", f"{en} is not to review. Someone else, or no separate review?")
+        if ask["about"] == "unclear" and ask.get("part") == "review":
+            words["unclear"] = _w(f"不要 {zh} 审。换谁审，还是不另请人审？", f"{en} is not to review. Who does, or no separate review?")
         keys = hear.choices(wish, ask, list(MODELS)) if ask["about"] != "nobody" else [f"{ask['n']}/do:{a}" for a in MODELS if a != (wish.get("reviewer") or {}).get("agent")]
 
         def option(key: str) -> dict:
             what, _, agent = key.partition("/")[2].partition(":")
-            who = LABEL.get(agent, "")
+            agent, _, model = agent.partition("/")
+            who = " ".join(x for x in (LABEL.get(agent, ""), model) if x)
             return {"key": key, "say": {
-                "do": _w(f"让 {who} 做", f"{who} does it"), "review": _w(f"让 {who} 审", f"{who} reviews"),
-                "as_said": _w("只是说到它，不是派给它", "It is only part of the task"), "any": _w("你帮我挑", "Choose for me"), "no_review": _w("不另请人审", "No separate review")}[what]}
+                "do": _w(f"让 {who} 做", f"{who} does it"), "review": _w(f"让 {who} 审", f"{who} reviews"), "not": _w(f"不用 {who}", f"Leave {who} out"),
+                "as_said": _w("只是活里的一句话", "It is only a part of the task"), "any": _w("你帮我挑", "Choose for me"),
+                "no_review": _w("不另请人审", "No separate review")}[what]}
         return {"ask": words[ask["about"]], "options": [option(k) for k in keys]}
 
     @staticmethod
@@ -375,7 +391,7 @@ class Sample:
         others = [a for a in free if a != agent]
         reviewer, why_review = (None, "told_not_to") if wish.get("no_review") else (chosen, "named") if chosen else (None, "read") if reads else \
             (None, "small") if size == "small" else (others[0], "big") if others else (None, "none_free")
-        reviewer = reviewer and _by(reviewer, MODELS[reviewer][0][0])
+        reviewer = reviewer and _by(reviewer, (chosen and wish["reviewer"].get("model")) or MODELS[reviewer][0][0])
         first = bool(wish.get("tell_first")) and not reads                # its plan first, as a job that only reads
         cost = next(m for m in MODELS[agent] if m[0] == model)[1 if size == "small" else 2]
         usd = cost * (.4 if reads or first else 1) + (.3 * cost if reviewer and not first else 0)

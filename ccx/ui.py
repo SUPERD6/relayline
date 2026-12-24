@@ -2591,7 +2591,8 @@ class UI:
                 name = "chat.html" if path == "/" else path.lstrip("/")
                 if not write:
                     try:
-                        return self._send(200, _static(name), FILES[name])
+                        kind = FILES[name]
+                        return self._send(200, _static(name), kind)
                     except (KeyError, FileNotFoundError):              # not one of its files, or the page was deleted
                         return self._send(404, b'{"error":"not found"}')
                 if not self._token_ok():
@@ -2613,7 +2614,10 @@ class UI:
                 except Exception:  # noqa: BLE001 - an odd record answers 500 and is written down, the server keeps going
                     _log_failure(path)
                     return self._send(500, b'{"error":"server"}')
-                return self._send(200, out.encode("utf-8"))
+                try:
+                    return self._send(200, out.encode("utf-8"))
+                except ConnectionError:                                # the page was closed while "changes" waited: nobody to tell
+                    self.close_connection = True
 
             def _drain(self):
                 """Read a POST body nobody read before answering: closing with unread data makes Windows reset the

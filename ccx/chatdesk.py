@@ -49,4 +49,4 @@ class Page:
             return problem("bad_request", f"more than {TEXT_MAX} characters")
         if not asked.get("not_secret") and any(map(holds_secret, words)):       # refused, not blanked: the person should know
             return problem("secret", "this looks like it holds a password or a key")
-        return self.api.call(name, {k: v for k, v in asked.items() if k != "not_secret"})
+        return self.api.call(name, asked)
