@@ -115,9 +115,14 @@ tag of the version you want. Drop it to follow the default branch (unreleased co
 ([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
 stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below.
 
-- **ccx itself, in this order:** `pipx uninstall relayline`, then `pipx install relayo`. With plain pip the order matters:
-  both packages hold the same files, so uninstalling `relayline` after installing `relayo` takes `ccx` away with it
-  (checked, 2026-12-24). If you did it that way round: `python -m pip uninstall relayline relayo`, then
+- **ccx itself, installed with pipx, in this order:** `pipx uninstall relayline`, `pipx install relayo`,
+  `ccx sync --apply`, then trust the hook again in Codex (`/hooks`). The last two are needed: the hooks and skill links ccx
+  wrote point into the old package's folder, which pipx deletes. If you installed `relayo` first, uninstalling `relayline`
+  takes the `ccx` command away; `pipx install --force relayo` brings it back.
+- **ccx itself, installed with pip** (a virtual environment such as `~/.relayline` too), with that environment's Python:
+  `python -m pip uninstall relayline`, then `python -m pip install relayo`; the environment stays where it is, whatever its
+  name, so the hooks go on working. Both packages hold the same files, so uninstalling `relayline` after installing
+  `relayo` takes `ccx` away with it. If that happened: `python -m pip uninstall relayline relayo`, then
   `python -m pip install relayo`.
 - **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
   entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
@@ -128,7 +133,7 @@ stay as they are, and nothing has to be done at once. `ccx doctor` names what yo
   commands above.
 
 What was run: Claude Code 2.1.358 and codex-cli 0.180.0, not logged in, Linux, isolated home, a local git repository in
-GitHub's place, 2026-12-24. Not run: Windows, macOS, a logged-in session, `pipx` itself.
+GitHub's place, pip 26.3, pipx 1.22.0, 2026-12-24. Not run: Windows, macOS, a logged-in session.
 
 The records below are from before the rename, so their commands say `relayline`.
 

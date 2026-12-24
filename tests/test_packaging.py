@@ -61,6 +61,17 @@ class TestPyPIPage(unittest.TestCase):
                         bad.append(f"{name}: {line.strip()}")
         self.assertEqual(bad, [])
 
+    def test_plugin_commands_name_the_tag_of_this_version(self):
+        # The tag decides which plugin.json is installed, so a tag from before a rename or a release installs another plugin.
+        # The records of real runs further down keep the tag they were run with.
+        want = "v" + re.search(r'__version__ = "([^"]+)"', (ROOT / "ccx/__init__.py").read_text(encoding="utf-8")).group(1)
+        for name, records in (("docs/install.md", "**Installed it as relayline?**"),
+                              ("docs/install.zh.md", "**以前装的是 relayline？**")):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertEqual(text.count(records), 1, name)
+            with self.subTest(name):
+                self.assertEqual(set(re.findall(r"[#@](v\d+\.\d+\.\d+)", text[:text.index(records)])), {want})
+
     def test_metadata_for_the_project_page(self):
         with open(ROOT / "pyproject.toml", "rb") as f:
             project = tomllib.load(f)["project"]

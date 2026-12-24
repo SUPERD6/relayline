@@ -420,6 +420,24 @@ why = "plugin, skill and MCP wiring is written for Claude Code and Codex only (`
 
 [[allow]]
 file = "ccx/sync.py"
+code = '''dict keys 'claude', 'codex''''
+kind = "own"
+why = "the relayo plugin is published for Claude Code and Codex only"
+
+[[allow]]
+file = "ccx/sync.py"
+code = '''tool == 'claude''''
+kind = "own"
+why = "only Claude Code records the installed plugin's version (installed_plugins.json)"
+
+[[allow]]
+file = "ccx/sync.py"
+code = '''tool == 'codex''''
+kind = "own"
+why = "only Codex can have the plugin enabled with its marketplace record gone; Claude Code uninstalls it with the marketplace"
+
+[[allow]]
+file = "ccx/sync.py"
 code = '''(('claude', claude_dir), ('codex', codex_dir))'''
 kind = "own"
 why = "plugin, skill and MCP wiring is written for Claude Code and Codex only (`claude mcp add`, Codex's config.toml); other tools are skipped"

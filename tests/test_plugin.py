@@ -179,8 +179,11 @@ class TestPluginVersionDrift(Env):
                 self.assertEqual(doctor.ccx_dists(), want, found)
         self.assertIsNone(doctor.package_name_row(set()))
         self.assertIsNone(doctor.package_name_row({"relayo"}))
-        _, old = doctor.package_name_row({"relayline"})
-        self.assertLess(old.index("pipx uninstall relayline"), old.index("pipx install relayo"))
+        for pipx, first, then in ((True, "`pipx uninstall relayline`", "`pipx install relayo`"),
+                                  (False, "`python -m pip uninstall relayline`", "`python -m pip install relayo`")):
+            with mock.patch.object(doctor, "in_pipx", lambda pipx=pipx: pipx):
+                _, old = doctor.package_name_row({"relayline"})
+            self.assertLess(old.index(first), old.index(then))
         # both hold the same files: taking the old one away alone removes ccx, so both go and one comes back
         _, both = doctor.package_name_row({"relayline", "relayo"})
         self.assertLess(both.index("pip uninstall relayline relayo"), both.index("pip install relayo"))

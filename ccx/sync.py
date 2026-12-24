@@ -317,26 +317,26 @@ OLD_PLUGIN = "relayline"   # its name before the rename (#1384): an install made
 PLUGIN_NAMES = (PLUGIN, OLD_PLUGIN)
 
 
-def _enabled_names(keys_enabled) -> list[str]:
-    """Of (key, enabled) pairs like ("relayo@relayo", True): the plugin names enabled, the current name first."""
+def _own_keys(keys_enabled) -> list[str]:
+    """Of (key, enabled) pairs like ("relayo@relayo", True): the enabled keys of this plugin, the current name first."""
     on = [str(k) for k, v in keys_enabled if v]
-    return [n for n in PLUGIN_NAMES if any(k.startswith(n + "@") for k in on)]
+    return [k for n in PLUGIN_NAMES for k in on if k.startswith(n + "@")]
 
 
-def plugin_names() -> dict[str, list[str]]:
-    """{tool: the names the plugin is enabled under} for "claude" and "codex": [PLUGIN], [OLD_PLUGIN] for an install made
-    before the rename (#1384), or both when the new one was added beside the old one (every hook then runs twice). A tool
-    without it is left out. Nothing here raises."""
+def plugin_keys() -> dict[str, list[str]]:
+    """{tool: the `plugin@marketplace` keys this plugin is enabled under} for "claude" and "codex": one under PLUGIN, one
+    under OLD_PLUGIN for an install made before the rename (#1384), or both when the new one was added beside the old one
+    (every hook then runs twice). A tool without it is left out. Nothing here raises."""
     out: dict[str, list[str]] = {}
     try:
         data = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8") or "{}")
-        if on := _enabled_names((data.get("enabledPlugins") or {}).items()):
+        if on := _own_keys((data.get("enabledPlugins") or {}).items()):
             out["claude"] = on
     except (OSError, ValueError, AttributeError):
         pass
     try:
         conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-        if on := _enabled_names((k, (v or {}).get("enabled", True)) for k, v in (conf.get("plugins") or {}).items()):
+        if on := _own_keys((k, (v or {}).get("enabled", True)) for k, v in (conf.get("plugins") or {}).items()):
             out["codex"] = on
     except (OSError, tomllib.TOMLDecodeError, AttributeError):
         pass
@@ -348,7 +348,7 @@ def plugin_tools() -> set[str]:
     plugin brings the four skills (as relayo:<skill>), and in Claude Code also the SessionStart / UserPromptSubmit
     hooks, so `ccx sync` leaves those to it: a hook in settings.json and the same one in a plugin both run
     (DECISIONS, 2026-10-25)."""
-    return set(plugin_names())
+    return set(plugin_keys())
 
 
 # What identifies this repository in a marketplace source (case-insensitive). GitHub redirects the old name, so a
@@ -364,53 +364,71 @@ def _source_is_ours(texts: list) -> bool:
     return not texts or any(r in t for r in REPO_IDS for t in texts)
 
 
-def plugin_pins() -> dict[str, dict]:
-    """What the relayo plugin is pinned to, per tool: {"claude": {"ref": "v0.8.2" | None, "version": "0.8.2" | None,
-    "name": "relayo"}, "codex": {"ref": ..., "version": None, "name": ...}}. `name` is the marketplace and plugin name it
-    was installed under: PLUGIN, or OLD_PLUGIN for one made before the rename (#1384), looked up in that order. `ref` is
-    the git ref recorded on that marketplace (None: it follows the default branch). A tool is left out when its marketplace record is missing, unreadable, or does not come from
-    this repository. Codex only: `"missing": True` when the plugin is enabled in config.toml but the marketplace record
-    is gone (the middle of a `marketplace remove` that was not followed by the add; Claude Code's remove uninstalls the
-    plugin with it, so it has no such state; checked 2026-11-30). Read from Claude Code's known_marketplaces.json /
-    installed_plugins.json and Codex's config.toml; nothing here raises (#686)."""
-    out: dict[str, dict] = {}
+def _marketplaces() -> dict[str, dict]:
+    """{tool: {marketplace name: its record}} for the names this repository's marketplace has or had, as the tools keep
+    them (Claude Code's known_marketplaces.json, Codex's config.toml). Nothing here raises."""
+    out: dict[str, dict] = {"claude": {}, "codex": {}}
     try:
-        base = claude_home() / "plugins"
-        known = json.loads((base / "known_marketplaces.json").read_text(encoding="utf-8"))
-        for name in PLUGIN_NAMES:
-            if not isinstance(known.get(name), dict):
-                continue
-            src = known[name].get("source") or {}
-            if not _source_is_ours([src.get("repo"), src.get("url"), src.get("path")]):
-                continue
-            ref = src.get("ref")
-            version = None
-            try:
-                inst = json.loads((base / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
-                # the old install command run after the rename leaves relayline@relayo (#1384)
-                inst = inst.get(f"{name}@{name}") or inst[f"{OLD_PLUGIN}@{name}"]
-                version = str((inst[0] if isinstance(inst, list) else inst).get("version") or "") or None
-            except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError):
-                pass
-            out["claude"] = {"ref": str(ref) if ref else None, "version": version, "name": name}
-            break
-    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        known = json.loads((claude_home() / "plugins" / "known_marketplaces.json").read_text(encoding="utf-8"))
+        out["claude"] = {n: known[n] for n in PLUGIN_NAMES if isinstance(known.get(n), dict)}
+    except (OSError, ValueError, AttributeError):
         pass
     try:
-        conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-        for name in PLUGIN_NAMES:
-            mk = (conf.get("marketplaces") or {}).get(name)
-            if mk is not None:
-                if _source_is_ours([mk.get("source")]):
-                    ref = mk.get("ref")
-                    out["codex"] = {"ref": str(ref) if ref else None, "version": None, "name": name}
-                    break
-            elif (conf.get("plugins") or {}).get(f"{name}@{name}", {}).get("enabled", False):
-                out["codex"] = {"ref": None, "version": None, "missing": True, "name": name}
-                break
-    except (OSError, tomllib.TOMLDecodeError, AttributeError, TypeError):
+        known = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8")).get("marketplaces") or {}
+        out["codex"] = {n: known[n] for n in PLUGIN_NAMES if isinstance(known.get(n), dict)}
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
         pass
     return out
+
+
+def _source(record: dict) -> tuple[bool, str | None]:
+    """(whether a marketplace record points at this repository, the git ref it is pinned to). Claude Code keeps both under
+    `source`; Codex keeps the address in `source` and the ref beside it."""
+    src = record.get("source")
+    if isinstance(src, dict):
+        return _source_is_ours([src.get("repo"), src.get("url"), src.get("path")]), str(src.get("ref") or "") or None
+    return _source_is_ours([src]), str(record.get("ref") or "") or None
+
+
+def plugin_marketplaces(tool: str) -> dict[str, bool]:
+    """{marketplace name: whether it comes from this repository} for the names it has or had, as `tool` records them."""
+    return {n: _source(r)[0] for n, r in _marketplaces().get(tool, {}).items()}
+
+
+def plugin_pins() -> dict[str, dict]:
+    """What the relayo plugin is pinned to, per tool: {"claude": {"ref": "v0.8.2" | None, "version": "0.8.2" | None,
+    "name": "relayo"}, "codex": {"ref": ..., "version": None, "name": ...}}. `name` is the marketplace looked at: the one
+    the enabled plugin came from, else PLUGIN, else OLD_PLUGIN (an install made before the rename, #1384). `ref` is the
+    git ref recorded on that marketplace (None: it follows the default branch). A tool is left out when its marketplace
+    record is missing, unreadable, or does not come from this repository. Codex only: `"missing": True` when the plugin
+    is enabled in config.toml but the marketplace record is gone (the middle of a `marketplace remove` that was not
+    followed by the add; Claude Code's remove uninstalls the plugin with it, so it has no such state; checked
+    2026-11-30). Nothing here raises (#686)."""
+    out: dict[str, dict] = {}
+    keys = plugin_keys()
+    for tool, known in _marketplaces().items():
+        used = [k.partition("@")[2] for k in keys.get(tool, [])]
+        for name in sorted(PLUGIN_NAMES, key=lambda n: used.index(n) if n in used else len(used)):
+            if (record := known.get(name)) is not None:
+                ours, ref = _source(record)
+                if ours:
+                    out[tool] = {"ref": ref, "name": name,
+                                 "version": _claude_plugin_version(name) if tool == "claude" else None}
+                    break
+            elif tool == "codex" and name in used:
+                out[tool] = {"ref": None, "version": None, "missing": True, "name": name}
+                break
+    return out
+
+
+def _claude_plugin_version(marketplace: str) -> str | None:
+    """The installed version Claude Code records for this plugin from `marketplace`, under its current or its old name."""
+    try:
+        data = json.loads((claude_home() / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
+        inst = next(data[k] for n in PLUGIN_NAMES if (k := f"{n}@{marketplace}") in data)
+        return str((inst[0] if isinstance(inst, list) else inst).get("version") or "") or None
+    except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, StopIteration):
+        return None
 
 
 CLAUDE_HOOKS = {"SessionStart": lambda c: "ccx" in c and "mem delta" in c, "UserPromptSubmit": _is_turn_hook}
@@ -629,6 +647,12 @@ def _link(src: Path, dst: Path) -> None:
         os.symlink(src, dst, target_is_directory=True)
 
 
+def _own_dead_link(link: Path, name: str) -> bool:
+    """`link` points into the folder of an installed ccx package that is gone (removed, renamed, moved to another
+    environment). Only the folder a ccx package keeps its skills in counts, so nobody else's broken link does."""
+    return _is_link(link) and not link.exists() and _target(link).parts[-3:] == ("ccx", "_skills", name)
+
+
 def _skill_dirs(root: Path) -> dict[str, Path]:
     out = {}
     if not root.is_dir():
@@ -667,7 +691,7 @@ def sync_skills(p: Paths, plan: Plan) -> None:
             dst = tdir / name
             if tool in plugged and name in bundled:
                 # the relayo plugin brings it as relayo:<name>; a second copy would trigger twice
-                if _is_link(dst) and _norm(dst.resolve()) == _norm(src.resolve()):
+                if _own_dead_link(dst, name) or (_is_link(dst) and _norm(dst.resolve()) == _norm(src.resolve())):
                     plan.do(f"remove skill link {dst}: the relayo plugin brings {name}",
                             lambda d=dst: _unlink(d))
                 continue
@@ -679,6 +703,10 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                     pass
                 if not _is_link(dst):
                     continue  # a real, different skill with the same name: never overwrite
+                if _own_dead_link(dst, name):
+                    plan.do(f"link skill {name} again: {dst} -> {src} (the ccx package it pointed into is gone)",
+                            lambda s=src, d=dst: (_unlink(d), _link(s, d)))
+                    continue
                 plan.warnings.append(f"{dst} links elsewhere; left unchanged")
                 continue
             plan.do(f"link skill {name}: {dst} -> {src}", lambda s=src, d=dst: _link(s, d))

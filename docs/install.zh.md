@@ -102,17 +102,21 @@ codex plugin add relayo@relayo
 **以前装的是 relayline？** 项目改名前叫 `relayline`（[#1384](https://github.com/SUPERD6/relayo/issues/1384)）。`ccx`
 命令、你的 hub、设置和所有记录都不变，也不用马上处理。`ccx doctor` 会认出你装的是哪种，并列出下面的命令。
 
-- **ccx 本体，按这个先后：** 先 `pipx uninstall relayline`，再 `pipx install relayo`。用普通 pip 时先后很要紧：两个包里是
-  同一批文件，装了 `relayo` 再卸 `relayline`，`ccx` 会跟着没了（2026-12-24 试过）。已经弄反了就：
-  `python -m pip uninstall relayline relayo`，再 `python -m pip install relayo`。
+- **ccx 本体，用 pipx 装的，按这个先后：** `pipx uninstall relayline`、`pipx install relayo`、`ccx sync --apply`，再到 Codex
+  里重新信任一次 hook（`/hooks`）。后两步不能省：ccx 写的 hook 和技能链接指向旧包的文件夹，pipx 会把它删掉。已经先装了
+  `relayo` 的，卸 `relayline` 时 `ccx` 命令会跟着没了，用 `pipx install --force relayo` 找回来。
+- **ccx 本体，用 pip 装的**（`~/.relayline` 这样的虚拟环境也算），用那个环境里的 Python：`python -m pip uninstall relayline`，
+  再 `python -m pip install relayo`。环境的文件夹不动、叫什么名字都行，所以 hook 照常能用。两个包里是同一批文件，装了
+  `relayo` 再卸 `relayline`，`ccx` 会跟着没了；已经这样了就 `python -m pip uninstall relayline relayo`，再
+  `python -m pip install relayo`。
 - **Claude Code 里的插件** 照常能用。没固定 tag 的还能照常更新（插件市场里留着旧名字那一条），更新后技能名变成
   `relayo:...`；固定了 tag 的停在那个 tag。要换过来：`claude plugin marketplace remove relayline`（会卸掉插件，并删掉它存的
   选项和数据），再跑上面的安装命令。
 - **Codex 里的插件** 照常能用，但没固定 tag 的不能再更新：插件市场的名字变了，Codex 会拒绝。要换过来：
   `codex plugin remove relayline@relayline`、`codex plugin marketplace remove relayline`，再跑上面两条。
 
-真跑过的：Claude Code 2.1.358、codex-cli 0.180.0，没登录，Linux，隔离家目录，用本地 git 仓库代替 GitHub，2026-12-24。
-没跑过：Windows、macOS、登录后的会话、`pipx` 本身。
+真跑过的：Claude Code 2.1.358、codex-cli 0.180.0，没登录，Linux，隔离家目录，用本地 git 仓库代替 GitHub，
+pip 26.3，pipx 1.22.0，2026-12-24。没跑过：Windows、macOS、登录后的会话。
 
 下面是改名前的实测记录，所以命令里写的是 `relayline`。
 

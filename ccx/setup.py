@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from .config import hub_dir, paths, user_config_file
-from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_pin_note,  # noqa: F401
+from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_name_note, plugin_pin_note,  # noqa: F401
                         plugin_switch_manual, release_tag, tag_problem, unpinned_reason)     # (moved there, #1589)
 from .agents import bin_argv, find_bin
 
@@ -208,7 +208,7 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
     for a in PLUGIN_COMMANDS:
         if a in have:
             w.say(f"  {a}: the relayo plugin is already enabled")
-            note = plugin_pin_note(a)
+            note = plugin_name_note(a) or plugin_pin_note(a)
             if note:
                 w.say("  " + note.replace("\n", "\n  "))
     if todo and (why := unpinned_reason()):
