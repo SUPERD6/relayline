@@ -45,6 +45,7 @@ from .project import find_root
 from .runroot import project_root
 
 FMT = 1
+OWN = {"nod", "confirmed"}         # what only ccx itself notes about a queue: from elsewhere such a line is nothing
 
 
 def in_project(root: Path) -> Path:
@@ -104,6 +105,11 @@ def _body(copy: bytes) -> list[bytes]:
     """The lines of a copy after its first. One at the end that was cut off while it was written never counted."""
     lines = _lines(copy.partition(b"\n")[2])
     return lines[:-1] if lines and not copy.endswith(b"\n") and not _event(lines[-1]) else lines
+
+
+def _from_before(lines: list[bytes]) -> list[bytes]:
+    """The lines of a queue ccx has no copy of yet. No ccx wrote one of its own notes (OWN) before it had copies."""
+    return [x for x in lines if not OWN & _event(x).keys()]
 
 
 def _is_link(f: Path) -> bool:
@@ -259,7 +265,7 @@ def look(p, root: Path, wait: float = 3.0) -> Seen:
     if copy is None:
         shown = _lines(data or b"")
         if not taken_over:                                                      # as an older ccx read it
-            return Seen(shown, source=there if data is not None else None)
+            return Seen(_from_before(shown), source=there if data is not None else None)
         old = _moved(p, root, shown, wait)
         return (_compare(old.lines, shown, old.file, there) if old and old.sure else
                 Seen([], shown, was=old, even=not _is_link(there)))
@@ -472,7 +478,7 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
             try:
                 there = in_project(r)
                 if copy_of(p, r) is None and _is_file(there) and (data := _read(there)) is not None:
-                    _replace(_room(p, r), _head(r) + _joined(_lines(data)))
+                    _replace(_room(p, r), _head(r) + _joined(_from_before(_lines(data))))
             except OSError as e:
                 if r == here or e.errno in (errno.ENOSPC, errno.EROFS):
                     raise

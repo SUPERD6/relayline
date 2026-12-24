@@ -3,7 +3,7 @@ into, go on until each is done or cannot be, also after a restart. `ccx q run` d
 covers, what a try that came to nothing makes of its piece, and when the list can go on (`due`).
 
 The yes is kept in the queue itself, so in ccx's own copy of it (queuecopy.py), which no job can write to: {"at", "pieces":
-{id: a hash of what was agreed}, "gate": it was started with --gate, "over": it was taken back, "wait": what the last
+{id: a hash of what was agreed}, "gate": it was started with --gate, "over": it was taken back, "stopped": `ccx stop`, "wait": what the last
 `q run` left the list waiting for, with how the list stood then ("seen"): once it stands otherwise, it can go on}.
 A piece added later, or one that says something else now, is not covered; nor is a part that changes files of a piece that
 only reads, nor any piece that changes files while the project is at L0. Landing work, a higher cap, deleting and the level
@@ -51,6 +51,7 @@ class Nod:
     """What a standing yes covers, for both schedulers of `q run` (as grant_dispatch.Batch, for a yes used once)."""
     retry = None
     ask_budget = "raise it with `ccx q budget <usd>` if the rest is worth it, then `ccx q run` goes on"
+    ask_stopped = "the list was stopped, {ids} with it: once the person wants it to go on, `ccx q nod` again"
     ask_more = ("the person's yes does not cover {ids} (new, changed, or it would change files where the piece it is a part of only "
                 "reads): once they agree to those too, `ccx q nod` again")
 
@@ -63,6 +64,7 @@ class Nod:
         """What is covered in the queue as it is now: {id: (what was agreed, does it change files)}. The pieces named when the
         yes was given, unless changed or taken over since, and the parts ccx split a covered one into."""
         rec, self.covered = q["meta"]["nod"], {}
+        self.halted = bool(rec.get("stopped"))
         self.gate, self.l0 = bool(rec.get("gate")), self.left_alone()
         for i in q["order"]:                                    # a parent comes before its parts
             it, now = q["items"][i], _hash(q["items"][i])
@@ -80,7 +82,7 @@ class Nod:
         """What to tell the person about pieces that wait for more than this yes."""
         l0 = [it["id"] for it in items if it["id"] in self.covered]
         rest = [it["id"] for it in items if it["id"] not in l0]
-        return ". ".join(filter(None, (l0 and L0.format(ids=", ".join(l0)), rest and self.ask_more.format(ids=", ".join(rest)))))
+        return ". ".join(filter(None, (l0 and L0.format(ids=", ".join(l0)), rest and (self.ask_stopped if self.halted else self.ask_more).format(ids=", ".join(rest)))))
 
     def limited(self, it: dict, stop: dict, itself: bool, dated: bool) -> None:
         """A run met a usage limit or a missing login: that holds up the pieces for the same tool, not the whole list. One
@@ -151,7 +153,7 @@ def end(root: Path) -> bool:
 
 def stopped(root: Path) -> None:
     """`ccx stop` on the list: nothing of it goes on without a new yes."""
-    wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {**rec, "pieces": {}})
+    wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {**rec, "pieces": {}, "stopped": True})
 
 
 # ---------------------------------------------------------------- a try that came to nothing

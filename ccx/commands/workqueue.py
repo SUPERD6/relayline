@@ -1641,9 +1641,9 @@ def _run(a, root: Path) -> int:
             elif getattr(a, "nod", None):
                 a.approved_batch = a.nod
             out, code = _locked_run(a, root)
+            if a.stop_request.exists():                 # the last piece can end without anybody looking for it
+                nod.stopped(root)
             if getattr(a, "nod", None):
-                if out.get("stopped") == "ccx stop":
-                    nod.stopped(root)
                 out["list"] = nod.ends(paths(), root, load_config(paths()), a.nod, a.before, out)
                 a.ended = True
     except grants.Refused as exc:

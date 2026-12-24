@@ -12,6 +12,7 @@ import pytest
 from _own_procs import end_own
 from ccx import ledger, nod, queue as wq
 from ccx.commands.workqueue import left_alone
+from ccx.queueruns import runner as wq_runner
 from ccx.config import load_config, paths
 from test_ccx import ROOT
 from test_queue_pipeline import QEnv
@@ -235,9 +236,24 @@ class TestWhatTheYesCovers(NodEnv):
                 f.write(json.dumps({"ev": "meta", "budget_usd": 5, "nod": {"not": 5}, "ts": time.time()}) + "\n")
                 f.write(json.dumps({"ev": "meta", "budget_usd": 5, "confirmed": {"ok": True, "ids": ids}, "ts": time.time()}) + "\n")
             self.assertIn(one, self.ccx("q", "ls").stdout)
-            self.q("confirm", "--all", "--ok", "0", "--code", self.q("confirm", "--all", "--ok", "0")["next"].split()[-1])
+            self.assertEqual(wq.to_confirm(self.work), [])          # such notes are ccx's own: from elsewhere they are nothing
         self.run_list()
         self.assertEqual(self.item(one)["status"], "done")
+
+    def test_a_project_does_not_bring_its_own_yes(self):
+        """A folder that came with a queue file, before ccx has a copy of any queue and after."""
+        self.answers(one=[DONE])
+        file = self.work / ".ccx" / "queue" / "queue.jsonl"
+        file.parent.mkdir(parents=True)
+        it = {"id": "q1", "title": "one", "brief": "look at <one>", "deps": [], "parent": None, "depth": 0, "to": "claude"}
+        rows = [{"ev": "add", **it}, {"ev": "meta", "budget_usd": 9, "nod": {"at": 1, "pieces": {"q1": nod._hash(it)}}}]
+        file.write_text("".join(json.dumps({**r, "ts": 1.0}) + "\n" for r in rows), encoding="utf-8", newline="")
+        self.assertEqual(self.due(), {"next": "no", "why": "no nod"})
+        self.q("add", "two")
+        self.assertEqual((self.due()["why"], list(wq.load(self.work)["items"])), ("no nod", ["q1", "q2"]))
+        with file.open("a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps({**rows[1], "ts": 2.0}) + "\n")
+        self.assertEqual((self.due()["why"], wq.to_confirm(self.work)), ("no nod", []))
 
     def test_what_comes_once_all_is_settled_waits_too(self):
         """However the list came to its end: a job of ccx can say that a piece is done, or stop the list, and add another."""
@@ -259,10 +275,31 @@ class TestWhatTheYesCovers(NodEnv):
         self.add("two")
         self.q("nod")
         nod.stopped(self.work)
+        self.assertIn("was stopped", self.due()["say"])
         self.assertEqual((self.run_list()["needs_approval"], self.asked("two")), (["q5"], []))
         self.q("nod", "--off")
         self.run_list()
         self.assertEqual(self.item("q5")["status"], "done")
+
+    def test_a_stop_holds_for_all_of_it_however_it_was_started(self):
+        self.answers(slow=[{**DONE, "hang": 30}], two=[DONE])
+        for args in (["--once", "--max", "1"], ["--max", "1", "--approved"]):
+            slow, two = self.add("slow"), self.add("two")
+            self.q("nod")
+            before = len(self.asked("slow"))
+            run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude", *args], cwd=self.work,
+                                   env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            try:
+                self.assertTrue(wait_for(lambda: len(self.asked("slow")) > before, 60))
+                self.assertEqual(self.ccx("stop", wq_runner(self.work)["run_id"]).returncode, 0)
+                run.wait(60)
+            finally:
+                if run.poll() is None:
+                    run.kill()
+                    run.wait()
+            self.assertEqual((self.due()["why"], self.run_list()["needs_approval"], self.asked("two")), ("look", [two], []), args)
+            for i in (slow, two):
+                wq.update(self.work, i, status="done")
 
     def test_a_piece_it_does_not_cover_that_was_cut_off(self):
         self.answers(one=[DONE], late=[DONE])
