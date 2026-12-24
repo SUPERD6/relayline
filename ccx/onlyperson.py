@@ -103,9 +103,9 @@ def _lifts(a) -> bool:
         items = queue.load(queuerules.root_of(a))["items"]
         one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
         usual = (load_config(paths()).get("run") or {}).get("max_usd")
-        have = [usual if it.get("max_usd") is None else it["max_usd"]
-                for it in ([one] if one else [x for x in items.values() if x["status"] not in queue.TERMINAL])]
-        return any(cap and not 0 < a.max_usd <= cap for cap in have)
+        have = [(usual if it.get("max_usd") is None else it["max_usd"], queue.named_cap(it, a.max_usd, alone=bool(one)))
+                for it in ([one] if one else [x for x in items.values() if x["status"] not in (*queue.TERMINAL, "split")])]
+        return any(cap and not 0 < typed <= cap for cap, typed in have)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
         return True                                         # as above
 

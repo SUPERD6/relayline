@@ -60,7 +60,9 @@ def main(ccx: str) -> int:
             (t / sub).mkdir()
         env = {**os.environ, "CCX_HUB": str(t / "hub"), "CODEX_HOME": str(t / "codex"),
                "CODEX_SQLITE_HOME": str(t / "codex"), "CLAUDE_CONFIG_DIR": str(t / "claude"), "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"),
-               "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"), "CCX_AB_RATE": "0", "PYTHONUTF8": "1"}
+               "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"), "CCX_AB_RATE": "0", "PYTHONUTF8": "1",
+               # as tests/conftest.py: nothing goes on in the background when this folder is removed, no real service is asked
+               "CCX_NO_SELF_CHECK": "1", "CCX_NO_NET_LOOK": "1"}
         for k in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CCX_DEPTH"):
             env.pop(k, None)
 
@@ -80,6 +82,7 @@ def main(ccx: str) -> int:
         assert "ccx-snapshot" in page and "/panels/" not in page and "/api/panel/" not in page
         out = json.loads(run("run", "--from", "claude", "--to", "codex", "--tier", "T2", "implement thing"))
         assert out["status"] == "done", out
+        assert not list((t / "hub").rglob("cli-check*")), "the self-check ran"      # it would still write there afterwards
         route = json.loads(run("route", "--to", "codex", "--b", "3"))
         assert route["source"] == "task-routing", route           # the skill script shipped as package data
         skills = json.loads(run("skills", "install"))["skills"]
