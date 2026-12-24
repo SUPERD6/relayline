@@ -431,7 +431,8 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     elif before:
         why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
-        why = "weak check: this acceptance command let wrong work through before"
+        why = "weak check: " + (check["weak"] if check.get("reached") == "no" else
+                                "this acceptance command let wrong work through before")
     elif task_program(check):
         why = "weak check: " + task_program(check)
     elif not check:

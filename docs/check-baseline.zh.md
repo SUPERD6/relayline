@@ -10,7 +10,7 @@
 ```toml
 [check]
 baseline = "off"  # 默认；可选 "on_fail"
-sensitivity = "off"  # 实验性；可选 "warn"、"escalate"
+sensitivity = "off"  # 实验性；可选 "warn"、"escalate"、"reach"
 ```
 
 开启：`ccx config set check.baseline on_fail`；恢复：`ccx config set check.baseline off`。
@@ -117,3 +117,26 @@ blocked，等待修基线，不记为任务完成。清理失败会记录 `clean
 一行视图只保留敏感性模式、值和基线累计秒数；完整基线与导入路径仍在 `ccx show` / `run.json` 中。
 基线比较不调用模型。
 本功能目前只有工程检查，真实模型的正确率、费用和耗时影响均为 **not run / Unknown**。
+
+## 检查有没有测到这次的改动（实验性，默认关闭）
+
+`ccx config set check.sensitivity reach` 问的和 `warn` 不是一回事：不问「动手之前这条检查会不会红」，问「把这次的改动拿掉，
+它还绿不绿」。检查通过以后，ccx 复制一份文件夹，把这次改过的文件放回原样，测试和测试设置除外，再跑同一条命令。
+这次新写的测试留着，该变红的正是它们。要是红了，再在带着改动的副本里跑一遍，确认这样的副本本来跑得过。
+原文件夹不动，也不问任何模型；代价是检查多跑一到两遍的时间。
+
+| `check.reached` | 意思 |
+|---|---|
+| `yes` | 没有这次改动，检查就过不了；有就过得了 |
+| `no` | 没有这次改动它照样过，所以「过了」不说明什么。这条检查标成 `weak`：没有通过的审查时回执写 `UNVERIFIED`，自动合并会拒绝 |
+| `unknown` | 看不出来，或者没看 |
+
+`check.reached_why` 用一句话写明怎么知道的。下面几种一律写 `unknown`：只改了测试或文档（`.md`、`.rst`、`.adoc`）；
+改了没进 Git 的旧文件；不是 Git 仓库；命令里写了这个文件夹的完整路径，或者跑的还是原文件夹里的代码；副本里缺
+Git 忽略的东西（装好的依赖、虚拟环境），带着改动也过不了。
+
+`ccx run` 的回执在 `check` 里写明命令、退出码和这两样；`ccx_show`（docs/mcp-jobs.zh.md）写 `check_reached`，
+`part: check` 里有命令、退出码和理由。别家审查怎么说另有一栏：一个说谁看过，一个说跑了什么，不合在一起。
+
+`yes` 不等于每一行都测到了，也不等于测试问对了问题。时好时坏的命令可能给出错的答案。合并批次里每一小块自己的检查没有看。
+目前的依据：假 AI 加真 Git 的工程检查；真模型**没有跑过**。

@@ -167,8 +167,9 @@ SETTINGS = {
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),
-    "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity",
-                                 choices=("off", "warn", "escalate")),
+    "check.sensitivity": Setting(str, "off (default) | warn | escalate: experimental dispatch-tree check sensitivity | reach: "
+                                      "experimental, after a check that passed: does it still pass with the change taken out "
+                                      "(ccx/check_reach.py)", choices=("off", "warn", "escalate", "reach")),
     "check.plan_commands": (path_list, "commands a check written into a plan or by an agent may run, separated by ';' "
                                        "(replaces the whole list; compared exactly; a command that holds ';' goes "
                                        "into tiers.toml by hand); empty (default) = none: such a check only looks at "

@@ -54,7 +54,8 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission)
-from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
+from . import check_reach, coverage
+from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .relaypack import task_text
@@ -1737,7 +1738,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, check_and_look,
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
                     stop_file=stop_file,
-                    snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
+                    snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
+                    reach=(lambda chk: check_reach.look(chk, checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
     follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
@@ -2942,19 +2944,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001 — weak evidence only
                 pass
             if want_cov and diff is not None:
-                try:
-                    from . import coverage
-                    chk["covers"] = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd), ed,
-                                                       coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                                       coverage.rewritten_tests(diff),
-                                                       coverage.named_in(chk["cmd"], diff))
-                except Exception:  # noqa: BLE001 — display only; the run's result stands without it
-                    pass
-                if (coverage_self_checked(chk.get("covers")) and chk.get("passed") and not chk.get("unchanged_tree")
-                        and record.get("kind") in (None, "ok")):
-                    # P0-8: a pass on tests this run wrote or changed is not called plain ok (pg1: 18/18 hidden-test
-                    # failures; audit: 7 of 8 false "ok"s). Still a pass (exit 0), labelled for the lead to check
-                    record["kind"] = SELF_CHECKED
+                coverage.of_run(record, cwd, snap, ed, diff)
             if ed:
                 record["edited_tests"] = ed
         if owed.is_owed(record) or owed.on(cfg):
@@ -3122,7 +3112,6 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
     """Whether every test file the check just ran is one this run wrote or changed (coverage.summarize, P0-8);
     Unknown is conservative for cheap dispatch; the ordinary path retains its prior behavior."""
     try:
-        from . import coverage
         from .review import changes, edited_tests
         snap = run_snapshot(p, record)
         if not snap or not chk.get("cmd") or chk.get("reason") == "namecheck":

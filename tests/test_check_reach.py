@@ -1,0 +1,223 @@
+"""Did the check test what was changed: real Git and commands in disposable repositories, fake agent CLIs."""
+import os
+import sys
+
+import pytest
+
+from ccx import assessment, automerge, check_baseline, check_reach, workspace
+from ccx.config import Paths
+from test_adapters import AdapterEnv
+from test_check_baseline import git
+
+PY = f'"{sys.executable}"'
+CALC = "def add(a, b):\n    return a - b\n"
+FIXED = "def add(a, b):\n    return a + b\n"
+TEST = "import calc\nassert calc.add(2, {}) == {}\n"
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "work"
+    (root / "tests").mkdir(parents=True)
+    git(root, "init", "-q")
+    git(root, "config", "core.autocrlf", "false")
+    write(root, {".gitignore": "__pycache__/\nlib/\n", "calc.py": CALC, "other.py": "A = 1\n", "tests/old.py": TEST.format(0, 2)})
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "start")
+    return root
+
+
+def write(root, files):
+    for name, text in files.items():
+        f = root / name
+        if text is None:
+            f.unlink()
+            continue
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8", newline="")
+
+
+def looked(repo, files, cmd=f"{PY} tests/test_new.py", *, setting="reach", cwd=None, before=None, runner=workspace.run_check, **more):
+    """The check of a run that made `files`: what its record says, and the Checks."""
+    write(repo, before or {})
+    cwd, run_dir, record = cwd or repo, repo.parent / "run", {}
+    run_dir.mkdir(exist_ok=True)
+    snap = workspace.undo_snapshot(cwd)
+    write(repo, files)
+    env = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = "."
+    try:
+        checks = check_baseline.Checks({"defaults": {}, "check": {"sensitivity": setting}}, cwd, run_dir, record, runner, True,
+                                       reach=lambda chk: check_reach.look(chk, checks, cwd, snap), **more)
+        return checks(cmd), checks
+    finally:
+        os.environ.pop("PYTHONPATH") if env is None else os.environ.update(PYTHONPATH=env)
+
+
+NEW_TEST = {"tests/test_new.py": TEST.format(3, 5)}
+
+
+@pytest.mark.parametrize("files,reached,why", [
+    ({"calc.py": FIXED, **NEW_TEST}, "yes", "it does not pass with 1 changed file as before the run"),
+    ({"calc.py": FIXED, "more.py": "B = 2\n", **NEW_TEST}, "yes", "2 changed files"),
+    ({"calc.py": None, "sums.py": FIXED, "tests/test_new.py": "import sums\n"}, "yes", "2 changed files"),
+    ({"other.py": "A = 2\n", "tests/test_new.py": "import calc\n"}, "no", "it passes with 1 changed file as before the run too"),
+    ({"more.py": "B = 2\n", "tests/test_new.py": "import calc\n"}, "no", "1 changed file"),
+    ({"tests/test_new.py": "import calc\n"}, "unknown", "nothing but tests was changed"),
+    ({"README.md": "words\n", "tests/test_new.py": "import calc\n"}, "unknown", "nothing but documents and tests"),
+])
+def test_the_change_is_taken_out_and_the_same_command_runs_again(repo, files, reached, why):
+    check, checks = looked(repo, files)
+    assert (check["passed"], check["reached"]) == (True, reached), check
+    assert why in check["reached_why"]
+    assert bool(check.get("weak")) == (reached == "no")
+    assert {n: (repo / n).read_text() if (repo / n).exists() else None for n in files} == files      # the folder is not touched
+    assert not list(checks.run_dir.glob("baseline-tree-*"))
+    assert len(checks.record["checks"]) == 1
+
+
+def test_off_it_runs_the_command_once(repo):
+    for setting in ("off", "warn"):
+        ran = []
+
+        def once(cmd, cwd, *args, **kwargs):
+            ran.append(cwd)
+            return workspace.run_check(cmd, cwd, *args, **kwargs)
+        check, _ = looked(repo, NEW_TEST | {"calc.py": FIXED}, setting=setting, runner=once, start={"status": "Unknown"})
+        assert "reached" not in check and ran == [repo]
+        assert check_reach.of(check) == ("unknown", check_reach.NOT_LOOKED)
+        write(repo, {"calc.py": CALC, "tests/test_new.py": None})
+
+
+def test_a_check_that_failed_is_not_asked(repo):
+    check, _ = looked(repo, NEW_TEST)
+    assert check["passed"] is False and "reached" not in check and check_reach.of(check) is None
+
+
+def test_what_a_copy_does_not_have_leaves_it_open(repo):
+    """An ignored folder of installed libraries, say."""
+    check, _ = looked(repo, {"calc.py": FIXED, "tests/test_new.py": "import calc, sys\nsys.path.insert(0, 'lib')\nimport dep\n"},
+                      before={"lib/dep.py": ""})
+    assert check["reached"] == "unknown" and "not pass with the change either" in check["reached_why"]
+    assert not check.get("weak")
+
+
+def test_code_of_the_folder_itself_in_the_copy_leaves_it_open(repo):
+    test = f"import sys\nsys.path.insert(0, {str(repo)!r})\n" + TEST.format(3, 5)
+    check, _ = looked(repo, {"calc.py": FIXED, "tests/test_new.py": test.replace("import calc", "sys.path.remove('.') if '.' in sys.path "
+                                                                                "else None\nimport calc")})
+    assert check["reached"] == "unknown" and "code of the folder itself" in check["reached_why"]
+
+
+def test_a_changed_file_git_did_not_track_leaves_it_open(repo):
+    check, _ = looked(repo, {"calc.py": FIXED, "notes.py": "new\n", **NEW_TEST}, before={"notes.py": "old\n"})
+    assert check["reached"] == "unknown" and "did not track" in check["reached_why"]
+
+
+def test_what_was_changed_before_the_run_stays(repo):
+    """Uncommitted work and files of before are not the run's change: they are there both times."""
+    check, _ = looked(repo, {"calc.py": FIXED + "# more\n", **NEW_TEST}, before={"calc.py": FIXED, "mine.py": "C = 3\n"})
+    assert check["reached"] == "no"
+    check, _ = looked(repo, {"other.py": "A = 7\n", "tests/test_new.py": "import mine, other\nassert other.A == 7 and mine.C == 3\n"})
+    assert check["reached"] == "yes"
+
+
+def test_a_commit_of_the_run_counts(repo):
+    snap_first = {}
+
+    def commit_first(cmd, cwd, *args, **kwargs):
+        if not snap_first:
+            snap_first["done"] = git(repo, "add", ".") + git(repo, "commit", "-qm", "work")
+        return workspace.run_check(cmd, cwd, *args, **kwargs)
+    check, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST}, runner=commit_first)
+    assert check["reached"] == "yes"
+
+
+def test_in_a_folder_of_the_repository(repo):
+    (repo / "sub").mkdir()
+    check, _ = looked(repo, {"sub/calc.py": FIXED, "sub/test_new.py": TEST.format(3, 5)}, f"{PY} test_new.py", cwd=repo / "sub")
+    assert check["reached"] == "yes"
+
+
+def test_names_git_would_read_as_patterns(repo):
+    name = "[a]*.txt" if os.name != "nt" else "[a].txt"
+    git(repo, "commit", "-q", "--allow-empty", "-m", "x")
+    write(repo, {name: "old", "a.txt": "stays"})
+    git(repo, "add", "--", ".")
+    git(repo, "commit", "-qm", "names")
+    test = f"from pathlib import Path\nassert Path({name!r}).read_text() == 'new' and Path('a.txt').read_text() == 'changed'\n"
+    check, _ = looked(repo, {name: "new", "a.txt": "changed", "tests/test_new.py": test})
+    assert check["reached"] == "yes"
+
+
+def test_stopped_or_out_of_time_is_no_answer(repo):
+    stop = repo.parent / "stop.request"
+
+    def stops(cmd, cwd, *args, **kwargs):
+        out = workspace.run_check(cmd, cwd, *args, **kwargs)
+        stop.write_text("")
+        return out
+    check, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST}, runner=stops, stop_file=stop)
+    assert (check["passed"], check["reached"]) == (True, "unknown") and "ccx stop" in check["reached_why"]
+    stop.unlink()
+
+    def slow(cmd, cwd, *args, **kwargs):
+        return workspace.run_check(cmd, cwd, *args, **kwargs) if cwd == repo else {"passed": False, "exit": -1}
+    write(repo, {"calc.py": CALC, "tests/test_new.py": None})
+    check, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST}, runner=slow)
+    assert check["reached"] == "unknown" and "did not run to its end" in check["reached_why"]
+
+
+def test_ccx_own_files_changed_there_count_against_the_check(repo):
+    def meddles(cmd, cwd, *args, **kwargs):
+        return workspace.run_check(cmd, cwd, *args, **kwargs) | ({} if cwd == repo else {"own_files_changed": ["settings"]})
+    check, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST}, runner=meddles)
+    assert check["passed"] is False and check["broken"] and check["reached"] == "unknown"
+
+
+def test_git_trouble_never_fails_the_run(repo, monkeypatch):
+    def no(*args):
+        raise OSError("git commit-tree failed")
+    monkeypatch.setattr(check_reach, "pinned", no)
+    check, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST})
+    assert check["passed"] and check["reached"] == "unknown" and "commit-tree" in check["reached_why"]
+    check_reach.look(check, None, repo, None)
+    assert check["reached_why"] == "no snapshot from before the run"
+
+
+class TestRun(AdapterEnv):
+    def setUp(self):
+        super().setUp()
+        (self.work / "tests").mkdir(parents=True, exist_ok=True)
+        write(self.work, {".gitignore": ".ccx/\n__pycache__/\n", "state.txt": "old", "see.py": "assert open('state.txt').read() == 'new'\n",
+                          "blind.py": "print(1)\n"})
+        git(self.work, "init", "-q")
+        git(self.work, "config", "core.autocrlf", "false")
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-qm", "start")
+
+    def ran(self, check):
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off", "--no-fallback",
+                     "--check", f"{PY} {check}", "change state.txt", env={"FAKE_WRITE": "state.txt=new"})
+        return out, self.rec(out["run_id"])
+
+    def test_the_receipt_and_the_merge_go_by_it(self):
+        out, rec = self.ran("see.py")
+        self.assertEqual(check_reach.of(rec["check"])[0], "unknown")                        # as shipped: nobody looked
+        self.assertNotIn("reached", out["check"])
+        self.j("config", "set", "check.sensitivity", "reach")
+        (self.work / "state.txt").write_text("old")
+        out, rec = self.ran("see.py")
+        self.assertEqual((out["check"]["reached"], assessment.check_status(rec)), ("yes", "passed"))
+        self.assertIn("(did it test the change: yes)", out["recap"])
+        (self.work / "state.txt").write_text("old")
+        out, rec = self.ran("blind.py")
+        self.assertEqual((out["check"]["reached"], out["check"]["passed"], assessment.check_status(rec)), ("no", True, "weak"))
+        self.assertIn("UNVERIFIED", out["recap"] + out.get("headline", ""))
+        merge = automerge.merge(Paths(self.hub), rec["run_id"], {"level": "L2"})
+        self.assertIn("the check is weak here (it passes without this change too)", merge["why_not"])
+        self.assertNotIn("check_sensitivity", rec)
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

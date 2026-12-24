@@ -150,6 +150,7 @@ work = [
     "check_artifacts",
     "check_baseline",
     "check_programs",
+    "check_reach",
     "check_shell",
     "context_share",
     "contract_semantic",

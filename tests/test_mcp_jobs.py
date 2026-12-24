@@ -154,6 +154,10 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["state"], out["check"], out["review"], out["reviewed_by"]),
                          ("done", "passed", "pass", "claude:opus:high"), out)
         self.assertLessEqual(len(c.raw), 900)
+        self.assertEqual(out["check_reached"], "unknown")                    # nobody looked, and it says so
+        whole = c.call("show", id=got["id"], part="check")["check"]
+        for said in ("command: ", "exit: 0", "passed: True", 'tested the change: unknown, nobody looked'):
+            self.assertIn(said, whole)
         self.assertIn("claude:opus:high", c.call("show", id=got["id"], part="review")["review"])
         self.assertIn("+x = 1", c.call("show", id=got["id"], part="diff")["diff"])
         c.call("decide", id=got["id"], decision="accept", note="looks right")

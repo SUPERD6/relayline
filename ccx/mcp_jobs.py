@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, gitconfig, handdown, holds, ledger, nested, owed, putoff, runners
+from . import check_reach, config, gitconfig, handdown, holds, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
@@ -1271,6 +1271,7 @@ class Jobs:
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
+            "check_reached": reached[0] if (reached := check_reach.of(check)) else None,
             "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
             **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
                {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
@@ -1361,7 +1362,9 @@ class Jobs:
             text = self._later_edits(rec) + text if text else ""
         elif part == "check":
             check = rec.get("check") or {}
-            text = f"passed: {check.get('passed')}\n{check.get('tail') or ''}" if check else ""
+            text = f"command: {check.get('cmd')}\nexit: {check.get('exit')}\npassed: {check.get('passed')}\n" if check else ""
+            text += "tested the change: %s, %s\n" % reached if (reached := check_reach.of(check)) else ""
+            text += check.get("tail") or ""
             text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""

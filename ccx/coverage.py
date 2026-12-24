@@ -397,6 +397,21 @@ SELF_CHECKED_NOTE = ("check basis self-authored: every test the check ran was wr
                      "in this run, not independently verified")
 
 
+def of_run(record: dict, cwd: Path, snap: dict, edited: list[str], diff: str) -> None:
+    """P1-10: the check's record says which test files it ran and which of them the run changed or wrote."""
+    chk = record["check"]
+    try:
+        chk["covers"] = summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd), edited, new_tests(diff),
+                                  added_to_tests(diff), rewritten_tests(diff), named_in(chk["cmd"], diff))
+    except Exception:  # noqa: BLE001 — display only; the run's result stands without it
+        pass
+    if (self_checked(chk.get("covers")) and chk.get("passed") and not chk.get("unchanged_tree")
+            and record.get("kind") in (None, "ok")):
+        # P0-8: a pass on tests this run wrote or changed is not called plain ok (pg1: 18/18 hidden-test
+        # failures; audit: 7 of 8 false "ok"s). Still a pass (exit 0), labelled for the lead to check
+        record["kind"] = SELF_CHECKED
+
+
 def reviewed_ok(record: dict) -> bool:
     """An ok_self_checked run whose review was told to hold it against the task text, and passed (not downgraded)."""
     rv = record.get("review") or {}

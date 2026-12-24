@@ -387,7 +387,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
                     "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
-                    "own_files_changed", "own_files_longer"):
+                    "own_files_changed", "own_files_longer", "reached", "reached_why"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
@@ -588,6 +588,8 @@ def recap(record: dict, res: dict) -> str:
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
+    if c and c.get("passed") and c.get("reached"):
+        check += f" (did it test the change: {c['reached']})"
     review = review_word(record.get("review"))
     cc = record.get("cost_chain") or {}
     lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""

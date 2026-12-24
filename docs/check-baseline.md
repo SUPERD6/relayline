@@ -10,7 +10,7 @@ Real-model evaluation and cost savings: **not run / Unknown**. No command or opt
 ```toml
 [check]
 baseline = "off"  # default; optional: "on_fail"
-sensitivity = "off"  # experimental; optional: "warn", "escalate"
+sensitivity = "off"  # experimental; optional: "warn", "escalate", "reach"
 ```
 
 Enable with `ccx config set check.baseline on_fail`; restore with `ccx config set check.baseline off`.
@@ -141,3 +141,31 @@ the receipt only with sensitivity enabled. The one-line view includes only the s
 baseline seconds; full baseline details and import origins remain in `ccx show` / `run.json`.
 No model call is made by baseline comparison. This feature has engineering checks only; real-model accuracy,
 cost and time effects remain **not run / Unknown**.
+
+## Did the check test this change (experimental, default off)
+
+`ccx config set check.sensitivity reach` asks another question than `warn`: not whether the check would have failed before
+the run, but whether it still passes with the change taken out. After a check that passed, ccx makes a copy of the folder
+where every file the run changed is as it was before, except tests and test settings, and runs the same command there. The
+tests the run wrote are therefore kept: they are what must fail. If the command fails, it runs once more in a copy with
+the change, to be sure that such a copy can pass at all. The folder itself is not touched and no model is asked; it costs
+the time of one or two more runs of the check.
+
+| `check.reached` | Meaning |
+|---|---|
+| `yes` | the check does not pass without the change, and does with it |
+| `no` | it passes without the change too, so passing says nothing about it. The check is marked `weak`: the receipt reads `UNVERIFIED` unless a review passed, and an automatic merge is refused |
+| `unknown` | ccx could not tell, or nobody looked |
+
+`check.reached_why` says in a sentence how that is known. It stays `unknown` when nothing but tests or documents (`.md`,
+`.rst`, `.adoc`) was changed, a file Git did not track was changed, the folder is no Git repository, the command names the
+folder by its full path or still runs code from it, or it does not pass in a copy because something ignored by Git
+(installed packages, a virtual environment) is missing there.
+
+The receipt of `ccx run` has the command, its exit code and both fields under `check`; `ccx_show` (docs/mcp-jobs.md) says
+`check_reached`, and with `part: check` the command, the exit code and the reason. What another company's review said stays
+a field of its own: one is about who looked, the other about what ran.
+
+What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A command that
+fails now and then can give a wrong answer. The checks of single pieces in a merged batch are not looked at.
+Evidence so far: engineering checks with fake agent CLIs and real Git; **not run** with real models.
