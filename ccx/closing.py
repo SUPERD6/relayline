@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from . import archive, guardrails, ledger, oslock, owed, project, queue, recover, tailread, tidy, workspace
+from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
 from .transcript import claude_project_dirs
 
@@ -116,7 +116,6 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
     out, needs, runs = [], [], set()
     look = command(root, cwd, "q ls")
     gone_on = {r["resumed_from"] for r in here}
-    no_review = {rec["run_id"] for rec, _ in owed.owing(p)}
     for r in here:
         if r["at_work"]:
             out.append({"kind": "run", "id": r["run_id"], "text": "is at work", "next": f"ccx stop {r['run_id']}"})
@@ -124,10 +123,15 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
             out.append({"kind": "run", "id": r["run_id"], "text": "was cut off and nobody went on with it",
                         "next": f"ccx resume {r['run_id']} --brief-file FILE; or, when it does not matter any more: "
                                 f"ccx verify {r['run_id']} --dismiss"})
-        elif r["run_id"] in no_review:              # (the fix of what the review finds goes on in its conversation)
+        elif r["review"] == "owed":                 # (the fix of what the review finds goes on in its conversation)
             out.append({"kind": "run", "id": r["run_id"], "text": "waits for its review (`ccx owed`)",
-                        "next": f"ccx owed --run {r['run_id']}; or, when it does not matter any more: "
-                                f"ccx verify {r['run_id']} --dismiss"})
+                        "next": (r["by_hand"] or f"ccx owed --run {r['run_id']}") + (
+                            "; you said yes to it already: --anyway closes the project without that review" if r["judged"] else
+                            f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss")})
+        elif r["review"] == "problems" and r["run_id"] not in gone_on:
+            out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said since "
+                        "what is to become of it", "next": f"ccx show {r['run_id']} --full, then ccx resume {r['run_id']} "
+                        f"--brief-file FILE  (what to put right) or ccx verify {r['run_id']} --ok 1 (or 0)"})
         else:
             continue
         needs.append(r["cwd"])
@@ -182,7 +186,7 @@ def _left_over(root: Path, cwd: Path | None, got: dict, theirs: list[dict]) -> l
     out, state = [], {w["path"]: w["state"] for w in theirs}
     for w in got["worktrees"]["kept"]:
         # one that stays for its name alone: is there work in it?
-        if why := _WORK_LEFT.get(state.get(w["path"], "") if w["reason"] == "non_ccx_branch" else w["reason"]):
+        if why := _WORK_LEFT.get(state.get(w["path"], "") if w["reason"] == "non_ccx_branch" else w.get("state", w["reason"])):
             at = guardrails.as_typed(w["path"])
             out.append({"kind": "worktree", "id": w.get("branch") or w["path"], "text": f"{w['path']}: {why}",
                         "next": f"git -C {at} status" if at else f"git status  (typed in {w['path']})"})
@@ -375,7 +379,6 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     # worktrees the records name the places they had; that some other run looked in there says nothing.
     known = {(r.run_id, tree(r)) for r in runs}
     places += [t for t in trees if workspace.made_by_ccx(t) and (t.name, t) not in known]
-    places += [workspace.canonical(Path(x)) for x in owed.folders(p)]       # what waits for its review
     return frozenset(places), [], [(r, sorted(ours[tree(r)])) for r in later
                                    if tree(r) in linked and not r.open and r.piece not in unfinished]
 

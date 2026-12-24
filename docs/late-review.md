@@ -42,7 +42,7 @@ the limit it ran into (`daily_usd` or `run.paid_daily_usd`); another one that ca
 
 **What is reviewed.** The files as the run left them, in a temporary copy: work that goes on in the folder is neither
 stopped nor mixed in. The mark, the files, the run's record, its session and its worktree are kept until then, over a
-restart too.
+restart too; `ccx project close` counts such work as unfinished ([tidy.md](tidy.md)).
 
 **When it finds problems.** They go back to the agent that wrote the change, once, as after any review, and the fix is
 reviewed again. ccx asks you instead, and starts nothing, when the files were changed since, when you already accepted or

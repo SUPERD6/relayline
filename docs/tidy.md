@@ -44,7 +44,7 @@ ccx project reopen                   # gives it back
 ```
 
 - **It refuses while a run is at work**, also one whose ccx is gone while its sub-agent still works. Without `--anyway` it also
-  refuses when something is unfinished: a run that was cut off and nobody went on with (or set aside with `ccx verify RUN --dismiss`), a run that waits for its review (`ccx owed`), a piece in the
+  refuses when something is unfinished: a run that was cut off and nobody went on with (or set aside with `ccx verify RUN --dismiss`), a run that waits for its review (`ccx owed`), one in which a later review found problems and nobody said since what is to become of it, a piece in the
   queue, a question nobody answered, a worktree with changes or commits that are not merged, a handoff nobody read. With
   `--anyway` those stay where they are, the worktrees they need too.
 - **What goes into packs**: all handoffs that were read but the newest, all reports, what the tools of runs that are over printed (of
@@ -59,7 +59,7 @@ ccx project reopen                   # gives it back
   "Needs" goes by the runs of all your projects and by this project's queue. A piece still needs its worktree until it is accepted
   (also one judged wrong that is to be put right) or given up, and so does any later run that worked in that worktree
   and could change files (`ccx resume`, `ccx run --after`), whatever its label, until someone says yes to it, sets it aside or says yes to the run that took it over. A worktree made for a piece of another project's queue stays: whether that piece was accepted is not known here. So does one whose run has no record that can be read.
-  When the queue cannot be read, all worktrees stay. A run that was not for a queue needs no yes: merged and pushed is enough. `--no-worktrees` leaves the list out.
+  When the queue cannot be read, all worktrees stay. A run that was not for a queue needs no yes: merged and pushed is enough, unless its review is still to be made or found problems nobody has answered. `--no-worktrees` leaves the list out.
 - **A project inside this one** (a folder below it with its own `.ccx/context.md`) is left alone; close it by itself.
 - **What is not touched**: your own files, your git, `.ccx/context.md`, the records and costs of runs, what `ccx undo` needs
   (`.ccx/undo/` and the snapshots in git are only listed with their size). `reminders` says what in your git is not committed or not pushed.

@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import daymoney, ledger
-from .assessment import given_up, review_status
+from .assessment import given_up, late_problems, review_status
 from .config import Paths
 from .jsonfile import atomic_json
 from .writers import own_attempts
@@ -50,6 +50,16 @@ def undone(p: Paths, run_id: str) -> bool:
 
 def waits(p: Paths, record: dict) -> bool:
     return is_owed(record) and not given_up(record) and not undone(p, record["run_id"])
+
+
+def unsettled(p: Paths, record: dict) -> str:
+    """What is open about the review of this run: "owed", "problems" (one that came later found some, and nobody has said
+    what is to become of the work), or "". Goes by the record alone, for those that look at all runs: a mark whose file is
+    gone counts, and nothing is dropped."""
+    try:
+        return "owed" if waits(p, record) else "problems" if late_problems(record) else ""
+    except (AttributeError, KeyError, TypeError):           # a record of another shape
+        return "owed" if is_owed(record) else ""
 
 
 def day_over(p: Paths, day: dict | None = None, today: float = 0) -> dict:
@@ -275,8 +285,3 @@ def restore(p: Paths, days: float = 60) -> int:
                             "tries": 0, "next_try": 0, "again": None})
             n += 1
     return n
-
-
-def folders(p: Paths) -> set[str]:
-    """Where the work of those runs is: a worktree there is not to be cleaned away."""
-    return {str(rec.get("cwd")) for rec, _ in owing(p)} if ids(p) else set()

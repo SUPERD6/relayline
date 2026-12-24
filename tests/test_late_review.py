@@ -547,7 +547,6 @@ class TestOneCompanyWroteIt(Late):
         got = automerge._merge(self.p, rec["run_id"], info, None, None, True)
         self.assertFalse(got["merged"])
         self.assertIn("not reviewed yet", json.dumps(got))
-        self.assertEqual(owed.folders(self.p), {rec["cwd"]})
         kept = guardrails.prune_project(self.repo, self.p, apply=True, keep_runs_days=0)["worktrees"]["kept"]
         self.assertIn("review_owed", [x["reason"] for x in kept])
         self.assertTrue(Path(rec["cwd"]).is_dir())
