@@ -196,6 +196,11 @@ def _listed(*folders):
         autonomy.set_level(paths(), "L2", x.name, auto_merge=True)
 
 
+def _given_in(at):
+    f = paths().runs / RUN / "run.json"
+    f.write_text(json.dumps(json.loads(f.read_text(encoding="utf-8")) | {"given_in": str(at)}), encoding="utf-8")
+
+
 def _asked(capsys, *named):
     code = cli.main(["autonomy", "merge", RUN, *named, "--apply"])
     out = json.loads(capsys.readouterr().out)
@@ -271,13 +276,34 @@ def test_a_package_in_a_repository(tmp_path, capsys, no, later):
     _keep("pkg")
     p = paths()
     _run(mono)
-    if not later:
-        _, out = merge_asking(p, RUN, load_config(p), mono / "pkg", projects.find(projects.load(p), "pkg"))
-    else:
-        f = p.runs / RUN / "run.json"
-        f.write_text(json.dumps(json.loads(f.read_text(encoding="utf-8")) | {"given_in": str(mono / "pkg")}), encoding="utf-8")
+    _given_in(mono / "pkg")
+    if later:
         out = _asked(capsys, "--project", "pkg")
+    else:
+        _, out = merge_asking(p, RUN, load_config(p), projects.find(projects.load(p), "pkg"))
     assert out["merged"] == (no is None), out
+
+
+@pytest.mark.parametrize("named", [[], ["--project", "pkg"]])
+@pytest.mark.parametrize("since", ["moved", "a repository"])
+@pytest.mark.parametrize("no", list(SAYS_NO))
+def test_the_repository_is_asked_whatever_became_of_the_package(tmp_path, capsys, no, since, named):
+    mono = _init(tmp_path / "mono", "work")
+    (mono / "pkg").mkdir()
+    (mono / "pkg" / "b.py").write_text("x = 1\n", encoding="utf-8")
+    git(mono, "add", ".")
+    git(mono, "commit", "-qm", "pkg")
+    _run(mono)
+    _given_in(mono / "pkg")
+    _listed(mono / "pkg", mono)
+    if since == "moved":
+        git(mono, "mv", "pkg", "other")
+        git(mono, "commit", "-qm", "moved")
+    else:
+        git(mono / "pkg", "init", "-q")
+    SAYS_NO[no](mono)
+    out = _asked(capsys, *named)
+    assert not out["merged"] and any(x.startswith("mono: ") for x in out["why_not"]), out
 
 
 @pytest.mark.parametrize("no", [None, "leave", "rules"])
