@@ -344,7 +344,7 @@ def _self_check(only: str) -> int:
     bad = any(row["result"] == "broken" for row in rows.values())
     if bad:
         print("New work goes to the other tools until it passes." if agents.self_check_on(cfg) else
-              "ccx still hands it work: `ccx config set routing.self_check on` sends new work to the other tools.")
+              "ccx still hands it work, only no read-only work when that limit does not hold: `ccx config set routing.self_check on` sends new work to the other tools.")
     return 1 if bad else 0
 
 

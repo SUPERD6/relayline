@@ -19,7 +19,7 @@ from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
-from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
+from ..delegate import ModelNotAllowed, NotInstalled, NotReadOnly, Request, check_listed, require_installed, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -1171,6 +1171,12 @@ def cmd_send(a) -> int:
     return 0 if r.returncode == 0 else 2
 
 
+def _fit_to_answer(p, cfg: dict) -> list[str] | None:
+    """Whom --to auto may ask, without the ones the self-check found broken; None: nobody is left, so ask as before."""
+    from .. import agents
+    return [ag for ag in auto_pool(cfg)[0] if not agents.broken(p, cfg, ag) and not agents.unsafe_to_read(p, cfg, ag)] or None
+
+
 def cmd_ask(a) -> int:
     """Quick second opinion from another model: read-only, low effort, no escalation, not learned from."""
     p = paths()
@@ -1181,7 +1187,7 @@ def cmd_ask(a) -> int:
     # #1324: --model pins the model as `ccx run --model` does (--to auto: whose model it is); the allow-list is checked
     # where the run starts (first_plan), so a model outside security.allowed_models is refused before anything starts
     to = _agent_of_model(pinned, cfg) if pinned and a.to == "auto" else None
-    to = to or _target(a.to, caller)
+    to = to or _target(a.to, caller, _fit_to_answer(p, cfg) if a.to == "auto" else None)
     if pinned:
         model = pinned
         effort = a.effort or default_effort(cfg, to, "low")
@@ -1771,7 +1777,7 @@ def cmd_batch(a) -> int:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
-            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "not_installed"})
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
             continue
         if r.reviewer:
             from ..review import check_reviewer
@@ -1854,7 +1860,7 @@ def cmd_batch(a) -> int:
 
 def _absent(skipped: list[dict]) -> bool:
     """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
-    return any(s.get("refused") == "not_installed" for s in skipped)
+    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused) for s in skipped)
 
 
 def _why(e: Exception) -> str:

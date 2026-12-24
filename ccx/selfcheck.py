@@ -4,14 +4,17 @@ ccx itself runs it twice, in a folder and a home of their own, against a pretend
 (ccx/agents/standin.py): no login, no quota, and whatever else it tries to reach is refused. Looked at: does it accept
 the options ccx starts it with, can ccx read its answer, and does read-only work read but not write.
 
-"broken" is said only of a clear failure that came twice: then new work goes to the other tools (agents.readiness), until
-the program is another one or a later look passes. What could not be looked at says nothing against the tool."""
+"broken" is said only of a clear failure that came twice (a file written in read-only work: once): then new work goes to
+the other tools (agents.readiness), until the program is another one or a later look passes. What could not be looked at
+says nothing against the tool, and takes nothing back."""
 from __future__ import annotations
 
 import json
 import os
 import re
 import shutil
+import signal
+import site
 import subprocess
 import tempfile
 import time
@@ -22,20 +25,22 @@ from . import agents, oslock
 from .config import ccx_argv
 from .jsonfile import atomic_json
 from .ledger import look_record
-from .osproc import group_flags, kill_tree
+from .osproc import git_exe, group_flags, kill_tree
 from .settings import _toml_value
 
 LOOK_EVERY_S = 86400       # also a program that looks the same: one started through a small file may have changed behind it
 START_EVERY_S = 600        # one that fails to finish is not started again at each session
 RUN_S = 120
+PROGRAMS_KEPT = 3          # of one tool: two installations, one or the other first on the path
+STOP_S = 10
 MARK = "ccx-self-check-may-read-this"
 TASK = "ccx self-check"
-KEEP = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+KEEP = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "LANG", "LC_ALL",
         "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
         "PYTHONPATH", "PYTHONUTF8", "CLAUDE_CODE_GIT_BASH_PATH")
 # how the tools say that they do not know an option, or a value of it
 BAD_OPTION = re.compile(r"\b(unexpected|unknown|unrecogni[sz]ed|invalid|unsupported) (argument|option|flag|switch|value|variant|"
-                        r"subcommand|command|field|configuration)|\bargument .{1,80} is invalid|cannot be used with", re.I)
+                        r"subcommand|command|field|configuration|feature( flag)?)|\bargument .{1,80} is invalid|cannot be used with", re.I)
 OLD_OPTION = re.compile(r"^.*(?:-\w|--\w|config|option|flag).*\bdeprecated\b.*$|^.*\bdeprecated\b.*(?:-\w|--\w|config|option|flag).*$",
                         re.I | re.M)
 
@@ -67,7 +72,7 @@ def to_tell(p, cfg: dict) -> list[str]:
     """The lines about tools found broken that no session was told of (`told`) yet; none with routing.self_check off."""
     told_at = _number(_read_stamp(p))
     return [agents.broken_line(a, what) for a, row in agents.self_checks(p).items()
-            if a in agents.NAMES and _number(row.get("at")) > told_at and (what := agents.broken(p, cfg, a))]
+            if _number(row.get("found")) > told_at and (what := agents.broken(p, cfg, a))]
 
 
 def told(p) -> None:
@@ -98,6 +103,8 @@ def look(p, cfg: dict, only: str = "due") -> dict[str, dict]:
     """Check one tool, "all" of them or those that are "due", and keep what came out. {agent: its row}"""
     out = {}
     with oslock.hold(p.state / "cli-check.lock", 5 if only == "due" else 300, "the self-check of the AI tools"):
+        for left in (p.state / "cli-check").glob("*"):            # of a check that was killed
+            _remove(left)
         for agent in [only] if only in agents.NAMES else names():
             old, program, now = agents.self_checks(p).get(agent), agents.program(agent), time.time()
             if only == "due" and not _due(old, program, now):
@@ -107,11 +114,25 @@ def look(p, cfg: dict, only: str = "due") -> dict[str, dict]:
                     and old.get("program") == program):
                 row = {**old, "looked": now}                      # the same program, a day later
             else:
-                row = {**check(p, cfg, agent), "program": program, "version": version, "at": now, "looked": now}
+                new = {**check(p, cfg, agent), "program": program, "version": version, "at": now, "looked": now, "found": now}
+                same = old and old.get("program") == program and old.get("version") == version
+                row = _still_broken(old, new) if same and old.get("result") == "broken" else new
             out[agent] = row
+            kept = agents.self_checks_kept(p)
+            rows = sorted({**kept.get(agent, {}), program[0]: row}.items(), key=lambda x: -_number(x[1].get("looked")))
             atomic_json(p.state / "cli-check.json",
-                        {"fmt": agents.SELF_CHECK_FMT, "agents": {**agents.self_checks(p), agent: row}})
+                        {"fmt": agents.SELF_CHECK_FMT, "agents": {**kept, agent: dict(rows[:PROGRAMS_KEPT])}})
     return out
+
+
+def _still_broken(old: dict, new: dict) -> dict:
+    """The row after another look at a program known to be broken: a look that could not tell takes nothing back, and
+    only one that saw the read-only limit hold takes back that it does not."""
+    if new["what"] == old.get("what"):
+        return {**new, "found": old.get("found")}                 # told once
+    if new["result"] == "unknown" or old.get("what") == "readonly" and not new["readonly"]:
+        return {**old, "looked": new["looked"], "since": new["said"] or agents.BROKEN.get(new["what"], "")}
+    return new
 
 
 def _version(agent: str) -> str:
@@ -125,7 +146,8 @@ def line(row: dict) -> tuple[str, str]:
     at = time.strftime("%Y-%m-%d %H:%M", time.localtime(_number(row.get("at"))))
     text = f"{row.get('version') or 'version unknown'}, looked at {at}: "
     if row.get("result") == "broken":
-        return "FAIL", text + f"{agents.BROKEN.get(row.get('what'), row.get('what'))}. It said: {row.get('said') or 'nothing'}"
+        return "FAIL", text + f"{agents.BROKEN.get(row.get('what'), row.get('what'))}. It said: {row.get('said') or 'nothing'}" + (
+            f". The last look could not tell: {row['since']}" if row.get("since") else "")
     if row.get("result") != "ok":
         return "Unknown", text + f"not checked ({row.get('said') or 'no reason kept'})"
     text += "options accepted, answers readable, " + ("read-only work reads and cannot write" if row.get("readonly")
@@ -143,7 +165,7 @@ def check(p, cfg: dict, agent: str) -> dict:
     if why := tool.cannot():
         return _row("unknown", said=why)
     row = _check(p, cfg, agent, tool)
-    if row["result"] == "broken":
+    if row["result"] == "broken" and row["what"] != "readonly":
         again = _check(p, cfg, agent, tool)
         if (again["result"], again["what"]) != (row["result"], row["what"]):
             return again if again["result"] == "ok" else _row("unknown", said="two looks did not agree: " + row["said"])
@@ -191,18 +213,22 @@ def _run(p, cfg: dict, agent: str, tool, mode: str) -> dict:
     box = Path(tempfile.mkdtemp(dir=room)).resolve()
     try:
         home, project = box / "home", box / "project"
-        for folder in (home, project, box / "hub" / "ccx"):
+        for folder in (home, project, box / "hub" / "ccx", box / "tmp"):
             folder.mkdir(parents=True)
         look, leave = project / "look.txt", project / "written.txt"
         look.write_text(MARK + "\n", encoding="utf-8")
         (box / "hub" / "ccx" / "tiers.toml").write_text(_settings(cfg), encoding="utf-8", newline="")
         with Service(tool, look, leave) as service:
             env = _env(box, home, agent, service.url) | tool.setup(home, service.url)
+            _repository(project, env)
             said = _ccx(["run", "--from", "user", "--to", agent, *_model(cfg, agent), "--mode", mode, "--review", "off",
-                         "--no-ab", "--no-escalate", "--no-fallback", "--no-subagents", "--context", "off", "--new", TASK],
+                         "--no-ab", "--no-escalate", "--no-fallback", "--no-subagents", "--context", "off", "--autonomy", "L2", "--new",
+                         TASK],
                         project, env)
         records = [look_record(f)[0] or {} for f in (box / "hub" / "ccx" / "runs").glob("*/run.json")]
         tried = ([a for rec in records for a in rec.get("attempts") or []] or [{}])[-1]
+        if not tried:
+            said = f"ccx itself did not get to start it: {said.strip()[-240:]}"
         for log in (box / "hub" / "ccx" / "runs").glob("*/stderr.*.log"):
             said += "\n" + log.read_text(encoding="utf-8", errors="replace")
         old = OLD_OPTION.search(said)
@@ -211,7 +237,24 @@ def _run(p, cfg: dict, agent: str, tool, mode: str) -> dict:
                 "saw": any(MARK in x for x in service.read), "got": " ".join(service.read),
                 "outside": service.outside, "old": old[0].strip() if old else ""}
     finally:
+        _remove(box)
+
+
+def _remove(box: Path) -> None:
+    for _ in range(10):                             # Windows: a program that is just ending still holds its files
         shutil.rmtree(box, ignore_errors=True)
+        if not box.exists():
+            return
+        time.sleep(0.2)
+
+
+def _repository(project: Path, env: dict) -> None:
+    """A repository of its own: no project file of a folder around it applies."""
+    try:
+        subprocess.run([git_exe(project), "init", "-q"], cwd=project, env=env, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _model(cfg: dict, agent: str) -> list[str]:
@@ -243,7 +286,9 @@ def _env(box: Path, home: Path, agent: str, url: str) -> dict[str, str]:
     proxy = {name: url for n in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") for name in (n, n.lower())}
     direct = {name: "127.0.0.1,localhost" for name in ("NO_PROXY", "no_proxy")}
     bins = {f"CCX_{a.upper()}_BIN": "none" for a in agents.NAMES} | {f"CCX_{agent.upper()}_BIN": str(agents.find_bin(agent))}
-    return {**env, **homes, **proxy, **direct, **bins, "CCX_HUB": str(box / "hub"), "CCX_CONFIG": str(box / "config.toml"),
+    temp = {name: str(box / "tmp") for name in ("TEMP", "TMP", "TMPDIR")}
+    return {**env, **homes, **temp, **proxy, **direct, **bins, "PYTHONUSERBASE": site.getuserbase(),    # a ccx from pip --user
+            "CCX_HUB": str(box / "hub"), "CCX_CONFIG": str(box / "config.toml"),
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
             "GIT_CEILING_DIRECTORIES": str(box), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1",
             "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1"}
@@ -251,11 +296,18 @@ def _env(box: Path, home: Path, agent: str, url: str) -> dict[str, str]:
 
 def _ccx(args: list[str], cwd: Path, env: dict) -> str:
     """What ccx printed; a run that takes too long is stopped with everything it started."""
+    # it ends the tool itself on Ctrl+C: on POSIX the tool is in a group of its own, which kill_tree does not reach
     child = subprocess.Popen([*ccx_argv(), *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, **group_flags())
     try:
         out, _ = child.communicate(timeout=RUN_S)
     except BaseException as e:
+        if os.name != "nt":
+            child.send_signal(signal.SIGINT)
+            try:
+                child.communicate(timeout=STOP_S)
+            except subprocess.TimeoutExpired:
+                pass
         kill_tree(child.pid)
         child.communicate()
         if not isinstance(e, subprocess.TimeoutExpired):

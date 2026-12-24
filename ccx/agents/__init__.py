@@ -280,14 +280,25 @@ def self_check_on(cfg: dict | None) -> bool:
     return str(((cfg or {}).get("routing") or {}).get("self_check", False)).strip().lower() in ("true", "on", "yes", "1")
 
 
-def self_checks(p) -> dict:
-    """{agent: what its last self-check found}, written by ccx/selfcheck.py; {} for none, or one this ccx cannot read."""
+def self_checks_kept(p) -> dict:
+    """{agent: {path of a program: what its last self-check found}}, written by ccx/selfcheck.py; {} for none, or a file
+    this ccx cannot read."""
     try:
         data = json.loads((p.state / "cli-check.json").read_text(encoding="utf-8"))
-        rows = data["agents"] if data["fmt"] == SELF_CHECK_FMT else {}
-        return {a: row for a, row in rows.items() if isinstance(row, dict)}
+        return {a: {path: row for path, row in rows.items() if isinstance(row, dict)}
+                for a, rows in (data["agents"] if data["fmt"] == SELF_CHECK_FMT else {}).items()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
+
+
+def self_checks(p) -> dict:
+    """{agent: what the last self-check found of the program that is on the path now}"""
+    return {a: rows[path] for a, rows in self_checks_kept(p).items() if a in NAMES and (path := program(a)[0]) in rows}
+
+
+def found_broken(row: dict | None, agent: str) -> str | None:
+    what = row.get("what") if row and row.get("result") == "broken" and row.get("program") == program(agent) else None
+    return what if what in BROKEN else None
 
 
 def broken(p, cfg: dict, agent: str, checks: dict | None = None) -> str | None:
@@ -295,17 +306,16 @@ def broken(p, cfg: dict, agent: str, checks: dict | None = None) -> str | None:
     since then, or routing.self_check is off."""
     if not self_check_on(cfg):
         return None
-    row = (self_checks(p) if checks is None else checks).get(agent) or {}
-    what = row.get("what") if row.get("result") == "broken" and row.get("program") == program(agent) else None
-    return what if what in BROKEN else None
+    return found_broken((self_checks(p) if checks is None else checks).get(agent), agent)
 
 
 def unsafe_to_read(p, cfg: dict, agent: str) -> str | None:
-    """Why this agent may get no read-only work: its self-check could write a file in it; None: nothing known."""
+    """Why this agent may get no read-only work: its self-check could write a file in it; None: nothing known. Also with
+    routing.self_check off, when somebody ran the check by hand."""
     from ..config import provider_of
     pv = provider_of(cfg, agent)
     cli = pv.get("agent", "claude") if pv else agent
-    return broken_line(cli, "readonly") if broken(p, cfg, cli) == "readonly" else None
+    return broken_line(cli, "readonly") if found_broken(self_checks(p).get(cli), cli) == "readonly" else None
 
 
 def broken_line(agent: str, what: str) -> str:
@@ -404,5 +414,5 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
         p = paths()
         states = readiness(p, cfg, [a.name for a in out])
         out.sort(key=lambda a: not states[a.name]["installed"] or states[a.name]["logged_in"] is False
-                 or bool(states[a.name]["broken"]))
+                 or bool(states[a.name].get("broken")))
     return [a.name for a in out]
