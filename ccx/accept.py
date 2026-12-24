@@ -1369,7 +1369,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             if kept:
                 row["warning"] += (f"; still with this merge in it, made on top of it: {_few(kept)} "
                                    "(这些分支是在合并之后建的，里面还有这一块)")
-        brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:]} if chk else None
+        brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:],
+                 **({"login_hint": chk["login_hint"]} if chk.get("login_hint") else {})} if chk else None
         # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
         # whose tail keeps only how many
         logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})} if chk else None

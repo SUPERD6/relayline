@@ -2217,7 +2217,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   does nothing, since nothing is withheld then beyond what was before). A provider run, and Claude
   under a provider lead, never get a Claude or OpenAI login or address this way. A task or an MCP server inside a
   sub-agent that needs another vendor's key (say, tests that call OpenAI from a Claude sub-agent) needs it here; such
-  tests may otherwise skip silently inside the sub-agent while ccx's own `--check` sees your full environment.
+  tests may otherwise skip silently.
+- The acceptance command (`--check`) gets no AI login at all, the sub-agent's own neither: it runs code the sub-agent
+  wrote. Addresses, `GH_TOKEN` and everything else not on the list stay. When a check fails and its output is about a
+  login, the end of the output says which variables ccx had taken out, so that it is not taken for a fault in the code, and
+  the receipt (`check.login_hint`) says how to pass one; the check's record names them (`env_withheld`). A check that really calls an AI service needs its
+  variable in `security.env_pass`; one that skips its tests without a key now skips them here too. Checked on made-up
+  keys only.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
   `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
   provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile

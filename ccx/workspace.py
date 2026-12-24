@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import holds, ledger, printed
+from . import childenv, holds, ledger, printed
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, load_config, worktree_location
 from .newname import rename_new
@@ -836,7 +836,13 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     check_env = without_launcher_vars(os.environ if env is None else env)
     from .plan_check import env_for
     check_env = env_for(log_dir, check_env, cmd)   # a plan's file checks: git's path, where changes count from
-    cfg = load_config() if os.name == "nt" else {}
+    try:
+        cfg = load_config()
+    except (OSError, ValueError):                  # settings that cannot be read: what ships, and no login gets through
+        if os.name == "nt":
+            raise
+        cfg = {}
+    check_env, withheld = childenv.for_check(check_env, cfg)
     no_cwd_exe = os.name == "nt" and check_no_cwd_exe(cfg)
     if no_cwd_exe:
         check_env = _no_cwd_exe_env(check_env)
@@ -860,6 +866,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
     stopped = None
+    hint = pass_it = ""
     tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
                                     # the Linux /proc look (#959) could not be used; on Linux also what is still
                                     # running after a timeout or stop
@@ -882,6 +889,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     hint = (f"ccx: {', '.join(planted.skip[:3])} came in during the run and is named like a program on "
                             f"PATH: the check ran the one on PATH. If it is meant to run the new file, write "
                             f".\\{planted.skip[0]} in --check")
+                if hint:
+                    stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
+            if code != 0:
+                hint, pass_it = childenv.check_hint(withheld, stdout + stderr, cfg)
                 if hint:
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
             tail = (stdout + stderr)[-tail_chars:]
@@ -929,6 +940,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     if check_env.get("CCX_CHECK_ARTIFACTS") and not stopped:
         from .check_artifacts import save
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)
+    if withheld and out["passed"] is False:
+        out["env_withheld"] = withheld      # names only
+        if pass_it:
+            out["login_hint"] = f"{hint}; {pass_it}"
     if ran != cmd:
         out["ran"] = ran
     if not broken and not (stopped and not stopped.started):
