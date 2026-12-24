@@ -3,6 +3,7 @@
 function."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .gitpaths import worktree_repo
@@ -25,3 +26,13 @@ def project_root(cwd: str | None) -> Path | None:
         if (d / ".ccx" / "context.md").exists() or (d / ".ccx" / "queue").is_dir() or (d / ".git").exists():
             return d
     return c
+
+
+def queue_piece(record: dict) -> tuple[str, str] | None:
+    """(` --cwd ...` for `ccx q`, the piece's id) of a run a queue started. An id is good in its own folder only; of
+    a run in a worktree that folder is not known (it may be a subfolder): then the first is ""."""
+    label = str(record.get("label") or "")
+    if not (label.startswith("q:") and str(record.get("parent_run") or "").startswith("q-")):
+        return None
+    root = "" if worktree_repo(record.get("cwd")) else str(record.get("cwd") or "")
+    return (f' --cwd "{root}"' if re.search(r"[^\w./:~-]", root) else f" --cwd {root}" if root else ""), label[2:]
