@@ -12,7 +12,8 @@ SECRET = "sk-ant-api03-" + "a" * 40
 STARTS = '''import json, os, sys, time
 if "exec" in sys.argv:
     print(json.dumps({{"type": "thread.started", "thread_id": "0199a213-0000-7000-8000-00000000abcd"}}), flush=True)
-    item = {{"type": "command_execution", "id": "c1", "command": "sleep 12.019 --key {secret}"}}
+    print(json.dumps({{"type": "item.started", "item": {{"type": "tool_call", "id": "c0", "tool": "exec"}}}}), flush=True)
+    item = {{"type": "command_execution", "id": "c1", "command": "/bin/bash -lc 'sleep 12.019 --key {secret}'"}}
     print(json.dumps({{"type": "item.started", "item": item}}), flush=True)
     open({seen!r} + "-1", "w").close()
     end = time.monotonic() + 100
@@ -70,11 +71,42 @@ class TestDoing(unittest.TestCase):
         self.assertEqual(self.doing(self.cmd("sleep 9"), state="finished"), "")
         self.assertEqual(self.doing(self.cmd("sleep 9"), current=None), "")
 
-    def test_several_at_once_and_one_that_never_ended(self):
+    def test_several_at_once(self):
         other = [self.cmd("ls", "c2"), self.cmd("ls", "c2", "completed")]
         self.assertEqual(self.doing(self.cmd("sleep 9"), *other), "running sleep 9")
-        spoke = {"type": "item.completed", "item": {"type": "agent_message", "text": "next"}}
-        self.assertEqual(self.doing(self.cmd("sleep 9"), spoke, *other), "ran ls")
+        self.assertEqual(self.doing(self.cmd("sleep 9"), other[0]), "running ls")
+
+    def test_a_command_that_codex_starts_from_a_script(self):
+        """What codex-cli 0.180.0 printed with gpt-6.3-astra's tools and a made-up model (2026-12-24): its one tool `exec`
+        runs a script, the script the command. The answer comes after a second, the command goes on, and so does the turn."""
+        def tool(ident, kind, name="exec"):
+            return {"type": f"item.{kind}", "item": {"id": ident, "type": "tool_call", "tool": name}}
+
+        def sh(text, ident, kind="started"):
+            return self.cmd(f"/bin/bash -lc '{text}'", ident, kind)
+        log = [{"type": "turn.started"}, tool("item_0", "started")]
+
+        def then(*more):
+            log.extend(more)
+            return self.doing(*log)
+        self.assertEqual(then(), "")
+        self.assertEqual(then(sh("sleep 7; echo hi", "item_1")), "running sleep 7; echo hi")
+        self.assertEqual(then(tool("item_0", "completed")), "running sleep 7; echo hi")
+        says = {"type": "item.completed", "item": {"id": "item_2", "type": "agent_message", "text": "I wait"}}
+        self.assertEqual(then(says, tool("item_3", "started"), sh("sleep 2; ls", "item_4")), "running sleep 2; ls")
+        self.assertEqual(then(sh("sleep 2; ls", "item_4", "completed"), tool("item_3", "completed")), "running sleep 7; echo hi")
+        self.assertEqual(then(tool("item_5", "completed", "wait")), "running sleep 7; echo hi")
+        self.assertEqual(then(sh("sleep 7; echo hi", "item_1", "completed")), "ran sleep 7; echo hi")
+        change = {"id": "item_6", "type": "file_change", "changes": [{"path": "/w/x.txt", "kind": "add"}]}
+        self.assertEqual(then({"type": "item.started", "item": change}), "changed /w/x.txt")
+
+    def test_the_shell_in_front_is_left_out(self):
+        for text, shown in ((r"'C:\Program Files\PowerShell\7\pwsh.exe' -Command 'Get-Content a.txt'", "Get-Content a.txt"),
+                            (r'"C:\\WINDOWS\\System32\\powershell.exe" -NoProfile -Command ls', "ls"),
+                            ("bash build.sh -c x", "bash build.sh -c x"), ("bash -lc", "bash -lc"), ("/bin/bash -lc ''", "/bin/bash -lc ''"),
+                            (r"pwsh -Command C:\tmp\a.ps1", r"pwsh -Command C:\tmp\a.ps1"), ("echo 'open", "echo 'open"),
+                            ("git commit -c x", "git commit -c x"), ("bash -c 'make \"$1\"' x y", "bash -c 'make \"$1\"' x y")):
+            self.assertEqual(self.doing(self.cmd(text)), f"running {shown}", text)
 
     def test_it_can_be_printed_anywhere_and_holds_no_secret(self):
         out = self.doing(self.cmd("echo \ud800 \x1b]0;x\x07\u202e --password hunter22 && mysql -uroot -phunter22"))
@@ -83,23 +115,32 @@ class TestDoing(unittest.TestCase):
         out.encode("utf-8")
         self.assertLessEqual(len(self.doing(self.cmd("x" * 500))), 90)
 
+    def test_the_session_that_does_not_know_it_yet_is_not_asked(self):
+        """The session file of the same moment: it has the script, and no word of a command that began."""
+        import os
+        from tempfile import TemporaryDirectory
+        from unittest import mock
+        sid = "01a2a55d-5b47-7142-b278-0686de1cf95b"
+        script = {"timestamp": "2026-12-24T00:04:31.117Z", "type": "response_item", "payload": {
+            "type": "custom_tool_call", "call_id": "call_1", "name": "exec", "input": 'text(await tools.exec_command({cmd: "sleep 9"}))'}}
+        with TemporaryDirectory() as home, mock.patch.dict(os.environ, {"CODEX_HOME": home, "CODEX_SQLITE_HOME": home}):
+            day = Path(home) / "sessions" / "2026" / "12" / "24"
+            day.mkdir(parents=True)
+            (day / f"rollout-2026-12-24T00-04-31-{sid}.jsonl").write_text(json.dumps(script) + "\n", encoding="utf-8")
+            self.assertEqual(self.doing(self.cmd("sleep 9"), to="codex", session_id=sid, ts="2026-12-24T00:04:30Z"), "running sleep 9")
 
-    def test_a_command_that_goes_on_after_its_call_was_answered(self):
-        """Codex answers a long command early and asks about it later: shapes as in tests/test_runs_on.py."""
-        from test_runs_on import OVER, RUNS, ran
-        spoke = {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"text": "waiting"}]}}
-        begun = [*ran(RUNS), spoke]
-        asks = ran(RUNS, 2, "write_stdin", {"session_id": 89678, "chars": ""})
-        ends = ran(OVER, 3, "write_stdin", {"session_id": 89678, "chars": ""})
-        self.assertEqual(self.doing(*ran(RUNS)), "running make test")
-        self.assertEqual(self.doing(*begun), "running make test")
-        self.assertEqual(self.doing(*begun, *asks), "running make test")
-        self.assertEqual(self.doing(*begun, *asks, *ends), "ran make test")
-        self.assertEqual(self.doing(*ran(OVER)), "ran make test")
-        from ccx.reqstats import activity_event
-        tools = {}
-        rows = [e for x in (*begun, *asks, *ends) for e in activity_event(x, tools) if e["kind"] == "command"]
-        self.assertEqual([(e["phase"], e["exit_code"]) for e in rows], [("started", None), ("updated", None), ("completed", 0)])
+    def test_claude(self):
+        def said(kind, **block):
+            return {"type": kind, "message": {"content": [block]}}
+        begun = said("assistant", type="tool_use", name="Bash", id="t1", input={"command": "make test"})
+        self.assertEqual(self.doing(begun), "running make test")
+        self.assertEqual(self.doing(begun, said("user", type="tool_result", tool_use_id="t1", content="ok")), "ran make test")
+        self.assertEqual(self.doing(said("assistant", type="tool_use", name="Read", id="t2", input={"file_path": "/w/a.py"})), "read /w/a.py")
+
+    def test_a_log_that_makes_no_sense(self):
+        for kind in ("started", "completed"):
+            self.doing(self.cmd("ls", ["a"], kind))
+            self.doing(self.cmd({"x": 1}, None, kind), [], 3, {"type": "item.started", "item": 3})
 
     def test_a_list_of_things_to_do_is_no_change(self):
         use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "TodoWrite", "id": "t", "input": {"todos": []}}]}}

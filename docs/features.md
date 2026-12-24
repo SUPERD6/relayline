@@ -186,9 +186,9 @@ Run `ccx now` inside a project for a short, read-only card. It puts questions fo
 running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
-one per tool whose session list could not be read in full. A running job's line ends with the last thing its AI was
-seen to do (`running pytest -q`, `read a.py`; secrets masked), as `ccx show <id>` says in `doing`: read from its log each
-time, and left out where the log does not show it and while ccx checks or reviews the work (#1835). A checkpoint task whose last progress entry
+one per tool whose session list could not be read in full. A running job's line ends with the command its AI
+still runs, else the last thing it was seen to do (`running pytest -q`, `read a.py`; secrets masked), as `ccx show <id>` says in `doing`: read from what its program
+prints, and left out where that does not show it and while ccx checks or reviews the work (#1835). A checkpoint task whose last progress entry
 (`progress.jsonl`, else the plan's save time) is more than ten minutes older than runs or PRs updated since says
 "N runs or PRs updated since its last entry: may be out of date" (JSON: `later`). They need not be about the same
 task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
