@@ -50,6 +50,10 @@ TABLE = {
     ("autonomy", "set"): (lambda a: "write", True),
     ("q", "accept"): (lambda a: not a.dry_run and "merge", lambda a: a.into_protected),
     ("q", "budget"): (lambda a: not a.lower_only and "cap", lambda a: _raises(a)),
+    ("q", "run"): (lambda a: a.max_usd is not None and "cap", lambda a: _lifts(a)),         # the piece keeps the amount
+    ("q", "resume"): (lambda a: a.max_usd is not None and "cap", lambda a: _lifts(a)),
+    ("resume", None): (lambda a: (a.max_usd, a.max_tokens) != (None, None) and "cap", lambda a: _lifts(a)),
+    ("run", None): (lambda a: a.after and (a.max_usd, a.max_tokens) != (None, None) and "cap", lambda a: _lifts(a)),
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
@@ -73,6 +77,26 @@ def _raises(a) -> bool:
     except (OSError, ValueError):
         return True                                         # what is there cannot be read: rather say it once too often
     return now is not None and not a.usd <= now
+
+
+def _lifts(a) -> bool:
+    """Is a cap typed here (0: none) above the one its piece or job has now?"""
+    from . import jobcost, ledger, queue, queuerules
+    from .config import load_config, paths
+    try:
+        p = paths()
+        usual = {"max_usd_cap": jobcost.from_settings(load_config(p))}
+        if a.cmd == "q":
+            items = queue.load(queuerules.root_of(a))["items"]
+            one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
+            have = [{"max_usd_cap": it["max_usd"]} if it.get("max_usd") is not None else usual
+                    for it in ([one] if one else [x for x in items.values() if x["status"] not in queue.TERMINAL])]
+        else:
+            have = [usual | ledger.read_record(p.runs / (a.after if a.cmd == "run" else a.run_id) / "run.json")]
+        return any(row.get(f"{k}_cap") and not 0 < new <= row[f"{k}_cap"] for k in jobcost.CAPS for row in have
+                   if (new := getattr(a, k, None)) is not None)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return True                                         # as above; also a pipeline (w-...), which has no such record
 
 
 def asked(a) -> tuple[str, bool] | None:

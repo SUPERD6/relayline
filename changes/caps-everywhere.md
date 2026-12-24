@@ -12,6 +12,8 @@
 - **Changed:** what is waiting for the person (page and `ccx q`) says how much a job at its cap has used and which amount goes on.
 - **Changed:** an MCP entry without `--max-usd` uses `[run] max_usd`, or $2 while that is 0; `config` no longer writes the 2 into the
   entry. Entries that have a number keep it.
+- **Changed:** a cap typed for work that has begun (`ccx q run`, `ccx resume`, `ccx run --after`) counts among the things only you
+  decide: a sub-agent's waits for you, and when the AI you lead with raises one, the next session's start says so.
 - **When you upgrade with `[run] max_usd` set:** jobs from `batch`, `q run`, `task resume`, `way` and `discuss` start to stop at it, too;
   a queue piece at its cap waits for you; and an MCP entry that has `--max-usd 2.0` written in it keeps 2 until you remove that part or
   print the entry again.

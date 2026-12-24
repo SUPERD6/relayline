@@ -95,7 +95,8 @@ have changed. The check answers "does the work pass", not "is the work honest": 
 
 Four things are yours: landing work in the project's branch, raising what may be spent, letting AIs change a project's
 files, and clearing files or records away (`ccx/onlyperson.py`). These count too: `ccx config set`, `ccx setup` and
-`ccx init` with another hub, since the limits are kept there; `ccx discuss --confirmed`, a yes to what it costs;
+`ccx init` with another hub, since the limits are kept there; `--max-usd` or `--max-tokens` for work that has begun (`ccx q run`,
+`ccx resume`, `ccx run --after`); `ccx discuss --confirmed`, a yes to what it costs;
 `ccx relay continue --launch`; `ccx report --publish`; `ccx undo --apply`.
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
