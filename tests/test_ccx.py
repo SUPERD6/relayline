@@ -581,6 +581,25 @@ class TestSync(Env):
         uninstall(p, apply=True)
         self.assertEqual(ct.read_text(encoding="utf-8").split(), (own + added).split())
 
+    def test_a_hand_edit_inside_ccx_s_own_hooks_is_replaced_and_leaves_no_half_table(self):
+        """A line of ccx's hook commented out, or a second command in it: nothing of that may end up in another table."""
+        from ccx.sync import uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        own = '[features]\nweb_search = true\n'
+        ct.write_text(own, encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        second = '[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "echo mine"\n'
+        for edited in (clean.replace("statusMessage", "# statusMessage"), clean.replace("# <<<", second + "# <<<"),
+                       clean.replace("[[hooks.UserPromptSubmit]]", "\n  [[hooks.UserPromptSubmit]]  # each turn")):
+            self.assertNotEqual(edited, clean)
+            ct.write_text(edited, encoding="utf-8")
+            sync_all(p, apply=True, parts=["hooks"])
+            self.assertEqual(ct.read_text(encoding="utf-8"), clean)
+            ct.write_text(edited, encoding="utf-8")
+            uninstall(p, apply=True)
+            self.assertEqual(ct.read_text(encoding="utf-8").strip(), own.strip())
+
     def test_a_hook_block_that_lost_its_end_is_one_block_again(self):
         """`codex mcp remove` takes the comments above the table along: for a table right below ccx's block, its end."""
         from ccx.sync import TOML_END, uninstall

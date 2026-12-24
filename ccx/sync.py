@@ -120,10 +120,10 @@ def codex_hook_needs_call_operator(config_text: str) -> bool:
     return bool(m) and bool(re.search(r"^command = '\"", m.group(1), re.M))
 
 
-# One of ccx's two hooks in config.toml, both tables, known by the command it runs.
-_OWN_HOOK = re.compile(r"""^\[\[hooks\.(SessionStart|UserPromptSubmit)\]\]\n (?:(?!\[).*\n)*
-                           \[\[hooks\.\1\.hooks\]\]\n (?:(?!\[|command\b).*\n)*
-                           command\ =\ .*\ (?:mem\ delta|turn\ --as\ codex)\b.*\n (?:(?!\[|\#).*\n)*""", re.M | re.X)
+# A hook in config.toml for one of ccx's two events, with all its tables; ccx's own is known by the command it runs.
+_CODEX_HOOK = re.compile(r"^[ \t]*\[\[hooks\.(SessionStart|UserPromptSubmit)\]\].*\n(?:(?![ \t]*\[).*\n)*"
+                         r"(?:[ \t]*\[\[hooks\.\1\.hooks\]\].*\n(?:(?![ \t]*\[).*\n)*)+", re.M)
+_CCX_COMMAND = re.compile(r"^[ \t]*command\b.* (?:mem delta|turn --as codex)\b", re.M)
 
 
 def _not_ours(block: str) -> str:
@@ -132,7 +132,15 @@ def _not_ours(block: str) -> str:
     two hooks when the person has such a hook of their own (`codex mcp add`, codex-cli 0.180.0, #1907).
     Callers put it above the block: `codex mcp remove` takes the comments above a table along, so a table right below the
     block would take the end comment with it."""
-    lines = _OWN_HOOK.sub("", block + "\n").split("\n")
+    def kept(m: re.Match) -> str:
+        if not _CCX_COMMAND.search(m[0]):
+            return m[0]
+        lines = m[0].splitlines(keepends=True)
+        n = len(lines)                                       # but the comments above the next table are that table's
+        while not lines[n - 1].strip() or lines[n - 1].lstrip().startswith("#"):
+            n -= 1
+        return "".join(lines[n:])
+    lines = _CODEX_HOOK.sub(kept, block + "\n").split("\n")
     return "\n".join(x for x in lines if x not in (TOML_BEGIN, TOML_END)).strip("\n")
 
 
