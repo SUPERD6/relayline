@@ -6,12 +6,13 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import cli, ledger, now, projects, queue as wq, queuecopy, waitcount, waiting
+from ccx import cli, ledger, now, projects, queue as wq, queuecopy, waitcount, waiting, workbench
 from ccx.config import paths
 from test_ccx import Env
 
@@ -1427,6 +1428,7 @@ def test_what_is_shown_is_what_there_would_be(begun):
     ({"deps": None}, "deps"), ({"title": 5}, "title"), ({"brief": None}, "brief"), ({"depth": "0"}, "depth"),
     ({"depth": True}, "depth"), ({"deps": ["q7"]}, "q7"), ({"parent": "q2"}, "q2"), ({"status": "odd"}, "status"),
     ({"files": [1]}, "files"), ({"questions": ["x"]}, "questions"), ({"budget_usd": "5"}, "budget_usd"),
+    ({"budget_usd": -5}, "budget_usd"), ({"cost_usd": -0.5}, "cost_usd"),
     ({"check": 5}, "check"), ({"deps": ["q2"]}, "added after it"),
     ({"questions": [{"id": "q2.1", "question": "?"}]}, "questions"),
     ({"questions": [{"id": "q2.1", "question": "?", "options": [], "answer": 5}]}, "questions"),
@@ -1631,6 +1633,36 @@ def test_a_queue_nobody_can_read_is_counted_once(begun):
     f.mkdir()
     assert waiting.asks(paths()) == waiting.asks(paths(), begun) == ([], 1)
     assert waiting.asks(paths(), None, (), {f}) == waiting.asks(paths(), begun, (), {f}) == ([], 0)
+
+
+def test_a_queue_a_page_read_the_last_time_only_is_still_counted(begun):
+    f, run = queuecopy.file_for(paths(), begun), paths().runs / "r1"
+    f.rename(f.with_name("kept"))
+    f.mkdir()
+    run.mkdir(parents=True)
+    ledger.write_record(run, {"run_id": "r1", "cwd": str(begun), "to": "codex", "mode": "read", "state": "finished",
+                              "ts": time.time(), "ok": True, "result": {"status": "done"}, "attempts": []})
+    desk = workbench.Desk(paths(), None, 7)
+    assert desk.snapshot()["incomplete"] == 1 and f in desk.reader.shut
+    os.utime(run / "run.json", (1, 1))                                         # the page looks no longer at its folder
+    assert desk.snapshot()["incomplete"] == 1 == workbench.Desk(paths(), None, 7).snapshot()["incomplete"]
+
+
+def test_a_copy_of_the_wrong_form_hides_no_other(begun, monkeypatch):
+    put(begun, FORGED[1])
+    other = begun.parent / "other"
+    other.mkdir()
+    wq.add(other, "One", "b")
+    put(other, FORGED[1])
+    real = queuecopy.look
+
+    def look(p, root, *a, **k):
+        if root == other:
+            raise TypeError("a number where a list goes")
+        return real(p, root, *a, **k)
+    monkeypatch.setattr(queuecopy, "look", look)
+    rows, bad = waiting.asks(paths())
+    assert [x["root"] for x in rows] == [begun] and bad == 1
 
 
 def test_a_queue_that_may_be_of_a_moved_folder_is_told_there(begun, tmp_path):
