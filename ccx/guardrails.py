@@ -454,7 +454,8 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         at_work = recover.may_be_at_work(rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
-                     "resumed_from": rec.get("resumed_from"), "settled": bool(rec.get("verdict") or rec.get("dismissed"))})
+                     "resumed_from": rec["resumed_from"] if isinstance(rec.get("resumed_from"), str) else None,
+                     "settled": bool(rec.get("verdict") or rec.get("dismissed"))})
         total_runs += 1
         total_bytes += _dir_size(d)
         if state == "running" or at_work:       # at work with a closed record: a sub-agent its ccx left behind
@@ -499,7 +500,10 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     git_exe = "git"
     try:
         git_exe = runners.git_exe(cwd) or "git"
-        env = {**runners.real_objects(), "GIT_OPTIONAL_LOCKS": "0"}
+        # Without what names another repository or folder (git sets it for a hook): with GIT_WORK_TREE there, git answers
+        # for that folder whatever -C says, and a worktree with work in it looks clean.
+        env = {**runners.real_objects({k: v for k, v in os.environ.items() if k not in workspace._REPO_VARS}),
+               "GIT_OPTIONAL_LOCKS": "0"}
         return subprocess.run(
             [git_exe, "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
             stdin=subprocess.DEVNULL,
@@ -913,11 +917,11 @@ def prune_project(
 
 
 # ------------------------------------------------------------------ worktrees that are the person's to decide on
-def not_ccxs(root: Path, p: Paths, cwd: Path | None = None, leave: frozenset[Path] = frozenset()) -> list[dict]:
+def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = frozenset()) -> list[dict]:
     """The linked worktrees of this repository that ccx never clears from here, whatever is in them, because the branch or
     the place is not one it made, or the project is only a folder of the repository: {"path", "branch", "bytes", "state",
     "next" when git would remove it and nothing is lost}. `state`: `merged` (nothing in it that is not elsewhere),
-    `unfinished` (a run at work or cut off there needs it, or it is in `leave`), or a reason as in `kept`. Reads only."""
+    `unfinished` (something in `leave` lies in it), or a reason as in `kept`. Reads only."""
     root = workspace.canonical(root)
     top = root if (root / ".git").exists() else _top(root)
     listed = _git(top, "worktree", "list", "--porcelain") if top else None
@@ -930,27 +934,34 @@ def not_ccxs(root: Path, p: Paths, cwd: Path | None = None, leave: frozenset[Pat
         except (KeyError, OSError):
             continue
     # ccx's own, of this checkout and of any other: those are for `ccx project prune` there
-    ccxs = [workspace.canonical(d) for c, _ in items if top == root
+    # (`root` by itself: for a submodule git names its git folder as the first one)
+    ccxs = [workspace.canonical(d) for c in ([root, *(c for c, _ in items)] if top == root else ())
             for d in (c.parent / workspace.SIBLING_WORKTREE_DIR / c.name, c / ".ccx" / "worktrees")]
     found = []
     # The first one is the main checkout, also when the project is a linked worktree itself.
     for wt, item in items[1:]:
         branch = (item.get("branch") or "").removeprefix("refs/heads/")
         ours = any(_strictly_inside(wt, d) for d in ccxs) and (item.get("detached") or branch.startswith("ccx/"))
-        if not ours and wt != top and wt.is_dir():
+        if not ours and wt != top and os.path.lexists(wt):
             found.append((wt, branch, item))
     if not found:
         return []
-    base, needed = _base_ref(top), {*leave, *_needed_by_runs(p)}
+    base = _base_ref(top)
 
     def look(one: tuple[Path, str, dict]) -> dict:
         wt, branch, item = one
         state = ("current_working_directory" if cwd and _same_or_inside(workspace.canonical(cwd), wt)
-                 else "locked" if item.get("locked") else _work_in(top, wt, base))
-        if state == "merged" and any(_same_or_inside(x, wt) for x in needed):
+                 else "locked" if item.get("locked")
+                 else "has_nested_worktree" if any(_strictly_inside(other, wt) for other, _ in items)
+                 else _work_in(top, wt, base))
+        if state == "merged" and any(_same_or_inside(x, wt) for x in leave):
             state = "unfinished"
         at, there = as_typed(top), as_typed(wt)
-        return {"path": str(wt), "branch": branch, "bytes": _dir_size(wt), "state": state,
+        try:
+            size = _dir_size(wt)
+        except OSError:                 # a folder this user may not look into
+            size = 0
+        return {"path": str(wt), "branch": branch, "bytes": size, "state": state,
                 **({"next": f"git -C {at} worktree remove {there}"} if state == "merged" and at and there else {})}
     with ThreadPoolExecutor(max_workers=8) as pool:         # git is asked five times for each
         out = list(pool.map(look, found))
@@ -962,29 +973,38 @@ def _top(folder: Path) -> Path | None:
     return workspace.canonical(Path(r.stdout.strip())) if r.returncode == 0 and r.stdout.strip() else None
 
 
-def _needed_by_runs(p: Paths) -> list[Path]:
-    """Where the runs of any project work, and where those worked that were cut off and nobody went on with or set aside."""
-    open_, gone_on = {}, set()
+def checkouts(root: Path) -> list[Path]:
+    """The main checkout of the repository `root` is in and all linked worktrees; [] without git or an answer."""
+    root = workspace.canonical(root)
+    top = root if (root / ".git").exists() else _top(root)
+    listed = _git(top, "worktree", "list", "--porcelain") if top else None
+    if listed is None or listed.returncode != 0:
+        return []
+    out = [top]
+    for item in _parse_worktrees(listed.stdout):
+        try:
+            out.append(workspace.canonical(Path(item["path"])))
+        except (KeyError, OSError):
+            continue
+    return list(dict.fromkeys(out))
+
+
+def runs_places(p: Paths) -> tuple[list[Path], list[Path]]:
+    """Over the runs of all projects: (where they worked; where one is at work, or was cut off and nobody went on with it
+    or set it aside)."""
+    seen, gone_on = [], set()
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         try:
             rec = ledger.read_record(d / "run.json")
-        except (OSError, ValueError, RecursionError):
+            cwd = workspace.canonical(Path(rec["cwd"]))
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
-        if not isinstance(rec, dict):
-            continue
-        gone_on.add(rec.get("resumed_from"))
+        if isinstance(rec.get("resumed_from"), str):
+            gone_on.add(rec["resumed_from"])
         cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
-        at_work = recover.may_be_at_work(rec, d)
-        if isinstance(rec.get("cwd"), str) and rec["cwd"] and (cut_off or at_work):
-            open_[d.name] = (rec["cwd"], at_work)
-    out = []
-    for rid, (cwd, at_work) in open_.items():
-        if at_work or rid not in gone_on:
-            try:
-                out.append(workspace.canonical(Path(cwd)))
-            except (OSError, ValueError):
-                continue
-    return out
+        seen.append((d.name, cwd, cut_off, recover.may_be_at_work(rec, d)))
+    return ([cwd for _, cwd, _, _ in seen],
+            [cwd for rid, cwd, cut_off, at_work in seen if at_work or (cut_off and rid not in gone_on)])
 
 
 def as_typed(path: Path | str) -> str | None:

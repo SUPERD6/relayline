@@ -659,8 +659,8 @@ def test_on_windows_no_command_is_better_than_one_for_another_folder(proj, monke
 
 
 # ------------------------------------------------------------------ what lies in a worktree, and who needs it
-def theirs(root, p, **kw) -> dict:
-    return {Path(w["path"]).name: (w["state"], "next" in w) for w in guardrails.not_ccxs(root, p, **kw)}
+def theirs(root, p) -> dict:
+    return {Path(w["path"]).name: (w["state"], "next" in w) for w in guardrails.not_ccxs(root, leave=closing.needed(root, p)[0])}
 
 
 def test_a_worktree_a_run_needs_gets_no_command(proj):
@@ -676,7 +676,7 @@ def test_a_worktree_a_run_needs_gets_no_command(proj):
     queue.update(root, it["id"], status="done", worktree=str(root.parent / "piece"), branch="piece")
     want = {"free": ("merged", True), "busy": ("unfinished", False), "cut": ("unfinished", False), "over": ("merged", True),
             "went-on": ("merged", True), "piece": ("unfinished", False)}
-    assert theirs(root, p, leave=closing.needed(root, p)) == want
+    assert theirs(root, p) == want
     r = cli(p, "project", "prune", "--cwd", str(root))
     assert {Path(w["path"]).name: (w["state"], "next" in w) for w in json.loads(r.stdout)["worktrees_you_decide"]["list"]} == want
 
@@ -734,3 +734,46 @@ def test_without_worktrees_git_is_not_asked_about_each(proj):
     git(root, "worktree", "add", "-q", "-b", "mine", str(root.parent / "mine"))
     with mock.patch.object(guardrails, "_work_in", side_effect=AssertionError("asked")):
         assert "worktrees_you_decide" not in closing.preview(root, p, worktrees=False)
+
+
+def test_an_odd_record_of_any_project_stops_nothing(proj):
+    root, p = proj
+    git(root, "worktree", "add", "-q", "-b", "mine", str(root.parent / "mine"))
+    record(p, root, "r-1", resumed_from=["r-0"])
+    record(p, root.parent, "r-2", resumed_from={"a": 1})
+    record(p, 5, "r-3")
+    (p.runs / "r-3" / "run.json").write_text('{"run_id": "r-3", "cwd": 5}', encoding="utf-8")
+    assert theirs(root, p) == {"mine": ("merged", True)} and closing.close(root, p)["mode"] == "applied"
+
+
+def test_one_inside_another_gets_no_command_for_the_outer(proj):
+    root, p = proj
+    mine = root.parent / "mine"
+    git(root, "worktree", "add", "-q", "-b", "mine", str(mine))
+    git(root, "worktree", "add", "-q", "-b", "inner", str(mine / "node_modules" / "inner"))
+    assert theirs(root, p) == {"mine": ("has_nested_worktree", False), "inner": ("merged", True)}
+
+
+@pytest.mark.parametrize("how", ["submodule", "separate"])
+def test_ccxs_own_are_known_where_the_git_folder_lies_elsewhere(proj, how):
+    root, p = proj
+    other = root.parent / "other"
+    subprocess.run(["git", "init", "-q", *(["--separate-git-dir", str(root.parent / "gd")] if how == "separate" else []), str(other)], check=True)
+    git(other, "commit", "-qm", "x", "--allow-empty")
+    if how == "submodule":
+        git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other), "part")
+        other = root / "part"
+    project.init(other)
+    wt = worktree(other, "r-1")
+    assert theirs(other, p) == {}
+    assert [w["path"] for w in guardrails.prune_project(other, p)["worktrees"]["candidates"]] == [str(wt)]
+
+
+def test_the_way_back_of_a_pack_names_the_project_when_typed_elsewhere(proj):
+    root, p = proj
+    report(root, "a.log")
+    r = subprocess.run([sys.executable, str(REPO / "ccx.py"), "project", "prune", "--apply", "--cwd", str(root)], cwd=root.parent,
+                       capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)}, timeout=60)
+    assert json.loads(r.stdout)["pack"]["bring_back"].endswith(f' --cwd "{root}"')
+    report(root, "b.log", days=0)
+    assert closing.close(root, p, cwd=root)["pack"]["bring_back"].endswith(".zip")

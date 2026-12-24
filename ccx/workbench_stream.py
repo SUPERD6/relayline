@@ -321,7 +321,7 @@ def _read_receipts_summary(root: Path) -> dict:
 
 def project_health(root: Path, p: Paths) -> dict:
     """Read-only dry-run snapshot of `#1500` storage guardrails and `#1499` handoff receipt status."""
-    pruned = guardrails.prune_project(root, p, apply=False, prune_worktrees=True, leave=closing.needed(root, p))
+    pruned = guardrails.prune_project(root, p, apply=False, prune_worktrees=True, leave=closing.needed(root, p)[0])
     h = pruned["handoffs"]
     r = pruned["reports"]
     runs = pruned["runs"]

@@ -1,12 +1,13 @@
 """No way of putting a project's old files away (`ccx project prune --apply`, `tidy.auto`, `ccx project close --apply`)
 removes a working folder with work nobody took over yet, with commits that are not pushed, or that another program made."""
+import json
 import os
 import subprocess
 import sys
 
 import pytest
 
-from ccx import closing, guardrails, queue
+from ccx import closing, guardrails, project, queue
 from test_guardrails_1500 import git
 from test_project_close import proj, record, worktree  # noqa: F401
 from test_tidy import REPO
@@ -15,14 +16,15 @@ from test_tidy_auto import ON
 WAYS = ("prune", "auto", "close")
 
 
-def put_away(root, p, way: str) -> None:
+def put_away(root, p, way: str, **env) -> dict:
     if way == "auto":
         assert guardrails.tidy_now(p, root, ON)["state"] == "done"
-        return
+        return {}
     words = ["prune", "--apply"] if way == "prune" else ["close", "--apply", "--anyway"]
     r = subprocess.run([sys.executable, str(REPO / "ccx.py"), "project", *words, "--cwd", str(root)], cwd=root,
-                       capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)}, timeout=120)
+                       capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub), **env}, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(r.stdout)
 
 
 def commit(wt, name: str) -> None:
@@ -38,11 +40,14 @@ def files(d) -> dict:
 @pytest.mark.parametrize("way", WAYS)
 def test_only_the_folder_nobody_needs_goes(proj, way):  # noqa: F811
     root, p = proj
-    stay = {n: worktree(root, n) for n in ("r-open", "r-commits", "r-piece", "r-cut")}
+    (root / ".git" / "info").mkdir(exist_ok=True)
+    (root / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    stay = {n: worktree(root, n) for n in ("r-open", "r-commits", "r-piece", "r-cut", "r-ignored")}
+    (stay["r-ignored"] / ".env").write_text("KEY=only here\n", encoding="utf-8")            # git does not even mention it
     done, taken = worktree(root, "r-done"), worktree(root, "r-taken")
     (stay["r-open"] / "new.py").write_text("work\n", encoding="utf-8")                      # finished, nobody took it over
     commit(stay["r-commits"], "committed.py")
-    for n in ("r-open", "r-commits", "r-piece", "r-done", "r-taken"):
+    for n in ("r-open", "r-commits", "r-piece", "r-ignored", "r-done", "r-taken"):
         record(p, root if n == "r-piece" else {**stay, "r-done": done, "r-taken": taken}[n], n)
     piece = queue.add(root, "paint", "blue")                    # a piece that is done, and nobody said yes to it
     queue.update(root, piece["id"], status="done", worktree=str(stay["r-piece"]), branch="ccx/r-piece", run="r-piece")
@@ -64,7 +69,7 @@ def test_only_the_folder_nobody_needs_goes(proj, way):  # noqa: F811
     if way == "close":
         said = closing.preview(root, p)
         assert {os.path.basename(w["path"]) for w in said["worktrees_you_decide"]["list"]} == {d.name for d in theirs.values()}
-        assert {"r-commits", "r-open", "r-cut", piece["id"]} <= {u["id"].removeprefix("ccx/") for u in said["unfinished"]}
+        assert {"r-commits", "r-open", "r-cut", "r-ignored", piece["id"]} <= {u["id"].removeprefix("ccx/") for u in said["unfinished"]}
 
 
 @pytest.mark.parametrize("way", WAYS)
@@ -92,3 +97,63 @@ def test_commits_that_are_not_pushed_keep_their_folder(proj, way, branch):  # no
     assert left["unfinished"] == [] and "next" in left["worktrees_you_decide"]["list"][0]
     assert closing.close(root, p)["worktrees_cleared"] == (2 if way == "auto" else 1) and not wt.exists()
 
+
+def piece(root, wt, state: str = "done") -> None:
+    it = queue.add(root, "paint", "blue")
+    queue.update(root, it["id"], status=state, worktree=str(wt), branch=f"ccx/{wt.name}", run=wt.name)
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_the_queue_of_every_project_in_the_repository_counts(proj, way):  # noqa: F811
+    """A project in a folder of the repository, and a lead at work in a worktree: their pieces have worktrees here too."""
+    root, p = proj
+    sub = root / "tools"
+    sub.mkdir()
+    project.init(sub)
+    git(root, "add", "-A", "-f", "tools")
+    git(root, "commit", "-qm", "tools")
+    of_sub, of_root, lead = worktree(root, "r-sub"), worktree(root, "r-root"), worktree(root, "r-lead")
+    of_lead, free = worktree(lead, "r-its"), worktree(root, "r-free")
+    piece(sub, of_sub)
+    piece(root, of_root)
+    piece(lead, of_lead)
+    for wt, cwd in ((of_sub, of_sub / "tools"), (of_root, of_root), (of_lead, of_lead), (free, free)):
+        record(p, cwd, wt.name)
+    listed = closing.preview(sub, p)["worktrees_you_decide"]["list"]
+    assert {os.path.basename(w["path"]): "next" in w for w in listed} == {
+        "r-sub": False, "r-root": False, "r-its": False, "r-lead": False, "r-free": True}    # r-lead: its queue is only there
+    put_away(root, p, way)
+    assert [d.exists() for d in (of_sub, of_root, of_lead, free)] == [True, True, True, False]
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+@pytest.mark.parametrize("line", ["[]", '{"ev": "add"}'])
+def test_a_queue_nobody_can_read_keeps_every_worktree(proj, way, line):  # noqa: F811
+    root, p = proj
+    wt = worktree(root, "r-1")
+    git(root, "worktree", "add", "-q", "-b", "mine", str(root.parent / "mine"))
+    piece(root, wt)
+    with open(queue.journal(root), "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    out = put_away(root, p, way)
+    assert wt.exists() and "cannot be read" in json.dumps(out)
+    assert [w["state"] for w in out["worktrees_you_decide"]["list"]] == ["unfinished"]
+    assert closing.preview(root, p)["groups"][3]["count"] == 0
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+@pytest.mark.parametrize("names", [("GIT_DIR", "GIT_WORK_TREE"), ("GIT_WORK_TREE",), ("GIT_DIR",), ("GIT_INDEX_FILE",)])
+def test_a_repository_named_in_the_environment_is_not_the_one_looked_at(proj, way, names):  # noqa: F811
+    root, p = proj
+    here = {"GIT_DIR": root / ".git", "GIT_WORK_TREE": root, "GIT_INDEX_FILE": root / ".git" / "index"}
+    git(root, "config", "core.excludesFile", str(root.parent / "ignore"))
+    (root.parent / "ignore").write_text(".env\n", encoding="utf-8")
+    a, b, c, mine = worktree(root, "r-1"), worktree(root, "r-2"), worktree(root, "r-3"), root.parent / "mine"
+    git(root, "worktree", "add", "-q", "-b", "mine", str(mine))
+    commit(a, "work.py")
+    for d in (b, mine):
+        (d / ".env").write_text("KEY=only here\n", encoding="utf-8")
+    (c / "new.py").write_text("work\n", encoding="utf-8")
+    out = put_away(root, p, way, **{n: str(here[n]) for n in names})
+    assert (a / "work.py").exists() and (b / ".env").exists() and (c / "new.py").exists()
+    assert [w["state"] for w in out["worktrees_you_decide"]["list"]] == ["ignored_files"]

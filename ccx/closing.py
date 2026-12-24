@@ -114,7 +114,7 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
     """(runs and pieces of the queue that are not finished; the worktrees, the runs whose conversation they need to be gone
     on with)."""
     out, needs, runs = [], [], set()
-    look = _command(root, cwd, "q ls")
+    look = command(root, cwd, "q ls")
     gone_on = {r["resumed_from"] for r in here}
     for r in here:
         if r["at_work"]:
@@ -128,28 +128,43 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
         needs.append(r["cwd"])
         runs.add(r["run_id"])
     try:
-        q = queue.judged(p, queue.load(root)) if queue.qdir(root).is_dir() else {"order": [], "items": {}}
-        unmerged = {u["id"] for u in queue.unmerged(q)}
+        pieces, places, theirs = _pieces(root, p)
     except (OSError, ValueError) as e:
         out.append({"kind": "queue", "id": "", "text": f"the queue cannot be read: {e}", "next": look})
-        q, unmerged = {"order": [], "items": {}}, set()
+        pieces, places, theirs = [], guardrails.checkouts(root), set()      # any of them may be needed
+    for i, kind, text in pieces:
+        out.append({"kind": kind, "id": i, "text": text,
+                    "next": look if kind == "decision" else f"{look}; or, when it does not matter any more: "
+                                                            + command(root, cwd, f"q done {i} --ok 0")})
+    return out, frozenset((*needs, *places)), runs | theirs
+
+
+def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path], set[str]]:
+    """What is not finished in the queue of the project at `root`: ([(id, kind, text)], worktrees it needs, its runs).
+    OSError or ValueError when it cannot be read."""
+    out, needs, runs = [], [], set()
+    if not queue.qdir(root).is_dir():
+        return out, needs, runs
+    try:
+        q = queue.judged(p, queue.load(root))
+        unmerged = {u["id"] for u in queue.unmerged(q)}
+    except (KeyError, TypeError, AttributeError) as e:          # an event of another shape (as `queue.items_or`)
+        raise ValueError(f"an entry in it has a form this ccx does not know ({type(e).__name__}: {e})") from e
     for i in q["order"]:
         it = q["items"][i]
         if ask := queue.open_question(it):
-            out.append({"kind": "decision", "id": i, "text": f"asks: {ask.get('text') or it.get('title')}", "next": look})
+            out.append((i, "decision", f"asks: {ask.get('text') or it.get('title')}"))
         elif it.get("verdict") is not False and (it.get("status") != "done" or it.get("rejected") or i in unmerged):
             state = f"is {it.get('status')}" if it.get("status") != "done" else (
                 "was rejected" if it.get("rejected") else "is done and not merged")
-            out.append({"kind": "queue", "id": i, "text": f"{it.get('title') or i}: {state}",
-                        "next": f"{look}; or, when it does not matter any more: "
-                                + _command(root, cwd, f"q done {i} --ok 0")})
+            out.append((i, "queue", f"{it.get('title') or i}: {state}"))
         else:
             continue
         if isinstance(it.get("worktree"), str):
             needs.append(workspace.canonical(Path(it["worktree"])))
         if isinstance(it.get("run"), str):
             runs.add(it["run"])
-    return out, frozenset(needs), runs
+    return out, needs, runs
 
 
 def _left_over(root: Path, cwd: Path | None, got: dict, theirs: list[dict]) -> list[dict]:
@@ -165,7 +180,7 @@ def _left_over(root: Path, cwd: Path | None, got: dict, theirs: list[dict]) -> l
         why = _WAITS.get(h["reason"]) or (f"waits for {', '.join(h['waits_for'])}" if h.get("waits_for") else
                                           "its reader has not answered" if h.get("handoff_id") else None)
         if why:
-            out.append({"kind": "handoff", "id": h["name"], "text": why, "next": _command(root, cwd, "handoff --show")})
+            out.append({"kind": "handoff", "id": h["name"], "text": why, "next": command(root, cwd, "handoff --show")})
     return out
 
 
@@ -247,8 +262,13 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     """(the list, the worktrees that must stay, the runs with conversations to archive, those with output to pack)."""
     here = _runs(root, p)
     unfinished, leave, going_on = _open_work(root, p, here, cwd)
+    if worktrees:
+        others, unread = needed(root, p)
+        leave |= others
+        unfinished += [{"kind": "queue", "id": x["path"], "text": f"{x['path']}: {x['error']}", "next": "ccx q ls, typed there"}
+                       for x in unread if x["path"] != str(workspace.canonical(root))]
     got = guardrails.prune_project(root, p, current_cwd=cwd, leave=leave, **_ALL)
-    theirs = guardrails.not_ccxs(root, p, cwd, leave) if worktrees else []      # (all stay then; looking takes a while)
+    theirs = guardrails.not_ccxs(root, cwd, leave) if worktrees else []      # (all stay then; looking takes a while)
     unfinished += _left_over(root, cwd, got, theirs)
     chats, mine = _chats(p, root, here, going_on)
     hs, rs, out = got["handoffs"]["candidates"], got["reports"]["candidates"], got["run_output"]["candidates"]
@@ -291,13 +311,13 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
         **({"reminders": r} if (r := _reminders(root)) else {}), **tidy.packs_of(root, _NAMED_MAX)})
     if errors := _errors(got):
         said.update(errors=errors[:_NAMED_MAX], errors_total=len(errors))
-    said["next"] = _busy(p, here) or _command(
+    said["next"] = _busy(p, here) or command(
         root, cwd, "project close --apply" + ("" if worktrees else " --no-worktrees") + (" --anyway" if unfinished else ""),
         "what is unfinished stays where it is" if unfinished else "")
     return said, leave, mine, [r["run_id"] for r in out]
 
 
-def _command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
+def command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
     """`ccx` with these words, as it is typed in `cwd` and meant for this project."""
     if cwd is not None and (at := project.find_root(cwd)) != root and (
             at is None or workspace.canonical(at) != workspace.canonical(root)):
@@ -308,9 +328,27 @@ def _command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
     return f"ccx {words}" + (f"  ({note})" if note else "")
 
 
-def needed(root: Path, p: Paths) -> frozenset[Path]:
-    """The worktrees that something unfinished in this project needs, whatever is in them."""
-    return _open_work(root, p, _runs(root, p))[1]
+def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict]]:
+    """(the worktrees of this repository that something unfinished needs, whatever is in them; the queues that could not
+    be read, when all worktrees count as needed). Asked are the runs of all projects and the queue of every project in this
+    repository: ccx puts the worktrees of a project in a folder of it, or in a worktree, beside those of the whole."""
+    trees, errors = guardrails.checkouts(root), []
+    worked, places = guardrails.runs_places(p)
+    folders, tops = {Path()}, set(trees)
+    for at in set(worked):
+        for tree in tops.intersection((at, *at.parents)):
+            folders |= {at.relative_to(tree), *at.relative_to(tree).parents}
+    for q in {workspace.canonical(root), *(tree / f for tree in trees for f in folders)}:
+        try:
+            places += _pieces(q, p)[1]
+        except (OSError, ValueError) as e:
+            errors.append({"path": str(q), "error": f"its queue cannot be read, so all worktrees stay: {e}"})
+            places += trees
+    return frozenset(places), errors
+
+
+def with_way_back(pack: dict, root: Path, cwd: Path | None) -> dict:
+    return {**pack, "bring_back": command(root, cwd, f"project prune --restore {pack['name']}")}
 
 
 def _errors(got: dict) -> list[dict]:
@@ -357,13 +395,13 @@ def _close(root: Path, p: Paths, anyway: bool, worktrees: bool, cwd: Path | None
     return {**{k: said[k] for k in ("schema", "project")}, "mode": "applied",
             "handoffs": len(done["handoffs"]["archived"]), "reports": len(done["reports"]["archived"]),
             "run_output": len(done["run_output"]["packed"]), "worktrees_cleared": len(done["worktrees"]["removed"]),
-            "chats": chats, **({"pack": done["pack"]} if "pack" in done else {}),
+            "chats": chats, **({"pack": with_way_back(done["pack"], root, cwd)} if "pack" in done else {}),
             **{k: said[k] for k in ("unfinished", "unfinished_total", "worktrees_you_decide", "reminders") if said.get(k)},
             **({"errors": errors[:_NAMED_MAX], "errors_total": len(errors)} if errors else {}),
             "archives": str(tidy.folder(root)),
             "note": "`ccx projects` no longer lists it (`--closed` does). ccx never deletes the packs: to be rid of them for "
                     "good, delete the archives folder yourself.",
-            "bring_back": _command(root, cwd, "project reopen")}
+            "bring_back": command(root, cwd, "project reopen")}
 
 
 def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:

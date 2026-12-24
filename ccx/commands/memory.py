@@ -862,7 +862,7 @@ def cmd_project(a) -> int:
                 raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
             _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
             return 0
-        leave = frozenset() if a.no_worktrees else closing.needed(root, paths())
+        leave, unread = (frozenset(), []) if a.no_worktrees else closing.needed(root, paths())
         out = guardrails.prune_project(
             root,
             paths(),
@@ -877,12 +877,15 @@ def cmd_project(a) -> int:
             current_cwd=Path.cwd(),
             leave=leave,
         )
+        out["worktrees"]["errors"] += unread
+        if "pack" in out:
+            out["pack"] = closing.with_way_back(out["pack"], root, Path.cwd())
         try:
             auto = {"on": guardrails.auto_on(load_config())}
         except (OSError, ValueError) as e:              # settings nobody can read: said, the list is there all the same
             auto = {"on": False, "error": str(e)}
         last = tidy.auto_last(root)
-        if theirs := [] if a.no_worktrees else guardrails.not_ccxs(root, paths(), Path.cwd(), leave):
+        if theirs := [] if a.no_worktrees else guardrails.not_ccxs(root, Path.cwd(), leave):
             out["worktrees_you_decide"] = guardrails.summed_up(theirs)
         _out({**out, "auto": {**auto, **({"last": last} if last else {})}})
     return 0

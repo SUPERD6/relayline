@@ -8,4 +8,6 @@
   no run needs.
 - `ccx project prune --apply` leaves a worktree that an unfinished run or piece of the queue needs, one whose commits are merged
   here and not pushed, and one with a submodule (git refused that one with an error).
+- `ccx project prune` looked at the main folder instead of each worktree when `GIT_WORK_TREE` was set in the environment, and with
+  `--apply` could remove a worktree with an ignored file that existed only there. Git is now asked without those variables.
 - Runs of a project inside another one no longer count as the outer project's in `ccx project prune`.
