@@ -104,25 +104,25 @@ def z_names(raw: bytes) -> list[str]:
 
 
 def _known(names: object) -> set[str]:
-    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `_unquote` can read
+    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `unquoted` can read
     as its real name, one it cannot (not UTF-8, #982) as it is, anything that is not a string left out. The one
     measure for every reader that sets a list from an undo record against a fresh listing."""
-    return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
+    return {unquoted(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
 
 
 def _readable(name: object) -> bool:
-    """A string that `_unquote` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
+    """A string that `unquoted` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
     a broken escape (both raise a ValueError)."""
     if not isinstance(name, str):
         return False
     try:
-        _unquote(name)
+        unquoted(name)
     except ValueError:
         return False
     return True
 
 
-def _unquote(name: str) -> str:
+def unquoted(name: str) -> str:
     """A path as `git ls-files` prints it (C-quoted when core.quotepath is on and the name is not ASCII) -> the real
     name. Unquoted names come back as they are. With core.quotepath=false git keeps the non-ASCII characters as they
     are inside the quotes (#1005): the inner text goes to UTF-8 bytes first, so only the backslash escapes are decoded

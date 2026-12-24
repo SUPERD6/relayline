@@ -70,7 +70,7 @@ class GoesOn(Env):
         self.windows, self.mains = Scheduler(), True
         for where, name, value in (
                 (alarm, "here", lambda: True), (alarm, "put", self.windows.put), (alarm, "there", self.windows.there),
-                (alarm, "drop", self.windows.drop), (standby, "HERE", True), (standby, "_trial_hub", lambda p: False),
+                (alarm, "drop", self.windows.drop), (standby, "HERE", True), (standby, "trial_hub", lambda p: False),
                 (awake, "on_mains", lambda: self.mains), (common, "detach", self.detach),
                 # up all the time, however lately the computer that runs this was started; `boots` says otherwise
                 (standby, "clock_base", lambda now=time.time(): now - 99 * HOUR), (standby, "_last_shutdown", lambda: 0.0)):
@@ -691,7 +691,7 @@ class GoesOn(Env):
         self.assertFalse(waitlist.left(self.p))
 
     def test_a_trial_hub_registers_nothing(self):
-        with mock.patch.object(standby, "_trial_hub", lambda p: True):
+        with mock.patch.object(standby, "trial_hub", lambda p: True):
             self.stopped()
         self.assertEqual(self.windows.puts, [])
 

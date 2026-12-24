@@ -60,7 +60,7 @@ def _dir(p) -> Path:
     return p.state / "wake"
 
 
-def _trial_hub(p) -> bool:
+def trial_hub(p) -> bool:
     """Whether this hub is a throwaway one: it lies in the system's temporary folder (viewdata.scratch_roots reads it
     the same way)."""
     try:
@@ -182,7 +182,7 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
     """Tell the lead that started background run `run_id` its one-line result. `lead` is the caller under any name
     (claude, deepseek on Claude Code, dsh, codex), `session` its conversation, `cwd` the folder it started the run
     in. The inbox is used whenever the run inherited one (only Claude Code exports it), whatever the caller is
-    called, unless the hub is a throwaway one (_trial_hub). Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
+    called, unless the hub is a throwaway one (trial_hub). Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
     its own `line` and the file for that `record`."""
     env = os.environ if env is None else env
     out: dict = {"ts": time.time()}
@@ -194,7 +194,7 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
         else:
             line = line or text(run_id, recap)
             via = []
-            if env.get(SOCK) and _trial_hub(p):
+            if env.get(SOCK) and trial_hub(p):
                 out["inbox"] = "not used: the hub is in the temporary folder"
             elif env.get(SOCK):
                 try:

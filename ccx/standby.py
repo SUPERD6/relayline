@@ -17,13 +17,13 @@ from pathlib import Path
 from . import alarm, awake, jobcost, ledger, paidreview, waitlist
 from .config import load_config
 from .fixrounds import NOTHING_RAN
-from .gitpaths import _unquote
-from .gitstate import _git, _git_z
+from .gitpaths import unquoted
+from .gitstate import git, git_z
 from .receipt import _tokens
 from .runners import clock_base
 from .stop import dispatch_mark
 from .untracked import blobs
-from .wake import _trial_hub
+from .wake import trial_hub
 from .workspace import tree_state
 
 HERE = os.name == "nt" or sys.platform == "darwin"      # where a computer is kept awake, or woken
@@ -43,7 +43,7 @@ def on(p, cfg: dict) -> bool:
 
 def _may(p) -> bool:
     """A trial hub never registers anything on the computer it runs on."""
-    return alarm.here() and not os.environ.get("CCX_NO_ALARM") and not _trial_hub(p)
+    return alarm.here() and not os.environ.get("CCX_NO_ALARM") and not trial_hub(p)
 
 
 def _look(p, got: dict) -> None:
@@ -282,7 +282,7 @@ def _not_any_more(p, cfg: dict, rec: dict, since: float, now: float) -> str | No
         return "it waited for more than a week"
     if who := _paid(rec, cfg):
         return who
-    if any(jobcost._when(r) > jobcost._when(rec) and r.get("kind") not in NOTHING_RAN for r in jobcost.runs(p, rec)[0].values()):
+    if any(jobcost.when(r) > jobcost.when(rec) and r.get("kind") not in NOTHING_RAN for r in jobcost.runs(p, rec)[0].values()):
         return ""                                       # another run went on with it
     cwd = Path(rec.get("cwd") or "")
     if rec.get("cwd") and cwd.anchor and not os.path.exists(cwd.anchor):
@@ -337,8 +337,8 @@ def _changed(p, rid: str, cwd: Path, since: float) -> str | None:
         left, repo = snap["after"], Path(snap["repo"])
         now = tree_state(cwd)
         if left and now:
-            as_left = [{k: s.get(k) for k in ("head", "tree")} | {"new": {_unquote(n): t.get(_unquote(n)) for n in s["untracked"]
-                                                                          if not _unquote(n).startswith(".ccx/")}}
+            as_left = [{k: s.get(k) for k in ("head", "tree")} | {"new": {unquoted(n): t.get(unquoted(n)) for n in s["untracked"]
+                                                                          if not unquoted(n).startswith(".ccx/")}}
                        for s, t in ((left, snap.get("end_blobs") or {}), (now, blobs(repo, now["untracked"])))]
             if as_left[0] != as_left[1]:
                 return touched(cwd, since) or "the files are not as it left them"
@@ -355,15 +355,15 @@ def touched(cwd: Path, since: float) -> str | None:
     created or deleted in it."""
     since += 5
     try:
-        log = _git(cwd, "rev-parse", "--git-path", "logs/HEAD")
+        log = git(cwd, "rev-parse", "--git-path", "logs/HEAD")
         if log.returncode == 0:
             if _mtime(cwd / log.stdout.rstrip("\r\n")) > since:
                 return "git has something new (a commit, another branch)"
-            top = _git(cwd, "rev-parse", "--show-toplevel").stdout.rstrip("\r\n")
-            said = _git_z(cwd, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames")
+            top = git(cwd, "rev-parse", "--show-toplevel").stdout.rstrip("\r\n")
+            said = git_z(cwd, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames")
             if said.returncode:
                 return "git cannot say what changed"
-            kept = _git_z(cwd, "ls-files", "-z", "--full-name", ":/")        # one put back to what git has is in no status
+            kept = git_z(cwd, "ls-files", "-z", "--full-name", ":/")        # one put back to what git has is in no status
             names = [x[3:] for x in os.fsdecode(said.stdout).split("\0") if len(x) > 3]
             files = [Path(top) / x for x in {*names, *os.fsdecode(kept.stdout).split("\0")} if x]
             files += {f.parent for f in files}

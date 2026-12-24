@@ -1290,8 +1290,8 @@ def check_resumable(p: Paths, prev: dict, continued: bool = False) -> None:
 def _branch(cwd: Path) -> str | None:
     """#1217: the branch checked out in cwd, "(detached HEAD)" when none is, None outside git or when git cannot say."""
     try:
-        from .gitstate import _git
-        r = _git(cwd, "symbolic-ref", "--short", "-q", "HEAD")
+        from .gitstate import git
+        r = git(cwd, "symbolic-ref", "--short", "-q", "HEAD")
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode == 0 and r.stdout.strip():
