@@ -102,43 +102,50 @@ def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = F
 def committed(repo: Path, tip: str, sha: str) -> list[str] | None:
     """The files that look like keys and that merging `sha` into `tip` would bring in new, in any commit that `tip` does
     not have yet: one that a later commit took out again comes along in the history. As in `_new_to_git`, one that git
-    had when these commits began is not new, whatever they do to it, nor is one that was only moved. One that `tip` got
-    since is new when it had other content here. None: git cannot say."""
-    r = subprocess.run([git_exe(repo), "rev-list", "--topo-order", "--reverse", sha, f"^{tip}", "--"], cwd=repo,
+    had wherever these commits began is not new, whatever they do to it, nor is one that was only moved. One that `tip`
+    got since is new when it had other content here. None: git cannot say."""
+    r = subprocess.run([git_exe(repo), "rev-list", "--boundary", "--parents", sha, f"^{tip}", "--"], cwd=repo,
                        capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(None))
     if r.returncode != 0:
         return None
+    lines = [x.split() for x in r.stdout.decode("ascii", "replace").splitlines()]
+    here, began = [x for x in lines if not x[0].startswith("-")], [x[0][1:] for x in lines if x[0].startswith("-")]
     r = subprocess.run([git_exe(repo), "diff-tree", "--stdin", "-r", "-c", "--root", "--raw", "--no-abbrev", "-z",
-                        "--no-renames", "--no-relative", "--no-commit-id"], cwd=repo, capture_output=True, input=r.stdout,
-                       env=real_objects(None))
+                        "--no-renames", "--no-relative", "--no-commit-id"], cwd=repo, capture_output=True,
+                       input="".join(x[0] + "\n" for x in here).encode(), env=real_objects(None))
     if r.returncode != 0:
         return None
     rows = z_names(r.stdout)
-    first, had, added = {}, {}, set()           # what was done to each, oldest first, and every content it had here
+    added, had = set(), {}                      # `had`: every content each of them has in these commits
     for about, name in zip(rows[::2], rows[1::2]):
         if is_key(name):
             *_, blob, how = about.split()
-            new = set(how) == {"A"}             # of a merge: in none of its parents
-            first.setdefault(name, new)
-            if new:
+            if set(how) == {"A"}:               # of a merge: in none of its parents
                 added.add(name)
             if set(blob) != {"0"}:
                 had.setdefault(name, set()).add(blob)
     if not added:
         return []
-    before, after = (_blobs(repo, None, "ls-tree", "-r", "-z", "--full-tree", x) for x in (tip, sha))
-    if before is None or after is None:
+    trees = [_blobs(repo, None, "ls-tree", "-r", "-z", "--full-tree", x) for x in (sha, tip, *began)]
+    if None in trees:
         return None
-    there = {n: x for n, x in before.items() if is_key(n)}
-    gone, known, out = _full(x for n, x in there.items() if n not in after), set(_full(there.values())), []
+    after, before, *starts = trees
+    if any(len(x) == 1 for x in here):          # a first commit: nothing was there before it
+        starts.append({})
+    there = {}                                  # what the project's history has: path -> its contents
+    for tree in (before, *starts):
+        for n in filter(is_key, tree):
+            there.setdefault(n, set()).update(_full([tree[n]]))
+    known, gone, out = set().union(*there.values()), [x for n, x in there.items() if n not in after], []
     for n in sorted(added):
-        if n in before and (not first[n] or had[n] == {before[n]}):
+        if n in before and (all(n in x for x in starts) or had[n] == {before[n]}):
             continue
-        if had[n] <= known and n not in after:
-            continue
-        if had[n] <= known and after[n] in gone:
-            gone.remove(after[n])
-            continue
+        if had[n] <= known:
+            if n not in after:
+                continue
+            if old := next((x for x in gone if after[n] in x), None):
+                gone.remove(old)
+                continue
         out.append(n)
     return out
 

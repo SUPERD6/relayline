@@ -104,6 +104,22 @@ def test_one_git_had_from_the_start_is_changed_not_new(repo):
     assert found(repo) == []
 
 
+def test_one_from_another_branch_is_not_hidden_by_a_change_to_the_projects(repo):
+    git(repo, "checkout", "-q", "-b", "older"), put(repo, ".npmrc"), save(repo)
+    git(repo, "checkout", "-q", "project"), put(repo, ".npmrc", "color=false\n"), save(repo)
+    git(repo, "checkout", "-q", "-b", "piece"), put(repo, ".npmrc", "color=true\n"), save(repo)
+    assert found(repo) == []
+    git(repo, "merge", "-q", "-X", "ours", "--no-edit", "older")
+    assert found(repo) == [".npmrc"]
+
+
+def test_one_that_was_moved_while_the_project_renewed_it_is_not_new(repo):
+    git(repo, "checkout", "-q", "-b", "piece"), git(repo, "mv", "server.pem", "tls.pem"), save(repo)
+    git(repo, "checkout", "-q", "project"), put(repo, "server.pem", "renewed\n"), save(repo)
+    git(repo, "checkout", "-q", "piece")
+    assert found(repo) == []
+
+
 def test_the_way_on_without_it_holds_where_the_project_has_one_of_that_name_too(repo):
     git(repo, "checkout", "-q", "-b", "piece"), put(repo, ".npmrc"), save(repo)
     git(repo, "checkout", "-q", "project"), put(repo, ".npmrc", "color=false\n"), save(repo)
