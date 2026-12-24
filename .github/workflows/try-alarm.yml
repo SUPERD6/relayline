@@ -1,0 +1,29 @@
+# Not for main: a one-time look at Windows' Task Scheduler for batch/go-on.
+name: try-alarm
+on:
+  push:
+    branches: ["try/alarm"]
+permissions:
+  contents: read
+concurrency:
+  group: try-alarm
+  cancel-in-progress: true
+jobs:
+  alarm:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python .try/alarm_e2e.py
+      - if: always()
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python -m pip install -q pytest
+          python -m pytest -q tests/test_go_on.py
