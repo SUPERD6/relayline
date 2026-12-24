@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3]
+        n: [1, 2, 3, 4, 5]
     name: windows (${{ matrix.n }})
     runs-on: windows-latest
     timeout-minutes: 40
@@ -28,7 +28,5 @@ jobs:
       - shell: bash
         run: |
           bad=0
-          for i in $(seq 1 15); do python -m pytest -q -n 4 tests/test_late_review.py -k "stays_the_persons_to_take or goes_in_with_its_fix or one_half_go_back or late_problems_were_fixed" || bad=1; done
+          for i in $(seq 1 20); do python -m pytest -q -n 4 tests/test_late_review.py -k "stays_the_persons_to_take or goes_in_with_its_fix" || bad=1; done
           exit $bad
-      - run: python -m pytest -q -n auto tests/test_late_review.py tests/test_stop.py
-        if: matrix.n == 1 && always()

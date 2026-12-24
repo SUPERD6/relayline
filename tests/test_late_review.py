@@ -447,8 +447,28 @@ class TestOneCompanyWroteIt(Late):
         (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
         i = self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "write one.py and two.py", "--minutes", "5", "--mode",
                    "write", "--to", "codex", "--check", "python -c 1", *more)["id"]
-        self.ccx("q", "--cwd", str(self.repo), "run")
+        r = self.ccx("q", "--cwd", str(self.repo), "run")
+        print("QRUN", r.returncode, r.stdout, r.stderr)
         return i, lambda: wq.load(self.repo)["items"][i]
+
+    def tearDown(self):
+        if self.p.runs.exists():
+            self.tell()
+        super().tearDown()
+
+    def tell(self):
+        for d in sorted((self.p.runs).iterdir()):
+            f = d / "run.json"
+            if not f.exists():
+                print("NO RECORD", d.name, [x.name for x in d.iterdir()])
+                continue
+            r = json.loads(f.read_text(encoding="utf-8"))
+            print("REC", {k: r.get(k) for k in ("run_id", "to", "state", "kind", "error", "ok", "resumed_from", "review_round", "review", "review_skip", "fix_round_not_started", "result", "changed_files", "warnings", "notes")})
+            print("  ATT", json.dumps(r.get("attempts"))[:2500])
+        print("PLAN", sorted(x.name for x in self.plan.iterdir()))
+        print("QUEUE", json.dumps(wq.load(self.repo)["items"])[:4000])
+        for x in self.p.state.rglob("*.log"):
+            print("LOG", x, x.read_text(encoding="utf-8", errors="replace")[-1500:])
 
     def accept_all(self):
         return [x["id"] for x in json.loads(self.ccx("q", "--cwd", str(self.repo), "accept", "--all-ready").stdout)["accepted"]]
