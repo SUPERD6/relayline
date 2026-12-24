@@ -366,9 +366,10 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     later = [r for r in runs if r.waits and tree(r) in ours and (r.piece, r.run_id) not in noted
              and not (r.wrong and ours[tree(r)] <= given_up)]
     places += [r.cwd for r in (*later, *(r for r in runs if r.open or r.piece and (r.piece in unfinished or tree(r) not in ours)))]
-    # by place, not by name: in a project that was moved with its worktrees the records name the places they had
-    worked = {tree(r) for r in runs}
-    places += [t for t in trees if workspace.made_by_ccx(t) and t not in worked]
+    # The record of the run it was made for, whose name it has, and at that place: in a project that was moved with its
+    # worktrees the records name the places they had; that some other run looked in there says nothing.
+    known = {(r.run_id, tree(r)) for r in runs}
+    places += [t for t in trees if workspace.made_by_ccx(t) and (t.name, t) not in known]
     return frozenset(places), [], [(r, sorted(ours[tree(r)])) for r in later
                                    if tree(r) in linked and not r.open and r.piece not in unfinished]
 

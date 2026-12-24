@@ -342,8 +342,20 @@ def test_a_queue_deleted_from_the_project_still_says_what_is_not_finished(proj, 
     assert wt.exists()
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_review_in_a_worktree_is_no_record_of_the_run_it_was_made_for(two, damaged):
+    root, sub, p = two
+    wt = done(sub, root, p, "r-a")                                  # of another project, and not accepted there
+    record(p, wt, "r-rev", mode="read", label="review:r-a", verdict={"ok": True})
+    (p.runs / "r-a" / "run.json").write_text("{", encoding="utf-8") if damaged else shutil.rmtree(p.runs / "r-a")
+    assert wt in closing.needed(root, p)[0]
+    put_away(root, p, "prune" if damaged else "close")              # (close waits: a run may be just starting)
+    assert wt.exists()
+
+
+@pytest.mark.parametrize("looked", [False, True])
 @pytest.mark.parametrize("way", ["prune", "close"])
-def test_a_project_moved_with_its_worktrees_keeps_what_is_not_finished(proj, way):  # noqa: F811
+def test_a_project_moved_with_its_worktrees_keeps_what_is_not_finished(proj, way, looked):  # noqa: F811
     root, p = proj
     wt = done(root, root, p, "r-a")
     queue.update(root, "q1", status="blocked", why="asks something")
@@ -353,6 +365,8 @@ def test_a_project_moved_with_its_worktrees_keeps_what_is_not_finished(proj, way
         x.rename(new / x.name)
     moved, there = new / root.name, new / wt.relative_to(root.parent)
     git(moved, "worktree", "repair", str(there))
+    if looked:
+        record(p, there, "r-look", mode="read")
     assert workspace.made_by_ccx(there) and [i["status"] for i in queue.load(moved)["items"].values()] == ["blocked"]
     put_away(moved, p, way)
     assert there.exists()
