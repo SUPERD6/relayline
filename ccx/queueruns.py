@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -127,3 +128,17 @@ def runner(root: Path) -> dict | None:
             return info if (isinstance(info, dict) and pid_alive(info.get("pid"))
                             and same_process(info.get("pid"), info.get("pid_start"))) else None
         time.sleep(0.05)
+
+
+def asked_to_stop(p, root: Path) -> list[tuple[Path, int]]:
+    """`ccx stop` on this queue that its runner has not noted on the queue yet: (the request, the runner's pid) of each. It
+    may still be busy, or it was killed first and the request was left behind."""
+    out = []
+    for f in (p.state / "queue-runs").glob("q-*.stop"):
+        try:
+            rec = ledger.read_record(f.with_suffix(".json"))
+            if rec["host"] == socket.gethostname() and canonical(rec["root"]) == canonical(root):
+                out.append((f, rec["pid"]))
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue                                        # the runner is through, and noted it; or no record of one
+    return out
