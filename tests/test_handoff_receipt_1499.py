@@ -321,7 +321,8 @@ def test_receipt_never_transfers_lead_and_blocks_wake_or_ack_loops(tmp_path):
 
 
 def test_legacy_handoff_cli_remains_compatible_and_requires_to(tmp_path):
-    """Existing `ccx handoff --by X --to Y text` keeps all legacy fields; omitting --to exits with code 2."""
+    """Existing `ccx handoff --by X --to Y text` keeps its fields (`paste` only where something has to be pasted, see
+    test_handoff_arrives); omitting --to exits with code 2."""
     repo = work_repo(tmp_path)
     project.init(repo)
     env = {"CCX_HUB": str(tmp_path / "hub")}
@@ -329,7 +330,7 @@ def test_legacy_handoff_cli_remains_compatible_and_requires_to(tmp_path):
     r_ok = _run_cli("handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude", "legacy note", env=env)
     assert r_ok.returncode == 0, r_ok.stderr
     out = json.loads(r_ok.stdout)
-    for key in ("handoff", "latest", "chars", "to", "paste"):
+    for key in ("handoff", "latest", "chars", "to", "reaches"):
         assert key in out
     assert out["to"] == "claude"
     assert out["receipt_state"] == "delivered"
