@@ -275,7 +275,6 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     out.result = _json_from_text(text)
     joined = " ".join(errors[-3:] + [stderr[-500:]])
     out.auth_problem = match_hint(joined, AUTH_HINTS) is not None and out.result is None
-    out.login_refused = bool(errors) and login_refused(errors[-1])
     out.ok = rc == 0 and out.result is not None
     if out.ok and not turns:
         out.usage = {}               # it answered, so it used something, but no finished turn says how much
@@ -289,6 +288,8 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
                     out.retry_after = parse_reset_time(msg)
                     if out.retry_after:
                         break
+    if errors and login_refused(errors[-1]) and (rc != 0 or not text):      # else it answered after that error
+        out.logged_out()
     return out
 
 

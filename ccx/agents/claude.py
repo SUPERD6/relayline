@@ -198,6 +198,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     s = stdout.strip()
     events = []
     refused, refused_until, ends, until = None, None, {}, None      # the window it was refused for; when each ends
+    refused_login = False
     for line in s.splitlines():
         line = line.strip()
         if line.startswith("{"):
@@ -261,7 +262,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             errs = data.get("errors") or []
             errs = "; ".join(str(e) for e in (errs if isinstance(errs, list) else [errs]) if e)
             out.error = "; ".join(x for x in (out.raw_text or data.get("subtype"), errs) if x) or None
-            out.login_refused = login_refused(out.raw_text) or login_refused(errs)
+            refused_login = login_refused(out.raw_text) or login_refused(errs)
     joined = stderr + " " + (out.error or "")
     out.auth_problem = match_hint(joined, AUTH_HINTS) is not None and out.result is None
     out.ok = rc == 0 and out.result is not None and not (isinstance(data, dict) and data.get("is_error"))
@@ -273,6 +274,8 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         out.kind = "ok"
     if out.kind == "quota":     # #1677: an answer names its window's end too, and nobody has to wait for that one
         out.retry_after = (refused_until or ends.get(refused)) if refused is not None else until
+    if refused_login:
+        out.logged_out()
     return out
 
 

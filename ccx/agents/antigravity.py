@@ -177,7 +177,8 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
         if "authentication required" in said:   # the headless page's wording; no classify() hint matches it
             out.kind = "auth"
         out.auth_problem = out.kind == "auth"
-        out.login_refused = login_refused(error) or not stdout.strip() and any(map(login_refused, stderr.splitlines()))
+        if login_refused(error) or not stdout.strip() and any(map(login_refused, stderr.splitlines())):
+            out.logged_out()
     return out
 
 

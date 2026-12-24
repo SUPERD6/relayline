@@ -103,7 +103,9 @@ def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> O
             (f"turn ended: {reason}" if reason and reason != "completed" else f"exit code {rc}")
         out.kind = classify(" ".join(errors + tail))
         out.auth_problem = out.kind == "auth"
-        out.login_refused = bool(errors) and login_refused(errors[-1])
+        said = re.sub(r"^dsh:\s*(?:LLM_ERROR:\s*)?", "", out.error)      # its own lines on stderr begin so
+        if login_refused(said) and (rc != 0 or not out.raw_text):
+            out.logged_out()
     return out
 
 

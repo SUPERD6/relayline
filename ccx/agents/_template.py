@@ -72,7 +72,8 @@ def parse(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outco
         out.error = (errors[-1] if errors else stderr.strip()[-800:]) or f"exit code {rc}"
         out.kind = classify(" ".join(errors) + " " + stderr)     # quota / auth / ... drive fallback
         out.auth_problem = out.kind == "auth"
-        out.login_refused = bool(errors) and login_refused(errors[-1])      # its own error only, never stderr's log lines
+        if errors and login_refused(errors[-1]) and (rc != 0 or not out.raw_text):      # its own error only, never stderr's log lines
+            out.logged_out()
     return out
 
 

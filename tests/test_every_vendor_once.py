@@ -157,9 +157,18 @@ class Three(moves.Moves):
         said = json.dumps({"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized: Missing bearer"}})
         page = json.dumps({"type": "turn.failed", "error": {"message": "stream closed while reading src/login.py"}})
         final = {"type": "result", "is_error": True, "session_id": "s", "result": "Not logged in \u00b7 Please run /login"}
+        body = "Failed to authenticate. API Error: 401 " + json.dumps({"type": "error", "error": {"type": "authentication_error"}})
+        old = json.dumps({"type": "error", "message": "Your access token has expired. Please sign in again."})
+        prose = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Done, all files are changed."}})
+        dsh = "dsh: LLM_ERROR: 401 invalid api key\n"
         for agent, out, err, code, way in (
                 ("codex", "", log, 1, None), ("codex", "", log, 137, None), ("codex", "", log, 0, None), ("codex", page, log, 1, None),
-                ("codex", said, "", 1, "quota"),
+                ("codex", said, "", 1, "quota"), ("codex", old, "", 1, "quota"),
+                ("codex", said, "warning: unknown model, quota 429", 1, "quota"), ("codex", said + "\n" + prose, "", 1, "quota"),
+                ("codex", said + "\n" + prose, "", 0, None),          # it went on and answered after that error
+                ("claude", json.dumps({**final, "result": body}), "", 1, "quota"),
+                ("claude", json.dumps({**final, "result": "OAuth token has expired."}), "quota", 1, "quota"),
+                ("dsh", "", dsh, 1, "quota"), ("dsh", "", "dsh: reasoning about 401\ndsh: src/login.py missing\n", 1, None),
                 ("claude", "", log, 1, None), ("claude", json.dumps(final), "", 1, "quota"),
                 ("claude", json.dumps({**final, "result": "I changed the login page"}), log, 1, None),
                 ("antigravity", "", log.replace("Not logged in", "authentication required"), 1, "quota"),     # it began nothing
@@ -185,6 +194,11 @@ class Three(moves.Moves):
         out = compact(rec)
         self.assertNotIn("needs_login", out)
         self.assertIn("claude may be logged out", out["hint"])
+        self.assertIn("log in once with `claude`", out["hint"])            # there is no `claude login`
+        two = {**rec, "to": "codex", "attempts": [{"agent": "claude", "kind": "auth", "login_refused": True}, {"agent": "codex", "kind": "auth"}]}
+        out = compact(two)
+        self.assertEqual(len(out["needs_login"]), 1)
+        self.assertRegex(out["hint"], "^claude looks logged out: .*; codex may be logged out")
 
     def test_a_question_goes_on_too_as_after_a_quota_stop(self):
         for stop in ("auth", "quota"):

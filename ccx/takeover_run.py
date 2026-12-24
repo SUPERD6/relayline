@@ -51,15 +51,20 @@ def way_on(cfg: dict, agent: str, oc, ephemeral: bool = False) -> str | None:
 
 def refused_login(oc) -> bool:
     """Is it logged out for sure? `kind` "auth" alone may be a word such as `login` in what it printed."""
-    return bool(oc.login_refused) and oc.kind == "auth" and not oc.ok and not oc.result
+    return oc.login_refused and oc.kind == "auth"           # a time-out or a stop may have come over it
+
+
+def how_to_log_in(agent: str) -> str:
+    from .agents import NAMES, get
+    if agent not in NAMES:
+        return f"its key was refused, check the one that [providers.{agent}] names"
+    keys = get(agent).login_env
+    return f"its key was refused, check {' or '.join(keys)}" if keys else f"log in once with {get(agent).login_hint()}"
 
 
 def logins(record: dict) -> list[str]:
     """What the person has to do for each agent that had this job and looked logged out when it stopped."""
-    from .agents import NAMES, get
-    return [f"{ag} looks logged out: " + (f"log in once with {get(ag).login_hint()}" if ag in NAMES else
-                                          f"its key was refused, check the one that [providers.{ag}] names")
-            for ag in dict.fromkeys(x["agent"] for x in hands(record) if x["end"] == "login")]
+    return [f"{ag} looks logged out: {how_to_log_in(ag)}" for ag in dict.fromkeys(x["agent"] for x in hands(record) if x["end"] == "login")]
 
 
 def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) -> list[str]:

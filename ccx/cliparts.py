@@ -135,7 +135,7 @@ class Outcome:
     cost_usd: float | None = None
     error: str | None = None
     auth_problem: bool = False  # a word about logins is in what it printed: a hint for the person
-    login_refused: bool = False         # the CLI itself said that its login was refused (`login_refused` above): for sure
+    login_refused: bool = False         # set by `logged_out`: the CLI itself said that its login was refused, for sure
     kind: str = "ok"            # ok | quota | auth | error | timeout
     retry_after: str | None = None
     permission_denials: int | None = None   # tool calls the CLI refused (Claude's result event); None: not reported
@@ -158,6 +158,11 @@ class Outcome:
     usage_unsaid: bool = False   # it worked and never said what it used: its cost is unknown, however it ended
     exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
     tree_job: str = ""          # Windows: why a stop may have missed a program it started (runners._AgentJob); "" = none
+
+    def logged_out(self) -> None:
+        """The CLI's own error is a refused login (`login_refused` above). That is what this run ended with, whatever else is
+        in its log; the error's JSON body is no answer."""
+        self.ok, self.kind, self.auth_problem, self.login_refused, self.result = False, "auth", True, True, None
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):

@@ -95,6 +95,7 @@ def model_of(stdout: str) -> str | None:
 def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
     out, end, text, usage, asked, worked = Outcome(ok=False), None, [], {}, False, False
     refused: list[dict] = []
+    refused_login = False
     for e in events(stdout):
         kind = e["type"]
         out.session_id = e.get("session_id") or out.session_id
@@ -135,13 +136,13 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
     out.kind = "error"
     if error:
         out.error, out.kind, out.retry_after = error, end.get("kind") or "error", end.get("resets_at")
-        out.login_refused = out.kind == "auth"          # the protocol's own code for it
+        refused_login = out.kind == "auth"          # the protocol's own code for it
         if out.kind == "rpc":
             out.kind = classify(error)
         elif out.kind == "gone":
             said = stderr.strip()[-600:]
             out.kind = "auth" if "authentication required" in said.lower() else classify(said)
-            out.login_refused = not out.session_id and any(map(login_refused, said.splitlines()))
+            refused_login = not out.session_id and any(map(login_refused, said.splitlines()))
             out.error += f": {said}" if said else ""
             if not out.session_id:
                 out.error += " (is this version too old for ACP? Without the agent in [acp] agents, ccx uses its own flags)"
@@ -162,4 +163,6 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
     if out.kind == "auth" and spec.login:
         out.error += f" (sign in with `{spec.login}`)"
     out.auth_problem = out.kind == "auth"
+    if refused_login:
+        out.logged_out()
     return out
