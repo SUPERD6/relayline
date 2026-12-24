@@ -10,6 +10,8 @@ import time
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
+from . import childenv
+
 EACH, ALL = 5.0, 7.0            # seconds for one look, and for all of them (they run side by side)
 AGAIN = 5.0                     # before the second look: a computer that just woke is not back on its Wi-Fi yet
 _WORDS = re.compile(
@@ -30,10 +32,21 @@ def services() -> list[str]:
     return list(dict.fromkeys(url for name in agents.NAMES for url in agents.get(name).services))
 
 
-def _elsewhere(env: Mapping[str, str]) -> bool:
-    """Did the attempt go to an address the person set (a provider, a company's gateway, a model on this computer)? That
-    one failing says nothing about the tools' own services, and those failing nothing about that one."""
-    return any(v and (k.upper().endswith("_BASE_URL") or k.upper().startswith("CLAUDE_CODE_USE_")) for k, v in env.items())
+def _elsewhere(cli: str, env: Mapping[str, str]) -> bool:
+    """Do the variables this tool reads send it to another address than its own service (a company's gateway, a model on
+    this computer)? That one failing says nothing about the tools' own services, and those failing nothing about it.
+    Another tool's variables, or a provider's that this attempt did not use, do not count."""
+    from . import agents
+    routes = set(childenv.NATIVE_OWN.get(cli, ())) & {*childenv.CLAUDE_ROUTE, *childenv.OPENAI_ROUTE}
+    own = {urlsplit(url).hostname for url in agents.get(cli).services}
+    for name, value in env.items():
+        if value and name.upper() in routes:
+            try:
+                if urlsplit(value).hostname not in own:         # a switch such as "1" has no host either
+                    return True
+            except ValueError:
+                return True
+    return False
 
 
 def _proxy() -> tuple[str, int] | None:
@@ -95,9 +108,9 @@ def _nobody() -> bool:
     return bool(ways) and not reached.is_set()
 
 
-def offline(env: Mapping[str, str]) -> bool:
-    """After an attempt that ran with `env`. False also when ccx cannot tell."""
-    if os.environ.get("CCX_NO_NET_LOOK") or _elsewhere(env):
+def offline(cli: str, env: Mapping[str, str]) -> bool:
+    """After an attempt of `cli` on its own service that ran with `env`. False also when ccx cannot tell."""
+    if os.environ.get("CCX_NO_NET_LOOK") or _elsewhere(cli, env):
         return False
     try:
         if not _nobody():

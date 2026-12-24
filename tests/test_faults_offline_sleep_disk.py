@@ -20,10 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_full_disk_1876 import TestFullDisk as _Disk  # noqa: E402
 
-from ccx import awake, diskroom, envfail, needsyou, netlook, runners, workspace  # noqa: E402
+from ccx import awake, delegate, diskroom, envfail, needsyou, netlook, runners, workspace  # noqa: E402
 from ccx.agents import get  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
-from ccx.cliparts import Invocation  # noqa: E402
+from ccx.cliparts import Invocation, Outcome  # noqa: E402
 
 NIGHT = 8 * 3600
 
@@ -133,10 +133,10 @@ def looks(monkeypatch):
     monkeypatch.setattr(netlook, "AGAIN", 0.1)
     monkeypatch.setattr(ssl, "create_default_context", Tls)
 
-    def go(*ports, proxy=None, env=None):
+    def go(*ports, proxy=None, env=None, cli="claude"):
         monkeypatch.setattr(netlook, "services", lambda: [f"https://127.0.0.1:{n}" for n in ports])
         monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy} if proxy else {})
-        return netlook.offline(env or {})
+        return netlook.offline(cli, env or {})
     return go
 
 
@@ -217,11 +217,20 @@ def test_a_proxy_it_cannot_look_through_is_not_called_offline(looks, proxy):
     assert looks(nobody(), proxy=proxy) is False
 
 
-@pytest.mark.parametrize("env", [{"ANTHROPIC_BASE_URL": "https://gate.example"}, {"OPENAI_BASE_URL": "http://localhost:1"},
-                                 {"CLAUDE_CODE_USE_BEDROCK": "1"}])
-def test_an_attempt_that_went_elsewhere_is_not_judged_by_the_tools_own_services(looks, env):
-    assert looks(nobody(), env=env) is False
-    assert looks(nobody(), env=dict.fromkeys(env, "")) is True
+@pytest.mark.parametrize("cli, name, value", [
+    ("claude", "ANTHROPIC_BASE_URL", "https://gate.example"), ("claude", "CLAUDE_CODE_USE_BEDROCK", "1"),
+    ("codex", "OPENAI_BASE_URL", "http://localhost:1"), ("codex", "openai_base_url", "http://[")])
+def test_an_attempt_that_went_elsewhere_is_not_judged_by_the_tools_own_services(looks, cli, name, value):
+    assert looks(nobody(), cli=cli, env={name: value}) is False
+    assert looks(nobody(), cli=cli, env={name: ""}) is True
+
+
+@pytest.mark.parametrize("cli, env", [
+    ("claude", {"OPENAI_BASE_URL": "http://localhost:1"}), ("claude", {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}),
+    ("codex", {"ANTHROPIC_BASE_URL": "https://gate.example"}), ("codex", {"OPENAI_BASE_URL": "https://api.openai.com/v1"}),
+    ("claude", {"DASHSCOPE_ANTHROPIC_BASE_URL": "https://gate.example"}), ("antigravity", {"OPENAI_BASE_URL": "http://x"})])
+def test_an_address_this_attempt_did_not_go_to_changes_nothing(looks, cli, env):
+    assert looks(nobody(), cli=cli, env=env) is True
 
 
 def test_services_of_every_tool():
@@ -261,8 +270,12 @@ class TestFaults(_Disk):
     """`_Disk` for its helpers; its own tests are not run again here."""
     def go_(self, *argv, off=True, **env):
         os.environ.update(env)
-        with mock.patch.object(netlook, "offline", lambda env: off):
+        with self.net(off):
             return self.ccx_here("run", "--from", "user", "--mode", "write", *argv, "write b.py")
+
+    def net(self, off=True):
+        self.asked = []
+        return mock.patch.object(netlook, "offline", lambda cli, env: self.asked.append((cli, env)) or off)
 
     def record(self, out):
         return json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
@@ -276,6 +289,8 @@ class TestFaults(_Disk):
         rec = self.record(out)
         self.assertEqual([a["kind"] for a in rec["attempts"]], ["env"])
         self.assertTrue(rec["offline"])
+        (cli, env), = self.asked
+        self.assertEqual((cli, env["CCX_PARENT_RUN"]), ("claude", out["run_id"]))      # the attempt's own variables
         self.assertEqual(needsyou._act(rec, None, time.time(), None)["why"][0], "w_env_offline")
 
     def test_it_goes_on_once_the_network_is_back(self):
@@ -292,15 +307,36 @@ class TestFaults(_Disk):
         self.assertNotIn("offline", rec)
         self.assertGreater(len(rec["attempts"]), 1)          # another one is tried: what offline above did not do
 
+    def test_a_provider_may_be_a_server_in_the_house(self):
+        oc = Outcome(ok=False, kind="error", error="ECONNREFUSED")
+        with self.net():
+            self.assertFalse(delegate._offline_stop(oc, {}, {}, None, {}))
+            self.assertEqual((self.asked, oc.kind), ([], "error"))
+
+    def test_a_batch_starts_nothing_more(self):
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": f"t{i}", "brief": f"look at {i}", "mode": "read", "to": "claude",
+                                               "tier": "T1", "review": "off"} for i in range(4)]}), encoding="utf-8")
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\nmax_parallel = 1\n", encoding="utf-8")
+        os.environ["FAKE_STATUS_CLAUDE"] = "offline"
+        for how in ((), ("--lanes", "1"), ("--merge",)):
+            with self.subTest(how=how), self.net():
+                before = len(self.calls())
+                rc, out = self.ccx_here("batch", str(plan), "--from", "user", *how)
+                self.assertEqual((rc, len(self.calls()) - before), (2, 1), out)
+                self.assertEqual([r["label"] for r in out["results"] if r.get("skipped")], ["t1", "t2", "t3"])
+
     def test_the_switch_puts_it_back_as_it_was(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text("[run]\noffline_stop = false\n", encoding="utf-8")
         _, out = self.go_("--to", "claude", "--review", "off", FAKE_STATUS_CLAUDE="offline")
         self.assertNotIn("offline", self.record(out))
 
+    @pytest.mark.serial
     def test_one_that_waits_for_the_network_until_its_limit(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
-        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\ntimeout_sec = 3\n", encoding="utf-8")
+        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\ntimeout_sec = 10\n", encoding="utf-8")
         _, out = self.go_("--to", "codex", "--review", "off", FAKE_STATUS_CODEX="offline")
         rec = self.record(out)
         self.assertEqual([a["kind"] for a in rec["attempts"]], ["timeout"])
