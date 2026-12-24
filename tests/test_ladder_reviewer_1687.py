@@ -16,13 +16,17 @@ from test_adapters import AdapterEnv  # noqa: E402
 from test_ccx import FAKES  # noqa: E402
 
 # one program for both, as in real life: DeepSeek is Claude Code with another address. Its second call is the fix round
-WRAPPER = '''import os, runpy, sys
+WRAPPER = '''import json, os, runpy, sys, time
 from pathlib import Path
 real = "--version" not in sys.argv and any(a in sys.argv for a in ("-p", "--print"))
 if real and "deepseek" in os.environ.get("ANTHROPIC_BASE_URL", ""):
     log = Path(os.environ["DS_LOG"])
     n = int(log.read_text()) + 1 if log.exists() else 1
     log.write_text(str(n))
+    if n == 1 and os.environ.get("DS_OTHER_JOB"):        # meanwhile another job uses up what is left of today's money
+        with open(os.environ["DS_OTHER_JOB"], "a", encoding="utf-8") as f:
+            f.write(json.dumps({{"run_id": "20261201-000000-0ther", "ts": time.time(), "to": "deepseek", "ok": True,
+                                "ae_by_agent": {{"deepseek": 5.0}}}}) + "\\n")
     if n > 1 and os.environ["DS_FIX"] == "crash":
         sys.stdin.buffer.read()
         os._exit(9)
@@ -103,12 +107,13 @@ class TestFixRound(AdapterEnv):
         out, rec = self.go(FAKE_BLOCK_MODELS="deepseek-flash", FAKE_REVIEW="pass")
         self.assertEqual([a["agent"] for a in rec["attempts"]], ["deepseek", "claude"], out)
 
+    def ledger(self):
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        return str(self.hub / "ccx" / "ledger.jsonl")
+
     def test_no_rung_left_keeps_the_finished_run_and_its_issues(self):
-        """The first run used up DeepSeek's budget for today and only the reviewer's rung is left: no fix round."""
-        led = self.hub / "ccx" / "ledger.jsonl"
-        led.parent.mkdir(parents=True, exist_ok=True)
-        (self.hub / "ccx" / "tiers.toml").write_text("[providers.deepseek]\ndaily_usd = 0.000001\n", encoding="utf-8")
-        out, rec = self.go()
+        """DeepSeek's budget for today is used up after the first run and only the reviewer's rung is left: no fix round."""
+        out, rec = self.go(DS_OTHER_JOB=self.ledger())
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("review_issues", "issues"), out)
         self.assertIn("budget is used up", out["fix_round_not_started"])
         self.assertIn("left out of the plan (claude reviewed this job)", out["fix_round_not_started"])
@@ -129,9 +134,7 @@ class TestFixRound(AdapterEnv):
         (site / "sitecustomize.py").write_text(
             "import ccx.delegate as d\nreal = d.not_installed\n"
             "d.not_installed = lambda cfg, a: 'no program' if a == 'claude' else real(cfg, a)\n", encoding="utf-8")
-        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
-        (self.hub / "ccx" / "tiers.toml").write_text("[providers.deepseek]\ndaily_usd = 0.000001\n", encoding="utf-8")
-        out, rec = self.go(reviewer="codex", FAKE_SUMMARY="REVIEW: issues",
+        out, rec = self.go(reviewer="codex", FAKE_SUMMARY="REVIEW: issues", DS_OTHER_JOB=self.ledger(),
                            PYTHONPATH=os.pathsep.join([str(site), str(FAKES.parents[1])]))
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("review_issues", "issues"), out)
         self.assertIn("is not installed: no program", out["fix_round_not_started"])
