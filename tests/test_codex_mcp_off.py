@@ -79,6 +79,8 @@ def test_no_config_or_no_servers_changes_nothing(tmp_path, monkeypatch):
     assert _off(inv.argv) == [] and "[ccx note: tools]" not in inv.stdin
     _home(tmp_path, monkeypatch, "not = [toml")
     assert cx.user_mcp_servers() == []
+    monkeypatch.setenv("CODEX_HOME", "relative-home")                # the child would read it from another folder
+    assert cx.user_mcp_servers() == []
     _home(tmp_path, monkeypatch, "\ufeff" + CONFIG)                 # a BOM, as Notepad writes it
     assert cx.user_mcp_servers() == ["node_repl", "research-literature"]
 
@@ -104,6 +106,24 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertNotIn("[ccx note: tools]", c["prompt"])
         self.j("resume", out["run_id"], "and the fourth one")             # the session keeps its MCP tools
         self.assertEqual(_off(self.calls()[-1]["argv"]), [])
+        lead = {"CCX_LEAD_SESSION": "lead-1"}                           # a new task that continues that session too
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "--mcp",
+               "look it up", env=lead)
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "and a new task", env=lead)
+        c = self.calls()[-1]
+        self.assertIn("resume", c["argv"])
+        self.assertEqual(_off(c["argv"]), [])
+
+    def test_a_child_with_another_home_gets_no_override(self):
+        home = self.hub / "user"                     # ccx would read <home>/.codex, the child <agent home>/.codex
+        (home / ".codex").mkdir(parents=True)
+        (home / ".codex" / "config.toml").write_text(CONFIG, encoding="utf-8")
+        own = {"CODEX_HOME": "", "HOME": str(home), "USERPROFILE": str(home)}
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x", env=own)
+        self.assertEqual(len(_off(self.calls()[-1]["argv"])), 2)              # the same home: turned off
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "review y",
+               env={**own, "CCX_AGENT_HOME": str(self.hub / "agent-home")})
+        self.assertEqual(_off(self.calls()[-1]["argv"]), [])                  # another one: nothing named
 
     def test_config_true_keeps_them(self):
         cfg = self.hub / "ccx" / "tiers.toml"
@@ -112,3 +132,6 @@ class TestDelegatedCodexRun(AdapterEnv):
         cfg.write_text(text + "\n[codex_subagent]\nmcp = true\n", encoding="utf-8")
         self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x")
         self.assertEqual(_off(self.calls()[-1]["argv"]), [])
+        cfg.write_text(text + '\n[codex_subagent]\nmcp = "false"\n', encoding="utf-8")   # a string is not a yes
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "review y")
+        self.assertEqual(len(_off(self.calls()[-1]["argv"])), 2)

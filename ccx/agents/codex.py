@@ -239,8 +239,11 @@ def user_mcp_servers() -> list[str]:
     mcp_servers.<name>.enabled=false` for a server no loaded config defines stops Codex with "invalid transport"
     (codex-cli 0.177.3 with a stand-in model, 2026-12-24), and a repository's own .codex/config.toml is loaded only in
     a folder the person trusted, which ccx does not decide."""
+    home = codex_home()
+    if not home.is_absolute():               # read from another folder by the child: not the same file (childenv too)
+        return []
     try:
-        cfg = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8-sig"))
+        cfg = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig"))
     except (OSError, tomllib.TOMLDecodeError):
         return []
     servers = cfg.get("mcp_servers")
