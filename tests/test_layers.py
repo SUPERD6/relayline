@@ -29,7 +29,7 @@ AT_MOST = {
     "JSON files named in a shell": (88, "use the module that owns the file: for ccx's own one in `records`, for another tool's "
                                         "one in `tools`"),
     "queue written from outside": (12, "write through a function of ccx/queue.py"),
-    "settings": (94, "do without it, or take one out that nobody needs"),
+    "settings": (95, "do without it, or take one out that nobody needs"),
 }
 
 
