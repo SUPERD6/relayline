@@ -937,6 +937,8 @@ class GoesOn(Env):
             with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
                 then = self.ccx("resume", first, "and c.py")[1]["run_id"]
             self.assertEqual(set(self.waits()), {then})
+            with mock.patch.object(waitlist, "listed", lambda p: {then: {"at": None}}):          # its window was closed
+                self.assertNotIn("took this work on", str(self.ccx("owed", "--run", first)[1]["reviewed"][0]))
             self.assertIn(f"run {then} took this work on", self.ccx("owed", "--run", first)[1]["reviewed"][0]["why"])
             self.assertTrue(owed.is_owed(self.rec(first)))
             self.rings()
@@ -952,6 +954,8 @@ class GoesOn(Env):
                 with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
                     more = self.ccx("resume", rid, "and name it exactly c.py")[1]["run_id"]
                 self.assertEqual(set(self.waits()), {more})
+                self.rings("quota")                             # once in vain: those words are ccx's as well
+                (more,) = self.waits()
                 if starts_over:
                     ledger.write_record(self.p.runs / more, {**self.rec(more), "session_id": None})
                 if unread:
@@ -961,8 +965,17 @@ class GoesOn(Env):
                     self.rings()
                 (its,) = reviewed() - before
                 said = (self.p.runs / its / "brief.md").read_text(encoding="utf-8").split("## The task it was given")[1]
-                self.assertEqual("add b.py" in said and "and name it exactly c.py" in said, not unread, said[:900])
-                self.assertEqual(("Go on with this task" in said, "the task cannot be read" in said), (unread, unread))
+                self.assertEqual("add b.py" in said, not unread, said[:900])
+                self.assertEqual(("and name it exactly c.py" in said, "Go on with this task" in said, "cannot be read" in said),
+                                 (True, False, unread))
+
+    def test_a_fix_round_after_it_is_reviewed_against_the_same_task(self):
+        from ccx.delegate import fix_request
+        from ccx.request import Request
+        from ccx.review_task import find_task
+        req = Request(to="claude", brief="Go on with this task ...", whole_task="add b.py\n\nAsked after that:\nc.py")
+        fix = fix_request(req, {"run_id": "r1", "review": {"issues": ["[must] x"]}})
+        self.assertEqual(find_task(self.p, fix), (req.whole_task, None))
 
     def test_what_waits_for_an_answer_or_a_yes_is_not_touched(self):
         """A piece of a queue has the queue's own states; ccx's own runs and those billed per token do not come back either."""
