@@ -593,7 +593,8 @@ class TestWhatCounts(Hooks):
                 if x.name == "pre-push":
                     self.stat = mock.Mock(side_effect=FileNotFoundError)
         with mock.patch.object(gitconfig.os, "scandir", lambda at: contextlib.nullcontext([Gone(x) for x in real(at)])):
-            self.assertEqual(list(gitconfig._hook_files(self.hooks)), ["pre-commit"])
+            # resolved: on macOS the temporary folder is behind a link, and then the folder itself is listed as well
+            self.assertEqual(list(gitconfig._hook_files(self.hooks.resolve())), ["pre-commit"])
 
     def test_a_name_that_is_not_plain_is_not_shown(self):
         with self.seen("hooks/…"):
@@ -605,7 +606,7 @@ class TestWhatCounts(Hooks):
             real = os.scandir
 
             def closed(x):
-                if x == self.hooks:
+                if x in (self.hooks, self.hooks.resolve()):
                     raise PermissionError(13, "closed", str(x))
                 return real(x)
             with self.seen(gitconfig.UNREADABLE):
