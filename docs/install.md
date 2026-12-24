@@ -22,9 +22,11 @@ python --version
 You should see 3.11 or higher. If `python` is not found, try `python3 --version`.
 If it is older or missing: install a newer one from [python.org](https://www.python.org/downloads/) or with your system's package manager.
 
-**1. Install the program.** Is it already here under its old name, `relayline`? Installed next to it, the old one would go on
+**1. Install the program.** Is it already here under its old name, `relayline` (`pipx list` or `uv tool list` names it)? Installed next to it, the old one would go on
 running. So instead of this step run only the uninstall and install commands of [Installed it as relayline?](#from-relayline), then go on
 with step 2 and do not stop before step 5: its `ccx sync --apply` is the one named there, and you see its list first, in step 4.
+After step 6, do what else is said there: run `ccx mcp add --apply` again in the projects you connected, and print again what you pasted from
+`ccx doctor --codex-rule`.
 If only the plugin has the old name, do this step as usual.
 
 ```bash
