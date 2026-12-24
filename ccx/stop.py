@@ -438,7 +438,7 @@ def stop_all(p: Paths, wait: float) -> dict:
                 _no_more_yes(rec)
         except FileNotFoundError:
             continue
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError) as e:
             if f.stem not in {r["run_id"] for r in rows}:
                 rows.append(_unknown(f.stem, {}, f"Its runner is gone; whether its list still has a yes is not known: {e}"))
     return {"dispatch_paused": True, "lift": "ccx stop --lift",

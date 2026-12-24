@@ -309,6 +309,15 @@ class TestWhatTheYesCovers(NodEnv):
             self.assertEqual((self.due()["why"], self.run_list()["needs_approval"], self.asked("two")), ("look", [slow, two] if killed else [two], []), args)
             for i in (slow, two):
                 wq.update(self.work, i, status="done")
+        self.add("two")
+        self.q("nod")                                       # beside a record that makes no sense, the others are still held
+        left = paths().state / "queue-runs"
+        good = json.loads(next(left.glob("q-*.json")).read_text(encoding="utf-8"))
+        for i, pid in ("0", 2 ** 70), ("1", "x"):
+            (left / f"q-{i * 32}.json").write_text(json.dumps({**good, "run_id": f"q-{i * 32}", "pid": pid}), encoding="utf-8")
+        self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "01"})
+        self.ccx("stop", "--lift", "--yes")
+        self.assertIn("was stopped", self.due()["say"])
 
     def test_a_piece_it_does_not_cover_that_was_cut_off(self):
         self.answers(one=[DONE], late=[DONE])

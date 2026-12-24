@@ -153,8 +153,11 @@ def end(root: Path) -> bool:
 
 def stopped(root: Path) -> None:
     """`ccx stop` on the list: nothing of it goes on without a new yes."""
-    if _record(wq.load(root)):                              # without a yes there is nothing to write, so no lock to wait for
-        wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {**rec, "pieces": {}, "stopped": True})
+    def make(q):
+        rec = _record(q)
+        return {**rec, "pieces": {}, "stopped": True} if rec and not rec.get("stopped") else None
+    if make(wq.load(root)):                                 # nothing to write: no lock to wait for
+        wq.set_meta(root, "nod", make)
 
 
 # ---------------------------------------------------------------- a try that came to nothing
