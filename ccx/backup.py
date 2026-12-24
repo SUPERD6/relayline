@@ -595,8 +595,11 @@ def _put(p: Paths, n: str, of: Path | None, aside: Path, comes: Path) -> None:
     """`n` of the hub becomes what it is in `of` (None: it was not there). A file that has a second name (a hard link, by
     which another tool may read it) is written in place."""
     at, was, new = p.hub / n, aside / n, of and of / n
-    if n != LEDGER and at.exists() and not _same(at, was) and not _same(at, comes / n):
-        _keep(at, _later(aside) / n)                    # an editor, or another ccx, wrote it since the copies were made
+
+    def look() -> None:
+        if n != LEDGER and at.exists() and not _same(at, was) and not _same(at, comes / n):
+            _keep(at, _later(aside) / n)                # an editor, or another ccx, wrote it since the copies were made
+    look()
     if new is None:
         return at.unlink(missing_ok=True)
     if _same(at, new):
@@ -609,12 +612,15 @@ def _put(p: Paths, n: str, of: Path | None, aside: Path, comes: Path) -> None:
             os.chmod(at, mode | 0o200)                  # a read-only file cannot be written, nor replaced on Windows
             if at.stat().st_nlink > 1:
                 at.with_name(at.name + inplace.KEPT).unlink(missing_ok=True)    # of this very restore: _keep_later
-                return inplace.rewrite(at, new.read_bytes(), inplace.read(at))
+                old = inplace.read(at)
+                look()                                  # what is saved after `old` was read, `rewrite` sees itself
+                return inplace.rewrite(at, new.read_bytes(), old)
         _gone(tmp)
         _copy(new, tmp)
         os.chmod(tmp, mode)
         for again in range(20):
             try:
+                look()
                 return os.replace(tmp, at)
             except PermissionError:                     # Windows refuses what another program has open for a moment
                 if os.name != "nt" or again == 19:

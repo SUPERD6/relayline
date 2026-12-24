@@ -530,6 +530,40 @@ def test_what_another_program_saves_meanwhile_is_kept(hub, packed, monkeypatch, 
     assert "editor" in (later / "ccx/settings.toml").read_text(encoding="utf-8")
 
 
+def test_what_another_program_saves_while_ccx_waits_for_it_is_kept(hub, packed, monkeypatch):
+    real, waited, system = os.replace, [], os.name
+
+    def replace(a, b):
+        if Path(b) == hub.settings and not waited:
+            os.name = "nt"                              # only there does ccx wait
+            raise PermissionError("open in an editor")
+        return real(a, b)
+
+    def sleep(s):
+        os.name = system
+        waited.append(s)
+        hub.settings.write_text("saved in an editor", encoding="utf-8")
+    monkeypatch.setattr(backup.os, "replace", replace)
+    monkeypatch.setattr(backup.time, "sleep", sleep)
+    try:
+        later = Path(backup.restore(hub, packed)["later"])
+    finally:
+        os.name = system
+    assert waited and "editor" in (later / "ccx/settings.toml").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no such modes")
+def test_a_ledger_cut_off_in_a_row_and_whose_eyes_it_is_for(hub, packed):
+    hub.ledger.chmod(0o600)
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), "1", "0"], cwd=ROOT).returncode == 9
+    ledger.append_event(hub, {"type": "test", "note": "by a hook"})
+    with open(hub.ledger, "ab") as f:
+        f.write(b'{"type": "te')
+    assert "-later" in backup.go_through(hub) and notes(hub) == [None, "by a hook", "only in the pack", "written later"]
+    later, = backup.folder(hub).glob("replaced-*-later")
+    assert (later / "ccx/ledger.jsonl").read_bytes().endswith(b'{"type": "te') and hub.ledger.stat().st_mode & 0o777 == 0o600
+
+
 @pytest.mark.parametrize("cut", range(1, 6))
 def test_a_row_written_after_the_cut_where_there_was_no_ledger(hub, packed, cut):
     hub.ledger.unlink()
