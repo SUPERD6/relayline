@@ -59,6 +59,7 @@ class Late(AdapterEnv):
 
     def steps(self, agent, *steps):
         for n, step in enumerate(steps):
+            (self.plan / f"{agent}.{n}.taken").unlink(missing_ok=True)       # of an earlier one in the same test
             (self.plan / f"{agent}.{n}.json").write_text(json.dumps(step), encoding="utf-8")
 
     def says(self, agent, *words):
