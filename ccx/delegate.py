@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import errno
 import functools
 import os
 import re
@@ -30,7 +31,7 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
+from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
 from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -464,7 +465,7 @@ def _loads_repo_settings(cfg: dict, cli: str, mode: str, perm: list[str]) -> boo
 
 class _EventLog:
     """events.<n>.log of the attempt in flight, written line by line so that the workbench can show it while the
-    sub-agent works. Whatever goes wrong here, finish() leaves the whole output in the file."""
+    sub-agent works. Whatever goes wrong here, finish() leaves the whole output in the file (its end on a full disk)."""
 
     def __init__(self, path: Path):
         self.path, self.file, self.whole = path, None, True
@@ -490,7 +491,7 @@ class _EventLog:
     def finish(self, text: str) -> None:
         self.close()
         if self.file is None or not self.whole:       # else it is complete: a reader's place in it stays valid
-            self.path.write_text(text, encoding="utf-8")
+            diskroom.write_end(self.path, text)
 
 
 class _Heartbeat:
@@ -879,9 +880,16 @@ def _with_beat(fn):
         beat = _Beat()
         try:
             with beat.after:
-                return fn(req, p, beat)
+                try:
+                    return fn(req, p, beat)
+                except OSError as e:
+                    if not (beat.room and diskroom.is_full(e)):
+                        raise
+                    return _full_disk_end(p, beat, e)
         finally:
             beat.set()
+            if beat.room:
+                beat.room.give()
     return wrapper
 
 
@@ -891,6 +899,92 @@ class _Beat(threading.Event):
     def __init__(self):
         super().__init__()
         self.after = contextlib.ExitStack()
+        # #1876, for _full_disk_end: the last attempt's outcome, and whether it is not among the record's attempts yet
+        self.room = self.record = self.outcome = self.review = None
+        self.before: tuple = ()         # (to, session, a takeover decided on) before the attempt in preparation
+        # what came of the run is decided; it claimed its end; that end is written
+        self.unlisted = self.decided = self.closing = self.done = False
+
+
+def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
+    """#1876: the hub's disk is full. No check, review, retry or other agent: they would meet it too, and what they find
+    could not be written down. The answer stays; one that stopped for a reason of its own (quota, a timeout) keeps it."""
+    record["disk_full"] = why
+    if oc.kind not in ("ok", "error"):
+        return oc
+    record.update(ok=False, kind="env", error=why, env_error=why)
+    if record.get("attempts") and record["attempts"][-1].get("kind") in ("ok", "error"):
+        record["attempts"][-1]["kind"] = "env"
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
+
+
+def _nobody_went_on(record: dict, why: str) -> None:
+    """After a quota stop another agent was to go on, and never started."""
+    gone = record.pop("quota_fallback")["from"]
+    record["quota_no_switch"] = {"from": gone, "why": why[:300], "message": f"{gone} 限额已停，没有改派（{why[:300]}）"}
+
+
+def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
+    """#1876: one of ccx's own writes met a full disk where the run could not go on. What is known is written into the
+    room kept for it, and returned either way, so that the receipt has the sub-agent's answer."""
+    room, record, oc = beat.room, beat.record, beat.outcome
+    room.give()
+    if record is None:
+        raise diskroom.DiskFull(f"not started, no sub-agent ran: a disk is full ({e}). Free some space and run the same "
+                                "command again") from e
+    if beat.done:                          # its end is written; only what comes after that is missing
+        return record
+    room.mark()
+    run_id, run_dir, why = record["run_id"], room.dir, f"{diskroom.FULL} ({e})"
+    if beat.review and beat.review["thread"].is_alive():
+        _finish_review(beat.review, record, p, keep=False)
+    cur = record.pop("current", None) or {}
+    if not beat.closing and (run_dir / "final.lock").exists():
+        return _closed_by_another(p, run_id, run_dir)
+    if beat.decided:                       # what came of it stands: only its record is missing
+        record["disk_full"] = why
+    else:
+        if beat.unlisted:                  # its price is not worked out: unknown, not 0
+            who = {k: cur.get(k) for k in ("agent", "tier", "model", "effort")}
+            record["attempts"].append({**who, "vendor": cur.get("vendor"), "rung": cur.get("rung"), "ok": False,
+                                       "kind": oc.kind if oc else "error", "seconds": round(time.time() - cur["t0"], 1),
+                                       "usage": (oc and oc.usage) or {}, "usage_partial": True, "cost_usd": None,
+                                       "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
+                                       "retry_after": oc and oc.retry_after,
+                                       "session_id": (oc and oc.session_id) or record.get("session_id")})
+            record.update(who, tier=cur.get("tier") or "rung")
+        elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
+            record["to"], record["session_id"], moving = beat.before
+            if moving:
+                record["takeover"] = {**moving, "to": None, "not_switched": f"nobody took over: {why}"[:300]}
+        oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
+        record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
+                      result=oc.result)
+        if (moved := record.get("quota_fallback")) and [a["agent"] for a in record["attempts"][-1:]] == [moved["from"]]:
+            _nobody_went_on(record, why)
+    try:
+        if not beat.closing and not ledger.claim_final(run_dir, "run"):
+            return _closed_by_another(p, run_id, run_dir)
+        _write_record(run_dir, record)
+    except OSError as x:
+        record["not_saved"] = f"this receipt is all there is of the answer: it could not be written down ({x})"
+        print(f"ccx: run {run_id}: {record['not_saved']}", file=sys.stderr)
+        return record
+    try:                                   # it is written; what follows may meet the full disk again
+        if record.get("mode") == "write" and not beat.decided:
+            if ds := diffstat(run_snapshot(p, record)):      # which files it had written
+                record["diffstat"] = ds
+                _write_record(run_dir, record)
+            mark_run_end(run_dir, Path(record["cwd"]))       # the tree a resume goes on from
+    except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
+        pass
+    try:
+        ledger.append(p, record)
+    except OSError as x:
+        print(f"ccx: run {run_id}: its ledger row could not be written ({x}); the next command that looks for unfinished "
+              "runs adds it", file=sys.stderr)
+    board_run(record, "finished")
+    return record
 
 
 RESTART_NOTE = ("(An earlier run of this task, {run_id}, ended before its sub-agent had a session (it was cut off, or it "
@@ -1197,6 +1291,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     task_id = queue_id or req.task or previous_task or run_id
     run_dir = p.runs / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    beat.room = room = diskroom.Room(run_dir)
+    if not room.take():             # #1876: before a worktree is made or anything is sent
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
     cwd = req.cwd.resolve()
     stale_base = None
@@ -1457,6 +1554,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         note_resume(p, req.resume_run, run_id, publish=publish)
     else:
         publish()
+    beat.record = record
     # A stop may have scanned the hub during preparation, before this record became visible.
     try:
         dispatch_guard(p, parent)
@@ -1534,11 +1632,19 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         look_at_git_config()
         return out
 
+    def write_on_the_way(write=lambda: _write_record(run_dir, record)) -> None:
+        """Something the run can do without: a full disk (#1876) does not end it. The next write has the record's news."""
+        try:
+            write()
+        except OSError as e:
+            if not diskroom.is_full(e):
+                raise
+
     def on_session(sid: str) -> None:
         record["session_id"] = sid
-        _write_record(run_dir, record)       # crash from here on -> `ccx resume <run_id>` still works
+        write_on_the_way()                   # crash from here on -> `ccx resume <run_id>` still works
         if req.task and req.step:
-            learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid)
+            write_on_the_way(lambda: learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid))
 
     session = record["session_id"]
     seen = _codex_seen(prev)          # Codex session -> running usage total already counted
@@ -1624,7 +1730,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record[key] = start
             else:
                 record.pop(key, None)
-        _write_record(run_dir, record)
+        write_on_the_way()
 
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
@@ -1933,6 +2039,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 before_handoff = _handoff_state(cwd)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
+        beat.before = record["to"], record.get("session_id"), moving
         record.update(to=to, session_id=session)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
@@ -1980,9 +2087,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc, so, se = execute(cli, inv, timeout, child_env,
                                  on_session=on_session, watch=watch, watch_every=watch_every,
                                  on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=on_line)
-        except BaseException:
+        except BaseException as cut:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
+            room.give()
+            if diskroom.is_full(cut):       # #1876: not an interruption: _full_disk_end closes the run
+                if record.get("pid"):       # it was running: what it said is lost. Else the attempt before it stands
+                    beat.outcome, beat.unlisted = None, True
+                raise
             try:
                 look_at_git_config()        # a resume starts from the config as it is then: said now or never
                 look_at_repo_settings()
@@ -1996,6 +2108,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         finally:
             hb.close()
             events.close()
+        beat.outcome, beat.unlisted = oc, True
+        room.give()                       # #1876: what came of it is written now
         git_held = look_at_git_config()
         look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
@@ -2075,7 +2189,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001
                 pass
         if se:
-            (run_dir / f"stderr.{n}.log").write_text(se, encoding="utf-8")
+            diskroom.write_end(run_dir / f"stderr.{n}.log", se)
         session = oc.session_id or session
         codex_total = None
         blind = getattr(kids_watch, "blind", [])     # its own sub-agents' sessions whose usage cannot be read (#1564)
@@ -2156,6 +2270,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"subagents_unread": {"n": len(blind), "note": livecap.blind_note(len(blind))}} if blind else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
+        beat.unlisted = False
         if req.mode == "write":
             if not oc.started_at:
                 record["attempts"][-1]["contributed"] = False
@@ -2187,6 +2302,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         _write_record(run_dir, record)
         if git_held:
             oc = _git_stop(oc, record)
+            _write_record(run_dir, record)
+            break
+        if not room.take():
+            if (oc.ok and (oc.result or {}).get("status") == "done"
+                    and not (req.check or want_review or cheap_dispatch or req.mode == "write")):
+                record["disk_full"] = diskroom.FULL        # nothing was to follow: the answer stands
+            else:                         # no check, review or next attempt
+                oc = _disk_stop(oc, record, diskroom.FULL)
             _write_record(run_dir, record)
             break
         if oc.kind in ("stale_receipt", "max_usd"):
@@ -2368,7 +2491,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Before, only blocked/failed escalated, and a cheap model that wrongly said done stopped there
             # (needed once tradeoff = save picks cheap models first, 2026-10-25)
             if want_review and not defer_review and not stop_file.exists():
-                bg_review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
+                bg_review = beat.review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
             # did this attempt change anything: told before the check runs, so files the check writes don't count
             left = _left_unchanged(p, record) if req.mode == "write" else None
             focused = focused_retry(cfg)
@@ -2380,6 +2503,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # #828: `ccx stop` ended the check: no verdict, so no retry, no next rung. Nor when the check changed git's
             # settings (#1656)
             if chk.get("stopped") or record.get("git_held"):
+                break
+            if not chk["passed"] and not room.again():      # #1876: it may have failed for that: no verdict on the work
+                record["check"], oc = chk, _disk_stop(oc, record, diskroom.FULL)
+                _write_record(run_dir, record)
                 break
             insensitive_retry = (dispatch.sensitivity_retry(cfg, chk, cheap_dispatch, dispatch_phase)
                                  and spec["rung"] != requested["rung"])
@@ -2530,9 +2657,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               "not_switched": f"nobody took over: {kept_back}"[:300]}
         _write_record(run_dir, record)
     if quota_move == len(record["attempts"]):      # the same after a quota stop: the other agent never started
-        gone = record.pop("quota_fallback")["from"]
-        why = kept_back[:300]
-        record["quota_no_switch"] = {"from": gone, "why": why, "message": f"{gone} 限额已停，没有改派（{why}）"}
+        _nobody_went_on(record, kept_back)
         _write_record(run_dir, record)
     if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
         if bg_review is not None:
@@ -2570,7 +2695,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if not reuse and want_review and bg_review is None and not defer_review and not stop_file.exists():
             # the review runs while ccx runs the check (it needs only the command, not its result); it counts
             # only if the check passes, and is stopped otherwise
-            bg_review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
+            bg_review = beat.review = _start_review(req, p, cfg, record, cwd, run_dir, oc.result)
         if reuse:
             record["check"] = early_check[1]
         else:
@@ -2579,13 +2704,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if record["attempts"]:
                 _time_check(record["attempts"][-1], record["check"], chk_started)
         check_passed = record["check"]["passed"]
-        if record["check"].get("broken"):
+        if not check_passed and not room.again():           # #1876: it may have failed for that: no verdict on the work
+            oc, check_passed = _disk_stop(oc, record, diskroom.FULL), None
+        elif record["check"].get("broken"):
             # the command tested nothing (pytest exit 4/5): no verdict on the work, the lead fixes the check
             record["kind"], check_passed = "check_broken", None
         elif not check_passed and not record["check"].get("stopped"):
             # the sub-agent said it was done; the check says otherwise: that's a failure, and it is learned as one
             record["kind"] = BASELINE_FAILED if only_baseline(record["check"]) else "check_failed"
-    elif cheap_dispatch and same and not record.get("git_held"):
+    elif cheap_dispatch and same and not record.get("git_held") and not record.get("disk_full"):
         record["check"] = early_check[1]
         check_passed = record["check"]["passed"]
         if not check_passed and not record["check"].get("stopped"):
@@ -2619,6 +2746,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # record), or a check had run. The run is the person's to take back, not a success: no auto-merge, no fix
         # round. A review that did not run at all (no verdict) leaves the run as it was: ok plus stop_requested
         oc, check_passed = _mark_stopped(oc, record), None
+    room.give()                    # nothing more is started: from here on ccx writes how it ended
+    beat.outcome = oc
     res_now = oc.result or {}
     if (req.mode == "read" and oc.ok and status in ("done", "partial") and record.get("kind") in (None, "ok")
             and not str(req.label or "").startswith("discuss") and no_answer(res_now, req.user_task)):
@@ -2642,13 +2771,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     "--note", f"ccx run {run_id}: {oc.kind}; resume with `ccx resume {run_id}`"]
             if oc.retry_after:
                 args += ["--retry-after", str(oc.retry_after)]
-            learn.checkpoint(p, cwd, *args)
+            write_on_the_way(lambda: learn.checkpoint(p, cwd, *args))
         elif not oc.ok or status in ("blocked", "failed"):
-            learn.checkpoint(p, cwd, "fail", req.task, str(req.step), "--reason",
-                             "blocked" if status == "blocked" else "error", "--note", f"ccx run {run_id}")
+            write_on_the_way(lambda: learn.checkpoint(p, cwd, "fail", req.task, str(req.step), "--reason", "blocked" if
+                                                      status == "blocked" else "error", "--note", f"ccx run {run_id}"))
         else:
-            learn.checkpoint(p, cwd, "note", req.task, f"ccx run {run_id} returned {status}; verify, then"
-                             f" `ccx verify {run_id} --ok 1|0`", "--step", str(req.step))
+            write_on_the_way(lambda: learn.checkpoint(
+                p, cwd, "note", req.task, f"ccx run {run_id} returned {status}; verify, then `ccx verify {run_id} --ok 1|0`",
+                "--step", str(req.step)))
     # provisional learning: a definite failure, or a success the sub-agent itself checked.
     # `ccx verify` (the lead's verdict) adds or corrects this later.
     # Review writes the final kind to the record. The earlier worker outcome can still say ok.
@@ -2728,10 +2858,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if ed:
                 record["edited_tests"] = ed
     record.pop("current", None)
+    beat.decided = True
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.
         return _closed_by_another(p, run_id, run_dir)
+    beat.closing = True
     record["git_pending"] = git_pending.finish(cwd, cfg, git_before, write=req.mode == "write", scratch=git_scratch)
     if stop_file.exists():
         # also when it came during the review (#828), and (#849) as late as possible: git_pending.finish above is the
@@ -2740,6 +2872,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     dispatch.receipt(record)
     _write_record(run_dir, record)
     ledger.append(p, record)
+    beat.done = True
     # #1132: the heartbeat lasts until the row is written, so a slow closing step (git_pending.finish) on another
     # machine is not taken for a dead closer (recover._holder_gone); a way out before here stops it too (_with_beat)
     beat.set()
@@ -2812,7 +2945,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       "wanted": getattr(e, "wanted", None), "why": str(e), "action": "stop"})
             _write_record(run_dir, record)
             return record
-        except (NoRungLeft, NotInstalled) as e:     # #1687, or today's budget: nothing started, the issues go to the lead
+        except (NoRungLeft, NotInstalled, diskroom.DiskFull) as e:
+            # #1687, today's budget, or no space (#1876): nothing started, the issues go to the lead
             record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
             return record
@@ -2822,7 +2956,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                                  or [fix["run_id"]])])
         except Exception as e:  # noqa: BLE001 — accounting only; never fails the run, but says why it is missing
             fix["cost_chain_error"] = repr(e)[:300]
-        _write_record(p.runs / fix["run_id"], fix)
+        write_on_the_way(lambda: _write_record(p.runs / fix["run_id"], fix))      # #1876: its receipt is the answer
         return fix
     return record
 
