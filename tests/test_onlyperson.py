@@ -268,7 +268,8 @@ def test_a_config_that_cannot_be_read_does_not_stop_the_command_that_repairs_it(
         if bad:
             raise ValueError("not UTF-8")
         return real()
-    monkeypatch.setattr("ccx.config.paths", now)
+    for m in ("config", "personcheck"):
+        monkeypatch.setattr(f"ccx.{m}.paths", now)
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0
     assert onlyperson.through(cli.parse(argv), argv, lambda a: bad.clear() or 0) == 0
     assert len(onlyperson.to_tell(paths())) == 1

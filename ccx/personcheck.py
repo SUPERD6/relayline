@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import hello
+from . import hello, printed
 from .config import load_config, paths
 from .lead import a_person
 
@@ -37,8 +37,8 @@ def _on(repair: bool = False) -> bool:
         raise
     try:
         security = load_config(p).get("security")
-    except UnicodeDecodeError:          # UTF-16 from `>` in Windows PowerShell: what it says cannot be looked up
-        raise
+    except UnicodeDecodeError as e:     # UTF-16 from `>` in Windows PowerShell: what it says cannot be looked up
+        raise ValueError(f"{p.user_tiers} or {p.settings.name} beside it is not UTF-8") from e
     except (OSError, ValueError):
         if any(f.exists() and b"hello_verifier" in f.read_bytes().replace(b"\0", b"") for f in (p.user_tiers, p.settings)):
             raise
@@ -80,11 +80,10 @@ def verifier() -> hello.HelloVerifier | None:
 
 
 def _word(x: str) -> str:
-    """One word of a command line, so that nothing in it can pass for a space, a quote or another part of the text: only
-    ASCII and the common Chinese characters are shown as they are."""
+    """One word of a command line, so that nothing in it can pass for a space, a quote or another part of the text."""
     if re.fullmatch(r"[A-Za-z0-9_./:=+@%,~-]+", x):
         return x
-    return re.sub(r"[^ -~\u4e00-\u9fff]", lambda m: json.dumps(m[0])[1:-1], json.dumps(x, ensure_ascii=False))
+    return printed.in_a_window(json.dumps(x, ensure_ascii=False))
 
 
 def _place(folder: str) -> str:

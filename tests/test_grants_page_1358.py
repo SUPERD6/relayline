@@ -769,6 +769,13 @@ def test_browser_undo_shows_a_newline_in_one_name_as_one_entry(undo_page, tmp_pa
         browser.close()
 
 
+@pytest.mark.parametrize("odd", ["\u3164", "\u2800", "\u05d0", "\u22c5", "\uff02", "\u200b"])
+def test_an_odd_letter_of_a_title_is_written_out_in_the_window(odd):
+    op = {"project": "app", "executor": "q accept", "payload": {"ids": ["q1"]}}
+    text = grant_actions._describe(op, {"pieces": {"q1": {"title": f"整理，好 {odd} x", "check": "y"}}})
+    assert odd not in text and f"整理，好 \\u{ord(odd):04x} x" in text
+
+
 def test_dialog_options_separators_and_omissions(page):
     srv, root, _ = page
     r = preview(srv, ["ccx", "run", "--cwd", str(root), "--tier", "T1", "--model", "large",

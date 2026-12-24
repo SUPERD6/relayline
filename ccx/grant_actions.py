@@ -6,7 +6,7 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq,
+from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, printed, project, queue as wq,
                queuerules, unfinished, verdicts, workspace)
 from .commands.common import _out
 from .config import load_config
@@ -141,9 +141,9 @@ def _target(p, op, prepared):
 
 
 def _dialog_fields(parts):
-    """Escape literal separators, backslashes and controls before measuring the dialog."""
+    """Escape literal separators, backslashes and what `printed.in_a_window` does before measuring the dialog."""
     def field(value):
-        return "".join(json.dumps(c)[1:-1] if c in "\\·" or not c.isprintable() else c for c in str(value))
+        return printed.in_a_window(str(value).replace("\\", "\\\\"))
 
     return " · ".join(map(field, parts))
 

@@ -32,8 +32,9 @@ window whether it is you:
   its buttons do not ask, except one that raises a queue's limit: that is a command as above.
 
 No answer is no yes. If you cancel, nobody answers within a minute, the machine cannot ask, or ccx cannot read the switch,
-nothing is done (exit 2, `refused: person check`). Two damaged files do not count as that: one of the settings files that
-does not name `hello_verifier`, and the per-user file that says where your hub is, without which ccx goes by the default hub. Everyday settings and landing work in an ordinary branch do not ask.
+nothing is done (exit 2, `refused: person check`). Two files that are UTF-8 but not valid TOML do not count as that: one
+of the settings files that does not name `hello_verifier`, and the per-user file that says where your hub is, without which
+ccx goes by the default hub. Everyday settings and landing work in an ordinary branch do not ask.
 `ccx q confirm` does not ask either: whether more can be spent is known only afterwards, and the next start says so.
 
 1. `ccx doctor --person-check check` says whether it is switched on and whether this machine can ask. It opens no window.
@@ -52,8 +53,8 @@ look for it in the taskbar.
 It shows that you are there, not that you meant it: an AI on your desktop can bring the window up, and a glance is enough for
 your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.
 
-The PowerShell script is fixed and gets the text as data. Characters other than ASCII and common Chinese ones are
-written as `\uXXXX`. A text over 512 characters is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or late
+The PowerShell script is fixed and gets the text as data. Characters other than ASCII and the common
+Chinese ones and their marks are written as `\uXXXX`. A text over 512 characters is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or late
 reply does not.
 
 ## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
