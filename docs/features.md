@@ -1043,7 +1043,11 @@ It is a run like any other (check, review, `--bg`, undo). What the check is mark
 review and the undo count from the moment it took over: what the conversation before it had changed is not in them. Test
 files and test settings that one had changed or written are named in the result (`edited_tests_before`, so no `DONE`),
 count as edited tests when ccx decides on a review, and are named to a reviewer who reads the change (not with `[review]
-mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When that conversation could only read (a read run of ccx's,
+mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When runs of
+ccx's worked in it here, whatever changed since the first of them began and was not committed is named in
+`files_before` (that run, and the files; your own edits in between are among them; all that is not committed when git
+cannot tell since when): look at those yourself. A reviewer who reads the change is told their names, and with them there a passed review alone does not make it `DONE`, only a passed check does
+(#1860). When that conversation could only read (a read run of ccx's,
 Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
 change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
 when:
@@ -1831,7 +1835,7 @@ other agent with its own reason. The rules:
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
-  says in `hint` what to make sure of first. The check, caps and reviewer asked for are in it, except one that no shell
+  says in `hint` what to make sure of first. What it left changed is in `files_changed`, as git sees it (#1860). The check, caps and reviewer asked for are in it, except one that no shell
   reads alike or that holds a secret (`hint` names it); the caps count anew. Without a command, `hint` says why: nobody
   can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
   agent (#1853; tried with fake CLIs only).

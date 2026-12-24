@@ -900,7 +900,7 @@ def _run_task(a, admission, held) -> int:
         raise
     route["mode"] = mode
     if carried:
-        route["carried_on"] = {k: carried[k] for k in ("from", "session", "tests") if carried[k]}
+        route["carried_on"] = {k: carried[k] for k in ("from", "session", "before", "tests") if carried[k]}
     # Validate the command before admission consumes a one-use grant.
     fork = None
     if kw is not None:

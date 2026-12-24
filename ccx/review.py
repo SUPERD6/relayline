@@ -26,7 +26,7 @@ from .gitpaths import worktree_repo
 from .receipt import _capped
 from .request import Request
 from .review_task import find_task
-from .testrules import edited_before, edited_tests, is_test_settings
+from .testrules import edited_before, edited_tests, files_before, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
 
@@ -796,6 +796,18 @@ NOT_NAMED = ("\nThe agent did not name these files among those it changed: {file
 NOT_NAMED_SHOWN = 20
 
 
+def _left_note(left: dict | None) -> str:
+    """For the same: the files that were changed already are not in the diff, and not this agent's to answer for."""
+    from .printed import spaced
+    left = left or {}
+    names = [spaced(str(f))[:200].replace("`", "'") for f in left.get("files") or []]
+    more = len(names) - 20 + (left["more"] if type(left.get("more")) is int else 0)
+    return (f"\nWhen the agent took over, these files were changed already, by the work it goes on with or by others: "
+            f"{', '.join(f'`{n}`' for n in names[:20])}{f' and {more} more' if more > 0 else ''}. The diff "
+            "begins after that. Do not call that earlier work out of scope; if this change cannot be right without looking at one, "
+            "open it, and say so in one [note]." if names else "")
+
+
 def _before_note(files: list[str]) -> str:
     """For a run that carries on another conversation: what that one did to tests is not in the diff."""
     from .printed import spaced
@@ -1320,7 +1332,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         task = f"[ccx: {task_unread}]\n\n{task}"
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
-                    nck.brief_note(nc) + _before_note(before),
+                    nck.brief_note(nc) + _before_note(before) + _left_note(files_before(record)),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),

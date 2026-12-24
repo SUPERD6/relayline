@@ -13,7 +13,7 @@ from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words
 from .stop import stop_check_state, stopped_hint
-from .testrules import edited_before
+from .testrules import edited_before, files_before
 from .workspace import worktree_repo
 
 if TYPE_CHECKING:
@@ -22,6 +22,14 @@ if TYPE_CHECKING:
 
 # attempts that did no work and were replaced by another rung: capacity, quota, a model this account lacks
 _REPLACED = ("capacity", "quota", "model")
+
+
+def _files(said, by_git) -> dict:
+    """The files the agent named, as it gave them, and those only git told of (timeouts.not_said)."""
+    if not isinstance(by_git, dict) or not isinstance(by_git.get("files"), list):
+        return {"files_changed": said}
+    return {"files_changed": [*(said if isinstance(said, list) else []), *by_git["files"]],
+            **({"files_changed_more": by_git["more"]} if by_git.get("more") else {})}
 
 
 def actual_first_rung(attempts: list[dict]) -> str | None:
@@ -172,7 +180,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         "ok": receipt_ok(record),
         "status": r.get("status") or ("running" if record.get("state") == "running" else "error"),
         "summary": r.get("summary") or record.get("error"),
-        "files_changed": r.get("files_changed", []),
+        **_files(r.get("files_changed", []), record.get("files_by_git")),
         "verification": r.get("verification", "not-run"),
         "open_questions": r.get("open_questions", []),
         "next_step": r.get("next_step", ""),
@@ -386,6 +394,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["edited_tests"] = record["edited_tests"]
     if before := edited_before(record):
         out["edited_tests_before"] = before
+    if before := files_before(record):
+        since = ("not committed when this run took over (ccx cannot tell which of it that run changed)"
+                 if before.get("unknown_since") else "changed since that run began and before this one took over")
+        out["files_before"] = {**{k: before[k] for k in ("run", "files", "more") if k in before},
+                               "note": f"{since}. That part is not in this one's diffstat, review or undo: look at it yourself"}
     if worktree_repo(record["cwd"]) is not None:
         out["worktree"] = record["cwd"]
         cs = record.get("commit_state")

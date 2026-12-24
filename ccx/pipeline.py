@@ -1056,7 +1056,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         elif same is None and rec.get("actual_model"):
             row["model_check"] = "cannot be checked: the pinned alias switches model by phase"
         if res.get("files_changed") and s.mode == "write":
-            row["files_changed"] = res["files_changed"]
+            row.update({k: res[k] for k in ("files_changed", "files_changed_more") if k in res})
         gitconfig.note(row, rec.get("git_config_changed"), rec.get("git_held"))
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"

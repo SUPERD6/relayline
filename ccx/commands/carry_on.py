@@ -70,8 +70,8 @@ def check(a) -> None:
 
 def begin(p, a, held) -> dict | None:
     """Take the folder (`held` keeps it until the run has ended), find the conversation and make it the task (a.brief).
-    Gives {"from", "session", "words": what was asked for besides, "tests": the test files changed there}; None without
-    --carry-on."""
+    Gives {"from", "session", "words": what was asked for besides, "before": what an earlier run of ccx's in it left
+    changed here, "tests": the test files changed there}; None without --carry-on."""
     found = os.environ.pop(ENV, "")             # taken away: it is not for what this run starts
     if not getattr(a, "carry_on", None):
         return None
@@ -99,7 +99,74 @@ def begin(p, a, held) -> dict | None:
     _mode(p, a, tool, session, st, cwd)
     a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words,
+            "before": _before(p, session, cwd) if a.mode == "write" else None,
             "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else []}
+
+
+def _before(p, session: str, cwd: Path) -> dict | None:
+    """{"run", "files", "more": how many are left out}: what was changed here since the first run of ccx's in this
+    conversation began (`run`; or in those it went on from, or that went on with it) and was not committed. This run is
+    compared with what it finds, so nothing else would name these. When git cannot tell since when, all that is not
+    committed now."""
+    from ..timeouts import FILES, before_takeover, uncommitted
+    top, repo = folderhold.tree(cwd)
+    ran = [(r["run_id"], snap) for r in _chain(p, session) if r.get("mode") == "write"
+           for snap in (_snapshot(p, r),) if _same_tree(r.get("cwd"), snap, top)]
+    if not ran or not repo:
+        return None
+    # what the first one began with, and the last one: in between somebody may have changed what the last one undid
+    first, *last = (before_takeover(snap) for _, snap in (ran if len(ran) < 2 else (ran[0], ran[-1])))
+    unknown = first is None
+    if unknown:
+        try:
+            first = uncommitted(str(top))
+        except Exception:  # noqa: BLE001 — git cannot tell this either: it keeps nothing from starting
+            first = []
+    files = sorted({*first, *(last[0] or [] if last else [])})
+    more = {"more": len(files) - FILES} if len(files) > FILES else {}
+    return {"run": ran[0][0], "files": files[:FILES], **more,
+            **({"unknown_since": True} if unknown else {})} if files else None
+
+
+def _chain(p, session: str) -> list[dict]:
+    """The runs of ccx's in this conversation and in those it went on from, oldest first: back through the ones each run
+    carried on, the ones it worked in itself (another agent may have taken over in it) and the run it resumed."""
+    every, found, seen, todo = _every_run(p, True), {}, set(), [session]
+    while todo:
+        if (one := todo.pop()) in seen:
+            continue
+        seen.add(one)
+        new = [r for r in _worked_in(every.values(), one, True) if r["run_id"] not in found]
+        while new:
+            r = new.pop()
+            found[r["run_id"]] = r
+            todo += [x for x in _conversations(r, True) if isinstance(x, str) and x]
+            before = None if r.get("continued") else r.get("resumed_from")      # continued: another task
+            if isinstance(before, str) and before in every and before not in found:
+                new.append(every[before])
+    # two of the same second have ids that do not tell which was first; the start of the id is its local time
+    return sorted(found.values(), key=lambda r: (str(r["run_id"])[:15], r["ts"] if isinstance(r.get("ts"), float) else 0.0,
+                                                 str(r["run_id"])))
+
+
+def _snapshot(p, run: dict) -> dict | None:
+    from ..workspace import run_snapshot
+    try:
+        snap = run_snapshot(p, run)
+    except Exception:  # noqa: BLE001 — a damaged record keeps nothing from starting
+        return None
+    return snap if isinstance(snap, dict) else None
+
+
+def _same_tree(cwd, snap: dict | None, top: Path) -> bool:
+    """Whether a run worked in this folder's tree. Its snapshot has the top of the one it worked in; the run's own folder
+    may be gone since. Without one, a folder that is gone (a worktree inside the project) is not in it."""
+    try:
+        if isinstance(repo := (snap or {}).get("repo"), str):
+            return os.path.normcase(os.path.realpath(repo)) == os.path.normcase(str(top))
+        return isinstance(cwd, str) and os.path.isdir(cwd) and folderhold.tree(Path(cwd))[0] == top
+    except (OSError, ValueError):               # a record with an odd folder
+        return False
 
 
 def _tests(p, session: str, files: list[str], cwd: Path, st: dict | None = None,
@@ -150,16 +217,28 @@ def _mode(p, a, tool: str, session: str, st: dict | None, cwd: Path) -> None:
 def _runs_with(p, session: str, went_on: bool = False) -> list[dict]:
     """The runs of ccx's that worked in this conversation. `went_on`: also those that carried it on in one of their
     own, whenever that was, and each as its whole record where there is one."""
+    return _worked_in(_every_run(p, went_on).values(), session, went_on)
+
+
+def _every_run(p, whole: bool) -> dict[str, dict]:
     from .. import ledger, nested
     runs = {r["run_id"]: r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")}
     # a run's own record says more than its row in the ledger, and one whose ccx was killed has no row yet
-    runs.update(_records(p, 86400.0 if went_on else time.time() - nested.DAYS * 86400))
+    runs.update(_records(p, 86400.0 if whole else time.time() - nested.DAYS * 86400))
+    return runs
 
-    def carried(r: dict):
-        on = (r.get("route") or {}).get("carried_on") if isinstance(r.get("route"), dict) else None
-        return on.get("session") if went_on and isinstance(on, dict) else None
-    return [r for r in runs.values() if session in (r.get("session_id"), *(r.get("sessions") or ()), carried(r),
-                                                    *(x.get("session_id") for x in ledger.attempts_of(r)))]
+
+def _worked_in(runs, session: str, went_on: bool) -> list[dict]:
+    return [r for r in runs if session in _conversations(r, went_on)]
+
+
+def _conversations(r: dict, went_on: bool) -> tuple:
+    from .. import ledger
+    on = (r.get("route") or {}).get("carried_on") if isinstance(r.get("route"), dict) else None
+    own = r.get("sessions")
+    return (r.get("session_id"), *(own if isinstance(own, list) else ()),
+            *(x.get("session_id") for x in ledger.attempts_of(r)),
+            on.get("session") if went_on and isinstance(on, dict) else None)
 
 
 def _records(p, since: float):
