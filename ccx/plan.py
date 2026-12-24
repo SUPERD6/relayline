@@ -705,7 +705,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
         row = own(spec["agent"], spec["model"])
         return {**spec, "why": row["why"]} if row else spec
     named = _model_named(req)
-    if not tier and not named and (not req.resume_run or req.continued) and (b is None or route.get("source") == "tier"):
+    if not tier and not named and (not req.resume_run or req.continued or req.handover) and (b is None or route.get("source") == "tier"):
         tier = next((t for t in (req.tier, route.get("tier")) if t in cfg["tiers"]), None)     # it ran on the account's own model
     if (b is not None and not named and route.get("source") != "tier"
             and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):

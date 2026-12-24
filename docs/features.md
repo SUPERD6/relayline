@@ -584,6 +584,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      nothing: the run fails (exit code 2, kind `model`) and says which model, what the CLI answered and which models
      of that agent it rates (#841). Where the price table rates no model under the agent's name at all (`dsh`), nothing
      is swapped either, and the run ends with the CLI's own error. Tested with stand-ins only.
+   - Another agent (or the same one in another mode) should go on with a job ccx ran: `ccx run --after <run_id> --to codex "what to do
+     now"` (experimental, fake CLIs only). It gets the task as first given, what was asked since and a page on what is there now,
+     and works in the same folder. It stays the same job: label, check, review and mode go on unless you name others, and the review
+     and `ccx undo` cover the work of all its runs, as with a resume. A named reviewer that now does the work itself is
+     replaced. For a conversation ccx did not start, see `--carry-on`.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review
@@ -779,13 +784,19 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
      merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
      the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
-     undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
+     undone, and `ccx resume` goes on in its session once it is given a higher cap (below). So the total can go over by the requests that were under way. How the usage
      of finished requests is read: Claude Code and Codex, their session files, those of
      their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
      price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. The cost of an attempt that ended by itself is counted the same way (#1650).
+     The cap counts the whole job: what `ccx resume`, `ccx run --after`, a hand-over and a later review spent on it, too, whichever
+     AI did it. The cap named last with `--max-usd` or `--max-tokens` stays with the job, so a resume need not name it again; one that
+     comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
+     how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
+     named for the step it goes on with. Another task given to a session that had finished
+     (without `--new`), a message (`ccx send`) and the pieces of a queue start at zero.
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
