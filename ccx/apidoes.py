@@ -281,7 +281,7 @@ class Does:
         ok = a["ok"]
         f, row = self.reads._one(a["job"], caller, a.get("lang"))
         # what that try did itself is no news: its files are there, or its word is. Another word given since is
-        its_own = begun and f.rec["run_id"] == begun["run"] and (f.copy.get("to") or f.landed and not begun["landed"] or f.verdict)
+        its_own = begun and f.rec["run_id"] == begun["run"] and (f.copy.get("to") or f.landed and not f.cut_off and not begun["landed"] or f.verdict)
         if row["rev"] != a["seen"] and not (its_own and (f.taken == begun["taken"] or (f.verdict or {}).get("ok") is ok)):
             raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         self._over(f, a)

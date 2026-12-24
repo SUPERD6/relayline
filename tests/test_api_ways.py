@@ -78,7 +78,8 @@ class TestTheCommandLine(Calls):
     def test_who_gives_up_waiting_gets_no_error_text(self):
         def start(args):
             return subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "api", "v1", "changes", json.dumps(args), "--trial"], cwd=self.work,
-                                    env={**self.env, "CCX_LEAD": "user"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                    env={**self.env, "CCX_LEAD": "user"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))      # in the background a shell has it ignored
         upto = json.loads(start({"since": "x.0"}).communicate()[0])["data"]["upto"]
         waits = start({"since": upto, "wait": 30})
         time.sleep(4)

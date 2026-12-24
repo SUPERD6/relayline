@@ -282,6 +282,21 @@ class TestAccept(Writes):
         half = self.ask("job", id=row["id"])["job"]
         got = self.ask("accept", job=row["id"], seen=half["rev"], ok=True, request_id="3")["done"]["job"]
         self.assertEqual((got["in_folder"], (self.work / "b.py").exists()), ("yes", True))
+        # the same where the first yes had come to its end
+        self.cut("confirm", token=self.ask("undo", job=row["id"], seen=got["rev"], request_id="4")["done"]["confirm"]["token"])
+        self.assertFalse((self.work / "b.py").exists())
+        half = self.ask("job", id=row["id"])["job"]
+        got = self.ask("accept", job=row["id"], seen=half["rev"], ok=True, request_id="5")["done"]["job"]
+        self.assertEqual((got["in_folder"], (self.work / "b.py").exists()), ("yes", True))
+
+    def test_an_old_yes_does_not_go_against_an_undo_that_was_cut_off(self):
+        row = self.copied("b.py=y = 2")
+        with mock.patch.object(self.api.free[0].does, "_ccx", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):      # the files are in
+            self.api.call("accept", {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "1"}, ME)
+        half = self.ask("job", id=row["id"])["job"]
+        self.cut("confirm", token=self.ask("undo", job=row["id"], seen=half["rev"], request_id="2")["done"]["confirm"]["token"])
+        self.no("changed", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
+        self.assertFalse((self.work / "b.py").exists())
 
     def test_what_was_saved_after_it_was_cut_off_stays(self):
         row = self.copied("a.py=x = 1;b.py=y = 2")
@@ -290,6 +305,12 @@ class TestAccept(Writes):
         done = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]
         self.assertEqual((done["job"]["in_folder"], (self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("yes", "mine", "y = 2"))
         self.assertIn("a.py", done["say"])
+        self.assertIn(": 1.", done["say"])
+        token = self.ask("undo", job=row["id"], seen=done["job"]["rev"], request_id="2")["done"]["confirm"]["token"]
+        done = self.ask("confirm", token=token)["done"]    # the rest goes out, and comes back
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").exists(), "a.py" in done["say"]), ("mine", False, True))
+        self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="3")
+        self.assertEqual(((self.work / "a.py").read_text(), (self.work / "b.py").read_text()), ("mine", "y = 2"))
 
     def test_an_error_before_anything_moved_leaves_nothing_half_done(self):
         row = self.copied("b.py=y = 2")

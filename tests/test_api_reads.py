@@ -440,12 +440,18 @@ class TestReads(AdapterEnv):
                 t.start()
             for t in waits:
                 t.join()
-        self.assertLessEqual(len(looks), 5 + 5)            # one look each, then one for all of them every 1.5 s; else 20 and more
+            self.assertLessEqual(len(looks), 5 + 5)        # one look each, then one for all of them every 1.5 s; else 20 and more
+            looks.clear()
+            self.ask("changes", since=upto, wait=5)
+            self.assertGreaterEqual(len(looks), 3)         # who waits alone looks each time: its own look is not another's
 
     def test_news_that_somebody_else_saw_first(self):
         """The one who waits passes over its own look then, not the news."""
         self.record()
         upto, got = self.ask("look")["upto"], []
+        slowly = mock.patch.object(apiread, "POLL", 3)
+        slowly.start()
+        self.addCleanup(slowly.stop)
         waits = threading.Thread(target=lambda: got.append((self.ask("changes", {"since": upto, "wait": 20}), time.monotonic())))
         waits.start()
         time.sleep(0.7)
@@ -453,7 +459,7 @@ class TestReads(AdapterEnv):
         self.ask("look")                                   # notes it
         waits.join()
         self.assertEqual([j["id"] for j in got[0][0]["jobs"]], [rid])
-        self.assertLess(got[0][1] - began, 4)
+        self.assertLess(got[0][1] - began, 4.5)            # at the next look, not the one after it
 
     def test_two_at_once_read_with_two_of_them(self):
         """What one has read half is never in the answer of the other."""
@@ -527,7 +533,7 @@ class TestReads(AdapterEnv):
             db.execute("BEGIN EXCLUSIVE")
             for desk in self.api.free:
                 desk.reads.seen.patience = 0.2
-            self.assertNotIn("api.db", self.no("busy", "start", {"plan": "x", "request_id": "2"}))
+            self.assertIn("same request again", self.no("unsure", "start", {"plan": "x", "request_id": "2"}))
         with mock.patch.object(self.api.free[0].reads, "_now", side_effect=sqlite3.DatabaseError("file is not a database")):       # another file of ccx's
             self.assertNotIn("api.db", self.no("unreadable", "look", {}))
 

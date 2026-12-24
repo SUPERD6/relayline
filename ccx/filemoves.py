@@ -212,10 +212,10 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool) -> None:
     moves = [(n, *((was, d / WAS / str(i)), (now, d / NOW / str(i)))[0 if into else 1],
               *((was, d / WAS / str(i)), (now, d / NOW / str(i)))[1 if into else 0]) for i, (n, was, now) in enumerate(state["items"])]
     before = (d / TAKEN).exists()
-    left = []
+    left = state.get("left") or []                         # the person's since then
     if "to" in state:                                      # cut off before: what the person saved since is theirs, and the rest is finished
-        left = [n for n, was, _, to, _ in moves if (_print(top / n) or None) not in (was, to)]
-        moves = [m for m in moves if m[0] not in left]
+        left = [n for n, was, _, to, _ in moves if n in left or (_print(top / n) or None) not in (was, to)]
+    moves = [m for m in moves if m[0] not in left]
     atomic_json(d / TAKEN, {**state, "to": into}, ascii=True)
     try:
         _swap(top, moves)
@@ -324,7 +324,7 @@ def take(p, runs: list[dict]) -> int:
                      "again": again, "items": items}
         if not state["in"] or "to" in state:
             _move(p, rec, top, state, True)
-        return state["files"]
+        return state["files"] - len(taken(p, rec).get("left") or [])
 
 
 def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
@@ -374,7 +374,7 @@ def move_taken(p, rec: dict, into: bool) -> int:
         state = taken(p, rec)
         if state["in"] is not into or "to" in state:
             _move(p, rec, top, state, into)
-    return state["files"]
+        return state["files"] - len(taken(p, rec).get("left") or [])
 
 
 # ---- after `ccx undo` ----

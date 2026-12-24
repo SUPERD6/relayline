@@ -95,8 +95,8 @@ class Api:
             answer |= broke(name, exc, self.p, lang)
             if Seen(self.p).damaged():                     # not when it is another file of ccx's, or somebody writes to it
                 answer["error"]["say"] = say("api_store", self.p, lang=lang, file="state/api.db")
-            elif "locked" in str(exc) and "busy" in rule["errors"]:
-                answer["error"] = {"code": "busy", "say": say("api_yes_acting", self.p, lang=lang)}
+            elif "locked" in str(exc) and "unsure" in rule["errors"]:         # before anything was done, or after
+                answer["error"] = {"code": "unsure", "say": say("api_store_in_use", self.p, lang=lang)}
         except Exception as exc:  # noqa: BLE001 — a page or an AI gets an answer, not a broken connection
             answer |= broke(name, exc, self.p, lang)
         return answer
