@@ -149,7 +149,7 @@ def test_a_no_after_a_yes_counts(proj):
     assert proj.ccx("verify", run, "--ok", "1").returncode == 0
     assert proj.ccx("verify", run, "--ok", "0", "--reason", "wrong").returncode == 0
     proj.git("revert", "--no-edit", "HEAD")
-    proj.accept("--all-ready")
+    proj.accept("--all-ready", code=2)
     assert (proj.work / "a.txt").read_text() == "one\n"
     assert "rejected" in proj.accept(run, code=2)["refused"][0]["why"]
 
