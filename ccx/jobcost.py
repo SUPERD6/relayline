@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import sys
 
-from . import ledger, livecap
+from . import daymoney, ledger, livecap
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 
@@ -43,6 +43,35 @@ def usd(v) -> float | None:
     if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
         raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
     return v or None
+
+
+def fields(req) -> dict:
+    """What a run's record says of its caps. `max_usd_chain`: what the job had cost before this run and how many of those
+    attempts have no price (#1060, receipt.unpriced_cap); `cap_chain`: the same for the receipt, with either cap (#1616)."""
+    usd, tokens = req.max_usd is not None, req.max_tokens is not None
+    out = {}
+    if req.caps_named:
+        out["caps_named"] = list(req.caps_named)
+    if req.usual_cap:
+        out["usual_cap"] = True
+    if req.caps_given or usd or tokens:
+        out["caps_given"] = list(req.caps_given)
+    if tokens:
+        out["max_tokens_cap"] = req.max_tokens
+    if usd:
+        out.update(max_usd_cap=req.max_usd, max_usd_chain=[req.chain_usd, req.chain_unknown])
+    if usd or tokens:
+        out["cap_chain"] = {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads,
+                            **({"unknown_attempts": req.chain_unread} if req.chain_unread else {})}
+    return out
+
+
+def stopped_at(hit: dict, req, record: dict) -> dict:
+    """record["max_usd"] of a run stopped while it worked (#1616), by the cap `hit` (livecap.Cap): with what it came to."""
+    spent = (req.chain_tokens + _tokens(record)["tokens"] if hit.get("unit")
+             else round(daymoney.used(record), 4) if hit.get("day")
+             else round(req.chain_usd + _spent(record), 4))
+    return {**hit, "spent": max(spent, hit["spent"]), "stopped_before": livecap.REST}
 
 
 def _up(rec: dict) -> str | None:

@@ -10,9 +10,9 @@ import socket
 import time
 from urllib.parse import urlsplit
 
-from . import ledger, oslock
+from . import ledger, livecap, oslock
 from .childenv import CLAUDE_LOGIN, GEMINI_LOGIN, OPENAI_LOGIN, args_key_names, override_values
-from .config import _warn_once, daily_cap
+from .config import daily_cap, warn_once
 from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle
 from .runners import ccx_alive
 
@@ -74,11 +74,11 @@ def limits(cfg: dict, agent: str) -> list[tuple[float, list[str], str]]:
 
 def _died(rec: dict, run_dir) -> bool:
     """Is the ccx process of a `running` record gone? Before its agent starts only `started_by` names that process."""
-    from .recover import _gone
+    from .recover import gone
     by = rec.get("started_by")
     if not rec.get("ccx_pid") and isinstance(by, dict) and by.get("host") == socket.gethostname():
         return not ccx_alive({"ccx_pid": by.get("pid"), "ccx_start": by.get("start"), "host": by["host"]})
-    return _gone(rec, run_dir, time.time())
+    return gone(rec, run_dir, time.time())
 
 
 def _shares(x, names: list[str]) -> bool:
@@ -113,7 +113,7 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
             continue
         rec, why = ledger.look_record(f)
         if rec is None and why != ledger.MISSING:
-            _warn_once(f"{ledger.cannot_read(rid)}: if it works for {', '.join(names)}, its cost is not in today's")
+            warn_once(f"{ledger.cannot_read(rid)}: if it works for {', '.join(names)}, its cost is not in today's")
         rec = rec or {}
         part = day_part(rec)
         part, lost = part if _shares(part, names) else {}, _lost(part.get("lost"), names)
@@ -204,6 +204,23 @@ def take(p, cfg: dict, agent: str, record: dict, write, most: float | None = Non
             return {"cap": min(part["usd"], used + rest), "spent": used, "day": day}, None
     except oslock.Busy as e:
         return None, {"busy": f"{agent}: {e}"}
+
+
+def start(p, cfg: dict, agent: str, req, record: dict, write, later: list[dict], spent: float) -> tuple[dict | None, dict | None]:
+    """`take` for the next attempt of a run that has `spent` so much and has the rungs `later` after this one: (the limit, None),
+    or (None, {"why", "kind": how the run ends, "skip": how many of `later` to pass over}). What is left of the day can have
+    changed since the plan was made. `skip` is None when the run ends here: only a run that has worked goes on with an agent
+    this money is not for."""
+    day, none_left = take(p, cfg, agent, record, write, None if req.max_usd is None else req.max_usd - req.chain_usd - spent,
+                          named=req.max_usd is not None and "max_usd" in req.caps_given and not req.usual_cap)
+    if not none_left:
+        return day, None
+    if "busy" in none_left:
+        return None, {"why": none_left["busy"], "kind": "error", "skip": None}
+    others = [n for n, x in enumerate(later) if x["agent"] not in none_left["day"]["with"]] if record["attempts"] else []
+    if not others:
+        record["max_usd"] = {**none_left, "stopped_before": "attempt"}
+    return None, {"why": livecap.said(none_left), "kind": "max_usd", "skip": others[0] if others else None}
 
 
 def used(record: dict) -> float:

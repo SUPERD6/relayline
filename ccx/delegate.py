@@ -926,6 +926,14 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
+def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
+    """What a run ends with that may not start its next attempt (daymoney.start). An answer that was fine stays."""
+    if oc and oc.ok:
+        return oc
+    last = f"; the last attempt: {oc.error}" if oc and oc.error else ""
+    return Outcome(ok=False, kind=unpaid["kind"], error=f"not started: {unpaid['why']}{last}"[:400])
+
+
 def _nobody_went_on(record: dict, why: str) -> None:
     """After a quota stop another agent was to go on, and never started."""
     gone = record.pop("quota_fallback")["from"]
@@ -1466,7 +1474,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
     late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens)
     no_price = livecap.unpriced(p, req.max_usd, plan, timeout / 60, req.max_tokens)
-    said_unpriced = set((no_price or {}).get("unpriced", ()))
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
@@ -1523,17 +1530,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"stays": req.stays} if req.stays else {}),
         **({"model_named": True} if _model_named(req) else {}),
         **({"pipeline": req.pipeline} if req.pipeline else {}),
-        # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
-        **({"caps_named": list(req.caps_named)} if req.caps_named else {}),
-        **({"usual_cap": True} if req.usual_cap else {}),
-        **({"caps_given": list(req.caps_given)} if req.caps_given or req.max_usd is not None or req.max_tokens is not None else {}),
-        **({"max_tokens_cap": req.max_tokens} if req.max_tokens is not None else {}),
-        **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
-           if req.max_usd is not None else {}),
-        # #1616: with either cap, for the receipt's `cap_used`
-        **({"cap_chain": {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads,
-                          **({"unknown_attempts": req.chain_unread} if req.chain_unread else {})}}
-           if req.max_usd is not None or req.max_tokens is not None else {}),
+        **jobcost.fields(req),
         **({"max_usd_late": late_cap} if late_cap else {}),
         **({"max_usd_no_price": no_price["unpriced"]} if no_price else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
@@ -1855,25 +1852,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kept_back = held.why
             _write_record(run_dir, record)
             break
-        day, none_left = daymoney.take(p, cfg, to, record, lambda: _write_record(run_dir, record),
-                                       None if req.max_usd is None else req.max_usd - req.chain_usd - _spent(record),
-                                       named=req.max_usd is not None and "max_usd" in req.caps_given and not req.usual_cap)
+        day, unpaid = daymoney.start(p, cfg, to, req, record, lambda: _write_record(run_dir, record), plan[i + 1:], _spent(record))
         if (run_dir / "final.lock").exists():       # given up while it waited for that
             return _closed_by_another(p, run_id, run_dir)
-        if none_left:                               # what is left of the day changed since the plan was made
-            why = none_left.get("busy") or livecap.said(none_left)
-            others = [n for n in range(i + 1, len(plan)) if plan[n]["agent"] not in none_left.get("day", {}).get("with", (to,))]
-            if record["attempts"] and others and "busy" not in none_left:          # the ladder goes on with an agent this money is not for
-                print(f"ccx: {why}; going on with {plan[others[0]]['rung']}", file=sys.stderr, flush=True)
-                prompt, session, dispatch_phase, i = first_prompt, None, "escalation", others[0]
-                continue
-            if "busy" not in none_left:
-                record["max_usd"] = {**none_left, "stopped_before": "attempt"}
-            kept_back = why
-            if not (oc and oc.ok):
-                last = (oc.error if oc else None) or ""
-                oc = Outcome(ok=False, kind="error" if "busy" in none_left else "max_usd",
-                             error=(f"not started: {why}" + (f"; the last attempt: {last}" if last else ""))[:400])
+        if unpaid and unpaid["skip"] is not None:   # the ladder goes on with an agent this money is not for
+            prompt, session, dispatch_phase, i = first_prompt, None, "escalation", i + 1 + unpaid["skip"]
+            print(f"ccx: {unpaid['why']}; going on with {plan[i]['rung']}", file=sys.stderr, flush=True)
+            continue
+        if unpaid:
+            kept_back, oc = unpaid["why"], _unpaid_stop(oc, unpaid)
             _write_record(run_dir, record)
             break
         if read_watch:
@@ -2126,15 +2113,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             tokens=(req.max_tokens, req.chain_tokens + _tokens(record)["tokens"]),
             unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
                 cli, livecap.session_now(record, _s, _f), t0), day=day)
-        late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60, req.max_tokens)
-        if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
-            print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
-            record["max_usd_late"] = late_now
-        no_price = livecap.unpriced(p, req.max_usd, [spec], timeout / 60, req.max_tokens)
-        if no_price and not said_unpriced.issuperset(no_price["unpriced"]):
-            print(f"ccx: {no_price['note']}", file=sys.stderr, flush=True)
-            said_unpriced.update(no_price["unpriced"])
-            record["max_usd_no_price"] = sorted(said_unpriced)
+        livecap.say_on_the_way(p, req, record, spec, cli, timeout / 60)
         kids_watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
         watch, watch_every = livecap.together(
             cap, kids_watch,
@@ -2360,10 +2339,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
         if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
-            spent = (req.chain_tokens + _tokens(record)["tokens"] if cap.hit.get("unit")
-                     else round(daymoney.used(record), 4) if cap.hit.get("day")
-                     else round(req.chain_usd + _spent(record), 4))
-            record["max_usd"] = {**cap.hit, "spent": max(spent, cap.hit["spent"]), "stopped_before": livecap.REST}
+            record["max_usd"] = jobcost.stopped_at(cap.hit, req, record)
         _write_record(run_dir, record)
         if git_held:
             oc = _git_stop(oc, record)

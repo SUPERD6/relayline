@@ -440,7 +440,7 @@ def seen_last(run_dir: Path) -> float:
     return max((f.stat().st_mtime for f in (run_dir / "beat", run_dir / "run.json") if f.exists()), default=time.time())
 
 
-def _gone(rec: dict, run_dir: Path, now: float) -> bool:
+def gone(rec: dict, run_dir: Path, now: float) -> bool:
     if rec.get("ccx_pid") and rec.get("host") == socket.gethostname():
         return not ccx_alive(rec)
     beats = [f.stat().st_mtime for f in (run_dir / "beat", run_dir / "run.json") if f.exists()]
@@ -559,7 +559,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
                     if wrote:
                         out.append(d.name)
                 continue
-            if not _gone(rec, d, now):
+            if not gone(rec, d, now):
                 continue
         except (OSError, ValueError, KeyError):
             continue

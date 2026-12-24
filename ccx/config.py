@@ -87,7 +87,7 @@ def toml_problem(f: Path, e: tomllib.TOMLDecodeError) -> str:
     return f"{f} is not valid TOML: {e}. {TOML_PATH_HINT}"
 
 
-def _warn_once(text: str) -> None:
+def warn_once(text: str) -> None:
     if text not in _WARNED:
         _WARNED.add(text)
         print(f"ccx: {text}", file=sys.stderr)
@@ -128,7 +128,7 @@ def hub_dir() -> Path:
                 return Path(hub).expanduser()
         except tomllib.TOMLDecodeError as e:
             # not silent: ccx would otherwise use the default hub and seem to have forgotten everything
-            _warn_once(toml_problem(f, e) + f"; using {Path.home() / '.ccx-hub'} for now (`ccx doctor`, row "
+            warn_once(toml_problem(f, e) + f"; using {Path.home() / '.ccx-hub'} for now (`ccx doctor`, row "
                        "'ccx config')")
     return Path.home() / ".ccx-hub"
 
@@ -182,7 +182,7 @@ def load_layout(hub: Path) -> dict:
         try:
             lay.update(tomllib.loads(f.read_text(encoding="utf-8")).get("layout", {}))
         except tomllib.TOMLDecodeError as e:
-            _warn_once(toml_problem(f, e))      # stderr too: a caller that swallows the error still leaves a trace
+            warn_once(toml_problem(f, e))      # stderr too: a caller that swallows the error still leaves a trace
             raise ValueError(toml_problem(f, e)) from e
     return lay
 
@@ -274,7 +274,7 @@ def models_in_use(p) -> dict:
     try:
         return modelswaps.read(p).get("use") or {}
     except (ValueError, OSError) as e:
-        _warn_once(f"{e}. Until then nothing is replaced")
+        warn_once(f"{e}. Until then nothing is replaced")
         return {}
 
 

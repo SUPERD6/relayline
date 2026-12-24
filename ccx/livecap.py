@@ -247,3 +247,16 @@ def unpriced(p, cap: float | None, plan: list[dict], minutes: float, tokens: int
             "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
                      f"their cost may be unknown and the cap may not fully hold; {en} / "
                      f"走到这些型号时费用可能未知，上限可能只按已知部分计算；{zh}")}
+
+
+def say_on_the_way(p, req, record: dict, spec: dict, cli: str, minutes: float) -> None:
+    """`late` and `unpriced` for the attempt that starts now, when the run moved to an agent or a model it did not say it of
+    at the start."""
+    now = late(req.max_usd, [spec], {spec["agent"]: cli}, minutes, req.max_tokens)
+    if now and spec["agent"] not in (record.get("max_usd_late") or {}).get("agents", ()):
+        print(f"ccx: {now['note']}", file=sys.stderr, flush=True)
+        record["max_usd_late"] = now
+    none, said_of = unpriced(p, req.max_usd, [spec], minutes, req.max_tokens), set(record.get("max_usd_no_price") or ())
+    if none and not said_of.issuperset(none["unpriced"]):
+        print(f"ccx: {none['note']}", file=sys.stderr, flush=True)
+        record["max_usd_no_price"] = sorted(said_of | set(none["unpriced"]))
