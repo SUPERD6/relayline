@@ -121,6 +121,13 @@ def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None
 
 
+@pytest.mark.parametrize("line", ["run --to codex --mode write do it", "resume r1 go on"])
+def test_a_job_that_cannot_be_undone_is_not_begun_by_a_sub_agent(repo, inside, capsys, line):
+    assert onlyperson.asked(cli.parse(line.split())) is None
+    code, out = ask(capsys, *line.split(), "--no-copy")
+    assert (code, json.loads(out)["refused"]) == (2, "only the person") and waiting.asks(paths())[0] == []
+
+
 def test_a_setting_stays_as_it_was_and_the_person_can_type_the_line(repo, inside, monkeypatch, capsys):
     assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 2
     assert not (load_config(paths()).get("run") or {}).get("max_usd")

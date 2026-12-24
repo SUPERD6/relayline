@@ -26,6 +26,7 @@ from .printed import one_line
 from .queuerules import mode_of
 from .queueruns import asked_to_stop, runner
 from .transcript import COMMAND_SECRETS, redact
+from .verdicts import PARTIAL
 
 AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
@@ -35,7 +36,6 @@ WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing
                                             # so often (the last after 5 h); then a person has to look
 L0 = ("this project is at L0 (nothing in it is changed) and {ids} would change files. A yes to a list does not cover that: "
       "once the person has raised the level (`ccx autonomy` shows what sets it), `ccx q run` goes on")
-PARTIAL = "partial"                         # a piece's `why`: its sub-agent did only a part of it (#1053)
 SESSION_NOTES = {                           # a piece's `resume`: why it goes on in the same conversation
     "answer": "You asked a question about this piece; the answer is at the end. Go on from where you were.\n\n",
     "rest": "You did a part of this piece. Do the rest now.\n\n",
@@ -175,16 +175,14 @@ def given_out(root: Path) -> None:
         wq.set_meta(root, "stopped", make)
 
 
-def note_stop(root: Path) -> None:
-    """A runner that was killed after `ccx stop` had asked it to end could not note that: done now."""
-    try:
-        left = asked_to_stop(paths(), root, gone=True)
-    except PermissionError:
-        return                                              # the request stays: the next one who looks notes it
-    for request in left:
-        stopped(root)
-        request.with_suffix(".json").unlink(missing_ok=True)
-        request.unlink(missing_ok=True)
+def note_stop(root: Path, own: Path | None = None) -> None:
+    """A runner that was killed after `ccx stop` had asked it to end could not note that: done now. `own`: the request file of
+    the runner that works on the list now, so every other one is through with it."""
+    for request in asked_to_stop(paths(), root, gone=own is None):
+        if request != own:
+            stopped(root)
+            request.with_suffix(".json").unlink(missing_ok=True)
+            request.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- a try that came to nothing

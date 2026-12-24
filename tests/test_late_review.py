@@ -15,8 +15,7 @@ from unittest import mock
 
 from ccx import queue as wq
 from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview,
-                 queuecopy, quota, review, stop, ui, workbench)
-from ccx.commands import workqueue
+                 queuecopy, quota, review, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -389,7 +388,7 @@ class TestOneCompanyWroteIt(Late):
 
     def test_a_mutual_review_alone_does_not_finish_a_piece(self):
         rec = {"ok": True, "kind": "ok", "mode": "write", "check": {"passed": True}, "result": {"status": "done"}}
-        ends = {name: workqueue._how_it_ended({**rec, "review": rv})[0] for name, rv in (
+        ends = {name: verdicts.how_it_ended({**rec, "review": rv})[0] for name, rv in (
             ("mutual", {"verdict": "pass", "mutual": True, "independent": False}), ("pass", {"verdict": "pass", "independent": True}))}
         self.assertEqual(ends, {"mutual": "unverified", "pass": "done"})
 
@@ -1017,12 +1016,16 @@ class TestOneCompanyWroteIt(Late):
         self.j("q", "--cwd", str(self.repo), "nod")
         self.ask_a_runner_to_stop(self.repo)                             # and never comes to note it
         known = self.p.state / "queue-runs" / ("q-" + "a" * 32 + ".json")
-        gone = subprocess.Popen([sys.executable, "-c", ""])
-        gone.wait()
-        known.write_text(json.dumps({**json.loads(known.read_text(encoding="utf-8")), "pid": gone.pid}), encoding="utf-8")
         status = lambda: wq.load(self.repo)["items"][i]["status"]
-        self.ccx("q", "--cwd", str(self.repo), "run")
-        self.assertEqual((status(), nod.due(self.p, self.repo, load_config(self.p))["why"]), ("todo", "look"))
+        for alive in (True, False):                                      # through with the list, but its process is still there
+            if not alive:
+                self.j("q", "--cwd", str(self.repo), "nod")
+                self.ask_a_runner_to_stop(self.repo)
+                gone = subprocess.Popen([sys.executable, "-c", ""])
+                gone.wait()
+                known.write_text(json.dumps({**json.loads(known.read_text(encoding="utf-8")), "pid": gone.pid}), encoding="utf-8")
+            self.ccx("q", "--cwd", str(self.repo), "run")
+            self.assertEqual((status(), nod.due(self.p, self.repo, load_config(self.p))["why"], known.exists()), ("todo", "look", False), alive)
         self.j("q", "--cwd", str(self.repo), "nod")                      # the old request does not stop the new yes
         self.ccx("q", "--cwd", str(self.repo), "run")
         self.assertNotEqual(status(), "todo")
