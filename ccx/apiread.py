@@ -300,6 +300,11 @@ class Reads:
                              "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0)})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
 
+    def used_up(self, agent: str) -> bool:
+        """Whether it has no quota left, as the rows of `_agents` were last read."""
+        rows = next(iter((self.shared.agents or {}).get("rows", {}).values()), [])
+        return any(r["agent"] == agent and r.get("used_up") for r in rows)
+
     def _agents(self, good, lang) -> list[dict]:
         cfg = self.cfg()
         known, now, ended = self.shared.agents, time.monotonic(), len(self.booked)
@@ -327,7 +332,7 @@ class Reads:
             quota = [kept({"minutes": MINUTES.get(q["window"]), "models": q.get("group"),
                            "left_pct": round(100 * (1 - q["used"])) if q["used"] is not None and (q["resets_at"] or now) >= now else None,
                            "resets_at": when(q["resets_at"]), "old": bool(q.get("old"))}) for q in r["quota"]]
-            fix = r.get("set_model") and r["usable"] == "no" and say("api_fix_model", self.p, lang=lang, file=r["set_model"]["file"])
+            fix = r.get("set_model") and r["usable"] == "no" and not r.get("used_up") and say("api_fix_model", self.p, lang=lang, file=r["set_model"]["file"])
             back = [q["resets_at"] for q in quota if q.get("left_pct") == 0 and q.get("resets_at")]
             out.append(kept({
                 "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]),

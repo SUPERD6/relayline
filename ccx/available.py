@@ -15,6 +15,7 @@ every fact with its source and the time it was read. What could not be found out
           one (None for a provider, whose models are in its own table), "some": other tiers have one, "limited":
           security.allowed_models limits it, "example": one from its own list, or None}
   models_stopped  those of `models` that are at a limit of their own, while the others still run (#1665)
+  used_up True: `usable` is "no" because of the quota, whatever else is missing
   old     on a row of `quota`: read longer ago than quota.auto_refresh_min
   tight   a window is above quota.avoid_above or on course to run out: still usable, but `pick` takes it last
 
@@ -534,6 +535,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
                 "limited": allowed is not None and not allowed(agent, "<model>"), "example": next(iter(row["models"]["list"]), None)}
 
     def used_up(usable: str) -> dict:
+        row["used_up"] = usable == "no"
         name, w = max(spent, key=lambda x: x[1]["resets_at"] or 0)
         return end(usable, "avail_why_spent", **_window(name, w, words)) if w["resets_at"] else line(usable, name, w)
     if by_name:
@@ -556,12 +558,14 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     since, hold = max(newest, ran["ok"]), _hold(cfg)
     stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
-        return end("unknown" if by_name and stop["model"] != by_name["model"] else "no",
-                   "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
+        row["used_up"] = not by_name or stop["model"] == by_name["model"]
+        return end("no" if row["used_up"] else "unknown", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now",
+                   reset=_clock(stop["reset"]))
     if limits := _model_stops(p, agent, ran["models"], now, hold):       # #1665: some of its models only
         off = [m for m in models if any(word in m for word in limits)]
         if off and len(off) == len(models):
             until = min((at for word, at in limits.items() if at and any(word in m for m in models)), default=0)     # the first one back
+            row["used_up"] = True
             return end("no", "avail_why_stopped" if until else "avail_why_stopped_now", reset=_clock(until))
         if off:
             row["models_stopped"] = off
