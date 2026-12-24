@@ -77,7 +77,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 ### 只有你能定的事
 
 四件事归你：把活放进项目的分支、调高能花多少、让 AI 能改一个项目的文件、清走文件或记录（`ccx/onlyperson.py`；
-上限就存在设置里，所以 `ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init` 也算，`ccx undo --apply` 同样算）。
+`ccx discuss --confirmed` 是替你答应花费，也算；上限就存在设置里，所以 `ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init` 也算，`ccx undo --apply` 同样算）。
 
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
   `ccx now`、两个网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。

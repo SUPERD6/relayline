@@ -24,8 +24,12 @@ MOST = 50                   # requests kept: an AI that asks without end does no
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
          "delete": "clear files or records away"}
-CAPS = ("run.", "billing.", "policy.", "routing.auto_paid")     # policy.picked: work of that tier starts unasked
-RIGHTS = ("autonomy.", "security.")
+# Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked: work of that tier starts
+# unasked. avoid_above: how full a window may get before other tools are asked.
+CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above")
+# What an AI may do or start, and what leaves this machine for GitHub.
+RIGHTS = ("autonomy.", "security.", "check.plan_commands", "check.no_cwd_exe", "check.skip_new_programs", "acp.agents",
+          "wake.trust_socket", "board.github", "intake.github", "report.publish_dir")
 
 
 def _setting(a) -> str:
@@ -45,6 +49,7 @@ TABLE = {
     ("autonomy", "set"): (lambda a: "write", True),
     ("q", "accept"): (lambda a: not a.dry_run and "merge", lambda a: a.into_protected),
     ("q", "budget"): (lambda a: not a.lower_only and "cap", lambda a: _raises(a)),
+    ("discuss", None): (lambda a: a.confirmed and not a.dry_run and "cap", False),      # several paid calls, on the person's yes
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
     ("setup", None): (lambda a: "settings", lambda a: a.hub),
     ("init", None): (lambda a: _hub(a) and "settings", True),
@@ -61,7 +66,7 @@ def _raises(a) -> bool:
     """Does `ccx q budget` lift a limit that is there? Setting the first one, or a lower one, does not."""
     from . import queue, queuerules
     try:
-        now = queue.current_budget(queuerules._root(a))
+        now = queue.current_budget(queuerules.root_of(a))
     except (OSError, ValueError):
         return True                                         # what is there cannot be read: rather say it once too often
     return now is not None and not a.usd <= now
@@ -185,7 +190,7 @@ def _keep(p, row: dict, why: str) -> bool:
         return False
     run = os.environ.get("CCX_PARENT_RUN") or next(iter(re.findall(r"ccx job ([\w-]+)", why)), "")
     agent = None
-    if printed._is_run_id(run):
+    if printed.plain_name(run) and "/" not in run and run.strip("."):
         from . import ledger
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
             rec = ledger.read_record(p.runs / run / "run.json")

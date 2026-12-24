@@ -18,7 +18,7 @@ from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
+from ..queuerules import _check_retry, _check_retry_options, _mode, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
 from ..stop import DispatchStopped, asked, queue_runner, stop_check_state, stopped_hint
@@ -32,7 +32,7 @@ def cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
         return run_action(paths(), a)
-    root = _root(a)
+    root = root_of(a)
     if a.q_cmd == "add":
         if a.plan:
             with user_file(a.plan, "--plan"):

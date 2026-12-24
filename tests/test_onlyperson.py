@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,7 +25,7 @@ MAY = {
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "run | task resume | send | resume | batch | route | bench | q run | q resume | discuss | way | relay continue | stop",
+        "run | task resume | send | resume | batch | route | bench | q run | q resume | way | relay continue | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "held",
     "wires ccx into the tools or says who is good at what: neither spends, lands, opens nor deletes anything":
@@ -72,7 +73,8 @@ def ask(capsys, *argv):
     return code, capsys.readouterr().out
 
 
-BIG = [("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
+BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.avoid_above 0.95"),
+       ("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
        ("merge", "q accept q1"), ("merge", "q accept --all-ready --into-protected"), ("cap", "q budget 50"),
        ("cap", "config set run.max_usd 50"), ("write", "config set autonomy.level L2"),
        ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
@@ -320,3 +322,18 @@ def test_other_commands_load_none_of_it():
             "print('ccx.nested' in sys.modules, file=sys.stderr)")
     r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=dict(os.environ), capture_output=True, text=True, timeout=60)
     assert r.stderr.strip().endswith("False"), r.stderr
+
+
+@pytest.mark.parametrize("key, what", [
+    ("quota.paid_overflow", "cap"), ("quota.avoid_above", "cap"), ("run.max_usd", "cap"), ("routing.auto_paid", "cap"),
+    ("check.plan_commands", "write"), ("acp.agents", "write"), ("wake.trust_socket", "write"), ("board.github", "write"),
+    ("ui.lang", "settings"), ("quota.probe_timeout", "settings")])
+def test_which_settings_are_a_yes_of_the_person(key, what):
+    a = SimpleNamespace(cmd="config", config_cmd="set", key=key, value="x")          # one of them is still in a pull request
+    assert onlyperson.asked(a) == (what, what != "settings")
+
+
+def test_a_discussion_that_only_says_what_it_would_cost_is_nobodys_yes():
+    parse = cli.build_parser(full=True).parse_args
+    assert onlyperson.asked(parse(["discuss", "x", "--dry-run"])) is None
+    assert onlyperson.asked(parse(["discuss", "x", "--confirmed"])) == ("cap", False)
