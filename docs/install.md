@@ -9,7 +9,7 @@ extractor. Keep the original trusted ZIP and the partial copy. Extract the ZIP a
 folder near the drive root. Allow room for the folder name inside the ZIP. No system settings need to change.
 
 Open PowerShell in the extracted folder containing `ccx.py`. This read-only check looks for the entry point,
-the package and a deep file that was missing in [#1444](https://github.com/SUPERD6/relayline/issues/1444).
+the package and a deep file that was missing in [#1444](https://github.com/SUPERD6/relayo/issues/1444).
 
 ```powershell
 $files = @(
@@ -56,7 +56,7 @@ the fake CLIs or the workflow itself; minutes per step land in the job summary. 
 reason is shown as "Known issue" with its issue number, not skipped.
 
 It does **not** prove real `claude`/`codex` logins, quota or model behaviour, plugin installation from GitHub, or
-anything on Windows (the tests job covers Windows); the human walkthrough stays [#555](https://github.com/SUPERD6/relayline/issues/555).
+anything on Windows (the tests job covers Windows); the human walkthrough stays [#555](https://github.com/SUPERD6/relayo/issues/555).
 It adds to, and does not replace, `scripts/walkthrough.py` above.
 
 ## Install
@@ -69,12 +69,12 @@ It adds to, and does not replace, `scripts/walkthrough.py` above.
 **Without a clone** (the skills and config ship inside the package):
 
 ```bash
-pipx install relayline
+pipx install relayo
 ccx setup        # guided: one question (recommended settings); --advanced asks every step
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
 ```
 
-To use the latest code that has not been released yet: `pipx install git+https://github.com/SUPERD6/relayline`.
+To use the latest code that has not been released yet: `pipx install git+https://github.com/SUPERD6/relayo`.
 
 The last line is your first delegation (the same one README and `ccx setup` suggest). Run it from a project folder containing `README.md` (a git repository for the README's `--check` version); in an empty folder it has nothing to read. Step by step instead of
 `ccx setup`: `ccx init --hub <your hub path>`, `ccx sync`, `ccx sync --apply`, `ccx doctor`. The hub is one folder
@@ -85,33 +85,65 @@ are). The same goes for a `--snapshot` / `--external-sync` that would replace a 
 No pipx? A virtual environment of its own does the same:
 
 ```bash
-python3 -m venv ~/.relayline
-~/.relayline/bin/python -m pip install relayline
+python3 -m venv ~/.relayo
+~/.relayo/bin/python -m pip install relayo
 ```
 
 ```powershell
-python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scripts\python.exe" -m pip install relayline
+python -m venv "$env:USERPROFILE\.relayo"; & "$env:USERPROFILE\.relayo\Scripts\python.exe" -m pip install relayo
 ```
 
 Then run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your
 PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 
-**From the plugin marketplace** (the repository is its own marketplace, `relayline`):
+**From the plugin marketplace** (the repository is its own marketplace, `relayo`):
 
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.2     # Claude Code 2.1.275+, one step
-# older Claude Code: claude plugin marketplace add SUPERD6/relayline#v0.8.2
-# then: claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline@v0.8.2   # Codex 0.164
-codex plugin add relayline@relayline
+claude plugin install relayo --marketplace SUPERD6/relayo#v0.8.2     # Claude Code 2.1.275+, one step
+# older Claude Code: claude plugin marketplace add SUPERD6/relayo#v0.8.2
+# then: claude plugin install relayo@relayo
+codex plugin marketplace add SUPERD6/relayo@v0.8.2   # Codex 0.164
+codex plugin add relayo@relayo
 ```
 
 `#v0.8.2` / `@v0.8.2` fixes the marketplace to the git tag of that release, so the plugin stays on the code you
-installed instead of following the default branch ([#686](https://github.com/SUPERD6/relayline/issues/686)); use the
+installed instead of following the default branch ([#686](https://github.com/SUPERD6/relayo/issues/686)); use the
 tag of the version you want. Drop it to follow the default branch (unreleased commits included).
 `ccx setup --advanced` fills in the tag of the installed ccx by itself.
 
-**Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayline/issues/543))**, both installs run for real from
+**Installed it as relayline?** The project was called `relayline` before the rename
+([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
+stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below. When
+you do move, move ccx first, then the plugin: a ccx up to 0.8.2 does not know the plugin under its new name and adds its own
+hooks next to the plugin's.
+
+- **ccx installed with pipx, in this order:** `pipx uninstall relayline`, `pipx install --force relayo`,
+  `ccx sync --apply`, then trust the hook again in Codex (`/hooks`). The last two are needed: the hooks and skill links ccx
+  wrote point into the old package's folder, which pipx deletes. `--force` is for the case that `relayo` is already there:
+  the `ccx` command goes with `relayline`, and a plain install would not bring it back. What you pasted yourself from
+  `ccx doctor --codex-rule` or `mcp_handoff.py config` ([MCP jobs](mcp-jobs.md)) names that folder too: print it again.
+- **ccx installed with pip** (a virtual environment such as `~/.relayline` too), with that environment's Python:
+  `python -m pip uninstall relayline`, then `python -m pip install relayo`; the environment stays where it is, whatever its
+  name, so the hooks go on working. Both packages hold the same files, so uninstalling `relayline` after installing
+  `relayo` takes `ccx` away with it. If that happened: `python -m pip uninstall relayline relayo`, then
+  `python -m pip install relayo`.
+- **ccx from a clone** goes on working after `git pull`, whatever name it was installed under; leave the clone's folder where
+  it is, the hooks and skill links point into it. To have pipx show the new name, in this order:
+  `pipx uninstall relayline`, the install script again, `ccx sync --apply`, then trust the hook again in Codex.
+- **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
+  entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
+  `claude plugin marketplace remove relayline` (this uninstalls the plugin and deletes its saved options and data), then
+  the install command above.
+- **The plugin in Codex** goes on working, but not pinned it no longer updates: Codex refuses a marketplace whose name
+  changed. To move it: `codex plugin remove relayline@relayline`, `codex plugin marketplace remove relayline`, then the two
+  commands above.
+
+What was run: Claude Code 2.1.358 and codex-cli 0.180.0, not logged in, Linux, isolated home, a local git repository in
+GitHub's place, pip 26.3, pipx 1.22.0, 2026-12-24. Not run: Windows, macOS, a logged-in session.
+
+The records below are from before the rename, so their commands say `relayline`.
+
+**Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayo/issues/543))**, both installs run for real from
 GitHub, in an isolated home (temporary `HOME`/`USERPROFILE`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`; no login, no
 credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164.0, Windows 11:
 
@@ -122,7 +154,7 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 | `codex plugin add relayline@relayline` | Works: `installed, enabled`, version 0.8.0, the five skills are in Codex's plugin cache. |
 | Codex or Claude Code then *using* the skills in a session | Needs login, not run. |
 
-- **Pinning a tag, checked 2026-11-30 ([#686](https://github.com/SUPERD6/relayline/issues/686))**, run for real from
+- **Pinning a tag, checked 2026-11-30 ([#686](https://github.com/SUPERD6/relayo/issues/686))**, run for real from
   GitHub in an isolated home, Claude Code 2.1.316 and codex-cli 0.172.0 (the Codex flags were also read in `--help`;
   the Claude Code forms are in its docs, "Plugin commands reference"):
   - `claude plugin install relayline --marketplace "SUPERD6/relayline#v0.8.2" --json` works: `known_marketplaces.json`
@@ -176,7 +208,7 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
       marketplace is pinned to another tag, and an optional "pin it" note when it follows the default branch;
       `ccx doctor`'s `plugin version` warning gives the same remove + add commands for a pinned plugin (and keeps
       `plugin update` for an unpinned one). ccx removes nothing for you.
-- **Can `ccx setup` install the plugin for you?** Yes, as an optional step of `ccx setup --advanced` ([#592](https://github.com/SUPERD6/relayline/issues/592)):
+- **Can `ccx setup` install the plugin for you?** Yes, as an optional step of `ccx setup --advanced` ([#592](https://github.com/SUPERD6/relayo/issues/592)):
   where `claude` / `codex` is on PATH and the plugin is not enabled yet, it shows the commands above and runs them
   only after a yes (default no; it downloads from GitHub, needs no login). The one-question default path and `--yes`
   never do it, and without a terminal `ccx setup` only lists the commands. If a command fails, setup prints the
@@ -202,8 +234,8 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
   ends as an environment problem (`kind: env`): it does not move up to another model or agent.
 - Codex prints a harmless warning about PATH aliases when `CODEX_HOME` is under the system temporary folder.
 
-- **Claude Code** gets the five skills (as `relayline:agent-delegate`, `relayline:task-routing`, `relayline:task-split`,
-  `relayline:task-checkpoint`, `relayline:project-manager`) and ccx's two hooks: the start-of-session shared-memory
+- **Claude Code** gets the five skills (as `relayo:agent-delegate`, `relayo:task-routing`, `relayo:task-split`,
+  `relayo:task-checkpoint`, `relayo:project-manager`) and ccx's two hooks: the start-of-session shared-memory
   delta and the per-turn board / shared-document line. The hooks run the copy of ccx inside the plugin (`bin/ccx`, through `sh`; on Windows that is
   the Git Bash Claude Code uses for hooks), so they need Python 3.11+ but no separate install. Before `ccx init` they
   print nothing.
@@ -212,19 +244,19 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 - **DeepSeek Harness (`dsh`)** has no plugin marketplace or skill install yet (its README, read 2026-10-25); `ccx sync`
   writes its lead instructions as before when `dsh` is on PATH. A `dsh` found only inside the installed desktop
   app is not connected by default; sync mentions it once as optional (put it on PATH, then `ccx sync` again).
-- **Still install ccx itself** (`pipx install relayline`, then `ccx init` or
+- **Still install ccx itself** (`pipx install relayo`, then `ccx init` or
   `ccx setup`) to delegate from a terminal or from Codex. `ccx doctor` says so when the plugin is enabled but ccx is
   not installed on its own.
 - **Two copies, two versions:** the plugin tracks the repository's default branch unless you added it pinned to a tag
   (the commands above; `ccx setup` pins it to its own version when that tag exists), while
-  `pipx install relayline` gives the PyPI release, so the two can differ. The hooks and Claude Code's Bash tool run the
+  `pipx install relayo` gives the PyPI release, so the two can differ. The hooks and Claude Code's Bash tool run the
   plugin's copy; your terminal and Codex run the pipx one; both write the same hub. `ccx doctor` shows a `plugin version`
   warning when they differ, from either side (run from the terminal it reads the plugin's copy; run from Claude Code's
   Bash tool, which is the plugin copy, it runs `ccx --version` on the standalone ccx found on PATH, and says so if
-  there is none): update both together (`pipx upgrade relayline` and `claude plugin update relayline`; the
+  there is none): update both together (`pipx upgrade relayo` and `claude plugin update relayo`; the
   `update` subcommand is listed by `claude plugin --help` in Claude Code 2.1.316). The check compares version numbers
   only: it cannot see unreleased commits on the default branch that keep the same number; a plugin pinned to
-  the tag does not have that gap ([#686](https://github.com/SUPERD6/relayline/issues/686), left over from [#661](https://github.com/SUPERD6/relayline/issues/661)).
+  the tag does not have that gap ([#686](https://github.com/SUPERD6/relayo/issues/686), left over from [#661](https://github.com/SUPERD6/relayo/issues/661)).
 - **No double wiring:** where the plugin is enabled, `ccx sync` leaves the Claude hooks and the five skills to it and
   takes out the copies it wrote earlier (`ccx:` hooks in `settings.json`, links in the tools' `skills/` folders);
   Codex's hook block stays. `ccx doctor` warns if a hook is still there twice.
@@ -232,8 +264,8 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 **From a clone** (to develop, or to let `git pull` upgrade the skills linked into your hub):
 
 ```powershell
-git clone https://github.com/SUPERD6/relayline
-cd relayline
+git clone https://github.com/SUPERD6/relayo
+cd relayo
 .\install.ps1 -Hub <your hub path>      # Windows; macOS/Linux (experimental, CI only): ./install.sh <hub path>
 ```
 

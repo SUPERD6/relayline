@@ -1,4 +1,4 @@
-"""Newcomer walkthrough for CI (issue #621): install relayline from a built wheel the way a new user does, with fake
+"""Newcomer walkthrough for CI (issue #621): install relayo from a built wheel the way a new user does, with fake
 agent CLIs only, and get the first receipt. Standard library only; runs the same on a laptop.
 
 Steps (each timed): venv -> build wheel -> install wheel (not editable) -> fake CLIs on PATH -> `ccx setup` (preview,
@@ -140,13 +140,13 @@ class Walk:
 
     def step_wheel(self) -> bool:
         def one_wheel(_o, _e):
-            return "" if len(list((self.base / "wheels").glob("relayline-*.whl"))) == 1 else "no single relayline wheel built"
+            return "" if len(list((self.base / "wheels").glob("relayo-*.whl"))) == 1 else "no single relayo wheel built"
         self.run("build-wheel", [str(self.python), "-m", "pip", "wheel", "--no-deps", *self.pip_sources(),
                                  "--wheel-dir", str(self.base / "wheels"), str(self.base / "source")], expect=one_wheel)
         return self.ok()
 
     def step_install(self) -> bool:
-        wheel = sorted((self.base / "wheels").glob("relayline-*.whl"))[0]
+        wheel = sorted((self.base / "wheels").glob("relayo-*.whl"))[0]
         self.run("install-wheel", [str(self.python), "-m", "pip", "install", "--no-index", "--no-deps", str(wheel)])
         self.ccx = str(self.python.parent / ("ccx.exe" if os.name == "nt" else "ccx"))
         return self.ok()

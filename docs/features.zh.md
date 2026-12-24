@@ -888,7 +888,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 | 修复轮复审聚焦：`[review] fix_rereview = "focus"` | 全量与聚焦复审回放，40 对，2026-10-28 | **Fail**（回放门槛没过）：配对中位仅省 2.4 秒，低于 10 秒门槛；保住 9/10 次救回。记录的 33 条 must 中 focus 漏 24 条、full 重跑漏 21 条；各只回放一次，分不出噪声。[决定及方法：2026-10-28 行](DECISIONS.md) |
 | 主导选模型：`ccx2@auto` / `--lead-model auto`；`lead.model_by_task = true` | 按任务选主导模型对比固定模型，r6a | **Unknown**：每组 n=10、仅一轮，三组均做对 9/10；总费用 ccx2 $1.0126、ccx2@auto-medium $1.499、ccx2nc $0.9122；auto 比 ccx2 高约 48%，墙钟中位 187.2 秒。[原始汇总及配对对比](../bench/results/r5-dev-summary.json)；[数据说明](../bench/README.zh.md)未对 r6a 下公开结论，未找到预登记门槛。[2026-10-28 决定行](DECISIONS.md)及 [CHANGELOG](../CHANGELOG.md)说明：难度若来自参考答案改动档，只是理想上限（oracle），仅事先估时的任务可用于启用决定。它不同于正常的 `ccx route` 选择。 |
 | 热车道：`ccx batch --lanes N` / `[lanes] default` | 2/3 车道对比十路并行和一次合做，2026-10-25 | **不推荐默认启用**（报告建议，无预登记门槛）：每组 2 轮，均做对 10/10。子智能体费用比十个新运行低约 40%，但为一次合做的 4–5 倍；墙钟 82–101 秒，并行 28–43 秒。仅一类任务的描述性结果，不是正式预登记 Pass/Fail 门槛。[报告](research/2026-10-25-warm-lanes.zh.md) |
-| 测试型审查：`review.mode = "tests"` | 预登记第二轮（最后一轮），回放 pg3b 29 张收据（15 错、14 对），pin `b7f9463`；本行数字来自事后诊断报告 | **Fail**：确认抓错 0/15；即使把错题中 7 个 Unknown 都算抓到，也只有 7/15 = 46.7%，低于 50%。正确题中 5/14 为 Unknown。第一轮 **Unknown**：抓错 0/15、25/29 Unknown。[诊断报告](research/2026-11-05-p2-r2-diagnostics.zh.md)；[未变的预登记门槛及第一轮结果（预登记分支，仅中文）](https://github.com/SUPERD6/relayline/blob/prereg/optimize-20261104/docs/research/prereg/2026-11-04-p2-r2.zh.md) |
+| 测试型审查：`review.mode = "tests"` | 预登记第二轮（最后一轮），回放 pg3b 29 张收据（15 错、14 对），pin `b7f9463`；本行数字来自事后诊断报告 | **Fail**：确认抓错 0/15；即使把错题中 7 个 Unknown 都算抓到，也只有 7/15 = 46.7%，低于 50%。正确题中 5/14 为 Unknown。第一轮 **Unknown**：抓错 0/15、25/29 Unknown。[诊断报告](research/2026-11-05-p2-r2-diagnostics.zh.md)；[未变的预登记门槛及第一轮结果（预登记分支，仅中文）](https://github.com/SUPERD6/relayo/blob/prereg/optimize-20261104/docs/research/prereg/2026-11-04-p2-r2.zh.md) |
 
 B3 每组只有 30 个干净配对（nomem 有效 29 对），不是登记的 50 对，且共用一个基线。
 B3 三组的中位数比分别较低（0.645、0.565、0.538），但配对统计不支持可靠节省；见[报告“中位数和配对结果相反”一节](research/2026-10-31-b3-lean-switches.zh.md)。
@@ -1391,7 +1391,7 @@ route 解释完整显示 **角色 > 配额 > 难度 > 能力表（建议）**。
 | 角色 | 配置 | 实测状态与来源 |
 |---|---|---|
 | lead | `claude:opus:medium` | 实测过：本项目统筹；维护者 P0-16 brief，2026-11-01 |
-| build | `codex:gpt-6.1-sol:auto` | 实测过：T2/T3 档，[#230](https://github.com/SUPERD6/relayline/pull/230)–[#233](https://github.com/SUPERD6/relayline/pull/233)；同一 brief |
+| build | `codex:gpt-6.1-sol:auto` | 实测过：T2/T3 档，[#230](https://github.com/SUPERD6/relayo/pull/230)–[#233](https://github.com/SUPERD6/relayo/pull/233)；同一 brief |
 | review | `other:auto:auto` | 实测过：Claude 第二轮审查抓到真 bug；Codex 审 11-01 四单均找出 P1；同一 brief 的观察记录 |
 | test | `codex:gpt-6-luna:low` | 实测过：T1 工作流；[已有测量](measured.zh.md)与同一 brief |
 | fix | `claude:fable:high` | **未测**：brief 报输入/输出 $10/$50 每百万 token、占 Claude 配额 2 倍，建议只放升档最后一级；这些价格和倍率本次未独立核实 |

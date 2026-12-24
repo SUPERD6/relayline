@@ -12,7 +12,7 @@ test (or a checkable command) for the new requirement yourself, see it fail, com
 and expected outputs in the brief. The existing suite already passes, so it cannot tell whether the new requirement
 was met. (A refactor that keeps behaviour is the exception: its check passes before and after.)
 
-Only for work in the relayline (ccx) repository itself, add
+Only for work in the relayo (ccx) repository itself, add
 `paths: compare and assert through workspace.canonical()` to Constraints. Other projects use their own path conventions.
 
 Good
@@ -31,7 +31,7 @@ Bad (wastes tokens both ways, or changes the task)
 - pasting whole files or the chat history into the brief
 - "fix everything that looks wrong" (no boundary → long, expensive run)
 - asking the sub-agent to commit (Codex's sandbox blocks `.git` writes)
-- asserting a raw tmp path against one the code resolved (in the relayline (ccx) repository itself, construct
+- asserting a raw tmp path against one the code resolved (in the relayo (ccx) repository itself, construct
   expectations through `workspace.canonical()`; elsewhere, use that project's path conventions)
 - re-explaining project background that belongs in `.ccx/context.md` (reuse it; update it only when context
   maintenance is part of the authorized task)

@@ -9,7 +9,7 @@
 
 ## 这是什么
 
-relayline（命令 `ccx`）让 Claude Code 把活交给 Codex（反过来也行），每次派活留一张收据。这个基准测的是：这样派活
+relayo（命令 `ccx`）让 Claude Code 把活交给 Codex（反过来也行），每次派活留一张收据。这个基准测的是：这样派活
 是否和智能体自己做一样对、而且更省。下文用词：**主导**（lead）是接到任务的 Claude Code 智能体；**组**（arm）是一种
 干活方式（主导自己做，或派出去）；**单元**（unit）是一题 × 一组 × 一轮；**tag** 是一次运行（它的全部单元）的名字。
 
@@ -42,8 +42,8 @@ shell）仍然能读你的文件，审计只记录它们提到的路径，不拦
 `ccx` 组还需要 [Codex CLI](https://github.com/openai/codex)。**不需要**安装 ccx：评测直接从这个检出里运行它。
 
 ```bash
-git clone https://github.com/SUPERD6/relayline.git
-cd relayline
+git clone https://github.com/SUPERD6/relayo.git
+cd relayo
 python -m venv .venv
 ```
 
@@ -196,7 +196,7 @@ humanize / itsdangerous）；评测用的 Codex 目录里有自己的 skills、p
 
 ## 许可与复制范围
 
-本仓库的题和 `bench/` 里的一切都是 MIT，和 relayline 其余部分一样。外部仓库的题只放指针：仓库地址、完整提交号、
+本仓库的题和 `bench/` 里的一切都是 MIT，和 relayo 其余部分一样。外部仓库的题只放指针：仓库地址、完整提交号、
 测试文件路径。这里没有复制 humanize（MIT）或 itsdangerous（BSD-3-Clause）的任何内容；你运行时 r5.py 从 GitHub
 取，它们的代码和测试仍归各自的许可。隐藏测试是公开的，在每个提交的历史里一直都是：能去查那个提交的智能体就能
 找到答案。外部仓库的题，评测会拿走智能体的 Claude 联网工具和外部仓库副本；shell 里下载不拦，只由审计标出。

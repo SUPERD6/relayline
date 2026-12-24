@@ -2,7 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 set "NoDefaultCurrentDirectoryInExePath=1"
 set "ERRORLEVEL="
-echo relayline   /   Try a joint check
+echo relayo   /   Try a joint check
 echo Two scripted workers. Local Git only. No model calls.
 echo.
 python.exe -I -S -B "%~dp0joint_check.py"

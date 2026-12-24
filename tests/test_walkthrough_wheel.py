@@ -22,7 +22,7 @@ def test_wheel_install_and_installed_entry_point(tmp_path, monkeypatch, failure)
             if failure == "wheel":
                 rc = 1
             else:
-                walk.write(tmp_path / "wheels/relayline-0.0.0-py3-none-any.whl", "stand-in wheel")
+                walk.write(tmp_path / "wheels/relayo-0.0.0-py3-none-any.whl", "stand-in wheel")
         elif "install" in argv:
             assert "--no-index" in argv
             assert "-e" not in argv

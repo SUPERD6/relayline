@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="t d">
-  <title id="t">relayline (ccx): coding agents take turns as each other's lead and sub-agent</title>
+  <title id="t">relayo (ccx): coding agents take turns as each other's lead and sub-agent</title>
   <desc id="d">Claude Code, Codex and DeepSeek each can lead or work. ccx picks a cheap model likely to finish, reruns the check, has another vendor review the diff, and records the cost. Example from a real run: Codex gpt-6-luna low, one attempt, $0.0023.</desc>
   <rect width="1200" height="340" rx="16" fill="#f6f7f9"/>
   <g font-family="-apple-system,&quot;Segoe UI&quot;,Helvetica,Arial,sans-serif">
-    <text x="64" y="118" font-size="76" font-weight="700" fill="#1c2129">relayline</text>
+    <text x="64" y="118" font-size="76" font-weight="700" fill="#1c2129">relayo</text>
     <text x="68" y="160" font-size="22" fill="#5b6573" font-family="ui-monospace,SFMono-Regular,&quot;Cascadia Mono&quot;,Menlo,Consolas,monospace">command: ccx</text>
     <text x="64" y="214" font-size="28" font-weight="600" fill="#1c2129">Coding agents as each other's</text>
     <text x="64" y="250" font-size="28" font-weight="600" fill="#1c2129">lead and sub-agent</text>

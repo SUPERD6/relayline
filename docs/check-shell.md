@@ -77,7 +77,7 @@ path) are unchanged.
 Default off, and why: no README or `docs/` line promised that a check is immune to a same-named program in the repo,
 and the cost above is real and not measured (see [DECISIONS](DECISIONS.md)).
 
-**New files are another matter (on by default, [#774](https://github.com/SUPERD6/relayline/issues/774)).** A program
+**New files are another matter (on by default, [#774](https://github.com/SUPERD6/relayo/issues/774)).** A program
 file that came in during the run and is named like a program on PATH is not the one the check finds: that check runs as
 with `no_cwd_exe`, and the receipt lists the file (`programs_passed_over`). A check that is meant to run such a new file
 (a new `make.bat` where `make` is on PATH) needs `.\make`. Scripts the project already had (`gradlew build`) run as

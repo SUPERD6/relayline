@@ -12,7 +12,7 @@ from .config import Paths, claude_home, codex_home, load_config, worktree_locati
 from .osproc import run_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
-from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools
+from .sync import BEGIN, OLD_PLUGIN, PLUGIN, PLUGIN_NAMES, codex_hook_needs_call_operator, plugin_keys
 
 
 def _absent(agent: str) -> str:
@@ -231,10 +231,52 @@ def codex_plugin(home) -> tuple[str, str] | None:
     return "info", detail
 
 
+def ccx_dists() -> set[str]:
+    """The packages this ccx was installed from: "relayo", "relayline" (an install made before the rename, #1384), both
+    (the new one put over the old one), or none: a clone, where the name an install from it was made under changes nothing
+    and an old `.egg-info` stays behind. Nothing here raises."""
+    from .config import FROM_SOURCE
+    if FROM_SOURCE:
+        return set()
+    try:
+        from importlib import metadata
+        return set(metadata.packages_distributions().get("ccx") or []) & set(PLUGIN_NAMES)
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def in_pipx() -> bool:
+    """Whether this ccx runs in an environment pipx made (it leaves this file there)."""
+    return os.path.exists(os.path.join(sys.prefix, "pipx_metadata.json"))
+
+
+# Hooks and skill links point into the package's own environment, which goes with the old package: sync writes them anew.
+# --force: with both packages in pipx, `ccx` belongs to the first one and goes with it; a plain install changes nothing.
+_MOVE_PACKAGE = (f"`pipx uninstall {OLD_PLUGIN}`, then `pipx install --force {PLUGIN}`, then `ccx sync --apply` (your hub, "
+                 "settings and records stay; Codex asks to trust the rewritten hooks again, `/hooks`)")
+
+
+def package_name_row(dists: set[str]) -> tuple[str, str] | None:
+    """What to say about the package name, None when there is nothing to say. Both packages hold the same files, so
+    removing the old one after installing the new one takes the `ccx` command with it (checked with pip, 2026-12-24)."""
+    if OLD_PLUGIN not in dists:
+        return None
+    if in_pipx():
+        return "WARN", (f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}. In this order: "
+                        + _MOVE_PACKAGE)
+    if PLUGIN in dists:
+        said, gone = (f"both {OLD_PLUGIN} and {PLUGIN} are installed here and they hold the same files, so uninstalling "
+                      f"{OLD_PLUGIN} alone removes ccx"), f"{OLD_PLUGIN} {PLUGIN}"
+    else:
+        said, gone = f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}", OLD_PLUGIN
+    return "WARN", (f"{said}. In this order, with the Python this ccx runs on ({sys.executable}): `python -m pip uninstall "
+                    f"{gone}`, then `python -m pip install {PLUGIN}` (your hub, settings and records stay)")
+
+
 def plugin_copy_versions(homes=None) -> dict[str, str]:
-    """{path: version} of the ccx copies the relayline plugin put under the tools' plugin folders (#661): read from
-    each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the plugin cache layout.
-    Unreadable copies are left out; nothing here raises."""
+    """{path: version} of the ccx copies the relayo plugin (or, before the rename, relayline) put under the tools'
+    plugin folders (#661): read from each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the
+    plugin cache layout. Unreadable copies are left out; nothing here raises."""
     import re
     from pathlib import Path
     out: dict[str, str] = {}
@@ -244,7 +286,7 @@ def plugin_copy_versions(homes=None) -> dict[str, str]:
         try:
             data = json.loads((home / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))
             for k, v in ((data.get("plugins") or {}) if isinstance(data, dict) else {}).items():
-                if str(k).startswith("relayline"):
+                if any(str(k).startswith(n + "@") for n in PLUGIN_NAMES):
                     roots += [Path(e["installPath"]) for e in (v if isinstance(v, list) else [v])
                               if isinstance(e, dict) and e.get("installPath")]
         except (OSError, ValueError, AttributeError):
@@ -252,7 +294,7 @@ def plugin_copy_versions(homes=None) -> dict[str, str]:
         if not roots:       # no installPath on record: use the cache layout (old version folders can linger there)
             try:       # keep only the newest folder per marketplace, so a stale old version does not count
                 newest: dict[Path, Path] = {}
-                for c in (home / "plugins" / "cache").glob("*/relayline/*"):
+                for c in [c for n in PLUGIN_NAMES for c in (home / "plugins" / "cache").glob(f"*/{n}/*")]:
                     if c.parent not in newest or c.stat().st_mtime >= newest[c.parent].stat().st_mtime:
                         newest[c.parent] = c
                 roots += list(newest.values())
@@ -291,38 +333,53 @@ def standalone_ccx_version(copies: dict[str, str], which=None, run=None) -> str 
     return m.group(1) if m else None
 
 
-def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = False) -> str:
+def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = False,
+                       dists: set[str] | None = None, old: set[str] | None = None) -> str:
     """How to bring the plugin's copy to ccx `target`. A plugin pinned to a release tag (`pins[tool]["ref"]`, #686) does
     not move with `plugin update` (it stays on its tag; checked 2026-11-30), so for it the hint is: remove the marketplace,
     add it again with the new tag, the same commands `ccx setup` prints. When `target` has no release tag (dev,
     pre-release, `.post`, local build, or a source checkout: `checkout`), no tag to move to is suggested. A ref that is
-    not a release tag (a branch) and no pin at all keep `plugin update`, as before."""
-    pinned = {a: p for a, p in sorted((pins or {}).items()) if re.fullmatch(r"v\d+\.\d+\.\d+", str(p.get("ref") or ""))}
-    if not pinned:
-        return "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)"
+    not a release tag (a branch) and no pin at all keep `plugin update`, as before.
+    `dists`: the packages the ccx outside the plugin came from (`ccx_dists`), None when that cannot be told. `old`: the
+    tools whose plugin is still enabled under the name from before the rename (#1384); how to move it over has a row of its
+    own, `<tool> plugin name`."""
+    old = old or set()
+    ccx = f"`pipx upgrade {PLUGIN}`"
+    if dists and OLD_PLUGIN in dists:
+        ccx = "the `package name` row below for ccx itself"
+    elif checkout:
+        ccx = "`git pull` in its clone"
+    elif dists is None:
+        ccx += f" (if it is still the {OLD_PLUGIN} package: {_MOVE_PACKAGE})"
+    pins = {a: p for a, p in (pins or {}).items() if a not in old}
+    pinned = {a: p for a, p in sorted(pins.items()) if re.fullmatch(r"v\d+\.\d+\.\d+", str(p.get("ref") or ""))}
+    moved = [f"for {a}: the `{a} plugin name` row below" for a in sorted(old)]
+    if not pinned and not old:
+        return f"Update both together ({ccx} and `claude plugin update {PLUGIN}`)"
     from .plugintag import plugin_switch_manual, tag_problem
     why = tag_problem(target, checkout)
-    if why:
-        return ("Update ccx with `pipx upgrade relayline`; " + "; ".join(
+    if pinned and why:
+        return (f"Update ccx with {ccx}; " + "; ".join(
             f"the {a} plugin is pinned to {p['ref']}" for a, p in pinned.items())
-            + f", and this ccx does not match a release tag ({why}), so no tag to move the plugin to is suggested")
+            + f", and this ccx does not match a release tag ({why}), so no tag to move the plugin to is suggested"
+            + "".join(f"; {m}" for m in moved))
     tag = f"v{target}"
     parts = [f"the {a} plugin is pinned to {p['ref']}, so `{a} plugin update` stays there; to move it to {tag} run, in "
              "order: " + ", then ".join(f"`{c}`" for c in plugin_switch_manual(a, tag)) for a, p in pinned.items()]
     if "claude" in pins and "claude" not in pinned:
-        parts.append("for Claude Code: `claude plugin update relayline`")
-    return "Update both together: `pipx upgrade relayline`, then " + "; ".join(parts)
+        parts.append(f"for Claude Code: `claude plugin update {PLUGIN}`")
+    return f"Update both together: {ccx}, then " + "; ".join([*parts, *moved])
 
 
 def plugin_version_row(running: str, copies: dict[str, str], running_from: str = "",
                        standalone: str | None = None, pins: dict | None = None,
-                       checkout: bool | None = None) -> tuple[str, str]:
+                       checkout: bool | None = None, old: set[str] | None = None) -> tuple[str, str]:
     """(status, detail) for doctor's `plugin version` row. Two directions: run from the terminal copy it compares
     with the plugin's bundled copy; run from the plugin copy it compares with the standalone ccx (`standalone`, its
     version, or None when not found) and says so when it could not, instead of claiming the versions match."""
     here = os.path.normcase(os.path.realpath(running_from)) if running_from else ""
     if any(_inside(here, p) for p in copies):
-        hint = plugin_update_hint(standalone or running, pins)       # the other ccx is what the plugin should match
+        hint = plugin_update_hint(standalone or running, pins, old=old)       # the other ccx is what the plugin should match
         if standalone is None:
             return "ok", ("running from the plugin copy; no standalone ccx was found on PATH to compare with "
                           "(run `ccx doctor` from your terminal to check)")
@@ -335,7 +392,7 @@ def plugin_version_row(running: str, copies: dict[str, str], running_from: str =
     if checkout is None:
         from .plugintag import _in_source_checkout
         checkout = _in_source_checkout()
-    hint = plugin_update_hint(running, pins, checkout)
+    hint = plugin_update_hint(running, pins, checkout, ccx_dists(), old)
     if other:
         return "WARN", (f"ccx {running} (this one) and the plugin's bundled copy "
                         + ", ".join(sorted(set(other.values()))) + " write the same hub: hooks and Claude Code's Bash "
@@ -345,7 +402,7 @@ def plugin_version_row(running: str, copies: dict[str, str], running_from: str =
 
 
 def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
-    """The relayline plugin carries its own copy of ccx: its hooks and Claude Code's Bash tool run that one. A
+    """The relayo plugin carries its own copy of ccx: its hooks and Claude Code's Bash tool run that one. A
     terminal, Codex as the lead and `ccx setup` need ccx installed too; say so when it isn't (the copy the plugin
     puts on the Bash tool's PATH doesn't count)."""
     found = (which or runners_which)("ccx")
@@ -355,7 +412,7 @@ def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
     if found and not inside:
         return "ok", f"{where}; ccx itself: {found}"
     return "WARN", (f"{where}, but ccx is not installed on its own: the plugin's hooks and skills run its bundled "
-                    "copy inside the tool only. For your terminal and Codex: `pipx install relayline`, "
+                    "copy inside the tool only. For your terminal and Codex: `pipx install relayo`, "
                     "then `ccx init`")
 
 
@@ -463,6 +520,28 @@ INTERNAL_ROWS = ("python", "tiers.toml", "ccx config", "hub format", "hub layout
 
 def shown_rows(rows: list[tuple[str, str, str]], verbose: bool) -> list[tuple[str, str, str]]:
     return [r for r in rows if verbose or r[0] not in INTERNAL_ROWS or not str(r[1]).startswith("ok")]
+
+
+def gone_hook_program(hooks) -> str | None:
+    """The file ccx's hook in this `hooks` table (settings.json, config.toml) starts, when it is not there any more: the
+    package or the clone it belonged to was removed (the rename, #1384) or moved. The hook then does nothing in every
+    session. Looks at the hook `ccx sync` rewrites: the first one of each event."""
+    from .sync import CLAUDE_HOOKS
+    for event, is_ours in CLAUDE_HOOKS.items():
+        commands = [h.get("command", "") for g in hooks.get(event, []) for h in g.get("hooks", [])]
+        command = next((c for c in commands if is_ours(c)), "")
+        if m := re.match(r'(?:& |call )?"([^"]+)" (?:-m ccx|"([^"]+[\\/]ccx\.py)") ', command):
+            if gone := next((f for f in m.groups() if f and os.path.isabs(f) and not os.path.exists(f)), None):
+                return gone
+    return None
+
+
+def codex_gone_hook(config_toml) -> str | None:
+    import tomllib
+    try:
+        return gone_hook_program(tomllib.loads(config_toml.read_text(encoding="utf-8"))["hooks"])
+    except (OSError, ValueError, LookupError, AttributeError, TypeError):
+        return None
 
 
 def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
@@ -585,27 +664,37 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("Codex memory block", "ok" if am.exists() and tag in am.read_text(encoding="utf-8") else _absent("codex"), str(am))
 
     sj = claude_home() / "settings.json"
+    gone = "starts {}, which is not there any more, so it does nothing: `ccx sync --apply` writes it anew ({})"
     try:
-        has = "mem delta" in json.dumps(json.loads(sj.read_text(encoding="utf-8"))["hooks"]["SessionStart"])
+        hooks = json.loads(sj.read_text(encoding="utf-8"))["hooks"]
+        has, dead = "mem delta" in json.dumps(hooks["SessionStart"]), gone_hook_program(hooks)
     except Exception:  # noqa: BLE001
-        has = False
-    plugged = plugin_tools()
+        has, dead = False, None
+    plugged = set(plugin_keys())
     if "claude" in plugged:
         add("Claude SessionStart hook", "WARN" if has else "ok",
-            "in settings.json AND in the relayline plugin, so it runs twice: `ccx sync --apply` takes ccx's copy out"
-            if has else "from the relayline plugin")
+            "in settings.json AND in the relayo plugin, so it runs twice: `ccx sync --apply` takes ccx's copy out"
+            if has else "from the relayo plugin")
+    elif has and dead:
+        add("Claude SessionStart hook", "WARN", gone.format(dead, sj))
     else:
         add("Claude SessionStart hook", "ok" if has else _absent("claude"), str(sj))
     if plugged:
-        add("relayline plugin", *plugin_ccx(sorted(plugged)))
+        add("relayo plugin", *plugin_ccx(sorted(plugged)))
         from . import __version__ as running
         copies = plugin_copy_versions()
         from .sync import plugin_pins
         pins = plugin_pins()
-        add("plugin version", *plugin_version_row(running, copies, __file__, standalone_ccx_version(copies), pins=pins))
-        if pins.get("codex", {}).get("missing"):
-            from .plugintag import plugin_pin_note
+        from .plugintag import plugin_name_note, plugin_pin_note
+        notes = {t: n for t in sorted(plugged) if (n := plugin_name_note(t))}
+        add("plugin version", *plugin_version_row(running, copies, __file__, standalone_ccx_version(copies), pins=pins,
+                                                  old=set(notes)))
+        if (gap := pins.get("codex", {})).get("missing") and gap["name"] == PLUGIN:
             add("plugin marketplace", "WARN", " ".join((plugin_pin_note("codex", pins) or "").split()))
+        for tool, note in notes.items():                 # installed before the rename (#1384): how to move it over
+            add(f"{tool} plugin name", "WARN", " ".join(note.split()))
+    if row := package_name_row(ccx_dists()):
+        add("package name", *row)
     if (cp := codex_plugin(claude_home())):
         add("codex-plugin-cc", *cp)
     ct = codex_home() / "config.toml"
@@ -614,6 +703,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("Codex SessionStart hook", "WARN", "written before the Windows fix: Codex runs hooks through PowerShell and "
             "this command starts with a quoted path, so it runs nothing. Run `ccx sync --apply`, then trust the hooks "
             f"again in Codex with /hooks ({ct})")
+    elif has and (dead := codex_gone_hook(ct)):
+        add("Codex SessionStart hook", "WARN", gone.format(dead, ct))
     else:
         add("Codex SessionStart hook", "ok (trust once via /hooks)" if has else _absent("codex"), str(ct))
     from . import hooktimeout
@@ -632,7 +723,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     skill = "agent-delegate"
     for tool, d in (("claude", claude_home() / "skills"), ("codex", codex_home() / "skills")):
         if tool in plugged:
-            add(f"{tool} has {skill}", "ok", f"from the relayline plugin ({PLUGIN}:{skill})")
+            add(f"{tool} has {skill}", "ok", f"from the relayo plugin ({skill})")
         else:
             add(f"{tool} has {skill}", "ok" if (d / skill / "SKILL.md").exists() else "missing", str(d))
 

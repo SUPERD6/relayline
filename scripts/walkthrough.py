@@ -125,7 +125,7 @@ def walkthrough(base: Path, wheelhouse: Path | None = None, allow_download: bool
     if installed_wheel:
         built = run("build-wheel", [*pip, "wheel", "--no-deps", *sources,
                                     "--wheel-dir", str(base / "wheels"), str(base / "source")])
-        wheels = sorted((base / "wheels").glob("relayline-*.whl"))
+        wheels = sorted((base / "wheels").glob("relayo-*.whl"))
         if built["verdict"] != "Pass" or len(wheels) != 1:
             # CI must never pass a wheel check by falling back to the source tree.
             records[-1]["verdict"] = "Fail"
