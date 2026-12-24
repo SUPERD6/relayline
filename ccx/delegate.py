@@ -1212,7 +1212,6 @@ def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
     queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
 
 
-@quota.reading_scope()
 def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict | None:
     """Put into the record what a write run changed; the snapshot it began from."""
     snap = None
@@ -1235,6 +1234,7 @@ def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict 
     return snap
 
 
+@quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, dispatch_guard
