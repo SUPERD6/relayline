@@ -254,6 +254,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     dispatch_guard(paths())
     cfg = load_config()
     childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed
+    from . import queuecopy
+    queuecopy.begin(paths(), cwd=cwd)           # as `ccx run`: before an agent can write in a project
     writer_check = known_writers(cwd)
     if writer_check["known_live_writers"]:
         raise ValueError("known ccx writer still running in this workspace; stop it before relay")

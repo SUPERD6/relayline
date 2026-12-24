@@ -151,7 +151,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
-`q done`（`--ok --note`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
+`q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
 --needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 

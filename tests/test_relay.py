@@ -15,9 +15,10 @@ from ccx.relay import continue_packet, sync_hook
 
 @contextmanager
 def no_git_config():
-    """For a test that replaces subprocess.Popen for the whole process: git's settings (#1656) and tree (#774) are not read."""
+    """For a test that replaces subprocess.Popen for the whole process: git's settings (#1656) and tree (#774) are not read,
+    nor is git asked which project's queue ccx may have to take over."""
     with (patch.multiple("ccx.gitconfig", state=lambda *a, **k: {}, settle=lambda *a, **k: False),
-          patch("ccx.workspace.full_tree", return_value=None)):
+          patch("ccx.workspace.full_tree", return_value=None), patch("ccx.queuecopy.begin")):
         yield
 
 

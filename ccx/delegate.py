@@ -32,7 +32,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import handover, jobcost, metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import handover, jobcost, metering, plan_check, queuecopy, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -1188,14 +1188,21 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
     return closed
 
 
+def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
+    """The stops that hold for every run, then a look at the project's queue."""
+    from .stop import dispatch_guard
+    dispatch_guard(p, parent)
+    depth_guard(cfg)
+    queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
+
+
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, dispatch_guard
     cfg = load_config(p)
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
-    dispatch_guard(p, parent)
-    depth_guard(cfg)
+    _before_anything(p, cfg, parent, req.cwd)
     if req.subagents == "off":
         req.allow_subagents = False
     timeout = int(cfg["defaults"].get("timeout_sec", 1800))

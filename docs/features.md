@@ -936,7 +936,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
-| work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
+| work queue | `<project>/.ccx/queue/`; what counts is ccx's own copy in `<hub>/ccx/queues/` ([threat model](threat-model.md)) | `ccx q tree`; open work is shown at session start |
 
 **Which memory for what.** A standing rule the user states ("always commit each change") belongs in the user's
 shared instructions file, added only once the user agrees. A fact about a project goes into `ccx mem add --project`

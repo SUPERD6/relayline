@@ -10,7 +10,7 @@ import pytest
 
 from ccx import queue
 
-NL = os.linesep.encode()
+NL = b"\n"                          # on Windows too: the queue is written as bytes
 
 
 def journal(root):
@@ -77,16 +77,16 @@ def test_rejected_batch_does_not_even_append_the_separator(tmp_path):
         assert log.read_bytes() == old
         with patch("ccx.queue.os.fsync", wraps=os.fsync) as sync:
             queue._append_many(tmp_path, events)
-            assert sync.call_count == 1
+            assert sync.call_count == 2                                 # one write to each of the two files
     assert log.read_bytes().startswith(old + NL + b"{")
     assert fresh(tmp_path)["q1"]["status"] == "done"
 
 
 def test_a_malformed_record_still_prevents_a_strict_read(tmp_path):
     queue.set_budget(tmp_path, 2)
-    log = journal(tmp_path)
+    log = queue.journal(tmp_path)
     with log.open("ab") as out:
-        out.write(b'{"ev":"meta"')
+        out.write(b'{"ev":"meta"\n')
     before = log.read_bytes()
     with pytest.raises(ValueError):
         queue.set_budget(tmp_path, 1, lower_only=True)

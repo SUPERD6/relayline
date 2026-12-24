@@ -129,6 +129,7 @@ records = [
     "proposals",
     "putoff",
     "queue",
+    "queuecopy",
     "quota",
     "relay_lock",
     "relay_state",
