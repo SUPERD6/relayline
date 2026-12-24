@@ -162,8 +162,8 @@ def receipt_notes(res: dict) -> list[str]:
         stopped = f"{step} not run" if review.get("verdict") in ("pass", "issues") else "review not run"
         if step != "review" and stopped == "review not run":
             stopped += f"; {step} not run"
-        from .livecap import amount
-        notes.append(f"stopped: budget {amount(cap)} reached, {stopped}")
+        from .livecap import amount, said
+        notes.append(f"stopped: {said(cap) if cap.get('day') else f'budget {amount(cap)} reached'}, {stopped}")
     if review_not_run(res) and not (cap and cap.get("stopped_before") == "review"):
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
         why = why if len(why) <= 80 else why[:77] + "..."
@@ -367,6 +367,8 @@ def compact_commit_state(cs) -> tuple[dict, int]:
     more = more if isinstance(more, int) and not isinstance(more, bool) and more > 0 else 0
     total = len(files) + more
     out = {k: cs[k] for k in ("state", "next") if isinstance(cs.get(k), str) and cs[k]}
+    if isinstance(cs.get("left_out"), dict):
+        out["left_out"] = cs["left_out"]        # files that look like keys, which ccx does not commit: always named
     note = cs.get("note")
     if isinstance(note, str) and note:
         out["note"] = note if len(note) <= NOTE_CHARS else note[: NOTE_CHARS - 3] + "..."

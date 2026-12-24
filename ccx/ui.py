@@ -625,6 +625,7 @@ def _last_model(f: Path) -> str:
 
 
 def _codex_leads(since: float, mine: set[str]) -> list[dict]:
+    from .usage import codex_children, codex_headless
     root = codex_home() / "sessions"
     days = {time.strftime("%Y/%m/%d", time.localtime(t)) for t in (since, time.time())}
     out = []
@@ -637,12 +638,11 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             except (OSError, ValueError):
                 continue
             sid = meta.get("id") or f.stem
-            if mt < since or sid in mine or meta.get("originator") == "codex_exec":
+            if mt < since or sid in mine or codex_headless(meta):
                 continue
             src = meta.get("source")
             if isinstance(src, dict) and src.get("subagent"):
                 continue
-            from .usage import codex_children
             unread: list = []
             kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
             out.append({"agent": "codex", "model": agents.codex_log.last_model(_tail_lines(f)), "session": sid,
@@ -731,7 +731,7 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
         with display_snapshot(rd.p, cfg):  # make can run on a background thread
             s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
         t = s["totals"]
-        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"],
+        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"], "left_out": s.get("ledger_rows_left_out", 0),
                 **({"usd_unknown": t["runs_cost_open"]} if t.get("runs_cost_open") else {}), "saving": t["saving"],
                 "quota_units": t.get("sub_quota_units", 0), "billing": s.get("billing", {"mode": "api"}),
                 "kind": t["saving_kind"], "ci95": t["saving_ci95"], "n": t["saving_n"]}
@@ -877,11 +877,14 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") or wq.is_stopped(it)):
             # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
-            go = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"]
+            go, hit = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"], it.get("cap_hit") or {}
+            go += ["--max-usd", "{usd}"] if hit and not hit.get("day") else []
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
-                                                                                             {"s": it.get("summary") or ""}],
+                                                                                             {"s": hit.get("said") or it.get("summary") or ""}],
                                             "buttons": [show, _btn("b_q_resume", ["ccx", "q", "--cwd", str(root),
                                                                                   *go], "primary")]})
+            if hit.get("usd"):
+                pc["act"]["buttons"][1]["usd"] = str(hit["usd"])            # what the form starts with
         act = pc.get("act")
         if act and act.get("what") == "a_review_failed" and it.get("verdict") is None:
             # overruling the review, or handling it by hand, is a verdict on the queue piece (`ccx q done`, which

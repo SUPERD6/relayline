@@ -402,10 +402,12 @@ read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的�
 # （留出集输 3 对）；codex_lean_tools = true 按登记规则 Fail（做对 29 对 30），事后解读为未定。
 codex_memories = true     # experimental（false 一侧实测 Unknown）。false = 每一档 Codex 都加评测隔离用的那三项 -c（features.memories / memories.use_memories /
 # memories.generate_memories = false），只关 memories；不加 --ignore-user-config（那会连 provider、sandbox 设置一起丢）
+# Not recommended / 不推荐 clean = true: measured Fail, docs/measured.md#experimental-switches
 clean = false             # experimental（true 一侧实测 Fail）。true = "干净"子智能体：Codex/dsh 的 HOME 换成 hub 里每次运行一个的空目录（只少了 ~/.agents/skills；
 # CODEX_HOME 不变，所以 ~/.codex 的 AGENTS.md、skills、memories 照常加载；登录、git 配置、rustup/cargo 等位置固定在原处）；
 # Claude 加 --disable-slash-commands 和 --setting-sources project,local（不加载用户 settings 和技能；MCP 仍按 --mcp / mcp 设置）；
 # 提示里加一句"结果用任务描述的语言写"；Claude 的 Agent 工具只在 --parallel 时才给；--fork 运行不受影响。可能丢掉个人技能带来的正确率
+# Not recommended / 不推荐 codex_lean_tools = true: Fail under the registered rule (post hoc undecided / 事后解读未定), docs/measured.md#experimental-switches
 codex_lean_tools = false  # experimental（true 一侧按规则 Fail、事后未定）。true = 写入任务（不含只读/调研）的 Codex 关掉用不上的工具：-c web_search="disabled"、
 # --disable image_generation、--disable goals，直连 OpenAI 时再加 --disable apps/plugins（codex-cli 0.164.0 核对过）。
 # 只读任务保留网页搜索；要查最新文档的写入任务会受影响
@@ -449,11 +451,15 @@ slim = false
 # write 保留它（"add() 返回什么？"也可能被读成改动）。实验性：没在真实子智能体上测过。false = 恢复原来的文字。
 slim = true
 [run]
-# 一次派活（含升级重试、审查、修复轮）累计花到这么多（API 等价美元）就停，收据写"budget cap reached"；0 = 不限（默认）。
-# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。两步之间检查，
+# 一件活（升级重试、审查、修复轮、换家接着做都算进来）用掉的 token 按官方 API 价折算到这么多美元就停下问你；0 = 不限（默认）。包月订阅不会因此另外扣钱。
+# 不管从哪条路派都守它：run、resume、batch、q run、way、task resume、discuss；经 MCP 派的，连接里没写 --max-usd 时也用它。单次用 --max-usd 覆盖；
+# ccx way --preset 管整条流水线，每段开始前看。两步之间检查，
 # 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
 # 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
+# 真花钱的：所有按量付费的（dsh、[providers.*]）合起来每天最多花这么多美元，到了就停，改过的文件留着；0 = 不设总数（默认）。
+# 各家自己的 daily_usd 照样管，先到的先停。包月订阅不算在里面。
+paid_daily_usd = 0
 # 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
 # 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
 max_tokens = 0
@@ -572,6 +578,7 @@ on_self_checked = "review"
 # on = 每次改了文件都审；off = 不审（ccx run --review 可以单次覆盖）。有问题时交回原会话改一轮，再审一次。
 # read = existing auto-triggered read review (default). tests = experimental:
 # independently write and execute task-derived tests. Legacy auto/on/off still work.
+# Not recommended / 不推荐 "tests": measured Fail, 0/15 confirmed catches, docs/test-review.md
 mode = "read"
 # Optional overrides for test review only; model or vendor:model[:effort].
 # A vendor pin still requires cross-vendor independence; it never enables same-vendor review.
@@ -610,6 +617,7 @@ skip_max_lines = 49
 # 先逐条判首轮问题是否已解决，再查新问题（完整改动超过 max_diff_chars 时只给修复部分）。默认关：回放第 5 轮 40 次复审，
 # 中位只省 2.4 s，[must] 漏得比 full 多（24 vs 21/33），见 docs/DECISIONS.md。focus 不附 [review] context 的“改动附近的代码”，
 # 已修好的首轮问题不单独写一行（不是逐条写“已解决/未解决”）。
+# Not recommended / 不推荐 "focus": replay gate failed, docs/measured.md#other-experimental
 fix_rereview = "full"
 # P1-10：审查员按任务原文看测试覆盖——逐条要求看验收命令跑的测试有没有真测到它，子智能体自己写或改的测试不算证据，
 # 只是缺测试仍算 [note]；brief 里列出验收命令跑了哪些测试文件、哪些是子智能体新写/追加/改过的。false = 回到旧的那句话（A/B 用）。
@@ -623,6 +631,7 @@ must_needs_repro = false
 max_diff_chars = 12000
 # true：审查简报在 diff 后附“改动附近的代码”（改动的函数全文、它们调用的定义、点名它们的测试），占 diff 用剩的 max_diff_chars。
 # 默认关：回放第 5 轮录下的 10 次审查（每种提示约 43 遍，scripts/eval/review_replay.py，只测了 claude haiku），用时和输出 token 约减半，但已知真 bug 的 28 次尝试只抓到 11 次（不附时 19，旧提示 15）。
+# Not recommended / 不推荐 context = true: the replay caught fewer known bugs, docs/DECISIONS.md (2026-10-26, review brief)
 context = false
 # 审查者是 Claude 时它的提示缓存时长（Claude Code 的 promptCacheTtl："5m" 或 "1h"；需 2.1.242+，2026-10-26 按官方文档核对）。
 # 默认空 = 不设，由 Claude Code 自己定（订阅额度内 -p 运行是 1 小时）。审查是一次性会话、不会续跑，1 小时的缓存写入更贵却用不上；
@@ -635,7 +644,7 @@ cache_ttl = ""
 # 七核心 A/B（PR #30）里按数据选成了 sonnet medium，一次的花费是被审的活的 20–40 倍，通过率没提高。
 # 想固定某家的审查者就在这里写，例如 by = { codex = "claude:haiku:low" }（写了的排在最前）。
 # 只认 ccx 能叫来审查的工具：codex、claude、gemini、dsh、antigravity，和 [providers.*] 里的（如 deepseek:deepseek-flash:high），写全“工具:型号:强度”。
-# 按量付费的（dsh、[providers.*]）只在你写进 by 或 also 时才叫：写在 also 里排在还能审的订阅后面；每次最多花到它当天 daily_usd 剩下的数，
+# 按量付费的（dsh、[providers.*]）只在你写进 by 或 also 时才叫：写在 also 里排在还能审的订阅后面；每次最多花它当天 daily_usd 剩下的一半，
 # 密钥没放、没写 daily_usd、当天额度花完就跳过并说明；mode = "tests" 时 [providers.*] 不参加。
 # 写错的、没装的、和干活的同一家的不会去叫，照样换下一个审，并在回执的 review.passed_over 和一行提醒里说明（下面 also 里自己写的也一样，#1791）。
 by = {}
@@ -671,12 +680,14 @@ read  = []
 write = []
 
 [pay_per_token.dsh]
-daily_usd = 1.0   # dsh 用你的 DEEPSEEK_API_KEY 按 token 计费；每天最多花这么多美元
+daily_usd = 1.0   # dsh 用你的 DEEPSEEK_API_KEY 按 token 计费；每天最多花这么多美元，和下面用同一把密钥的几家合起来算
 
 # 模型来源（provider）：同一个 CLI 换一个 API，当作一个单独的智能体（自己的档位、价格和学习）。
 # 用法：ccx run --to deepseek --model deepseek-flash "..."（或 --provider deepseek）。出厂只在点名、或写进 [review] 时用；ccx config set routing.auto_paid true 之后自动选模型时也可以选它：它花的真钱和订阅额度的隐形价格比（额度用到 60% 以上隐形价格开始上涨，所以额度越紧它越常胜出；没有额度门槛），每天仍受 daily_usd 限制。
 # 值以 $ 开头的从你的环境变量读取，ccx 不保存任何密钥；没设这个变量的 provider 不参与任何选择（ccx agents 里 ready = false）。
-# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它）。模型没有价格时 ccx 算不出花费，上限就守不住，所以拒绝运行：
+# 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它，正在跑的也停下）。密钥的变量名或地址相同的算一个账号，合起来封顶
+# （deepseek、deepseek-codex、dsh）；要另外指定就写 account = "名字"。没单独写 --max-usd 的活，一件最多用当天剩下的一半。
+# 模型没有价格时 ccx 算不出花费，上限就守不住，所以拒绝运行：
 # 价格写在 priors 的 [model_prices]，或这里的 prices."<模型>" = { input = .., cached = .., output = .. }（美元 / 百万 token）。
 # routing.auto_paid 打开后，也只有 deepseek 能进自动选择（有标定和价格）；其余几家要 --provider/--to 显式指定，标定之前不参与自动选择。
 # 经 Claude Code 的都加 --bare：只认 ANTHROPIC_API_KEY（x-api-key），不读你的 Claude 登录。
@@ -737,4 +748,5 @@ user_words_max_chars = 8000  # Retained characters; an explicit --user-words-fil
 
 [dispatch]
 # Experimental: caller-supplied independent --check required; baseline failures never trigger escalation.
+# Not recommended / 不推荐 cheap_first = true: measured Fail, docs/measured.md#unified-round-1
 cheap_first = false

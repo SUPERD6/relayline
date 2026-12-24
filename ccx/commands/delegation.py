@@ -67,7 +67,7 @@ def cmd_ab(a) -> int:
     if not f.exists():
         raise FileNotFoundError(f"no open A/B sample {a.ab_id}")
     s = json.loads(f.read_text(encoding="utf-8"))
-    subs = {x for r in ledger.rows(p) if not r.get("type") for x in r.get("sessions", [])}
+    subs = ledger.run_sessions(ledger.rows(p))
     w = usage.window_usage(s["caller"], s["ts"], None, subs, s.get("lead_session"))
     model = w["model"] or load_config(p).get("lead", {}).get(s["caller"], "")
     ae = learn.price_usd(p, s["caller"], model, w["usage"]) if w["usage"] else None     # {}: unknown (#1564)
@@ -407,22 +407,15 @@ def cmd_run(a) -> int:
 
 
 def max_usd(a, cfg: dict) -> float | None:
-    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None). A negative or an infinite one is an error."""
-    v = a.max_usd if getattr(a, "max_usd", None) is not None else (cfg.get("run") or {}).get("max_usd")
-    try:
-        v = float(v) if v is not None else None
-    except (TypeError, ValueError):
-        v = None
-    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
-        raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
-    return v if v else None
+    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
+    return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
 
 
 def caps(a, cfg: dict) -> dict:
     """Both for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
     return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg),
-            "caps_given": named, "caps_named": named}
+            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False)}
 
 
 def max_tokens(a, cfg: dict) -> int | None:
@@ -2487,6 +2480,7 @@ def register(sub) -> None:
     adv.add_argument("--budget", type=float, metavar="USD", help="experimental: spending cap for its own sub-agents on "
                    "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
                    "ccx resume --budget")
+    adv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)     # from an MCP connection (Request.usual_cap)
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole job (rungs, review, fix "
                      "round, and whatever goes on with it: `ccx resume`, --after, --carry-on) once it has spent USD, API-equivalent; a running attempt is stopped after the "
                      "request that reaches it (its changes stay), except with a CLI that reports its usage only at the "
@@ -2618,6 +2612,7 @@ def register(sub) -> None:
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "
                       "an over_budget stop)")
+    radv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)
     radv.add_argument("--max-usd", type=float, metavar="USD", help="cap on the whole job, what it spent so far "
                       "included, as for ccx run (default: the cap it was started with, else [run] max_usd; 0 = no limit). "
                       "A cap already used up starts nothing. With a pipeline id: the same for the whole pipeline")

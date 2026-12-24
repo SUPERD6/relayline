@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import sys
 
-from . import ledger, livecap
+from . import daymoney, ledger, livecap
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 
@@ -16,10 +16,62 @@ NEXT = "give a higher cap for the whole job, or do the rest yourself"
 
 class JobSpent(ValueError):
     """The job has used up its cap: nothing is started. The text says how much and how to go on; `used` is that without
-    the way on, for a caller with another one, `flag` the cap's."""
-    def __init__(self, used: str, flag: str):
+    the way on, for a caller with another one, `flag` the cap's, `hit` what livecap.reached says of it."""
+    def __init__(self, used: str, flag: str, hit: dict):
         super().__init__(f"{used} To go on, give more than it has used: {flag} N (0 = no limit)")
-        self.used, self.flag = used, flag
+        self.used, self.flag, self.hit = used, flag, hit
+
+
+def usual(req, cfg: dict) -> None:
+    """The one place where a job nobody gave a cap gets `[run] max_usd`, whichever command or connection started it. A
+    review is held by the run it belongs to."""
+    if "max_usd" not in req.caps_given and req.max_usd is None and req.caller not in ("ccx-review", "ccx-test-review"):
+        req.max_usd = from_settings(cfg)
+
+
+def from_settings(cfg: dict) -> float | None:
+    """`[run] max_usd`; None: no limit."""
+    return usd((cfg.get("run") or {}).get("max_usd"))
+
+
+def usd(v) -> float | None:
+    """A cap as typed or set: 0 = no limit (None). A negative or an infinite one is an error."""
+    try:
+        v = float(v) if v is not None else None
+    except (TypeError, ValueError):
+        v = None
+    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
+        raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
+    return v or None
+
+
+def fields(req) -> dict:
+    """What a run's record says of its caps. `max_usd_chain`: what the job had cost before this run and how many of those
+    attempts have no price (#1060, receipt.unpriced_cap); `cap_chain`: the same for the receipt, with either cap (#1616)."""
+    usd, tokens = req.max_usd is not None, req.max_tokens is not None
+    out = {}
+    if req.caps_named:
+        out["caps_named"] = list(req.caps_named)
+    if req.usual_cap:
+        out["usual_cap"] = True
+    if req.caps_given or usd or tokens:
+        out["caps_given"] = list(req.caps_given)
+    if tokens:
+        out["max_tokens_cap"] = req.max_tokens
+    if usd:
+        out.update(max_usd_cap=req.max_usd, max_usd_chain=[req.chain_usd, req.chain_unknown])
+    if usd or tokens:
+        out["cap_chain"] = {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads,
+                            **({"unknown_attempts": req.chain_unread} if req.chain_unread else {})}
+    return out
+
+
+def stopped_at(hit: dict, req, record: dict) -> dict:
+    """record["max_usd"] of a run stopped while it worked (#1616), by the cap `hit` (livecap.Cap): with what it came to."""
+    spent = (req.chain_tokens + _tokens(record)["tokens"] if hit.get("unit")
+             else round(daymoney.used(record), 4) if hit.get("day")
+             else round(req.chain_usd + _spent(record), 4))
+    return {**hit, "spent": max(spent, hit["spent"]), "stopped_before": livecap.REST}
 
 
 def _up(rec: dict) -> str | None:
@@ -173,6 +225,8 @@ def take_over(p, req, prev: dict | None) -> None:
         if (named or k in given) and k not in req.caps_given:
             setattr(req, k, (named or prev).get(k + "_cap"))
             req.caps_given = (*req.caps_given, k)
+            if k == "max_usd":
+                req.usual_cap = bool((named or prev).get("usual_cap"))
     if req.max_usd is None and req.max_tokens is None:
         return
     try:
@@ -189,7 +243,12 @@ def take_over(p, req, prev: dict | None) -> None:
         raise JobSpent(
             f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
-            "on it.", name)
+            "on it.", name, hit)
+
+
+def more(spent: float, cap: float) -> float:
+    """What to name so that a job at its cap can go on: as much again on top, and no step too small to get anywhere."""
+    return math.ceil(round((spent + max(cap, 0.5)) * 100, 6)) / 100
 
 
 def later(p, req, rec: dict, counted: dict) -> None:
@@ -220,5 +279,5 @@ def raised(rec: dict) -> list[str]:
     out = []
     for flag, cap, spent in (("--max-usd", rec.get("max_usd_cap"), usd), ("--max-tokens", rec.get("max_tokens_cap"), tokens)):
         if cap and spent >= cap:
-            out += [flag, str(math.ceil(round((spent + cap) * 100, 6)) / 100 if flag == "--max-usd" else spent + cap)]
+            out += [flag, str(more(spent, cap) if flag == "--max-usd" else spent + cap)]
     return out

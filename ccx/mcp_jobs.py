@@ -160,7 +160,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        from .livecap import amount                   # in tokens when it was the project's `[run] max_tokens`
+        from .livecap import GO_ON, amount, said       # in tokens when it was the project's `[run] max_tokens`
+        if hit.get("day"):
+            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {GO_ON}"
         return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
@@ -168,13 +170,16 @@ def _cap(d: dict) -> str | None:
         "it leaves out what has no known price" if free else ""))) or None
 
 
+USD = 2.0          # of a job, where neither the entry nor `[run] max_usd` says
+
+
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
-                 max_usd: float = 2.0, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
+                 max_usd: float | None = None, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
         if actor in OURS:
             raise Rejected("this name stands for the person or ccx in the records; give the program a name of its own")
         self.where = (state.resolve(), room, actor, True)
-        self.actor, self.checks, self.max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
+        self.actor, self.checks, self._max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
         self.wait_limit = wait_limit
         self.program = actor not in config.DELEGATE_AGENTS         # not an AI tool of ccx but a program of the person's
         self.p, self.closing = config.paths(), threading.Event()        # closing: the client is gone, wait no longer
@@ -788,7 +793,15 @@ class Jobs:
                 pass
         brief = folder / f"{uuid.uuid4().hex}.md"
         brief.write_text(task, encoding="utf-8", newline="")
-        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(self._cap_for(last)), "--brief-file", str(brief)]
+        cap = self._cap_for(last)
+        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(cap),
+                *(["--usual-cap"] if cap == self.max_usd else []), "--brief-file", str(brief)]
+
+    @property
+    def max_usd(self) -> float:
+        """The cap of a job: the entry's own, else the one every way of giving work has. An AI's jobs always have one."""
+        from . import jobcost
+        return self._max_usd if self._max_usd is not None else jobcost.from_settings(config.load_config(self.p)) or USD
 
     def _cap_for(self, last: dict | None) -> float:
         """The cap of the whole job: this connection's, or the lower one last given to it outside of here."""

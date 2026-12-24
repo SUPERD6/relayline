@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import ledger
-from .config import daily_cap, provider_env, provider_of
+from . import daymoney
+from .config import provider_env, provider_of
 from .receipt import _spent
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     subscription."""
     from .plan import _within_budget
     try:
-        if per_token(cfg, agent) and daily_cap(cfg, agent) is None:
+        if per_token(cfg, agent) and not daymoney.limits(cfg, agent):
             return (f"{agent}: billed per token and no daily_usd is set, so nothing would limit what its reviews cost; "
                     f"set daily_usd for it in your tiers.toml")
         if provider_of(cfg, agent):
@@ -43,8 +43,8 @@ def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple
     for rung, why in unusable.items():
         agent = str(rung).split(":")[0]
         try:
-            cap = daily_cap(cfg, agent)
-            if cap is not None and ledger.spent_today(p, agent) >= cap and writer_vendor(agent, writers, cfg) is False:
+            left = daymoney.left(p, cfg, agent)[0] if writer_vendor(agent, writers, cfg) is False else None
+            if left is not None and left <= 0:
                 out[agent] = {"who": agent, "why": why if why.startswith(agent) else f"{agent}: {why}"}
         except (TypeError, ValueError):
             continue
@@ -72,13 +72,9 @@ def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: di
     review used while it works (ccx/recover.py so_far), so that it can be stopped at the cap."""
     if why := not_payable(cfg, agent, model, p):
         return {}, why
-    cap = daily_cap(cfg, agent)
-    if cap is None:
+    if not daymoney.limits(cfg, agent):
         return {}, ""
-    here = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record) if a.get("agent") == agent)
-    if here and any(r.get("run_id") == record.get("run_id") and not r.get("type") for r in ledger.rows(p)):
-        here = 0                                  # a review that comes later: `spent_today` has it, if it was today
-    left = [(cap - ledger.spent_today(p, agent) - here, f"{agent}: today's budget is used up (daily_usd = {cap:g})")]
+    left = [daymoney.left(p, cfg, agent, record)]
     if req.max_usd is not None:
         left.append((req.max_usd - req.chain_usd - _spent(record) - usd,
                      f"{agent}: nothing is left of --max-usd {req.max_usd:g} for a review billed per token"))

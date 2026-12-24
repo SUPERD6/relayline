@@ -1,6 +1,6 @@
 # Advanced: every command and switch on one page
 
-English · [中文](advanced.zh.md) · back to the [README](../README.md)
+English · [中文](advanced.zh.md) · back to the [README](../README.md) · only the everyday ones: [settings](settings.md)
 
 The README and `ccx -h` show the short path: install, `ccx setup`, `ccx run`, `ccx show`, `ccx verify`. Everything else
 is here. **Nothing was removed**: each command, option and config key below still works as before; they are only
@@ -144,7 +144,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped; `--seat` Experimental (seats: fake CLIs only) |
 | Acceptance | `--check CMD`, `--review auto\|on\|off`, `--reviewer AGENT[:MODEL[:EFFORT]]`, `--namecheck warn\|fail\|off`, `--strict-brief` | `--reviewer` (fake CLIs only so far) and `--strict-brief` Experimental; the rest Shipped |
 | Background | `--bg`, `--wait SECONDS` | Shipped |
-| Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` (stops only the hand-off to another vendor, for every later `ccx resume` of the run too; it does not stop a model swap, `ask --no-fallback` does both) | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); `--role` Experimental (roles: fake CLIs only); `--provider` for Kimi, GLM, Qwen, OpenRouter Experimental (adapted, not run for real; only DeepSeek ran for real); the default quota-stop fallback to the other agent (turned off by `--no-fallback`, which stays Shipped) Experimental (stand-ins only, no real quota stop seen); the rest Shipped |
+| Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` (stops only the hand-off to another vendor, for every later `ccx resume` of the run too; it does not stop a model swap, `ask --no-fallback` does both) | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); `--role` Experimental (roles: fake CLIs only); `--provider` for Kimi, GLM, Qwen, OpenRouter Experimental (adapted, not run for real; only DeepSeek ran for real); the default quota-stop fallback to the other agent (turned off by `--no-fallback`, which stays Shipped) Experimental (switched once at a real quota stop, Antigravity to Claude, before any file was written; the rest with stand-ins only); the rest Shipped |
 | Routing rubric | `--files`, `--independent-parts`, `--coupling`, `--clarity`, `--risk`, `--novelty`, `--b`, `--minutes`, `--kind` | Shipped |
 | Limits | `--budget USD` (its own sub-agents), `--max-usd USD` (the whole job, with what goes on from it), `--max-tokens N` (the same in tokens), `--allow-subagents`, `--no-subagents`, `--subagents auto\|off\|N`, `--parallel` | Shipped; `--budget`, `--allow-subagents`, `--subagents` (its own sub-agent limits) Experimental (not run live, F11 did not fire); `--max-tokens` Experimental (fake CLIs only) |
 | Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured, best case by design (tasks built to need the lead's context; one A/B, 42 pairs; [shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
@@ -229,9 +229,9 @@ hint at one of the three. One small change does not show how well it reviews: ot
 across files and a change with nothing wrong were not tried). One billed per token (`dsh`, every provider) reviews only
 where you wrote it, or
 named it with `--reviewer`: written in `by`, for any writer, it goes first; in `also` it comes after every subscription
-that can still review, and is asked too when two of those could not. One review may cost at most what is left of its
-`daily_usd` that day and of the run's `--max-usd`: it is stopped after the request that reaches that, and not started with
-nothing left (two at the same moment each count what is left). The diff goes to that company's servers. A provider that
+that can still review, and is asked too when two of those could not. One review may cost at most half of what is
+left of its account's `daily_usd` that day, and what is left of the run's `--max-usd`: it is stopped after the request that
+reaches that, and not started with nothing left ([how the day's money is shared](features.md)). The diff goes to that company's servers. A provider that
 runs through Claude Code only reads: it has no shell, but a search of ccx's own (`ccx/readsearch.py`); with
 `mode = "tests"` no provider is asked. One you wrote that cannot be asked (misspelt, not installed, of the company that did
 the work, no key, no `daily_usd`, today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr
@@ -245,7 +245,8 @@ say why.
 | `defaults.timeout_reminder` (`false`) | tell the worker the limit and ask for a partial result near it | Experimental |
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
-| `run.max_usd` (0) | default `--max-usd`; 0 = no limit | Shipped |
+| `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |
+| `run.paid_daily_usd` (0) | real money: what all agents billed per token may cost together per day, beside each account's `daily_usd`; 0 = no total | Experimental (fake CLIs only) |
 | `run.max_tokens` (0) | default `--max-tokens`; 0 = no limit | Experimental (fake CLIs only) |
 | `sessions.archive` (`after_run`), `sessions.auto_archive_hours` (2) | when finished sub-sessions are archived (`after_run`, `hours`, `off`); env `CCX_NO_AUTO_ARCHIVE=1`, `CCX_NO_START_ARCHIVE=1` | Shipped |
 | `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |
@@ -274,7 +275,7 @@ say why.
 
 | Key (default) | What it does | Label |
 |---|---|---|
-| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room, also for an independent review: a reviewer close to a limit (`avoid_above`, or on course to run out) is asked after the others unless `[review] by` names it or `quota.routing` is `off`, one out of quota or logged out last, and the receipt's `review.passed_over` says so (a named `review.tests_model` is asked as it is); env `CCX_NO_QUOTA_PROBE=1` | Experimental (quota ordering and reassignment: fake CLIs and replayed samples only; no live reassignment proved) |
+| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room, also for an independent review: a reviewer close to a limit (`avoid_above`, or on course to run out) is asked after the others unless `[review] by` names it or `quota.routing` is `off`, one out of quota or logged out last, and the receipt's `review.passed_over` says so (a named `review.tests_model` is asked as it is); env `CCX_NO_QUOTA_PROBE=1` | Experimental (one live reassignment, 2026-12-23: a job of Antigravity's went to Claude before any file was written; quota ordering and every other case: fake CLIs and replayed samples only) |
 | `billing.mode` (`api`) | `subscription` shows quota units first; routing and USD caps unchanged | Shipped |
 | `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish` | Shipped |
 | `ui.lang` (unset) | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | Shipped |

@@ -485,16 +485,16 @@ def stage_review(build: dict, said: dict, reviewed: dict, **more) -> dict:
 def _routed(p: Paths, agent: str, allow) -> list[str]:
     """The agent's cheapest rung for an easy read, by routing, among the models `allow` accepts (None: all); [] when
     routing has no data for one."""
-    from .config import _warn_once
+    from .config import warn_once
     try:
         x = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read", allow=allow)
     except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
-        _warn_once(f"no routing pick for a {agent} reviewer: {e}")
+        warn_once(f"no routing pick for a {agent} reviewer: {e}")
         return []
     except Exception:  # noqa: BLE001 — the pinned ones still apply
         return []
     if x.get("not_considered"):
-        _warn_once(f"picking a reviewer: {x['not_considered']}")
+        warn_once(f"picking a reviewer: {x['not_considered']}")
     return [x["rung"]]
 
 
@@ -1292,10 +1292,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     def not_asked(tried=()) -> list[str]:
         """`passed_over` with `unusable` before it, said on stderr too; not one that was asked after all (the writer's
         own company, when nobody else could)."""
-        from .config import _warn_once
+        from .config import warn_once
         lines = [f"{rung}: {no}" for rung, no in unusable.items() if rung not in tried]
         for line in lines:
-            _warn_once(f"reviewer not asked, see [review] in tiers.toml: {line}")
+            warn_once(f"reviewer not asked, see [review] in tiers.toml: {line}")
         return lines + passed_over
     if req.reviewer:                  # named for this run: that one or none, also when it is of the writer's own vendor
         try:
@@ -1423,7 +1423,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
         unread += sum(1 for a in attempts if ledger.usage_unread(a))
         tried.append(f"{agent}:{model}:{effort}")
-        if rev.get("kind") == "max_usd" and within:        # its own words name --max-usd, which nobody may have set
+        if rev.get("kind") == "max_usd" and within and not (rev.get("max_usd") or {}).get("day"):        # its own words name --max-usd, which nobody may have set
             rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
                                                                  "summary": (rev.get("error") or "")[:300],

@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files
+from . import childenv, gitconfig, learn, ledger, livecap, owed, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words
+from .runroot import capped_piece
 from .stop import stop_check_state, stopped_hint
 from .testrules import edited_before, files_before
 from .workspace import worktree_repo
@@ -446,11 +447,14 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
-                       "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
-                       f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`"
-                       + (f"; {out['hint']}" if out.get("hint") else ""))
+        queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
+        on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
+        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.GO_ON}" if m.get("day") else
+                        f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
+                        "run; check the work yourself, or go on with "
+                        f"`{on} {livecap.flag(m)} "
+                        f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`")
+                       + (f"; {out['hint']}" if out.get("hint") and not queue else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
@@ -536,12 +540,15 @@ def commit_note(wt: str, cs: dict) -> dict:
     """The receipt's `commit_state` for a --worktree run (#334), as the run left the worktree: sub-agents are told
     not to commit and a single `ccx run` commits nothing, so the lead sees what is left and how to commit it.
     (`ccx q` and batch lanes then commit each piece themselves: lanes.commit_block.)"""
-    files = cs.get("uncommitted") or []
+    keys = cs.get("left_out") or []
+    files = [f for f in cs.get("uncommitted") or [] if f not in keys]
     out = {"state": "uncommitted" if files else "committed", "as_of": "run end", "files": files[:20]}
     if len(files) > 20:
         out["more"] = len(files) - 20
     if files:
         out["next"] = f"not committed: review, then `git -C \"{wt}\" add <paths>` and `git -C \"{wt}\" commit`"
+    if keys:
+        out["left_out"] = staging.said(keys)
     if cs.get("committed"):
         out["note"] = ("a sub-agent of this run (or of the run it continued) committed in the worktree although told "
                        "not to: check `git log` there")

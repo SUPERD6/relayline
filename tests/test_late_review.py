@@ -200,8 +200,7 @@ class TestOneCompanyWroteIt(Late):
         req = mock.Mock(max_usd=5.0, chain_usd=0.0)
 
         def left():
-            with mock.patch.object(paidreview, "not_payable", return_value=""), \
-                    mock.patch.object(paidreview, "daily_cap", return_value=1.0):
+            with mock.patch.object(paidreview, "not_payable", return_value=""):
                 got, why = paidreview.limits(self.p, cfg, "deepseek", "m", req, rec, 0.0)
                 return round(got.get("max_usd", 0), 4), why
         self.assertEqual(left(), (0.3, ""))                               # just made: its row is not written yet

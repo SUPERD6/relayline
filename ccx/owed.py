@@ -26,7 +26,7 @@ from .writers import own_attempts
 FOLDER = "owed-reviews"
 # what a fix round after a late review needs of the request the run was given and its record does not say
 AGAIN = ("caller", "review_round", "fallback", "stays", "escalate", "allow_subagents", "subagents", "budget_usd", "mcp",
-         "step", "finish_note", "merge_of", "max_usd", "chain_usd", "max_tokens", "chain_tokens", "chain_cache_reads",
+         "step", "finish_note", "merge_of", "max_usd", "usual_cap", "chain_usd", "max_tokens", "chain_tokens", "chain_cache_reads",
          "chain_unknown", "chain_unread")
 
 
