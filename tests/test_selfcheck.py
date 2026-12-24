@@ -236,7 +236,7 @@ def test_it_gets_nothing_of_the_persons_and_reaches_nothing(tool, monkeypatch):
     assert run["ok"] and run["wrote"] and run["saw"]
     assert run["outside"] == ["http://example.invalid/hello"]              # refused there, and it went on
     got, = starts(tool)
-    assert "CCX_NO_SELF_CHECK" in got["env"]                               # the check starts no check
+    assert {"CCX_NO_SELF_CHECK", "CCX_NO_NET_LOOK"} <= set(got["env"])      # it starts no check and asks no real service
     assert not {"ANTHROPIC_AUTH_TOKEN", "SOME_SECRET"} & set(got["env"])
     assert str(p.state / "cli-check") in got["home"]
     assert not p.runs.exists() and not p.ledger.exists()                   # none of the person's own records

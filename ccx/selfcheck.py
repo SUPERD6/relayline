@@ -277,6 +277,7 @@ def _settings(cfg: dict) -> str:
     part["claude_subagent"] = {**part["claude_subagent"], "mcp": False}
     part["security"] = {"credential_guard": bool((cfg.get("security") or {}).get("credential_guard"))}
     part["defaults"] = {"timeout_sec": RUN_S // 2}
+    part["run"] = {k: v for k, v in (cfg.get("run") or {}).items() if k == "min_free_mb"}      # as real work starts, or not
     text = "\n".join(f"[{name}]\n" + "".join(f"{json.dumps(k)} = {toml_value(v)}\n" for k, v in row.items()
                                               if not isinstance(v, dict)) for name, row in part.items())
     tomllib.loads(text)
@@ -298,7 +299,8 @@ def _env(box: Path, home: Path, agent: str, url: str) -> dict[str, str]:
             "CCX_HUB": str(box / "hub"), "CCX_CONFIG": str(box / "config.toml"),
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
             "GIT_CEILING_DIRECTORIES": str(box), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_SELF_CHECK": "1",
-            "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1"}
+            "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1",
+            "CCX_NO_NET_LOOK": "1"}
 
 
 def _ccx(args: list[str], cwd: Path, env: dict) -> str:
