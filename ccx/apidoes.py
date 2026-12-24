@@ -305,8 +305,8 @@ class Does:
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
             got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
-            if got.get("error"):
-                raise Refused("cannot", clean(got["error"]))
+            if got.get("error") or got.get("refused"):
+                raise Refused("cannot", clean(got.get("error") or got.get("why") or got["refused"]))
         except Refused as exc:
             if key != "taken_in":
                 raise

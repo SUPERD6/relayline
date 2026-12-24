@@ -288,6 +288,10 @@ class TestReads(AdapterEnv):
         self.assertEqual((need["kind"], need["job"], look["jobs"][0]["need"], look["jobs"][0]["lane"]), ("look", look["jobs"][0]["id"], need["id"], "needs_you"))
         self.assertIn("ccx held", need["yourself"])
         self.assertIn(need["project"], [x["id"] for x in look["projects"]])
+        rec = ledger.load_run(self.p, look["jobs"][0]["id"])            # it ended with a question of its own: both are told
+        ledger.write_record(self.p.runs / rec["run_id"], {**rec, "result": {"status": "blocked", "open_questions": ["Which zone?"]}})
+        needs = self.ask("look", api=Api(self.p))["needs"]
+        self.assertEqual((sorted(n["kind"] for n in needs), {n["job"] for n in needs}), (["look", "question"], {rec["run_id"]}))
 
     # ---- who asks ----
 
