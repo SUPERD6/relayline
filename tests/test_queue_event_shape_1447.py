@@ -1,4 +1,4 @@
-"""A JSON value is not necessarily a queue event (#1447)."""
+"""A JSON value is not necessarily a queue event (#1447). The damage is in the file whose lines count (queue.journal)."""
 import json
 
 import pytest
@@ -10,10 +10,10 @@ from test_adapters import AdapterEnv
 @pytest.mark.parametrize("row", [[], None, True, 1, "keep this text private"])
 def test_non_object_is_not_replayed_or_skipped(tmp_path, row):
     queue.set_budget(tmp_path, 3)
-    log = queue.qdir(tmp_path) / "queue.jsonl"
+    log = queue.journal(tmp_path)
     before = log.read_bytes() + b"\n" + json.dumps(row).encode() + b"\n"
     log.write_bytes(before)
-    with pytest.raises(ValueError, match=r"queue\.jsonl line 3"):
+    with pytest.raises(ValueError, match=r"\.jsonl line 4: expected"):
         queue.load(tmp_path)
     with pytest.raises(ValueError):
         queue.set_budget(tmp_path, 2, lower_only=True)
@@ -22,7 +22,7 @@ def test_non_object_is_not_replayed_or_skipped(tmp_path, row):
 
 def test_damaged_json_is_skipped_for_display_but_not_for_lower_only(tmp_path):
     queue.set_budget(tmp_path, 3)
-    log = queue.qdir(tmp_path) / "queue.jsonl"
+    log = queue.journal(tmp_path)
     before = log.read_bytes() + b'{"ev":\n{"ev":"meta","budget_usd":2}\n'
     log.write_bytes(before)
     assert queue.load(tmp_path)["budget_usd"] == 2
@@ -41,7 +41,7 @@ class TestQueueShape(AdapterEnv):
 
     def test_valid_non_objects_cannot_hide_from_lists_or_writers(self):
         queue.set_budget(self.work, 3)
-        log = queue.qdir(self.work) / "queue.jsonl"
+        log = queue.journal(self.work)
         prefix = log.read_bytes() + b"\n"
         # Use raw JSON so the test process never has to build the integer or the nested list.
         for row, marker in (("7" * 4301, "77777777"),
@@ -58,15 +58,15 @@ class TestQueueShape(AdapterEnv):
                     self.assertNotIn("Traceback", result.stderr)
                     reply = json.loads(result.stdout)
                     self.assertFalse(reply["ok"])
-                    self.assertIn("queue.jsonl line 3", reply["error"])
+                    self.assertIn(f"{log} line 4", reply["error"])
         self.assertEqual(self.calls(), [])
 
     def test_short_and_long_list_preserve_the_journal_and_omit_the_record(self):
         for title in ("First", "Second"):
             self.j("q", "add", title, "--mode", "read", "--minutes", "2")
-        log = queue.qdir(self.work) / "queue.jsonl"
-        first, second = log.read_bytes().splitlines(keepends=True)
-        before = first + b'["private marker"]\n' + second
+        log = queue.journal(self.work)
+        head, first, second = log.read_bytes().splitlines(keepends=True)
+        before = head + first + b'["private marker"]\n' + second
         log.write_bytes(before)
         for flags in ((), ("--long",)):
             result = self.ccx("q", "ls", *flags)
@@ -76,9 +76,9 @@ class TestQueueShape(AdapterEnv):
             self.assertEqual(result.returncode, 3)
             reply = json.loads(result.stdout)
             self.assertFalse(reply["ok"])
-            self.assertIn("queue.jsonl line 2", reply["error"])
+            self.assertIn(f"{log} line 3", reply["error"])
             self.assertIn("object", reply["error"])
-        log.write_bytes(first + second)
+        log.write_bytes(head + first + second)
         short = self.ccx("q", "ls")
         self.assertEqual(short.returncode, 0, short.stderr)
         self.assertIn("First", short.stdout)

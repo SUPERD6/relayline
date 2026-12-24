@@ -185,8 +185,8 @@ provides the same data for UI work; this change adds no page or frontend control
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
 asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
-looked (`ccx held`); and questions put on a GitHub issue (`ccx intake`; shown in every project). The last three are one
-list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
+looked (`ccx held`); questions put on a GitHub issue (`ccx intake`; shown in every project); and what ccx did not write in the
+work queue (`ccx q confirm`). The last four are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -317,7 +317,7 @@ judged. Every page below stays where it was: the overview with every to-do and b
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
 `ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
-jobs, stops and issues that belong to no run, each with what to do or type, since the page cannot answer those),
+jobs, stops, issues and queue entries that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
 hint and `ccx doctor` instead of "Try again"; an empty hub says what to run first). It is also the manager's board: every project in the `ccx projects`
@@ -553,7 +553,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    rung redo it first, `off` only labels it. A read run that answers nothing (an empty summary) is
    not ok: kind `no_answer`, with a hint to ask again on a stronger tier.
    Receipts use `agent` / `model` / `effort` for the final executor (`model` remains `model/effort` in compact output),
-   retain the initial pick as `requested_agent` / `requested_model`, and add `reassigned claude→codex (quota)` to the
+   retain the initial pick as `requested_agent` / `requested_model`. When the job went to another agent or model than the one
+   it was given to, `who_changed` right after `headline` (and the `Result:` line in a terminal) says so and why, as in
+   `given to claude sonnet, went to codex gpt-6.3-astra: claude was out of quota`. They also add `reassigned claude→codex (quota)` to the
    one-line result and recap after a quota reassignment; old records without the new fields remain readable.
    Budget stops say `stopped: budget $X reached, review not run` (or name the fix round when review already ran),
    review errors say `review not run (<reason>)`, and these summaries use `stopped` / `partial` and `ok?` instead
@@ -936,7 +938,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
-| work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
+| work queue | `<project>/.ccx/queue/`; what counts is ccx's own copy in `<hub>/ccx/queues/` ([threat model](threat-model.md)) | `ccx q tree`; open work is shown at session start |
 
 **Which memory for what.** A standing rule the user states ("always commit each change") belongs in the user's
 shared instructions file, added only once the user agrees. A fact about a project goes into `ccx mem add --project`
@@ -2002,7 +2004,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 ## Safety
 
 - Sub-agents **may edit files** by default:
-  - Codex: `workspace-write` sandbox.
+  - Codex: `workspace-write` sandbox, for the task's folder (and the temporary folder) without network, whatever your
+    own `~/.codex/config.toml` opens. For a task that installs or downloads something:
+    `ccx config set codex_subagent.write_reach network` ([more](threat-model.md)).
   - Claude: `acceptEdits` plus a tool allow-list; only git/python/pytest/npm/node commands are allowed.
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its

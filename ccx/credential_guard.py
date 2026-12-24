@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tomllib
+import uuid
 from pathlib import Path
 
 from .config import loads_deep_safe
@@ -351,8 +352,21 @@ def _codex_loaded(argv: list[str], cwd: Path, env: dict) -> tuple[str | None, bo
     return backend, legacy
 
 
+def _without_reach(argv: list[str]) -> tuple[list[str], bool | None]:
+    """(argv without ccx's own `write_reach` arguments, do they open the network; None: they are not there). The permission
+    profile that replaces the sandbox settings writes in the task's folder and the temporary one, and is told about the
+    network."""
+    from .agents.codex import reach_args
+    for reach in ("project", "network"):
+        ours = reach_args(reach)[2:]                    # approval_policy stays
+        for i in range(len(argv) - len(ours) + 1):
+            if argv[i:i + len(ours)] == ours:
+                return argv[:i] + argv[i + len(ours):], reach == "network"
+    return argv, None
+
+
 def _protect_codex(inv, project: Path, env: dict, extra: list[str], state: Path | None = None) -> dict:
-    argv = inv.argv
+    argv, network = _without_reach(inv.argv)
     refused = [x for x in argv if x in CODEX_REFUSED or x.startswith(tuple(f + "=" for f in CODEX_REFUSED))
                or (len(x) >= 2 and x[:2] in CODEX_REFUSED_SHORT)]
     if refused:
@@ -391,12 +405,14 @@ def _protect_codex(inv, project: Path, env: dict, extra: list[str], state: Path 
     gone = [x for x in extra if not any(_there(p) for p in _aliases(x, project))]
     # JSON leaves DEL (0x7f) raw, which TOML forbids: escape it
     entries = ", ".join(f'{json.dumps(p, ensure_ascii=False)}="deny"' for p in paths).replace("\x7f", "\\u007f")
-    value = f'{{extends="{base}", filesystem={{{entries}}}}}'
+    net = "" if network is None else f", network={{enabled={'true' if network else 'false'}}}"
+    value = f'{{extends="{base}", filesystem={{{entries}}}{net}}}'
     try:                                            # Codex takes invalid TOML as a literal string: never send one
         tomllib.loads(f"v = {value}")
     except tomllib.TOMLDecodeError as e:
         raise ValueError("credential guard could not build a valid Codex profile for the protected paths") from e
-    profile = ["-c", f'default_permissions="{CODEX_PROFILE}"', "-c", f"permissions.{CODEX_PROFILE}={value}",
+    name = f"{CODEX_PROFILE}-{uuid.uuid4().hex}"    # a new name in every run
+    profile = ["-c", f'default_permissions="{name}"', "-c", f"permissions.{name}={value}",
                *([] if IGNORE_RULES in argv else [IGNORE_RULES])]
     drop = {j for i, _ in modes for j in (i, i + 1)}
     first = modes[0][0]
