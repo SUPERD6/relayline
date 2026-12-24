@@ -1228,9 +1228,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         hold = take_session(p, {**prev, "mode": req.mode} if req.handover else prev, claims=req.explicit_session, not_agent=req.not_agent)
         beat.after.callback(hold)
         not_held = getattr(hold, "not_held", None)   # #1216: this file system takes no lock: the run goes on as before
-    if prev and req.mcp is None and prev.get("mcp_asked"):
+    if prev and req.mcp is None and prev.get("mcp_asked") and not (req.handover and not req.continued):
         req.mcp = True                       # a session that had its MCP tools keeps them when it goes on (a resume, and
-        #                                      a new task on that session too: its history calls them)
+        #                                      a new task on that session too: its history calls them); the next leg of
+        #                                      a job (--after, ccx/handover.py) has no history: its own --mcp holds
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
     from . import takeover_run as takeover
     if prev and req.review_round and not cont:

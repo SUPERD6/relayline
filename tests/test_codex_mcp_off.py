@@ -147,6 +147,15 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.j("resume", out["run_id"], "and the next one")              # the session keeps them: not off, not asked
         self.assertEqual(_off(self.calls()[-1]["argv"]), [])
 
+    def test_the_next_leg_of_a_job_goes_by_its_own_mcp(self):
+        one = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--mcp", "look it up")
+        self.assertEqual(_off(self.calls()[-1]["argv"]), [])
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--after", one["run_id"],
+               "now the next part")
+        c = self.calls()[-1]
+        self.assertNotIn("resume", c["argv"])                              # a conversation of its own
+        self.assertEqual(len(_off(c["argv"])), 2)                          # no --mcp here: they are off
+
     def test_the_asked_attempt_is_not_the_models_failure(self):
         from ccx import learn, ways
         self.assertIn("mcp", learn.NOT_ABILITY)
