@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_ccx import Env  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, events, folderhold, latereview, lead, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -264,6 +264,11 @@ class GoesOn(Env):
         rc, got = self.ccx("stop", rid)
         self.assertEqual((rc, got["stopped"]), (0, True))
         self.assertIn("will not go on by itself", got["why"])
+        said = json.loads((self.p.runs / rid / "stop.request").read_text(encoding="utf-8"))
+        rows = [r for r in events.read(self.p.runs / rid)[0] if r["kind"] == "stop"]
+        self.assertEqual(([r["who"] for r in rows], bool(rows[0]["data"]["ts"])), ([said["who"]], True))
+        self.ccx("stop", rid)
+        self.assertEqual(json.loads((self.p.runs / rid / "stop.request").read_text(encoding="utf-8")), said, "the first one counts")
 
     def test_files_somebody_changed_meanwhile_keep_it_from_going_on(self):
         rid, _ = self.stopped()
