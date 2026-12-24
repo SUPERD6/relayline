@@ -168,7 +168,8 @@ def changed_commit(repo: Path, head: str) -> tuple[int, str, dict[str, list[int]
                 return subprocess.run([git_exe(repo), *args], cwd=repo, capture_output=True, input=data, check=True,
                                       env=real_objects({**os.environ, **env})).stdout
             names = dict.fromkeys(x for x in git("ls-files", "-z", "--modified").split(b"\0") if x)
-            for raw in names:
+            linked = {os.fsencode(n) for n in _behind_link(repo, [os.fsdecode(x) for x in names])}
+            for raw in names.keys() - linked:
                 try:
                     st = os.lstat(_undo_path(repo / os.fsdecode(raw)))
                 except (OSError, ValueError):       # deleted
@@ -177,8 +178,9 @@ def changed_commit(repo: Path, head: str) -> tuple[int, str, dict[str, list[int]
                     big[os.fsdecode(raw)] = [st.st_size, st.st_mtime_ns]
             its = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
             git("read-tree", head, **its)
+            git("update-index", "--force-remove", "-z", "--stdin", **its, data=b"".join(x + b"\0" for x in linked))
             git("update-index", "--add", "--remove", "-z", "--stdin", **its,
-                data=b"".join(x + b"\0" for x in names if os.fsdecode(x) not in big))
+                data=b"".join(x + b"\0" for x in names if x not in linked and os.fsdecode(x) not in big))
             tree = git("write-tree", **its).decode().strip()
             if tree == git("rev-parse", f"{head}^{{tree}}").decode().strip():
                 return 0, "", big

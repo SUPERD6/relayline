@@ -387,6 +387,7 @@ def test_a_file_that_grew_too_large_is_put_back_and_its_text_not_taken_in(home):
     two, r = home.run_it("", "resume", rec["run_id"], "more")
     assert two["ok"] and json.loads((home.runs / two["run_id"] / "undo.json").read_text("utf-8"))["chain_from"], r.stderr
     assert max(map(len, home.objects())) < sn.BIG_BYTES
+    assert {"path": "a.py", "status": "M"} in ui.judge(Paths(home.hub), two["run_id"])["changed"]
     said = home.undo(two["run_id"])
     now = everything(home.work)
     assert now["a.py"] == FILES["a.py"] and now["pic.bin"] == FILES["pic.bin"], said
@@ -399,6 +400,33 @@ def test_a_file_that_grew_too_large_and_that_the_person_then_changed_is_theirs(h
     said = home.undo(rec["run_id"])
     now = everything(home.work)
     assert now["a.py"].endswith(b"mine") and "left_alone" in said and now["pic.bin"] == FILES["pic.bin"], said
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link may need rights there")
+def test_a_folder_that_became_a_link(home):
+    home.put({"latest/x.txt": b"1", "latest/y.txt": b"1", "v2/x.txt": b"two"})
+    rec, r = home.run_it("import shutil; shutil.rmtree('latest'); os.symlink('v2', 'latest'); open('a.py','w').write('2')")
+    assert rec["ok"], r.stderr
+    home.put({"pic.bin": b"mine", "mine.txt": b"mine"})
+    now = everything(home.work)
+    assert "latest" in home.undo(rec["run_id"]) and everything(home.work) == now, "a link is in the way: said, not undone"
+    two, r = home.run_it("open('v2/x.txt','w').write('3')")
+    assert two and two["ok"], r.stdout + r.stderr
+    home.undo(two["run_id"])
+    assert (home.work / "v2" / "x.txt").read_bytes() == b"two"
+    (home.work / "latest").unlink()
+    said = home.undo(rec["run_id"])
+    assert (home.work / "latest" / "x.txt").read_bytes() == b"1" and (home.work / "a.py").read_bytes() == FILES["a.py"], said
+    assert (home.work / "pic.bin").read_bytes() == b"mine" and (home.work / "mine.txt").exists(), said
+
+
+def test_three_runs_at_once_in_one_folder(home):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as ex:
+        got = list(ex.map(lambda i: home.run_it(
+            f"open('new{i}.txt','w').write('{i}')", "run", "--to", "codex", "--mode", "write", "--no-escalate", f"piece {i}"),
+            range(3)))
+    assert all(rec and rec.get("ok") for rec, _ in got), [r.stdout + r.stderr for _, r in got]
 
 
 def test_an_ignored_key_is_named_in_a_follow_up_too(home):
@@ -428,6 +456,14 @@ def test_a_copy_that_cannot_be_read_undoes_nothing(home, lost):
         f.chmod(0o600), f.unlink()
     said = home.undo(rec["run_id"])
     assert "nothing was changed" in said and "Traceback" not in said and everything(home.work) == now, said
+
+
+def test_the_folder_is_gone(home, tmp_path):
+    rec, _ = home.run_it(EDITS)
+    home.work.rename(tmp_path / "elsewhere")
+    with pytest.raises(ValueError, match="not there any more"):
+        ws.undo(Paths(home.hub), rec["run_id"], apply=True)
+    home.work.mkdir()
 
 
 def test_no_room_for_the_copy(home):

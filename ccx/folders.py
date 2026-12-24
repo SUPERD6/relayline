@@ -23,6 +23,7 @@ from . import diskroom, holds, oslock, snapshots, untracked, workspace
 from .config import Paths
 from .gitpaths import canonical
 from .keptgit import env_for, kept, reading
+from .logfile import replace
 from .osproc import exe_path
 from .snapshots import Failed, Store
 
@@ -152,8 +153,9 @@ def _whole(g: snapshots.Git, store: Path, top: Path) -> tuple[str, list[dict]]:
     new, rows = _new_files(g, store, top)
     gone = set(g.names("ls-files", "-z", "--deleted"))
     other = [n for n in dict.fromkeys(g.names("ls-files", "-z", "--modified")) if n not in gone]
-    for n in [n for n in other if (top / os.fsdecode(n)).is_dir()]:       # a file once
-        other.remove(n)
+    linked = untracked._behind_link(top, [os.fsdecode(n) for n in other])
+    for n in [n for n in other if os.fsdecode(n) in linked or (top / os.fsdecode(n)).is_dir()]:
+        other.remove(n)                             # its folder is a link now, or a folder is there in its place
         gone.add(n)
     take, skip, total = snapshots.sort_out(top, [*new, *other])
     for raw in [n for n in take if not _readable(top / os.fsdecode(n))]:
@@ -207,8 +209,12 @@ def _copy_into(p: Paths, own: Path, store: Path, top: Path, run: str) -> tuple[d
     for f in objects.glob("[0-9a-f][0-9a-f]/*"):
         to = store / "objects" / f.parent.name / f.name
         to.parent.mkdir(exist_ok=True)
-        if not to.exists():
-            os.replace(f, to)
+        try:
+            if not to.exists():
+                os.replace(f, to)
+        except PermissionError:                     # Windows: a run beside this one put it there, or it is being scanned
+            if not to.exists():
+                replace(f, to)
     snapshots.wipe(objects)
     with reading(env):
         snapshots.Git(Store(top), WHOLE_S).get("update-ref", f"refs/ccx/{run}", commit)

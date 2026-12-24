@@ -1807,6 +1807,8 @@ def judge(p: Paths, run_id: str) -> dict:
         changed.append({"path": path, "status": st[:1]})
     if out["source"] == "after":                       # new untracked files: names only (contents not snapshotted)
         changed += [{"path": x, "status": "?"} for x in sorted(now_untracked - before_untracked)]
+        # that tree has not the text of a file that grew too large to be copied (untracked.changed_commit)
+        changed += [{"path": x, "status": "M"} for x in sorted(set(after.get("big") or ()) - {c["path"] for c in changed})]
         was_untracked += sorted(now_untracked & before_untracked)  # untracked before and after: can't tell
         if now_untracked - before_untracked:
             out["note"] = "j_untracked_names"
