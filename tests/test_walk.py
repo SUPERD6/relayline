@@ -445,7 +445,7 @@ def test_a_page_put_in_the_background_is_told(shop):
     port = _free()
     later = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, http.server as h; time.sleep(1); "
              f"s = h.HTTPServer((\\'127.0.0.1\\', {port}), h.SimpleHTTPRequestHandler); s.timeout = 15; "
-             "[s.handle_request() for _ in range(3)]'], start_new_session=True, stdout=-3, stderr=-3)")
+             "s.handle_request()'], cwd=sys.prefix, start_new_session=True, stdout=-3, stderr=-3)")
     (shop.work / "later.py").write_text(later, encoding="utf-8")
     git(shop.work, "add", "later.py")
     git(shop.work, "commit", "-qm", "later")
@@ -510,6 +510,8 @@ def test_a_part_of_a_name_or_the_first_page_is_not_all_of_it():
     gone = [{"ok": True, "at": "http://127.0.0.1:1/login"}]                # sent on to the login: Settings was not looked at
     assert walk.not_touched("Fix the Settings page", ["admin/public/index.html"], [{"open": "/settings"}], gone,
                             "http://127.0.0.1:1/") == ["Settings", "admin/public/index.html"]
+    odd = [{"ok": True, "at": walk_drive.short("http://127.0.0.1:1/settings%3Fx?key=1", whole=True)}]
+    assert walk.not_touched("Fix the Settings page", [], [{"open": "/settings%3Fx"}], odd, "http://127.0.0.1:1/") == ["Settings"]
     assert walk.not_touched("Fix the user profile page", [], [{"open": "/user-profile"}],
                             [{"ok": True, "at": "http://127.0.0.1:1/user-profile"}], "http://127.0.0.1:1/") == []
 

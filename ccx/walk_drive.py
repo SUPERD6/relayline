@@ -48,11 +48,11 @@ def local(url: str) -> bool:
         return False
 
 
-def short(url: str) -> str:
-    """An address without what follows `?`: that may hold a key."""
+def short(url: str, whole: bool = False) -> str:
+    """An address without what follows `?`: that may hold a key. `whole`: not cut, for comparing."""
     try:
         at = urlsplit(url)
-        return f"{at.scheme}://{at.hostname or ''}{f':{at.port}' if at.port else ''}{at.path}"[:ERROR_CHARS]
+        return f"{at.scheme}://{at.hostname or ''}{f':{at.port}' if at.port else ''}{at.path}"[:None if whole else ERROR_CHARS]
     except ValueError:
         return "an address that cannot be read"
 
@@ -254,7 +254,7 @@ class Walk:
             out["other"] = True
         if self.sent:
             out["sent_on"] = True
-        out["at"] = short(unquote(after["address"].partition("?")[0]))
+        out["at"] = short(after["address"], whole=True)
         if self.errors:
             out["errors"], self.errors = self.errors, []
         return out
