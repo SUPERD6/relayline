@@ -460,10 +460,11 @@ def _nested(v, left: int = 20) -> bool:
 def _strays(seen) -> dict[str, list[tuple[bytes, dict]]]:
     """The lines ccx did not write, by the piece (or "budget") they are about. A line that could not do anything if it
     counted (damaged, or of a kind or for a number that ccx does not have) is left out."""
+    from .queuecopy import OWN
     out: dict[str, list] = {}
     for line in seen.strays:
         ev = read_event(line.decode("utf-8", "surrogateescape"))
-        if ev is None or ev["ev"] == "queue" or ev["ev"] == "meta" and "budget_usd" not in ev:
+        if ev is None or ev["ev"] == "queue" or ev["ev"] == "meta" and ("budget_usd" not in ev or OWN & ev.keys()):
             continue
         i = "budget" if ev["ev"] == "meta" else ev["id"]
         if _nested(ev):
@@ -610,6 +611,13 @@ def from_events(root: Path, events) -> dict:
             it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
             it["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
+            said, nod = ev.get("confirmed"), meta.get("nod")
+            if isinstance(said, dict) and said.get("ok") and isinstance(nod, dict):
+                # lines that ccx did not write came in: the yes to the list (ccx/nod.py) was not to these pieces, and to
+                # nothing any more when it is about the budget
+                ids, out = said.get("ids"), nod.get("not")          # the page reads a file that ccx has no copy of too
+                known = isinstance(ids, list) and all(isinstance(i, str) and i in items for i in ids)
+                meta["nod"] = {**nod, "not": [*(out if isinstance(out, list) else ()), *ids]} if known else {**nod, "pieces": {}}
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
 

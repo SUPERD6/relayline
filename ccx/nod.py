@@ -3,9 +3,12 @@ into, go on until each is done or cannot be, also after a restart. `ccx q run` d
 covers, what a try that came to nothing makes of its piece, and when the list can go on (`due`).
 
 The yes is kept in the queue itself, so in ccx's own copy of it (queuecopy.py), which no job can write to: {"at", "pieces":
-{id: a hash of what was agreed}, "gate": it was started with --gate, "over": why it no longer counts, "wait": what the last
+{id: a hash of what was agreed}, "gate": it was started with --gate, "over": it was taken back, "stopped": `ccx stop`, "wait": what the last
 `q run` left the list waiting for, with how the list stood then ("seen"): once it stands otherwise, it can go on}.
-A piece added later, or one that says something else now, is not covered."""
+A piece added later, or one that says something else now, is not covered; nor is a part that changes files of a piece that
+only reads, nor any piece that changes files while the project is at L0. Landing work, a higher cap, deleting and the level
+itself have a yes of their own (onlyperson.py). What `ccx q confirm` takes over is not covered either
+("not": those pieces, noted by queue.load)."""
 from __future__ import annotations
 
 import hashlib
@@ -17,15 +20,18 @@ from pathlib import Path
 from . import decisions, queue as wq
 from .fence import block
 from .printed import one_line
+from .queuerules import mode_of
 from .queueruns import runner
 from .transcript import COMMAND_SECRETS, redact
 
-AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "kind", "to", "model", "files", "uses", "minutes",
+AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
 OPEN = ("todo", "doing", "dep_blocked")
 TRIES = 5                                   # lines kept of what was tried
 WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing on: 10 minutes, then twice as long each time,
                                             # so often (the last after 5 h); then a person has to look
+L0 = ("this project is at L0 (nothing in it is changed) and {ids} would change files. A yes to a list does not cover that: "
+      "once the person has raised the level (`ccx autonomy` shows what sets it), `ccx q run` goes on")
 PARTIAL = "partial"                         # a piece's `why`: its sub-agent did only a part of it (#1053)
 SESSION_NOTES = {                           # a piece's `resume`: why it goes on in the same conversation
     "answer": "You asked a question about this piece; the answer is at the end. Go on from where you were.\n\n",
@@ -45,24 +51,38 @@ class Nod:
     """What a standing yes covers, for both schedulers of `q run` (as grant_dispatch.Batch, for a yes used once)."""
     retry = None
     ask_budget = "raise it with `ccx q budget <usd>` if the rest is worth it, then `ccx q run` goes on"
-    ask_more = "the person's yes is from before {ids}: once they agree to those too, `ccx q nod` again"
+    ask_stopped = "the list was stopped, {ids} with it: once the person wants it to go on, `ccx q nod` again"
+    ask_more = ("the person's yes does not cover {ids} (new, changed, or it would change files where the piece it is a part of only "
+                "reads): once they agree to those too, `ccx q nod` again")
 
-    def __init__(self, q: dict):
-        self.at, self.gate, self.pieces = None, False, {}
+    def __init__(self, q: dict, left_alone=lambda: False):
+        self.left_alone = left_alone                            # is the project at L0?
         self.shut, self.stops, self.dated = set(), [], True     # tools at a limit; do all of them say until when?
-        self._take(q["meta"]["nod"])
-        for i in q["order"]:                # a parent comes before its parts
-            self.allows(q["items"][i])
+        self._see(q)
 
-    def _take(self, rec: dict) -> None:
-        self.at, self.gate = rec["at"], bool(rec.get("gate"))
-        self.pieces |= rec["pieces"]
+    def _see(self, q: dict) -> None:
+        """What is covered in the queue as it is now: {id: (what was agreed, does it change files)}. The pieces named when the
+        yes was given, unless changed or taken over since, and the parts ccx split a covered one into."""
+        rec, self.covered = q["meta"]["nod"], {}
+        self.halted = bool(rec.get("stopped"))
+        self.gate, self.l0 = bool(rec.get("gate")), self.left_alone()
+        for i in q["order"]:                                    # a parent comes before its parts
+            it, now = q["items"][i], _hash(q["items"][i])
+            writes = mode_of(it)["mode"] == "write"
+            whole = self.covered.get(it.get("parent")) if it.get("part") else None
+            agreed = rec["pieces"][i] == now if i in rec["pieces"] else whole and (whole[1] or not writes)
+            if agreed and i not in (rec.get("not") or ()):
+                self.covered[i] = now, writes
 
     def allows(self, it: dict) -> bool:
-        i = it["id"]
-        if i not in self.pieces and it.get("part") and it.get("parent") in self.pieces:
-            self.pieces[i] = _hash(it)
-        return self.pieces.get(i) == _hash(it)
+        was, writes = self.covered.get(it["id"], (None, False))
+        return was == _hash(it) and not (writes and self.l0)
+
+    def ask(self, items: list[dict]) -> str:
+        """What to tell the person about pieces that wait for more than this yes."""
+        l0 = [it["id"] for it in items if it["id"] in self.covered]
+        rest = [it["id"] for it in items if it["id"] not in l0]
+        return ". ".join(filter(None, (l0 and L0.format(ids=", ".join(l0)), rest and (self.ask_stopped if self.halted else self.ask_more).format(ids=", ".join(rest)))))
 
     def limited(self, it: dict, stop: dict, itself: bool, dated: bool) -> None:
         """A run met a usage limit or a missing login: that holds up the pieces for the same tool, not the whole list. One
@@ -79,10 +99,12 @@ class Nod:
         """What to tell of them at the end: the one that is over first."""
         return min(self.stops, key=lambda s: s.get("resets_at") or float("inf"), default=None)
 
-    def line(self) -> str:
+    def line(self, q: dict) -> list[str]:
         """For `ccx q ls`."""
-        return (f"the person said yes to {', '.join(self.pieces)}: `ccx q run` goes on until each is settled "
-                "(`ccx q nod --off` ends it)")
+        still = [it for i in q["order"] if (it := q["items"][i])["status"] in OPEN]
+        go, wait = [it["id"] for it in still if self.allows(it)], [it for it in still if not self.allows(it)]
+        return [*([f"the person said yes to {', '.join(go)}: `ccx q run` goes on until each is settled"] if go else []),
+                *([self.ask(wait)] if wait else [])]
 
     def can_recover(self, it: dict) -> bool:
         return it["status"] == "doing" and self.allows(it)
@@ -94,12 +116,10 @@ class Nod:
         return q["budget_usd"]
 
     def over(self, q: dict) -> dict | None:
-        """The stop when the yes was taken back meanwhile; one given anew counts at once."""
-        rec = _record(q)
-        if not rec:
+        """The stop when the yes was taken back meanwhile. One given anew, and what was changed, count at once."""
+        if not _record(q):
             return {"stopped": "the yes was taken back", "ask": "`ccx q nod` once the person agrees to the list again"}
-        if rec["at"] != self.at:
-            self._take(rec)
+        self._see(q)
         return None
 
 
@@ -108,12 +128,10 @@ def _record(q: dict) -> dict | None:
     return rec if isinstance(rec, dict) and not rec.get("over") and isinstance(rec.get("pieces"), dict) else None
 
 
-def standing(q: dict) -> Nod | None:
-    """The yes this queue goes by now: None when there is none, or when everything it covered is settled."""
-    if not _record(q):
-        return None
-    nod = Nod(q)
-    return nod if any(it["status"] in OPEN and nod.allows(it) for it in q["items"].values()) else None
+def standing(q: dict, left_alone=lambda: False) -> Nod | None:
+    """The yes this queue goes by. It stays, also once all it covers is settled: what comes later waits for a new one, however
+    the list came to its end, until the person takes the yes back."""
+    return Nod(q, left_alone) if _record(q) else None
 
 
 def give(root: Path) -> dict:
@@ -128,9 +146,14 @@ def give(root: Path) -> dict:
     return {"nod": list(rec["pieces"]), **({"not_covered": rest} if rest else {}), "budget_usd": q["budget_usd"]}
 
 
-def end(root: Path, why: str) -> bool:
-    """The yes no longer counts. Was there one?"""
-    return bool(wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {**rec, "over": why})[1])
+def end(root: Path) -> bool:
+    """The person takes the yes back: the queue goes on as one without. Was there one?"""
+    return bool(wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {**rec, "over": True})[1])
+
+
+def stopped(root: Path) -> None:
+    """`ccx stop` on the list: nothing of it goes on without a new yes."""
+    wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {**rec, "pieces": {}, "stopped": True})
 
 
 # ---------------------------------------------------------------- a try that came to nothing
@@ -242,19 +265,16 @@ def given_up(q: dict) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------- when the list goes on
-def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
+def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = False) -> dict:
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`. Reads only.
     {"next": "now" | "at" (with "at", seconds) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
     brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
     right or judge) | "done", "ids": the pieces it is about}.
-    `mine`: asked by the `q run` that works on it."""
+    `left_alone`: is the project at L0? `mine`: asked by the `q run` that works on it."""
     q = wq.load(root)
-    nod = standing(q)
+    nod = standing(q, left_alone)
     if not nod:
-        if not _record(q):
-            return {"next": "no", "why": "no nod"}
-        left = _left(q, Nod(q))
-        return {"next": "no", "why": "look", "ids": left} if left else {"next": "no", "why": "done"}
+        return {"next": "no", "why": "no nod"}
     if not mine and runner(root):
         return {"next": "no", "why": "running"}
     cut_off = [i for i in q["order"] if q["items"][i]["status"] == "doing" and nod.allows(q["items"][i])]
@@ -264,46 +284,49 @@ def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
     if go and limit is not None and wq.spent(q) >= float(limit):
         return {"next": "no", "why": "budget", "ids": go}
     wait = _record(q).get("wait") or {}
-    if go and not wait.get("over") and wait.get("seen") == _stands(view):      # one could not go on with these, and nothing is new
+    if go and not wait.get("over") and wait.get("seen") == _stands(view, nod):      # these could not go on, and nothing is new
         when = {"next": "at", "at": wait["until"], "why": wait["why"]} if wait["until"] else {"next": "no", "why": "look"}
         return {**when, "ids": go, "say": wait["say"]}
     if go:
         return {"next": "now", "why": "cut off" if cut_off else "ready", "ids": go}
     asks = [i for i in decisions.held(q) if nod.allows(q["items"][i])]
-    return {"next": "no", "why": "question" if asks else "look", "ids": asks or _left(q, nod)}
-
-
-def _left(q: dict, nod: Nod) -> list[str]:
-    return [i for i in q["order"] if q["items"][i]["status"] not in ("done", "split") and nod.allows(q["items"][i])]
+    if asks:
+        return {"next": "no", "why": "question", "ids": asks}
+    more = [it for i in q["order"] if (it := q["items"][i])["status"] in OPEN and not nod.allows(it)]
+    ids = [i for i in q["order"] if q["items"][i]["status"] not in ("done", "split") and i in nod.covered] or [it["id"] for it in more]
+    return {"next": "no", "why": "look", "ids": ids, **({"say": nod.ask(more)} if more else {})} if ids else {
+        "next": "no", "why": "done"}
 
 
 def _view(p, q: dict, cfg: dict) -> dict:
     return wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg))
 
 
-def _stands(view: dict) -> str:
+def _stands(view: dict, nod: Nod) -> str:
     """How far the list is: what a try, an answer, a verdict or another budget changes, and starting in vain does not."""
-    said = [view["budget_usd"], (view["meta"].get("nod") or {}).get("at"), *(
+    said = [view["budget_usd"], nod.l0, (view["meta"].get("nod") or {}).get("at"), *(
         [i, _hash(it), *(it.get(k) for k in ("status", "failures", "cuts", "questions", "verdict", "rejected"))]
         for i, it in view["items"].items())]
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
-def begins(p, root: Path, cfg: dict, gate: bool) -> str:
+def begins(p, root: Path, cfg: dict, yes: Nod, gate: bool) -> str:
     """A `q run` that goes by the yes starts: what the last one waited for is tried again. -> how the list stands, for `ends`."""
     rec = _record(wq.load(root)) or {}
     if rec.get("wait") or gate and not rec.get("gate"):     # the gate: whoever starts the next one need not know of it
         wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {
             **rec, **({"gate": True} if gate else {}), **({"wait": {**rec["wait"], "over": True}} if rec.get("wait") else {})})
-    return _stands(_view(p, wq.load(root), cfg))
+    return _stands(_view(p, wq.load(root), cfg), yes)
 
 
-def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None, dated: bool = True) -> dict:
+def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str | None = None) -> dict:
     """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
-    waits: longer each time, not before a usage limit is over, and in the end for a person. `dated`: every tool that is
-    at a limit named its end; else another may be back sooner."""
-    now = due(p, root, cfg, mine=True)
-    stands = _stands(_view(p, wq.load(root), cfg))
+    waits: longer each time, not before a usage limit is over (when every tool that is at one named its end; else another
+    may be back sooner), and in the end for a person."""
+    now = due(p, root, cfg, yes.left_alone, mine=True)
+    if not (last := standing(q := wq.load(root), yes.left_alone)):
+        return now
+    stands = _stands(_view(p, q, cfg), last)
     if now["next"] != "now" or stands != before:
         return now
     say = say or stop.get("ask") or stop.get("stopped") or next(
@@ -322,8 +345,9 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
         if n > IN_VAIN:
             until = named
         else:
-            until = max(now + WAIT_S * 2 ** (n - 1), named if named and dated and stop.get("kind") == "quota" else 0)
+            until = max(now + WAIT_S * 2 ** (n - 1), named if named and yes.dated and stop.get("kind") == "quota" else 0)
         why = "limit" if stop.get("kind") == "quota" else "held up"
-        return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why, "say": one_line(_safe(say or "it could not be started"), 300)}}
+        return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why,
+                                "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)
-    return due(p, root, cfg, mine=True)
+    return due(p, root, cfg, yes.left_alone, mine=True)

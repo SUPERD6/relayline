@@ -1,4 +1,4 @@
-"""What each piece of a queue answers, try by try (tests/test_nod.py): FAKE_PLAN names a JSON file {word: [answer, ...]}. A
+"""What each piece of a queue answers, try by try (tests/test_nod.py): FAKE_LIST names a JSON file {word: [answer, ...]}. A
 prompt that has the word takes the next answer of its list, the last one again and again; a file beside the plan counts.
 An answer is the fields of the receipt it changes, or "hang" (seconds), "write" ({path: text}), "quota" (the limit is back
 in so many seconds; null: it does not say when), "vanish": the program ends without an answer."""
@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 def answer(prompt: str, sid: str, resuming: bool) -> dict | None:
-    plan = os.environ.get("FAKE_PLAN")
+    plan = os.environ.get("FAKE_LIST")
     if not plan or "[ccx review" in prompt:
         return None
     for word, answers in json.loads(Path(plan).read_text(encoding="utf-8")).items():

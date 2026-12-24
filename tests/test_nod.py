@@ -11,6 +11,8 @@ import pytest
 
 from _own_procs import end_own
 from ccx import ledger, nod, queue as wq
+from ccx.commands.workqueue import left_alone
+from ccx.queueruns import runner as wq_runner
 from ccx.config import load_config, paths
 from test_ccx import ROOT
 from test_queue_pipeline import QEnv
@@ -24,7 +26,7 @@ class NodEnv(QEnv):
         super().setUp()
         self.env.pop("CCX_PARENT_RUN", None)
         self.plan_file = self.work.parent / "fake-plan.json"
-        self.env["FAKE_PLAN"] = str(self.plan_file)
+        self.env["FAKE_LIST"] = str(self.plan_file)
         # one call a try, by the tool that was asked: climbing and other tools have tests of their own
         (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text(
@@ -50,7 +52,7 @@ class NodEnv(QEnv):
         return wq.load(self.work)["items"][i]
 
     def due(self):
-        return nod.due(paths(), self.work, load_config(paths()))
+        return nod.due(paths(), self.work, load_config(paths()), left_alone(self.work))
 
     def run_list(self, code=0, *args):
         return self.q("run", "--from", "claude", *args, code=code)
@@ -158,7 +160,8 @@ class TestWhatTheYesCovers(NodEnv):
         self.assertTrue(yes.allows({**it, "status": "failed", "failures": 1, "run": "r"}))
         wq.update(self.work, one, brief="look at <one> and delete the rest")
         self.assertEqual(self.run_list()["needs_approval"], [one])
-        self.assertEqual((self.asked("one"), self.item(two)["status"]), ([], "done"))
+        self.assertEqual(self.run_list()["needs_approval"], [one])          # also when it is the last one
+        self.assertEqual((self.asked("one"), self.item(two)["status"], self.due()["why"]), ([], "done", "look"))
 
     def test_a_project_that_is_to_be_left_as_it_is(self):
         """L0: that files may be changed at all is a yes of its own, whichever came first."""
@@ -166,15 +169,158 @@ class TestWhatTheYesCovers(NodEnv):
         write, read = self.add("w", mode="write"), self.add("r")
         level = self.work / ".ccx" / "autonomy.toml"
         level.write_text('level = "L0"\n', encoding="utf-8")
-        self.assertIn("ccx autonomy set L1", self.q("nod")["first"])
-        r = self.ccx("q", "run", "--from", "claude")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("ccx autonomy set L1", r.stdout + r.stderr)
-        self.assertEqual((self.asked("w"), self.asked("r"), level.read_text(encoding="utf-8")), ([], [], 'level = "L0"\n'))
-        level.unlink()
+        self.assertIn(f"L0 (nothing in it is changed) and {write} would", self.q("nod")["first"])
+        out = self.run_list()
+        self.assertEqual((out["needs_approval"], self.asked("w"), self.item(read)["status"]), ([write], [], "done"))
+        self.assertIn("raised the level", out["next"])
+        self.assertNotIn("from before", out["next"])
+        self.assertEqual((out["list"]["next"], out["list"]["why"], out["list"]["ids"]), ("no", "look", [write]))
+        self.assertIn("raised the level", out["list"]["say"])
+        for _ in range(nod.IN_VAIN + 1):
+            self.run_list()
+        level.unlink()                                      # the same yes goes on, whoever starts it
+        self.assertEqual(self.due(), {"next": "now", "why": "ready", "ids": [write]})
+        self.run_list()
+        self.assertEqual(self.item(write)["status"], "unverified")
+
+    def test_a_project_left_alone_while_the_list_is_at_work(self):
+        self.answers(one=[DONE], two=[DONE])
+        one, two = self.add("one"), self.add("two", mode="write")
+        self.q("nod")
+        yes = nod.standing(wq.load(self.work))
+        level = [False]
+        yes.left_alone = lambda: level[0]
+        yes.over(wq.load(self.work))
+        self.assertEqual([yes.allows(self.item(i)) for i in (one, two)], [True, True])
+        level[0] = True
+        yes.over(wq.load(self.work))                        # asked before each start
+        self.assertEqual([yes.allows(self.item(i)) for i in (one, two)], [True, False])
+
+    def test_a_piece_that_only_reads_has_no_part_that_changes_files(self):
+        parts = json.dumps([{"title": "Say what <p1> does", "brief": "explain <p1>"}, {"title": "Implement <p2>", "brief": "implement <p2> in b.py"}])
+        self.answers(big=[{"status": "blocked", "summary": "SPLIT: too big", "next_step": parts}], p1=[DONE], p2=[DONE])
+        big = self.q("add", "big", "--brief", "explain what <big> does", "--to", "claude")["id"]
+        self.q("nod")
+        out = self.run_list()
+        self.assertEqual((self.item(big)["status"], len(self.asked("p1")), self.asked("p2")), ("split", 1, []))
+        self.assertEqual(len(out["needs_approval"]), 1)
+        self.assertEqual(self.run_list()["needs_approval"], out["needs_approval"])          # nor when it is the last one
+        self.assertEqual(self.asked("p2"), [])
+
+    def test_lines_taken_over_from_elsewhere_are_not_covered(self):
+        self.answers(one=[DONE], two=[DONE], part=[DONE])
+        one, two = self.add("one"), self.add("two")
+        self.q("nod")
+
+        def stray(*rows):
+            with (self.work / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as f:
+                f.writelines(json.dumps({**r, "ts": time.time()}) + "\n" for r in rows)
+            asked = self.q("confirm", "--all")
+            self.q("confirm", "--all", "--ok", "1", "--code", asked["next"].split()[-1])
+        part = {**self.item(one), "id": "q9", "brief": "look at <part>", "parent": two, "part": True}
+        stray({"ev": "update", "id": one, "resume": "answer", "run": "another"}, {"ev": "add", **part})
+        out = self.run_list()
+        self.assertEqual((out["needs_approval"], self.item(two)["status"], self.asked("one"), self.asked("part")),
+                         ([one, "q9"], "done", [], []))
+        self.q("nod")
+        self.assertEqual(self.due()["ids"], [one, "q9"])
+        stray({"ev": "meta", "budget_usd": 50})
+        self.assertEqual((self.due()["next"], self.run_list()["needs_approval"]), ("no", [one, "q9"]))
+
+    def test_a_line_from_elsewhere_that_makes_no_sense_stops_nothing(self):
+        self.answers(one=[DONE])
+        one = self.add("one")
+        self.q("nod")
+        for ids in ([[1]], 5, {"a": 1}, None, ["budget"], [one]):
+            with (self.work / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as f:
+                f.write(json.dumps({"ev": "meta", "budget_usd": 5, "nod": {"not": 5}, "ts": time.time()}) + "\n")
+                f.write(json.dumps({"ev": "meta", "budget_usd": 5, "confirmed": {"ok": True, "ids": ids}, "ts": time.time()}) + "\n")
+            self.assertIn(one, self.ccx("q", "ls").stdout)
+            self.assertEqual(wq.to_confirm(self.work), [])          # such notes are ccx's own: from elsewhere they are nothing
+        self.run_list()
+        self.assertEqual(self.item(one)["status"], "done")
+
+    def test_a_project_does_not_bring_its_own_yes(self):
+        """A folder that came with a queue file, before ccx has a copy of any queue and after."""
+        self.answers(one=[DONE])
+        file = self.work / ".ccx" / "queue" / "queue.jsonl"
+        file.parent.mkdir(parents=True)
+        it = {"id": "q1", "title": "one", "brief": "look at <one>", "deps": [], "parent": None, "depth": 0, "to": "claude"}
+        rows = [{"ev": "add", **it}, {"ev": "meta", "budget_usd": 9, "nod": {"at": 1, "pieces": {"q1": nod._hash(it)}}}]
+        file.write_text("".join(json.dumps({**r, "ts": 1.0}) + "\n" for r in rows), encoding="utf-8", newline="")
+        self.assertEqual(self.due(), {"next": "no", "why": "no nod"})
+        odd = [*rows, {"ev": "meta", "nod": {"not": 5}}, {"ev": "meta", "confirmed": {"ok": True, "ids": [[1]]}}]
+        self.assertEqual(list(wq.from_events(self.work, [{**r, "ts": 1.0} for r in odd])["items"]), ["q1"])      # as the page does
+        self.q("add", "two")
+        self.assertEqual((self.due()["why"], list(wq.load(self.work)["items"])), ("no nod", ["q1", "q2"]))
+        with file.open("a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps({**rows[1], "ts": 2.0}) + "\n")
+        self.assertEqual((self.due()["why"], wq.to_confirm(self.work)), ("no nod", []))
+
+    def test_what_comes_once_all_is_settled_waits_too(self):
+        """However the list came to its end: a job of ccx can say that a piece is done, or stop the list, and add another."""
+        self.answers(one=[DONE], two=[DONE], new=[DONE])
+        inside = mock.patch.dict(self.env, {"CCX_DEPTH": "1"})
+        for end in (["q", "run", "--from", "claude"], ["q", "done", "q3", "--ok", "0", "--note", "no"]):
+            self.add("one")
+            self.q("nod")
+            with inside:
+                self.assertNotEqual(self.ccx("q", "nod", "--off").returncode, 0)
+            self.ccx(*end)
+            self.assertEqual(self.due()["next"], "no")
+            with inside:
+                new = self.add("new")
+            self.assertEqual(self.due()["why"], "look")
+            self.assertIn(f"does not cover {new} (", self.due()["say"])
+            self.assertEqual((self.run_list()["needs_approval"], self.asked("new")), ([new], []))
+            wq.update(self.work, new, status="done")
+        self.add("two")
+        self.q("nod")
+        nod.stopped(self.work)
+        self.assertIn("was stopped", self.due()["say"])
+        self.assertEqual((self.run_list()["needs_approval"], self.asked("two")), (["q5"], []))
+        self.q("nod", "--off")
+        self.run_list()
+        self.assertEqual(self.item("q5")["status"], "done")
+
+    def test_a_stop_holds_for_all_of_it_however_it_was_started(self):
+        self.answers(slow=[{**DONE, "hang": 30}], two=[DONE])
+        for args, killed in ((["--once", "--max", "1"], False), (["--max", "1", "--approved"], False), (["--max", "1"], True)):
+            slow, two = self.add("slow"), self.add("two")
+            self.q("nod")
+            before = len(self.asked("slow"))
+            run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude", *args], cwd=self.work,
+                                   env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            try:
+                self.assertTrue(wait_for(lambda: len(self.asked("slow")) > before, 60))
+                batch = wq_runner(self.work)["run_id"]
+                if killed:
+                    run.kill()
+                    run.wait()
+                self.assertEqual(self.ccx("stop", batch).returncode, 0)
+                run.wait(60)
+            finally:
+                if run.poll() is None:
+                    run.kill()
+                    run.wait()
+            self.assertEqual((self.due()["why"], self.run_list()["needs_approval"], self.asked("two")), ("look", [slow, two] if killed else [two], []), args)
+            for i in (slow, two):
+                wq.update(self.work, i, status="done")
+
+    def test_a_piece_it_does_not_cover_that_was_cut_off(self):
+        self.answers(one=[DONE], late=[DONE])
+        self.add("one")
+        self.q("nod")
+        late = self.add("late")
+        wq.update(self.work, late, status="doing", live=None)
+        for command in ("run", "resume"):
+            out = json.loads(self.ccx("q", command, "--from", "claude").stdout)
+            self.assertEqual((out["needs_approval"], out["list"]["ids"], self.asked("late")), ([late], [late], []))
+        wq.update(self.work, "q1", brief="another <one>")
+        self.assertIn(f"does not cover {late} (", self.ccx("q", "ls").stdout)
         self.q("nod")
         self.run_list()
-        self.assertEqual([self.item(i)["status"] for i in (write, read)], ["unverified", "done"])
+        self.assertEqual(self.item(late)["status"], "done")
 
     def test_the_big_things_are_no_part_of_it(self):
         """The person's word for these is asked for on its own, also while the list has a yes. Reached caps: test_a_reached_budget."""
@@ -472,12 +618,17 @@ class TestTheNextStart(NodEnv):
         clock.start()
         self.addCleanup(clock.stop)
 
-    def starts(self, stop, asks=True, most=30, **k):
+    def ends(self, before, stop, dated=True):
+        yes = nod.standing(wq.load(self.work))
+        yes.dated = dated
+        return nod.ends(paths(), self.work, load_config(paths()), yes, before, stop)
+
+    def starts(self, stop, asks=True, most=30, dated=True):
         """Hours from the first start to each later one, until it wants a person. asks=False: somebody starts it at once again."""
         cfg, at = load_config(paths()), []
         for _ in range(most):
-            before = nod.begins(paths(), self.work, cfg, False)
-            got = nod.ends(paths(), self.work, cfg, before, {"stopped": "backpressure", **stop(self.now)}, **k)
+            before = nod.begins(paths(), self.work, cfg, nod.standing(wq.load(self.work)), False)
+            got = self.ends(before, {"stopped": "backpressure", **stop(self.now)}, dated)
             if got["next"] != "at":
                 self.assertEqual((got["next"], got["why"]), ("no", "look"))
                 return at
@@ -497,13 +648,13 @@ class TestTheNextStart(NodEnv):
 
     def test_a_start_that_was_refused_does_not_wait_for_a_limit(self):
         first = {"kind": "quota", "resets_at": self.start + 72 * 3600}
-        self.assertEqual(self.starts(lambda now: first if now == self.start else {}, dated=True)[:3], [72.0, 72.3, 73.0])
+        self.assertEqual(self.starts(lambda now: first if now == self.start else {})[:3], [72.0, 72.3, 73.0])
         self.now = self.start
         self.q("nod")
         cfg = load_config(paths())
         for stop, dated, wait in ((first, False, 1), ({}, True, 2)):
-            before = nod.begins(paths(), self.work, cfg, False)
-            got = nod.ends(paths(), self.work, cfg, before, {"stopped": "refused", **stop}, dated=dated)
+            before = nod.begins(paths(), self.work, cfg, nod.standing(wq.load(self.work)), False)
+            got = self.ends(before, {"stopped": "refused", **stop}, dated)
             self.assertAlmostEqual(got["at"] - self.now, wait * nod.WAIT_S, delta=5)
 
     def test_an_end_that_is_named_anew_each_time_does_not_go_on_for_ever(self):

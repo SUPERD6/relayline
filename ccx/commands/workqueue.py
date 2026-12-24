@@ -18,7 +18,7 @@ from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..queuerules import _check_retry, _check_retry_options, _mode, _run_record, done_notes, finish_done, root_of, settlement
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
 from ..stop import DispatchStopped, asked, queue_runner, stop_check_state, stopped_hint
@@ -58,7 +58,7 @@ def cmd_q(a) -> int:
         _out(decisions.hold(root, a.id, a.question, a.options))
     elif a.q_cmd == "decide":
         said = decisions.decide(root, a.id, a.answer)
-        if nod.due(paths(), root, load_config(paths()))["next"] == "now":
+        if nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
             said["next"] = "ccx q run --bg: the person's yes to the list stands, it goes on with this answer"
         _out(said)
     elif a.q_cmd == "nod":
@@ -67,8 +67,8 @@ def cmd_q(a) -> int:
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
-        yes = nod.standing(wq.load(root))
-        strange = [*_strange(root), *([yes.line()] if yes else [])]
+        yes = nod.standing(wq.load(root), left_alone(root))
+        strange = [*_strange(root), *(yes.line(q) if yes else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
@@ -80,7 +80,7 @@ def cmd_q(a) -> int:
             if questions := decisions.held(q):
                 out["held"] = questions
             if yes:
-                out["nod"] = list(yes.pieces)
+                out["nod"] = list(yes.covered)
             if waits := wq.to_confirm(root):
                 out["to_confirm"] = {"items": waits, "next": "ccx q confirm"}
             held = runner(root)
@@ -138,7 +138,7 @@ def cmd_q(a) -> int:
     elif a.q_cmd in ("run", "resume"):
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
         # a yes for this call is asked first; without one, the yes to the whole list, if there is one
-        yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root))
+        yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root), left_alone(root))
         return _with_nod(a, root, yes) if yes else _start(a, root)
     return 0
 
@@ -151,10 +151,7 @@ def _start(a, root: Path) -> int:
     from .delegation import dispatch_grant, dispatch_op, plain_l0
     from .. import autonomy
     info = plain_l0(p, load_config(p), root)
-    standing = getattr(a, "nod", None)
-    if info and standing and (why := _writes_at_l0(standing, wq.load(root))):
-        raise ValueError(why)
-    approved = a.grant is not None or a.approved or bool(standing)
+    approved = a.grant is not None or a.approved or bool(getattr(a, "nod", None))
     if a.grant is not None or (info and a.approved):
         from ..grant_dispatch import prepare
         if why := _none_here(a, p, root):
@@ -182,15 +179,21 @@ def _start(a, root: Path) -> int:
     return _run(a, root)
 
 
+def left_alone(root: Path):
+    """For `nod.due` and the yes itself: asks whether the project is at L0 now."""
+    from .delegation import plain_l0
+    return lambda: bool(plain_l0(paths(), load_config(paths()), root))
+
+
 def _with_nod(a, root: Path, yes: nod.Nod) -> int:
     """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
     p = paths()
     a.nod, a.gate, a.ended = yes, bool(getattr(a, "gate", False)) or yes.gate, False
-    a.before = nod.begins(p, root, load_config(p), a.gate)
+    a.before = nod.begins(p, root, load_config(p), yes, a.gate)
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not a.ended:
-            nod.ends(p, root, load_config(p), a.before, {}, why)
+            nod.ends(p, root, load_config(p), yes, a.before, {}, why)
     try:
         code = _start(a, root)
     except Exception as e:
@@ -200,32 +203,25 @@ def _with_nod(a, root: Path, yes: nod.Nod) -> int:
     return code
 
 
-def _writes_at_l0(yes: nod.Nod, q: dict) -> str | None:
-    """Why the yes to a list does not count in a project that is to be left as it is: that it may be changed at all is a yes
-    of its own."""
-    ids = [i for i in q["order"] if (it := q["items"][i])["status"] in nod.OPEN and yes.allows(it) and _writer(it)]
-    return ids and (f"this project is at L0 (nothing in it is changed), and {', '.join(ids[:8])} would change files. The yes to "
-                    "a list does not cover that: the person says it once with `ccx autonomy set L1`, then `ccx q run` goes on") or None
-
-
 def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
-    if a.off:
-        _out({"nod_off": nod.end(root, "taken back")})
-        return 0
     from ..nested import inside_job
-    if why := inside_job(paths()):
-        raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, not a job of ccx: {why}")
-    from .delegation import plain_l0
+    if why := inside_job(paths()):              # taken back, a piece that was added later would need no yes either
+        raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, or take that back, not a job of ccx: {why}")
+    if a.off:
+        _out({"nod_off": nod.end(root)})
+        return 0
     said = nod.give(root)
-    if (yes := nod.standing(q := wq.load(root))) and plain_l0(paths(), load_config(paths()), root) and (why := _writes_at_l0(yes, q)):
-        said["first"] = why
+    q = wq.load(root)
+    if (yes := nod.standing(q, left_alone(root))) and (held := [it for i in said["nod"] if not yes.allows(it := q["items"][i])]):
+        said["first"] = yes.ask(held)
     if waits := wq.to_confirm(root):
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
     limit = wq.failure_limit(load_config(paths()))
     _out({**said, "how": f"each is tried up to {limit} times and not again after the same error twice running; one that lacks "
-          "something only the person knows asks and waits, the others go on. It counts until all are settled, also "
-          "after a restart; `ccx stop` on the batch or `ccx q nod --off` ends it",
+          "something only the person knows asks and waits, the others go on. It stays, also after a "
+          "restart: a piece that is added or changed later, and all after a `ccx stop`, waits for a new `ccx q nod`; "
+          "`ccx q nod --off` takes it back, and the queue goes on without asking",
           "next": "ccx q run --bg"})
     return 0
 
@@ -770,7 +766,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        m = _mode(it)                                      # before SPLIT_HINT is added (see _mode)
+        m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         spec = {"brief": it["brief"] + ("\n\n" + wq.SPLIT_HINT if it.get("depth", 0) < wq.MAX_DEPTH else ""),
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
                 "mode_source": m["source"], "mode_why": m["why"], "cwd": str(root), "force": True,
@@ -813,11 +809,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             def can_start(q, current):
                 if current["status"] != it["status"]:
                     raise wq.StartRefused("piece status changed, check ccx q ls")
-                if not batch.allows(current):
-                    return False
-                if stop := _budget_stop(q, batch):
+                if stop := _budget_stop(q, batch):              # it also looks at a standing yes anew
                     got["stop"] = stop
                     raise wq.StartRefused(stop["stopped"])
+                if not batch.allows(current):
+                    return False
                 return True
 
             note["can_start"] = can_start
@@ -1067,7 +1063,7 @@ def _limit(q, batch=None) -> float | None:
 
 
 def _holds(p, batch) -> Holds:
-    return Holds(p, lambda q: _limit(q, batch), lambda it: _mode(it)["mode"])
+    return Holds(p, lambda q: _limit(q, batch), lambda it: mode_of(it)["mode"])
 
 
 def _budget_stop(q, batch):
@@ -1119,7 +1115,7 @@ def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | Non
 
 
 def _writer(it: dict) -> bool:
-    return _mode(it)["mode"] == "write"
+    return mode_of(it)["mode"] == "write"
 
 
 def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, waiting: int = 0) -> dict[str, bool]:
@@ -1580,13 +1576,17 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         if batch.retry is None:
             need.update(it["id"] for it in wq.ready(q, gate)
                         if it["id"] not in attempted and not batch.allows(it))
+            if isinstance(batch, nod.Nod):                   # left behind by a run that was cut off: it does not go on either
+                need.update(i for i, it in q["items"].items()
+                            if it["status"] == "doing" and i not in attempted and not batch.allows(it))
         else:
             i = wq.norm_id(batch.retry, q["items"])
             if i not in attempted and i in q["items"] and i not in questions and not batch.allows(q["items"][i]):
                 need.add(i)
         if need:
             out["needs_approval"] = [i for i in q["order"] if i in need]
-            actions.append(batch.ask_more.format(ids=", ".join(out["needs_approval"])))
+            actions.append(batch.ask([q["items"][i] for i in out["needs_approval"]]) if isinstance(batch, nod.Nod) else
+                           batch.ask_more.format(ids=", ".join(out["needs_approval"])))
     again = False
     if pending:
         again = not out.get("waiting") and any(
@@ -1635,16 +1635,16 @@ def _run(a, root: Path) -> int:
         return 2
     crash: BaseException | None = None
     try:
-        with queue_runner(paths(), a.queue_run) as a.stop_request:
+        with queue_runner(paths(), a.queue_run, root) as a.stop_request:
             if getattr(a, "admission", None):
                 a.approved_batch = a.admission.batch(root)
             elif getattr(a, "nod", None):
                 a.approved_batch = a.nod
             out, code = _locked_run(a, root)
+            if a.stop_request.exists():                 # the last piece can end without anybody looking for it
+                nod.stopped(root)
             if getattr(a, "nod", None):
-                if out.get("stopped") == "ccx stop":
-                    nod.end(root, "ccx stop")
-                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, dated=a.nod.dated)
+                out["list"] = nod.ends(paths(), root, load_config(paths()), a.nod, a.before, out)
                 a.ended = True
     except grants.Refused as exc:
         out, code = _grant_refusal(paths(), a, exc), 0
@@ -1795,7 +1795,7 @@ def register(sub) -> None:
     decide.add_argument("--answer", required=True, help="one line to include in the brief")
     nd = qs.add_parser("nod", help="experimental: the person's yes to every open piece at once: `ccx q run` then goes on "
                        "with them until each is done or cannot be, also after a restart")
-    nd.add_argument("--off", action="store_true", help="that yes no longer counts; what is at work ends its piece")
+    nd.add_argument("--off", action="store_true", help="take that yes back: `ccx q run` then starts whatever is ready, as before there was one")
     for name, hlp in (("ls", "one line per piece (--long: items as JSON)"), ("tree", "items as a tree")):
         ls = qs.add_parser(name, help=hlp)
         if name == "ls":
