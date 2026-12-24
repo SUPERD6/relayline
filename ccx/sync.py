@@ -120,26 +120,20 @@ def codex_hook_needs_call_operator(config_text: str) -> bool:
     return bool(m) and bool(re.search(r"^command = '\"", m.group(1), re.M))
 
 
-_OWN_TABLE = re.compile(r"\[\[hooks\.(SessionStart|UserPromptSubmit)(\.hooks)?\]\]")
+# One of ccx's two hooks in config.toml, both tables, known by the command it runs.
+_OWN_HOOK = re.compile(r"""^\[\[hooks\.(SessionStart|UserPromptSubmit)\]\]\n (?:(?!\[).*\n)*
+                           \[\[hooks\.\1\.hooks\]\]\n (?:(?!\[|command\b).*\n)*
+                           command\ =\ .*\ (?:mem\ delta|turn\ --as\ codex)\b.*\n (?:(?!\[|\#).*\n)*""", re.M | re.X)
 
 
 def _not_ours(block: str) -> str:
     """What stands between ccx's two comments in config.toml without being ccx's, "" when nothing does. Codex puts a new
-    table above the last comment of the file, that is inside ccx's block when that is the end of it (`codex mcp add`,
-    codex-cli 0.180.0, #1907). From the first table that is not one of ccx's hooks, with the comments above it, and
-    without a second block of ccx's further down (there is one when the first lost its end comment).
+    table above the last comment of the file, that is inside ccx's block when that is the end of it, or between ccx's
+    two hooks when the person has such a hook of their own (`codex mcp add`, codex-cli 0.180.0, #1907).
     Callers put it above the block: `codex mcp remove` takes the comments above a table along, so a table right below the
     block would take the end comment with it."""
-    lines = block.split("\n")[1:-1]
-    start = next((i for i, x in enumerate(lines) if x.lstrip().startswith("[") and not _OWN_TABLE.match(x.strip())), None)
-    if start is None:
-        return ""
-    while start and lines[start - 1].lstrip().startswith("#"):
-        start -= 1
-    rest, second, more = "\n".join(lines[start:]).partition(TOML_BEGIN)
-    if second:
-        rest = rest.rstrip("\n") + "\n\n" + _not_ours(f"{second}{more}\n{TOML_END}")
-    return rest.strip("\n")
+    lines = _OWN_HOOK.sub("", block + "\n").split("\n")
+    return "\n".join(x for x in lines if x not in (TOML_BEGIN, TOML_END)).strip("\n")
 
 
 # ------------------------------------------------------------ managed blocks

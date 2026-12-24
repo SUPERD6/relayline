@@ -561,6 +561,26 @@ class TestSync(Env):
             sync_all(p, apply=True, parts=["hooks"])                                       # and back
             self.assertEqual(ct.read_text(encoding="utf-8"), after, inside)
 
+    def test_what_codex_writes_between_the_two_hooks_is_kept_and_the_hooks_stay_two(self):
+        """Where codex-cli 0.180.0 puts a new table when the person has a UserPromptSubmit hook above ccx's block."""
+        from ccx.sync import TOML_BEGIN, uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        own = '[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "echo mine"\n'
+        ct.write_text(own, encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        head, block = clean.split(TOML_BEGIN)
+        note = "# a note\n\n"                                                  # and a hook of the person's own inside the block
+        added = note + '[mcp_servers.mine]\ncommand = "/bin/echo"\n\n' + own.replace("mine", "mine too") + "\n"
+        between = block.replace("[[hooks.UserPromptSubmit]]", added + "[[hooks.UserPromptSubmit]]")
+        ct.write_text(head + TOML_BEGIN + between, encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        self.assertEqual(ct.read_text(encoding="utf-8"), head + added + TOML_BEGIN + block)
+        self.assertEqual(sync_all(p, apply=True, parts=["hooks"]).actions, [])
+        ct.write_text(head + TOML_BEGIN + between, encoding="utf-8")
+        uninstall(p, apply=True)
+        self.assertEqual(ct.read_text(encoding="utf-8").split(), (own + added).split())
+
     def test_a_hook_block_that_lost_its_end_is_one_block_again(self):
         """`codex mcp remove` takes the comments above the table along: for a table right below ccx's block, its end."""
         from ccx.sync import TOML_END, uninstall
