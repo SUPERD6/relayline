@@ -279,6 +279,16 @@ class TestReads(AdapterEnv):
         self.assertIn("ccx q confirm", by["look"]["yourself"])
         self.assertEqual(self.no("cannot", "answer", {"need": by["only_you"]["id"], "say": "yes", "request_id": "a"}) != "", True)
 
+    def test_a_stop_for_git_settings_is_told_once_with_its_job(self):
+        config = self.work / ".git" / "config"
+        self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "x",
+                 env={"FAKE_WRITE": f"{config}={config.read_text(encoding='utf-8')}[core]\n\tpager = other\n"})
+        look = self.ask("look")
+        need, = look["needs"]
+        self.assertEqual((need["kind"], need["job"], look["jobs"][0]["need"], look["jobs"][0]["lane"]), ("look", look["jobs"][0]["id"], need["id"], "needs_you"))
+        self.assertIn("ccx held", need["yourself"])
+        self.assertIn(need["project"], [x["id"] for x in look["projects"]])
+
     # ---- who asks ----
 
     def test_an_ai_sees_its_own_project_only(self):
