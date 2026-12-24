@@ -136,11 +136,15 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
 def _said(word: str) -> str:
     """What Windows answered, and what to do where the word alone does not say it."""
     return word + {
-        "error:timeout": ": no yes within a minute. If the window is still open it does nothing any more: press Cancel in it "
-                         "(一分钟内没人同意；窗口要是还开着，已经不管用了，点它的「取消」)",
-        "hello:AnotherIsOpen": ": a window in which Windows asks for a PIN, fingerprint or face is open already, from an earlier "
-                               "time or another program, and would hide a new one, so ccx did not ask. Press Cancel in it, then "
-                               "do this again (已经有一个 Windows 核对本人的窗口开着，新的会被它挡住，所以没有弹：先点它的「取消」，再来一次)",
+        "error:timeout":
+            ": no yes within a minute. If the window is still open it does nothing any more: press Cancel in it "
+            "(一分钟内没人同意；窗口要是还开着，已经不管用了，点它的「取消」)",
+        "hello:AnotherIsOpen":
+            ": a window in which Windows asks for a PIN, fingerprint or face is open already, from an earlier time or "
+            "another program, and would hide a new one, so ccx did not ask. Press Cancel in it, then do this again. It may "
+            "be behind others or on another desktop; if there is none to be found, sign out of Windows and in again "
+            "(已经有一个 Windows 核对本人的窗口开着，新的会被它挡住，所以没有弹：先点它的「取消」，再来一次；"
+            "它可能在别的窗口后面或别的桌面上，实在找不到就注销 Windows 再登录)",
     }.get(word, "")
 
 
