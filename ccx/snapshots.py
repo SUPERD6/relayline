@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import stat
 import subprocess
@@ -35,7 +34,7 @@ from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json
 from .keyfiles import is_key
 from .runners import git_exe, group_flags, kill_tree, real_objects
-from .untracked import _undo_path, untracked_by_run
+from .untracked import _undo_path, _unquote
 from .workspace import _record_name
 
 KEEP = "ccx-snapshot 1 "             # how a .keep of ours begins; other tools leave .keep files too
@@ -46,8 +45,7 @@ COPY_S, MERGE_S = 120.0, 60.0        # seconds for all git calls of one copy, of
 PACKS_MAX = 50
 TELL_BYTES = 500 << 20               # over this the person is told once
 COMMITS_MAX = 500
-SHOWN = 5
-INNER_MAX = 20_000                   # files looked at in a repository inside this one, to tell whether it changed
+INNER_MAX = 20_000                   # files looked at in the repositories inside this one, to tell whether they changed
 _CLOUD = 0x1000 | 0x40000 | 0x400000            # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
 _WHY = {"secret_name": "may hold a key", "too_big": "over 20 MB", "not_local": "not on this disk",
         "locked": "could not be read", "own_repo": "a repository of its own"}
@@ -143,10 +141,10 @@ def _stamp(f: Path, st: os.stat_result, budget: list[int] | None = None) -> dict
     return out
 
 
-def _inner(folder: Path) -> str | None:
+def _inner(folder: Path, left: list[int]) -> str | None:
     """What tells whether a repository inside this one is still the same: the names, sizes and times of its files and its
-    log of HEAD. No git is started in there. None when it has too many files or cannot be read."""
-    h, left = hashlib.sha256(), INNER_MAX
+    log of HEAD. No git is started in there. None when it cannot be read, or has more files than are `left` to look at."""
+    h = hashlib.sha256()
 
     def bad(e: OSError):
         raise e
@@ -157,8 +155,8 @@ def _inner(folder: Path) -> str | None:
                 files += [os.path.join(".git", x) for x in ("HEAD", os.path.join("logs", "HEAD"))
                           if os.path.lexists(os.path.join(top, ".git", x))]
             dirs.sort()
-            left -= len(files)
-            if left < 0:
+            left[0] -= len(files)
+            if left[0] < 0:
                 return None
             for x in sorted(files):
                 st = os.lstat(os.path.join(top, x))
@@ -170,11 +168,11 @@ def _inner(folder: Path) -> str | None:
 
 def _sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[bytes, dict]], int]:
     """(those to copy, [(name, its row in the record)] of the others, bytes to copy) of the files git does not have."""
-    take, skip, total, budget = [], [], 0, [HASH_BYTES]
+    take, skip, total, budget, inner = [], [], 0, [HASH_BYTES], [INNER_MAX]
     for raw in loose:
         name, row = os.fsdecode(raw), {"path": _record_name(raw)}
         if name.endswith("/"):
-            skip.append((raw, {**row, "why": "own_repo", "state": _inner(top / name)}))
+            skip.append((raw, {**row, "why": "own_repo", "state": _inner(top / name, inner)}))
             continue
         try:
             st = os.lstat(_undo_path(top / name))
@@ -348,6 +346,9 @@ def _allowed(g: _Git, head: str | None, ids: list[str]) -> tuple[list[str], list
     ok, keys = [], set()
     for x in dict.fromkeys(ids):
         found = _new_keys(g, head, x) if x != head else []
+        rc, staged, _ = g.run("rev-parse", "-q", "--verify", f"{x}^2^{{tree}}")     # a stash has the index beside it
+        if rc == 0 and x != head:
+            found += _new_keys(g, head, staged.decode("ascii").strip())
         keys.update(found)
         ok += [] if found else [x]
     return ok, sorted(_record_name(n) for n in keys)
@@ -422,14 +423,13 @@ def copies(run_dir: Path) -> tuple[dict | None, dict | None]:
 
 
 def _write(run_dir: Path, when: str, rec: dict) -> dict:
-    """-> what was written, and `unwritten`, why, when it was not."""
-    out = events.capped({"when": when, **rec})
+    """-> the whole of it (a line has room for 200 names of a list), and `unwritten`, why, when it was not written."""
     try:
-        events.append(run_dir, "snapshot", "ccx", out)
+        events.append(run_dir, "snapshot", "ccx", events.capped({"when": when, **rec}))
     except (OSError, events.Refused) as e:
         print(f"ccx: the copy of the files ({when}) could not be written down: {_why(e)}", file=sys.stderr)
-        return {**out, "unwritten": _why(e)}
-    return out
+        rec = {**rec, "unwritten": _why(e)}
+    return {"when": when, **rec}
 
 
 def _undo_json(run_dir: Path) -> dict:
@@ -447,8 +447,8 @@ def _undo_ids(run_dir: Path, end: bool = False) -> list[str]:
     return [x for x in ids if isinstance(x, str) and len(x) >= 40 and set(x) <= set("0123456789abcdef")]
 
 
-def _named(rows: list[dict]) -> str:
-    return holds.listed([f"{r['path']} ({_WHY.get(r['why'], r['why'])})" for r in rows])
+def _named(rows: list[dict | str]) -> str:
+    return holds.listed([r if isinstance(r, str) else f"{r['path']} ({_WHY.get(r['why'], r['why'])})" for r in rows])
 
 
 def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
@@ -557,16 +557,21 @@ def _commits(g: _Git, was: str | None, now: str | None, had: int | None) -> dict
             **({"merged_in": came, "merged_files": sorted({_record_name(n) for n in names})} if came else {})}
 
 
-def touched(first: dict) -> list[dict]:
-    """The files the first copy left out that are not as they were: these cannot be put back."""
-    out = []
+def touched(first: dict) -> tuple[list[dict], list[str]]:
+    """Of the files the first copy left out: those that are not as they were, which cannot be put back, and those of which
+    that cannot be told."""
+    out, unknown, inner = [], [], [INNER_MAX]
     for row in first.get("not_saved", []):
         f = Path(first["folder"]) / row["path"]
-        if row["path"].startswith('"') or row.get("size") is None and not row.get("state"):
-            continue
-        if row.get("state"):
-            if _inner(f) != row["state"]:
+        if row["why"] == "own_repo" and not row["path"].startswith('"'):
+            now = _inner(f, inner) if row.get("state") else None
+            if now is None and (not row.get("state") or os.path.lexists(_undo_path(f))):
+                unknown.append(row["path"])
+            elif now != row["state"]:
                 out.append(row)
+            continue
+        if row["path"].startswith('"') or row.get("size") is None:
+            unknown.append(row["path"])
             continue
         try:
             st = os.lstat(_undo_path(f))
@@ -575,29 +580,27 @@ def touched(first: dict) -> list[dict]:
         except (OSError, ValueError):
             pass
         out.append(row)
-    return out
+    return out, unknown
 
 
-_PLAIN = re.compile(r"[\w.][\w .,()+@=/-]*")      # a name that no shell reads as more than a name between two quotes
-
-
-def _loose_changed(run_dir: Path, first: dict) -> str:
-    """The files git did not track that this run changed: the undo leaves them as they are, the copy has their text."""
-    snap, left_out = _undo_json(run_dir), {r["path"] for r in first.get("not_saved", [])}
-    names = [n for n in untracked_by_run(snap) if n not in left_out] if first.get("tree") else []
-    if not names:
-        return ""
-    shown, exact = names[:SHOWN], first.get("exact")
-    raw = set(_Git(Store(Path(first["folder"])), COPY_S).names(
-        "--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", exact, "--", *shown)) if exact else set()
-    by: dict[str, list[str]] = {}
-    for n in shown:
-        by.setdefault(exact if os.fsencode(n) in raw else first["tree"], []).append(
-            f'"{n}"' if _PLAIN.fullmatch(n) else "<file>")
-    # as it was byte for byte: no line ends made anew on the way out
-    how = "; ".join(f"git -c core.autocrlf=false restore --source={x} -- {' '.join(ns)}" for x, ns in by.items())
-    return (f"not in git, so `ccx undo` leaves them as they are now: {holds.listed(names)}. Their text from before is in "
-            f"the copy; in {holds.plain(first['folder'])}: {holds.plain(how)} (没进 git 的，撤回不会动它；原来的内容在副本里，用这条命令取回)")
+def _loose_changed(run_dir: Path, first: dict, before: dict) -> tuple[list[str], list[str]]:
+    """The files git did not track that this run changed or removed: (those the copy has, those it does not have).
+    `before`: undo.json of the run it went on from; what that one changed is not this one's."""
+    snap = _undo_json(run_dir)
+    marks, ended = snap.get("untracked_marks"), snap.get("end_marks")
+    if not isinstance(marks, dict) or not isinstance(ended, dict):
+        return [], []
+    was = {n: m for n, m in marks.items() if m is not None}
+    if isinstance(before.get("end_marks"), dict):   # the marks of a chain are those of its first run
+        old = before.get("untracked_marks") or {}
+        was = {n: before["end_marks"].get(n) if before["end_marks"].get(n) != old.get(n) else m for n, m in was.items()}
+    left_out = {r["path"] for r in first.get("not_saved", [])}
+    names = [n for n, m in was.items() if ended.get(n) != m and n not in left_out]
+    if not names or not first.get("tree"):
+        return [], names
+    g = _Git(Store(Path(first["folder"])), COPY_S)
+    have = set(g.names("ls-tree", "-r", "-z", "--name-only", first["tree"]))
+    return [n for n in names if os.fsencode(_unquote(n)) in have], [n for n in names if os.fsencode(_unquote(n)) not in have]
 
 
 def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None = None) -> dict:
@@ -614,6 +617,12 @@ def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None = 
 
 
 def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: dict) -> None:
+    before = {}
+    if _undo_json(run_dir).get("chain_from"):       # a fix round's receipt is the only one the lead sees
+        rec = ledger.load_run(p, str(ledger.load_run(p, run_dir.name).get("resumed_from")))
+        before, said = _undo_json(p.runs / rec["run_id"]), dict(rec.get("copies") or {})
+        if earlier := {**said.pop("earlier_runs", {}), **({rec["run_id"]: said} if said else {})}:
+            out["earlier_runs"] = earlier
     if first.get("unwritten"):
         out["not_written_down"] = f"which copy belongs to this run: {first['unwritten']}"
     if first.get("no_undo"):
@@ -627,14 +636,16 @@ def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: di
     if first.get("error"):
         return
     if first.get("no_tree"):
-        out["no_folder_copy"] = (f"the folder as a whole was not copied ({first['no_tree']}); `ccx undo` still puts back what "
-                                 "git tracks (整个文件夹没存成，git 管的文件照样能撤)")
+        out["no_folder_copy"] = (f"the folder as a whole was not copied ({first['no_tree']}): files git does not track have "
+                                 "no copy (整个文件夹没存成，没进 git 的文件没有副本)")
     # what the undo tells the person's later edits by: without it, it would put those back too
     if both:
         last = end(run_dir, cwd, first=first) or {}
         why, keys = last.get("error"), last.get("keys_in_undo")
         if said := why or last.get("no_tree"):
             out["end_copy"] = f"no copy of how this run left the files: {said}"
+        if last.get("unwritten"):
+            out["not_written_down"] = f"which copies belong to this run: {last['unwritten']}"
     else:
         why = keys = None
         try:
@@ -646,10 +657,19 @@ def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: di
         out["undo_soon"] = (
             f"how this run left the files is not kept ({why or 'it would hold a key: ' + holds.listed(keys)}): after about two "
             "weeks `ccx undo` can no longer tell your own later edits from the run's (两周后再撤，会分不清哪些是你后来改的)")
-    if rows := touched(first):
-        out["cannot_undo"] = f"changed, and no copy was kept: {_named(rows)} (动了，退不回去)"
-    if said := _loose_changed(run_dir, first):
-        out["not_put_back"] = said
+    rows, unknown = touched(first)
+    held, lost = _loose_changed(run_dir, first, before)
+    if rows or lost:
+        out["cannot_undo"] = f"changed, and no copy was kept: {_named([*rows, *lost])} (动了，退不回去)"
+    if held:
+        out["not_put_back"] = (
+            f"not in git, so `ccx undo` leaves them as this run left them: {holds.listed(held)}. Their text from before it is "
+            f"in the copy, tree {first['tree']}; how to fetch it: docs/features.md, \"Copies of the files around a write "
+            "run\" (没进 git 的，撤回不会动它；原来的内容在副本里)")
+    if unknown or first.get("not_saved_more"):
+        more = [f"{first['not_saved_more']} more whose names were not written down"] if first.get("not_saved_more") else []
+        out["not_checked"] = (f"no copy was kept, and ccx cannot tell whether this run changed them: "
+                              f"{', '.join([holds.listed(unknown)] * bool(unknown) + more)} (没有副本，也看不出动没动)")
     with suppress(Exception):                       # noqa: BLE001 — the packs are as good unmerged
         size = tidy(p, cwd)
         if size > TELL_BYTES and _tell_once(p, Path(first["folder"])):

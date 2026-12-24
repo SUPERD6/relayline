@@ -2,7 +2,6 @@
 with a .keep beside it, and (`[snapshots] end`) one from after it. Real git in temp folders, no agent."""
 import json
 import os
-import shlex
 import socket
 import subprocess
 import sys
@@ -55,13 +54,15 @@ class Run:
     """A write run as ccx/delegate.py goes about it, without the agent."""
     n = 0
 
-    def __init__(self, p, repo, both=False):
+    def __init__(self, p, repo, both=False, after=None):
         Run.n += 1
         self.p, self.repo, self.both = p, repo, both
         self.id = f"{time.strftime('%Y%m%d')}-000000-{Run.n:04x}"
         self.dir = p.runs / self.id
         self.dir.mkdir(parents=True)
-        snap = ws.undo_snapshot(repo)
+        self.after = after and after.id
+        snap = ws.chain_snapshot(p, {"run_id": self.id, "resumed_from": after.id}, repo, after.id) if after else ws.undo_snapshot(repo)
+        (self.dir / "run.json").write_text(json.dumps({"run_id": self.id, "resumed_from": self.after}), encoding="utf-8")
         if snap:
             ws.keep_snapshot(self.dir, snap)
         self.first = sn.start(self.dir, repo, bool(snap))
@@ -70,7 +71,7 @@ class Run:
         ws.mark_run_end(self.dir, self.repo)
         said = sn.finish(self.p, self.dir, self.repo, self.both, self.first)
         rec = {"run_id": self.id, "ts": "2026-12-01T00:00:00", "cwd": str(self.repo), "mode": "write", "agent": "codex",
-               "ok": True, "state": "finished"}
+               "ok": True, "state": "finished", "resumed_from": self.after, "copies": said}
         (self.dir / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         return said
 
@@ -512,19 +513,52 @@ def test_a_file_that_was_not_in_git_can_be_fetched_from_the_copy(p, repo):
     assert "same.txt" not in said and "mixed.txt" in said
     forty_days_later(repo)
     ws.undo(p, run.id, apply=True)
-    for line in said.split(f"{repo}: ")[1].split(" (没进")[0].split("; "):
-        git(repo, *shlex.split(line)[1:])
+    assert run.first["tree"] in said
+    for name in list(before)[:3]:                        # as docs/features.md says
+        has = git(repo, "ls-tree", "--name-only", "-z", run.first["exact"], "--", name)
+        git(repo, "-c", "core.autocrlf=false", "restore", f"--source={run.first['exact' if has else 'tree']}", "--", name)
     assert {n: (repo / n).read_bytes() for n in before} == before
     assert git(repo, "status", "--porcelain", "-uno") == ""
 
 
-@pytest.mark.skipif(os.name == "nt", reason="no such names on Windows")
-def test_a_name_that_is_a_command_is_not_in_the_command(p, repo):
-    name = 'x"; echo $(id) `id`.txt'
-    put(repo, name, "x\n")
+def test_each_run_of_a_chain_speaks_for_itself(p, repo):
+    for name in ("one.txt", "two.txt", "gone.txt"):
+        put(repo, name, "first\n")
+    put(repo, ".env", FAKE)
+    one = Run(p, repo)
+    put(repo, "one.txt", "second\n"), put(repo, ".env", "changed\n"), (repo / "gone.txt").unlink()
+    said = one.end()
+    assert "one.txt" in said["not_put_back"] and "gone.txt" in said["not_put_back"] and ".env" in said["cannot_undo"]
+    two = Run(p, repo, after=one)
+    assert json.loads((two.dir / "undo.json").read_text(encoding="utf-8"))["chain_from"] == one.id
+    put(repo, "two.txt", "second\n")
+    last = two.end()
+    assert last["earlier_runs"] == {one.id: said}
+    assert "two.txt" in last["not_put_back"] and "one.txt" not in last["not_put_back"] and "cannot_undo" not in last
+    three = Run(p, repo, after=two)
+    put(repo, "one.txt", "third\n")
+    final = three.end()
+    assert list(final["earlier_runs"]) == [one.id, two.id] and "one.txt" in final["not_put_back"]
+    assert git(repo, "show", f"{one.first['tree']}:one.txt") == "first"
+    assert git(repo, "show", f"{three.first['tree']}:one.txt") == "second"
+
+
+def test_the_last_of_very_many_is_checked_too(p, repo, monkeypatch):
+    monkeypatch.setattr(sn, "BIG_BYTES", 10)
+    for i in range(events.LIST_MAX + 5):
+        put(repo, f"data/{i:04}.bin", "more than ten bytes\n")
     run = Run(p, repo)
-    put(repo, name, "y\n")
-    assert run.end()["not_put_back"].split(" -- ")[1].startswith("<file> (")
+    put(repo, f"data/{events.LIST_MAX + 4:04}.bin", "the sub-agent was here\n")
+    assert f"{events.LIST_MAX + 4:04}.bin" in run.end()["cannot_undo"]
+    assert ": 5 more" in sn.finish(p, run.dir, repo, False)["not_checked"]     # by the record alone: it has room for 200
+
+
+def test_no_undo_is_not_called_one_when_the_folder_was_not_copied_either(p, repo):
+    git(repo, "config", "filter.gone.clean", "no-such-program-here"), git(repo, "config", "filter.gone.required", "true")
+    put(repo, "a.bin", "v1\n"), git(repo, "add", "a.bin"), git(repo, "commit", "-qm", "a")
+    put(repo, ".gitattributes", "*.bin filter=gone\n"), put(repo, "a.bin", "v2\n")
+    said = Run(p, repo).end()
+    assert "cannot put them back" in said["undo_not_kept"] and "still" not in " ".join(said.values()), said
 
 
 def test_a_change_in_a_repository_inside_is_named(p, repo):
@@ -534,6 +568,12 @@ def test_a_change_in_a_repository_inside_is_named(p, repo):
     put(repo, "inner/x.txt", "the sub-agent was here\n")
     said = run.end()["cannot_undo"]
     assert "inner/" in said and "other/" not in said
+
+
+def test_a_repository_inside_that_is_too_large_to_look_at_is_said(p, repo, monkeypatch):
+    git(repo, "init", "-q", "inner"), put(repo, "inner/x.txt", "x\n")
+    monkeypatch.setattr(sn, "INNER_MAX", 1)
+    assert "inner/" in Run(p, repo).end()["not_checked"]
 
 
 def test_a_folder_that_was_not_copied_whole_is_said(p, repo, monkeypatch):
@@ -611,7 +651,7 @@ def test_a_record_of_another_format_is_not_read(p, repo):
     f = run.dir / events.NAME
     was = f.read_bytes().replace(b'"fmt":1', b'"fmt":2')
     f.write_bytes(was)
-    assert run.end() == {} and f.read_bytes() == was
+    assert list(run.end()) == ["not_written_down"] and f.read_bytes() == was
 
 
 def test_a_record_that_cannot_be_written_is_said(p, repo, monkeypatch, capsys):

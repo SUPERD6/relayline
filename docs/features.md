@@ -2291,7 +2291,12 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 - At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
   alone what *you* changed after the run.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
-  the run left it; its earlier text is in the copy, and the receipt gives the command that fetches it.
+  the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
+  there now under another name, then run `git -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's
+  top folder. Where git changes line ends, the bytes as they were are in the copy's second tree, `exact` in
+  `events.jsonl`: try that one first.
+- The receipt of a run that went on from another one, a fix round after a review say, has what the earlier ones said
+  under `earlier_runs`.
 - With `ccx config set snapshots.end true` ccx also copies how the run left the whole folder, and writes down which files changed,
   which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
   changed *while* it ran, not proof of who did it. Experimental, off.

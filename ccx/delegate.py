@@ -900,7 +900,7 @@ class _Beat(threading.Event):
         super().__init__()
         self.after = contextlib.ExitStack()
         # #1876, for _full_disk_end: the last attempt's outcome, and whether it is not among the record's attempts yet
-        self.room = self.record = self.outcome = self.review = None
+        self.room = self.record = self.outcome = self.review = self.copied = None
         self.before: tuple = ()         # (to, session, a takeover decided on) before the attempt in preparation
         # what came of the run is decided; it claimed its end; that end is written
         self.unlisted = self.decided = self.closing = self.done = False
@@ -976,7 +976,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                 record["diffstat"] = ds
                 _write_record(run_dir, record)
             mark_run_end(run_dir, Path(record["cwd"]))       # the tree a resume goes on from
-            if said := snapshots.finish(p, run_dir, Path(record["cwd"]), False):
+            if said := snapshots.finish(p, run_dir, Path(record["cwd"]), False, beat.copied):
                 record["copies"] = said
     except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
         pass
@@ -1617,7 +1617,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
-        copied = snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
+        beat.copied = snapshots.start(run_dir, cwd, bool(snap))      # what git's clean-up must not take away (#1872)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and (not snap or not (cont or req.side_message)):
             try:
@@ -2843,7 +2843,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["commit_state"] = cs
         look_at_repo_settings()              # once more: the check and what it started may have written there
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
-        if said := snapshots.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), copied):
+        if said := snapshots.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied):
             record["copies"] = said
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
