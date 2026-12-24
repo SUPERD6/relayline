@@ -208,6 +208,24 @@ def test_a_worktree_of_the_persons_own_that_is_gone(proj):
     assert runs(show(proj, "a.txt")) == [([run], False)] and not show(proj, ".gitignore")["jobs"]
 
 
+def test_a_worktree_that_is_gone_with_all_its_commits(proj):
+    wt = proj.work.parent / "wt"
+    proj.git("worktree", "add", "-q", "-b", "side", str(wt))
+    (wt / "b.txt").write_text("only on that branch\n")
+    proj.git("add", "b.txt", cwd=wt)
+    proj.git("commit", "-q", "-m", "b", cwd=wt)
+    home_, proj.work = proj.work, wt
+    run = proj.run_it(put("a.txt", "2\n"), *HERE, "change it")[0]["run_id"]
+    proj.work = home_
+    proj.git("worktree", "remove", "--force", str(wt))
+    proj.git("branch", "-q", "-D", "side")
+    proj.git("reflog", "expire", "--expire=now", "--all")
+    proj.git("gc", "-q", "--prune=now")
+    out = show(proj, "a.txt")
+    named = [r for job in out["jobs"] for r in job["runs"]] + out.get("not_checked", {}).get("runs", [])
+    assert [run] == [r if isinstance(r, str) else r["run_id"] for r in named], "a tree of it is still here"
+
+
 def test_a_copy_made_from_a_worktree_of_the_persons_own(proj):
     wt = proj.work.parent / "wt"
     proj.git("worktree", "add", "-q", str(wt))

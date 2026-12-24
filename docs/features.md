@@ -2394,8 +2394,9 @@ with fake CLIs on Linux only.
   the project) are named under `not_checked`, those still at work under `still_running`.
 - Only jobs that ran through ccx. Your own edits and an app's own conversations are in `git log --follow -- src/app.py`.
 - Whole files, not lines. A renamed file has two names: ask for the old one too. A change of its mode alone does not count.
-  Of files that git ignores and of ccx's own `.ccx/` it cannot tell, and says so. In a partial clone a file whose text
-  was never downloaded can be missed: ccx does not go online for it.
+  Of files that git ignores and of ccx's own `.ccx/` it cannot tell, and says so. ccx does not go online for
+  this: in a partial clone the answer can be only "maybe" and can miss a run. A run that began in a repository without
+  any commit is not found any more once that folder was moved.
 - Works for a file that is gone, from a subfolder or a worktree, and in a folder without git where `snapshots.no_git` kept copies.
 
 ## Role table: assign once, delegate in one sentence

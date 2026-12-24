@@ -26,6 +26,8 @@ JOBS_MAX = 20
 IDS_MAX = 10
 GONE, THERE, BIG = "gone", "there", "big"        # no such file; one whose text was not kept; one too large to keep
 MAYBE = "maybe (可能)"
+# the tree without files: git has it in every repository, so it says nothing about where a run was (SHA-1, SHA-256)
+EMPTY = ("4b825dc642cb6eb9a060e54bf8d69288fbee4904", "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321")
 SHARED = "it worked in the project folder itself, where somebody else can have changed the file meanwhile"
 COMMITS = "commits that touch the file came in while it was at work, and they need not be its own"
 LOG = "what came into its branch while it was at work is not known"
@@ -150,10 +152,8 @@ class _Run:
         return at if full.is_relative_to(at := canonical(self.repo)) else _main(self.repo)
 
     def trees(self) -> list:
-        return [*self.commits(), self.first.get("tree"), self.last.get("tree"), self.after.get("tree")]
-
-    def commits(self) -> list:
-        return [self.first.get("commit"), self.snap.get("base"), self.snap.get("head"), self.after.get("head")]
+        return [self.first.get("tree"), self.last.get("tree"), self.first.get("commit"), self.snap.get("base"),
+                self.snap.get("head"), self.after.get("tree"), self.after.get("head")]
 
     def _copied(self, asked: _Asked, copy: dict, rel: str) -> str | None:
         """The file in one of the two copies; None when it was left out there, or may have been."""
@@ -358,8 +358,8 @@ def history(p, file: str) -> dict:
     asked.want(*(x for r in readable if not r.snap.get("store") for x in r.trees()))
     if in_git:
         asked.ask(top)
-    # such a folder was a worktree of this project when a commit of its run is here (every repository has the empty tree)
-    readable = [r for r in readable if r.id in sure or any(asked(x) is not None for x in r.commits())]
+    # such a folder was a worktree of this project when a commit or tree of its run is here
+    readable = [r for r in readable if r.id in sure or any(asked(x) is not None for x in r.trees() if x not in EMPTY)]
     going += [r.id for r in readable if r.rec.get("state") == "running"]
     readable = [r for r in readable if r.rec.get("state") != "running"]
     by_id = {r.id: r for r in (*runs, *readable)}
