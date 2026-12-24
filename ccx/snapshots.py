@@ -374,6 +374,7 @@ def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
         rec = _copy(store, _undo_ids(run_dir), f"{run_dir.name} start")
         # not in a worktree of its own: the person may have been at the same files meanwhile
         rec["own_folder"] = worktree_repo(cwd) is not None
+        rec["log"] = len(_log(_Git(store, COPY_S)))
         if not undo:
             rec["no_undo"] = True
     except Exception as e:                          # noqa: BLE001 — never the end of a run
@@ -406,7 +407,7 @@ def end(run_dir: Path, cwd: Path, *, late: bool = False) -> dict | None:
         if first.get("tree") and rec["tree"]:
             rows = g.names("diff-tree", "-r", "-z", "--no-renames", "--name-status", first["tree"], rec["tree"])
             rec["changed"] = _listed([[a.decode("ascii"), _record_name(n)] for a, n in zip(rows[::2], rows[1::2])])
-        rec["commits"] = _commits(g, first.get("head"), rec["head"], first["ts"])
+        rec["commits"] = _commits(g, first.get("head"), rec["head"], first.get("log"))
     except Exception as e:                          # noqa: BLE001 — never the end of a run
         rec = {"error": _why(e)}
     if late:
@@ -434,33 +435,45 @@ def sweep(p: Paths) -> list[str]:
     return closed
 
 
-def _commits(g: _Git, was: str | None, now: str | None, since: float) -> dict:
-    """What came into the branch between the two copies. Once a branch is squashed git drops these commits, so this is
-    the only time to look. `own`: committed right there while the run was going, which is what the folder's own log of
-    HEAD says ("commit: ..."; a merge, a pull, a rebase or a cherry-pick says so). `brought`: the files of all the
-    others; of a line in one of those nobody can say later that the run wrote it. `unknown`: too many to look at, so
-    that goes for every file."""
+def _log(g: _Git) -> list[list[str]]:
+    """The folder's own log of HEAD, newest first: [commit, how it came there]."""
+    rc, out, _ = g.run("log", "-g", "--no-show-signature", "--no-color", "--format=%H%x09%gs", "HEAD")
+    return [(row.split("\t", 1) + [""])[:2] for row in out.decode("utf-8", "replace").splitlines()] if rc == 0 else []
+
+
+def _commits(g: _Git, was: str | None, now: str | None, had: int | None) -> dict:
+    """What came into the branch between the two copies. Once a branch is squashed git drops these commits, and once a
+    worktree is gone its log of HEAD, so this is the only time to look. `had`: the entries that log had at the start.
+    `own`: committed right there while the run was going, by that log ("commit: ..."; an amended one when what it
+    amends was `own`). `moved_to`: where else HEAD went: a merge, a pull, a rebase, a cherry-pick, a reset; some of it
+    may be the run's own work written anew. `others`: all other commits that came with those. `brought`: the files of
+    `moved_to` and `others`; of a line in one of them nobody can say later that the run wrote it. `unknown`: it cannot
+    be told, so that goes for every file."""
     out = {"start": was, "end": now}
-    if not now or now == was:
+    log = _log(g)
+    if had is None or len(log) < had:
+        return {**out, "unknown": "the log of HEAD is not the one of the start"}
+    steps = log[:len(log) - had][::-1]
+    if not now or (now == was and not steps):
         return out
     if was:
         out["ancestor"] = g.run("merge-base", "--is-ancestor", was, now)[0] == 0
-    span = [now, *([f"^{was}"] if was else [])]
-    new = g.line("rev-list", f"--max-count={COMMITS_MAX + 1}", *span).split()
+    own, last = [], was
+    for x, how in steps:
+        if how.startswith(("commit: ", "commit (initial): ")) or how.startswith("commit (amend): ") and last in own:
+            own.append(x)
+        last = x
+    tips = list(dict.fromkeys([now, *(x for x, _ in steps)]))
+    new = g.line("rev-list", f"--max-count={COMMITS_MAX + 1}", "--stdin",
+                 data="".join(f"{x}\n" for x in [*tips, *([f"^{was}"] if was else [])]).encode()).split()
     if len(new) > COMMITS_MAX:
         return {**out, "unknown": f"more than {COMMITS_MAX} commits"}
-    rc, log, _ = g.run("log", "-g", f"--max-count={COMMITS_MAX}", "--no-show-signature", "--no-color", "--date=unix",
-                       "--format=%H%x09%gd%x09%gs", "HEAD")
-    here = set()
-    for row in log.decode("utf-8", "replace").splitlines() if rc == 0 else ():
-        x, at, how = (*row.split("\t", 2), "", "")[:3]
-        if how.startswith(("commit: ", "commit (initial): ", "commit (amend): ")) and int(at[6:-1] or 0) >= int(since):
-            here.add(x)
-    out["own"], others = [x for x in new if x in here], [x for x in new if x not in here]
-    if others:
+    out["own"], came = [x for x in new if x in own], [x for x in new if x not in own]
+    if came:
         names = g.names("diff-tree", "--stdin", "-r", "-c", "--root", "-z", "--no-renames", "--no-commit-id", "--name-only",
-                        data="".join(f"{x}\n" for x in others).encode())
-        out["others"], out["brought"] = others, _listed(sorted({_record_name(n) for n in names}))
+                        data="".join(f"{x}\n" for x in came).encode())
+        out.update(moved_to=[x for x in came if x in tips], others=[x for x in came if x not in tips],
+                   brought=_listed(sorted({_record_name(n) for n in names})))
     return out
 
 

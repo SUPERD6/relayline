@@ -367,7 +367,7 @@ def test_commits_from_elsewhere_are_told_apart(p, repo, how):
     run.end()
     c = run.last()["commits"]
     assert "theirs.py" in c["brought"]["names"] and "later.py" not in c["brought"]["names"] and later in c["own"]
-    assert theirs not in c["own"] and (theirs in c["others"] or how == "cherry-pick")
+    assert theirs not in c["own"] and (theirs in c["others"] + c["moved_to"] or how == "cherry-pick")
     if how in ("merge", "pull", "cherry-pick"):
         assert set(c["own"]) == {own, later} and c["brought"]["names"] == ["theirs.py"]
     assert c["ancestor"] is True
@@ -380,7 +380,34 @@ def test_commits_of_the_run_itself(p, repo):
     put(repo, "one.py", "better\n"), git(repo, "commit", "-q", "--amend", "-am", "one, better")
     run.end()
     c = run.last()["commits"]
-    assert c["own"] == [git(repo, "rev-parse", "HEAD")] and "brought" not in c and {before, first}.isdisjoint(c["own"])
+    assert set(c["own"]) == {git(repo, "rev-parse", "HEAD"), first} and "brought" not in c and before not in c["own"]
+
+
+def test_an_amended_commit_of_somebody_else_is_not_the_runs(p, repo):
+    commit(repo, "before.py")
+    run = Run(p, repo, both=True)
+    put(repo, "before.py", "better\n"), git(repo, "commit", "-q", "--amend", "-am", "before, better")
+    run.end()
+    c = run.last()["commits"]
+    assert c["own"] == [] and c["moved_to"] == [git(repo, "rev-parse", "HEAD")] and "before.py" in c["brought"]["names"]
+
+
+def test_a_commit_just_before_the_run_is_not_its_own(p, repo):
+    """In the same second even: the log is counted, no clock is read."""
+    git(repo, "checkout", "-q", "--detach")
+    before = commit(repo, "before.py")
+    git(repo, "reset", "-q", "--keep", "HEAD~1")
+    run = Run(p, repo, both=True)
+    git(repo, "merge", "-q", "--ff-only", before)
+    run.end()
+    assert run.last()["commits"]["own"] == [] and run.last()["commits"]["moved_to"] == [before]
+
+
+def test_without_the_log_nothing_is_claimed(p, repo):
+    run = Run(p, repo, both=True)
+    commit(repo, "one.py"), git(repo, "reflog", "expire", "--expire=now", "--all")
+    run.end()
+    assert "unknown" in run.last()["commits"] and "own" not in run.last()["commits"]
 
 
 def test_a_run_whose_ccx_died_gets_its_second_copy_later(p, repo):
