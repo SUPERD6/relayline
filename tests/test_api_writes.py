@@ -640,6 +640,17 @@ class TestAnswer(Writes):
         self.assertEqual((need["options"], need["in_words"]), ([], True))
         self.assertTrue(self.ask("answer", need=need["id"], say="not at all", request_id="3")["done"]["did"])
 
+    def test_the_folder_of_the_last_round_is_gone(self):
+        rid = self.made()["id"]
+        rec = ledger.load_run(self.p, rid)
+        ledger.write_record(self.p.runs / rid, {**rec, "result": {"status": "blocked", "summary": "", "open_questions": ["Which zone?"]}, "ok": False,
+                                                "cwd": str(self.work / "gone")})
+        look = self.ask("look")
+        need, = look["needs"]
+        self.assertEqual((need.get("in_words"), "answer" in look["jobs"][0]["can"]), (None, False))
+        for name, more in (("answer", {"need": need["id"]}), ("go_on", {"job": rid, "seen": look["jobs"][0]["rev"]})):
+            self.assertIn("folder it worked in is gone", self.no("cannot", name, say="the shop's", request_id=name, **more))
+
     def test_what_only_the_person_can_do(self):
         rid = self.made()["id"]
         rec = ledger.load_run(self.p, rid)

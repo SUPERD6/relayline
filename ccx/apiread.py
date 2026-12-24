@@ -386,13 +386,13 @@ class Reads:
 
         self.about = {}
 
-        def need(kind, about, key, to=None, **more):
+        def need(kind, about, key, to=None, now=True, **more):         # now: an answer would be taken as things stand
             asks = [key if more.get("said") else "", *(o["key"] for o in more.get("options", []))]        # other words: another need
             nid = "n-" + hashlib.sha256(json.dumps([kind, about, asks]).encode()).hexdigest()[:10]
             self.about[nid] = to
             out.append(kept({"id": nid, "kind": kind,
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
-                             "options": [], "in_words": True if to and not more.get("options") else None, **more}))
+                             "options": [], "in_words": True if to and now and not more.get("options") else None, **more}))
         for a in ais:
             if a["installed"] and a["signed_in"] == "no":
                 need("sign_in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, yourself=a["why"])
@@ -405,8 +405,8 @@ class Reads:
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
             elif asked := f._asks():
-                goes_on = "go_on" in f.can() and not any(holds.held(x, "git") for x in (f.job.root, str(rec.get("cwd") or "")) if x)
-                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id) if goes_on else None, **of, yourself=f"Type `ccx resume {rid}` and your answer after it, in quotes.")
+                goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=f"Type `ccx resume {rid}` and your answer after it, in quotes.")
             elif cap:
                 need("cap", rid, "cap", **of, yourself=f"ccx resume {rid} --max-usd N")
             elif rec.get("kind") == "quota":

@@ -424,6 +424,15 @@ class Facts:
                 out.append("bring_back")
         return out
 
+    @property
+    def folders(self) -> list[Path]:
+        """Where going on with it would work: its project, and the folder of its last round where that is another."""
+        return [Path(x) for x in dict.fromkeys((str(self.job.root or ""), str(self.rec.get("cwd") or ""))) if x]
+
+    @property
+    def no_folder(self) -> bool:
+        return not all(x.is_dir() for x in self.folders)
+
     def lane(self, need: str | None) -> str:
         return ("needs_you" if need else "reviewing" if self.running and self.job.reviewer else "doing" if self.running
                 else "ended")
