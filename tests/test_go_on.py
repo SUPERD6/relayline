@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_ccx import Env  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, folderhold, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, folderhold, latereview, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -938,6 +938,8 @@ class GoesOn(Env):
                 then = self.ccx("resume", first, "and c.py")[1]["run_id"]
             self.assertEqual(set(self.waits()), {then})
             with mock.patch.object(waitlist, "listed", lambda p: {then: {"at": None}}):          # its window was closed
+                with mock.patch.object(standby, "cut_at", lambda d: 1.0), self.assertRaises(latereview.NotNow):    # the power
+                    latereview._said_there(self.p, self.rec(then))
                 self.assertNotIn("took this work on", str(self.ccx("owed", "--run", first)[1]["reviewed"][0]))
             self.assertIn(f"run {then} took this work on", self.ccx("owed", "--run", first)[1]["reviewed"][0]["why"])
             self.assertTrue(owed.is_owed(self.rec(first)))
