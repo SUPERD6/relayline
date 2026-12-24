@@ -477,7 +477,10 @@ def test_an_undo_says_what_it_does_not_put_back_whichever_run_of_the_chain_did_i
     assert (home.work / "a.py").read_bytes() == FILES["a.py"]
 
 
-def test_an_undo_names_a_key_file_that_came_between_two_runs(home):
+@pytest.mark.parametrize("ignored", [False, True])
+def test_an_undo_names_a_key_file_that_came_between_two_runs(home, ignored):
+    if ignored:
+        home.put({".gitignore": b".env\n"})
     first, _ = home.run_it("open('a.py','w').write('1')")
     home.put({".env": FAKE})
     second, _ = home.run_it("open('a.py','w').write('2'); open('.env','a').write('MORE=1')", "resume", first["run_id"], "more")

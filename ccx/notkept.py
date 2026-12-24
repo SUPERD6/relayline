@@ -82,8 +82,8 @@ def not_back(runs: list[Path], between: list[str], told: set[str], tracked) -> d
     """For an undo of these runs, first to last: `cannot_undo`, the files it does not put back because there is no copy of
     how they were, and `not_checked`, those of which nobody can tell. Compared with the start of the first run, not with
     what was said when a run ended. The list of a later run adds only what can have appeared since: the names `between`
-    two runs, and those git ignores; any other was made by a run before it, or the first start has a copy of it. `told`:
-    the undo says something of these itself. `tracked()`: the names git has a version of from before the runs."""
+    two runs, and those git ignores (in a folder without git the list does not say which those are); any other was made by a
+    run before it, or the first start has a copy of it. `told`: the undo says something of these itself. `tracked()`: the names git has a version of from before the runs."""
     rows, unknown, more, seen, no_list = [], [], 0, set(), {}               # no_list: {why: [run]}
     try:
         for run_dir in runs:
@@ -91,11 +91,12 @@ def not_back(runs: list[Path], between: list[str], told: set[str], tracked) -> d
             if why := first.get("error") or first.get("no_tree"):
                 no_list.setdefault(str(why), []).append(run_dir.name)
             if fresh := [r for r in first.get("not_saved", []) if r["path"] not in seen
-                         and (run_dir == runs[0] or r.get("ignored") or r["path"] in between)]:
+                         and (run_dir == runs[0] or r.get("ignored") or first.get("store") == "ccx" or r["path"] in between)]:
                 seen.update(r["path"] for r in fresh)
                 changed, untold = touched({**first, "not_saved": fresh})
                 for row in changed:                 # not there now, and maybe not before the first run either
-                    maybe = run_dir != runs[0] and row.get("ignored") and not os.path.lexists(Path(first["folder"]) / row["path"])
+                    maybe = (run_dir != runs[0] and row["path"] not in between
+                             and not os.path.lexists(_undo_path(Path(first["folder"]) / row["path"])))
                     unknown.append(row["path"]) if maybe else rows.append(row)
                 unknown += untold
             more = max(more, first.get("not_saved_more") or 0)

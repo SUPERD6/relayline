@@ -3204,7 +3204,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             if kind[rel] in ("file", "other"):
                 with ExitStack() as reading:
                     working_at_plan[rel] = _working_version(reading, repo, rel)
-    no_copy = notkept.not_back([p.runs / x for x in sorted(group)], between, {*all_new, *left},
+    no_copy = notkept.not_back([p.runs / x for x in sorted(group)], between, {*all_new, *left} - {*ignored_then},
                                lambda: _git_z(repo, "ls-tree", "-r", "--name-only", "--full-tree", base)[1])
     if piece is not None:
         no_copy = {k: f"{x} (said of the whole run, not of this piece alone)" for k, x in no_copy.items()}
