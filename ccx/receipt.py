@@ -255,7 +255,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
                            f"re-runs it); fix them: ccx resume {record['run_id']} \"fix the undefined names\"")
         elif record["kind"] == "check_failed":
-            out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); "
+            login = record["check"].get("login_hint")
+            out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); " +
+                           (f"first: {login}. If it is the code after all: " if login else "") +
                            f"see `ccx show {record['run_id']} --full`, or continue: ccx resume {record['run_id']} "
                            f"\"the check fails: fix it\"")
         if record["kind"] == BASELINE_FAILED:
@@ -363,7 +365,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                         **({"status": "check_broken"} if c.get("broken") else {})}
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
-                    "program_from_task_dir", "programs_passed_over", "stopped", "started",
+                    "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
                     "own_files_changed", "own_files_longer"):
             if key in c:
                 out["check"][key] = c[key]

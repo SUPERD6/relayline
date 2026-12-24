@@ -644,7 +644,8 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                 out.update(state="failed", stopped_at=at, why=(
                     f"the check could not test anything (check_broken, exit {chk.get('exit')})" if said == "broken"
                     else f"the check failed on the working tree with the changes made outside the pipeline (exit "
-                         f"{chk.get('exit')})") + ", before anything went on: fix that, then resume again")
+                         f"{chk.get('exit')})") + ", before anything went on: fix that, then resume again" + (
+                    f". {chk['login_hint']}" if chk.get("login_hint") else ""))
                 return _finish(p, out, rs, folder, cap)
         rs["tree"] = now or rs.get("tree")
         rs["head"] = head or rs.get("head")
