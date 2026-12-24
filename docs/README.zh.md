@@ -35,6 +35,7 @@
 | [small-tasks](small-tasks.zh.md) | `routing.small_self_run`：小任务不外派；`routing.strict_escalate`：无检查的写任务跳过最便宜的一档 |
 | [test-review](test-review.zh.md) | `review.mode tests`：独立审查员根据任务写测试 |
 | [timeouts](timeouts.zh.md) | 每次尝试的 `defaults.timeout_sec`，以及超时的运行留下什么 |
+| [go-on](go-on.zh.md) | 额度用完、重启、断电停下的活自己接着做（实验性，默认关） |
 | [user-words](user-words.zh.md) | 把用户的原话带给子智能体 |
 | [credential-guard](credential-guard.zh.md) | `security.credential_guard`：不让子智能体访问凭据目录 |
 | [intake](intake.zh.md) | 用手机给主导派任务，或把 issue 当收件箱 |

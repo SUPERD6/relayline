@@ -25,7 +25,7 @@ def _start(p, one: dict):
     rec, rid = one["rec"], ledger.new_run_id(p)
     before = rec["went_on"].get("n") if isinstance(rec.get("went_on"), dict) else 0
     came = {"at": time.time(), "why": one["why"], "n": (before or 0) + 1}
-    standby.starts(p, rec["run_id"])
+    standby.starts(p, one)
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
     return rid, detach(argv, p.runs / rid / "bg.log", {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub),
                                                        standby.WENT_ON: json.dumps(came)})
@@ -54,7 +54,7 @@ def go(p) -> None:
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
     recover.sweep(p)
-    works, later, looked = {}, False, 0.0       # run id -> (its folder, the id of the run that goes on with it, process)
+    works, later, looked = {}, [], 0.0       # run id -> (its folder, the id of the run that goes on with it, process)
     while True:
         for rid, (_, new, proc) in list(works.items()):
             if proc.poll() is None:
@@ -69,17 +69,17 @@ def go(p) -> None:
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
                 standby.clear(p)
                 return
-            later = not awake.on_mains()
-            go_now, never = ([], {}) if later else standby.due(p)
+            go_now, never = standby.due(p)
+            mains, later = awake.on_mains(), []
             for one in go_now:
                 rec, rid = one["rec"], one["rec"]["run_id"]
                 if rid in works:
                     continue
                 if no := _never(p, cfg, rec):
                     never[rid] = no
-                elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
+                elif (not mains or len(works) >= int(cfg["defaults"].get("max_parallel", 3))
                       or os.path.normcase(rec["cwd"]) in {folder for folder, *_ in works.values()} or _not_now(p, rec)):
-                    later = True
+                    later.append(one)
                 else:
                     works[rid] = os.path.normcase(rec["cwd"]), *_start(p, one)
             for rid, why in never.items():
@@ -88,7 +88,7 @@ def go(p) -> None:
             if never:
                 standby.settle(p, never)
         if not works:
-            standby.settle(p, again=time.time() + AGAIN_S if later else None)
+            standby.settle(p, later=later, again=time.time() + AGAIN_S)
             return
         time.sleep(1)
 
@@ -111,7 +111,9 @@ def main(hub: str) -> int:
 
                 from ccx import standby
                 (p.state / "go-on-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
-                standby.settle(p, again=time.time() + AGAIN_S)
+                waiting = [{"rec": {"run_id": rid}, "cut": e.get("cut")} for rid, e in standby.listed(p).items()
+                           if e.get("at")]
+                standby.settle(p, later=waiting, again=time.time() + AGAIN_S)
     except oslock.Busy:
         pass                                                # the one at work sets the next alarm
     return 0

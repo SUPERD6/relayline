@@ -2,8 +2,9 @@
 While there is such a run, or one that a power cut could end, Windows keeps one alarm for this ccx folder (ccx/alarm.py);
 when it rings, ccx/commands/go_on.py looks here for what is due. Off as shipped: `run.go_on`.
 
-`state/go-on.json` only says where to look: {"runs": {run id: {"at": when its limit comes back, or null while it works,
-"idle": tries in a row that got nowhere}}, "set": the alarm as registered}. Whether a run may go on is told from its own
+`state/go-on.json` only says where to look: {"runs": {run id: {"at": when to look at it, or null while it works, "idle":
+tries in a row that got nowhere, "quiet": no reason to wake the computer, "cut": when it went down under this run}}, "set":
+the alarm as registered}. Whether a run may go on is told from its own
 record, at that moment: nothing in this file makes ccx start something."""
 from __future__ import annotations
 
@@ -69,14 +70,15 @@ def _write(p, got: dict) -> None:
         _file(p).unlink(missing_ok=True)
 
 
-def _arm(p, got: dict, wake: bool = True) -> None:
+def _arm(p, got: dict) -> None:
     """The alarm as the list needs it now, or none. OSError: Windows did not take it."""
     if not got["runs"]:
         if got.pop("set", None) and not alarm.drop(p.hub):
             got["set"] = {"left": True}                 # looked at again by the next run, `ccx doctor` and uninstall
         return
-    times = [e["at"] for e in got["runs"].values() if ledger._is_finite_num(e.get("at"))]
-    want = {"at": min(times) if times else None, "wake": wake and awake.on_mains()}
+    times = [(e["at"], bool(e.get("quiet"))) for e in got["runs"].values() if ledger._is_finite_num(e.get("at"))]
+    at, quiet = min(times, default=(None, True))
+    want = {"at": at, "wake": not quiet and awake.on_mains()}
     have = got.get("set") or {}
     if {k: have.get(k) for k in want} == want and 0 <= time.time() - (have.get("made") or 0) < AGAIN_S:
         return
@@ -132,7 +134,7 @@ class Watch:
 
     def __init__(self, p, beat):
         self.p, self.beat, self.over, self.why = p, beat, threading.Event(), None
-        self.threads, self.cfg = [], {}
+        self.threads, self.cfg = [], None
         if os.environ.get("CCX_PARENT_RUN"):            # inside another run, which does this
             return
         try:
@@ -174,6 +176,8 @@ class Watch:
         self.over.set()
         for t in self.threads:
             t.join(30)
+        if self.cfg is None:
+            return
         rec = self.beat.record
         if not on(self.p, self.cfg):
             if not _trial_hub(self.p):                  # switched off by hand in the settings file, say
@@ -202,7 +206,7 @@ class Watch:
                 at, why = None, f"it went on by itself {idle} times in a row and got nowhere"
             if at:
                 got["runs"][rec["run_id"]] = {"at": at, "idle": idle}
-            for rid in [x for x, e in got["runs"].items() if e.get("at") is None and _over(self.p, x)]:
+            for rid in [x for x, e in got["runs"].items() if e.get("at") is None and _over(self.p, x, e)]:
                 del got["runs"][rid]
             try:
                 _arm(self.p, got)
@@ -214,13 +218,18 @@ class Watch:
         return {"at": at} if at else {"at": None, "why": why} if why else {"at": None, "why": self.why} if self.why else None
 
 
-def _over(p, rid: str) -> bool:
+def _over(p, rid: str, e: dict) -> bool:
     """A run of the list that ended without its ccx (its window was closed, say), and not with the computer."""
     try:
         rec = ledger.load_run(p, rid)
     except (OSError, ValueError):
         return True
-    return rec.get("state") != "running" and not back_at(rec)[0] and not cut_at(p.runs / rid)
+    return rec.get("state") != "running" and not back_at(rec)[0] and not _cut(p, rid, e)
+
+
+def _cut(p, rid: str, e: dict) -> float | None:
+    """When the computer went down under it; kept once known, because it may go down again before the run goes on."""
+    return e.get("cut") or cut_at(p.runs / rid)
 
 
 def _before(runs: dict, rec: dict) -> list[dict]:
@@ -243,7 +252,7 @@ def back_at(rec: dict) -> tuple[float | None, str | None]:
 
 # ---------------------------------------------------------------- the alarm rang
 def due(p, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
-    """([{"rec", "why", "idle"}] of what goes on now, {run id: why not, for those that never will}). Everything is looked at
+    """([{"rec", "why", "cut"}] of what goes on now, {run id: why not, for those that never will}). Everything is looked at
     anew: hours or days have passed."""
     now, go, never = now or time.time(), [], {}
     verdicts = ledger.read_verdicts(p)
@@ -259,16 +268,13 @@ def due(p, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
         if at and at > now:
             continue
         since = _ended(p.runs / rid)
-        if at:
-            why, no = "quota", None
-        else:
-            cut = cut_at(p.runs / rid) if rec.get("kind") == "interrupted" else None
-            why, since, no = "restart", cut or since, None if cut else ""
+        cut = _cut(p, rid, e) if rec.get("kind") == "interrupted" else None
+        why, since, no = ("restart", cut, None) if cut else ("quota", since, None if back_at(rec)[0] else "")
         no = no if no is not None else _not_any_more(p, rec, verdicts, since, now)
         if no is None and e.get("idle", 0) >= TRIES:
             no = f"it went on by itself {e['idle']} times in a row and got nowhere"
         if no is None:
-            go.append({"rec": rec, "why": why, "idle": e.get("idle", 0)})
+            go.append({"rec": rec, "why": why, "cut": cut})
         else:
             never[rid] = no
     return go, never
@@ -349,7 +355,7 @@ def touched(cwd: Path, since: float) -> str | None:
         return f"ccx cannot tell what changed ({type(e).__name__})"
     if files is None:
         return "ccx cannot tell what changed (no git, and too many files)"
-    late = next((f for f in files if _mtime(f) > since), None)
+    late = next((f for f in files if ".ccx" not in f.parts and _mtime(f) > since), None)          # ccx's own notes there
     return f"{late.name} was changed" if late else None
 
 
@@ -362,31 +368,30 @@ def _all(cwd: Path) -> list[Path] | None:
     return out
 
 
-def starts(p, run_id: str) -> None:
+def starts(p, one: dict) -> None:
     """Counted before it starts: a run that takes the computer down with it must not do so for ever."""
     with _lock(p):
         got = _read(p)
-        if run_id in got["runs"]:
-            e = got["runs"][run_id]
-            got["runs"][run_id] = {**e, "at": None, "idle": e.get("idle", 0) + 1}
+        if e := got["runs"].get(one["rec"]["run_id"]):
+            got["runs"][one["rec"]["run_id"]] = {"at": None, "idle": e.get("idle", 0) + 1, "cut": one["cut"]}
             _write(p, got)
 
 
-def settle(p, drop=(), again: float | None = None) -> None:
-    """After the alarm rang: forget `drop`, and set the next alarm, or none. `again`: look once more then, without waking
-    the computer (it runs on its battery now)."""
+def settle(p, drop=(), later=(), again: float | None = None) -> None:
+    """After the alarm rang: forget `drop`, and set the next alarm, or none. `later`: those of `due` that could not go on
+    yet; looked at `again`, without waking the computer for it."""
     with _lock(p):
         got = _read(p)
         for rid in drop:
             got["runs"].pop(rid, None)
         got["set"] = {"left": True}                     # the one that rang is spent
-        if again and got["runs"]:
-            soon = {**got, "runs": {"": {"at": again}}}
-            _arm(p, soon, wake=False)
-            got["set"] = soon["set"]
-        else:
+        for one in later:
+            if e := got["runs"].get(one["rec"]["run_id"]):
+                e.update(at=again, quiet=True, cut=one["cut"])
+        try:
             _arm(p, got)
-        _write(p, got)
+        finally:
+            _write(p, got)
 
 
 def tell(p, rid: str, why: str) -> None:

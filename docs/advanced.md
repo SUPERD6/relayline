@@ -245,6 +245,8 @@ say why.
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
 | `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
 | `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
+| `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |
+| `run.keep_awake` (`false`) | while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS; [details](go-on.md)) | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
 | `run.max_usd` (0) | default `--max-usd`; 0 = no limit | Shipped |
 | `run.max_tokens` (0) | default `--max-tokens`; 0 = no limit | Experimental (fake CLIs only) |
