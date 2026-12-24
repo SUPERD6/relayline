@@ -2,6 +2,7 @@
 cut. Fake CLIs and the made-up Task Scheduler of test_go_on.py."""
 import contextlib
 import json
+import ntpath
 import os
 import sys
 import time
@@ -255,19 +256,20 @@ class TheList(Alarmed):
         self.assertEqual((self.resumed, self.lists(), self.windows.none()), ([], {}, True))
 
     # ------------------------------------------------------------ the computer went down
-    def cut(self):
+    def cut(self, once=False):
         """The computer went down two hours ago while the `q run` of this list was at work, and is up again since one."""
         self.answers(one=[DONE])
         one = self.add("one")
         self.ccx("q", "nod")
-        watch = listwake.Watch(self.p, self.work, {"args": ["--from", "codex"], "cwd": self.key, "session": None}, None)
+        watch = listwake.Watch(self.p, self.work, {"args": ["--from", "codex"], "cwd": self.key, "session": None}, None, once)
         self.assertIsNone(workqueue._claim(self.work))
         watch.begin()
         watch._still()
         lock = wq.qdir(self.work) / queueruns.RUNNER
         lock.write_text(json.dumps({**json.loads(lock.read_text(encoding="utf-8")), "pid": 2 ** 22 + 1}), encoding="utf-8")
-        self.old(waitlist.beat(self.p, self.key))
-        self.assertIsNotNone(self.windows.entry, "at sign-in")
+        if (beat := waitlist.beat(self.p, self.key)).exists():
+            self.old(beat)
+        self.assertEqual(self.windows.entry is None, once, "at sign-in")
         return one
 
     def test_after_a_power_cut_the_list_goes_on_at_sign_in(self):
@@ -288,6 +290,37 @@ class TheList(Alarmed):
         with self.boots():
             self.alarm()
         self.assertEqual(self.status(one), "done")
+
+    def test_after_the_restart_ccx_fails_once_and_goes_on_the_next_time(self):
+        """Neither a queue file that cannot be read for a moment nor a `q run` that ends at once loses it."""
+        dies = mock.patch("ccx.commands.common.detach", self.keeps(lambda: mock.Mock(poll=lambda: 1)))
+        for fails in (mock.patch.object(nod, "due", side_effect=OSError("in use")), dies):
+            with self.subTest(fails=str(fails.attribute)):
+                one = self.cut()
+                with self.boots():
+                    with fails:
+                        go_on.main(str(self.hub))
+                    (self.p.state / "go-on-error.txt").unlink(missing_ok=True)
+                    self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
+                    self.change(at=time.time() - 5)
+                    self.alarm()
+                self.assertEqual((self.status(one), self.lists()), ("done", {}))
+                (wq.qdir(self.work) / queueruns.RUNNER).unlink(missing_ok=True)
+
+    def test_ccx_fails_at_one_whose_window_was_closed(self):
+        self.cut()
+        with self.boots(up=30 * HOUR), mock.patch.object(listwake, "due", side_effect=RuntimeError("a mistake in ccx")):
+            go_on.main(str(self.hub))
+        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def test_after_the_restart_it_is_not_forgotten_while_it_starts(self):
+        """Not in the list of those that are due either, as one that was cut has no time of its own."""
+        self.cut()
+        with self.boots():
+            one, = listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), {}, 0)
+            self.assertIsNotNone(listwake.starts(self.p, one))
+            for works, n in (({self.key: 1}, 0), ({}, 1)):
+                self.assertEqual(len(listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), works, 0)), n)
 
     def test_a_list_whose_window_was_closed_does_not_come_back(self):
         self.cut()
@@ -359,6 +392,95 @@ class TheList(Alarmed):
         self.assertEqual((self.resumed, self.lists()[self.key]["at"], "new" in self.lists()[self.key]), ([], None, False))
         self.assertIsNotNone(self.windows.entry)
 
+    def test_a_person_starts_one_and_the_network_stays_away(self):
+        """Theirs is at work, or came to another time: what the alarm saw before does not count."""
+        self.waiting(one=[LIMIT, DONE])
+        a, b = self.somebody()
+
+        def begins(*_):
+            a.start(), b.start()
+            listwake.Watch(self.p, self.work, {"args": []}, None).begin()
+            return "no network"
+
+        def came_to(says):
+            def ended(*_):
+                self.change(at=time.time() + 5 * HOUR)
+                return says
+            return ended
+        for says in ("no network", None):
+            self.limit_is_back()
+            with mock.patch.object(go_on, "_not_now", came_to(says)):
+                self.alarm()
+            self.assertEqual(self.resumed, [])
+            self.assertAlmostEqual(self.lists()[self.key]["at"], time.time() + 5 * HOUR, delta=30)
+        self.limit_is_back()
+        with mock.patch.object(go_on, "_not_now", begins):
+            self.alarm()
+        self.assertIsNone(self.lists()[self.key]["at"])
+        self.assertTrue(waitlist.beat(self.p, self.key).exists())
+
+    def test_an_answer_older_than_the_entry_changes_nothing(self):
+        self.waiting(one=[LIMIT, DONE])
+        seen = self.lists()[self.key]
+        self.change(at=5.0)
+        for new in ({**seen, "at": 7.0}, None):
+            self.assertFalse(listwake._put(self.p, self.key, new, seen))
+            self.assertEqual(self.lists()[self.key]["at"], 5.0)
+
+    def test_a_person_retries_a_piece_just_as_the_list_starts(self):
+        """`q run --retry` does not go by the yes, and has no entry: the one of the alarm is looked at again."""
+        self.waiting(one=[LIMIT, DONE])
+        self.limit_is_back()
+        a, b = self.somebody()
+
+        def busy():
+            a.start(), b.start()
+            return mock.Mock(poll=lambda: 2)
+        with mock.patch("ccx.commands.common.detach", self.keeps(busy)):
+            self.alarm()
+        got = self.lists()[self.key]
+        self.assertAlmostEqual(got["at"], time.time() + go_on.AGAIN_S, delta=30)
+        self.assertFalse(got["new"])
+
+    def test_one_that_failed_after_it_let_go_leaves_the_next_alone(self):
+        self.answers(one=[LIMIT])
+        self.add("one")
+        self.ccx("q", "nod")
+        first, second = (listwake.Watch(self.p, self.work, {"args": []}, None) for _ in range(2))
+        first.begin()
+        first.over()
+        a, b = self.somebody()
+        with a, b:
+            second.begin()
+            first.end({"next": "at", "at": time.time() + 600, "why": "held up"})
+        second._still()
+        self.assertIsNone(self.lists()[self.key]["at"])
+
+    def test_the_yes_or_the_switch_goes_while_a_run_ends(self):
+        for how in (("q", "nod", "--off"), ("config", "set", "run.go_on", "false")):
+            self.answers(one=[LIMIT])
+            self.add("one")
+            self.ccx("q", "nod")
+            watch = listwake.Watch(self.p, self.work, {"args": []}, None)
+            watch.begin()
+            real = listwake._when
+
+            def meanwhile(*a):
+                got = real(*a)
+                self.ccx(*how)
+                return got
+            with mock.patch.object(listwake, "_when", meanwhile):
+                self.assertIsNone(watch.end({"next": "at", "at": time.time() + 600, "why": "held up"}))
+            self.assertEqual((self.lists(), self.windows.none()), ({}, True))
+
+    def test_a_damaged_entry_stops_neither_a_command_nor_the_alarm(self):
+        self.waiting(one=[LIMIT, DONE])
+        self.change(root=None)
+        self.assertEqual(self.lists(), {})
+        self.alarm()
+        with mock.patch.object(waitlist, "lists", side_effect=KeyError("x")):
+            listwake.tidy(self.p, lambda: self.work)
+
     def test_the_list_it_has_just_started_is_not_forgotten_when_it_looks_again(self):
         self.waiting(one=[LIMIT, DONE])
         self.limit_is_back()
@@ -400,14 +522,24 @@ class TheList(Alarmed):
         got = self.waiting("--once", one=[LIMIT, DONE])[1]
         self.assertEqual((got["list"]["next"], "go_on" in got, self.lists(), self.windows.none()), ("at", False, {}, True))
 
+    def test_a_power_cut_in_the_middle_of_once(self):
+        self.cut(once=True)
+        with self.boots():
+            self.alarm()
+        self.assertEqual((self.resumed, self.lists()), ([], {}))
+
+    def test_once_refused_before_it_began_leaves_what_waits(self):
+        self.waiting(one=[LIMIT, DONE])
+        watch = listwake.Watch(self.p, self.work, {"args": []}, None, once=True)
+        self.assertIsNone(watch.end({"next": "no", "why": "x"}))
+        self.assertEqual(len(self.lists()), 1)
+
     def test_once_leaves_what_it_did_not_come_to_for_now(self):
-        before = nod._stands
         for once, says in ((True, "now"), (False, "at")):
             self.answers(one=[DONE], two=[LIMIT])
             self.add("one"), self.add("two")
             self.ccx("q", "nod")
-            with mock.patch.object(nod, "_stands", before):
-                got = nod.ends(self.p, self.work, load_config(self.p), "otherwise", {"kind": "quota"}, once=once)
+            got = nod.ends(self.p, self.work, load_config(self.p), "otherwise", {"kind": "quota"}, once=once)
             self.assertEqual(got["next"], says)
 
     def test_while_dispatch_is_stopped_no_alarm_is_set(self):
@@ -440,6 +572,11 @@ class TheList(Alarmed):
         finally:
             os.chdir(here)
         self.assertEqual(list(self.lists()), [self.key])
+        with contextlib.suppress(OSError, NotImplementedError):     # Windows may not let an ordinary user make one
+            (link := self.work.parent / "link").symlink_to(self.work, target_is_directory=True)
+            self.assertEqual(listwake.key(link), self.key)
+        with mock.patch.object(os.path, "normcase", ntpath.normcase):
+            self.assertEqual(listwake.key(self.work), ntpath.normcase(gitpaths.canonical(self.work)))
         self.assertTrue(Path(self.lists()[self.key]["root"]).is_absolute())
         self.assertIn("goes on by itself at", self.ccx("q", "ls")[1])
         self.ccx("q", "nod", "--off")

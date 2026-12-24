@@ -329,7 +329,7 @@ def cut_at(run_dir: Path) -> float | None:
 
 def list_cut(p, key: str, e: dict) -> float | None:
     """As `_cut`, for a queue: nobody closes one that ended without its ccx."""
-    return e.get("cut") or _went_down(_mtime(waitlist.beat(p, key)), time.time())
+    return e.get("cut") or (None if e.get("at") else _went_down(_mtime(waitlist.beat(p, key)), time.time()))
 
 
 def list_gone(p, key: str, e: dict) -> bool:
@@ -443,7 +443,8 @@ def settle(p, drop=(), later=(), again: float | None = None) -> None:
             for key in drop:
                 part.pop(key, None)
             for one in later:
-                if e := part.get(one["key"]):
+                e = part.get(one["key"])
+                if e and one.get("seen", e) == e:       # as it was then: a person's own may be at work by now
                     e.update(at=again, quiet=True, cut=one["cut"])
         _set_anew(p, got)
 
@@ -474,7 +475,7 @@ def stumbled(p, again: float, only: list[str] | None = None) -> None:
                     del got["lists"][key]
                     continue
                 e.pop("new", None)
-                e.update(at=again, quiet=True, errors=e.get("errors", 0) + 1)
+                e.update(cut=list_cut(p, key, e), at=again, quiet=True, errors=e.get("errors", 0) + 1)
                 if e["errors"] >= TRIES:
                     del got["lists"][key]
         _set_anew(p, got)

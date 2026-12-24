@@ -3,7 +3,7 @@ is there while something is on the list, none otherwise. It only says where to l
 at it, or null while it works, "idle": tries in a row that got nowhere, "quiet": no reason to wake the computer, "cut": when
 it went down under this run, "new": the run that was started to go on with it, "errors": how often ccx itself failed at its
 time}}, "lists": {project folder: the same for a queue with the person's yes (ccx/listwake.py), with "wake": a later time to wake
-the computer for, "since": when it began to wait, "why": for what, "root": the folder as written, "args", "cwd" and "session": how its
+the computer for, "since": when it began to wait, "why": for what, "root": the path of the folder, "args", "cwd" and "session": how its
 `ccx q run` was started, "n": how often it went on by itself}, "set": the alarms as registered}. Whether one may go on is told from its own record, at that moment: nothing in
 this file makes ccx start something."""
 from __future__ import annotations
@@ -42,8 +42,10 @@ def read(p) -> dict:
     except (FileNotFoundError, ValueError):
         got = None
     got = got if isinstance(got, dict) and got.get("fmt") == FMT else {}
-    return {**got, **{k: {x: e for x, e in part.items() if isinstance(e, dict)} if isinstance(part := got.get(k), dict) else {}
-                      for k in KINDS}}
+    got = {**got, **{k: {x: e for x, e in part.items() if isinstance(e, dict)} if isinstance(part := got.get(k), dict) else {}
+                     for k in KINDS}}
+    got["lists"] = {k: e for k, e in got["lists"].items() if isinstance(e.get("root"), str)}
+    return got
 
 
 def _patiently(what, **more):
