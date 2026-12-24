@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import signal
 import site
 import subprocess
@@ -23,6 +22,7 @@ from pathlib import Path
 
 from . import agents, oslock
 from .config import ccx_argv
+from .gitpaths import remove_tree
 from .jsonfile import atomic_json
 from .ledger import look_record
 from .osproc import git_exe, group_flags, kill_tree
@@ -111,12 +111,15 @@ def look(p, cfg: dict, only: str = "due") -> dict[str, dict]:
             if only == "due" and not _due(old, program, now):
                 continue
             version = _version(agent)
-            if (only == "due" and old and old.get("result") == "ok" and old.get("version") == version
-                    and old.get("program") == program):
+            same = bool(old) and old.get("program") == program and (       # a version nobody could read is no other version
+                not version or not old.get("version") or old["version"] == version)
+            if only == "due" and same and version and old.get("result") == "ok" and (
+                    old.get("readonly") or not agents.stand_in(agent).runs_commands()):
                 row = {**old, "looked": now}                      # the same program, a day later
             else:
-                new = {**check(p, cfg, agent), "program": program, "version": version, "at": now, "looked": now, "found": now}
-                same = old and old.get("program") == program and old.get("version") == version
+                new = {**check(p, cfg, agent), "program": program, "version": version}
+                now = time.time()              # now, not when it began: a session that was told in between has not heard it
+                new |= {"at": now, "looked": now, "found": now}
                 row = _still_broken(old, new) if same and old.get("result") == "broken" else new
             out[agent] = row
             kept = agents.self_checks_kept(p)
@@ -168,6 +171,8 @@ def check(p, cfg: dict, agent: str) -> dict:
     row = _check(p, cfg, agent, tool)
     if row["result"] == "broken" and row["what"] != "readonly":
         again = _check(p, cfg, agent, tool)
+        if again["what"] == "readonly":
+            return again
         if (again["result"], again["what"]) != (row["result"], row["what"]):
             return again if again["result"] == "ok" else _row("unknown", said="two looks did not agree: " + row["said"])
     return row
@@ -243,7 +248,7 @@ def _run(p, cfg: dict, agent: str, tool, mode: str) -> dict:
 
 def _remove(box: Path) -> None:
     for _ in range(10):                             # Windows: a program that is just ending still holds its files
-        shutil.rmtree(box, ignore_errors=True)
+        remove_tree(box)
         if not box.exists():
             return
         time.sleep(0.2)

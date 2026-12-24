@@ -3,7 +3,9 @@ the path alone says it, so the worktree need not exist any more; for any other t
 from __future__ import annotations
 
 import os
+import shutil
 import stat
+import sys
 from pathlib import Path
 
 SIBLING_WORKTREE_DIR = ".ccx-worktrees"
@@ -17,6 +19,26 @@ def canonical(path: str | Path) -> Path:
     elif resolved.startswith("\\\\?\\"):
         resolved = resolved[4:]
     return Path(resolved)
+
+
+def remove_tree(d: Path) -> list[str]:
+    """shutil.rmtree that also removes read-only files (git keeps its objects read-only on Windows) and paths past
+    260 characters (removed through the Windows long-path prefix). Return paths and errors that persist after clearing
+    read-only flags."""
+    failures = []
+    if os.name == "nt" and not str(d).startswith("\\\\"):
+        d = Path("\\\\?\\" + str(canonical(d)))
+    def again(fn, path, _exc):
+        try:
+            os.chmod(path, stat.S_IWRITE)
+            fn(path)
+        except OSError as error:
+            failures.append(f"{path}: {error}")
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(d, onexc=again)
+    else:
+        shutil.rmtree(d, onerror=again)
+    return failures
 
 
 def worktree_repo(cwd: str | Path | None, *, root_only: bool = False) -> Path | None:
