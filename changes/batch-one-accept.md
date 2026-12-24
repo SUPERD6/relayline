@@ -7,4 +7,4 @@
   the verdict.
 - On the page, the first button of a run in its own worktree puts the change into the project (`ccx q accept`, in the
   background); "Looks right" beside it still only records the verdict. "Merge into the project" is now called "Accept into the project".
-- Each accept is written down in the run's `events.jsonl`: by whom, into which branch, from which commit, or why not.
+- Each accept that got as far as merging is written down in the run's `events.jsonl`: by whom, into which branch, from which commit, or why not.

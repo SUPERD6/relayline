@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import autonomy, ledger, plan_check, queue as wq
+from . import autonomy, ledger, notin, plan_check, queue as wq
 from .printed import _is_run_id
 from .verdicts import how_it_ended
 from .workspace import canonical, worktree_repo
@@ -18,14 +18,6 @@ TITLE_MAX = 80
 def runs_named(p, items: dict, ids) -> list[str]:
     """Which of the names given to `ccx q accept` are runs and not pieces of this queue."""
     return [str(x) for x in ids if wq.norm_id(x, items) not in items and _is_run_id(x) and (Path(p.runs) / str(x)).is_dir()]
-
-
-def earlier(recs: dict, run: str) -> set[str]:
-    """The runs that `run` went on from in the same work: a row made here speaks for all of them."""
-    out: set[str] = set()
-    while (rec := recs.get(run) or {}) and not rec.get("continued") and (run := rec.get("resumed_from")) and run not in out:
-        out.add(run)
-    return out
 
 
 def _asked(run_dir: Path) -> str:
@@ -65,19 +57,27 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
         return None, None, (
             f"it was given from {owner}, not from this project: `ccx q accept {run} --cwd \"{owner}\"` (不是这个项目的活)"
             if owner else f"ccx cannot tell which project it was given from ({wt}): merge its branch by hand")
-    items, label = q["items"], str(rec.get("label") or "")
-    if label.startswith("q:") and (items.get(label[2:]) or {}).get("worktree"):
-        return label[2:], None, None                       # a run of a piece: the queue knows which of its runs counts
+    items, label, chain = q["items"], str(rec.get("label") or ""), _own(p, rec, run)
+    if label.startswith("q:") and (it := items.get(label[2:])):       # the name alone proves nothing: the piece may have
+        i, now = it["id"], [x for x in (it.get("run"), it.get("latest_run")) if x]        # been done anew, or be another one
+        if any(x in chain or run in _own(p, ledger.look_record(Path(p.runs) / x / "run.json")[0] or {}, x) for x in now):
+            return i, None, None                           # the queue knows which of its runs counts
+        return None, None, (
+            f"it was given for a piece named {i}, and {i} here is not about it any more: that is "
+            f"{f'run {now[-1]}' if now else 'still to be done'} now. `ccx q accept {i}` is for that one; to have the change of "
+            f"this run, look at it (`ccx show {run}`) and merge its branch by hand (这是旧的一版，{i} 现在说的是另一次)")
     rc, here = autonomy._git(wt, "rev-parse", "--show-toplevel")
     here = canonical(here if rc == 0 and here else wt)
-    chain = _own(p, rec, run)
     same = [it for it in items.values() if it.get("worktree") and it.get("run") and canonical(it["worktree"]) == here]
     piece = next((it for i in chain for it in same if i in (it["run"], it.get("latest_run"))), None)
     if piece is None:                                      # an earlier run of the work a row is about
         piece = next((it for it in same if run in _own(p, ledger.look_record(
             Path(p.runs) / it["run"] / "run.json")[0] or {}, it["run"])), None)
-        if piece:
-            return piece["id"], None, None
+        recs = {i: ledger.look_record(Path(p.runs) / i / "run.json")[0] or {} for i in _own(
+            p, ledger.look_record(Path(p.runs) / piece["run"] / "run.json")[0] or {}, piece["run"])} if piece else {}
+        if piece and (piece.get("merged") or not piece.get("adopted")
+                      or notin.speaks(Path(p.runs), recs, piece["run"], run, True)):
+            return piece["id"], None, None                 # else the row goes back to this one
     piece = piece or next((it for i in chain for it in items.values() if it.get("adopted") and it.get("run") == i
                            and not it.get("worktree")), None)                        # left out before (queuerules.leave_out)
     if piece and piece.get("worktree") and (piece["run"] == run or not piece.get("adopted") and not piece.get("merged")):

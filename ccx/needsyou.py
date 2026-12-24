@@ -186,12 +186,14 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
         # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
         apart = None if str(rec.get("label") or "").startswith("q:") else notin.project_of(rec)
+        # done in part: accept takes it only after the person's own yes, so that one comes first
+        land = [accept_btn(rid, apart)] if apart and res["status"] == "done" else []
         return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
                 "reasons": True,
-                "buttons": [accept_btn(rid, apart) if apart else ok,
+                "buttons": [*(land or [ok]),
                             _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",
                                            "{note}"], "bad"),
-                            *([{**ok, "style": ""}] if apart else []), _btn("b_see_change", _diff_cmd(rec))]}
+                            *([{**ok, "style": ""}] if land else []), _btn("b_see_change", _diff_cmd(rec))]}
     return None
 
 
@@ -202,10 +204,11 @@ def _decided(rec: dict, row: dict | None) -> bool:
     return len(said) == 1
 
 
-def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
+def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list, runs: Path) -> set:
     """Run ids that a later run of the same work was accepted or rejected for: nobody waits on them any more
     (#1195). "The same work" and "later" are the workbench's rule (workbench_history.same_work), over the runs the
-    workbench would show; a run that rule cannot place keeps waiting. No git, no writes."""
+    workbench would show; a run that rule cannot place keeps waiting, and so does one judged right that a later one does
+    not speak for (notin.kept). No git, no writes."""
     from . import workbench_history
     from .workspace import worktree_repo
     # Resolving folders is what costs (this runs at every session start): do it only where the records' own links
@@ -245,7 +248,9 @@ def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
         if roots[cwd] and not is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}):
             observed[rid] = roots[cwd], rec
     _, groups = workbench_history.same_work(observed)
-    return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
+    return {rid for group, latest in groups for rid in group
+            if (not notin.kept(runs, recs, rid, group, latest) if notin.waits(runs / rid, recs[rid])
+                else rid != latest and latest in decided)}
 
 
 def git_stop(rec: dict) -> bool:
@@ -302,7 +307,7 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
         if _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs):
             open_.append(f.parent.name)
     check()
-    gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
+    gone = _moved_on(open_, recs, verdicts, scratch, p.runs) if open_ else set()
     n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
         rd._waiting = (key, n)

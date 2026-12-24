@@ -445,6 +445,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             q = queue.from_events(root, rd.records(queue.journal(root, rd.p), queue.read_event))
             held = not _writable(rd, root, q)
             items = queue.view(q, queue.failure_limit(cfg))["items"] if q["items"] else {}
+            items = {i: it for i, it in items.items() if not notin.set_aside(it)}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
@@ -472,7 +473,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     incomplete += 1
         visible[root] = rows
-    workbench_history.protect((e for rows in visible.values() for e in rows), observed)
+    workbench_history.protect((e for rows in visible.values() for e in rows), observed, rd.p.runs)
     for root, rows in visible.items():
         for e in rows:
             e.row["revision"] = _digest(e.row["revision"], e.row["status"], e.row.get("successor"),

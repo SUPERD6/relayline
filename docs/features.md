@@ -2202,12 +2202,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `ccx q accept <run id>` takes a run nobody queued (`ccx run --worktree`) into the project the same way, with the check the
   run was given: it gets a row in the project's queue (one per worktree) when it is really merged, and a look or a refusal
   leaves none. It is refused when it was given from another folder, when a run is still writing in its worktree, or when a
-  later one there has not been looked at. `ccx verify <run id> --ok 1` on such a run records that it is right and moves no
+  later one there has not been looked at or was judged wrong (one that changed nothing does not count). `ccx verify <run id> --ok 1` on such a run records that it is right and moves no
   file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
   until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
   the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
-  verdict stays. Runs of an older ccx are not brought up. Each try of `ccx q accept` is a line `accept` in the run's
-  `events.jsonl`: by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.
+  verdict stays. A later run takes its place in the lists only when it went on with that work and still counts; another
+  version of the task, in a copy of its own, does not. Runs of an older ccx are not brought up. Each time `ccx q accept` gets as far
+  as merging is a line `accept` in the run's `events.jsonl` (a look, or a refusal before that, leaves none): by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.
   After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
   no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A

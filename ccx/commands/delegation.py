@@ -1462,8 +1462,7 @@ def _cmd_verify(a) -> int:
         from ..verdicts import dismiss
         p = paths()
         said = dismiss(p, a.run_id, a.note)
-        if said.get("left_out"):
-            queuerules.leave_out(ledger.load_run(p, a.run_id))
+        queuerules.leave_out(ledger.load_run(p, a.run_id))
         _out(said)
         return 0
     if a.ok is None:

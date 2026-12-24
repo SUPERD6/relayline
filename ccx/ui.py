@@ -86,7 +86,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import adopt, agents, board, console, grants, keptgit, lead, leadview, ledger, personcheck, printed, quotaview
+from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
 from . import sessions, ui_grants, uiactions
 from . import queue as wq
 from .assessment import receipt_ok, review_shown
@@ -1192,7 +1192,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not open_ and last < since:
             continue
         in_queue |= {it["run"] for it in q["items"].values() if it.get("run")}
-        in_queue |= {x for it in q["items"].values() if it.get("adopted") for x in adopt.earlier(recs, it.get("run"))}
+        in_queue |= {x for it in q["items"].values() if it.get("adopted") for x in notin.earlier(recs, it.get("run"))
+                     if x not in recs or not notin.kept(p.runs, recs, x, (x, it["run"]), it["run"])}
         in_queue |= {rid for rid, r in shown.items() if str(r.get("label") or "").startswith("q:") and root_of(r) == root}
         pieces = _queue_pieces(rd, root, q, recs, verdicts, now)
         q_runs = [recs[it["run"]] for it in q["items"].values() if it.get("run") in recs]
@@ -1241,16 +1242,21 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         for head in heads:
             runs = sorted([rid for rid, h in chains.items() if h == head], key=lambda x: shown[x].get("ts") or 0)
             latest = shown[runs[-1]]
-            piece_run.update({x: latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
+            keeps = [x for x in runs[:-1] if notin.kept(p.runs, shown, x, runs, runs[-1])]
+            own = [x for x in runs if x not in keeps]
+            piece_run.update({x: x if x in keeps else latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
             title = (shown[head].get("label") if shown[head].get("label") and not str(shown[head]["label"]).startswith("q:")
                      else "") or _short(_brief_of(p.runs / head, rd)) or head
             pc = piece_of_run(rd, latest, verdicts.get(latest["run_id"]), now, title)
             pc["id"] = _sid(head)
-            pc["test"] = any(is_test(shown[x], scratch) for x in runs)
-            pc["usd"] = round(sum(_usd(shown[x]) for x in runs), 6)
-            pc.update(_usd_unknown(shown[x] for x in runs))
-            pc["rounds"] = len(runs)
+            pc["test"] = any(is_test(shown[x], scratch) for x in own)
+            pc["usd"] = round(sum(_usd(shown[x]) for x in own), 6)
+            pc.update(_usd_unknown(shown[x] for x in own))
+            pc["rounds"] = len(own)
             pieces.append(pc)
+            for x in keeps:                          # judged right and not in the project yet: it does not go with the later ones
+                pieces.append({**piece_of_run(rd, shown[x], verdicts.get(x), now, title), "id": _sid(x), "rounds": 1,
+                               "test": is_test(shown[x], scratch), "usd": round(_usd(shown[x]), 6), **_usd_unknown([shown[x]])})
             for x in runs:
                 hist += hist_of_run(shown[x], title)
                 last = max(last, float(shown[x].get("ts") or 0) + sum(a.get("seconds") or 0 for a in shown[x].get("attempts") or []))

@@ -3,10 +3,14 @@ The lists keep it, with the command that puts it into the project, `ccx q accept
 no git: a branch that the person merged by hand is recognised when the verdict is given or by that command."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from . import events
 from .gitpaths import worktree_repo
+
+# what undone.json says was not taken back
+UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")
 
 
 def project_of(rec: dict) -> Path | None:
@@ -26,6 +30,81 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     if not project or not Path(rec["cwd"]).is_dir() or not (run_dir / events.NAME).is_file():
         return None
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) else project
+
+
+def _undone(run_dir: Path) -> dict | None:
+    """What undone.json says; {} when it cannot be read, None when there is none."""
+    try:
+        done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return done if isinstance(done, dict) else {}
+
+
+def stands(run_dir: Path, rec: dict) -> bool:
+    """Did this run leave a change of its own in its files? Not when it changed nothing (stopped on a quota, say) or was
+    taken back whole; when its records cannot tell, it did."""
+    if rec.get("mode") != "write":
+        return False
+    if rec.get("state") == "running":
+        return True
+    if rec.get("no_changes") or rec.get("diffstat") == "no changes":
+        return False
+    done = _undone(run_dir)
+    return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
+
+
+def undo_group(run_dir: Path) -> str:
+    """`ccx undo` of a run takes back all the runs of its chain at once: the first of them (workspace.chain_snapshot)."""
+    try:
+        first = json.loads((run_dir / "undo.json").read_text(encoding="utf-8")).get("chain_from")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        first = None
+    return first if isinstance(first, str) else run_dir.name
+
+
+def taken_back(runs: Path, rec: dict, among) -> str | None:
+    """The run whose `ccx undo` took the change of this one back: itself, or one of `among` in the same chain."""
+    rid = rec["run_id"]
+    for i in (rid, *(x for x in among if x != rid)):
+        done = _undone(runs / i)
+        if done is None or i != rid and undo_group(runs / i) != undo_group(runs / rid):
+            continue
+        at, began = done.get("ts"), rec.get("ts")
+        if not isinstance(at, (int, float)) or not isinstance(began, (int, float)) or at > began:       # else before it began
+            return i
+    return None
+
+
+def earlier(recs: dict, run: str) -> set[str]:
+    """The runs that `run` went on from in the same work: a row made here speaks for all of them."""
+    out: set[str] = set()
+    while (rec := recs.get(run) or {}) and not rec.get("continued") and (run := rec.get("resumed_from")) and run not in out:
+        out.add(run)
+    return out
+
+
+def speaks(runs: Path, recs: dict, later: str, rid: str, latest: bool) -> bool:
+    """Do the lists show `later` in the place of `rid`, whose work it went on with? Judged right, or the latest and still to
+    be looked at. One that was judged wrong, was taken back or changed nothing leaves `rid` as good as it was."""
+    said = recs[later].get("verdict") or {}
+    sure = type(said.get("ok")) is bool and not said.get("soft")
+    return (rid in earlier(recs, later) and stands(runs / later, recs[later]) and _undone(runs / later) is None
+            and (said["ok"] if sure else latest))
+
+
+def kept(runs: Path, recs: dict[str, dict], rid: str, group, latest: str | None) -> bool:
+    """Of several runs of one work (`group`) the lists show the latest. Does `rid` stay as well: judged right, not in the
+    project yet, and no later run speaks for it? Another version, in a copy of its own, never does."""
+    return bool(waits(runs / rid, recs[rid]) and not taken_back(runs, recs[rid], group)
+                and not any(speaks(runs, recs, i, rid, i == latest) for i in group if i != rid))
+
+
+def set_aside(it: dict) -> bool:
+    """A row made for a run that `ccx verify RUN --dismiss` took out again: it is about nothing any more."""
+    return bool(it.get("adopted") and not it.get("worktree") and not it.get("merged"))
 
 
 def tried(run_dir: Path, who: str, data: dict) -> str | None:

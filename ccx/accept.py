@@ -144,7 +144,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return None  # explicitly named unverified piece, already in the project
     if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
         return f"its worktree is gone ({it['worktree']})" + ("" if cut_off else (
-            f"; when its work is in the project (merged by hand, or you did it yourself): `ccx q done {it['id']} --ok 1`"))
+            f"; when its work is in the project (merged by hand, or you did it yourself): `{_by_hand_said(it)}`"))
     if later := _later_run(p, it, rec):
         return later
     branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
@@ -169,7 +169,7 @@ def _later_run(p, it: dict, rec: dict) -> str | None:
     """Why landing the worktree would take in more than the person looked at: a run is at work there, or, for a run
     named by itself (ccx/adopt.py), a later one nobody said yes to changed it since."""
     wt = Path(it["worktree"])
-    if busy := folderhold.at_work(p, wt, doubts=False):
+    if busy := folderhold.at_work(p, wt, doubts=False, unread=bool(it.get("adopted"))):
         return busy
     if not it.get("adopted"):
         return None
@@ -177,12 +177,29 @@ def _later_run(p, it: dict, rec: dict) -> str | None:
     runs = _runs_in(p, wt, chain)
     if runs is None:
         return "ccx cannot read the record of every run here, so one of them may have changed this worktree since"
+    if undone := notin.taken_back(Path(p.runs), rec, runs):
+        return ("its work was taken back" + (f" together with run {undone}, which went on from it" if undone != it["run"]
+                else "") + " (`ccx undo`): what is left in its worktree is not what you looked at (已经撤回了)")
     for run in runs[len(chain):]:
-        said = (_rec(p, run) or {}).get("verdict") or {}
-        if run > it["run"] and (said.get("ok") is not True or said.get("soft")):
+        later = _rec(p, run) or {}
+        said = later.get("verdict") or {}
+        if run <= it["run"] or not notin.stands(Path(p.runs) / run, later):
+            continue
+        if said.get("ok") is False and not said.get("soft"):
+            apart = notin.undo_group(Path(p.runs) / run) != notin.undo_group(Path(p.runs) / it["run"])
+            return (f"run {run} worked in the same worktree after it and you judged it wrong: " + (
+                f"take that one back (`ccx undo {run} --apply`), then accept this one" if apart else
+                f"have it put right (`ccx resume {run} --brief-file FILE`) and accept the run that does it; `ccx undo` would "
+                "take back the work of both") + " (同一个副本里后来又做过一次，判过不对)")
+        if said.get("ok") is not True or said.get("soft"):
             return (f"run {run} worked in the same worktree after it and you have not said that it is right: look at that one, "
                     f"then `ccx q accept {run}` (同一个副本里后来又做过一次，还没看过)")
     return None
+
+
+def _by_hand_said(it: dict) -> str:
+    """The command that says a piece merged by hand is in: a row made for a run is known to the person by the run's id."""
+    return f"ccx verify {it['run']} --ok 1" if it.get("adopted") else f"ccx q done {it['id']} --ok 1"
 
 
 def piece_branch(p, it: dict) -> tuple[str | None, str | None]:
@@ -205,7 +222,7 @@ def off_branch(p, it: dict, why: str | None) -> str:
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
     back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
-    return f"{why}: {back}merge it by hand and `ccx q done {it['id']} --ok 1`; look first that its commits add no file with keys"
+    return f"{why}: {back}merge it by hand and `{_by_hand_said(it)}`; look first that its commits add no file with keys"
 
 
 def _meet(root: Path, a: str, b: str) -> set[str] | None:
@@ -342,7 +359,7 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
     def by_hand() -> str:
         return (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
-                f"`ccx q done {it['id']} --ok 1`")
+                f"`{_by_hand_said(it)}`")
 
     keys = autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)
     other = _piece_before(p, root, chain, tip, landing=bool(sha))
@@ -350,7 +367,7 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
         return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
                 f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}" + (f". Also, {keys[0]}" if keys else ""))
     if keys:
-        return f"{'. '.join(keys)}. After that, `ccx q done {it['id']} --ok 1`"
+        return f"{'. '.join(keys)}. After that, `{_by_hand_said(it)}`"
     meet = _meet(root, tip, own)
     if meet == set() or (start and meet and meet == _meet(root, tip, start)):
         return None                             # nothing in common: `git merge` refuses that by itself
@@ -418,10 +435,12 @@ def landed_head(root: Path, it: dict) -> str | None:
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
-def merged_by_hand(p, root: Path, it: dict) -> str | None:
+def merged_by_hand(p, root: Path, it: dict, *, said: bool = False) -> str | None:
     """A run nobody queued whose work the person merged themselves: written down, so that no list asks for it again.
+    `said`: `ccx q done` took the person's word for it, also where git cannot show it (a squash).
     -> the commit it was found in."""
-    if (p.runs / it["run"] / "merge.json").exists() or not (head := landed_head(root, it)):
+    head = None if (p.runs / it["run"] / "merge.json").exists() else landed_head(root, it)
+    if not head and (not said or (p.runs / it["run"] / "merge.json").exists()):
         return None
     into = autonomy._confirmed(root)[0]                # no `head` in merge.json: that is a merge commit ccx made
     autonomy.keep_merge(p, it["run"], {"ts": time.time(), "result": "by_hand", "into": into, "at": head})
@@ -638,8 +657,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         pieces, lines, not_these = adopt.look(p, root, _top(root), q, runs)
         if lines and not dry_run:             # their rows are written only when nothing stands in the way of landing them
             seen, _ = _accept(p, cfg, root, ids, False, check, True, into_protected, None)
-            ready = [r for r in lines if pieces[r] in {s["id"] for s in seen.get("plan", [])}]
-            named = {r: {**x, "id": r} for r, i in pieces.items() for x in seen.get("refused", []) if x["id"] == i}
+            ready = [r for r in lines if r in {s["id"] for s in seen.get("plan", [])}]
+            named = {x["id"]: x for x in seen.get("refused", [])}
             not_these += [named[r] for r in lines if r not in ready and r in named]
             pieces = {r: i for r, i in pieces.items() if r not in lines}
             if ready:
@@ -728,8 +747,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             w = _writer_here(p, q, root)
             if w:
                 stop = f"{w} is writing in the project folder right now: accept after it has finished"
-            elif merging:                            # and a run nobody queued
-                stop = folderhold.at_work(p, root, doubts=False)
+            elif merging:                            # and a run nobody queued. A record that cannot be read stops only
+                own = any(items[i].get("adopted") for i in order)        # such a run, not the pieces beside it
+                stop = folderhold.at_work(p, root, doubts=False, unread=own)
     if stop:
         out["refused"] += [{"id": i, "why": stop} for i in order]
         order = []
@@ -775,9 +795,12 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             order, plan = [], []
     if dry_run:
         out.pop("accepted")
+        name = {pieces[r]: r for r in lines} if runs else {}         # no row is written yet: only the run's id says which
         out["plan"] = [{k: v for k, v in s.items() if k not in ("check_origin", "check_spec")} for s in plan]
+        for x in (*out["plan"], *out["refused"]):
+            x["id"] = name.get(x["id"], x["id"])
         if order:
-            out["next"] = "ccx q accept " + " ".join(order)
+            out["next"] = "ccx q accept " + " ".join(name.get(i, i) for i in order)
         return _tidy(out), (2 if out["refused"] else 0)
     timeout = int(cfg["defaults"].get("check_timeout_sec", 900))
     not_landed: set[str] = set()

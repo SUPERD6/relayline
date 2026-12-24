@@ -181,11 +181,22 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
                        "you merged it yourself")
         out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
     out.update(wq.settle(root))
+    _in_by_hand(root, ids)
     if keys := _keys_left(root, ids):
         out["left_out"] = keys
     from .ability import after_verdict
     after_verdict(paths())
     return out
+
+
+def _in_by_hand(root: Path, ids: list[str]) -> None:
+    """The rows `ccx q accept` made for a run (ccx/adopt.py) that this yes settles: written down on the run too, or its
+    own lists go on asking for it."""
+    from .accept import merged_by_hand
+    items = wq.load(root)["items"]
+    for it in (items[i] for i in ids if i in items):
+        if it.get("adopted") and it.get("verdict") is True and it.get("worktree") and not wq.awaiting_merge(it):
+            merged_by_hand(paths(), root, it, said=True)
 
 
 def _keys_left(root: Path, ids: list[str]) -> dict:
@@ -237,7 +248,7 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
 def leave_out(record: dict) -> None:
     """The change of this run is not put into the project after all: the row an accept made for it waits for nothing."""
     for root, i in _verdict_queues(record):
-        wq.put(root, lambda q, i=i: [{"ev": "update", "id": i, "worktree": None, "verified_run": None}]
+        wq.put(root, lambda q, i=i: [{"ev": "update", "id": i, "status": "done", "worktree": None, "verified_run": None}]
                if q["items"].get(i, {}).get("adopted") and not q["items"][i].get("merged") else [])
 
 

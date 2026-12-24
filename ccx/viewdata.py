@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from . import agents, board, printed, projects, sessions
 from .assessment import task_program
 from .gitpaths import _group, worktree_repo
+from .notin import UNDO_LISTS
 from .project import _HEAD, _order
 from .runroot import project_root
 from .usage import _ts
@@ -35,7 +36,6 @@ CONV_MSGS_MAX = 80            # the latest messages of one thread
 CONV_MSG_CHARS = 6000         # one message's text on the page; longer is cut there and marked (the board keeps it)
 CONV_FIELD = 120              # from / to / via / thread names as shown (a thread's exact name goes as `key`)
 HANDOFFS_MAX = 50
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")    # what undone.json says was not taken back
 UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 RUN_EVENTS_MAX = 1200
 DEMO_MARK = "ccx-demo.json"    # in the hub of `ccx ui --demo`: its data is made up (ccx/demo.py)

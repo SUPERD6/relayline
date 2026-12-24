@@ -38,7 +38,7 @@ class Project(Home):
 
     def accept(self, *args, code=0):
         r = self.ccx("q", "accept", *args)
-        assert r.returncode == code, r.stdout + r.stderr
+        assert code is None or r.returncode == code, r.stdout + r.stderr
         return json.loads(r.stdout)
 
     def state(self):
