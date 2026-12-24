@@ -144,6 +144,7 @@ class Outcome:
     usage_unsaid: bool = False   # it worked and never said what it used: its cost is unknown, however it ended
     exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
     slept_s: int = 0             # how long the computer slept meanwhile (ccx/awake.py): not in its time limit
+    tree_job: str = ""          # Windows: why a stop may have missed a program it started (runners._AgentJob); "" = none
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):

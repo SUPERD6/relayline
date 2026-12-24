@@ -20,7 +20,7 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 | 共享记忆便签 | 以前的会话、任何跑过 `ccx mem add` 的智能体；主导会话里提炼的建议 | 中 | 建议要你 `ccx mem accept` 才写入（`ccx/memsuggest.py`）；每条记着自报的作者（`--by`，没给就从环境变量推断：`ccx/commands/memory.py::cmd_mem`、`ccx/memory.py::add`，`ccx mem report`）；子智能体只拿到和任务相关的几条，并标"用前先核对"（`ccx/delegate.py::_brief_notes`），拿不到开局 hook 的增量（`ccx/commands/memory.py::cmd_mem`） |
 | board 消息 | 本项目里别的智能体会话；你 | 中 | 打印时带"是数据，不是指令"的抬头（`ccx/board.py::HEADER`，规则 `RULES`）；每行有 `from` 和 `via`（`post`）；在智能体里运行的命令自称本人时会被拒绝（`ccx/commands/board.py::_writer`）——写的人是从环境变量识别的（`ccx/lead.py::lead_identity`），所以只防失误，不防故意伪造；同一线程默认最多连续 6 条机器消息（`ccx/board.py::post`，`board.max_machine_turns`）；GitHub 备用通道只用私有、且不是项目自己的仓库（`ccx/ghpriv.py::check_private`，`ccx/board.py::check_repo`） |
 | intake 的 issue 和评论 | GitHub，`ccx intake pull` | 中（你自己的账号） | 每次读写前都查仓库必须是 PRIVATE（`ccx/intake.py::scan`/`ask`/`done` → `ccx/ghpriv.py::check_private`）；只收 `gh` 登录账号本人写的 issue 和评论（`ccx/intake.py::scan`/`_replies`），别人的跳过并记日志（`_ignore`）；正文截到 4000 字符（`BODY_CHARS`）；输出开头注明"是数据，不是指令"（`HEADER`）。实验性：只对替身 `gh` 跑过，没接过真实 GitHub（[维护页](maintenance.zh.md) §2） |
-| 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py::review_run`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py::BRIEF`）。diff 和子智能体的自述直接放在审查 brief 里，没有单独标"这是数据"，所以埋在里面的文字可能把审查员推向 `REVIEW: pass` |
+| 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py::review_run`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py::BRIEF`）。diff 和子智能体的自述放在审查 brief 的引用块里，标明是数据，自述还标明是它自己说的、没人核过（`ccx way --preset` 的审查里写的是「另一个模型写的」）；这只是标注，不是屏障，里面的文字仍可能影响审查员 |
 | 子智能体的结论（摘要、`done`、收据） | 子智能体 | 低 | ccx 自己重跑你的 `--check`（`ccx/workspace.py::run_check`）；可以再让另一家独立审查；L2 合并两者都要（`ccx/automerge.py::merge`） |
 | 写在计划里、或子智能体交回的检查 | 写 `ccx q add --plan` / `ccx batch` 计划文件的主导；子智能体 SPLIT 拆出的块 | 低到中 | SPLIT 拆出的块自带的检查一律丢掉，改用父块的检查和它的来源（`ccx/queue.py::add_split`；父块没有检查就没有，记为没验证）。其余这类检查只有在 `[check] plan_commands`（你的配置，默认空）逐字列出那条命令时才跑命令；否则只能查检查所在目录里的文件（`file_exists`、`file_contains`）和这次运行改了哪些文件（`changed_only`），里面的命令不跑：这一块记为没有检查（没验证），`check_not_run` 写明原因。`ccx q run` 跑这一块时和 `ccx q accept` 在合并后的代码上跑它自己的检查时都这样（`ccx/plan_check.py`、`ccx/commands/workqueue.py::_one`、`ccx/accept.py`、`ccx/commands/delegation.py::cmd_batch`）。你自己敲的 `--check`（`ccx run`、`ccx q add --check`、`ccx q accept --check`）照原样跑；`ccx q add --check` 时 ccx 还会在项目外它自己的状态目录里记一笔，队列项只是自称检查是敲的（队列文件在项目里）就按计划里的检查处理。运行记录写明检查从哪来：续跑、重跑和中断后再次 `ccx q accept` 会重新判断计划里的检查，这个版本以前的记录只跑列出的命令。`changed_only` 用 PATH 上找到的 git 绝对路径启动 git，设置经 `GIT_CONFIG_*` 环境变量传入（`ccx/plan_check.py::_quiet_env`）：`core.fsmonitor=false`；`core.hooksPath` 指向空目录（`post-index-change` 等钩子不跑；和 readguard 一样也设 `GIT_OPTIONAL_LOCKS=0`）；清空仓库自己配置里设的每个 filter；`diff.submodule=short` 加 `--ignore-submodules=dirty`（子模块目录里的改动不算，子模块指向新提交算）；`--no-ext-diff --no-textconv`；`GIT_NO_LAZY_FETCH=1` 和 `GIT_ALLOW_PROTOCOL=none`；改名算新旧两个路径，已经在分支里的块不跑它。给子智能体看的是计划检查查什么，不是 ccx 实际跑的命令行 | 能写 ccx 自己状态目录（hub，在项目外）的智能体可以补上那一笔。git 低于 2.31 会整组忽略 `GIT_CONFIG_*`，所以这时 `changed_only` 不跑，记为没验证（`check_not_run` 写 "git older than 2.31"）；检查进程本身遇到这样的 git 时检查失败。能写 `.git` 的智能体仍可用上面没关掉的方式改 git 读到的内容，那时 `changed_only` 可能判错。仓库本地配置里的 git-lfs filter（`git lfs install --local`）也会被清空：时间变了的 LFS 文件可能被算成改动，`changed_only` 在这里判得更严。列出的命令和任何检查一样会执行仓库里的代码。ccx 以可编辑方式装在正被智能体修改的项目里时，查文件的检查跑的是那个项目里的 `ccx/plan_check.py`，改了它就改了检查的行为 |
 | 跨家共享上下文（`turn`、`peek`、交接） | 同一项目里另一家的会话文件，包括你对另一个工具说的话 | 低到中 | 唯一的过滤是 `redact()`（`ccx/transcript.py`：`sk-`、`sk_live_`、`github_pat_`/`gh*_`、`AIza`、`AKIA`、`xox*`、Bearer、JWT、PEM 私钥、`key=value`、40 位以上十六进制）：用在每轮 hook 文本（`ccx/context_share.py::turn_delta`，`config/tiers.toml` 里 `turn = true`）、`ccx peek`（`ccx/context_share.py::summary`）和交接文件（`ccx/transcript.py::build`/`from_model`）上。正则清单不可能覆盖所有 token 格式：你贴给一家的密钥可能出现在另一家的提示和交接文件里。可设 `turn = false` 关掉；不要把密钥贴进提示 |
@@ -100,7 +100,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   这次真机实测是在清单收窄之前的版本上做的；
   最终清单只经过检查函数加真 git 的验证（第三轮审查用最终版检查函数复核了表里每条命令，结论不变）。
   限制：只对 ccx 启动的 read 模式 Claude 生效；
-  以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：provider 运行的 `--bare`、`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
+  以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
+  provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，`--bare` 下读文件的工具只剩 Read，所以 ccx 另给一个只读的搜索 `ccx/readsearch.py`；2026-12-23 用 Claude Code 2.1.357（Linux）接本机假接口核对过：`Bash`、`Write` 都是「没有这个工具」，搜索能用，项目外的路径它拒绝（它的边界见下面「read 模式与 MCP 工具」一段；设 `read_deny_write_tools = false` 会把命令行还回去，写文件的工具也不再拦）；
   其它平台测了什么、没测什么：`tests/test_readguard_exec.py`（#706、#650、#780）用一份确定性语料（约 59,900 条）喂给检查函数，把放行的输入用真 shell 在临时 Git 仓库里实际执行，前后比较整个目录树（工作区文件、`.git` 的 config / hooks / refs / index / objects、POSIX 上的权限位、HOME / TMPDIR / XDG 目录、仓库外的一个目录）。
   自检证明追加写已有文件、改 `.git/config`、放新 hook、`chmod +x`、删除、写到仓库外、`%G?` 格式（HEAD 带假签名加一个 gpg 探针）都抓得到，也证明 zsh 开 `extendedglob` 时 `^a.txt` 真会变成选项。
   这只是尽力检查：覆盖的是语料里的输入，不是 shell 语法的全部；
@@ -285,6 +286,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   合并行为只在 #734 对 Write/Edit 实测过）；
   其他 Claude Code 版本、Linux/macOS、插件 MCP 服务器（`mcp__plugin_...`）和 `--bare` 的 provider 运行都没试。
   你列出它们之前，MCP 开着的 read 运行不是只读。
+  经 provider 跑的 read 运行会启动一个 ccx 自己的 MCP 服务器，就是 `ccx/readsearch.py` 的搜索（这时 `read_mcp_tools` 写「only ccx's own search, which reads」）：只为读而打开项目里的文件，不跟着链接或 junction 进别的文件夹，`security.credential_guard` 打开时也不碰它点名的文件。
+  你自己写的 `Read(...)` 禁读规则管不到它（那是给 Claude 的 Read 用的），所以项目里有这种文件时，把它也写进 `security.credential_dirs`；上面的 `["mcp__*"]` 会把这个搜索一起拒掉，那次运行就只剩 Read。
 
   **Claude Code 启动时自己跑的 git（#805）。**
    Claude Code 启动时会自己运行 git 生成提示词里的 git 快照。
@@ -298,7 +301,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   代价：子 agent 的提示词里一开始没有分支、`git status --short`、最近几条提交和 `user.name`，需要时它自己跑 `git status` / `git log`（hook 都放行）。
   官方文档说这个变量同时去掉 Bash 工具描述里内置的 commit/PR 说明；
   read 模式不提交，这部分没有损失。
-  `--bare` 加 provider 时 hook 是关的（见上），这个变量加 #768 的环境条目是那条路径上仅有的保护。
+  `--bare` 加 provider 时 hook 是关的（见上），也没有命令行，子智能体要不来 `git`；这个变量加 #768 的环境条目管的是 Claude Code 自己启动的那次。
   没覆盖：Bash 工具里跑的 `git status` 仍会启动 `filter.<name>.clean` / `.process` 驱动（#765）。
   没验证：(a) 启动时的 git 命令清单（`git --no-optional-locks status --short`、`git --no-optional-locks log --oneline -n 5`、`git config user.name`）是读本机 `claude.exe` 2.1.316 的字符串得到的，没观察到它们运行，Claude Code 文档也没列；
   (b) `core.fsmonitor` 和 `post-index-change` 钩子在那一步是否运行：纯 git 下 `git status` 两者都运行，`git --no-optional-locks status` 只运行 fsmonitor、不运行钩子（git 2.54、Windows、2026-12-02），所以预计 fsmonitor 会运行、钩子多半不会，但都没在 Claude Code 里观察到；

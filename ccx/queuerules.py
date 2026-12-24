@@ -262,7 +262,7 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
     if (others[new].get("verdict") or {}).get("ok") is False:
         return {"why": f"{why}; you judged it wrong",
                 "next": f"the verdict on {rid} is written; {item_id} stays rejected. To go on from {rid}: "
-                        f'ccx resume {rid} "what is still to do", then judge that run'}
+                        f'ccx resume {rid} --brief-file FILE (what is still to do), then judge that run'}
     return {"why": why,
             "next": f"the verdict on {rid} is written; {item_id} stays rejected until you look at {new}: "
                     f"ccx verify {new} --ok 1 if it is right"}

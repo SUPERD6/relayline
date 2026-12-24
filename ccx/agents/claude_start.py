@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from pathlib import Path
 
 
 def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool: bool = False) -> list[str]:
@@ -68,15 +69,34 @@ def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
     """Add tools to the one `--disallowed-tools` value in perm (also written `--disallowedTools`, or `--flag=value`),
     or add the flag; tools already listed are not repeated. Never a second flag: how the CLI treats a repeated flag is
     unverified (#650)."""
-    hit = _flag_at(perm, _DISALLOWED_FLAGS)
+    _add_tools(perm, _DISALLOWED_FLAGS, tools)
+
+
+def _add_tools(perm: list[str], flags: tuple[str, ...], tools: tuple[str, ...]) -> None:
+    hit = _flag_at(perm, flags)
     if hit is None:
-        perm += ["--disallowed-tools", " ".join(tools)]
+        perm += [flags[0], " ".join(tools)]
         return
     i, flag, joined = hit
     value = perm[i][len(flag) + 1:] if joined else perm[i]
     have = set(re.split(r"[\s,]+", value))     # entries may hold spaces inside (...): only whole names are compared
     value = " ".join([value, *(t for t in tools if t not in have)]).strip()
     perm[i] = f"{flag}={value}" if joined else value
+
+
+def no_shell(perm: list[str], run_dir: Path, cwd: Path) -> None:
+    """Take the shell from a read run that goes through a provider: its `--bare` start runs no hook, so nothing looks at
+    a command before it runs (read_guard_state). `Bash` on the deny list also outranks an allow rule in the person's own
+    settings. `--bare` has no Grep or Glob either, so ccx's own search takes their place (ccx/readsearch.py)."""
+    from .. import readsearch
+    if hit := _flag_at(perm, ("--tools",)):
+        i, flag, joined = hit
+        value = perm[i][len(flag) + 1:] if joined else perm[i]
+        value = ",".join(t for t in re.split(r"[\s,]+", value) if t and t != "Bash")
+        perm[i] = f"{flag}={value}" if joined else value
+    add_disallowed(perm, ("Bash",))
+    _add_tools(perm, ("--allowed-tools", "--allowedTools"), tuple(readsearch.names()))
+    perm.append(f"--mcp-config={readsearch.write_config(run_dir, cwd)}")
 
 
 def named_write_tools(perm: list[str]) -> list[str]:

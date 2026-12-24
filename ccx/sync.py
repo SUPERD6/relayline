@@ -173,7 +173,7 @@ def claude_memory_block(p: Paths) -> str:
     other = "、".join(short_name(n) for n in names) or "其他工具"
     return (f"## 共享记忆与协作（ccx）\n@{p.memory_index.as_posix()}\n"
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
-            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by claude`\n"
+            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"用自己的话写一句\" --by claude`\n"
             + _delegate_line(names) + shared_line()
             + ("\n" + slim if slim else ""))
 
@@ -199,7 +199,7 @@ def lead_memory_block(p: Paths, agent: str) -> str:
     return ("## 共享记忆与协作（ccx，自动生成，勿手改；原件 "
             f"{p.memory_index.as_posix()}）\n"
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
-            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by {agent}`\n"
+            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"用自己的话写一句\" --by {agent}`\n"
             + delegate + shared_line() + now
             + ("\n" + slim if slim else "") + "\n\n" + _defang_block_markers(snap.strip(), "memory"))
 

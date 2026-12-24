@@ -404,12 +404,12 @@ def _unfinished_next(u: dict) -> str:
         return (f'unfinished: {where}; next q run retries when ready. Before taking over manually, '
                 f'park it with `ccx q done {u["id"]} --ok 0`')
     return (f'unfinished: {where}; look with `git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`, go on with '
-            f'`ccx resume {u.get("run") or "<run>"} "what is left"`, or if you do not need its changes: '
+            f'`ccx resume {u.get("run") or "<run>"} --brief-file FILE` (what is left), or if you do not need its changes: '
             f'`git worktree remove "{wt}"` (the branch stays)')
 
 
 def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
-    return (f'only part of it was done: go on with `ccx resume {run_id} "what is left"` or finish it yourself, then '
+    return (f'only part of it was done: go on with `ccx resume {run_id} --brief-file FILE` (what is left) or finish it yourself, then '
             f"`ccx q done {item_id} --ok 1`" + (f" and `ccx q accept {item_id}`" if worktree else ""))
 
 
