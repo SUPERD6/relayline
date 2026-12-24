@@ -22,6 +22,7 @@ class Client:
     read: Callable[[dict], list]      # that file's content -> [(folder or None, name, entry)]
     add: Callable[[str, dict], list]  # (name, entry) -> the arguments of its own command
     remove: Callable[[str], list]
+    replaces: bool = True             # its `add` writes over an entry of that name; False = it refuses, remove first
 
     def entries(self) -> list[tuple[Path | None, str, dict]]:
         """Every MCP entry in its settings. Raises ValueError when the file is there and cannot be read."""
@@ -60,10 +61,12 @@ def _agy_file() -> Path:
 
 CLAUDE = Client(
     per_project=True, file=_claude_file,        # `-s local`: this person's, for this folder; not in the repository
-    read=lambda d: [(Path(where), n, e) for where, one in _table(d, "projects").items() if isinstance(one, dict)
+    # the ones for every folder too (None): one of the same name there would be covered up by ccx's
+    read=lambda d: [(None, n, e) for n, e in _table(d, "mcpServers").items()] + [
+                    (Path(where), n, e) for where, one in _table(d, "projects").items() if isinstance(one, dict)
                     for n, e in _table(one, "mcpServers").items()],
     add=lambda name, e: ["mcp", "add-json", "-s", "local", name, json.dumps(e, ensure_ascii=False)],
-    remove=lambda name: ["mcp", "remove", "-s", "local", name])
+    remove=lambda name: ["mcp", "remove", "-s", "local", name], replaces=False)
 
 CODEX = Client(
     per_project=False, file=lambda: codex_home() / "config.toml",

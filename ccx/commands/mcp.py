@@ -45,10 +45,10 @@ def cmd_mcp(a) -> int:
                 print("nothing to remove")
             elif plan.actions and not a.apply:
                 print("\n(dry run: nothing changed. Add --apply to do it)")
-            elif plan.actions:
+            elif plan.actions and not plan.warnings:
                 print(f"\nDone. ccx's own records stay in {p.state}. Conversations that are open keep the tools until you "
                       "restart them.")
-            return 0
+            return 1 if a.apply and plan.warnings else 0
         plan = mc.add(p, project, a.only, jobs=a.jobs, checks=a.check, max_usd=a.max_usd, apply=a.apply)
         print(f"project: {project}")
         _tell(plan)

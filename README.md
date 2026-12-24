@@ -18,14 +18,15 @@ say "let Codex do this". There is a page to watch the work on (`ccx ui`), and yo
 
 **Out of quota, work goes on.** A job given out through ccx moves to the other AI, with the task and the files that are there already. Two limits:
 
-- **The conversation you have open yourself does not move.** Open the other tool in the same folder and say "continue"; ccx tells it what was going on.
+- **The conversation you have open yourself does not move.** Open the other tool in the same folder and say "continue". Between Claude Code and
+  Codex, ccx tells it at the start where the first one stopped (experimental; needs the hooks that `ccx setup` or `ccx sync --apply` adds, trusted once in Codex).
 - **With only two AI companies, the independent review waits.** The company that should read the change is the one without quota. ccx then
   says that there was no review, or marks one by the same company `not independent: counts as not reviewed`. Ask for a review when the quota is back.
 
 <p align="center"><img alt="Drawing of what ccx demo prints: you ask Claude Code to let Codex write a function with a test; Codex writes slug.py and stops, usage limit reached; ccx gives the job to Claude Code, which writes test_slug.py; ccx runs the check itself and it passes. Pretend AIs, the real ccx" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/takeover.svg" width="100%"></p>
 
 By default jobs move between Claude Code and Codex. Antigravity joins once you name a model for it in `tiers.toml`.
-**How far this is tested:** Claude Code took over at Antigravity's real quota limit once, before any file was written, and the two took over from each other in six small jobs we cut off on purpose, all on one Windows machine.
+**How far this is tested:** Claude Code took over at Antigravity's real quota limit once, before any file was written, and the two took over from each other in six small jobs we cut off on purpose, on Windows.
 Between Claude Code and Codex it has only run with pretend AIs, not at a real limit.
 
 ### When is it for you?

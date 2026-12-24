@@ -17,13 +17,13 @@
 
 **额度用完，活不断。** 通过 ccx 派出去的活，会带着任务和已经写好的文件，换另一家 AI 接着做。有两条限制：
 
-- **你自己开着的那个对话不会自动换。** 在同一个文件夹里打开另一家的工具，说「接着做」，ccx 会告诉它刚才做到哪。
+- **你自己开着的那个对话不会自动换。** 在同一个文件夹里打开另一家的工具，说「接着做」。在 Claude Code 和 Codex 之间，ccx 会在它开工时告诉它上一家停在哪（实验性；要先用 `ccx setup` 或 `ccx sync --apply` 装好钩子，Codex 里还要点一次信任）。
 - **只有两家 AI 时，独立审查要等。** 该来审的那家正好没额度。这时 ccx 会写明没有审，或者把同一家审的标成 `not independent: counts as not reviewed`（不算审过）。等额度回来，你再让它审。
 
 <p align="center"><img alt="ccx demo 打印内容的示意图：你让 Claude Code 把写一个函数和测试的活交给 Codex；Codex 写完 slug.py，额度用完停下；ccx 把活交给 Claude Code，它写完 test_slug.py；ccx 自己跑验收，通过。AI 是假的，ccx 是真的" src="docs/assets/takeover-zh.svg" width="100%"></p>
 
 默认在 Claude Code 和 Codex 之间换。Antigravity 要先在 `tiers.toml` 里填上型号才会加入。
-**试到什么程度：** Antigravity 真的撞上额度上限、由 Claude Code 接手，有过一次，当时还没开始写文件；我们故意掐断的六件小活里，这两家也都互相接上了，都在同一台 Windows 电脑上。
+**试到什么程度：** Antigravity 真的撞上额度上限、由 Claude Code 接手，有过一次，当时还没开始写文件；我们故意掐断的六件小活里，这两家也都互相接上了，都是在 Windows 上试的。
 Claude Code 和 Codex 之间，目前只用假的 AI 试过，还没在真的额度用完时试过。
 
 ### 什么时候该用？

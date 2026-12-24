@@ -30,7 +30,7 @@ You should see `ccx` and a number.
 If `pipx` is not found: `uv tool install relayline` does the same, or [a virtual environment](#install).
 If `ccx` is not found: run `pipx ensurepath` and open a new terminal.
 Step 7 and the first part of `ccx demo` need a version later than 0.8.2. Until it is out, get them with
-`pipx install git+https://github.com/SUPERD6/relayline`.
+`pipx install --force git+https://github.com/SUPERD6/relayline`. It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
 
 **2. Look what this machine needs.**
 
@@ -58,8 +58,14 @@ ccx sync
 ```
 
 You should see lines that begin with `[dry-run]`, each with the file it is about, and at the end `(dry run`: nothing is
-changed yet. These are links to the skills and a short block in the settings and instruction files of the AI tools you
-have, so that they know ccx. If a line names a file you want left alone, stop here: `ccx run` works without this.
+changed yet. What would change:
+
+- links to the ccx skills, and a short block in the settings and instruction files of the AI tools you have, so that they know ccx;
+- **MCP servers you have in Codex already.** ccx puts them on a list in its folder and adds them to Claude Code for all your projects, so that both tools have the same
+  ones. The values under `env`, where keys usually are, are not copied; the rest of an entry is. The list shows this as `import MCP servers from Codex` and `register registry servers missing from claude/codex`. To leave
+  your MCP servers as they are, add `--only skills,memory,hooks` to this command and to the one in step 5, and do not use `ccx setup` in a terminal for it.
+
+If a line names a file you want left alone, stop here: `ccx run` works without this.
 
 **5. After the person's yes, make those changes.**
 
@@ -67,8 +73,9 @@ have, so that they know ccx. If a line names a file you want left alone, stop he
 ccx sync --apply
 ```
 
-You should see the same lines without `[dry-run]`. A copy of each file that was there is kept beside it, with `.ccx-backup-` and
-the date in its name.
+You should see the same lines without `[dry-run]`; in place of the last one, a line for each MCP server that was added, or none. ccx keeps a copy of each
+file it writes itself beside it, with `.ccx-backup-` and the date in its name. MCP servers are added by the tools' own commands (`claude mcp add-json`,
+`codex mcp add`), without a copy.
 
 **6. Check it.**
 
@@ -105,7 +112,8 @@ You should see `works, 4 tools`. This is for one project; do it again in the nex
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
 ```
 
-You should see a few lines of JSON with `"ok": true` and the summary. It changes no file and uses a little of your Codex quota.
+With only Claude Code, say or write `claude` in place of `codex`. You should see a few lines of JSON with `"ok": true` and the summary. It changes no file and uses a
+little quota of the AI that does it.
 
 **Take it out again.**
 
@@ -116,8 +124,9 @@ pipx uninstall relayline
 ```
 
 The first line shows what would be removed, the second removes it from the settings of your AI tools, the MCP connections of
-all projects included. What stays: your own data in `~/.ccx-hub`, the setting `~/.ccx/config.toml`, the `.ccx-backup-` copies,
-and files that ccx had to create, now empty. Delete them yourself when you don't want them.
+all projects included. If it says `WARN` and that something is still in a file, run it again or remove that entry in the tool before the third line.
+What stays: your own data in `~/.ccx-hub`, the setting `~/.ccx/config.toml`, the `.ccx-backup-` copies, files that ccx had to create, now empty, and MCP servers of
+yours that step 5 gave to the other tool (`claude mcp remove -s user NAME` takes one out). Delete them yourself when you don't want them.
 
 ## Windows source ZIP stops partway through extraction
 

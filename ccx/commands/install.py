@@ -304,7 +304,7 @@ def cmd_uninstall(a) -> int:
         print("\nTo put it back: `ccx sync --apply` (hooks, memory, MCP), `ccx mcp add --apply` in each project you had "
               "connected, then `ccx skills install --replace --apply` "
               "(the ccx skills; your own copies restored above are backed up again), then `ccx doctor`.")
-    return 0
+    return 1 if a.apply and mcp.warnings else 0
 
 
 def cmd_doctor(a) -> int:

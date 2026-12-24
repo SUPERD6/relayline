@@ -28,13 +28,13 @@ ccx mcp add --apply    # 真的改，改完把每一份接入都启动一次，�
 | 命令 | 做什么 |
 |---|---|
 | `ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply` | 让 AI 也能派活。不写 `--jobs`，它只能看活、留话。想改已有的接入，换个选项再跑一次；没写到的选项保持原样 |
-| `ccx mcp add codex --apply` | 只接这一家（`claude`、`codex`、`antigravity`） |
+| `ccx mcp add --only codex --apply` | 只接这一家（`claude`、`codex`、`antigravity`） |
 | `ccx mcp status` | 再查一遍这个项目的接入能不能用 |
 | `ccx mcp remove --apply` | 拆掉。`ccx uninstall --apply` 会把所有项目的都拆掉 |
 
 - **一次只管一个项目。** 换一个项目要再做一次。Claude Code 只在这个文件夹里显示这些工具。Codex 和 Antigravity 所有文件夹共用一份清单，
   所以在哪儿开对话都看得见，名字里带着项目名；不过它们仍然只能管这一个项目。
-- **你自己写过的同名条目**它不动，`add` 会告诉你。
+- **你自己在那个工具的设置文件里写过的同名条目**它不动，`add` 会告诉你。
 - **等待。** Claude Code 一次最多等 10 分钟，另外两家 50 秒，因为它们的 `mcp add` 设不了更长的超时。想在那两家也等得久，用下面的 `config`。
 
 ### 手工接

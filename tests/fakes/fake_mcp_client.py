@@ -12,8 +12,9 @@ with open(Path(__file__).with_name("calls.jsonl"), "a", encoding="utf-8") as fh:
     fh.write(json.dumps([ME, *args]) + "\n")
 assert args.pop(0) == "mcp", "no model may be asked"
 verb, name = args.pop(0), None
-if (bad := Path(__file__).with_name("fail")).exists() and verb.startswith("add"):
-    bad.unlink()
+bad = Path(__file__).with_name("fail")            # one line for each call that fails: "add" or "remove", of any tool or "codex add"
+if bad.exists() and (left := bad.read_text().splitlines()) and left[0] in (verb.split("-")[0], f"{ME} {verb.split('-')[0]}"):
+    bad.write_text("\n".join(left[1:]))
     sys.exit("cannot write the settings")
 
 

@@ -99,23 +99,32 @@ def cmd_ui(a) -> int:
     return _serve(p, project, a.days, a)
 
 
-def _story() -> None:
-    """The short run `ccx demo` begins with (demo_story.py), in a process and a folder of its own."""
+def _story() -> bool:
+    """The short run `ccx demo` begins with (demo_story.py), in a process and a folder of its own. False: the person
+    ended it (Ctrl+C), so no page either."""
     import subprocess
     import tempfile
     from .. import demo
+    from ..osproc import group_flags, kill_tree
     from ..runners import which
     if not which("git"):
         print("ccx demo: no git here, so the short run of two pretend AIs is left out", file=sys.stderr, flush=True)
-        return
-    folder = tempfile.mkdtemp(prefix="ccx-story-")
+        return True
+    folder, play = tempfile.mkdtemp(prefix="ccx-story-"), None
     try:
         with subprocess.Popen([sys.executable, str(Path(__file__).parents[1] / "demo_story.py"), folder], text=True, encoding="utf-8",
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as play:
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **group_flags()) as play:
             for line in play.stdout:
                 print(line, end="", file=sys.stderr, flush=True)
         if play.returncode:
             print("ccx demo: the short run broke off here; the page follows", file=sys.stderr, flush=True)
+        return True
+    except KeyboardInterrupt:
+        print("\nccx demo: ended", file=sys.stderr, flush=True)
+        if play and play.poll() is None:
+            kill_tree(play.pid)
+            play.wait(10)
+        return False
     finally:
         demo.remove(Path(folder), owned=True)
 
@@ -124,8 +133,8 @@ def cmd_demo(a) -> int:
     """U6: build the demo (made-up data in the temporary folder), point this process at it, serve the page. The
     real hub and the tools' own folders are never read or written; nothing is started but the page's server."""
     from .. import demo
-    if not a.export and not getattr(a, "page_only", True):
-        _story()
+    if not a.export and not getattr(a, "page_only", True) and not _story():
+        return 0
     given = getattr(a, "dir", None)
     base = Path(given).resolve() if given else demo.new_base()
     try:

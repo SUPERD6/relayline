@@ -24,8 +24,10 @@ def play(folder, **env):
 
 
 def test_one_stops_half_way_the_other_finishes_and_the_check_passes(tmp_path):
-    r = play(tmp_path / "s", LC_ALL="en_US.UTF-8")
+    mine = {k: str(tmp_path / "mine" / k) for k in ("HOME", "USERPROFILE", "CCX_HUB", "CLAUDE_CONFIG_DIR", "CODEX_HOME")}
+    r = play(tmp_path / "s", LC_ALL="en_US.UTF-8", **mine)
     assert r.returncode == 0, r.stderr
+    assert not (tmp_path / "mine").exists()                              # nothing of the person's was made or changed
     said = [re.split(r"\s{2,}", x.strip(), maxsplit=1) for x in r.stdout.splitlines() if x.startswith("  ")]
     assert said == [
         ["you", "let Codex do this: Write slugify() in slug.py, with a test"],
@@ -64,3 +66,31 @@ def test_ccx_demo_plays_it_before_the_page_and_leaves_no_folder(how, plays, monk
     err = capsys.readouterr().err
     assert (demo_story.CHECK in err, "broke off" in err) == (plays, False)
     assert not list(tmp_path.glob("ccx-story-*"))
+
+
+def test_ctrl_c_ends_it_without_a_page_or_a_traceback(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(ui, "_serve", lambda *a: pytest.fail("no page after Ctrl+C"))
+    real = subprocess.Popen
+
+    def pressed(argv, **kw):
+        play = real([sys.executable, "-c", "import time; print('a', flush=True); time.sleep(60)"], **kw)
+
+        def lines():
+            yield "a\n"
+            raise KeyboardInterrupt
+        started.append(play)
+        play.stdout.close()
+        play.stdout = lines()
+        return play
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", pressed)
+    assert ui.cmd_demo(SimpleNamespace(export=None, page_only=False, dir=None)) == 0
+    assert "ccx demo: ended" in capsys.readouterr().err and started[0].poll() is not None
+    assert not list(tmp_path.glob("ccx-*"))
+
+
+def test_without_git_only_the_page_comes(monkeypatch, capsys):
+    from ccx import runners
+    monkeypatch.setattr(runners, "which", lambda name: None)
+    assert ui._story() and "no git here" in capsys.readouterr().err

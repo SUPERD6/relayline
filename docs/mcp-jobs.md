@@ -28,13 +28,13 @@ one `works, 2 tools (ccx_note, ccx_show)` or what is wrong. No model is asked. O
 | Command | What it does |
 |---|---|
 | `ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply` | lets the AI give out jobs as well. Without `--jobs` it can only look and leave notes. Run it again with other options to change a connection; what you don't name stays |
-| `ccx mcp add codex --apply` | only that tool (`claude`, `codex`, `antigravity`) |
+| `ccx mcp add --only codex --apply` | only that tool (`claude`, `codex`, `antigravity`) |
 | `ccx mcp status` | looks again whether each connection of this project works |
 | `ccx mcp remove --apply` | takes them out again. `ccx uninstall --apply` does it for all projects |
 
 - **One project at a time.** Do it again in the next project. In Claude Code the tools show in this folder only. Codex and
   Antigravity keep one list for all folders, so there every conversation sees them, under a name with the project in it; they still work on this project only.
-- **An entry you wrote yourself** under the same name is left alone, and `add` says so.
+- **An entry you wrote yourself** under the same name in that tool's own settings file is left alone, and `add` says so.
 - **Waiting.** For Claude Code one look may wait up to 10 minutes, for the other two 50 seconds, because their longer limit is not something their
   `mcp add` can set. To have it there, use `config` below.
 

@@ -710,7 +710,9 @@ def _run_mcp(argv: list[str], label: str, cwd: Path | None = None) -> None:
     try:
         argv = direct_argv(argv)    # JSON/env text as arguments: never through a .cmd shim (#685)
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", cwd=cwd)
+                           errors="replace", cwd=cwd, timeout=120)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"`{label}` did not end within 120 seconds") from e
     except ValueError as e:
         raise RuntimeError(f"`{label}` not run: {e}") from e
     except OSError as e:

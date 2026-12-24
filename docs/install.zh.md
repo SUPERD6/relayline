@@ -27,7 +27,8 @@ ccx --version
 应该看到 `ccx` 和一个版本号。
 提示找不到 `pipx`：用 `uv tool install relayline` 也一样，或者用[虚拟环境](#安装)。
 提示找不到 `ccx`：运行 `pipx ensurepath`，再开一个新终端。
-第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install git+https://github.com/SUPERD6/relayline` 装。
+第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install --force git+https://github.com/SUPERD6/relayline` 装。
+它显示的版本号也是 0.8.2；敲 `ccx mcp -h` 能看到帮助，就是装对了。
 
 **2. 看这台电脑还差哪几步。**
 
@@ -54,7 +55,14 @@ ccx sync
 ```
 
 应该看到一行行以 `[dry-run]` 开头的字，每行写着是哪个文件，最后有 `(dry run`：这时什么都没改。
-要改的是技能的链接，和你装了的 AI 工具的设置、说明文件里的一小段，让它们知道有 ccx。里面有你不想让它碰的文件，就停在这里：不做这一步，`ccx run` 照样能用。
+会改的有两样：
+
+- ccx 技能的链接，和你装了的 AI 工具的设置、说明文件里的一小段，让它们知道有 ccx；
+- **你在 Codex 里已经配好的 MCP 服务器。** ccx 会把它们记进自己文件夹里的一份清单，再加到 Claude Code 里，对你的所有项目都生效，这样两家用的是同一批。`env` 里的值（密钥一般写在那里）不会抄过去，条目的其余部分会。
+  清单里对应的是 `import MCP servers from Codex` 和 `register registry servers missing from claude/codex` 这两行。不想动你的 MCP 服务器，就在这条命令和第 5 步的命令后面都加上
+  `--only skills,memory,hooks`，也不要在终端里用 `ccx setup` 代做。
+
+里面有你不想让它碰的文件，就停在这里：不做这一步，`ccx run` 照样能用。
 
 **5. 本人说可以之后，真的改。**
 
@@ -62,7 +70,8 @@ ccx sync
 ccx sync --apply
 ```
 
-应该看到同样的几行，没有了 `[dry-run]`。原来就有的文件，改之前会在旁边留一份，名字里带 `.ccx-backup-` 和日期。
+应该看到同样的几行，没有了 `[dry-run]`；最后一行换成每加一个 MCP 服务器一行，没有要加的就没有。ccx 自己写的文件，改之前会在旁边留一份，名字里带 `.ccx-backup-` 和日期。
+MCP 服务器是用各家自己的命令加的（`claude mcp add-json`、`codex mcp add`），不留备份。
 
 **6. 检查一遍。**
 
@@ -95,7 +104,7 @@ ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
 ```
 
-应该看到几行 JSON，里面有 `"ok": true` 和总结。它不改任何文件，会用掉一点 Codex 的额度。
+只有 Claude Code 的，把 `codex` 换成 `claude`。应该看到几行 JSON，里面有 `"ok": true` 和总结。它不改任何文件，会用掉一点干活那家的额度。
 
 **拆掉。**
 
@@ -105,8 +114,9 @@ ccx uninstall --apply
 pipx uninstall relayline
 ```
 
-第一行只列出会拆什么，第二行才从各个 AI 工具的设置里拿掉，所有项目的 MCP 接入也一起拿掉。会留下的：`~/.ccx-hub` 里你自己的数据、
-`~/.ccx/config.toml` 这份设置、`.ccx-backup-` 的备份，还有当初由 ccx 新建、现在已经清空的文件。不想要就自己删。
+第一行只列出会拆什么，第二行才从各个 AI 工具的设置里拿掉，所有项目的 MCP 接入也一起拿掉。看到 `WARN`，说还有东西留在某个文件里，就再跑一次，或者先在那个工具里删掉它，再敲第三行。
+会留下的：`~/.ccx-hub` 里你自己的数据、`~/.ccx/config.toml` 这份设置、`.ccx-backup-` 的备份、当初由 ccx 新建而现在已经清空的文件，
+还有第 5 步加到另一家去的、你自己的 MCP 服务器（`claude mcp remove -s user 名字` 可以拿掉）。不想要就自己删。
 
 ## Windows 解压源码 ZIP 时中途报错
 

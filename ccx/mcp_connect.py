@@ -82,7 +82,10 @@ def _options(entry: dict):
 def ours(p: Paths, agent: str) -> list[Entry]:
     """Every connection ccx made in this tool, of any project. Raises ValueError when its settings cannot be read."""
     out = []
-    for folder, name, raw in clients()[agent].entries():
+    client = clients()[agent]
+    for folder, name, raw in client.entries():
+        if client.per_project and folder is None:
+            continue                                     # ccx only makes them for one folder there
         o = _options(raw)
         if o and o.actor == agent and _same(o.state, state_dir(p).resolve()):
             out.append(Entry(agent, name, raw, o, folder))
@@ -153,6 +156,10 @@ def _equal(raw: dict, want: dict) -> bool:
     return (raw.get("command"), raw.get("args"), raw.get("env") or {}) == (want["command"], want["args"], want.get("env", {}))
 
 
+def _off(raw: dict) -> bool:
+    return raw.get("disabled") is True or raw.get("enabled") is False
+
+
 def _run(agent: str, args: list[str], cwd: Path) -> None:
     _run_mcp([*agents.bin_argv(agent), *args], f"{agents.get(agent).command or agent} {' '.join(args[:2])} ...", cwd)
 
@@ -213,15 +220,21 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
         if old and (extra := sorted(set(old.raw) - {"command", "args", "env", "type", "disabled", "enabled"})):
             plan.warnings.append(f"{label}: the entry is written anew, which drops what was added to it by hand "
                                  f"({', '.join(extra)})")
+        if old and _off(old.raw):
+            plan.warnings.append(f"{label}: this connection was switched off there; written anew, it is on again")
 
         def write(agent=agent, client=client, name=name, old=old, want=want):
-            if old:
-                _run(agent, client.remove(name), project)
+            if not old or client.replaces:               # when this fails, what was there is there still
+                return _run(agent, client.add(name, want), project)
+            _run(agent, client.remove(name), project)
             try:
                 _run(agent, client.add(name, want), project)
-            except RuntimeError:
-                if old:                                  # its own command took the new one badly: the old one again
+            except RuntimeError as e:                    # its own command took the new one badly: the old one again
+                try:
                     _run(agent, client.add(name, old.raw), project)
+                except RuntimeError as again:
+                    raise RuntimeError(f"{e}. The old connection is gone as well ({again}). Look at {client.file()}, then "
+                                       "run `ccx mcp add --apply` again") from again
                 raise
         o = _options(want)
         does = f"--jobs {o.jobs}{' --rules-ok' if o.rules_ok else ''}"
@@ -232,7 +245,7 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
             plan.levels.add(o.jobs)
         except RuntimeError as e:
             plan.actions.pop()
-            plan.warnings.append(f"{label}: not {'changed' if old else 'connected'}: {e}")
+            plan.warnings.append(f"{label}: {'the change failed' if old else 'not connected'}: {e}")
     return plan
 
 
@@ -242,7 +255,8 @@ class Changes(Plan):
 
 
 def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, apply: bool = False) -> Plan:
-    """Take ccx's own entries out: of one project, or of all when `project` is None. The hub's records stay."""
+    """Take ccx's own entries out: of one project, or of all when `project` is None. The hub's records stay. One that a
+    tool does not let go of is a warning: the others, and what `ccx uninstall` does after this, go on."""
     plan, known = Plan(apply=apply), clients()
     for agent in _known(only):
         client, label = known[agent], agents.get(agent).display()
@@ -262,8 +276,12 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
                 plan.warnings.append(f"{label}: the folder {e.folder} is gone; its entry stays in {client.file()} "
                                      "and does nothing")
             else:
-                plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
-                        lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd()))
+                try:
+                    plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
+                            lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd()))
+                except RuntimeError as why:
+                    plan.actions.pop()
+                    plan.warnings.append(f"{label}: the MCP server {e.name}{where} is still in {client.file()}: {why}")
     return plan
 
 
@@ -334,7 +352,7 @@ def status(p: Paths, project: Path, only: list[str] | None = None) -> tuple[list
             continue
         level = e.options.jobs
         try:
-            if e.raw.get("disabled") is True or e.raw.get("enabled") is False:
+            if _off(e.raw):
                 raise Refused(f"it is switched off in {clients()[agent].file()}")
             tools, says = try_entry(e.raw, project)
             if tools != (LOOK if level == "look" else ALL):

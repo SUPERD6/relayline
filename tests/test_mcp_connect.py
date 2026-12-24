@@ -153,12 +153,52 @@ def test_status_tells_a_broken_connection(home):
     assert "Nothing had to be changed" in home.ccx("mcp", "add", "--only", "codex", "--apply")      # and this
 
 
-def test_a_change_the_tool_refuses_leaves_the_old_connection(home):
-    home.ccx("mcp", "add", "--only", "codex", "--apply")
-    was = home.codex()
-    (home.tmp / "bin" / "fail").write_text("")
-    out = home.ccx("mcp", "add", "--only", "codex", "--jobs", "write", "--apply", code=1)
-    assert "not changed: `codex mcp add ...` failed" in out and "Traceback" not in out and home.codex() == was
+@pytest.mark.parametrize("tool", ["claude", "codex", "antigravity"])
+def test_a_change_the_tool_refuses_leaves_the_old_connection(home, tool):
+    home.ccx("mcp", "add", "--only", tool, "--apply")
+    f = home.tmp / "codex" / "config.toml"                               # a time limit set by hand is not lost either
+    f.write_text(f.read_text(encoding="utf-8").replace("\ncommand =", "\ntool_timeout_sec = 700\ncommand ="), encoding="utf-8")
+    was = mc.clients()[tool].entries()
+    (home.tmp / "bin" / "fail").write_text("add")
+    out = home.ccx("mcp", "add", "--only", tool, "--jobs", "write", "--apply", code=1)
+    assert "the change failed: `" in out and "Traceback" not in out and mc.clients()[tool].entries() == was
+
+
+def test_when_the_old_connection_is_lost_as_well_it_says_so(home):
+    home.ccx("mcp", "add", "--only", "claude", "--apply")
+    (home.tmp / "bin" / "fail").write_text("add\nadd")
+    assert "The old connection is gone as well" in home.ccx("mcp", "add", "--only", "claude", "--jobs", "read", "--apply", code=1)
+    assert "works, 4 tools" in home.ccx("mcp", "add", "--only", "claude", "--jobs", "read", "--apply")
+
+
+@pytest.mark.parametrize("command", [("mcp", "remove"), ("uninstall",)])
+def test_one_that_does_not_let_go_does_not_stop_the_rest(home, command):
+    home.ccx("sync", "--only", "memory", "--apply")
+    home.ccx("mcp", "add", "--apply")
+    note = home.tmp / "claude" / "CLAUDE.md"
+    assert "ccx:begin" in note.read_text(encoding="utf-8")
+    (home.tmp / "bin" / "fail").write_text("claude remove")
+    out = home.ccx(*command, "--apply", code=1)
+    assert "is still in" in out and out.count("remove the MCP server") == 2 and "Traceback" not in out
+    assert ("ccx:begin" in note.read_text(encoding="utf-8")) == (command != ("uninstall",))
+    assert [a for a in mc.clients() if mc.ours(home.p, a)] == ["claude"]
+    home.ccx(*command, "--apply")
+    assert not mc.ours(home.p, "claude")
+
+
+def test_a_connection_that_was_switched_off_is_not_switched_on_in_silence(home):
+    home.ccx("mcp", "add", "--only", "antigravity", "--apply")
+    f = home.tmp / "agy" / "config" / "mcp_config.json"
+    f.write_text(f.read_text(encoding="utf-8").replace('"disabled": false', '"disabled": true'), encoding="utf-8")
+    assert "switched off" in home.ccx("mcp", "status", code=1)
+    assert "it is on again" in home.ccx("mcp", "add", "--only", "antigravity", "--jobs", "read")
+
+
+def test_a_server_named_ccx_for_every_folder_is_not_covered_up(home):
+    f = home.tmp / "claude" / ".claude.json"
+    f.write_text(json.dumps({"mcpServers": {"ccx": {"command": "mine", "args": []}}}), encoding="utf-8")
+    assert "did not make here; left alone" in home.ccx("mcp", "add", "--only", "claude", "--apply", code=1)
+    assert not home.calls()
 
 
 def test_not_from_inside_a_job_nor_from_a_copy_that_goes_away(home, monkeypatch):
@@ -185,7 +225,9 @@ def test_a_worktree_connects_its_main_checkout(home):
     g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
     subprocess.run([*g, "commit", "-q", "--allow-empty", "-m", "x"], cwd=home.project, check=True)
     subprocess.run([*g, "worktree", "add", "-q", str(home.tmp / "wt")], cwd=home.project, check=True)
-    assert mc.project_of(home.tmp / "wt")[0] == mc.project_of(home.project / "sub")[0] == home.project
+    out = home.ccx("mcp", "add", "--apply", cwd=home.tmp / "wt")
+    assert f"project: {home.project}" in out and "is a git worktree of" in out
+    assert home.ccx("mcp", "status", cwd=home.project / "sub").count("works, 2 tools") == 3
 
 
 def test_the_shared_registry_never_takes_up_a_connection(home):
