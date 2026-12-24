@@ -113,17 +113,23 @@ tag of the version you want. Drop it to follow the default branch (unreleased co
 
 **Installed it as relayline?** The project was called `relayline` before the rename
 ([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
-stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below.
+stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below. When
+you do move, move ccx first, then the plugin: a ccx up to 0.8.2 does not know the plugin under its new name and adds its own
+hooks next to the plugin's.
 
-- **ccx itself, installed with pipx, in this order:** `pipx uninstall relayline`, `pipx install relayo`,
+- **ccx installed with pipx, in this order:** `pipx uninstall relayline`, `pipx install --force relayo`,
   `ccx sync --apply`, then trust the hook again in Codex (`/hooks`). The last two are needed: the hooks and skill links ccx
-  wrote point into the old package's folder, which pipx deletes. If you installed `relayo` first, uninstalling `relayline`
-  takes the `ccx` command away; `pipx install --force relayo` brings it back.
-- **ccx itself, installed with pip** (a virtual environment such as `~/.relayline` too), with that environment's Python:
+  wrote point into the old package's folder, which pipx deletes. `--force` is for the case that `relayo` is already there:
+  the `ccx` command goes with `relayline`, and a plain install would not bring it back. What you pasted yourself from
+  `ccx doctor --codex-rule` or `mcp_handoff.py config` ([MCP jobs](mcp-jobs.md)) names that folder too: print it again.
+- **ccx installed with pip** (a virtual environment such as `~/.relayline` too), with that environment's Python:
   `python -m pip uninstall relayline`, then `python -m pip install relayo`; the environment stays where it is, whatever its
   name, so the hooks go on working. Both packages hold the same files, so uninstalling `relayline` after installing
   `relayo` takes `ccx` away with it. If that happened: `python -m pip uninstall relayline relayo`, then
   `python -m pip install relayo`.
+- **ccx from a clone** goes on working after `git pull`, whatever name it was installed under; leave the clone's folder where
+  it is, the hooks and skill links point into it. To have pipx show the new name: run the install script again, then
+  `pipx uninstall relayline`, then `ccx sync --apply`.
 - **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
   entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
   `claude plugin marketplace remove relayline` (this uninstalls the plugin and deletes its saved options and data), then

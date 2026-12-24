@@ -15,6 +15,7 @@ from ccx.config import paths
 TAG = f"v{__version__}"
 NEW, OLD = "relayo@relayo", "relayline@relayline"
 CROSSED = "relayline@relayo"        # the install command of 0.8.2 run after the rename (Claude Code only)
+HALF = "relayo@relayline"           # `claude plugin install relayo` while the marketplace still has the old name
 OLD_SRC, NEW_SRC = "SUPERD6/relayline", "SUPERD6/relayo"
 
 
@@ -80,7 +81,7 @@ class RenameMoves(Env):
 
     def test_every_state_with_the_old_name_ends_in_one_plugin(self):
         seen = 0
-        for tool, names in (("claude", (OLD, CROSSED, NEW)), ("codex", (OLD, NEW))):
+        for tool, names in (("claude", (OLD, CROSSED, HALF, NEW)), ("codex", (OLD, NEW))):
             sep = "#" if tool == "claude" else "@"
             for n in range(1, len(names) + 1):
                 for keys in itertools.combinations(names, n):
@@ -152,7 +153,7 @@ class RenameMoves(Env):
                 self.assertNotIn(wrong, version)
             self.assertIn("claude plugin marketplace remove relayline", self.row(lines, "claude plugin name"))
             package = self.row(lines, "package name")
-            order = [package.index(x) for x in ("pipx uninstall relayline", "pipx install relayo", "ccx sync --apply")]
+            order = [package.index(x) for x in ("pipx uninstall relayline", "pipx install --force relayo", "ccx sync --apply")]
             self.assertEqual(order, sorted(order))
         lines = self.doctor_rows({"relayo"})
         self.assertEqual(self.row(lines, "package name"), "")
@@ -173,12 +174,13 @@ class RenameMoves(Env):
         skills = self.home_claude / "skills"
         packaged = gone / "lib" / "ccx" / "_skills" / "agent-delegate"
         other = self.work / "unplugged-drive" / "skills" / "task-split"
-        for target, name in ((packaged, "agent-delegate"), (other, "task-split")):
+        hub = paths().skills / "agent-delegate"                      # `ccx skills install` made this one
+        for target, link in ((packaged, skills / "agent-delegate"), (packaged, hub), (other, skills / "task-split")):
             target.mkdir(parents=True)
-            sync._link(target, skills / name)
+            sync._link(target, link)
             target.rmdir()
-        plan = sync.Plan(apply=True)
-        sync.sync_skills(paths(), plan)
+        plan = sync.sync_all(paths(), True, ["skills"])
+        self.assertTrue((hub / "SKILL.md").exists(), plan.actions)
         self.assertTrue((skills / "agent-delegate" / "SKILL.md").exists(), plan.actions)
         self.assertFalse((skills / "task-split").exists())           # not ccx's folder: left as it was
         self.assertTrue(any("task-split links elsewhere" in w for w in plan.warnings), plan.warnings)
@@ -186,6 +188,19 @@ class RenameMoves(Env):
         lines = self.doctor_rows(set())
         self.assertNotIn("WARN", self.row(lines, "Claude SessionStart hook"))
         self.assertNotIn("WARN", self.row(lines, "Codex SessionStart hook"))
+
+    def test_a_gone_hook_is_ccx_s_own_and_really_gone(self):
+        here, gone = str(self.work / "python"), str(self.work / "gone" / "python")
+        (self.work / "python").write_text("", encoding="utf-8")
+        script = str(self.work / "gone" / "ccx.py")
+        for command, want in ((f'"{gone}" -m ccx mem delta --as claude', gone),
+                              (f'& "{gone}" -m ccx mem delta --as codex', gone),
+                              (f'"{here}" "{script}" mem delta --as claude', script),       # the clone was moved
+                              (f'"{here}" -m ccx mem delta --as claude', None),
+                              ('"python3" -m ccx mem delta --as claude', None),             # looked up on PATH
+                              (f'"{gone}" "{self.work / "myccx.py"}" mem delta', None)):    # somebody else's program
+            hooks = {"SessionStart": [{"hooks": [{"command": "echo hi"}]}, {"hooks": [{"command": command}]}]}
+            self.assertEqual(doctor.gone_hook_program(hooks), want, command)
 
 
 if __name__ == "__main__":

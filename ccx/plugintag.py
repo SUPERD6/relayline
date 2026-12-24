@@ -124,27 +124,29 @@ _GOES_WITH_MARKETPLACE = ("claude",)
 
 
 def plugin_name_note(agent: str) -> str | None:
-    """For a plugin enabled under the name from before the rename (#1384): the commands that lead to one plugin under the
-    new name. None when there is nothing to move, or when it comes from somebody else's marketplace of that name.
-    It goes on working until then. Not pinned, Claude Code also goes on updating it (the marketplace keeps an entry under
-    the old name); Codex refuses to update it, because the marketplace's own name changed."""
-    from .sync import OLD_PLUGIN, PLUGIN, PLUGIN_NAMES, plugin_keys, plugin_marketplaces
-    ours = plugin_marketplaces(agent)
+    """For a plugin enabled as anything but relayo@relayo, that is under the plugin or marketplace name from before the
+    rename (#1384): the commands that lead to one plugin under the new name. None when there is nothing to move, or when it
+    comes from somebody else's marketplace of that name. It goes on working until then. Not pinned, Claude Code also goes on
+    updating it (the marketplace keeps an entry under the old name); Codex refuses to update it, because the marketplace's
+    own name changed."""
+    from .sync import PLUGIN, PLUGIN_NAMES, plugin_keys, plugin_marketplaces
+    ours, new = plugin_marketplaces(agent), f"{PLUGIN}@{PLUGIN}"
     keys = {k: k.partition("@")[2] for k in plugin_keys().get(agent, [])}
     keys = {k: m for k, m in keys.items() if m in PLUGIN_NAMES and ours.get(m, True)}
-    old = {k: m for k, m in keys.items() if k.startswith(OLD_PLUGIN + "@")}
-    kept = {m for k, m in keys.items() if k not in old}                     # marketplaces the new plugin came from
+    old = {k: m for k, m in keys.items() if k != new}
     if not old:
         return None
+    kept = new in keys
     # one plugin has to be left: a marketplace the new one does not use goes too, since a later add would be refused
-    drop = [m for m, own in ours.items() if own and m not in kept and (m in old.values() or not kept)]
+    drop = [m for m, own in ours.items() if own and not (kept and m == PLUGIN) and (m in old.values() or not kept)]
     steps = [_TAKE_OUT[agent].format(key=k) for k, m in old.items() if not (agent in _GOES_WITH_MARKETPLACE and m in drop)]
     steps += [f"{agent} plugin marketplace remove {m}" for m in drop]
+    names = " and ".join(sorted(old))
     if kept:
-        head = (f"{agent}: the plugin is enabled twice, as {PLUGIN} and under its old name {OLD_PLUGIN}, so its skills are "
-                "there twice and its hooks run twice. To drop the old one, in order:")
+        head = (f"{agent}: the plugin is enabled as {new} and also as {names}, so its skills are there twice (in Claude Code "
+                f"its hooks run twice too). To keep {new}, in order:")
     else:
-        head = (f"{agent}: the plugin is installed under its old name {OLD_PLUGIN}; the project is now {PLUGIN}. To move it "
-                f"to {PLUGIN}, in order:")
+        head = (f"{agent}: the plugin is installed as {names}, a name from before the project became {PLUGIN}. To move it to "
+                f"{new}, in order:")
         steps += plugin_manual(agent)
     return "\n".join([head, *[f"    {c}" for c in steps]])

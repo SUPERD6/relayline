@@ -176,10 +176,14 @@ class TestPluginVersionDrift(Env):
         for found, want in ((["relayo"], {"relayo"}), (["relayline"], {"relayline"}),
                             (["relayline", "relayo"], {"relayline", "relayo"}), (["other"], set()), (None, set())):
             with mock.patch("importlib.metadata.packages_distributions", lambda f=found: {"ccx": f} if f else {}):
-                self.assertEqual(doctor.ccx_dists(), want, found)
+                with mock.patch("ccx.config.FROM_SOURCE", False):
+                    self.assertEqual(doctor.ccx_dists(), want, found)
+                # a clone works under either name, and an old .egg-info stays behind in it: nothing to say
+                with mock.patch("ccx.config.FROM_SOURCE", True):
+                    self.assertEqual(doctor.ccx_dists(), set(), found)
         self.assertIsNone(doctor.package_name_row(set()))
         self.assertIsNone(doctor.package_name_row({"relayo"}))
-        for pipx, first, then in ((True, "`pipx uninstall relayline`", "`pipx install relayo`"),
+        for pipx, first, then in ((True, "`pipx uninstall relayline`", "`pipx install --force relayo`"),
                                   (False, "`python -m pip uninstall relayline`", "`python -m pip install relayo`")):
             with mock.patch.object(doctor, "in_pipx", lambda pipx=pipx: pipx):
                 _, old = doctor.package_name_row({"relayline"})

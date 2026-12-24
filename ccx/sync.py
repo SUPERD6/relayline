@@ -653,6 +653,15 @@ def _own_dead_link(link: Path, name: str) -> bool:
     return _is_link(link) and not link.exists() and _target(link).parts[-3:] == ("ccx", "_skills", name)
 
 
+def mend_hub_skills(p: Paths, plan: Plan) -> None:
+    """The links `ccx skills install` made in the hub, when the ccx package they pointed into is gone."""
+    for src in _skill_dirs(data_dir("skills")).values():
+        dst = p.skills / src.name
+        if _own_dead_link(dst, src.name):
+            plan.do(f"link skill {src.name} again: {dst} -> {src} (the ccx package it pointed into is gone)",
+                    lambda s=src, d=dst: (_unlink(d), _link(s, d)))
+
+
 def _skill_dirs(root: Path) -> dict[str, Path]:
     out = {}
     if not root.is_dir():
@@ -830,6 +839,8 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
     if apply:
         p.state.mkdir(parents=True, exist_ok=True)
     external = bool(p.layout.get("external_sync"))
+    if "skills" in parts:
+        mend_hub_skills(p, plan)
     if external and ("skills" in parts or "mcp" in parts):
         run_external_sync(p, plan)          # it owns skill links + MCP registration; don't duplicate
         parts = [x for x in parts if x not in ("skills", "mcp")]

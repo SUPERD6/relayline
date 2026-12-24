@@ -233,7 +233,11 @@ def codex_plugin(home) -> tuple[str, str] | None:
 
 def ccx_dists() -> set[str]:
     """The packages this ccx was installed from: "relayo", "relayline" (an install made before the rename, #1384), both
-    (the new one put over the old one), or none (a plain source checkout). Nothing here raises."""
+    (the new one put over the old one), or none: a clone, where the name an install from it was made under changes nothing
+    and an old `.egg-info` stays behind. Nothing here raises."""
+    from .config import FROM_SOURCE
+    if FROM_SOURCE:
+        return set()
     try:
         from importlib import metadata
         return set(metadata.packages_distributions().get("ccx") or []) & set(PLUGIN_NAMES)
@@ -247,24 +251,26 @@ def in_pipx() -> bool:
 
 
 # Hooks and skill links point into the package's own environment, which goes with the old package: sync writes them anew.
-_MOVE_PACKAGE = (f"`pipx uninstall {OLD_PLUGIN}`, then `pipx install {PLUGIN}`, then `ccx sync --apply` (your hub, settings "
-                 "and records stay; Codex asks to trust the rewritten hooks again, `/hooks`)")
+# --force: with both packages in pipx, `ccx` belongs to the first one and goes with it; a plain install changes nothing.
+_MOVE_PACKAGE = (f"`pipx uninstall {OLD_PLUGIN}`, then `pipx install --force {PLUGIN}`, then `ccx sync --apply` (your hub, "
+                 "settings and records stay; Codex asks to trust the rewritten hooks again, `/hooks`)")
 
 
 def package_name_row(dists: set[str]) -> tuple[str, str] | None:
     """What to say about the package name, None when there is nothing to say. Both packages hold the same files, so
     removing the old one after installing the new one takes the `ccx` command with it (checked with pip, 2026-12-24)."""
-    if dists == set(PLUGIN_NAMES):
-        return "WARN", (f"both {OLD_PLUGIN} and {PLUGIN} are installed here and they hold the same files, so uninstalling "
-                        f"{OLD_PLUGIN} alone removes ccx: `python -m pip uninstall {OLD_PLUGIN} {PLUGIN}`, then "
-                        f"`python -m pip install {PLUGIN}`, then `ccx sync --apply` (your data stays)")
-    if dists == {OLD_PLUGIN}:
-        said = f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}. In this order: "
-        if in_pipx():
-            return "WARN", said + _MOVE_PACKAGE
-        return "WARN", (said + f"`python -m pip uninstall {OLD_PLUGIN}`, then `python -m pip install {PLUGIN}`, with the "
-                        f"Python this ccx runs on ({sys.executable}); your hub, settings and records stay")
-    return None
+    if OLD_PLUGIN not in dists:
+        return None
+    if in_pipx():
+        return "WARN", (f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}. In this order: "
+                        + _MOVE_PACKAGE)
+    if PLUGIN in dists:
+        said, gone = (f"both {OLD_PLUGIN} and {PLUGIN} are installed here and they hold the same files, so uninstalling "
+                      f"{OLD_PLUGIN} alone removes ccx"), f"{OLD_PLUGIN} {PLUGIN}"
+    else:
+        said, gone = f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}", OLD_PLUGIN
+    return "WARN", (f"{said}. In this order, with the Python this ccx runs on ({sys.executable}): `python -m pip uninstall "
+                    f"{gone}`, then `python -m pip install {PLUGIN}` (your hub, settings and records stay)")
 
 
 def plugin_copy_versions(homes=None) -> dict[str, str]:
@@ -339,7 +345,7 @@ def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = F
     own, `<tool> plugin name`."""
     old = old or set()
     ccx = f"`pipx upgrade {PLUGIN}`"
-    if dists == {OLD_PLUGIN}:
+    if dists and OLD_PLUGIN in dists:
         ccx = "the `package name` row below for ccx itself"
     elif dists is None:
         ccx += f" (if it is still the {OLD_PLUGIN} package: {_MOVE_PACKAGE})"
@@ -514,25 +520,25 @@ def shown_rows(rows: list[tuple[str, str, str]], verbose: bool) -> list[tuple[st
     return [r for r in rows if verbose or r[0] not in INTERNAL_ROWS or not str(r[1]).startswith("ok")]
 
 
-def gone_hook_python(config) -> str | None:
-    """The program a ccx hook in this parsed settings.json / config.toml starts, when it is not there any more: the ccx
-    package it belonged to was removed (the rename, #1384) or moved. The hook then does nothing in every session."""
-    todo = [config]
-    while todo:
-        x = todo.pop()
-        if isinstance(x, (dict, list)):
-            todo += x.values() if isinstance(x, dict) else x
-        elif isinstance(x, str) and (m := re.match(r'(?:& |call )?"([^"]+)" (?:-m ccx|"[^"]*ccx\.py") ', x)):
-            if not os.path.exists(m.group(1)):
-                return m.group(1)
+def gone_hook_program(hooks) -> str | None:
+    """The file ccx's hook in this `hooks` table (settings.json, config.toml) starts, when it is not there any more: the
+    package or the clone it belonged to was removed (the rename, #1384) or moved. The hook then does nothing in every
+    session. Looks at the hook `ccx sync` rewrites: the first one of each event."""
+    from .sync import CLAUDE_HOOKS
+    for event, is_ours in CLAUDE_HOOKS.items():
+        commands = [h.get("command", "") for g in hooks.get(event, []) for h in g.get("hooks", [])]
+        command = next((c for c in commands if is_ours(c)), "")
+        if m := re.match(r'(?:& |call )?"([^"]+)" (?:-m ccx|"([^"]+[\\/]ccx\.py)") ', command):
+            if gone := next((f for f in m.groups() if f and os.path.isabs(f) and not os.path.exists(f)), None):
+                return gone
     return None
 
 
 def codex_gone_hook(config_toml) -> str | None:
     import tomllib
     try:
-        return gone_hook_python(tomllib.loads(config_toml.read_text(encoding="utf-8")).get("hooks"))
-    except (OSError, ValueError):
+        return gone_hook_program(tomllib.loads(config_toml.read_text(encoding="utf-8"))["hooks"])
+    except (OSError, ValueError, LookupError, AttributeError, TypeError):
         return None
 
 
@@ -659,7 +665,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     gone = "starts {}, which is not there any more, so it does nothing: `ccx sync --apply` writes it anew ({})"
     try:
         hooks = json.loads(sj.read_text(encoding="utf-8"))["hooks"]
-        has, dead = "mem delta" in json.dumps(hooks["SessionStart"]), gone_hook_python(hooks)
+        has, dead = "mem delta" in json.dumps(hooks["SessionStart"]), gone_hook_program(hooks)
     except Exception:  # noqa: BLE001
         has, dead = False, None
     plugged = set(plugin_keys())
