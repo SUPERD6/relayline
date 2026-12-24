@@ -573,6 +573,25 @@ def test_what_was_said_is_kept_when_the_chain_is_broken(p, repo):
     assert two.end() == {"earlier_runs": {one.id: said}}
 
 
+def test_an_earlier_record_that_is_gone_costs_only_itself(p, repo):
+    one = Run(p, repo)
+    one.end()
+    two = Run(p, repo, after=one)
+    last = Run(p, repo, after=two)
+    (one.dir / "run.json").unlink()
+    said = last.end()["earlier_runs"]
+    assert list(said) == [one.id, two.id] and "cannot be read" in said[one.id]["not_checked"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="no such names there")
+def test_a_name_that_is_no_text_does_not_hide_the_others(p, repo):
+    put(repo, "one.txt", "x\n"), put(repo, os.fsdecode(b"\xff.txt"), "x\n")
+    run = Run(p, repo)
+    put(repo, "one.txt", "y\n"), put(repo, os.fsdecode(b"\xff.txt"), "y\n")
+    said = run.end()["not_put_back"]
+    assert "one.txt" in said and "377.txt" in said
+
+
 def test_a_file_put_back_by_the_fix_is_no_loss(p, repo):
     put(repo, "gone.txt", "first\n")
     one = Run(p, repo)

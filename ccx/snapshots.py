@@ -34,7 +34,7 @@ from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json
 from .keyfiles import is_key
 from .runners import git_exe, group_flags, kill_tree, real_objects
-from .untracked import _undo_path, _unquote
+from .untracked import _undo_path
 from .workspace import _record_name
 
 KEEP = "ccx-snapshot 1 "             # how a .keep of ours begins; other tools leave .keep files too
@@ -63,7 +63,7 @@ class Store:
 
     def cmd(self, *args: str) -> list[str]:
         return [git_exe(self.top), "-c", "core.quotepath=off", "-c", "core.safecrlf=false",
-                "-c", "pack.packSizeLimit=0", *args]
+                "-c", "pack.packSizeLimit=0", "-c", "core.ignoreStat=false", *args]
 
 
 class _Git:
@@ -510,6 +510,8 @@ def end(run_dir: Path, cwd: Path, *, late: bool = False, first: dict | None = No
 
 def late(p: Paths, run_id: str) -> None:
     """The second copy of a run that was closed without one (recover.close_dead), if they are on. Never raises."""
+    with suppress(OSError):
+        (p.runs / run_id / INDEX).unlink(missing_ok=True)
     with suppress(Exception):                       # noqa: BLE001 — the run is closed either way
         run_dir, rec = p.runs / run_id, ledger.load_run(p, run_id)
         if (rec.get("mode") == "write" and rec.get("cwd") and rec.get("state") != "running"
@@ -594,10 +596,10 @@ def _loose_changed(run_dir: Path, first: dict) -> list[str]:
     snap = _undo_json(run_dir)
     if not (run_dir / INDEX).is_file():
         raise Failed("the list of the copied files is gone")
-    g = _Git(Store(Path(first["folder"])), COPY_S, {"GIT_INDEX_FILE": str(run_dir / INDEX)})
+    g = _Git(Store(Path(first["folder"])), COPY_S, {"GIT_INDEX_FILE": os.path.abspath(run_dir / INDEX)})
     g.run("update-index", "-q", "--refresh")        # exit 1: some have changed, which is what is asked next
-    there = {_unquote(n) for n in snap.get("untracked") or []}     # a new one of an earlier run of the chain is moved aside
-    return [x for x in map(os.fsdecode, g.names("diff-files", "-z", "--name-only", "--no-renames")) if x in there]
+    there = set(snap.get("untracked") or [])        # a new one of an earlier run of the chain is moved aside
+    return [x for x in map(_record_name, g.names("diff-files", "-z", "--name-only", "--no-renames")) if x in there]
 
 
 def _earlier(p: Paths, run_dir: Path) -> dict:
@@ -607,7 +609,10 @@ def _earlier(p: Paths, run_dir: Path) -> dict:
     for _ in range(50):
         if rec.get("continued") or not rec.get("resumed_from"):      # `continued`: other work in the same session
             break
-        rec = ledger.load_run(p, str(rec["resumed_from"]))
+        try:
+            rec = ledger.load_run(p, str(rec["resumed_from"]))
+        except (OSError, ValueError) as e:
+            return {str(rec["resumed_from"]): {"not_checked": f"its record cannot be read: {_why(e)}"}, **out}
         if isinstance(rec.get("copies"), dict):
             said = dict(rec["copies"])
             before = said.pop("earlier_runs", {})
@@ -615,7 +620,8 @@ def _earlier(p: Paths, run_dir: Path) -> dict:
         if first := copies(p.runs / rec["run_id"])[0]:
             out[rec["run_id"]] = {"not_checked": (
                 "it was cut off, and nobody looked at what it changed among the files that git does not track or that have "
-                f"no copy. The copy from before it: {('tree ' + first['tree']) if first.get('tree') else 'none'} "
+                f"no copy. The copy from before it: {('tree ' + first['tree']) if first.get('tree') else 'none'}"
+                + ("; `ccx undo` cannot put back what it changed" if first.get("no_undo") else "") + " "
                 "(中途断了，没进 git 的和没存副本的文件动没动，没人看过)")}
     return out
 
@@ -684,11 +690,6 @@ def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: di
         more = [f"{first['not_saved_more']} more whose names were not written down"] if first.get("not_saved_more") else []
         out["not_checked"] = (f"no copy was kept, and ccx cannot tell whether this run changed them: "
                               f"{', '.join([holds.listed(unknown)] * bool(unknown) + more)} (没有副本，也看不出动没动)")
-    if first.get("tree") and (held := _loose_changed(run_dir, first)):
-        out["not_put_back"] = (
-            f"not in git, so `ccx undo` leaves them as this run left them: {holds.listed(held)}. Their text from before it is "
-            f"in the copy, tree {first['tree']}; how to fetch it: docs/features.md, \"Copies of the files around a write "
-            "run\" (没进 git 的，撤回不会动它；原来的内容在副本里)")
     with suppress(Exception):                       # noqa: BLE001 — the packs are as good unmerged
         size = tidy(p, cwd)
         if size > TELL_BYTES and _tell_once(p, Path(first["folder"])):
@@ -696,6 +697,11 @@ def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: di
                 f"ccx keeps {size >> 20} MB of copies in this project's git folder and never deletes them; tell the person "
                 "once. To let git clean them up: delete the pack-*.keep files that begin with `ccx-snapshot` in "
                 "`git rev-parse --git-path objects/pack`, never the packs themselves (副本占地方了；要清只删这些 .keep 文件)")
+    if first.get("tree") and (held := _loose_changed(run_dir, first)):
+        out["not_put_back"] = (
+            f"not in git, so `ccx undo` leaves them as this run left them: {holds.listed(held)}. Their text from before it is "
+            f"in the copy, tree {first['tree']}; how to fetch it: docs/features.md, \"Copies of the files around a write "
+            "run\" (没进 git 的，撤回不会动它；原来的内容在副本里)")
 
 
 # ---- many small packs into one ----
