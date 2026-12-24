@@ -1117,7 +1117,9 @@ class TestTheReceiptOfOneThatDied(Case):
         (f / "run.json").write_text(json.dumps({**old, "continued": True, "resumed_from": "20200101-000000-0000"}), encoding="utf-8")
         undo = json.loads((f / "undo.json").read_text(encoding="utf-8"))
         (f / "undo.json").write_text(json.dumps({**undo, "head": now}), encoding="utf-8")
-        self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd))["began"], now)
+        self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd)), {"began": now, "began_unsure": ""})
+        (f / "undo.json").write_text("{", encoding="utf-8")                   # not known where it began: the older one, and said
+        self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd)), {"began": start, "began_unsure": f.name})
 
     def test_the_rules_when_the_record_of_the_one_that_died_is_damaged(self):
         """Nobody can tell whether it is the one that made them what they are: the reviewer and the lead are told so."""

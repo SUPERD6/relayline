@@ -105,10 +105,11 @@ class TestRun(Base):
         self.assertEqual(self.stages(out), [("plan", "claude:opus:high"), ("build", "codex:gpt-6.1-sol:medium"),
                                             ("review", "claude:sonnet:medium")])
         self.assertEqual(len(self.runs()), 3)                  # no review or fallback of ccx's own on top
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.work, capture_output=True, text=True, check=True).stdout.strip()
         for s in out["stages"]:
             r = self.rec(s["run_id"])
             self.assertEqual((r["pinned"], r["pipeline"], r["label"]),
-                             (True, {"id": out["pipeline"], "stage": s["stage"]}, "lbl"))
+                             (True, {"id": out["pipeline"], "stage": s["stage"], "began": head}, "lbl"))
         self.assertEqual(out["stages"][1]["actual_model"], "gpt-6.1-sol")
         self.assertNotIn("model_mismatch", out["stages"][1])
         build = next(x for x in self.prompts("codex") if "Every word" in x)
