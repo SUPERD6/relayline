@@ -228,7 +228,7 @@ def test_a_file_seen_half_written_is_read_again(place, monkeypatch):
     """An older ccx still writes in place: a reader can meet an empty file for a moment."""
     f, use, _ = place
     f.write_text("", encoding="utf-8")
-    monkeypatch.setattr(time, "sleep", lambda s: f.write_text('{"counts": {}, "other": 7}', encoding="utf-8"))
+    monkeypatch.setattr(time, "sleep", own_sleep(lambda s: f.write_text('{"counts": {}, "other": 7}', encoding="utf-8")))
     use()
     assert json.loads(f.read_text(encoding="utf-8"))["other"] == 7 and not aside(f)
 

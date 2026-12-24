@@ -7,6 +7,7 @@ _real = time.sleep
 
 
 def own_sleep(then):
-    """A `time.sleep` that is `then(seconds)` for the thread that asks for it here; every other thread really sleeps."""
-    me = threading.get_ident()
-    return lambda seconds: then(seconds) if threading.get_ident() == me else _real(seconds)
+    """A `time.sleep` that is `then(seconds)` for the thread that asks for it here and for the one the tests run in;
+    every other thread really sleeps."""
+    mine = {threading.get_ident(), threading.main_thread().ident}
+    return lambda seconds: then(seconds) if threading.get_ident() in mine else _real(seconds)
