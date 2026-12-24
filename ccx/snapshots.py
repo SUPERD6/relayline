@@ -4,8 +4,8 @@ own clean-up cannot take away what `ccx undo` goes by (#1872).
 A copy is a small git pack in the project's own object folder with a `.keep` file beside it, git's own way to say "do not
 clean this up". It holds what git does not have already: the base of the run's undo.json, the staged files, and the whole
 folder as it was, files git does not track included. No ref points at it: `git log --all`, a push and a fetch do not see it.
-What a copy holds is written down in the run's own folder in the hub (snapshot-start.json, snapshot-end.json), never in
-the project, where a sub-agent could change it.
+What a copy holds is a `snapshot` line in the run's events.jsonl (ccx/events.py), never in the project, where a sub-agent
+could change it.
 
 Not copied, only named: new files that look like they hold a key (ccx/keyfiles.py), that are over BIG_BYTES, that are not
 on this disk (a cloud folder's placeholder) or that cannot be read; a repository inside this one; what .gitignore names.
@@ -28,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import holds, ledger, oslock, recover
+from . import events, holds, ledger, oslock, recover
 from .config import Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_json
@@ -37,21 +37,18 @@ from .runners import git_exe, group_flags, kill_tree, real_objects
 from .untracked import _undo_path
 from .workspace import _record_name
 
-FMT = 1
 KEEP = "ccx-snapshot 1 "             # how a .keep of ours begins; other tools leave .keep files too
-START, END = "snapshot-start.json", "snapshot-end.json"
 BIG_BYTES = 20 << 20                 # a new file over this is only named
 HASH_BYTES = 200 << 20               # read for the fingerprints of the big ones, all together; then size and time only
 FILES_MAX, BYTES_MAX = 50_000, 2 << 30          # over this many files, or bytes git does not have: no copy of the folder
 COPY_S, MERGE_S = 120.0, 60.0        # seconds for all git calls of one copy, of one merge of packs
 PACKS_MAX = 50
 TELL_BYTES = 500 << 20               # over this the person is told once
-LIST_MAX = 20_000                    # names kept in one list of a record; past it `more` counts the rest
 COMMITS_MAX = 500
 SHOWN = 5
 _CLOUD = 0x1000 | 0x40000 | 0x400000            # Windows: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
-_WHY = {"key": "may hold a key", "big": "over 20 MB", "cloud": "not on this disk", "locked": "could not be read",
-        "repo": "a repository of its own"}
+_WHY = {"secret_name": "may hold a key", "too_big": "over 20 MB", "not_local": "not on this disk",
+        "locked": "could not be read", "own_repo": "a repository of its own"}
 
 
 class Failed(Exception):
@@ -147,9 +144,9 @@ def _sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[by
     """(those to copy, [(name, its row in the record)] of the others, bytes to copy) of the files git does not have."""
     take, skip, total, budget = [], [], 0, [HASH_BYTES]
     for raw in loose:
-        name, row = os.fsdecode(raw), {"name": _record_name(raw)}
+        name, row = os.fsdecode(raw), {"path": _record_name(raw)}
         if name.endswith("/"):
-            skip.append((raw, {**row, "why": "repo"}))
+            skip.append((raw, {**row, "why": "own_repo"}))
             continue
         try:
             st = os.lstat(_undo_path(top / name))
@@ -157,19 +154,15 @@ def _sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[by
             skip.append((raw, {**row, "why": "locked"}))
             continue
         if is_key(name):
-            skip.append((raw, {**row, "why": "key", **_stamp(top / name, st)}))       # not even a hash of it
+            skip.append((raw, {**row, "why": "secret_name", **_stamp(top / name, st)}))       # not even a hash of it
         elif getattr(st, "st_file_attributes", 0) & _CLOUD:
-            skip.append((raw, {**row, "why": "cloud", **_stamp(top / name, st)}))
+            skip.append((raw, {**row, "why": "not_local", **_stamp(top / name, st)}))
         elif st.st_size > BIG_BYTES and stat.S_ISREG(st.st_mode):
-            skip.append((raw, {**row, "why": "big", **_stamp(top / name, st, budget)}))
+            skip.append((raw, {**row, "why": "too_big", **_stamp(top / name, st, budget)}))
         else:
             take.append(raw)
             total += st.st_size
     return take, skip, total
-
-
-def _listed(rows: list) -> dict:
-    return {"names": rows[:LIST_MAX], **({"more": len(rows) - LIST_MAX} if len(rows) > LIST_MAX else {})}
 
 
 def _exact(g: _Git, tree: str, take: list[bytes], tmp: Path) -> str | None:
@@ -197,22 +190,22 @@ def _exact(g: _Git, tree: str, take: list[bytes], tmp: Path) -> str | None:
 
 
 def _folder(g: _Git, tmp: Path) -> dict:
-    """The whole folder as it is now -> {"tree", "exact"?, "skipped", "ignored"}, or {"tree": None, "no_tree": why,...}."""
+    """The whole folder as it is now -> {"tree", "exact"?, "not_saved"}, or {"tree": None, "no_tree": why, "not_saved"}."""
     top = g.store.top
     rows = g.names("ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard")
     loose = [r[2:] for r in rows if r.startswith(b"? ") and not (r.startswith(b"? .ccx/") or b"/.ccx/" in r)]
     take, skip, total = _sort_out(top, loose)
-    ignored = g.names("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
-    for raw in ignored:                             # one with keys in it is watched, though nobody expects a copy of it
+    for raw in g.names("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"):
+        # one with keys in it is watched, though nobody expects a copy of it
         name = os.fsdecode(raw)
         if not name.endswith("/") and is_key(name):
             with suppress(OSError, ValueError):
-                skip.append((b"", {"name": _record_name(raw), "why": "key", "ignored": True,
+                skip.append((b"", {"path": _record_name(raw), "why": "secret_name", "ignored": True,
                                    **_stamp(top / name, os.lstat(_undo_path(top / name)))}))
-    out = {"tree": None, "ignored": _listed([_record_name(x) for x in ignored])}
 
     def done(**more) -> dict:
-        return {**out, **more, "skipped": _listed([row for _, row in skip])}
+        rows = [row for _, row in skip]             # keys first: a line of events.jsonl has room for 200
+        return {"tree": None, **more, "not_saved": sorted(rows, key=lambda r: r["why"] != "secret_name")}
     held = sum(not r.startswith(b"? ") for r in rows)
     if held + len(take) > FILES_MAX:
         return done(no_tree=f"{held + len(take)} files, over {FILES_MAX}")
@@ -232,7 +225,7 @@ def _folder(g: _Git, tmp: Path) -> dict:
         if not missed:
             return done(no_tree=f"git add failed: {err or 'exit 1'}")
         for raw in missed:
-            row = {"name": _record_name(raw), "why": "locked"}
+            row = {"path": _record_name(raw), "why": "locked"}
             with suppress(OSError, ValueError):
                 row.update(_stamp(top, os.lstat(_undo_path(top / os.fsdecode(raw)))))
             skip.append((raw, row))
@@ -320,7 +313,7 @@ def _copy(store: Store, ids: list[str], note: str) -> dict:
         g.until = max(g.until, time.monotonic() + COPY_S / 4)
         _pack(g.but(GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join([_quoted(own), *([more] if more else [])])),
               objects, tmp, want, [head, g.line("rev-parse", f"{head}^{{tree}}")] if head else [], note)
-        return {"repo": str(store.top), "head": head, "ids": want, **got}
+        return {"commit": head, "store": "repo", "folder": str(store.top), **got}
     finally:
         _wipe(tmp)
 
@@ -335,17 +328,21 @@ def _quoted(folder: Path) -> str:
 
 # ---- the two copies of a run ----
 
-def _read(f: Path) -> dict | None:
+def copies(run_dir: Path) -> tuple[dict | None, dict | None]:
+    """What events.jsonl says of the copy from before the run and of the one from after it, each None when there is none."""
+    if events.refused(run_dir):                     # of a newer ccx: not guessed at
+        return None, None
+    got = {r["data"].get("when"): r["data"] for r in events.read(run_dir)[0]
+           if r["kind"] == "snapshot" and isinstance(r.get("data"), dict)}
+    return got.get("start"), got.get("end") or got.get("late")
+
+
+def _write(run_dir: Path, when: str, rec: dict) -> dict:
+    out = events.capped({"when": when, **rec})
     try:
-        rec = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return None
-    return rec if isinstance(rec, dict) and rec.get("fmt") == FMT else None
-
-
-def _write(run_dir: Path, name: str, rec: dict) -> dict:
-    out = {"fmt": FMT, "run_id": run_dir.name, "ts": time.time(), **rec}
-    atomic_json(run_dir / name, out)
+        events.append(run_dir, "snapshot", "ccx", out)
+    except (OSError, events.Refused) as e:
+        print(f"ccx: the copy of the files ({when}) could not be written down: {_why(e)}", file=sys.stderr)
     return out
 
 
@@ -361,7 +358,7 @@ def _undo_ids(run_dir: Path, end: bool = False) -> list[str]:
 
 def _named(rows: list[dict]) -> str:
     more = f" and {len(rows) - SHOWN} more" if len(rows) > SHOWN else ""
-    return holds.plain(", ".join(f"{r['name']} ({_WHY.get(r['why'], r['why'])})" for r in rows[:SHOWN])) + more
+    return holds.plain(", ".join(f"{r['path']} ({_WHY.get(r['why'], r['why'])})" for r in rows[:SHOWN])) + more
 
 
 def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
@@ -373,15 +370,14 @@ def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
             return None
         rec = _copy(store, _undo_ids(run_dir), f"{run_dir.name} start")
         # not in a worktree of its own: the person may have been at the same files meanwhile
-        rec["own_folder"] = worktree_repo(cwd) is not None
-        rec["log"] = len(_log(_Git(store, COPY_S)))
+        rec["in_copy"] = worktree_repo(cwd) is not None
+        rec["head_log"] = len(_log(_Git(store, COPY_S)))
         if not undo:
             rec["no_undo"] = True
     except Exception as e:                          # noqa: BLE001 — never the end of a run
         rec = {"error": _why(e)}
-    with suppress(OSError):
-        rec = _write(run_dir, START, rec)
-    new = [r for r in (rec.get("skipped") or {}).get("names", []) if not r.get("ignored")]
+    rec = _write(run_dir, "start", rec)
+    new = [r for r in rec.get("not_saved", []) if not r.get("ignored")]
     if new:
         print(f"ccx: no copy is kept of {_named(new)}: a change to them cannot be undone "
               "(这几样没有副本，动了退不回去)", file=sys.stderr)
@@ -395,26 +391,22 @@ def _why(e: Exception) -> str:
 def end(run_dir: Path, cwd: Path, *, late: bool = False) -> dict | None:
     """After a write run, once undo.json says how it left the folder: the second copy and what changed between the two.
     `late`: made for a run whose ccx was gone, when somebody next looked. None without a first copy."""
-    first = _read(run_dir / START)
-    if not first or not first.get("repo"):
+    first, _ = copies(run_dir)
+    if not first or not first.get("folder"):
         return None
     try:
         store = open_store(cwd)
-        if store is None or canonical(store.top) != canonical(Path(first["repo"])):
+        if store is None or canonical(store.top) != canonical(Path(first["folder"])):
             raise Failed("the project is not where it was at the start")
         rec = _copy(store, _undo_ids(run_dir, end=True), f"{run_dir.name} end")
         g = _Git(store, COPY_S)
         if first.get("tree") and rec["tree"]:
-            rows = g.names("diff-tree", "-r", "-z", "--no-renames", "--name-status", first["tree"], rec["tree"])
-            rec["changed"] = _listed([[a.decode("ascii"), _record_name(n)] for a, n in zip(rows[::2], rows[1::2])])
-        rec["commits"] = _commits(g, first.get("head"), rec["head"], first.get("log"))
+            rec["files_changed"] = [_record_name(n) for n in g.names(
+                "diff-tree", "-r", "-z", "--no-renames", "--name-only", first["tree"], rec["tree"])]
+        rec.update(_commits(g, first.get("commit"), rec["commit"], first.get("head_log")))
     except Exception as e:                          # noqa: BLE001 — never the end of a run
         rec = {"error": _why(e)}
-    if late:
-        rec["late"] = True
-    with suppress(OSError):
-        rec = _write(run_dir, END, rec)
-    return rec
+    return _write(run_dir, "late" if late else "end", {**rec, "in_copy": first.get("in_copy")})
 
 
 def late(p: Paths, run_id: str) -> None:
@@ -422,7 +414,7 @@ def late(p: Paths, run_id: str) -> None:
     with suppress(Exception):                       # noqa: BLE001 — the run is closed either way
         run_dir, rec = p.runs / run_id, ledger.load_run(p, run_id)
         if (rec.get("mode") == "write" and rec.get("cwd") and rec.get("state") != "running"
-                and (load_config(p).get("snapshots") or {}).get("end") and not (run_dir / END).exists()
+                and (load_config(p).get("snapshots") or {}).get("end") and not copies(run_dir)[1]
                 and Path(rec["cwd"]).is_dir()):
             end(run_dir, Path(rec["cwd"]), late=True)
 
@@ -444,48 +436,40 @@ def _log(g: _Git) -> list[list[str]]:
 def _commits(g: _Git, was: str | None, now: str | None, had: int | None) -> dict:
     """What came into the branch between the two copies. Once a branch is squashed git drops these commits, and once a
     worktree is gone its log of HEAD, so this is the only time to look. `had`: the entries that log had at the start.
-    `own`: committed right there while the run was going, by that log ("commit: ..."; an amended one when what it
-    amends was `own`). `moved_to`: where else HEAD went: a merge, a pull, a rebase, a cherry-pick, a reset; some of it
-    may be the run's own work written anew. `others`: all other commits that came with those. `brought`: the files of
-    `moved_to` and `others`; of a line in one of them nobody can say later that the run wrote it. `unknown`: it cannot
-    be told, so that goes for every file."""
-    out = {"start": was, "end": now}
+    `own_commits`: made right there while the run was going, by that log ("commit: ..."; an amended one when what it
+    amends was one of them). `merged_in`: all others, by a merge, a pull, a rebase, a cherry-pick, a reset; `merged_files`:
+    the files of those: nobody can say later that the run wrote such a file. `merged_unknown`: it cannot be told, so that
+    goes for every file."""
     log = _log(g)
     if had is None or len(log) < had:
-        return {**out, "unknown": "the log of HEAD is not the one of the start"}
+        return {"merged_unknown": "the log of HEAD is not the one of the start"}
     steps = log[:len(log) - had][::-1]
     if not now or (now == was and not steps):
-        return out
-    if was:
-        out["ancestor"] = g.run("merge-base", "--is-ancestor", was, now)[0] == 0
+        return {}
     own, last = [], was
     for x, how in steps:
         if how.startswith(("commit: ", "commit (initial): ")) or how.startswith("commit (amend): ") and last in own:
             own.append(x)
         last = x
-    tips = list(dict.fromkeys([now, *(x for x, _ in steps)]))
     new = g.line("rev-list", f"--max-count={COMMITS_MAX + 1}", "--stdin",
-                 data="".join(f"{x}\n" for x in [*tips, *([f"^{was}"] if was else [])]).encode()).split()
+                 data="".join(f"{x}\n" for x in [now, *(x for x, _ in steps), *([f"^{was}"] if was else [])]).encode()).split()
     if len(new) > COMMITS_MAX:
-        return {**out, "unknown": f"more than {COMMITS_MAX} commits"}
-    out["own"], came = [x for x in new if x in own], [x for x in new if x not in own]
-    if came:
-        names = g.names("diff-tree", "--stdin", "-r", "-c", "--root", "-z", "--no-renames", "--no-commit-id", "--name-only",
-                        data="".join(f"{x}\n" for x in came).encode())
-        out.update(moved_to=[x for x in came if x in tips], others=[x for x in came if x not in tips],
-                   brought=_listed(sorted({_record_name(n) for n in names})))
-    return out
+        return {"merged_unknown": f"more than {COMMITS_MAX} commits"}
+    came = [x for x in new if x not in own]
+    names = g.names("diff-tree", "--stdin", "-r", "-c", "--root", "-z", "--no-renames", "--no-commit-id", "--name-only",
+                    data="".join(f"{x}\n" for x in came).encode()) if came else []
+    return {"own_commits": [x for x in new if x in own],
+            **({"merged_in": came, "merged_files": sorted({_record_name(n) for n in names})} if came else {})}
 
 
-def touched(run_dir: Path, cwd: Path) -> list[dict]:
+def touched(first: dict) -> list[dict]:
     """The files the first copy left out that are not as they were: these cannot be put back."""
-    first = _read(run_dir / START) or {}
     out = []
-    for row in (first.get("skipped") or {}).get("names", []):
-        if row.get("size") is None or row["name"].startswith('"'):
+    for row in first.get("not_saved", []):
+        if row.get("size") is None or row["path"].startswith('"'):
             continue
         try:
-            st = os.lstat(_undo_path(Path(first["repo"]) / row["name"]))
+            st = os.lstat(_undo_path(Path(first["folder"]) / row["path"]))
             if (st.st_size, st.st_mtime_ns) == (row["size"], row["mtime_ns"]):
                 continue
         except (OSError, ValueError):
@@ -496,7 +480,7 @@ def touched(run_dir: Path, cwd: Path) -> list[dict]:
 
 def finish(p: Paths, run_dir: Path, cwd: Path, both: bool) -> dict:
     """At the end of a write run -> what its receipt says about the copies, {} when there is nothing to say."""
-    first, out = _read(run_dir / START), {}
+    (first, _), out = copies(run_dir), {}
     if first is None:
         return out
     if first.get("no_undo"):
@@ -510,11 +494,11 @@ def finish(p: Paths, run_dir: Path, cwd: Path, both: bool) -> dict:
         last = end(run_dir, cwd)
         if last and last.get("error"):
             out["end_copy"] = f"no copy of how this run left the files: {last['error']}"
-    if rows := touched(run_dir, cwd):
+    if rows := touched(first):
         out["cannot_undo"] = f"changed, and no copy was kept: {_named(rows)} (动了，退不回去)"
     with suppress(Exception):                       # noqa: BLE001 — the packs are as good unmerged
         size = tidy(p, cwd)
-        if size > TELL_BYTES and _tell_once(p, Path(first["repo"])):
+        if size > TELL_BYTES and _tell_once(p, Path(first["folder"])):
             out["copies_size"] = (
                 f"ccx keeps {size >> 20} MB of copies in this project's git folder and never deletes them; tell the person "
                 "once. To let git clean them up: delete the pack-*.keep files that begin with `ccx-snapshot` in "
@@ -530,11 +514,13 @@ def _key(top: Path) -> str:
 
 def _tell_once(p: Paths, top: Path) -> bool:
     f = p.state / "snapshots-told.json"
-    seen = _read(f) or {"fmt": FMT, "told": []}
-    if _key(top) in seen["told"]:
+    try:
+        told = json.loads(f.read_text(encoding="utf-8"))["told"]
+    except (OSError, ValueError, KeyError, TypeError):
+        told = []
+    if _key(top) in told:
         return False
-    seen["told"].append(_key(top))
-    atomic_json(f, seen)
+    atomic_json(f, {"fmt": 1, "told": [*told, _key(top)]})
     return True
 
 

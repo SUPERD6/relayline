@@ -1216,7 +1216,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     if pin is not None and (branch != pin.get("branch") or _look(root, ref) != (True, tip)):
         return {**row, "key": "refused", "why": "the approved branch moved before landing"}
     left: list[str] = []
-    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True, approved=pin, out=left)
+    sha, err = autonomy.commit_sha(wt, run_id, ident=True, approved=pin, out=left)
     if left:
         row["left_out"] = staging.said(left)
     event = {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target,

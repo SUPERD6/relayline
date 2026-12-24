@@ -4,3 +4,7 @@
 - `ccx undo` no longer takes a folder in the middle of a merge for one without changes.
 - New setting `snapshots.end` (off, experimental): also keep a copy of how a write run left the files, the list of what
   changed and which commits came in meanwhile.
+- New `events.jsonl` in each write run's folder: one line per thing that happened, only ever added to. The copies are the
+  first to be written there; `ccx doctor` has a row for damaged ones.
+- The commits ccx makes of a piece's work are titled with the run's number and the files, no longer with the label the
+  lead gave the work.

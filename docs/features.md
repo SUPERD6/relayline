@@ -2116,7 +2116,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
   `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
   them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, add it there
-  yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
+  yourself. The title of such a commit has the run's number and up to three of the files, not the name the lead gave the
+  work. The run and its check could use the file while it was there. A file git has already is committed as before,
   also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
   counts as new (the commit then has the old place deleted and not the new one).
   When such a file is in a commit of the piece's branch all the same, made by the sub-agent or by hand, `ccx q accept` and
@@ -2287,9 +2288,12 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
 
 - A copy holds the whole folder: what git tracks, as it is on disk, and new files too. Files git has already take no
   room, and over 50 packs become one.
-- With `ccx config set snapshots.end true` ccx also copies how the run left the folder. `snapshot-end.json` in the run's
-  folder then lists the files that changed, the commits that came in meanwhile and which of them were made there. In a
-  folder the run shares with you, that is what changed *while* it ran, not proof of who did it. Experimental, off.
+- With `ccx config set snapshots.end true` ccx also copies how the run left the folder, and writes down which files changed,
+  which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
+  changed *while* it ran, not proof of who did it. Experimental, off.
+- Both copies are a line each in `events.jsonl` in the run's own folder in ccx's hub, a file that is only ever added to
+  and is meant to take the other things that happen in a run as well. A line cut off by a crash costs only itself, and
+  `ccx doctor` says so. A list on a line stops at 200 names and says how many more there are.
 - Not copied, only named in the run's record: new files that look like they hold a key (`ccx/keyfiles.py`), files over
   20 MB, files that are not on this disk or cannot be read, repositories inside this one, and what `.gitignore` names.
   New ones are named before the run; the receipt says under `copies` which of all these the run changed, for those

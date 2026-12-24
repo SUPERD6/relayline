@@ -1,10 +1,12 @@
 """`ccx doctor`: say what works, what doesn't, and what is Unknown. No guessing."""
 from __future__ import annotations
 
+import heapq
 import json
 import re
 import os
 import sys
+from contextlib import suppress
 
 from . import memory
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
@@ -458,7 +460,24 @@ def worktree_row(p: Paths) -> tuple[str, str]:
 # their state is not ok (then they say what to do). Walkthrough 2026-10-29: a new user asked what "routing prior"
 # and "tier policy" meant and whether to do something about them.
 INTERNAL_ROWS = ("python", "tiers.toml", "ccx config", "hub format", "hub layout", "routing prior", "tier policy",
-                 "hook timeouts", "hook errors")
+                 "hook timeouts", "hook errors", "run events")
+
+
+def events_row(p: Paths, last: int = 200) -> tuple[str, str]:
+    """The events.jsonl of the last runs: one that is damaged is still read, one of a newer ccx is not added to."""
+    from . import events
+    bad = []
+    with suppress(OSError):
+        for d in heapq.nlargest(last, (x for x in p.runs.iterdir() if x.is_dir()), key=lambda x: x.name):
+            try:
+                why = events.trouble(d)
+            except OSError as e:
+                why = f"{type(e).__name__}: {e}"
+            if why:
+                bad.append(f"{d.name}: {why}")
+    if not bad:
+        return "ok", f"no damage in the last {last} runs"
+    return "WARN", f"{'; '.join(bad[:3])}" + (f"; and {len(bad) - 3} more" if len(bad) > 3 else "")
 
 
 def shown_rows(rows: list[tuple[str, str, str]], verbose: bool) -> list[tuple[str, str, str]]:
@@ -502,6 +521,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         add("autonomy levels", "WARN", bad)
     if bad := grants.problem(p):
         add("grants", "WARN", bad)
+    add("run events", *events_row(p))
     add("worktree location", *worktree_row(p))
     try:                                   # a broken layout.toml: keep the table, skip the rows that read it
         lay = p.layout

@@ -21,6 +21,7 @@ base = [
     "cmdline",
     "config",
     "diskroom",
+    "events",
     "fence",
     "gitpaths",
     "gitstate",

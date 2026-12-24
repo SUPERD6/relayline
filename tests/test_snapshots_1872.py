@@ -12,7 +12,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import snapshots as sn, workspace as ws  # noqa: E402
+from ccx import events, snapshots as sn, workspace as ws  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
@@ -74,7 +74,7 @@ class Run:
         return said
 
     def last(self):
-        return json.loads((self.dir / sn.END).read_text(encoding="utf-8"))
+        return sn.copies(self.dir)[1]
 
 
 def forty_days_later(repo):
@@ -159,8 +159,8 @@ def test_what_looks_like_a_key_is_named_and_never_copied(p, repo, capsys, ignore
     run = None
     put(repo, ".env", FAKE), put(repo, "note.txt", "fine\n")
     run = Run(p, repo, both=True)
-    assert [x["name"] for x in run.first["skipped"]["names"]] == [".env"]
-    assert "sha256" not in run.first["skipped"]["names"][0]
+    assert [(x["path"], x["why"]) for x in run.first["not_saved"]] == [(".env", "secret_name")]
+    assert "sha256" not in run.first["not_saved"][0]
     assert (".env" in capsys.readouterr().err) is not ignored
     assert FAKE not in all_text(repo) and b"fine\n" in all_text(repo)
     put(repo, ".env", FAKE + b"MORE=1\n")
@@ -187,8 +187,8 @@ def test_a_big_file_is_named_with_its_fingerprint(p, repo, monkeypatch):
     monkeypatch.setattr(sn, "BIG_BYTES", 1000)
     put(repo, "big.bin", b"x" * 1001), put(repo, "ok.bin", b"y" * 1000)
     run = Run(p, repo)
-    row, = run.first["skipped"]["names"]
-    assert (row["name"], row["why"], row["size"], len(row["sha256"])) == ("big.bin", "big", 1001, 64)
+    row, = run.first["not_saved"]
+    assert (row["path"], row["why"], row["size"], len(row["sha256"])) == ("big.bin", "too_big", 1001, 64)
     assert git(repo, "ls-tree", "-r", "--name-only", run.first["tree"]).splitlines() == ["a.py", "d/b.txt", "ok.bin"]
     assert run.end() == {}                          # nobody touched it: nothing to say
 
@@ -198,7 +198,7 @@ def test_a_file_that_cannot_be_read_costs_only_itself(p, repo):
     put(repo, "locked", "x\n").chmod(0)
     put(repo, "ok", "y\n")
     first = Run(p, repo).first
-    assert [(x["name"], x["why"]) for x in first["skipped"]["names"]] == [("locked", "locked")]
+    assert [(x["path"], x["why"]) for x in first["not_saved"]] == [("locked", "locked")]
     assert "ok" in git(repo, "ls-tree", "--name-only", first["tree"]).splitlines()
 
 
@@ -207,7 +207,7 @@ def test_a_repository_inside_is_only_named(p, repo):
     git(repo / "inner", "init", "-q"), put(repo, "inner/x", "x\n")
     git(repo / "inner", "add", "x"), git(repo / "inner", "commit", "-qm", "x")
     first = Run(p, repo).first
-    assert [(x["name"], x["why"]) for x in first["skipped"]["names"]] == [("inner/", "repo")] and first["tree"]
+    assert [(x["path"], x["why"]) for x in first["not_saved"]] == [("inner/", "own_repo")] and first["tree"]
 
 
 def test_a_folder_that_is_too_large_still_keeps_what_undo_goes_by(p, repo, monkeypatch):
@@ -331,7 +331,7 @@ def test_two_at_once(p, repo):
 def test_the_second_copy_is_off_unless_asked_for(p, repo):
     run = Run(p, repo)
     put(repo, "a.py", "x\n")
-    assert run.end() == {} and not (run.dir / sn.END).exists()
+    assert run.end() == {} and run.last() is None
 
 
 def test_the_second_copy_says_what_changed(p, repo):
@@ -340,10 +340,9 @@ def test_the_second_copy_says_what_changed(p, repo):
     put(repo, "own.txt", "changed\n"), put(repo, "new 新.py", "n\n"), (repo / "d/b.txt").unlink()
     assert run.end() == {}
     rec = run.last()
-    assert (rec["fmt"], rec["run_id"]) == (1, run.id) and "late" not in rec
-    assert rec["changed"]["names"] == [["D", "d/b.txt"], ["A", "new 新.py"], ["M", "own.txt"]]
-    assert rec["commits"] == {"start": run.first["head"], "end": run.first["head"]}
-    assert run.first["own_folder"] is False
+    assert (rec["when"], rec["store"], rec["in_copy"]) == ("end", "repo", False)
+    assert rec["files_changed"] == ["d/b.txt", "new 新.py", "own.txt"]
+    assert rec["commit"] == run.first["commit"] and not [k for k in rec if k.startswith(("merged", "own_"))]
 
 
 def commit(repo, name, text="x\n"):
@@ -365,12 +364,11 @@ def test_commits_from_elsewhere_are_told_apart(p, repo, how):
                 "pull": ["pull", "-q", "--no-rebase", "--no-edit", ".", main]}[how])
     later = commit(repo, "later.py")
     run.end()
-    c = run.last()["commits"]
-    assert "theirs.py" in c["brought"]["names"] and "later.py" not in c["brought"]["names"] and later in c["own"]
-    assert theirs not in c["own"] and (theirs in c["others"] + c["moved_to"] or how == "cherry-pick")
+    c = run.last()
+    assert "theirs.py" in c["merged_files"] and "later.py" not in c["merged_files"] and later in c["own_commits"]
+    assert theirs not in c["own_commits"] and (theirs in c["merged_in"] or how == "cherry-pick")
     if how in ("merge", "pull", "cherry-pick"):
-        assert set(c["own"]) == {own, later} and c["brought"]["names"] == ["theirs.py"]
-    assert c["ancestor"] is True
+        assert set(c["own_commits"]) == {own, later} and c["merged_files"] == ["theirs.py"]
 
 
 def test_commits_of_the_run_itself(p, repo):
@@ -379,8 +377,9 @@ def test_commits_of_the_run_itself(p, repo):
     first = commit(repo, "one.py")
     put(repo, "one.py", "better\n"), git(repo, "commit", "-q", "--amend", "-am", "one, better")
     run.end()
-    c = run.last()["commits"]
-    assert set(c["own"]) == {git(repo, "rev-parse", "HEAD"), first} and "brought" not in c and before not in c["own"]
+    c = run.last()
+    assert set(c["own_commits"]) == {git(repo, "rev-parse", "HEAD"), first} and "merged_files" not in c
+    assert before not in c["own_commits"]
 
 
 def test_an_amended_commit_of_somebody_else_is_not_the_runs(p, repo):
@@ -388,8 +387,8 @@ def test_an_amended_commit_of_somebody_else_is_not_the_runs(p, repo):
     run = Run(p, repo, both=True)
     put(repo, "before.py", "better\n"), git(repo, "commit", "-q", "--amend", "-am", "before, better")
     run.end()
-    c = run.last()["commits"]
-    assert c["own"] == [] and c["moved_to"] == [git(repo, "rev-parse", "HEAD")] and "before.py" in c["brought"]["names"]
+    c = run.last()
+    assert c["own_commits"] == [] and c["merged_in"] == [git(repo, "rev-parse", "HEAD")] and "before.py" in c["merged_files"]
 
 
 def test_a_commit_just_before_the_run_is_not_its_own(p, repo):
@@ -400,14 +399,14 @@ def test_a_commit_just_before_the_run_is_not_its_own(p, repo):
     run = Run(p, repo, both=True)
     git(repo, "merge", "-q", "--ff-only", before)
     run.end()
-    assert run.last()["commits"]["own"] == [] and run.last()["commits"]["moved_to"] == [before]
+    assert run.last()["own_commits"] == [] and run.last()["merged_in"] == [before]
 
 
 def test_without_the_log_nothing_is_claimed(p, repo):
     run = Run(p, repo, both=True)
     commit(repo, "one.py"), git(repo, "reflog", "expire", "--expire=now", "--all")
     run.end()
-    assert "unknown" in run.last()["commits"] and "own" not in run.last()["commits"]
+    assert "merged_unknown" in run.last() and "own_commits" not in run.last()
 
 
 def test_a_run_whose_ccx_died_gets_its_second_copy_later(p, repo):
@@ -421,7 +420,7 @@ def test_a_run_whose_ccx_died_gets_its_second_copy_later(p, repo):
     long_ago = time.time() - 86400
     os.utime(run.dir / "run.json", (long_ago, long_ago))
     assert sn.sweep(p) == [run.id]
-    assert run.last()["late"] is True and run.last()["changed"]["names"] == [["M", "a.py"]]
+    assert run.last()["when"] == "late" and run.last()["files_changed"] == ["a.py"]
 
 
 def test_in_the_middle_of_a_merge_the_files_are_as_they_were(p, repo):
@@ -466,9 +465,18 @@ def test_a_folder_without_git_is_as_before(p, tmp_path):
 
 def test_a_record_of_another_format_is_not_read(p, repo):
     run = Run(p, repo, both=True)
-    f = run.dir / sn.START
-    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "fmt": 2}), encoding="utf-8")
-    assert run.end() == {} and not (run.dir / sn.END).exists()
+    f = run.dir / events.NAME
+    was = f.read_bytes().replace(b'"fmt":1', b'"fmt":2')
+    f.write_bytes(was)
+    assert run.end() == {} and f.read_bytes() == was
+
+
+def test_a_record_that_cannot_be_written_is_said(p, repo, monkeypatch, capsys):
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(events, "append", full)
+    Run(p, repo)
+    assert "No space left" in capsys.readouterr().err
 
 
 class TestThroughCcx(Env):
@@ -484,16 +492,19 @@ class TestThroughCcx(Env):
 
     def test_a_write_run_keeps_the_copy_from_before_it(self):
         out, run_dir = self.go(FAKE_WRITE="a.py=the sub-agent was here")
-        first = json.loads((run_dir / sn.START).read_text(encoding="utf-8"))
-        self.assertEqual((first["fmt"], first["run_id"]), (1, out["run_id"]))
-        self.assertFalse((run_dir / sn.END).exists())
+        first, last = sn.copies(run_dir)
+        run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        head = json.loads((run_dir / events.NAME).read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual((head["run"], head["job"], last), (out["run_id"], run["task_id"], None))
+        self.assertEqual(events.trouble(run_dir), None)
+        self.assertNotIn(b"change it", (run_dir / events.NAME).read_bytes())
         self.assertNotIn("copies", out)
         self.assertNotIn(FAKE, all_text(self.work))
-        self.assertEqual([x["name"] for x in first["skipped"]["names"]], [".env"])
+        self.assertEqual([x["path"] for x in first["not_saved"]], [".env"])
 
     def test_with_the_second_copy_and_a_file_that_cannot_be_put_back(self):
         self.ccx("config", "set", "snapshots.end", "true")
         out, run_dir = self.go(FAKE_WRITE=".env=changed")
-        last = json.loads((run_dir / sn.END).read_text(encoding="utf-8"))
+        last = sn.copies(run_dir)[1]
         self.assertTrue(last["tree"] and "error" not in last, last)
         self.assertIn(".env", out["copies"]["cannot_undo"])

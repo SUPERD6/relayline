@@ -223,7 +223,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if moved:
         return {**out, "can_merge": False, "why_not": moved}
     left: list[str] = []
-    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}", out=left)
+    sha, err = autonomy.commit_sha(wt, run_id, out=left)
     if left:
         out["left_out"] = staging.said(left)
     if err is not None or sha is None:

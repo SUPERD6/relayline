@@ -831,10 +831,10 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
-def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | None = None,
+def commit_sha(wt: Path, run_id: str, ident: bool = False, *, approved: dict | None = None,
                out: list[str] | None = None) -> tuple[str | None, str | None]:
-    """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
-    which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
+    """Commit whatever the worktree of `run_id` still has uncommitted (a piece's work is normally committed already) and
+    say which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
     new file from the commit; a failed `git add -A` stops here instead of committing what it left staged. HEAD is
     read before anything is committed: with nothing to commit that is the answer, otherwise the new commit's parent
@@ -861,7 +861,7 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
             return None, "the worktree changed during staging. Changes are staged, nothing committed"
     if left and _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
         return pre, None                      # they were all there was
-    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
+    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", staging.title(wt, run_id))
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"
     rc, sha = _git(wt, "rev-parse", "HEAD")
