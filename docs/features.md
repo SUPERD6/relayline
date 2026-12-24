@@ -1863,7 +1863,7 @@ not delegations: they create no run directory or ledger row, and do not enter le
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
 
-### Self-check after an update (experimental)
+### Self-check after an update
 
 An update of Claude Code or Codex can drop an option ccx uses, print its answers in another form, or change what
 read-only means. `ccx doctor --self-check` finds that out before real work does: it runs each of the two twice (once
@@ -1872,14 +1872,14 @@ their own, a made-up key and a pretend service on this computer. No login is rea
 also set as the proxy, and refuses whatever the tool tries to reach through it. About 2 to 3 seconds per tool
 (Claude Code 2.1.358, Codex 0.164.0 and 0.180.0 on Linux).
 
-- `ccx config set routing.self_check on` does it by itself: at session start and at `ccx run`, ccx looks at the program
-  files (nothing is started, nobody waits) and, when one changed or was last looked at a day ago, checks it in the
-  background. Off as shipped.
+- It happens by itself (`routing.self_check`, on as shipped; `ccx config set routing.self_check off`): at session start
+  and at `ccx run`, ccx looks at the program files (nobody waits) and, when one changed or was last looked at a day ago,
+  checks it in the background. `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
 - A tool that clearly failed, twice in a row (a file written in read-only work counts at once), gets no new work: `--to auto`, a takeover and the choice of a reviewer go to
   the others, and the receipt, `ccx agents --now` and the next session start say why. One you name (`--to codex`) still
   runs, with a warning; only when its read-only limit did not hold is read-only work refused, named or not. When all
   that could take the work failed, it is handed out as before. (With `routing.require_ready` off, only that refusal stays.)
-- That refusal does not need the switch: a check you ran by hand counts too. It holds for a resume, a takeover, a later
+- That refusal does not depend on the switch: a check you ran by hand counts too. It holds for a resume, a takeover, a later
   step of the same run, a question, a discussion and a named reviewer as well; the receipt says so in `not_read_only`.
 - It ends by itself: another version of the program counts as not checked, and a failed one is looked at again each day or
   with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason or a pretend service the tool

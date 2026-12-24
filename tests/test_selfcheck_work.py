@@ -1,5 +1,5 @@
 """Read-only work and a tool whose read-only limit does not hold (its self-check, ccx/selfcheck.py): on every way it could
-get there, it does not. Whole runs with fake CLIs; the switch routing.self_check stays off unless a test says otherwise."""
+get there, it does not. Whole runs with fake CLIs."""
 import json
 import os
 import time
@@ -42,6 +42,7 @@ class Leaks(AdapterEnv):
 
 class TestNamed(Leaks):
     def test_nothing_starts_and_no_folder_is_left(self):
+        self.settings("[routing]\nself_check = false\n")           # a check run by hand counts too
         self.found("codex")
         self.said(self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "look"))
         self.said(self.ccx("ask", "--from", "claude", "--to", "codex", "why?"))
@@ -89,7 +90,7 @@ class TestOnTheWay(Leaks):
     def test_nobody_takes_over_who_could_write(self):
         """Also with routing.require_ready off, when nobody is asked whether it is ready."""
         for ready in ("true", "false"):
-            self.settings(f"[routing]\nrequire_ready = {ready}\n[defaults]\ncrash_fallback = true\n")
+            self.settings(f"[routing]\nself_check = false\nrequire_ready = {ready}\n[defaults]\ncrash_fallback = true\n")
             for takeover in (False, True, "crash"):
                 for mode, moves in (("read", False), ("write", True)):
                     with self.subTest(ready=ready, takeover=takeover, mode=mode), mock.patch.dict(os.environ, self.env):
@@ -145,14 +146,12 @@ class TestOnTheWay(Leaks):
 class TestPickedByCcx(Leaks):
     def test_a_question_goes_to_one_that_works(self):
         for what in ("readonly", "args"):
-            self.settings("[routing]\nself_check = true\n")
             self.env["CCX_GEMINI_BIN"] = "none"
             self.found("codex", what)
             self.j("ask", "--from", "user", "--to", "auto", "why?")
             self.assertEqual(self.calls()[-1]["agent"], "claude")
 
     def test_the_reason_says_what_is_wrong(self):
-        self.settings("[routing]\nself_check = true\n")
         self.found("codex", "args")
         with mock.patch.dict(os.environ, self.env):
             ranked = plan.quota_candidates(self.p, self.cfg(), ["codex", "gemini"])

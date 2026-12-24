@@ -402,7 +402,7 @@ def register(sub) -> None:
                     help="one-off: put learned outcomes from before the per-kind cold-start check under their kind "
                          "of work, rebuilt from old run records (adds only; repeating does nothing)")
     dr.add_argument("--self-check", nargs="?", const="all", choices=["all", "due", *DELEGATE_AGENTS], metavar="AGENT",
-                    help="experimental: run Claude Code and Codex (or the one named) against a pretend service on this "
+                    help="run Claude Code and Codex (or the one named) against a pretend service on this "
                          "computer: are ccx's options accepted, its answers readable, read-only work read-only? No login, "
                          "no quota; `due`: only those that changed since the last look")
     dr.add_argument("--verbose", "-v", action="store_true",

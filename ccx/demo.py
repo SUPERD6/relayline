@@ -50,7 +50,8 @@ def env(base: Path) -> dict[str, str]:
     base = Path(base).resolve()
     codex = str(base / "homes" / "codex")
     return {"CCX_HUB": str(base / "hub"), "CLAUDE_CONFIG_DIR": str(base / "homes" / "claude"),
-            "CODEX_HOME": codex, "CODEX_SQLITE_HOME": codex, "DSH_HOME": str(base / "homes" / "dsh")}
+            "CODEX_HOME": codex, "CODEX_SQLITE_HOME": codex, "DSH_HOME": str(base / "homes" / "dsh"),
+            "CCX_NO_SELF_CHECK": "1"}
 
 
 def new_base() -> Path:

@@ -19,6 +19,7 @@ FAKE = FAKES / "fake_updated.py"
 @pytest.fixture
 def tool(tmp_path, monkeypatch):
     """Claude Code (a fake) and Codex are installed; tool(behaviour) says how the first one behaves from now on."""
+    monkeypatch.delenv("CCX_NO_SELF_CHECK")
     monkeypatch.setattr(sys, "platform", "linux" if sys.platform == "darwin" else sys.platform)
     for a in agents.NAMES:
         monkeypatch.setenv(f"CCX_{a.upper()}_BIN", str(FAKES / "fake_codex.py") if a == "codex" else "none")
@@ -159,6 +160,7 @@ def test_it_gets_nothing_of_the_persons_and_reaches_nothing(tool, monkeypatch):
     assert run["ok"] and run["wrote"] and run["saw"]
     assert run["outside"] == ["http://example.invalid/hello"]              # refused there, and it went on
     got, = starts(tool)
+    assert "CCX_NO_SELF_CHECK" in got["env"]                               # the check starts no check
     assert not {"ANTHROPIC_AUTH_TOKEN", "SOME_SECRET"} & set(got["env"])
     assert str(p.state / "cli-check") in got["home"]
     assert not p.runs.exists() and not p.ledger.exists()                   # none of the person's own records
@@ -260,8 +262,13 @@ def test_the_background_check_starts_only_when_something_changed(tool, monkeypat
     monkeypatch.setattr(selfcheck.subprocess, "Popen", lambda argv, **kw: begun.append(argv) if "--self-check" in argv else None)
     monkeypatch.setattr(selfcheck, "names", lambda: ["claude"])
     p, cfg = switched(False)
-    assert not selfcheck.check_later(p, cfg) and not begun                 # as shipped
-    p, cfg = switched()
+    assert not selfcheck.check_later(p, cfg) and not begun
+    p.settings.unlink()
+    cfg = load_config(p)                                                   # as shipped
+    for name, value in (("CCX_NO_SELF_CHECK", "1"), ("CCX_NO_QUOTA_PROBE", "1"), ("CCX_DEPTH", "1")):
+        with monkeypatch.context() as m:
+            m.setenv(name, value)
+            assert not selfcheck.check_later(p, cfg) and not begun
     assert selfcheck.check_later(p, cfg) and begun[0][-3:] == ["doctor", "--self-check", "due"]
     assert not selfcheck.check_later(p, cfg) and len(begun) == 1           # one is on its way
     (p.state / "cli-check.stamp").unlink()

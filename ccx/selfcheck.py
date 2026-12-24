@@ -46,10 +46,11 @@ OLD_OPTION = re.compile(r"^.*(?:-\w|--\w|config|option|flag).*\bdeprecated\b.*$|
 
 
 def check_later(p, cfg: dict) -> bool:
-    """routing.self_check (off as shipped), at session start and before `ccx run`: look at the installed programs' files,
-    nothing more; when one changed, or was last looked at a day ago, the check runs in a process of its own. Returns
-    whether one was started."""
-    if not agents.self_check_on(cfg):
+    """routing.self_check, at session start and before `ccx run`: look at the installed programs' files, nothing more;
+    when one changed, or was last looked at a day ago, the check runs in a process of its own. Returns whether one was
+    started. Never from a sub-agent: a tool started inside its sandbox behaves differently."""
+    if (not agents.self_check_on(cfg) or os.environ.get("CCX_DEPTH", "0") not in ("", "0")
+            or "1" in (os.environ.get("CCX_NO_SELF_CHECK"), os.environ.get("CCX_NO_QUOTA_PROBE"))):
         return False
     kept, now = agents.self_checks(p), time.time()
     if not any(_due(kept.get(a), agents.program(a), now) for a in names()):
@@ -290,7 +291,7 @@ def _env(box: Path, home: Path, agent: str, url: str) -> dict[str, str]:
     return {**env, **homes, **temp, **proxy, **direct, **bins, "PYTHONUSERBASE": site.getuserbase(),    # a ccx from pip --user
             "CCX_HUB": str(box / "hub"), "CCX_CONFIG": str(box / "config.toml"),
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
-            "GIT_CEILING_DIRECTORIES": str(box), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1",
+            "GIT_CEILING_DIRECTORIES": str(box), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_SELF_CHECK": "1",
             "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1"}
 
 
