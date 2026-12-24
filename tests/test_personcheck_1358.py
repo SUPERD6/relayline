@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from ccx import cli, grants, hello, onlyperson, personcheck, queue, ui_grants
-from ccx.config import load_config, paths
+from ccx.config import load_config, paths, user_config_file
 
 FAKE = Path(__file__).resolve().parent / "fakes" / "fake_powershell.py"
 
@@ -147,7 +147,8 @@ def test_where_the_hub_is_cannot_be_read(ps, monkeypatch):
     def gone():
         raise ValueError("not UTF-8")
     monkeypatch.setattr(personcheck, "paths", gone)
-    assert personcheck.check("cap", ["q", "budget", "5"], "y")[0] == "unavailable"
+    answer, why = personcheck.check("cap", ["q", "budget", "5"], "y")
+    assert answer == "unavailable" and str(user_config_file()) in why
     assert personcheck.check("settings", ["init", "--force"], "y") == ("off", "")
     assert personcheck.status()["why"] == "setting" and ps() == []
 
