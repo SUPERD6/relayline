@@ -539,7 +539,7 @@ class TestSync(Env):
 
     def test_what_codex_writes_inside_the_hook_block_is_kept(self):
         """#1907: `codex mcp add` puts its table above the last comment of config.toml, which is the end of ccx's block."""
-        from ccx.sync import TOML_END, uninstall
+        from ccx.sync import TOML_BEGIN, TOML_END, uninstall
         p, ct = Paths(self.hub), self.home_codex / "config.toml"
         ct.write_text('model = "gpt-6-astra"\n', encoding="utf-8")
         sync_all(p, apply=True, parts=["hooks"])
@@ -550,7 +550,7 @@ class TestSync(Env):
         sync_all(p, apply=True, parts=["hooks"])
         after = ct.read_text(encoding="utf-8")
         self.assertEqual(tomllib.loads(after), want)
-        self.assertEqual(after, clean.rstrip("\n") + "\n" + added)                        # moved out, comment and all
+        self.assertEqual(after, clean.replace(TOML_BEGIN, added.lstrip("\n") + "\n" + TOML_BEGIN))   # moved out
         self.assertEqual(sync_all(p, apply=True, parts=["hooks"]).actions, [])
         for inside in (True, False):
             ct.write_text(clean.replace(TOML_END, added + TOML_END) if inside else after, encoding="utf-8")
@@ -558,8 +558,25 @@ class TestSync(Env):
             left = ct.read_text(encoding="utf-8")
             self.assertNotIn("ccx", left)
             self.assertEqual(tomllib.loads(left), {k: v for k, v in want.items() if k != "hooks"}, inside)
-            sync_all(p, apply=True, parts=["hooks"])                                       # and back, between the two
-            self.assertEqual(tomllib.loads(ct.read_text(encoding="utf-8")), want, inside)
+            sync_all(p, apply=True, parts=["hooks"])                                       # and back
+            self.assertEqual(ct.read_text(encoding="utf-8"), after, inside)
+
+    def test_a_hook_block_that_lost_its_end_is_one_block_again(self):
+        """`codex mcp remove` takes the comments above the table along: for a table right below ccx's block, its end."""
+        from ccx.sync import TOML_END, uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        ct.write_text("", encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        two = '[mcp_servers.two]\ncommand = "/bin/echo"\n'
+        ct.write_text(clean.replace(TOML_END, "") + two, encoding="utf-8")
+        want = tomllib.loads(ct.read_text(encoding="utf-8"))
+        for _ in range(2):
+            sync_all(p, apply=True, parts=["hooks"])
+        self.assertEqual(tomllib.loads(ct.read_text(encoding="utf-8")), want)              # one set of hooks, and the server
+        self.assertEqual(sync_all(p, apply=True, parts=["hooks"]).actions, [])
+        uninstall(p, apply=True)
+        self.assertEqual(ct.read_text(encoding="utf-8").strip(), two.strip())
 
     def test_codex_hooks_use_the_call_operator_on_windows(self):
         """H7: Codex runs hook commands through PowerShell on Windows; a quoted path first is a string, not a call."""
