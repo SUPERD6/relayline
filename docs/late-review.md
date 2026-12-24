@@ -44,7 +44,8 @@ reviewed again. ccx asks you instead, and starts nothing, when the files were ch
 rejected the work, when it had its round of fixes before, when the run's spending cap is reached, or when it is not
 known whether the run changed settings of the repository that start programs. A review that comes to no clear answer ends
 the wait too, as it does right after a run: it says so and never counts as a pass. A piece of
-the queue you had accepted before is held back by `ccx q accept` until you say again that it is ok.
+the queue you had accepted before is held back by `ccx q accept` until you say again that it is ok
+(`ccx verify RUN --ok 1`).
 
 **When the work went on meanwhile.** A resume that carried on from exactly what the run left is reviewed together with it,
 once for both. A new task in the same session, or a resume after somebody else's commit or edit, settles nothing for the

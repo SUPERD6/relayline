@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
     queue as wq, resources, verdicts
-from ..assessment import assess, review_word
+from ..assessment import assess, late_problems, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, run
@@ -246,6 +246,9 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
         elif wq.repair_to_judge(it):
             row += f" next: {wq.repair_next(it)}"
+        elif unm and rec and late_problems(rec):
+            row += (f" its later review found issues: ccx resume {it['run']}, or ccx verify {it['run']} --ok 1 to keep it as "
+                    "it is")
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
             if it.get("run") and assess(rec)["decision"] != "accepted":

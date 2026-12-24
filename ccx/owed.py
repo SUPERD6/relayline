@@ -41,6 +41,9 @@ def left_to_you(record: dict) -> str:
     review = record.get("review") or {}
     if review.get("not_kept"):
         return "ccx cannot review it later, its files were not kept: look at the change yourself"
+    if review.get("by_hand") == "nobody":
+        return ("nobody here can review it, now or later: look at the change yourself (an agent of a third company could, "
+                "once it is installed)")
     if review.get("by_hand"):
         return (f"ccx does not try again by itself: `ccx owed --run {record['run_id']}` does, or look at the change "
                 "yourself")
@@ -149,16 +152,29 @@ def drop(p: Paths, run_id: str) -> None:
         file_of(p, run_id).unlink(missing_ok=True)
 
 
-def parts(record: dict, prev: dict | None, unbroken: bool, end: str) -> list[dict] | None:
+def _before(p: Paths, run: dict) -> list[dict] | None:
+    """`parts` of the change as `run` left it: as it kept them, or, for one that owed no review, from its record and those
+    of the runs it went on from. The last `to` may be None there: the tree the next one began with."""
+    from .workspace import run_snapshot
+    if isinstance(run.get("written"), list):
+        return [dict(x) for x in run["written"]]
+    up = None if run.get("continued") or not run.get("resumed_from") else (
+        ledger.look_record(p.runs / run["resumed_from"] / "run.json")[0])
+    if run.get("mode") != "write":                        # it changed nothing: as the one before it left them
+        return _before(p, up) if up else None
+    return parts(p, run, up, bool((run_snapshot(p, run) or {}).get("chain_from")), None)
+
+
+def parts(p: Paths, record: dict, prev: dict | None, unbroken: bool, end: str | None) -> list[dict] | None:
     """Who wrote which stretch of the change, in order: [{agent, vendor, from, to}], `from` None = where the change
     begins, from / to = git trees. None when a border between two companies is not known, which is never guessed.
-    `prev`: the run this one goes on from (its `written`); `unbroken`: nobody touched the files between the two."""
+    `prev`: the run this one goes on from; `unbroken`: nobody touched the files between the two. `end`: the files as
+    this run left them, None = not kept (then the last `to` is None)."""
     out: list[dict] = []
     if prev is not None and (record.get("prior_writers") or record.get("writer_history_incomplete")):
-        before = prev.get("written")
-        if not unbroken or not isinstance(before, list) or not before:
+        out = (_before(p, prev) if unbroken else None) or []
+        if not out:
             return None
-        out = [dict(x) for x in before]
     if record.get("writer_history_incomplete"):
         return None
     for a in own_attempts(record):
@@ -175,7 +191,7 @@ def parts(record: dict, prev: dict | None, unbroken: bool, end: str) -> list[dic
         return None
     if out[-1]["to"] is None:
         out[-1]["to"] = end
-    return out if out[-1]["to"] == end else None
+    return out if end is None or out[-1]["to"] == end else None
 
 
 def keep(p: Paths, record: dict, cwd: Path, snap: dict | None, prev: dict | None = None, req=None) -> None:
@@ -188,7 +204,7 @@ def keep(p: Paths, record: dict, cwd: Path, snap: dict | None, prev: dict | None
         end = full_tree(cwd, timeout=60)
         if end:
             record["written_end"] = end
-            record["written"] = parts(record, prev, bool((snap or {}).get("chain_from")), end)
+            record["written"] = parts(p, record, prev, bool((snap or {}).get("chain_from")), end)
         if not is_owed(record):
             return
         if not end:

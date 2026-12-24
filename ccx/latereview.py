@@ -48,10 +48,11 @@ MUTUAL_NOTE = ("two companies wrote this change and no third one could review it
 
 
 class NotNow(Exception):
-    """No review of this run now; the text says why. `waiting`: as from owed.able."""
-    def __init__(self, why: str, waiting: list[dict] = ()):
+    """No review of this run now; the text says why. `waiting`: as from owed.able. `nobody`: nor later, as things are
+    here: it is left to the person."""
+    def __init__(self, why: str, waiting: list[dict] = (), nobody: bool = False):
         super().__init__(why)
-        self.waiting = list(waiting)
+        self.waiting, self.nobody = list(waiting), nobody
 
 
 class Stopped(Exception):
@@ -123,7 +124,7 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False) -> 
 
 
 def _went_on(p: Paths, rid: str, *, whole: bool = False) -> dict | None:
-    """The newest run that went on in this one's session and changed files or may do so now, None when there is none.
+    """The newest run that went on with this one's work and changed files or may do so now, None when there is none.
     `whole`: only one whose review counts from where this one began. A new task in the same session does not, nor a
     resume after somebody else's commit or edit (workspace.chain_snapshot)."""
     from .workspace import run_snapshot
@@ -131,13 +132,15 @@ def _went_on(p: Paths, rid: str, *, whole: bool = False) -> dict | None:
     for name in sorted(os.listdir(p.runs)):
         if name[:15] >= rid[:15] and name != rid:
             later, _ = ledger.look_record(p.runs / name / "run.json")
-            if (later and later.get("mode") == "write" and later.get("resumed_from")
-                    and not (whole and (later.get("continued") or not (run_snapshot(p, later) or {}).get("chain_from")))):
-                after[later["resumed_from"]] = later
-    found = None
-    while (later := after.pop(found["run_id"] if found else rid, None)):
-        found = later
-    return found
+            if (later and later.get("resumed_from") and not (whole and (later.get("continued") or (
+                    later.get("mode") == "write" and not (run_snapshot(p, later) or {}).get("chain_from"))))):
+                after.setdefault(later["resumed_from"], []).append(later)
+    found, todo = [], [rid]
+    while todo:                                           # one that only read is on the way, not what is looked for
+        for later in after.pop(todo.pop(), []):
+            todo.append(later["run_id"])
+            found += [later] if later.get("mode") == "write" else []
+    return max(found, key=lambda r: r["run_id"], default=None)
 
 
 def pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
@@ -153,7 +156,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
     try:
         review, kind = _review(p, cfg, rec, note, cost)
     except NotNow as e:
-        _still_owed(p, rid, str(e), e.waiting)
+        _still_owed(p, rid, str(e), e.waiting, nobody=e.nobody)
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Stopped as e:
         owed.write(p, rid, {**(owed.read(p, rid) or note), "tries": MAX_TRIES})
@@ -197,7 +200,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> list[dict] | None:
         try:
             can, waiting = owed.able(p, cfg, [named_reviewer(cfg, rec["reviewer"], find_bin)])
         except ValueError as e:
-            raise NotNow(str(e)) from None
+            raise NotNow(str(e), done_for_today(p, cfg, {rec["reviewer"]: str(e)}, writers)) from None
         if can:
             return None
         raise NotNow(waiting[0]["why"], waiting)
@@ -208,11 +211,11 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> list[dict] | None:
     waiting += done_for_today(p, cfg, unusable, writers)
     third = "; ".join(x["why"] for x in waiting) or "no third company's agent is installed here"
     if len({w.vendor for w in writers}) < 2:
-        raise NotNow(third, waiting)
+        raise NotNow(third, waiting, nobody=not waiting)
     parts = rec.get("written")
     if not isinstance(parts, list) or len(parts) < 2 or seen.get("writer_history_incomplete"):
         raise NotNow(f"{third}; which company wrote which part is not known here, so they cannot review each other: it "
-                     "waits for a third one or for you", waiting)
+                     "waits for a third one or for you", waiting, nobody=not waiting)
     out, short = [], []
     for part in parts:
         cands = reviewers(cfg, Writer(part["agent"], part["vendor"]), find_bin, p, cheapest=True)
@@ -235,7 +238,8 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     parts = _plan(p, cfg, rec)
     snap = run_snapshot(p, rec)
     if not snap or not note.get("tree"):
-        raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself")
+        raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself",
+                     nobody=True)
     with _copy(note, snap) as at:
         if parts is None:
             at.show(note["tree"])
@@ -259,7 +263,8 @@ def _said_there(p: Paths, later: dict) -> dict | None:
     if later.get("state") == "running" or status == "owed" or status == "issues" and not (
             (later.get("verdict") or {}).get("ok") is not None
             or time.time() - (p.runs / rid / "run.json").stat().st_mtime > AGAIN_S):         # its fix may be starting
-        raise NotNow(f"run {rid} went on with this work, and the review of that one is of all of it")
+        raise NotNow(f"run {rid} went on with this work, and the review of that one is of all of it",
+                     nobody=bool(owed.left_to_you(later)))
     return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "run_id") if k in said},
             "issues": said.get("issues") or [], "in_run": rid}
 
@@ -286,7 +291,8 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
     used, for a caller that gets no review out of it. `before`: reviews of this change that are
     paid for already; with what the run says of its own they count against its cap."""
-    from .delegate import run
+    from .delegate import _since_then, run
+    from .relaypack import _task_text
     from .request import Request
     from .review import Saved, review_run
     shadow = {k: v for k, v in copy.deepcopy(rec).items() if k not in ("review", "review_skip", "max_usd")}
@@ -297,10 +303,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     chain = rec.get("max_usd_chain") or (0.0, 0)           # when the note was lost, the record still has this cap
     caps = {k: v for k, v in (_again(p, rec) or {"max_usd": rec.get("max_usd_cap"), "chain_usd": chain[0],
                                                  "chain_unknown": chain[1]}).items() if k.startswith(("max_", "chain_"))}
-    try:
-        task = (p.runs / rec["run_id"] / "brief.md").read_text(encoding="utf-8")
-    except OSError:
-        task = rec.get("user_task") or ""
+    task = (_task_text(p, rec) or rec.get("user_task") or "") + _since_then(p, rec, report=False)
     req = Request(to=rec["to"], brief=task, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
@@ -334,7 +337,8 @@ def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict], par
     rid, note = rec["run_id"], owed.read(p, rec["run_id"])
     done, kind = dict(note.get("parts_done") or {}), None
     if len(parts) < 2:                                    # what is left of the change is one company's alone
-        raise NotNow("one company's part changed nothing in the end: it waits for a third company, or for you")
+        raise NotNow("one company's part changed nothing in the end: it waits for a third company, or for you",
+                     nobody=True)
     for i, part in enumerate(parts):
         key = f"{part['from'] or 'start'}..{part['to']}"
         if key in done:
@@ -380,7 +384,8 @@ class _Copy:
         dirs = holds.repo_dirs(repo) if os.path.isdir(repo) else None
         source = Path(note.get("git") or (dirs[1] if dirs else ""))
         if not (source / "objects").is_dir():
-            raise NotNow("the repository this work was done in is not there any more: look at the change yourself")
+            raise NotNow("the repository this work was done in is not there any more: look at the change yourself",
+                         nobody=True)
         self.top = folder / (os.path.basename(repo) or "project")
         self.top.mkdir()
         sha = "sha256" if len(str(note["tree"])) == 64 else "sha1"
@@ -465,7 +470,8 @@ def _failed(p: Paths, rid: str, note: dict, *, quota: bool) -> None:
     owed.write(p, rid, {**now, "tries": tries, "next_try": time.time() + AGAIN_S * (1 if quota else 2 ** min(tries, 5))})
 
 
-def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict | None = None) -> None:
+def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict | None = None, *,
+                nobody: bool = False) -> None:
     """Say in the record what it waits for now, when that is not what it says already."""
     with ledger.verdict_lock(p, rid):
         rec = ledger.load_run(p, rid)
@@ -474,8 +480,8 @@ def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict |
         old = rec["review"]
         new = {k: v for k, v in old.items() if k not in ("until", "waiting_for", "quota", "by_hand")}
         new.update({k: v for k, v in owed.mark(old.get("reason"), why, waiting).items() if k != "since"})
-        if owed.read(p, rid).get("tries", 0) >= MAX_TRIES:
-            new["by_hand"] = True
+        if nobody or owed.read(p, rid).get("tries", 0) >= MAX_TRIES:
+            new["by_hand"] = "nobody" if nobody else "tries"
         if tried:                                         # what it cost is not lost
             new.update(_together([old, tried]))
         if new != old:
@@ -498,8 +504,9 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
             rec["kind"] = kind
             rec["fix_round_not_started"] = CUT_OFF        # until it starts: a crash from here on still tells the person
         ledger.write_record(p.runs / rid, rec)
-    ledger.append_event(p, {"type": "late_review", "run_id": rid, "review": review_shown(rec["review"]),
-                            "by": review.get("by"), "usd": review.get("usd"), "ts": time.time()})
+    with suppress(OSError):                               # a line for the history: what comes of the review goes on
+        ledger.append_event(p, {"type": "late_review", "run_id": rid, "review": review_shown(rec["review"]),
+                                "by": review.get("by"), "usd": review.get("usd"), "ts": time.time()})
     _count(rec, review)
     if not kind:                                          # else _fix still needs the note
         owed.drop(p, rid)

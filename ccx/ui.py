@@ -89,7 +89,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
 from . import uiactions
 from . import queue as wq
-from .assessment import receipt_ok, review_shown
+from .assessment import late_problems, receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .metering import _is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
@@ -841,6 +841,8 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="queued", act=None)
         elif st == "doing" and pc["status"] not in ("run", "decide"):
             pc["status"] = "run"
+        elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
+            pass                                          # accepted before its review: the run's own words stand
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
             pc.update(status="review", step=STEP["verdict"],
                       act={"kind": "review", "what": "a_review", "why": None,

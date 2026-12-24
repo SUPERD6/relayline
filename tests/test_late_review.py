@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import archive, assessment, automerge, guardrails, latereview, ledger, owed, paidreview, quota, review, stop, workbench
+from ccx import archive, assessment, automerge, guardrails, latereview, ledger, owed, paidreview, quota, review, stop, ui, workbench
+from ccx.commands import workqueue
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -211,6 +212,38 @@ class TestOneCompanyWroteIt(Late):
         req.max_usd = 0.9                                                 # the run's own cap holds on any day
         self.assertEqual(left(), (0.2, ""))
 
+    def test_who_is_waited_for_and_when_a_disk_is_full(self):
+        """Only an agent that is there and out of money is waited for; a full disk is no lack of a reviewer."""
+        self.env["DEEPSEEK_API_KEY"] = "sk-test"
+        rec = self.one_vendor()[1]
+        cfg = load_config(self.p)
+        req = Request(to="claude", brief="x", cwd=self.repo, review="on")
+
+        def said(answer, money):
+            shadow = {k: v for k, v in rec.items() if k != "review"}
+
+            def reviewers(*a, unusable, **kw):
+                unusable["gemini:x:high"] = "gemini is not installed"
+                return [("codex", "m", "high")]
+            with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(review, "reviewers", reviewers), \
+                    mock.patch.object(owed, "able", lambda p, cfg, cands: (list(cands), [])), \
+                    mock.patch.object(review, "limits", return_value=({}, money)):
+                review.review_run(req, self.p, cfg, shadow, self.repo, self.p.runs / rec["run_id"],
+                                  run_agent=mock.Mock(return_value=answer))
+            return shadow["review"]
+        got = said(None, "codex: today's budget is used up")
+        self.assertEqual((got["owed"], got["waiting_for"]), (True, ["codex"]))
+        full = {"run_id": "r", "ok": False, "error": "a disk is full", "attempts": [], "disk_full": "a disk is full"}
+        self.assertEqual(said(full, "")["verdict"], "not-run")
+        self.assertNotIn("owed", said(full, ""))
+        self.assertIs(said({**full, "disk_full": None}, "")["owed"], True)
+
+    def test_a_mutual_review_alone_does_not_finish_a_piece(self):
+        rec = {"ok": True, "kind": "ok", "mode": "write", "check": {"passed": True}, "result": {"status": "done"}}
+        ends = {name: workqueue._how_it_ended({**rec, "review": rv})[0] for name, rv in (
+            ("mutual", {"verdict": "pass", "mutual": True, "independent": False}), ("pass", {"verdict": "pass", "independent": True}))}
+        self.assertEqual(ends, {"mutual": "unverified", "pass": "done"})
+
     def test_a_paid_reviewer_named_for_the_run_is_waited_for_too(self):
         real, rung = review.named_reviewer, "deepseek:deepseek-flash:high"
         self.env["DEEPSEEK_API_KEY"] = "sk-test"
@@ -230,6 +263,9 @@ class TestOneCompanyWroteIt(Late):
         got = said(True)
         self.assertEqual((got.get("owed"), got["waiting_for"]), (True, ["deepseek"]), got)
         self.assertNotIn("owed", said(False))
+        with mock.patch.dict(os.environ, self.env, clear=True), self.assertRaises(latereview.NotNow) as no:
+            latereview._plan(self.p, cfg, {**rec, "reviewer": rung})
+        self.assertEqual([x["who"] for x in no.exception.waiting], ["deepseek"])       # a later look says so too
 
     def test_it_says_when_it_is_left_to_the_person(self):
         _, rec = self.one_vendor()
@@ -388,6 +424,16 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("def two", self.reviews()[0]["prompt"])
         self.assertIn("three = 3", self.reviews()[0]["prompt"])
 
+    def test_the_reviewer_is_told_all_that_was_asked(self):
+        _, first = self.one_vendor()
+        self.steps("claude", {"files": {"two.py": TWO + "# more\n"}})
+        self.j("resume", first["run_id"], "--review", "on", "and say more in two.py")
+        self.quota("codex", 0.1)
+        self.pay()
+        asked = self.reviews()[0]["prompt"]
+        self.assertIn("write one.py and two.py", asked)
+        self.assertIn("and say more in two.py", asked)
+
     def test_a_new_task_in_the_same_session_settles_nothing_for_the_one_before(self):
         self.env["CCX_LEAD_SESSION"] = "one-conversation"
         _, rec = self.one_vendor(more=({"files": {"three.py": "three = 3\n"}},))
@@ -481,6 +527,13 @@ class TestOneCompanyWroteIt(Late):
         spent = round(_spent(self.rec(rec["run_id"])) + _spent(self.rec(later)), 6)
         self.assertEqual(asked, [(0.04, spent)])                         # the cap named last, and all of the job
         self.assertGreater(spent, _spent(rec))
+        note = {**owed.read(self.p, rec["run_id"]), "again": {"max_usd": 0.05}}
+        done = {**self.rec(rec["run_id"]), "kind": "review_issues", "fix_round_not_started": "x"}
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(latereview, "_why_no_fix", return_value=None), \
+                mock.patch.object(latereview, "_capped", side_effect=lambda req, r, _: asked.append(
+                    (req.max_usd, round(req.chain_usd + _spent(r), 6))) or r.update(max_usd={"cap": 1}) or True):
+            latereview._fix(self.p, load_config(self.p), done, note)           # and so does the round of fixes
+        self.assertEqual(asked[1:], [(0.04, spent)])
 
     def test_no_fix_when_the_settings_of_the_repository_were_not_compared(self):
         got, _ = self.problems(repo_settings_not_compared=["x"])
@@ -601,6 +654,11 @@ class TestOneCompanyWroteIt(Late):
         self.pay()
         rid = it()["run"]
         self.assertEqual(self.shown(rid), "rework")
+        self.assertRegex(self.ccx("q", "--cwd", str(self.repo), "ls").stdout, rf"{i} .*its later review found issues: ccx resume")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            rd = Reader(self.p)
+            piece = ui._queue_pieces(rd, self.repo, wq.load(self.repo), {rid: self.rec(rid)}, {}, time.time())
+        self.assertEqual(next(x["act"]["what"] for x in piece if x["qid"] == i), "a_late_issues")
         refused = self.ccx("q", "--cwd", str(self.repo), "accept", i)
         self.assertIn("its later review found issues", refused.stdout + refused.stderr)
         self.assertNotIn(i, self.accept_all())
@@ -786,6 +844,51 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertEqual({x["run_id"]: x["review"] for x in got},
                          {r["run_id"]: "reviewed by each other" for r in (first, second)}, got)
         self.assertEqual(sorted(x["who"] for x in self.reviews()), ["claude", "codex"])      # each part once
+
+    def test_a_leg_that_was_reviewed_at_once_does_not_hide_who_wrote_it(self):
+        for between in (None, "read"):
+            with self.subTest(between):
+                for f in ("one.py", "two.py"):
+                    (self.repo / f).unlink(missing_ok=True)
+                self.quota("codex", 0.1)
+                self.quota("claude", 0.1)
+                self.says("codex", "pass")
+                self.steps("claude", {"files": {"one.py": ONE}}, {})
+                first = last = self.write("--new", to="claude")[1]
+                self.assertEqual(first["review"]["verdict"], "pass")
+                self.assertNotIn("written", first)
+                if between:                                              # one that only looked has no part in it
+                    last = self.rec(self.j("run", "--after", first["run_id"], "--to", "claude", "--mode", "read", "look")["run_id"])
+                self.steps("codex", {"files": {"two.py": TWO}})
+                self.quota("claude", 1.0)
+                second = self.rec(self.j("run", "--after", last["run_id"], "--to", "codex", "--mode", "write", "--review", "on",
+                                         "write two.py")["run_id"])
+                self.assertTrue(owed.is_owed(second), second["review"])
+                self.assertEqual([(x["agent"], x["from"] is None) for x in second["written"]], [("claude", True), ("codex", False)])
+                self.quota("claude", 0.1)
+                self.assertEqual(self.pay(), [{"run_id": second["run_id"], "review": "reviewed by each other"}])
+
+    def test_the_run_before_is_found_past_one_that_only_read(self):
+        def run(rid, before=None, mode="write", **kw):
+            (self.p.runs / rid).mkdir(parents=True)
+            ledger.write_record(self.p.runs / rid, {"run_id": rid, "mode": mode, "resumed_from": before, **kw})
+            (self.p.runs / rid / "undo.json").write_text(json.dumps({"chain_from": "a"} if before else {}), encoding="utf-8")
+        a, b, c = (f"20260101-00000{i}-aaaa" for i in range(3))
+        run(a)
+        run(b, a, "read")
+        self.assertIsNone(latereview._went_on(self.p, a, whole=True))
+        run(c, b)
+        self.assertEqual(latereview._went_on(self.p, a, whole=True)["run_id"], c)
+
+    def test_nobody_here_can_ever_review_it_and_it_says_so(self):
+        _, rec = self.two_vendors()
+        f = self.p.runs / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, "written": None}), encoding="utf-8")        # a hand-over that could not be read
+        self.quota("codex", 0.1)
+        self.assertIn("is not known here", self.pay()[0]["why"])
+        rec = self.rec(rec["run_id"])
+        self.assertIn("nobody here can review it", owed.left_to_you(rec))
+        self.assertNotIn("ccx reviews it by itself", compact(rec)["needs_lead"])
 
     def test_two_only_each_reviews_what_the_other_wrote(self):
         _, rec = self.two_vendors()
