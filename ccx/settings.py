@@ -376,13 +376,13 @@ SETTINGS = {
 }
 
 
-def _toml_value(v) -> str:
+def toml_value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, (int, float)):
         return repr(v)
     if isinstance(v, list):
-        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
     return json.dumps(str(v), ensure_ascii=False)
 
 
@@ -451,6 +451,6 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
         lines = ["# written by `ccx config set`; edit with that command"]
         for s, vals in cur.items():
             lines.append(f"\n[{s}]")
-            lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
+            lines += [f"{k} = {toml_value(v)}" for k, v in vals.items()]
         _write_settings(p.settings, "\n".join(lines) + "\n")
     return {key: val}

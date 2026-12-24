@@ -822,6 +822,23 @@ def _stopped_by_list(record: dict, item: dict) -> None:
     record["model_allowlist"] = item
 
 
+def _not_to_start(req: Request, p: Paths, cfg: dict, spec: dict, record: dict) -> str | None:
+    """The last look before a model starts, whichever step put this rung in the plan: why it does not, also in `record`.
+    #1059: first_plan has already left out the ones ccx adds that are not in the list, so that does not fire in practice;
+    it holds for a step added later. Read-only: a self-check that ended after this run began, or a switch that asked
+    nobody's readiness."""
+    gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
+    if not gate["allowed"]:
+        step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
+        _stopped_by_list(record, {"step": step, "agent": gate["agent"], "wanted": gate["wanted"],
+                                  "why": gate["why"], "action": "stop"})
+        return f"{step} {gate['why']}"
+    if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, spec["agent"])):
+        record["not_read_only"] = unsafe
+        return f"not given to {spec['rung']}, this work is read-only: {unsafe}"
+    return None
+
+
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
     NotReadOnly for read-only work on a tool whose read-only limit does not hold (its self-check).
@@ -1848,25 +1865,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         plan[i:] = careful(req, p, cfg, plan[i:])                # a model swapped in or a fallback on the way, too
         spec = plan[i]
-        # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
-        # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
-        # "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
-        gate = allowlist.verdict(cfg, spec["agent"], spec["model"])
-        if not gate["allowed"]:
-            step = f"attempt {len(record['attempts']) + 1} ({spec['rung']})"
-            _stopped_by_list(record, {"step": step, "agent": gate["agent"], "wanted": gate["wanted"],
-                                      "why": gate["why"], "action": "stop"})
-            if oc is None:
-                oc = Outcome(ok=False, kind="refused", error=f"{step} {gate['why']}")
-            kept_back = f"{step} {gate['why']}"
-            _write_record(run_dir, record)
-            break
-        # a look that ended after this run began, or a switch that asked nobody's readiness
-        if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, spec["agent"])):
-            kept_back = f"not given to {spec['rung']}, this work is read-only: {unsafe}"
-            record["not_read_only"] = unsafe
-            if oc is None:
-                oc = Outcome(ok=False, kind="refused", error=kept_back)
+        if why := _not_to_start(req, p, cfg, spec, record):
+            # not kind "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
+            oc, kept_back = oc or Outcome(ok=False, kind="refused", error=why), why
             _write_record(run_dir, record)
             break
         to = spec["agent"]
@@ -2366,15 +2367,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "agent": to, "vendor": vendor, "tier": spec.get("tier"), "rung": spec["rung"], "model": spec["model"],
             "effort": spec["effort"], "ok": oc.ok, "kind": oc.kind, "seconds": dt, "usage": oc.usage,
             **({"timeout_context": timeout_detail} if timeout_detail is not None else {}),
-            **({"stalled": True} if oc.stalled else {}),
-            **({"tree_job": oc.tree_job} if oc.tree_job else {}),       # #1885
-            **({"slept": oc.slept_s} if oc.slept_s else {}),             # part of `seconds`, not of the time limit
-            # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
-            **({"started_at": oc.started_at, "first_event_at": oc.first_event_at,
-                "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
+            **oc.how_it_went(),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
-            "error": oc.error, **({"exit_code": oc.exit_code} if not oc.ok else {}), "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
+            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),

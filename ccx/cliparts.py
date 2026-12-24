@@ -147,6 +147,16 @@ class Outcome:
     slept_s: int = 0             # how long the computer slept meanwhile (ccx/awake.py): not in its time limit
     tree_job: str = ""          # Windows: why a stop may have missed a program it started (runners._AgentJob); "" = none
 
+    def how_it_went(self) -> dict:
+        """Of the program itself, for the attempt's row in the record; only what there is to say."""
+        return {**({"stalled": True} if self.stalled else {}),
+                **({"tree_job": self.tree_job} if self.tree_job else {}),       # #1885
+                **({"slept": self.slept_s} if self.slept_s else {}),            # part of `seconds`, not of the time limit
+                **({"exit_code": self.exit_code} if not self.ok else {}),
+                # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
+                **({"started_at": self.started_at, "first_event_at": self.first_event_at,
+                    "startup_seconds": self.startup_seconds} if self.started_at else {})}
+
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):
 #   input_tokens        fresh, uncached input

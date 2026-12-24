@@ -26,7 +26,7 @@ from .gitpaths import remove_tree
 from .jsonfile import atomic_json
 from .ledger import look_record
 from .osproc import git_exe, group_flags, kill_tree
-from .settings import _toml_value
+from .settings import toml_value
 
 LOOK_EVERY_S = 86400       # also a program that looks the same: one started through a small file may have changed behind it
 START_EVERY_S = 600        # one that fails to finish is not started again at each session
@@ -277,7 +277,7 @@ def _settings(cfg: dict) -> str:
     part["claude_subagent"] = {**part["claude_subagent"], "mcp": False}
     part["security"] = {"credential_guard": bool((cfg.get("security") or {}).get("credential_guard"))}
     part["defaults"] = {"timeout_sec": RUN_S // 2}
-    text = "\n".join(f"[{name}]\n" + "".join(f"{json.dumps(k)} = {_toml_value(v)}\n" for k, v in row.items()
+    text = "\n".join(f"[{name}]\n" + "".join(f"{json.dumps(k)} = {toml_value(v)}\n" for k, v in row.items()
                                               if not isinstance(v, dict)) for name, row in part.items())
     tomllib.loads(text)
     return text
