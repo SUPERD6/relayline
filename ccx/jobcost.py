@@ -220,11 +220,11 @@ def take_over(p, req, prev: dict | None) -> None:
     given = prev.get("caps_given")
     if given is None:                      # a record from before it said so: a cap it had is kept
         given = [k for k in CAPS[:1] if prev.get("max_usd_cap") is not None]
-    raised = []
+    raised, usual = [], req.usual_cap      # what an MCP connection gives every job is no choice made here
     for k in CAPS:
         named = named_last(job[0], k) if job else None
         had, now = (named or prev).get(k + "_cap"), getattr(req, k)
-        if k in req.caps_named and had and (not now or now > had):
+        if k in req.caps_named and had and (not now or now > had) and not (usual and k == "max_usd"):
             raised.append(f"--{k.replace('_', '-')} {now or 0}")
         if (named or k in given) and k not in req.caps_given:
             setattr(req, k, (named or prev).get(k + "_cap"))
@@ -252,9 +252,8 @@ def take_over(p, req, prev: dict | None) -> None:
 
 
 def _tell(p, req, prev: dict, raised: list[str]) -> None:
-    """The next session's start says that the AI in the lead raised a cap. Not for a look (no `to`), for what an MCP connection
-    gives every job, nor for a queue's piece, whose command was told of itself."""
-    if raised and req.to and not req.usual_cap and not (req.label or "").startswith("q:"):
+    """The next session's start says that the AI in the lead raised a cap; not for a look (no `to`)."""
+    if raised and req.to:
         how = "run --carry-on" if not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
         onlyperson.raised_cap(p, " ".join(["ccx", how, *raised]))
 
