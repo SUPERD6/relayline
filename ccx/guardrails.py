@@ -455,7 +455,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         at_work = recover.may_be_at_work(rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
-                     "resumed_from": rec["resumed_from"] if isinstance(rec.get("resumed_from"), str) else None,
+                     "resumed_from": _went_on_from(rec),
                      "settled": bool(rec.get("verdict") or rec.get("dismissed"))})
         total_runs += 1
         total_bytes += _dir_size(d)
@@ -996,6 +996,18 @@ class RunAt(NamedTuple):
     over: bool          # someone said yes to it, set it aside or went on from it
 
 
+def _is_answer(rec: dict) -> bool:
+    """An answer to a message in the conversation of an earlier run: it has that run's label, and is none of its work."""
+    return bool(rec.get("resumed_from")) and not rec.get("continued") and rec.get("resume_chain") == 0
+
+
+def _went_on_from(rec: dict) -> str | None:
+    """The run whose work this one took over. None also for a new piece of work in the same conversation (`continued`), an
+    answer to a message and one that was set aside: what those came from waits as before."""
+    up = rec.get("resumed_from")
+    return up if isinstance(up, str) and not (rec.get("continued") or rec.get("dismissed") or _is_answer(rec)) else None
+
+
 def runs_places(p: Paths) -> list[RunAt]:
     """The runs of all projects whose record can be read, and where each worked."""
     seen, gone_on = [], set()
@@ -1005,12 +1017,12 @@ def runs_places(p: Paths) -> list[RunAt]:
             cwd = workspace.canonical(Path(rec["cwd"]))
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):        # RuntimeError: too deep, or links in a circle
             continue
-        if isinstance(rec.get("resumed_from"), str) and not rec.get("continued"):       # (that is a new piece of work)
-            gone_on.add(rec["resumed_from"])
+        gone_on.add(_went_on_from(rec))
         cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
         label = str(rec.get("label") or "")
         yes = bool(rec.get("dismissed")) or assessment.assess(rec)["decision"] == "accepted"
-        seen.append((RunAt(d.name, cwd, label[2:] if label.startswith("q:") else "", recover.may_be_at_work(rec, d), yes), cut_off))
+        piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
+        seen.append((RunAt(d.name, cwd, piece, recover.may_be_at_work(rec, d), yes), cut_off))
     return [r._replace(open=r.open or (cut_off and r.run_id not in gone_on), over=r.over or r.run_id in gone_on)
             for r, cut_off in seen]
 

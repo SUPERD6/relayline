@@ -266,10 +266,12 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     unfinished, leave, going_on = _open_work(root, p, here, cwd)
     places, _, later = needed(root, p)
     leave |= places
-    going_on |= set(later)
-    unfinished += [{"kind": "run", "id": r, "text": "went on with a finished piece, and nobody said yes to it",
-                    "next": f"ccx show {r}, then ccx verify {r} --ok 1; or, when it does not matter any more: "
-                            f"ccx verify {r} --dismiss"} for r in later]
+    going_on |= {r.run_id for r in later}
+    unfinished += [{"kind": "run", "id": r.run_id, "text": f"a later run of the finished piece {r.piece}, with no yes of its own",
+                    "next": f"ccx show {r.run_id}, then ccx verify {r.run_id} --ok 1; or, when it does not matter any more: "
+                            f"ccx verify {r.run_id} --dismiss, or, if it was judged wrong, "
+                            + command(root, cwd, f"q done {r.piece} --ok 0")}
+                   for r in later]
     got = guardrails.prune_project(root, p, current_cwd=cwd, leave=leave, **_ALL)
     theirs = guardrails.not_ccxs(root, cwd, leave) if worktrees else []      # (all stay then; looking takes a while)
     unfinished += _left_over(root, cwd, got, theirs)
@@ -331,7 +333,7 @@ def command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
     return f"ccx {words}" + (f"  ({note})" if note else "")
 
 
-def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[str]]:
+def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[guardrails.RunAt]]:
     """(the worktrees that something unfinished needs, whatever is in them; why all of them count as needed, when the
     queue of this project cannot be read; the runs that went on with a finished piece and that nobody said yes to). Runs
     count of any project. The worktree of a piece of a queue is let go only when this project's queue noted a run there for a
@@ -349,7 +351,7 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[str]
     later = [r for r in runs if r.piece and r.cwd in ours and not r.over and (r.piece, r.run_id) not in noted]
     places += [r.cwd for r in (*later, *(r for r in runs if r.open or r.piece and (r.piece in unfinished or r.cwd not in ours)))]
     places += [t for t in trees if workspace.made_by_ccx(t) and t.name not in {r.run_id for r in runs}]
-    return frozenset(places), [], [r.run_id for r in later if r.cwd in trees[1:] and not r.open and r.piece not in unfinished]
+    return frozenset(places), [], [r for r in later if r.cwd in trees[1:] and not r.open and r.piece not in unfinished]
 
 
 def with_way_back(pack: dict, root: Path, cwd: Path | None) -> dict:

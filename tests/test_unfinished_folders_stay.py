@@ -262,6 +262,32 @@ def test_a_later_run_nobody_said_yes_to_keeps_the_folder(proj, way, said, ok):  
     assert not wt.exists()
 
 
+@pytest.mark.parametrize("last, waits", [({}, "c"), ({"verdict": {"ok": True}}, ""), ({"verdict": {"ok": False}}, "c"),
+                                         ({"dismissed": {"note": "a leftover"}}, "b"), ({"resume_chain": 0}, "b"),
+                                         ({"resume_chain": 0, "verdict": {"ok": True}}, "b"),
+                                         ({"verdict": {"ok": True, "soft": True}}, "c")])
+def test_a_run_waits_until_one_that_took_over_its_work_has_a_yes(proj, last, waits):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "r-a")
+    queue.update(root, "q1", verdict=True, verdict_run="r-a")
+    record(p, wt, "r-b", label="q:q1", resumed_from="r-a", resume_chain=1)
+    record(p, wt, "r-c", label="q:q1", resumed_from="r-b", **{"resume_chain": 2, **last})
+    assert "".join(u["id"].removeprefix("r-") for u in closing.preview(root, p)["unfinished"]) == waits
+    put_away(root, p, "prune")
+    assert wt.exists() is bool(waits)
+
+
+@pytest.mark.parametrize("set_aside", [False, True])
+def test_one_cut_off_waits_again_when_what_went_on_from_it_is_set_aside(proj, set_aside):  # noqa: F811
+    root, p = proj
+    wt = worktree(root, "r-a")
+    record(p, wt, "r-a", state="interrupted")
+    record(p, wt, "r-b", resumed_from="r-a", resume_chain=1, **({"dismissed": {"note": "never began"}} if set_aside else {}))
+    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["r-a"] * set_aside
+    put_away(root, p, "prune")
+    assert wt.exists() is set_aside
+
+
 def test_what_ends_the_wait_for_a_later_run(proj):  # noqa: F811
     root, p = proj
     a, b, new = "20261224-101010-aaaa", "20261224-111010-aaaa", "20261224-121010-aaaa"
