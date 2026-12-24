@@ -1451,6 +1451,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
+    if unseen := reviewed.get("read_guard_unchecked"):
+        from .agents.claude_start import not_checked
+        record["review"]["notes"] = [f"[ccx] the reviewer: {not_checked(unseen)}", *(record["review"].get("notes") or [])]
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:

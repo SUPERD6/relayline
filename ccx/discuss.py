@@ -375,6 +375,8 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
                            rec.get("git_held"))
         if rec.get("changed_meanwhile"):                                          # #1228: also of a turn that failed
             d.setdefault("changed_meanwhile", []).append({"run_id": rec.get("run_id"), **rec["changed_meanwhile"]})
+        if rec.get("read_guard_unchecked"):                       # Bash calls nothing shows ccx's check looked at
+            d["read_guard_unchecked"] = d.get("read_guard_unchecked", 0) + rec["read_guard_unchecked"]
         if rec.get("git_config_not_compared"):
             d["git_config_not_compared"] = True
         ok = rec.get("ok") and (rec.get("result") or {}).get("status") == "done"
@@ -453,7 +455,7 @@ def view(d: dict) -> dict:
     return {k: d.get(k) for k in ("id", "state", "question", "roles", "tiers", "rounds", "agreed", "judge_independent",
                                   "result", "usd", "error", "ts", "ended", "cwd")} | \
         {k: d[k] for k in ("usd_unknown", "git_config_changed", "git_held", "git_config_not_compared",
-                           "changed_meanwhile", "needs_lead") if d.get(k)} | \
+                           "changed_meanwhile", "read_guard_unchecked", "needs_lead") if d.get(k)} | \
         {"turns": [{k: t.get(k) for k in ("round", "role", "agent", "model", "summary", "points", "usd",
                                           "usd_unknown", "run_id", "verdict", "format_retry", "unparsed") if k in t}
                    for t in d.get("turns") or []]}

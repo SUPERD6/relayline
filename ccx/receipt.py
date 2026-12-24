@@ -216,6 +216,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["git_pending"] = record["git_pending"]
     if record.get("changed_meanwhile"):                 # #1228: a read-only run
         out["changed_meanwhile"] = record["changed_meanwhile"]
+    if record.get("read_guard_unchecked"):              # ... whose shell commands ccx's check was not seen to look at
+        out["read_guard_unchecked"] = record["read_guard_unchecked"]
     if last.get("substituted_for"):
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):

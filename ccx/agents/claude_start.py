@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
+
+from ..config import loads_deep_safe
+from ..logfile import log_lines
 
 
 def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool: bool = False) -> list[str]:
@@ -117,8 +121,9 @@ def named_write_tools(perm: list[str]) -> list[str]:
 
 
 def read_guard_state(cfg: dict, perm: list[str]) -> str:
-    """Whether a read-mode Claude run gets ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why. Recorded
-    in run.json as `read_guard`. The `--disallowed-tools` deny list stays either way."""
+    """Whether a read-mode Claude run is started with ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why.
+    "on" here is what ccx asks for; run.json's `read_guard` says it only once the check was called in the run
+    (settle_read_guard). The `--disallowed-tools` deny list stays either way."""
     if not (cfg.get("claude_subagent") or {}).get("read_guard", True):
         return "off: [claude_subagent] read_guard = false"
     if "--settings" in perm:
@@ -141,6 +146,83 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     if got < MIN_CLAUDE_VERSION:
         return f"off: Claude Code {'.'.join(map(str, got))} is older than {want}"
     return "on"
+
+
+def ask_read_guard(cfg: dict, perm: list[str], record: dict, run_dir: Path, check: str | None,
+                   shell_off: bool) -> dict:
+    """The invocation's keywords for the guard of this attempt; none when it does not get one. Recorded as asked for."""
+    state = read_guard_state(cfg, perm)
+    if state == "on":
+        before = _whole_run(record, "on")           # "on" is only said after the look at this attempt too
+        record["read_guard"] = "not confirmed: ccx looks when the agent has ended" if before == "on" else before
+        return {"read_guard": True,
+                "read_guard_seen": (run_dir / f"read-guard.{len(record['attempts'])}.seen").absolute(),
+                **({"read_guard_allow": (check,)} if check else {})}      # the acceptance command, allowed exactly as given
+    if not shell_off and record.get("read_guard_warned") != state:
+        record["read_guard_warned"] = state
+        print(f"ccx: warning: read-mode guard is {state}; only the deny list stops git --output, "
+              "and a Bash(*)-style allow in your settings lets shell writes through (see docs/threat-model.md)", file=sys.stderr, flush=True)
+    record["read_guard"] = _whole_run(record, f"{state}; not needed, the run has no shell" if shell_off else state)
+    return {}
+
+
+def _whole_run(record: dict, now: str) -> str:
+    """What `read_guard` says of the run when this attempt by itself gives `now`: the weakest answer of all its attempts.
+    One with nothing to check (no shell, no Bash call) takes nothing from what another showed."""
+    if missed := record.get("read_guard_unchecked"):
+        return f"not confirmed: {not_checked(missed)}"
+    off = record.get("read_guard_warned")
+    if off:
+        return off if off == now else f"{off} (in another attempt of this run)"
+    return record.get("read_guard_partly") or ("on" if record.get("read_guard_checked") else now)
+
+
+def shell_calls(stdout: str) -> tuple[int, int]:
+    """How many Bash calls a stream-json output shows, by the agent or a sub-agent of its own: (asked for, answered)."""
+    asked, answered = set(), set()
+    for line in log_lines(stdout):
+        if "tool_use" not in line:                  # `tool_use` or the `tool_use_id` of an answer
+            continue
+        try:
+            ev = loads_deep_safe(line)
+        except ValueError:
+            continue
+        msg = ev.get("message") if isinstance(ev, dict) else None
+        parts = msg.get("content") if isinstance(msg, dict) else None
+        for x in parts if isinstance(parts, list) else ():
+            if not isinstance(x, dict):
+                continue
+            if x.get("type") == "tool_use" and x.get("name") == "Bash":
+                asked.add(str(x.get("id")))
+            elif x.get("type") == "tool_result":
+                answered.add(str(x.get("tool_use_id")))
+    return len(asked), len(asked & answered)
+
+
+def settle_read_guard(record: dict, asked: dict, stdout: str) -> None:
+    """After an attempt started with `asked` (ask_read_guard): "on" only when the check was called in this run. That it
+    was passed to Claude Code is no proof that Claude Code ran it."""
+    seen = asked.get("read_guard_seen")
+    if seen is None:
+        return
+    try:
+        checked = seen.stat().st_size
+    except OSError:
+        checked = 0
+    calls, answered = shell_calls(stdout)
+    if checked:
+        record["read_guard_checked"] = record.get("read_guard_checked", 0) + checked
+        if checked < answered:              # a call Claude Code turned down itself may never have got to the check
+            record["read_guard_partly"] = f"not confirmed: {answered} Bash calls were answered, the check was called {checked} times"
+    elif calls:
+        record["read_guard_unchecked"] = record.get("read_guard_unchecked", 0) + calls
+        print(f"ccx: warning: {not_checked(calls)} (see docs/threat-model.md)", file=sys.stderr, flush=True)
+    record["read_guard"] = _whole_run(record, "not confirmed: no Bash call was seen, and the check was not called")
+
+
+def not_checked(n: int) -> str:
+    return (f"{n} shell command{'s were' if n != 1 else ' was'} asked for in a read-only run, and nothing shows that "
+            f"ccx's check looked at {'them' if n != 1 else 'it'}")
 
 
 MIN_SETTING_SOURCES_VERSION = (2, 1, 316)   # the only version `--setting-sources user` was measured on (#719, #731)
