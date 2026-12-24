@@ -10,8 +10,8 @@
 `ccx setup` 会改你项目之外的文件：`~/.claude/settings.json` 和 Codex 的 `config.toml` 里的 hook，`CLAUDE.md` 和
 Codex 的 `AGENTS.md` 里的一段受管内容，技能的链接，经各工具自己的命令行加上的 MCP 服务器，以及它自己的 hub 文件夹
 （默认 `~/.ccx-hub`）。想先看大部分改动，运行 `ccx sync`：不带 `--apply` 时它只打印会改什么，不写任何东西。setup 的那
-一个问题不会列出这些文件；你答应后它会逐项打印并立刻改，改每个文件前先备份；MCP 服务器是用各工具自己的命令加的，不留备份（`ccx uninstall` 能再撤掉）。
-`ccx setup --advanced` 会打印同样的清单，并在改各工具的文件之前问「Make these changes?」（hub 文件夹更早就建，有单独的一问）。
+一个问题不会列出这些文件；你答应后它会逐项打印并立刻改，改每个文件前先备份；MCP 服务器是用各工具自己的命令加的，不留备份。`ccx uninstall` 能再撤掉 ccx 自己的部分，但不会拿掉它替你加到另一家工具里的 MCP 服务器（用 `claude mcp remove -s user 名字` 拿掉一个）。
+`ccx setup --advanced` 会打印同样的清单，并在改之前问「Make these changes?」；hub 文件夹和可选的插件在这之前就处理，各有单独的一问。
 
 插件是可选的：`ccx run` 不需要它，`ccx setup` 也不会替你装（只有 `--advanced` 会提出代装，并且先问你）。Codex 也有插件
 （见[安装说明](install.zh.md)）；插件已启用的工具，`ccx setup` 把技能（Claude Code 里还有 hook）留给插件。
