@@ -32,6 +32,7 @@ MAY = {
         "task resume | batch | route | bench | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "walk",
+    "gives back what was put away, and `ccx project close` puts it away again": "project reopen",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
 }
@@ -86,7 +87,7 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("cap", "resume w-1 --max-usd 50"),
        ("cap", "config set run.max_usd 50"), ("write", "config set autonomy.level L2"),
        ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
-       ("delete", "project prune --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
+       ("delete", "project prune --apply"), ("delete", "project close --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
        ("delete", "uninstall --apply"), ("delete", "undo r1 --apply"), ("settings", "init --force"),
        ("settings", "init --external-sync x"), ("settings", "skills install --apply"), ("cap", "config set policy.picked best")]
 
@@ -111,7 +112,8 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
 
 
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
-                                  "config get run.max_usd", "archive r1", "project prune", "repair", "uninstall",
+                                  "config get run.max_usd", "archive r1", "project prune", "project close", "project reopen",
+                                  "repair", "uninstall",
                                   "init", "undo r1", "skills install", "q run", "q resume", "resume r1 more",
                                   "resume r1 more --max-usd 1", "run --after r1 --max-usd 1 more"])        # refused where the work starts
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):

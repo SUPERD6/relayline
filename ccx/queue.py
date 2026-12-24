@@ -386,6 +386,18 @@ def _events(lines, *, skip_damaged=True, file: Path | None = None):
         yield event
 
 
+def runs_named(root: Path) -> set[tuple[str, str]]:
+    """(piece, run) for every run the queue itself noted for one of its pieces, now or before; not what a brief or a summary
+    mentions, nor a piece whose first line cannot be read, nor a line that waits for `ccx q confirm`."""
+    pieces, out = set(), set()
+    for ev in _that_count(_seen(root)):
+        if ev.get("ev") == "add":
+            pieces.add(ev["id"])
+        elif ev.get("ev") == "update" and ev.get("id") in pieces:
+            out |= {(ev["id"], ev[k]) for k in ("live", "run", "latest_run", "verdict_run") if isinstance(ev.get(k), str)}
+    return out
+
+
 def _finite(v) -> bool:
     from .ledger import _is_finite_num
     return _is_finite_num(v)
