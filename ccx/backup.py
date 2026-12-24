@@ -88,7 +88,7 @@ def before_upgrade(p: Paths) -> str | None:
     try:
         if os.environ.get("CCX_DEPTH", "0") != "0" or os.environ.get(UNHEARD) or not p.state.is_dir():
             return None
-        if (folder(p) / MARK).exists():
+        if under_way(p):
             said = go_through(p)
         if now in (had := _had(p)).get("seen", ()) or not wanted(p):
             return said
@@ -410,8 +410,12 @@ def _config(p: Paths) -> dict:
         return load_config(Paths(folder(p) / "none"))
 
 
-def _flat(x: dict, at: str = "") -> dict:
-    return {k: v for n, y in x.items() for k, v in (_flat(y, f"{at}{n}.") if isinstance(y, dict) else {at + n: y}).items()}
+def _parts(x: dict, at: tuple = ()) -> dict:
+    return {k: v for n, y in x.items() for k, v in (_parts(y, (*at, n)) if isinstance(y, dict) else {(*at, n): y}).items()}
+
+
+def _flat(x: dict) -> dict:
+    return {".".join(k): v for k, v in _parts(x).items()}
 
 
 def at_work(p: Paths) -> list[str]:
@@ -440,8 +444,8 @@ def _alone(p: Paths, wait: float):
 def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
     """Put each file of a pack in the place of the one that is there; a file the pack does not have stays. All that is
     there goes into a pack of its own first, and a copy of what is replaced aside; the ledger keeps its own rows and gets
-    the pack's. `a_yes`: is this setting one only the person changes (onlyperson.a_yes)? When it cannot, it raises, and everything is as it was. Cut off (a power cut), the next command of ccx
-    goes through with it."""
+    the pack's. `a_yes`: is this setting one only the person changes (onlyperson.a_yes)? When it cannot, it raises, and
+    everything is as it was. Cut off (a power cut), the next command of ccx goes through with it."""
     p.state.mkdir(parents=True, exist_ok=True)
     with _alone(p, 10.0):
         if busy := at_work(p):
@@ -486,6 +490,11 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             "before": before and before["pack"], "aside": str(aside) if old else None, "notes_changed": notes,
             "later": str(_later(aside)) if _later(aside).exists() else None, "yes_not_taken": held,
             "elsewhere": made["elsewhere"], "fill_in": made["about"].get("left_out") or []}
+
+
+def under_way(p: Paths) -> bool:
+    """Was a restore cut off, and no command has finished it yet?"""
+    return (folder(p) / MARK).exists()
 
 
 def go_through(p: Paths) -> str | None:
@@ -697,6 +706,11 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
     there = [f for f in ("settings.toml", "tiers.toml") if (its.state / f).exists()]
     for f in {"settings.toml", "tiers.toml"} - {*there}:            # the pack leaves that one as it is
         if (p.state / f).exists():
+            try:
+                tomllib.loads((p.state / f).read_text(encoding="utf-8"))
+            except ValueError as e:
+                raise ValueError(f"{p.state / f} cannot be read, and the backup does not have it: repair it or move it "
+                                 f"away first ({e})") from e
             its.state.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p.state / f, its.state / f)
     try:
@@ -713,10 +727,10 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
         here = {}
         for f in (p.user_tiers, p.settings):
             with suppress(OSError, ValueError):             # damaged: maybe why somebody restores
-                here |= _flat(tomllib.loads(f.read_text(encoding="utf-8")))
-        for key, v in here.items():
-            if key not in YES and key.count(".") == 1 and a_yes(key) and v != then.get(key):
-                settings.write_value(its.settings, key, v)
+                here |= _parts(tomllib.loads(f.read_text(encoding="utf-8")))
+        for parts, v in here.items():
+            if (key := ".".join(parts)) not in YES and a_yes(key) and v != then.get(key):
+                settings.write_value(its.settings, parts, v)
                 out.append((key, then.get(key)))
         return out
     finally:

@@ -158,7 +158,7 @@ def _own_hub(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_ZSTD_DECODER", "none")
     # a slow CI machine must not turn a hook test's output into nothing (L4); tests/test_hooks_skills.py sets its own
     monkeypatch.setenv("CCX_HOOK_TIMEOUT_S", "0")
-    for var in ("CCX_DEPTH", "CCX_ROLE", "CCX_RUN_ID", "CCX_PARENT_RUN"):     # never inherit a live ccx run
+    for var in ("CCX_DEPTH", "CCX_ROLE", "CCX_RUN_ID", "CCX_PARENT_RUN", "CCX_UNHEARD"):     # never inherit a live ccx run
         monkeypatch.delenv(var, raising=False)
     for var in LOGIN_VARS:                             # nor its logins and the addresses they go to
         monkeypatch.delenv(var, raising=False)

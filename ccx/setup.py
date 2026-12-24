@@ -449,6 +449,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
     from . import backup, onlyperson
     from .config import load_config
+    from .settings import SETTINGS
     if hub or advanced:
         raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
     p, path = paths(), Path(pack).expanduser().resolve()
@@ -482,8 +483,10 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
              ((load_config(p).get("projects") or {}).get("roots") or []) if not Path(r).expanduser().exists()]
     todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
-    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup and was not taken over: what ccx may do and "
-             f"spend here stays as you set it here. `ccx config set {key} ...` if you want it" for key, was in got["yes_not_taken"]]
+    todo += [f"{_plain(key)} would be {_plain(json.dumps(was, ensure_ascii=False))} by the backup, which was not taken over: what "
+             "ccx may do and spend here goes no further than you had set here (now in ccx/settings.toml, which goes before "
+             "tiers.toml). " + (f"`ccx config set {key} ...`" if key in SETTINGS else "Change it there") + " if you want it"
+             for key, was in got["yes_not_taken"]]
     todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
              "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
     todo += ["grants, the levels of your projects and how a page is started (`ccx walk set`) are not in a backup: say it again "

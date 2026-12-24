@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -41,12 +42,17 @@ def _setting(a) -> str:
 
 
 def a_yes(key: str) -> bool:
-    return key.startswith((*CAPS, *RIGHTS))
+    return key.startswith((*CAPS, *RIGHTS)) or key.endswith("_usd")         # `providers.<name>.daily_usd`, by hand only
 
 
 def _hub(a) -> bool:
     """Would `ccx init` make this machine use other settings than now: another hub, with other limits?"""
     return bool(a.hub or a.snapshot or a.external_sync or a.force)
+
+
+def _only_shows(a) -> bool:
+    """`ccx setup --restore PACK` with nobody there to ask says what is in the pack, and stops."""
+    return bool(a.restore) and not a.yes and not sys.stdin.isatty()
 
 
 def _yes(*flags):
@@ -72,7 +78,7 @@ TABLE = {
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
-    ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),
+    ("setup", None): (lambda a: not _only_shows(a) and "settings", lambda a: a.hub or a.restore),
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
@@ -203,7 +209,8 @@ def _request(a, argv: list[str], what: str) -> dict:
             if x == "--cwd":
                 next(rest, None)
             continue
-        if not (x == "--yes" and getattr(a, "restore", None)):      # what the pack brings is shown to them first
+        # what the pack brings is shown to them first (argparse takes `--ye` for it too)
+        if not (a.cmd == "setup" and a.restore and x.startswith("--y") and "--yes".startswith(x)):
             words.append(x)
     parts = [x if re.fullmatch(r"--?[a-z][a-z-]*(=[A-Za-z0-9._:/-]+)?", x) else printed.word(x) for x in words]
     if hasattr(a, "cwd"):                                   # the person's terminal is somewhere else
@@ -211,7 +218,7 @@ def _request(a, argv: list[str], what: str) -> dict:
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or any(
-            _from_here(getattr(a, k, None) or "/", True) for k in ("hub", "restore")):
+            _from_here(getattr(a, k, None) or "/", True) for k in ("hub", *(["restore"] if a.cmd == "setup" else []))):
         parts = [None]                                      # it means another place in the person's terminal
     if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are

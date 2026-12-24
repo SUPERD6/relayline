@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 import tomllib
@@ -399,7 +400,13 @@ def toml_value(v) -> str:
         return repr(v)
     if isinstance(v, list):
         return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{_toml_key(k)} = {toml_value(x)}" for k, x in v.items()) + "}"
     return json.dumps(str(v), ensure_ascii=False)
+
+
+def _toml_key(k: str) -> str:
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k, ensure_ascii=False)
 
 
 def _write_settings(path: Path, text: str) -> None:
@@ -463,13 +470,17 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     return {key: val}
 
 
-def write_value(path: Path, key: str, val) -> None:
-    """One value in a settings file, the rest as it is. The caller holds its lock and has looked at the value."""
+def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
+    """One value in a settings file, the rest as it is. The caller holds its lock and has looked at the value. `key`:
+    "section.name", or its parts where it lies deeper."""
     cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    sec, name = key.split(".", 1)
-    cur.setdefault(sec, {})[name] = val
+    *at, name = key.split(".", 1) if isinstance(key, str) else key
+    into = cur
+    for part in at:
+        into = into.setdefault(part, {})
+    into[name] = val
     lines = ["# written by `ccx config set`; edit with that command"]
     for s, vals in cur.items():
-        lines.append(f"\n[{s}]")
-        lines += [f"{k} = {toml_value(v)}" for k, v in vals.items()]
+        lines.append(f"\n[{_toml_key(s)}]")
+        lines += [f"{_toml_key(k)} = {toml_value(v)}" for k, v in vals.items()]
     _write_settings(path, "\n".join(lines) + "\n")
