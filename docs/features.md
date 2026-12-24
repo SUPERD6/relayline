@@ -2321,7 +2321,31 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   `pack-*.keep` files whose text begins with `ccx-snapshot` in the folder `git rev-parse --git-path objects/pack` names;
   `git gc` drops the rest in time. Do not delete the `.pack` files: git may keep files of your own commits only there.
 - Limits: a run cannot be undone once the commit it started from was rewritten and cleaned up by git. Inside submodules,
-  and of Git LFS files, only what git itself records is kept. A project that is not in git has no copies.
+  and of Git LFS files, only what git itself records is kept. A folder that is not in git: see below.
+
+
+### Undo in a folder that is not in git
+
+As shipped, a write run in a folder without git starts all the same and cannot be undone. With
+`ccx config set snapshots.no_git true` ccx first copies the whole folder, and `ccx undo` then works there as in a git
+project: it puts back what the run changed, deleted or renamed, moves the files it made into `.ccx/undo/` in the folder,
+and leaves alone what you changed after the run. Experimental, checked with fake CLIs on Linux only.
+
+- Nothing is put into the folder for the copies. They are in ccx's hub, `folders/<number>/`, one place for each folder; a `README.txt`
+  there names it. ccx uses git for them (you need git installed, not a git project), so a file that stays the same is kept
+  once. In a made-up folder of 2,000 files (20 MB) the first copy took 0.6 s, a later one 0.3 s, and 100 runs took 5 MB.
+- **No copy, no run.** When the disk is full, git is missing, the folder has over 50,000 files or 2 GB to copy, or the hub
+  cannot be written, the sub-agent is not started and the message says why. `ccx run --no-copy` (and `ccx resume
+  --no-copy`) starts it all the same: its receipt then says that it cannot be undone, and so does `ccx undo`. What goes on from
+  such a run, a fix round or a resume, starts without a copy too.
+- Files that look like they hold a key, files over 20 MB, files that cannot be read and git repositories inside the folder are
+  not copied. They are named once before the run starts, and at the end the receipt says which of them the run changed:
+  those cannot be put back.
+- Folders that tools make again are left out without a word: `node_modules`, `.venv`, `venv`, `__pycache__`, `.tox` and
+  the caches of mypy, pytest and ruff. An empty folder is not noted. A new file that a `.gitignore` in the folder names stays
+  where it is after an undo.
+- ccx never deletes these copies. The receipt says so once when those of a folder pass 500 MB.
+- Runs that only read, and folders in a git project, are as before.
 
 ## Role table: assign once, delegate in one sentence
 

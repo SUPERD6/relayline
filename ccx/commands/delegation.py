@@ -548,6 +548,8 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
     for key in ("reviewer", "max_tokens"):    # only when given: a yes from before the option existed stays valid
         if getattr(a, key, None) is not None:
             payload[key] = getattr(a, key)
+    if getattr(a, "no_copy", False):
+        payload["no_copy"] = True
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
 
 
@@ -994,7 +996,7 @@ def _run_task(a, admission, held) -> int:
                   lead_session=lead, resume_run=prev, continued=bool(prev), fork_lead=fork,
                   explicit_session=bool(a.seat),
                   allow_subagents=not a.no_subagents, check=a.check, review=a.review, reviewer=a.reviewer, risk=a.risk,
-                  namecheck=getattr(a, "namecheck", None),
+                  namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy,
                   brief_warnings=brief_warnings,
                   subagents=subagents, budget_usd=a.budget,
                   max_usd=max_usd(a, cfg), max_tokens=max_tokens(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
@@ -1031,6 +1033,10 @@ def _run_task(a, admission, held) -> int:
         raise
     except ModelNotAllowed as e:        # #1059: under --bg a finished record too, or `ccx show --wait` would wait it out
         _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step=NOT_LISTED_NEXT)
+        raise
+    except diskroom.NotStarted as e:
+        with suppress(OSError):         # the full disk may be this one
+            _bg_refused(p, a, caller, str(e), cwd=str(cwd), to=req.to, next_step="see the error; then run this task again")
         raise
     res = compact(rec)
     role_line = roles.receipt(route) if role else None
@@ -1518,7 +1524,7 @@ def _pipeline_resume(a, p) -> int:
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
         ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--no-fallback", a.no_fallback), ("--model", a.model),
         ("--effort", a.effort), ("--budget", a.budget is not None), ("--max-tokens", a.max_tokens is not None),
-        ("--review", a.review), ("--reviewer", a.reviewer), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
+        ("--review", a.review), ("--reviewer", a.reviewer), ("--check", a.check), ("--namecheck", a.namecheck), ("--no-copy", a.no_copy)) if on]
     if given:
         raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes and "
                          "--max-usd (experimental); the stages keep what they were started with")
@@ -1601,7 +1607,7 @@ def _cmd_resume(a, admission=None) -> int:
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
                   max_usd=max_usd(a, load_config(p)), max_tokens=max_tokens(a, load_config(p)),
-                  namecheck=getattr(a, "namecheck", None), progress=not os.environ.get("CCX_RUN_ID"))
+                  namecheck=getattr(a, "namecheck", None), no_copy=a.no_copy, progress=not os.environ.get("CCX_RUN_ID"))
     if a.check:                         # replaces the stored check (one that named a missing file, say)
         prev = ledger.load_run(p, a.run_id)
         req.check = _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
@@ -1622,6 +1628,12 @@ def _cmd_resume(a, admission=None) -> int:
         prev = ledger.load_run(p, a.run_id)
         _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"),
                     next_step=f"wait for the run or process named in the error, then `ccx resume {a.run_id}` again")
+        raise
+    except diskroom.NotStarted as e:
+        prev = ledger.load_run(p, a.run_id)
+        with suppress(OSError):         # the full disk may be this one
+            _bg_refused(p, a, req.caller, str(e), cwd=prev.get("cwd"), to=prev.get("to"),
+                        next_step=f"see the error; then `ccx resume {a.run_id}` again")
         raise
     except ModelNotAllowed as e:        # #1059: the model it keeps is not in the list (the list came after the run)
         prev = ledger.load_run(p, a.run_id)
@@ -1820,7 +1832,7 @@ def cmd_batch(a) -> int:
     def one(r) -> dict:
         try:
             return run(r, p)
-        except (holds.Held, diskroom.DiskFull) as e:      # #1656: an earlier piece's doing, or no space (#1876); the
+        except (holds.Held, diskroom.NotStarted) as e:      # #1656: an earlier piece's doing, or no space (#1876); the
             # others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
@@ -2327,6 +2339,11 @@ def cmd_propose(a) -> int:
     return 0
 
 
+def _no_copy_flag(ap) -> None:
+    ap.add_argument("--no-copy", action="store_true", help="with `[snapshots] no_git` on, in a folder that is not in git: "
+                    "start without copying the folder first; what the run changes cannot be undone then")
+
+
 def register(sub) -> None:
     from ..roles import role_name
     hlp = "experimental: show or change opt-in role assignments (project overrides global)"
@@ -2422,6 +2439,7 @@ def register(sub) -> None:
                    "the sub-agent runs it before finishing, then ccx runs it again; a failure counts as a failure. For a "
                    "task that adds or fixes behaviour it should fail before the change: test the new requirement, "
                    "since the existing suite already passes and cannot see it")
+    _no_copy_flag(adv)
     adv.add_argument("--allow-subagents", action="store_true", help="experimental: (the default) the sub-agent may "
                    "use its own sub-agents: one level, counted, stopped over the budget")
     adv.add_argument("--no-subagents", action="store_true", help="the sub-agent may not start its own sub-agents "
@@ -2536,6 +2554,7 @@ def register(sub) -> None:
                     help="size / check / template / record / show, then its options")
     pl.set_defaults(fn=cmd_plan)
     rs = sub.add_parser("resume", help="follow up in the same sub-session (it keeps its context)")
+    _no_copy_flag(rs)
     rs.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): go on "
                     "from the stage it stopped at, the stages that passed not run again. With a pipeline id only "
                     "--yes and --max-usd are taken")

@@ -802,7 +802,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, diskroom.DiskFull)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, diskroom.NotStarted)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -818,7 +818,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if isinstance(e, NotInstalled):
                 return {**_not_here(it, why), **left}
             if got is not None:
-                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
+                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
+                               "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):

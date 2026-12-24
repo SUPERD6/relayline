@@ -147,6 +147,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "defaults.max_parallel": whole("defaults.max_parallel"),
     "git.auto_stage_resolved": on_off("git.auto_stage_resolved"),
     "snapshots.end": on_off("snapshots.end"),
+    "snapshots.no_git": on_off("snapshots.no_git"),
     "worktree.location": choice("worktree.location", "sibling or inside", "sibling", "inside"),
     "worktree.fetch": on_off("worktree.fetch"),
     "worktree.fetch_timeout": (

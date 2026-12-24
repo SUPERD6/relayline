@@ -86,7 +86,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
+from . import agents, board, console, grants, keptgit, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
 from . import uiactions
 from . import queue as wq
 from .assessment import receipt_ok, review_shown
@@ -1791,7 +1791,8 @@ def judge(p: Paths, run_id: str) -> dict:
         out["note"] = "j_bad_record"
         return out
     before_untracked, now_untracked = lists
-    raw, _, ok = _git_read(repo, ["diff", "--name-status", "-z", "--no-renames", base, end_tree], 1_000_000)
+    with keptgit.kept(snap):
+        raw, _, ok = _git_read(repo, ["diff", "--name-status", "-z", "--no-renames", base, end_tree], 1_000_000)
     if not ok:
         out["note"] = "j_repo_gone"
         return out
@@ -1817,8 +1818,9 @@ def judge(p: Paths, run_id: str) -> dict:
             spec = ["--", ".", *[f":(exclude,literal){x}" for x in was_untracked]]
         else:
             out["note"] = "j_untracked_many"
-    diff, cut, ok = _git_read(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base,
-                                     end_tree, *spec], JUDGE_DIFF_MAX)
+    with keptgit.kept(snap):
+        diff, cut, ok = _git_read(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base,
+                                         end_tree, *spec], JUDGE_DIFF_MAX)
     if ok:
         out["diff"], out["truncated"] = diff.decode("utf-8", errors="replace"), cut
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)

@@ -66,15 +66,15 @@ class Store:
                 "-c", "pack.packSizeLimit=0", "-c", "core.ignoreStat=false", *args]
 
 
-class _Git:
+class Git:
     """git in one store, all calls together within `seconds`."""
 
     def __init__(self, store: Store, seconds: float, env: dict | None = None):
         self.store, self.until, self.seconds = store, time.monotonic() + seconds, seconds
         self.env = real_objects({**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", **(env or {})})
 
-    def but(self, **env: str) -> _Git:
-        g = _Git(self.store, 0)
+    def but(self, **env: str) -> Git:
+        g = Git(self.store, 0)
         g.until, g.seconds, g.env = self.until, self.seconds, {**self.env, **env}
         return g
 
@@ -118,12 +118,12 @@ def open_store(cwd: Path) -> Store | None:
     return Store(Path(r.stdout.strip())) if r.returncode == 0 and r.stdout.strip() else None
 
 
-def _objects(g: _Git) -> Path:
+def _objects(g: Git) -> Path:
     f = Path(g.line("rev-parse", "--git-path", "objects"))
     return f if f.is_absolute() else g.store.top / f
 
 
-def _wipe(folder: Path) -> None:
+def wipe(folder: Path) -> None:
     def again(fn, path, _):                         # git's object files are read-only, which Windows will not delete
         with suppress(OSError):
             os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
@@ -167,7 +167,7 @@ def _inner(folder: Path, left: list[int]) -> str | None:
     return h.hexdigest()
 
 
-def _sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[bytes, dict]], int]:
+def sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[bytes, dict]], int]:
     """(those to copy, [(name, its row in the record)] of the others, bytes to copy) of the files git does not have."""
     take, skip, total, budget, inner = [], [], 0, [HASH_BYTES], [INNER_MAX]
     for raw in loose:
@@ -192,7 +192,7 @@ def _sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[by
     return take, skip, total
 
 
-def _exact(g: _Git, tree: str, take: list[bytes], tmp: Path) -> str | None:
+def _exact(g: Git, tree: str, take: list[bytes], tmp: Path) -> str | None:
     """git changes line ends of some files on the way in. The text on disk of the files it does not
     track is kept too, where the two differ, in a tree of its own; None when they are all the same. Not of a file that a
     filter of the project's own changes: only what the filter lets into git."""
@@ -220,7 +220,7 @@ def _exact(g: _Git, tree: str, take: list[bytes], tmp: Path) -> str | None:
     return own.line("write-tree")
 
 
-def _new_keys(g: _Git, head: str | None, tree: str | None = None) -> list[bytes]:
+def _new_keys(g: Git, head: str | None, tree: str | None = None) -> list[bytes]:
     """The files that look like they hold a key and are in `tree` (else in the index), but not in the last commit."""
     if head:
         names = g.names(*(["diff-tree", "-r", head, tree] if tree else ["diff-index", "--cached", head]), "-z",
@@ -230,7 +230,7 @@ def _new_keys(g: _Git, head: str | None, tree: str | None = None) -> list[bytes]
     return [n for n in names if is_key(os.fsdecode(n))]
 
 
-def _folder(g: _Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]]) -> dict:
+def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]]) -> dict:
     """The whole folder as it is now -> {"tree", "exact"?}, or {"tree": None, "no_tree": why}. What is left out goes into
     `skip`: [(name, its row in the record)]."""
     top = g.store.top
@@ -239,7 +239,7 @@ def _folder(g: _Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]]
     rows = g.names("ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard")
     loose = [r[2:] for r in rows if r.startswith(b"? ") and not (r.startswith(b"? .ccx/") or b"/.ccx/" in r)]
     loose += [n for n in keys if n not in loose and os.path.lexists(_undo_path(top / os.fsdecode(n)))]    # or an ignored one
-    take, left_out, total = _sort_out(top, loose)
+    take, left_out, total = sort_out(top, loose)
     skip += left_out
     for raw in g.names("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"):
         # one with keys in it is watched, though nobody expects a copy of it
@@ -313,7 +313,7 @@ def _install(made: Path, packs: Path, note: str) -> None:
                         raise
 
 
-def _pack(g: _Git, objects: Path, tmp: Path, ids: list[str], less: list[str], note: str) -> None:
+def _pack(g: Git, objects: Path, tmp: Path, ids: list[str], less: list[str], note: str) -> None:
     """Put the objects that `ids` lead to, without those of `less` and those in a pack that has a .keep already, into a
     pack of their own."""
     data = "".join([f"{x}\n" for x in ids] + [f"^{x}\n" for x in less]).encode()
@@ -332,16 +332,16 @@ def _pack(g: _Git, objects: Path, tmp: Path, ids: list[str], less: list[str], no
         _install(base / f"pack-{name}", objects / "pack", note)
 
 
-def _head(g: _Git) -> str | None:
+def _head(g: Git) -> str | None:
     rc, out, _ = g.run("rev-parse", "-q", "--verify", "HEAD^{commit}")
     return out.decode("ascii", "replace").strip() if rc == 0 else None
 
 
-def _less(g: _Git, head: str | None) -> list[str]:
+def _less(g: Git, head: str | None) -> list[str]:
     return [head, g.line("rev-parse", f"{head}^{{tree}}")] if head else []
 
 
-def _allowed(g: _Git, head: str | None, ids: list[str]) -> tuple[list[str], list[str]]:
+def _allowed(g: Git, head: str | None, ids: list[str]) -> tuple[list[str], list[str]]:
     """-> (those of `ids`, what the undo goes by, that may be kept for good, the keys the others hold): a key that was
     staged is in them, and then git's own clean-up is to have them, as it always did."""
     ok, keys = [], set()
@@ -357,7 +357,7 @@ def _allowed(g: _Git, head: str | None, ids: list[str]) -> tuple[list[str], list
 
 def _keep(store: Store, ids: list[str], note: str) -> list[str]:
     """Keep what `ids` lead to and no more -> the keys because of which some of them are not kept. Raises Failed."""
-    g = _Git(store, COPY_S)
+    g = Git(store, COPY_S)
     objects, head = _objects(g), _head(g)
     ids, keys = _allowed(g, head, ids)
     if want := [x for x in ids if x != head]:
@@ -365,14 +365,14 @@ def _keep(store: Store, ids: list[str], note: str) -> list[str]:
         try:
             _pack(g, objects, tmp, want, _less(g, head), note)
         finally:
-            _wipe(tmp)
+            wipe(tmp)
     return keys
 
 
 def _copy(store: Store, ids: list[str], note: str, index: Path | None = None) -> dict:
     """Copy the folder, and what `ids` lead to -> what goes into the record. Raises Failed. `index`: where to leave git's
     index of the copy."""
-    g = _Git(store, COPY_S)
+    g = Git(store, COPY_S)
     objects = _objects(g)
     # git's own name for a folder of objects on the way in: `git prune` clears one up that a killed ccx leaves here
     tmp = Path(tempfile.mkdtemp(prefix="tmp_objdir-ccx-", dir=objects))
@@ -405,7 +405,7 @@ def _copy(store: Store, ids: list[str], note: str, index: Path | None = None) ->
                 shutil.copy2(tmp / "index", index)
         return {"commit": head, "store": "repo", "folder": str(store.top), **got}
     finally:
-        _wipe(tmp)
+        wipe(tmp)
 
 
 def _quoted(folder: Path) -> str:
@@ -427,13 +427,13 @@ def copies(run_dir: Path) -> tuple[dict | None, dict | None]:
     return got.get("start"), got.get("end") or got.get("late")
 
 
-def _write(run_dir: Path, when: str, rec: dict) -> dict:
+def write_down(run_dir: Path, when: str, rec: dict) -> dict:
     """-> the whole of it (a line has room for 200 names of a list), and `unwritten`, why, when it was not written."""
     try:
         events.append(run_dir, "snapshot", "ccx", events.capped({"when": when, **rec}))
     except (OSError, events.Refused) as e:
-        print(f"ccx: the copy of the files ({when}) could not be written down: {_why(e)}", file=sys.stderr)
-        rec = {**rec, "unwritten": _why(e)}
+        print(f"ccx: the copy of the files ({when}) could not be written down: {why_of(e)}", file=sys.stderr)
+        rec = {**rec, "unwritten": why_of(e)}
     return {"when": when, **rec}
 
 
@@ -466,20 +466,25 @@ def start(run_dir: Path, cwd: Path, undo: bool = True) -> dict | None:
         rec = _copy(store, _undo_ids(run_dir), f"{run_dir.name} start", run_dir / INDEX)
         # not in a worktree of its own: the person may have been at the same files meanwhile
         rec["in_copy"] = worktree_repo(cwd) is not None
-        rec["head_log"] = len(_log(_Git(store, COPY_S)))
+        rec["head_log"] = len(_log(Git(store, COPY_S)))
     except Exception as e:                          # noqa: BLE001 — never the end of a run
-        rec = {"error": _why(e)}
+        rec = {"error": why_of(e)}
     if not undo:
         rec["no_undo"] = True
-    rec = _write(run_dir, "start", rec)
+    rec = write_down(run_dir, "start", rec)
+    tell_left_out(rec)
+    return rec
+
+
+def tell_left_out(rec: dict) -> None:
+    """Before the run starts, once: the files that a change to cannot be undone."""
     new = [r for r in rec.get("not_saved", []) if not r.get("ignored")]
     if new:
         print(f"ccx: no copy is kept of {_named(new)}: a change to them cannot be undone "
               "(这几样没有副本，动了退不回去)", file=sys.stderr)
-    return rec
 
 
-def _why(e: Exception) -> str:
+def why_of(e: Exception) -> str:
     return (str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {' '.join(str(e).split())}")[:300]
 
 
@@ -495,17 +500,17 @@ def end(run_dir: Path, cwd: Path, *, late: bool = False, first: dict | None = No
             raise Failed("the project is not where it was at the start")
         rec = _copy(store, _undo_ids(run_dir, end=True), f"{run_dir.name} end")
     except Exception as e:                          # noqa: BLE001 — never the end of a run
-        rec = {"error": _why(e)}
+        rec = {"error": why_of(e)}
     try:                                            # the copy is there, whatever comes of these
-        g = _Git(store, COPY_S) if "error" not in rec else None
+        g = Git(store, COPY_S) if "error" not in rec else None
         if g and first.get("tree") and rec["tree"]:
             rec["files_changed"] = [_record_name(n) for n in g.names(
                 "diff-tree", "-r", "-z", "--no-renames", "--name-only", first["tree"], rec["tree"])]
         if g:
             rec.update(_commits(g, first.get("commit"), rec["commit"], first.get("head_log")))
     except Exception as e:                          # noqa: BLE001
-        rec["merged_unknown"] = _why(e)
-    return _write(run_dir, "late" if late else "end", {**rec, "in_copy": first.get("in_copy")})
+        rec["merged_unknown"] = why_of(e)
+    return write_down(run_dir, "late" if late else "end", {**rec, "in_copy": first.get("in_copy")})
 
 
 def late(p: Paths, run_id: str) -> None:
@@ -528,13 +533,13 @@ def sweep(p: Paths) -> list[str]:
     return closed
 
 
-def _log(g: _Git) -> list[list[str]]:
+def _log(g: Git) -> list[list[str]]:
     """The folder's own log of HEAD, newest first: [commit, how it came there]."""
     rc, out, _ = g.run("log", "-g", "--no-show-signature", "--no-color", "--format=%H%x09%gs", "HEAD")
     return [(row.split("\t", 1) + [""])[:2] for row in out.decode("utf-8", "replace").split("\n") if row] if rc == 0 else []
 
 
-def _commits(g: _Git, was: str | None, now: str | None, had: int | None) -> dict:
+def _commits(g: Git, was: str | None, now: str | None, had: int | None) -> dict:
     """What came into the branch between the two copies. Once a branch is squashed git drops these commits, and once a
     worktree is gone its log of HEAD, so this is the only time to look. `had`: the entries that log had at the start.
     `own_commits`: made right there while the run was going, by that log ("commit: ..."; an amended one when what it
@@ -596,7 +601,7 @@ def _loose_changed(run_dir: Path, first: dict) -> list[str]:
     snap = _undo_json(run_dir)
     if not (run_dir / INDEX).is_file():
         raise Failed("the list of the copied files is gone")
-    g = _Git(Store(Path(first["folder"])), COPY_S, {"GIT_INDEX_FILE": os.path.abspath(run_dir / INDEX)})
+    g = Git(Store(Path(first["folder"])), COPY_S, {"GIT_INDEX_FILE": os.path.abspath(run_dir / INDEX)})
     g.run("update-index", "-q", "--refresh")        # exit 1: some have changed, which is what is asked next
     there = set(snap.get("untracked") or [])        # a new one of an earlier run of the chain is moved aside
     return [x for x in map(_record_name, g.names("diff-files", "-z", "--name-only", "--no-renames")) if x in there]
@@ -612,7 +617,7 @@ def _earlier(p: Paths, run_dir: Path) -> dict:
         try:
             rec = ledger.load_run(p, str(rec["resumed_from"]))
         except (OSError, ValueError) as e:
-            return {str(rec["resumed_from"]): {"not_checked": f"its record cannot be read: {_why(e)}"}, **out}
+            return {str(rec["resumed_from"]): {"not_checked": f"its record cannot be read: {why_of(e)}"}, **out}
         if isinstance(rec.get("copies"), dict):
             said = dict(rec["copies"])
             before = said.pop("earlier_runs", {})
@@ -621,7 +626,7 @@ def _earlier(p: Paths, run_dir: Path) -> dict:
             out[rec["run_id"]] = {"not_checked": (
                 "it was cut off, and nobody looked at what it changed among the files that git does not track or that have "
                 f"no copy. The copy from before it: {('tree ' + first['tree']) if first.get('tree') else 'none'}"
-                + ("; `ccx undo` cannot put back what it changed" if first.get("no_undo") else "") + " "
+                + ("; `ccx undo` cannot put back what it changed" if first.get("no_undo") or first.get("no_copy") else "") + " "
                 "(中途断了，没进 git 的和没存副本的文件动没动，没人看过)")}
     return out
 
@@ -634,21 +639,34 @@ def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None = 
         if said := _earlier(p, run_dir):
             out["earlier_runs"] = said
     except Exception as e:                          # noqa: BLE001 — never the end of a run
-        out["earlier_unknown"] = f"what the runs before this one said about their copies could not be read: {_why(e)}"
+        out["earlier_unknown"] = f"what the runs before this one said about their copies could not be read: {why_of(e)}"
     try:
         first = first or copies(run_dir)[0]
         if first is not None:
             _finish(p, run_dir, cwd, both, first, out)
     except Exception as e:                          # noqa: BLE001
-        out["copies_unknown"] = f"ccx could not look at the copies of this run: {_why(e)}"
+        out["copies_unknown"] = f"ccx could not look at the copies of this run: {why_of(e)}"
     with suppress(OSError):
         (run_dir / INDEX).unlink(missing_ok=True)
     return out
 
 
+def _tell_changed(first: dict, out: dict) -> None:
+    rows, unknown = touched(first)
+    if rows:
+        out["cannot_undo"] = f"changed, and no copy was kept: {_named(rows)} (动了，退不回去)"
+    if unknown or first.get("not_saved_more"):
+        more = [f"{first['not_saved_more']} more whose names were not written down"] if first.get("not_saved_more") else []
+        out["not_checked"] = (f"no copy was kept, and ccx cannot tell whether this run changed them: "
+                              f"{', '.join([holds.listed(unknown)] * bool(unknown) + more)} (没有副本，也看不出动没动)")
+
+
 def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: dict) -> None:
     if first.get("unwritten"):
         out["not_written_down"] = f"which copy belongs to this run: {first['unwritten']}"
+    if first.get("store") == "ccx":                 # a folder without git: the rest is ccx/folders.py's
+        _tell_changed(first, out)
+        return
     if first.get("no_undo"):
         out["undo_not_kept"] = ("git could not say how the files were before this run, so `ccx undo` cannot put them back"
                                 + (f"; a copy of the whole folder from then is there: tree {first['tree']}"
@@ -678,21 +696,15 @@ def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: di
             store = open_store(cwd)
             keys = _keep(store, _undo_ids(run_dir, end=True), f"{run_dir.name} end") if store else None
         except Exception as e:                      # noqa: BLE001
-            why = _why(e)
+            why = why_of(e)
     if (why or keys) and not first.get("no_undo"):
         out["undo_soon"] = (
             f"how this run left the files is not kept ({why or 'it would hold a key: ' + holds.listed(keys)}): after about two "
             "weeks `ccx undo` can no longer tell your own later edits from the run's (两周后再撤，会分不清哪些是你后来改的)")
-    rows, unknown = touched(first)
-    if rows:
-        out["cannot_undo"] = f"changed, and no copy was kept: {_named(rows)} (动了，退不回去)"
-    if unknown or first.get("not_saved_more"):
-        more = [f"{first['not_saved_more']} more whose names were not written down"] if first.get("not_saved_more") else []
-        out["not_checked"] = (f"no copy was kept, and ccx cannot tell whether this run changed them: "
-                              f"{', '.join([holds.listed(unknown)] * bool(unknown) + more)} (没有副本，也看不出动没动)")
+    _tell_changed(first, out)
     with suppress(Exception):                       # noqa: BLE001 — the packs are as good unmerged
         size = tidy(p, cwd)
-        if size > TELL_BYTES and _tell_once(p, Path(first["folder"])):
+        if size > TELL_BYTES and tell_once(p, Path(first["folder"])):
             out["copies_size"] = (
                 f"ccx keeps {size >> 20} MB of copies in this project's git folder and never deletes them; tell the person "
                 "once. To let git clean them up: delete the pack-*.keep files that begin with `ccx-snapshot` in "
@@ -706,19 +718,19 @@ def _finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict, out: di
 
 # ---- many small packs into one ----
 
-def _key(top: Path) -> str:
+def key_of(top: Path) -> str:
     return hashlib.sha256(os.path.normcase(str(canonical(top))).encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
-def _tell_once(p: Paths, top: Path) -> bool:
+def tell_once(p: Paths, top: Path) -> bool:
     f = p.state / "snapshots-told.json"
     try:
         told = json.loads(f.read_text(encoding="utf-8"))["told"]
     except (OSError, ValueError, KeyError, TypeError):
         told = []
-    if _key(top) in told:
+    if key_of(top) in told:
         return False
-    atomic_json(f, {"fmt": 1, "told": [*told, _key(top)]})
+    atomic_json(f, {"fmt": 1, "told": [*told, key_of(top)]})
     return True
 
 
@@ -736,13 +748,13 @@ def tidy(p: Paths, cwd: Path) -> int:
     store = open_store(cwd)
     if store is None:
         return 0
-    g = _Git(store, MERGE_S)
+    g = Git(store, MERGE_S)
     objects = _objects(g)
     packs = objects / "pack"
     sizes = _sizes(_ours(packs))
     if len(sizes) > PACKS_MAX:
         try:
-            lock = oslock.take(p.state / f"snap-{_key(objects)}.lock", 0, lambda: oslock.Busy("merging already"))
+            lock = oslock.take(p.state / f"snap-{key_of(objects)}.lock", 0, lambda: oslock.Busy("merging already"))
         except (oslock.Busy, oslock.Unlockable):
             return sum(sizes.values())
         try:
@@ -755,11 +767,11 @@ def tidy(p: Paths, cwd: Path) -> int:
     return sum(sizes.values())
 
 
-def _in(g: _Git, idx: Path) -> set[bytes]:
+def _in(g: Git, idx: Path) -> set[bytes]:
     return {x.split()[1] for x in g.get("show-index", data=idx.read_bytes()).splitlines()}
 
 
-def _merge(g: _Git, objects: Path, sizes: dict[Path, int]) -> None:
+def _merge(g: Git, objects: Path, sizes: dict[Path, int]) -> None:
     packs, old = objects / "pack", sorted(sizes, key=sizes.get)
     if sizes[old[-1]] > 2 * sum(sizes[f] for f in old[:-1]):
         old.pop()                                   # a big one is copied again only once the others add up to something
@@ -781,7 +793,7 @@ def _merge(g: _Git, objects: Path, sizes: dict[Path, int]) -> None:
             raise Failed("the merged pack lacks something")
         _install(made, packs, "merged")
     finally:
-        _wipe(tmp)
+        wipe(tmp)
     for f in old:
         if f.stem == made.name:
             continue

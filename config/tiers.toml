@@ -121,6 +121,8 @@ auto_stage_resolved = false # experimental: parent stages marker-free resolved c
 [snapshots]
 end = false               # also keep a copy of the files as a write run left them, in the project's git folder
                           # the copy from before the run, which `ccx undo` goes by, is always kept (ccx/snapshots.py)
+no_git = false            # a folder that is not in git: copy it (into the hub) before a write run, so `ccx undo` works there
+                          # too; when the copy fails the run does not start, unless it has --no-copy (ccx/folders.py)
 
 [worktree]
 location = "sibling"      # sibling = <repo parent>/.ccx-worktrees/<repo>/<run_id> (unchanged default)

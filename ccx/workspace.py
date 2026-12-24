@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, holds, ledger, own_files, printed, staging
+from . import childenv, diskroom, holds, keptgit, ledger, own_files, printed, staging
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
@@ -1147,7 +1147,7 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
     rules = [n for n in tracked if _is_ignore_file(n)]
     rules_there = {n for n in before if _is_ignore_file(n) and not n.endswith("/")}
     work = Path(tempfile.mkdtemp(prefix="ccx-ignore-"))
-    clean = real_objects({k: v for k, v in os.environ.items() if k not in _REPO_VARS})
+    clean = {k: v for k, v in real_objects().items() if k not in _REPO_VARS}
     try:
         r = subprocess.run([git_exe(work), "init", "-q", "--template=", str(work)], capture_output=True,
                            stdin=subprocess.DEVNULL, env=clean)
@@ -1357,14 +1357,15 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
     try:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
-            snap["after"] = tree_state(cwd)
-            snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
-            # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole), to
-            # tell a staged-then-deleted entry of the run from one made after it ended
-            snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
-            if isinstance(snap.get("untracked_marks"), dict):
-                snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
-            snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
+            with keptgit.kept(snap):
+                snap["after"] = tree_state(cwd)
+                snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
+                # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole),
+                # to tell a staged-then-deleted entry of the run from one made after it ended
+                snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
+                if isinstance(snap.get("untracked_marks"), dict):
+                    snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
+                snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             keep_snapshot(run_dir, snap)
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
         pass
@@ -1560,13 +1561,15 @@ def _meets_tracked(repo: Path, base: str, names: list[str]) -> bool:
 
 def run_snapshot(p: Paths, record: dict, depth: int = 5) -> dict | None:
     """The undo snapshot a run's changes count from: its own, or (a resume, a review fix round) the one of the
-    run it continued, followed back a few links."""
+    run it continued, followed back a few links. None too for one of a folder without git, unless the caller reads its
+    copy (ccx/keptgit.py): to all others such a run is what it was, one git knows nothing of."""
     rec = record
     for _ in range(depth):
         f = p.runs / str(rec.get("run_id")) / "undo.json"
         try:
             if f.exists():
-                return json.loads(f.read_text(encoding="utf-8"))
+                snap = json.loads(f.read_text(encoding="utf-8"))
+                return snap if not (isinstance(snap, dict) and snap.get("store")) or keptgit.env() else None
             if not rec.get("resumed_from"):
                 return None
             rec = ledger.read_record(p.runs / rec["resumed_from"] / "run.json")
@@ -2922,7 +2925,13 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     return _undo(p, run_id, apply, wrong, piece)
 
 
-def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
+def _undo(p: Paths, run_id: str, *args, **kwargs) -> dict:
+    """See _undo_in, which looks at the folder through ccx's own copy when that is not in git."""
+    with keptgit.kept(_json_or_none(p.runs / run_id / "undo.json")):
+        return _undo_in(p, run_id, *args, **kwargs)
+
+
+def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
           expected_snapshot: str | None = None, check_plan=None, grant_preview: bool = False) -> dict:
     """Put back the files a write run changed. Dry run unless apply. New files are moved aside, not deleted.
     What appeared or changed after the run ended is left as it is and listed (`left_alone`, #833).
@@ -2942,6 +2951,9 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         declared = piece_files(ledger.load_run(p, run_id), piece)
     f = p.runs / run_id / "undo.json"
     if not f.exists():
+        copies = _json_or_none(p.runs / run_id / "run.json")
+        if isinstance(copies, dict) and isinstance(copies.get("copies"), dict) and copies["copies"].get("no_copy"):
+            raise FileNotFoundError(f"run {run_id} cannot be undone: it was started without a copy of the folder (--no-copy)")
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")
     snap = json.loads(f.read_text(encoding="utf-8"))
     if expected_snapshot is not None:

@@ -266,6 +266,9 @@ SETTINGS = {
                                       "never commit (default false)"),
     "snapshots.end": (_bool, "true | false: also keep a copy of the files as a write run left them, and which it changed "
                              "(default false; the copy from before the run, which `ccx undo` goes by, is always kept)"),
+    "snapshots.no_git": (_bool, "true | false: in a folder that is not in git, copy it before a write run, so that `ccx undo` "
+                                "works there too; without the copy the run does not start (`--no-copy` starts it; default "
+                                "false: such a run cannot be undone)"),
     "worktree.location": Setting(str, "sibling | inside: new git worktrees beside the repository (default) or in "
                                       "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)",
                                  choices=WORKTREE_LOCATIONS),

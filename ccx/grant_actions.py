@@ -6,7 +6,7 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq,
+from . import (accept, autonomy, grant_dispatch, grants, keptgit, ledger, oslock, plan_check, project, queue as wq,
                queuerules, unfinished, verdicts, workspace)
 from .commands.common import _out
 from .config import load_config
@@ -71,7 +71,12 @@ def _snapshot(p, rid):
     return snap
 
 
-def _undo_contents(root):
+def _undo_contents(p, rid, root):
+    with keptgit.kept(_snapshot(p, rid)):
+        return _contents(root)
+
+
+def _contents(root):
     index = workspace._index_tree(root)
     if not index:
         raise ValueError(f"cannot read the git index at {root}")
@@ -83,7 +88,7 @@ def _prepare(p, op, queue=None):
     kind, root, args = op["kind"], Path(op["project"]), op["payload"]
     if kind == "undo":
         preview = workspace._undo(p, grant_preview=True, **args)
-        return {"preview": preview, **_undo_contents(root)}
+        return {"preview": preview, **_undo_contents(p, args["run_id"], root)}
     if kind not in ("accept", "merge"):
         return {}
     merge = kind == "merge"
@@ -189,6 +194,8 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
         parts.append(f"{target.get('mode')} / {target.get('to') or args.get('to') or 'auto'}")
         if args.get("max_usd") is not None:
             parts.append(f"--max-usd {args['max_usd']}")
+        if args.get("no_copy"):
+            parts.append("--no-copy: cannot be undone")
         if args.get("max_tokens") is not None:
             parts.append(f"--max-tokens {args['max_tokens']}")
         if args.get("budget") is not None:
@@ -364,7 +371,7 @@ def _undo(p, gid, op):
                 keys = ("restore", "move_aside", "unstage", "aliases", "also_undone")
                 try:
                     if (any(plan.get(k) != live["preview"].get(k) for k in keys)
-                            or not _undo_contents(repo).items() <= live.items()):
+                            or not _undo_contents(p, args["run_id"], repo).items() <= live.items()):
                         raise grants.Refused("changed", detail="undo file list or contents changed")
                 except (ValueError, OSError) as exc:
                     raise grants.Refused("invalid", detail=str(exc)) from exc
