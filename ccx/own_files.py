@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .config import Paths, user_config_file
 from .holds import FOLDERS
+from .runroot import queue_piece
 
 TYPED, LOOKED, STOPPED = "typed-checks", "looked", "dispatch-stopped.json"
 FIELDS = ("own_files_changed", "own_files_longer")
@@ -133,19 +134,20 @@ def of_run(rec: dict) -> dict:
     return kept({**c, "own_files_longer": rec.get("own_files_longer") or c.get("own_files_longer")})
 
 
-def accept_with(rec: dict) -> str:
-    """The command that takes the run's work once its check passed. A queue's piece waits for the queue's own word."""
-    label = str(rec.get("label") or "")
-    if label.startswith("q:") and str(rec.get("parent_run") or "").startswith("q-"):
-        return f"ccx q done {label[2:]} --ok 1"
-    return f"ccx verify {rec['run_id']} --ok 1"
+def accept_with(rec: dict) -> list[str]:
+    """The commands that take the run's work once its check passed. A queue's piece waits for the queue's own word; two
+    commands: they are good only in the project's folder, which is not known here."""
+    if not (piece := queue_piece(rec)):
+        return [f"ccx verify {rec['run_id']} --ok 1"]
+    where, i = piece
+    return [f"ccx q{where} done {i} --ok 1"] if where else [f"ccx q done {i} --ok 1", f"ccx q accept {i}"]
 
 
 def then(rec: dict) -> str:
     """How to go on: the work of the run `rec` need not be done again."""
-    c = rec["check"]
+    c, ok = rec["check"], accept_with(rec)
     return (f"{c.get('broken') or said(c['own_files_changed'])}: `{c.get('cmd')}` in the run's folder, and when it "
-            f"passes `{accept_with(rec)}`")
+            f"passes " + " and ".join(f"`{x}`" for x in ok) + (", both in the project's folder" if ok[1:] else ""))
 
 
 def note(out: dict, seen: dict) -> None:

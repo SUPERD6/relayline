@@ -191,8 +191,15 @@ def test_a_check_that_was_stopped_says_it_without_a_verdict():
 def test_the_page_does_not_ask_for_another_check():
     act = needsyou._act({**rec("R1", "check_broken"), "check": spoilt()}, None, 0.0, None)
     assert act["what"] == "a_own_files" and act["why"][1] == {"files": "settings.toml", "cmd": "c1", "ok": "ccx verify R1 --ok 1"} and len(act["buttons"]) == 1
+    # a queue's piece: its id is good in its project's folder only, and of a worktree that folder is not known
+    q = {**rec("R1", "check_broken"), "check": spoilt(), "label": "q:q1", "parent_run": "q-x"}
+    assert own_files.accept_with({**q, "cwd": "/my work"}) == ['ccx q --cwd "/my work" done q1 --ok 1']
+    tree = {**q, "cwd": "/repo/.ccx/worktrees/w1"}
+    why = needsyou._act(tree, None, 0.0, None)["why"]
+    assert why[0] == "w_own_files_q" and (why[1]["ok"], why[1]["then"]) == ("ccx q done q1 --ok 1", "ccx q accept q1")
+    assert own_files.then(tree).endswith("`ccx q done q1 --ok 1` and `ccx q accept q1`, both in the project's folder")
     strings = json.loads((Path(needsyou.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
-    assert all({"a_own_files", "w_own_files", "h_own_files"} <= set(x) for x in strings.values() if "a_check_broken" in x)
+    assert all({"a_own_files", "w_own_files", "w_own_files_q", "h_own_files"} <= set(x) for x in strings.values() if "a_check_broken" in x)
 
 
 ONCE = """import os, pathlib, time
@@ -240,15 +247,17 @@ class TestQueue(QEnv):
         self.assertEqual(row["status"], "blocked", row)
         self.assertIn("settings.toml", row["needs_lead"])
         self.assertIn(f"ccx q done {row['id']} --ok 1", row["next"])
-        self.assertIn(f"ccx q done {row['id']} --ok 1", self.j("show", row["run"])["hint"])
+        hint = self.j("show", row["run"])["hint"]            # read in any folder, and each project has a q1
+        self.assertTrue(f"done {row['id']} --ok 1" in hint and "ccx q --cwd" in hint and self.work.name in hint, hint)
         stopped = _settle({**rec("R1", "check_broken"), "check": spoilt()}, True)
         self.assertEqual(stopped, ("blocked", wq.STOPPED))
+        self.assertEqual(_settle({**rec("R1", "env"), "check": spoilt()}), ("blocked", None))
         n = len(self.calls())
         self.q("run")
         # the same when ccx was closed before it wrote that into the queue
         wq.update(self.work, row["id"], status="doing", live=row["run"], run=None)
         back = next(x for x in self.q("resume")["results"] if x["id"] == row["id"])
-        self.assertEqual((back["status"], back["next"]), ("blocked", row["next"]))
+        self.assertEqual((back["status"], back["next"], back["restored"]), ("blocked", row["next"], "decide"))
         self.assertEqual(self.items()[row["id"]]["status"], "blocked")
         self.assertEqual(len(self.calls()), n)
 

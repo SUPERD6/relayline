@@ -81,9 +81,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
     if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
         c = rec.get("check") or {}
         if c.get("own_files_changed"):
+            ok, *then = own_files.accept_with(rec)
+            why = {"files": ", ".join(c["own_files_changed"]), "cmd": c.get("cmd") or "", "ok": ok}
             return {"kind": "decide", "what": "a_own_files", "buttons": [show],
-                    "why": ["w_own_files", {"files": ", ".join(c["own_files_changed"]), "ok": own_files.accept_with(rec),
-                                              "cmd": c.get("cmd") or ""}]}
+                    "why": ["w_own_files_q", {**why, "then": then[0]}] if then else ["w_own_files", why]}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
                                                                                          "why": c.get("broken") or ""}],
                 "buttons": [show, _btn("b_new_check", f'ccx resume {rid} --brief-file FILE --check "..."', "primary")]}
