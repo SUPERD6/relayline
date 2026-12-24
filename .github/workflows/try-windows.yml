@@ -13,11 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: normal }
-          - { name: "review only", args: "--review" }
-          - { name: "review only, 401", args: "--review", mode: "401" }
-          - { name: "review only, ctrl-c", args: "--review", mode: slowreview, stop: "15", in: "第 2 件" }
-          - { name: "review only, ctrl-c early", args: "--review", mode: slowreview, stop: "2", in: "第 2 件" }
+          - { name: "exam: small, stop, go on" }
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -31,23 +27,9 @@ jobs:
       - shell: pwsh
         env:
           DISABLE_TELEMETRY: "1"
+          PYTHONIOENCODING: utf-8
           PYTHONUTF8: "1"
-          MODE: ${{ matrix.mode }}
-          STOP_AFTER: ${{ matrix.stop }}
-          STOP_IN: ${{ matrix.in }}
-          STUCK: ${{ matrix.stuck }}
-          TWICE: ${{ matrix.twice }}
-          LIMIT: ${{ matrix.limit }}
-          PASTE: ${{ matrix.paste }}
-          ARGS: ${{ matrix.args }}
+          MODE: ok
         run: |
-          chcp 65001 | Out-Null
-          python .try/leakwin.py
-      - name: check only, and no terminal
-        if: matrix.name == 'normal'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Junction -Path .try/src -Target "$PWD" | Out-Null
-          python .try/trial.py --check
-          "x" | python .try/trial.py
-          exit 0
+          New-Item -ItemType Junction -Path .try/exam/src -Target "$PWD" | Out-Null
+          python .try/examwin.py
