@@ -24,10 +24,26 @@ def _absent(agent: str) -> str:
 HUB_FORMAT = 2   # bump when the hub's on-disk layout changes; `ccx init` migrates
 
 
+def hub_format(p) -> int | OSError | None:
+    """The format of the hub, as `hub_format_note` takes it; 1 when nothing says (before there was a number)."""
+    import json
+    try:
+        return json.loads((p.state / "version.json").read_text(encoding="utf-8")).get("hub_format", 1)
+    except FileNotFoundError:
+        return 1
+    except OSError as e:
+        return e
+    except (ValueError, AttributeError):
+        return None
+
+
 def hub_format_note(found) -> str:
-    """What to do about a hub (<hub>/ccx/version.json) that is not in this ccx's format; None: it cannot be read."""
+    """What to do about a hub (<hub>/ccx/version.json) that is not in this ccx's format; an OSError: the file cannot be
+    opened; None: it holds no format number."""
+    if isinstance(found, OSError):
+        return f"not known (<hub>/ccx/version.json cannot be opened: {found.strerror or found}): left as it is"
     if type(found) is not int:
-        return ("cannot be read (<hub>/ccx/version.json is damaged): left as it is. Delete that file and run `ccx init`, "
+        return ("not known (<hub>/ccx/version.json is damaged): left as it is. Delete that file and run `ccx init`, "
                 "unless a newer ccx uses this hub: then upgrade this one")
     if found > HUB_FORMAT:
         return (f"{found}, from a newer ccx (this one knows {HUB_FORMAT}): left as it is. Upgrade this ccx "
@@ -554,11 +570,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     add("hub", "ok" if p.hub.exists() else "FAIL", str(p.hub))
     vf = p.state / "version.json"
     if vf.exists():
-        import json as _json
-        try:
-            hv = _json.loads(vf.read_text(encoding="utf-8")).get("hub_format", 1)
-        except (OSError, ValueError, AttributeError):
-            hv = None
+        hv = hub_format(p)
         add("hub format", "ok" if hv == HUB_FORMAT else "WARN", str(hv) if hv == HUB_FORMAT else hub_format_note(hv))
     if lay is None:
         pass                               # the snapshot's path is in the layout: its FAIL row says why

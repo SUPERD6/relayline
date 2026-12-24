@@ -78,15 +78,10 @@ def cmd_sync(a) -> int:
 
 def _migrate_hub(p) -> list[str]:
     """Bring an older hub up to HUB_FORMAT. Each step is idempotent and only adds/renames ccx's own files."""
-    from ..doctor import HUB_FORMAT, hub_format_note
-    vf = p.state / "version.json"
-    try:
-        cur = json.loads(vf.read_text(encoding="utf-8")).get("hub_format", 1) if vf.exists() else 1
-    except (OSError, ValueError, AttributeError):
-        cur = None
+    from ..doctor import HUB_FORMAT, hub_format
+    vf, cur, done = p.state / "version.json", hub_format(p), []
     if type(cur) is not int or cur > HUB_FORMAT:        # not an older ccx's: putting the number back would hide it
-        return [hub_format_note(cur)]
-    done = []
+        return done
     if cur < 2:
         # format 2 (v0.2): ccx-owned settings.toml + learned skill state live under <hub>/ccx/
         p.state.mkdir(parents=True, exist_ok=True)
@@ -288,9 +283,12 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
     if not readme.exists():
         readme.write_text((seed / "ccx-README.md").read_text(encoding="utf-8"), encoding="utf-8")
     migrated = _migrate_hub(p)
+    from ..doctor import HUB_FORMAT, hub_format, hub_format_note
+    now = hub_format(p)
     return {"hub": str(p.hub), "hub_saved_in": str(saved) if saved else None,
             "layout": {k: v for k, v in p.layout.items()},
             "memory": str(p.memory_index), "mcp_registry": str(reg), "migrated": migrated,
+            **({"hub_format": "not migrated: the hub's format is " + hub_format_note(now)} if now != HUB_FORMAT else {}),
             "next": "ccx doctor, then ccx sync (dry run), then ccx sync --apply"}
 
 

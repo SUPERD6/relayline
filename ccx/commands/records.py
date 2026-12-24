@@ -336,7 +336,7 @@ def cmd_lead(a) -> int:
         from .. import leadcost, ledger
         from ..transcript import find_session
         agent = a.as_ or ("codex" if lead_session_id("codex") and not lead_session_id("claude") else "claude")
-        exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions") or []}
+        exclude = ledger.run_sessions(ledger.rows(p))
         from .. import sessions
         if sessions.of(agent) is None:      # not read at all: said so, not "not found" (#1199)
             _out({"error": f"{sessions.not_read(agent)} (give --as with another tool)"})

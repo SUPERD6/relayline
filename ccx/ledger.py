@@ -977,26 +977,34 @@ def _mark_dismissed(rows_: list[dict]) -> list[dict]:
     return rows_
 
 
-_KINDS = {"run_id": str, "to": str, "start_tier": str, "usage": dict,
-          "sessions": list, "attempts": int, "seconds": (int, float)}
-STATS_NEEDS = ("to", "start_tier", "usage")
-
-
-def lacks(row: dict, *needs: str) -> bool:
-    """A run row (an old one, another ccx's, or one edited by hand) without one of `needs`, or with a list or a count that
-    is none. A table leaves it out and says so; it must not take the other rows with it."""
-    return (any(not isinstance(row.get(k), _KINDS[k]) for k in needs)
-            or any(k in row and not isinstance(row[k], _KINDS[k]) for k in ("sessions", "attempts", "seconds")))
+def countable(row: dict, use) -> bool:
+    """A run row a table can add up: it names its agent, `use` holds its tokens, and its tokens and amounts are numbers
+    (or not known). Old rows, another ccx's and ones edited by hand may lack that: such a row is left out and said to
+    be, and must not take the other rows with it (#1895)."""
+    def number(v) -> bool:
+        return v is None or isinstance(v, (int, float))
+    shares = [v for k in ("ae_by_agent", "quota_by_agent") if isinstance(row.get(k), dict) for v in row[k].values()]
+    return (isinstance(row.get("to"), str) and isinstance(use, dict)
+            and all(isinstance(v, (int, float)) for k, v in use.items()
+                    if k in ("input", "cached", "output", "cache_write") or k.endswith("_tokens"))
+            and all(number(row.get(k)) for k in ("ae_usd", "cost_usd", "quota_units", "seconds", "attempts"))
+            and all(number(v) and v is not None for v in shares))
 
 
 def left_out(p: Paths) -> int:
-    """How many lines of the ledger `stats` does not count: damaged ones, and run rows that lack what it needs."""
-    return unreadable_lines(p) + sum(not r.get("type") and lacks(r, *STATS_NEEDS) for r in rows(p))
+    """How many lines of the ledger `stats` does not count: damaged ones, and run rows it cannot add up."""
+    return unreadable_lines(p) + sum(not r.get("type") and not countable(r, r.get("usage")) for r in rows(p))
 
 
 def left_out_note(p: Paths, n: int) -> str:
-    return (f"{n} ledger line(s) not counted here, so runs and spend may be higher: damaged, or without a field every run "
-            f"has. They are left as they are in {p.ledger}")
+    return (f"{n} ledger line(s) not counted here, so runs and spend may be higher: damaged, or a run without its agent, "
+            f"its tokens, its id or its date. They are left as they are in {p.ledger}")
+
+
+def run_sessions(rows_: list[dict]) -> set[str]:
+    """The session ids of the runs in these rows: they are sub-agents', not a lead's."""
+    return {s for r in rows_ if not r.get("type") and isinstance(r.get("sessions"), list)
+            for s in r["sessions"] if isinstance(s, str)}
 
 
 def stats(p: Paths) -> list[dict]:
@@ -1007,18 +1015,18 @@ def stats(p: Paths) -> list[dict]:
                                                  "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0, "unknown": 0,
                                                  "unread": 0})
     for r in rows(p):
-        if r.get("type") or lacks(r, *STATS_NEEDS):
+        if r.get("type") or not countable(r, r.get("usage")):
             continue
-        a = agg[(r["to"], r["start_tier"])]
+        a = agg[(r["to"], r.get("start_tier"))]
         a["runs"] += 1
         a["done"] += r.get("status") == "done"
-        a["escalated"] += r.get("attempts", 1) > 1
+        a["escalated"] += (r.get("attempts") or 0) > 1
         if row_usage_unread(r):                            # not 0 tokens: left out of the averages (#1564)
             a["unread"] += 1
         else:
             for k in ("input", "cached", "output"):
                 a[k] += _ok_num(r["usage"].get(k, 0))      # a bad number in a damaged row is not summed (#1158)
-        a["seconds"] += _ok_num(r.get("seconds", 0))
+        a["seconds"] += _ok_num(r.get("seconds") or 0)
         a["quota_units"] += row_quota(r)
         if r.get("ae_usd") is not None and not _bad_num(r["ae_usd"]):
             a["ae_usd"] += r["ae_usd"]
@@ -1028,7 +1036,7 @@ def stats(p: Paths) -> list[dict]:
             a["cost_usd"] += r["cost_usd"]
             a["cost_known"] += 1
     out = []
-    for (agent, tier), a in sorted(agg.items()):
+    for (agent, tier), a in sorted(agg.items(), key=lambda x: (x[0][0], str(x[0][1]))):
         n, read = a["runs"], a["runs"] - a["unread"]
         out.append({"agent": agent, "tier": tier, "runs": n,
                     "done_rate": round(a["done"] / n, 2), "escalated": a["escalated"],

@@ -729,7 +729,7 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
         with display_snapshot(rd.p, cfg):  # make can run on a background thread
             s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
         t = s["totals"]
-        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"],
+        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"], "left_out": s.get("ledger_rows_left_out", 0),
                 **({"usd_unknown": t["runs_cost_open"]} if t.get("runs_cost_open") else {}), "saving": t["saving"],
                 "quota_units": t.get("sub_quota_units", 0), "billing": s.get("billing", {"mode": "api"}),
                 "kind": t["saving_kind"], "ci95": t["saving_ci95"], "n": t["saving_n"]}

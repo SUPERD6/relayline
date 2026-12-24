@@ -62,14 +62,14 @@ class TestReport(Base):
         for ts in (INF, 1e300, HUGE, "yesterday"):
             with self.subTest(ts=str(ts)[:12]):
                 self.write_ledger(good + [_row("bad", ts=ts)])
-                self.assertEqual(self.summary(), control)
+                self.assertEqual(self.summary(), {**control, "ledger_rows_left_out": 1})      # and said to be (#1895)
 
     def test_nan_and_missing_ts_are_still_left_out(self):
         good = [_row("g1")]
         self.write_ledger(good)
         control = self.summary()
         self.write_ledger(good + [_row("n", ts=NAN), _row("m", ts=None), _row("z", ts=-INF)])
-        self.assertEqual(self.summary(), control)
+        self.assertEqual(self.summary(), {**control, "ledger_rows_left_out": 3})
 
 
 class TestSpentToday(Base):

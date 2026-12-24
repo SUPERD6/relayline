@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from ccx import cli, doctor, ledger, report
+from ccx import cli, doctor, ledger, report, ui
 from ccx.commands import install
 from ccx.config import paths
 
@@ -12,7 +12,7 @@ WHOLE = {"run_id": "20261224-000000-aaaa", "label": "x", "to": "codex", "caller"
          "ok": True, "status": "done", "rungs": ["codex:m:high"], "sessions": ["s"], "attempts": 1, "seconds": 3.0,
          "usage": {"input": 10, "cached": 5, "output": 2}, "usage4": {"input_tokens": 10, "output_tokens": 2},
          "ae_usd": 0.1, "ae_by_agent": {"codex": 0.1}, "quota_by_agent": {"codex": 1.0}, "quota_units": 1.0, "cost_usd": None}
-STATS = {"to", "start_tier", "usage"}                    # what the table of `ccx stats` cannot do without
+STATS = {"to", "usage"}                                  # what the table of `ccx stats` cannot do without
 SUMMARY = {"to", "run_id"}                               # and `--summary` and the report
 
 
@@ -34,20 +34,42 @@ def test_a_row_that_lacks_a_field_takes_no_other_row_with_it(capsys, key):
     lacking = {k: v for k, v in WHOLE.items() if k != key}
     for bad in (lacking, {**WHOLE, key: None}):
         p = _ledger(WHOLE | {"run_id": "20261224-000000-bbbb"}, bad, WHOLE | {"run_id": "20261224-000000-cccc"})
-        no_count = bad.get(key, 1) is None and key in ("sessions", "attempts", "seconds")
-        left = key in STATS or no_count
+        left = key in STATS
         table = _said(capsys, "stats")
-        assert sum(r["runs"] for r in ledger.stats(p)) == 3 - left and table.count("codex") == 1
+        assert sum(r["runs"] for r in ledger.stats(p)) == 3 - left and table.count("codex") == 1 + (key == "start_tier")
         assert ("1 ledger line(s) not counted here" in table) == left, table
         said = json.loads(_said(capsys, "stats", "--summary"))
-        left = key in SUMMARY or no_count
+        left = key in SUMMARY
         assert said["totals"]["runs"] == 3 - left and said.get("ledger_lines_left_out", 0) == left
         assert ("ledger_note" in said) == left
         page = report.render_html(report.summarize(p, report.collect(p, include_lead=False)))
-        assert ("lack a field every run has" in page) == left
+        assert ("lack something every run has" in page) == left
         for argv in (["report", "--daily"], ["lead"], ["ability"]):
-            cli.main(argv)
+            assert cli.main(argv) == 0, argv
         capsys.readouterr()
+
+
+@pytest.mark.parametrize("bad", [{"usage": {"input": None}, "usage4": {"input_tokens": None}}, {"usage": 3, "usage4": 3},
+                                 {"ae_usd": "0.1"}, {"seconds": "3"}, {"ae_by_agent": {"codex": 0.1, "claude": None}},
+                                 {"to": ["codex"]}])
+def test_a_field_of_the_wrong_kind_is_left_out_and_said(capsys, bad):
+    _ledger(WHOLE | {"run_id": "20261224-000000-bbbb"}, WHOLE | bad)
+    assert "1 ledger line(s) not counted here" in _said(capsys, "stats")
+    said = json.loads(_said(capsys, "stats", "--summary"))
+    assert said["totals"]["runs"] == 1 and said["ledger_lines_left_out"] == 1
+
+
+def test_sessions_of_another_kind_cost_the_run_nothing(capsys):
+    for sessions in (5, "abc", [["x"], None, "s"]):
+        p = _ledger(WHOLE | {"sessions": sessions})
+        assert json.loads(_said(capsys, "stats", "--summary"))["totals"]["runs"] == 1
+        assert ledger.run_sessions(ledger.rows(p)) == ({"s"} if isinstance(sessions, list) else set())
+
+
+def test_the_page_says_what_this_month_leaves_out(capsys):
+    p = _ledger(WHOLE, {k: v for k, v in WHOLE.items() if k != "to"})
+    month = ui.month_view(ui.Reader(p))
+    assert (month["runs"], month["left_out"]) == (1, 1)
 
 
 def test_tokens_in_either_form_are_enough_for_the_summary(capsys):
@@ -65,8 +87,8 @@ def test_damaged_lines_and_rows_without_a_date_are_counted_as_left_out(capsys):
     assert ledger.left_out(p) == 1 and p.ledger.read_bytes() == before
 
 
-def test_a_verdict_without_its_run_stops_nothing(capsys):
-    _ledger(WHOLE, {"type": "verify", "ok": True}, {"type": "verify", "run_id": WHOLE["run_id"]})
+def test_a_verdict_that_does_not_say_which_way_stops_nothing(capsys):
+    _ledger(WHOLE, {"type": "verify", "run_id": WHOLE["run_id"]})
     assert json.loads(_said(capsys, "stats", "--summary"))["totals"]["runs"] == 1
 
 
@@ -82,14 +104,15 @@ def test_nothing_is_said_when_every_line_counts_and_no_runs_yet_only_when_there_
 
 
 @pytest.mark.parametrize("text, says", [('{"hub_format": 3, "ccx": "9.1.0"}', "3, from a newer ccx (this one knows 2)"),
-                                        ('{"hub_format": "x"}', "cannot be read"), ("{", "cannot be read"),
-                                        ("[]", "cannot be read")])
+                                        ('{"hub_format": "x"}', "is damaged"), ("{", "is damaged"),
+                                        ("[]", "is damaged")])
 def test_init_leaves_a_hub_format_it_does_not_know(capsys, text, says):
     p = paths()
     p.state.mkdir(parents=True, exist_ok=True)
     f = p.state / "version.json"
     f.write_text(text, encoding="utf-8")
-    assert says in install._migrate_hub(p)[0] and f.read_text(encoding="utf-8") == text
+    out = json.loads(_said(capsys, "init"))
+    assert out["migrated"] == [] and says in out["hub_format"] and f.read_text(encoding="utf-8") == text
     doctor.doctor(p)
     row = next(line for line in capsys.readouterr().out.splitlines() if "hub format" in line)
     assert says in row and "WARN" in row
@@ -103,4 +126,12 @@ def test_an_older_hub_is_still_brought_up(tmp_path):
         f.write_text(old, encoding="utf-8")
         assert install._migrate_hub(p)[0].startswith("1->2")
         assert json.loads(f.read_text(encoding="utf-8"))["hub_format"] == doctor.HUB_FORMAT
-        assert install._migrate_hub(p) == []
+        assert install._migrate_hub(p) == [] and "hub_format" not in install.init_hub()
+
+
+def test_a_version_file_that_cannot_be_opened_is_not_called_damaged(monkeypatch):
+    p = paths()
+    monkeypatch.setattr("pathlib.Path.read_text", lambda self, **k: (_ for _ in ()).throw(PermissionError(13, "denied")))
+    found = doctor.hub_format(p)
+    monkeypatch.undo()
+    assert "denied" in doctor.hub_format_note(found) and "Delete" not in doctor.hub_format_note(found)
