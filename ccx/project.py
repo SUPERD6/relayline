@@ -560,6 +560,15 @@ def counted_only(seen: dict, me: str) -> list:
     return _names_under(seen, "counted", me)
 
 
+def uncount(root: Path, me: str, name: str) -> None:
+    """`me` says it has read this one after all."""
+    with _seen_lock(root):
+        seen = _seen(root, strict=True)
+        if name in (told := counted_only(seen, me)):
+            seen["counted"] = {**seen["counted"], me: [n for n in told if n != name]}
+            _write_seen(root, seen)
+
+
 def _add_seen(root: Path, me: str, todo: list, counted=()) -> None:
     seen = _seen(root, strict=True)
     old = seen.get(me)
@@ -624,7 +633,7 @@ def _build_handoff(root: Path, me: str, todo: list, advance: bool, max_older: in
         if omitted:
             others.append(
                 f"- ... and {len(omitted)} earlier unseen handoff(s) omitted from start-up text "
-                "(not listed again at the next start; they stay in .ccx/handoffs/, `ccx project prune` leaves them)"
+                "(not listed again at the next start; they stay in .ccx/handoffs/, `ccx project prune` leaves all but receipts)"
             )
         shown = (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the "
                  f"others — read the one that belongs to your task]\n" + head + body

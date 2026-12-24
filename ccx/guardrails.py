@@ -32,7 +32,8 @@ _CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford
 _NAMED_MAX = 20
 _VENV_PARTS = {"bin", "etc", "include", "lib", "lib64", "man", "scripts", "share", "pyvenv.cfg", ".gitignore", ".lock",
                "cachedir.tag"}
-_CCX_OWN = ("cursors.json*", "*.lock", "sum", "seen")     # of a worktree's own .ccx/: cursors, locks, saved command output
+# of a worktree's own .ccx/: cursors, locks, saved command output
+_CCX_OWN = ("cursors.json*", "board.cursors.json*", "handoff.seen.json*", "handoff.shown.json*", "*.lock", "sum", "seen")
 _NOT_ASKED = "git did not say which of these it tracks; archived ones may show as deleted in `git status`"
 
 
@@ -471,8 +472,8 @@ def _made_by_tool(wt_path: Path, rel: str) -> bool:
         if gitpaths._is_link_or_reparse(at) or not at.is_dir():
             return False
         try:
-            if (at / "pyvenv.cfg").is_file() and {c.name.lower() for c in at.iterdir()} <= _VENV_PARTS:
-                return True             # and nothing of someone's own beside what the tool puts there
+            if (at / "pyvenv.cfg").is_file():       # (some tag it too: that does not cover someone's own file in it)
+                return {c.name.lower() for c in at.iterdir()} <= _VENV_PARTS
             with open(at / "CACHEDIR.TAG", "rb") as fh:
                 if fh.read(len(_CACHE_TAG)) == _CACHE_TAG:
                     return True

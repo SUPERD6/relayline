@@ -3,7 +3,7 @@
   (`node_modules`, `__pycache__`, a virtual environment, a tagged cache folder and the like) still goes with it. One
   with tracked files git was told not to look at (`assume-unchanged`, `skip-worktree`) is kept too, for the same reason.
 - `ccx project prune` keeps a handoff whose reader has not really got it: one the session start only counted
-  ("... and N earlier unseen handoff(s) omitted"), which was archived as if it had been shown (#1869), and one that was
+  ("... and N earlier unseen handoff(s) omitted"; receipts excepted), which was archived as if it had been shown (#1869), and one that was
   asked for an acknowledgement and got none, was answered `blocked`, or was never marked `read`. The reason is under
   `kept` with the `handoff_id` and who it waits for, and `kept_note` says how to let one go. A receipts file that cannot be read keeps them all.
 - `ccx project prune` lists the handoffs and reports to archive that are in git under `tracked_by_git`: `git status`

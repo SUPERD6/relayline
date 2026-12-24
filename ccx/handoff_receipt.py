@@ -17,6 +17,7 @@ Key invariants:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import sys
@@ -451,6 +452,10 @@ def acknowledge(
                 raise ValueError(f"sender {by!r} cannot acknowledge its own broadcast handoff {hid!r}")
         elif expected_to and by != expected_to:
             raise ValueError(f"handoff {hid!r} is addressed to {expected_to!r}, not {by!r}")
+
+        if state != "blocked" and isinstance(entry.get("filename"), str):
+            with contextlib.suppress(OSError, RuntimeError):    # else the history below says it, while the entry is kept
+                project.uncount(root, by, entry["filename"])
 
         cur_state = entry.get("state", "delivered")
         # Never downgrade `accepted` or `blocked` back to `read`.

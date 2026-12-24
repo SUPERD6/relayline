@@ -554,8 +554,12 @@ def test_prune_keeps_worktree_whose_ignored_files_no_tool_makes_again(tmp_path, 
     git(repo, "add", ".gitignore")
     git(repo, "commit", "-qm", "ccx ignores")
 
-    secret, own_build, odd_name, tools_only = (
-        _merged_worktree(repo, n) for n in ("secret", "own-build", "odd-name", "tools-only"))
+    secret, own_build, odd_name, tagged, tools_only = (
+        _merged_worktree(repo, n) for n in ("secret", "own-build", "odd-name", "tagged", "tools-only"))
+    (tagged / "myenv").mkdir()                          # the same in one its tool tagged as a cache
+    (tagged / "myenv" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    (tagged / "myenv" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+    (tagged / "myenv" / ".env").write_text("KEY=only here\n", encoding="utf-8")
     (secret / ".env").write_text("KEY=only here\n", encoding="utf-8")
     (secret / "node_modules" / "x").mkdir(parents=True)
     (secret / "node_modules" / "x" / "i.js").write_text("1\n", encoding="utf-8")
@@ -580,6 +584,7 @@ def test_prune_keeps_worktree_whose_ignored_files_no_tool_makes_again(tmp_path, 
         assert kept["secret"]["ignored"] == [".env"] and kept["secret"]["ignored_count"] == 1
         assert kept["own-build"]["ignored"] == ["build/"]
         assert kept["odd-name"]["ignored"] == ["local/"]
+        assert kept["tagged"]["ignored"] == ["myenv/"]
         assert wt["errors"] == []
     assert not tools_only.exists()
     assert (secret / ".env").read_text(encoding="utf-8") == "KEY=only here\n"
@@ -816,6 +821,20 @@ def test_full_receipts_file_keeps_what_waits_for_its_reader(tmp_path, monkeypatc
     _send(root, 58)
     items = json.loads((root / ".ccx" / "handoff.receipts.json").read_text(encoding="utf-8"))["items"]
     assert len(items) == 4 and Path(blocked).stem not in items
+
+
+def test_full_receipts_file_still_lets_a_counted_one_go(tmp_path, monkeypatch):
+    monkeypatch.setattr(handoff_receipt_store, "KEEP_ITEMS", 4)
+    root = tmp_path / "proj"
+    root.mkdir()
+    names = [_send(root, i) for i in range(1, 13)]
+    project.pending_handoff(root, "claude")
+    assert _kept(root)[1][names[0]]["reason"] == "only_counted"
+    _ack(root, Path(names[0]).stem, "claude", "accepted")
+    items = json.loads((root / ".ccx" / "handoff.receipts.json").read_text(encoding="utf-8"))["items"]
+    assert Path(names[0]).stem not in items                     # no room for it, and it is let go all the same
+    cands, kept = _kept(root)
+    assert names[0] in cands and kept[names[1]]["reason"] == "only_counted"
 
 
 def test_prune_survives_odd_receipts_and_says_when_git_does_not_answer(tmp_path, monkeypatch):
