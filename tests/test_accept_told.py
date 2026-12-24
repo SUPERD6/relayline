@@ -7,7 +7,7 @@ from test_accept_lock_1212 import wait_for
 from test_accept_run import Project, proj  # noqa: F401 (the fixture)
 from test_demo import get, post
 
-from ccx import events, ledger, notin, queue as wq, ui
+from ccx import events, ledger, notin, queue as wq, queuerules, ui
 from ccx.config import Paths
 
 TWO = "open('a.txt','w').write('two\\n')"
@@ -87,7 +87,15 @@ def test_left_out_before_any_try(proj):  # noqa: F811
     verify(proj, run, "--ok", "1")
     assert verify(proj, run, "--dismiss", "--note", "not now")["left_out"]
     assert not waits(proj) and not proj.rows()
+    f = proj.runs / run / "run.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({**rec, "fix_round_not_started": "x", "review": {"verdict": "issues", "late": True, "at": 9e9}}),
+                 encoding="utf-8")
+    assert "later review found issues" in json.dumps(proj.accept(run, code=2))       # left out or not: nobody said yes to those
+    f.write_text(json.dumps(rec), encoding="utf-8")
     assert proj.accept(run)["accepted"]
+    queuerules.late_cost(rec, 1.0)                               # a review that comes later: not the cost of this row
+    assert not any(it.get("cost_usd") for it in proj.items().values())
 
 
 def test_merged_by_hand_is_seen_by_the_verdict_and_by_accept(proj):  # noqa: F811
@@ -209,3 +217,14 @@ def test_the_pages_button_lands_it_in_the_background(proj, monkeypatch):  # noqa
         t.join(5)
     assert (proj.work / "a.txt").read_text() == "two\n" and accepts(proj, run)[0]["who"] == "page"
     assert not waits(proj)
+
+
+def test_a_change_nobody_reviewed_yet_goes_in_only_after_a_yes(proj):  # noqa: F811
+    run = proj.give(TWO, "change a")["run_id"]
+    f = proj.runs / run / "run.json"
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "review": {
+        "verdict": "not-run", "owed": True, "error": "not reviewed yet: nobody can now"}}), encoding="utf-8")
+    assert waits(proj)[run][0] == "b_ok" and "b_q_merge" not in waits(proj)[run]
+    assert verify(proj, run, "--ok", "1")["not_in_project"]
+    assert waits(proj)[run][0] == "b_q_merge"
+    assert proj.accept(run)["accepted"]
