@@ -1,0 +1,196 @@
+"""The day's money of an account billed per token ([providers.*], dsh): `daily_usd` caps what all agents that spend from the
+same account cost together, and runs that work at the same time each take a part of it before they start.
+
+Which agents share an account is told by the names in the settings, never by a key's value. Nothing is kept beside the
+ledger and the run records: a run's part is `day_part` in its own record (metering.day_part), so what it did not use is
+free again when the run ends, and when its ccx process died."""
+from __future__ import annotations
+
+import socket
+import time
+from urllib.parse import urlsplit
+
+from . import ledger, oslock
+from .childenv import CLAUDE_LOGIN, GEMINI_LOGIN, OPENAI_LOGIN, args_key_names, override_values
+from .config import _warn_once, daily_cap
+from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle
+from .runners import ccx_alive
+
+LOCK = "day-money.lock"
+WAIT = 30.0             # the lock is held for a look at the ledger and one record written
+CLOSING = 10.0          # reading an ended run's files back takes a moment
+SIGN_IN = (*CLAUDE_LOGIN, *OPENAI_LOGIN, *GEMINI_LOGIN)       # what the CLIs a provider can run on sign in with
+
+
+def _marks(cfg: dict, agent: str) -> set[str]:
+    """What names the account of `agent`: `account` where the person wrote one, else the variable of the key it signs in
+    with and the address that is sent to; without either, its vendor."""
+    from . import agents
+    pv = (cfg.get("providers") or {}).get(agent)
+    own = pv if pv is not None else (cfg.get("pay_per_token") or {}).get(agent) or {}
+    if own.get("account"):
+        return {f"account {own['account']}"}
+    if pv is None:
+        keys, places = {k.upper() for k in agents.get(agent).login_env}, []
+    else:
+        env = {str(k).upper(): str(v) for k, v in (pv.get("env") or {}).items()}
+        keys = args_key_names(pv) | {env[k][1:].upper() for k in SIGN_IN if env.get(k, "").startswith("$") and env[k][1:]}
+        places = [v for k, v in env.items() if k.endswith("_BASE_URL")] + override_values(pv, "base_url")
+    hosts = {h for x in places if (h := _host(x))}
+    return {f"key {k}" for k in keys} | {f"host {h}" for h in hosts} or {f"vendor {agents.vendor(agent, cfg)}"}
+
+
+def _host(address: str) -> str:
+    try:
+        return urlsplit(address).netloc.rpartition("@")[2].lower() if "://" in address else ""
+    except ValueError:              # not an address: the CLI itself says so when it is used
+        return ""
+
+
+def paid(cfg: dict) -> list[str]:
+    from .agents import all_adapters
+    return [*dict.fromkeys([*(cfg.get("providers") or {}), *(a.name for a in all_adapters() if a.pay_per_token)])]
+
+
+def account(cfg: dict, agent: str) -> list[str]:
+    """`agent` and every other one that spends from the same account."""
+    marks = {a: _marks(cfg, a) for a in dict.fromkeys([agent, *paid(cfg)])}
+    same, seen = {agent}, set(marks[agent])
+    while more := {a for a, m in marks.items() if a not in same and m & seen}:
+        same |= more
+        seen = seen.union(*(marks[a] for a in more))
+    return sorted(same)
+
+
+def _died(rec: dict, run_dir) -> bool:
+    """Is the ccx process of a `running` record gone? Before its agent starts only `started_by` names that process."""
+    from .recover import _gone
+    by = rec.get("started_by")
+    if not rec.get("ccx_pid") and isinstance(by, dict) and by.get("host") == socket.gethostname():
+        return not ccx_alive({"ccx_pid": by.get("pid"), "ccx_start": by.get("start"), "host": by["host"]})
+    return _gone(rec, run_dir, time.time())
+
+
+def _shares(x, names: list[str]) -> bool:
+    """Is the part `x` (or what was lost of one) of this account's money?"""
+    return isinstance(x, dict) and isinstance(x.get("with"), list) and any(a in names for a in x["with"])
+
+
+def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, float], list[str], list]:
+    """(USD spent today, {run at work: what it holds}, runs with a cost nobody knows, folders of dead ones not closed)."""
+    from .recover import seen_last
+    # read once: a run whose row is written meanwhile is met below by its record, and only there
+    rows, midnight = [r for r in ledger.rows(p) if not r.get("type")], ledger.midnight()
+    spent, held, unknown, dead = ledger.spent_today(p, *names, among=rows), {}, [], []
+    for r in rows:
+        lost = r.get("day_lost")
+        if _shares(lost, names) and ledger.day_of(r) >= midnight:
+            spent += amount(lost.get("usd"))
+            unknown.append(r["run_id"])
+    done, own = {r.get("run_id") for r in rows}, (mine or {}).get("run_id")
+    if mine and own not in done:
+        lost = day_lost(mine) if _shares(day_part(mine), names) else 0.0
+        spent += day_known(mine, names) + lost
+        unknown += [own or "this run"] if lost else []
+    first = time.strftime("%Y%m%d", time.localtime(midnight - 2 * 86400))
+    for f in ledger.record_files(p):
+        rid = f.parent.name
+        if rid in done or rid == own or rid[:8] < first:
+            continue
+        rec, why = ledger.look_record(f)
+        if rec is None and why != ledger.MISSING:
+            _warn_once(f"{ledger.cannot_read(rid)}: if it works for {', '.join(names)}, its cost is not in today's")
+        rec = rec or {}
+        part = day_part(rec)
+        part = part if _shares(part, names) else {}
+        if not part and not any(a.get("agent") in names for a in ledger.attempts_of(rec)):
+            continue
+        working, when = rec.get("state") == "running", ledger.day_of({"day_ts": part.get("till") or part.get("since"), "ts": rec.get("ts")})
+        cut = working and _died(rec, f.parent)
+        if cut:                 # counted as it will be when it is closed: all of its part if its agent had started
+            dead.append(f.parent)
+            working, when = False, seen_last(f.parent)
+        holds = working and part.get("held")
+        if not holds and when < midnight:
+            continue
+        lost = day_lost(rec, at_work=cut and bool(rec.get("ccx_pid"))) if part else 0.0
+        spent += day_known(rec, names) + lost
+        if lost:
+            unknown.append(rid)
+        if holds:
+            held[rid] = day_rest(rec)
+    return spent, held, unknown, dead
+
+
+def _rest(p, cap: float, agent: str, names: list[str], mine: dict | None) -> tuple[float, str, list]:
+    spent, held, unknown, dead = _count(p, names, mine)
+    rest = cap - spent - sum(held.values())
+    if rest > 0:
+        return rest, "", dead
+    others = f", shared by {', '.join(names)}" if len(names) > 1 else ""
+    why = f"{agent}: today's budget is used up (daily_usd = {cap:g}{others}; ${spent:.4f} spent"
+    if held:
+        why += f", ${sum(held.values()):.4f} held by {', '.join(sorted(held))} until it ends"
+    if unknown:
+        why += f"; what {', '.join(unknown)} cost is not known, so all it was given counts"
+    return rest, why + ")", dead
+
+
+def left(p, cfg: dict, agent: str, mine: dict | None = None) -> tuple[float | None, str]:
+    """(USD of the day `agent` may still take, why there is nothing). None: no daily_usd. `mine`: the record of the run
+    that asks, counted as it is now and without what it holds."""
+    cap = daily_cap(cfg, agent)
+    if cap is None:
+        return None, ""
+    names = account(cfg, agent)
+    rest, why, dead = _rest(p, cap, agent, names, mine)
+    if dead:                                      # what it cost can be read back, and the rest of its part is free again
+        from .recover import being_closed, sweep
+        sweep(p)
+        rest, why, dead = _rest(p, cap, agent, names, mine)
+        end = time.monotonic() + CLOSING
+        while any(map(being_closed, dead)) and time.monotonic() < end:         # another ccx reads back what it cost
+            time.sleep(0.2)
+            rest, why, dead = _rest(p, cap, agent, names, mine)
+    return rest, why
+
+
+def take(p, cfg: dict, agent: str, record: dict, write, most: float | None = None, named: bool = False) -> tuple[dict | None, dict | None]:
+    """Before an attempt by `agent`: (the limit livecap.Cap holds it to, None), or (None, why it may not start: what
+    record["max_usd"] says, or {"busy": ...}); (None, None) without a daily_usd. The first attempt sets the part of the
+    whole run: `most`, what is left of its own cap, when that was `named` for this job; else no more than half of what is left
+    of the day, so that others can start beside it. Looked up and written down (`write`) under one lock."""
+    cap = daily_cap(cfg, agent)
+    if cap is None:
+        return None, None
+    names = account(cfg, agent)
+    left(p, cfg, agent, record)                   # closes what died, which can take a while: not under the lock
+    try:
+        with oslock.hold(p.state / LOCK, WAIT, "today's spending"):
+            rest, why, _ = _rest(p, cap, agent, names, record)
+            if rest <= 0:
+                return None, {"cap": cap, "spent": round(cap - rest, 4), "day": {"with": names, "daily_usd": cap, "why": why}}
+            part, known = day_part(record), day_known(record, names)
+            if part.get("over") or not _shares(part, names):
+                usd = min(rest if named else rest / 2, most if most and most > 0 else rest)
+                part = {"usd": round(usd, 6), "with": names, "daily_usd": cap, "since": time.time(), "base": round(known, 6),
+                        **({"lost": part["lost"]} if part.get("lost") else {})}
+            day, used = {k: part[k] for k in ("usd", "with", "daily_usd")}, round(known - amount(part.get("base")), 6)
+            if part["usd"] <= used:
+                return None, {"cap": part["usd"], "spent": used, "day": day}
+            record["day_part"] = {**part, "held": True, "n": len(ledger.attempts_of(record))}
+            write()
+            return {"cap": min(part["usd"], used + rest), "spent": used, "day": day}, None
+    except oslock.Busy as e:
+        return None, {"busy": f"{agent}: {e}"}
+
+
+def used(record: dict) -> float:
+    """What this run has used of its part."""
+    part = day_part(record)
+    return round(day_known(record, part.get("with", ())) - amount(part.get("base")), 6)
+
+
+def give(record: dict) -> None:
+    """The attempt ended: what it did not use is free again with the next write of the record."""
+    day_settle(record, time.time())

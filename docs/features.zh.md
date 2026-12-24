@@ -860,7 +860,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）。用同一把密钥的算一个账号：`deepseek`、`deepseek-codex`、`dsh` 一天合起来最多花一份 `daily_usd`（数写得不一样时，各自到自己那个数停）。是不是同一个账号，看密钥的变量名和它发往的地址，从不看密钥本身；要另外指定，就在那家的配置里写 `account = "名字"`，`ccx agents` 的 `daily_usd_shared_with` 会列出和谁合算。每件活开工前先占一份，这样几件同时跑也不会超：它自己写了 `--max-usd` 就占那么多，没写就最多占当天剩下的一半（MCP 连接给每件活统一加的上限不算它自己写的）。占的那份用完，就在那次请求之后停下，改动留着，`ccx resume` 会重新占一份。没用完的在它结束时、或它的 ccx 进程没了时还回来。有一次的花费算不出来，或者 ccx 没了（或 `ccx stop --abandon`）而它派出去的 AI 还在干，它占的整份就算花掉了，到当天午夜为止。管不到的：在 ccx 外面用同一把密钥花的钱，以及最后那次请求超出的一点。环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后

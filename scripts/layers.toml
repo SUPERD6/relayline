@@ -152,6 +152,7 @@ work = [
     "context_share",
     "contract_semantic",
     "coverage",
+    "daymoney",
     "delegate",
     "dispatch",
     "envfail",

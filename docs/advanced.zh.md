@@ -218,7 +218,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 `must_needs_repro`（结论未定）、`cache_ttl`（没做 A/B 实测）；它们的依据是 `config/tiers.toml` 里的注释，不在功能详解的表里。
 `by` 和 `also` 写 `agent:model:effort`，agent 要能审查：`codex`、`claude`、`gemini`、`dsh`、`antigravity`，或者 `[providers.*]` 里的名字，如 `deepseek:deepseek-flash:high`（实验性：用假程序、真 Claude Code 接本机假接口测过，另外花钱真审过两次，只有一次算数：头一次写手的总结先点出了错处。算数的那次是 2026-12-24 在 Windows 上用 DeepSeek 的 `deepseek-flash`、经 Claude Code 跑的：一份 24 行的 Python 改动，埋了 3 个错，3 个都报出来了，没有误报，按 ccx 记的账 0.0027 美元，9 秒；其中一个错，ccx 给每个审查者的说明里本来就有提示。只考了这一份小改动，说明不了它平时审得准不准；别的语言、大改动、跨文件的错、没有错的改动都没试过）。
 按量付费的（`dsh` 和每个 provider）只在你写了它、或用 `--reviewer` 点名时才审：写在 `by` 里（给哪一家写的都算）排最前；写在 `also` 里排在所有还能审的订阅后面，前两个都没审成时也会再问它。
-一次审查最多花到它当天 `daily_usd` 和这件活 `--max-usd` 剩下的数：到了就在那次请求之后停下，一点不剩就不启动（两个同时跑的各按剩下的数算）。改动内容会发到那家的服务器。
+一次审查最多花它那个账号当天 `daily_usd` 剩下的一半，也不超过这件活 `--max-usd` 剩下的数：到了就在那次请求之后停下，一点不剩就不启动（[当天的钱怎么分](features.zh.md)）。改动内容会发到那家的服务器。
 经 Claude Code 跑的 provider 只能读：没有命令行，用 ccx 自己的搜索（`ccx/readsearch.py`）；`mode = "tests"` 时不叫 provider。
 你写的那个叫不来（名字写错、没装、和干活的同一家、没放密钥、没写 `daily_usd`、当天的钱花完）不会卡住：换下一个审，原因写在 `review.passed_over` 和 stderr 的一行提醒里。
 

@@ -31,7 +31,7 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
+from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
 from . import handover, jobcost, metering, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -965,6 +965,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
             record["to"], record["session_id"], moving = beat.before
             if moving:
                 record["takeover"] = {**moving, "to": None, "not_switched": f"nobody took over: {why}"[:300]}
+        daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
         record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
                       result=oc.result)
@@ -1523,6 +1524,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"pipeline": req.pipeline} if req.pipeline else {}),
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
         **({"caps_named": list(req.caps_named)} if req.caps_named else {}),
+        **({"usual_cap": True} if req.usual_cap else {}),
         **({"caps_given": list(req.caps_given)} if req.caps_given or req.max_usd is not None or req.max_tokens is not None else {}),
         **({"max_tokens_cap": req.max_tokens} if req.max_tokens is not None else {}),
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
@@ -1852,6 +1854,27 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kept_back = held.why
             _write_record(run_dir, record)
             break
+        day, none_left = daymoney.take(p, cfg, to, record, lambda: _write_record(run_dir, record),
+                                       None if req.max_usd is None else req.max_usd - req.chain_usd - _spent(record),
+                                       named=req.max_usd is not None and "max_usd" in req.caps_given and not req.usual_cap)
+        if (run_dir / "final.lock").exists():       # given up while it waited for that
+            return _closed_by_another(p, run_id, run_dir)
+        if none_left:                               # what is left of the day changed since the plan was made
+            why = none_left.get("busy") or livecap.said(none_left)
+            others = [n for n in range(i + 1, len(plan)) if plan[n]["agent"] not in none_left.get("day", {}).get("with", (to,))]
+            if record["attempts"] and others and "busy" not in none_left:          # the ladder goes on with an agent this money is not for
+                print(f"ccx: {why}; going on with {plan[others[0]]['rung']}", file=sys.stderr, flush=True)
+                prompt, session, dispatch_phase, i = first_prompt, None, "escalation", others[0]
+                continue
+            if "busy" not in none_left:
+                record["max_usd"] = {**none_left, "stopped_before": "attempt"}
+            kept_back = why
+            if not (oc and oc.ok):
+                last = (oc.error if oc else None) or ""
+                oc = Outcome(ok=False, kind="error" if "busy" in none_left else "max_usd",
+                             error=(f"not started: {why}" + (f"; the last attempt: {last}" if last else ""))[:400])
+            _write_record(run_dir, record)
+            break
         if read_watch:
             read_watch.start()
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
@@ -2101,7 +2124,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
             tokens=(req.max_tokens, req.chain_tokens + _tokens(record)["tokens"]),
             unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
-                cli, livecap.session_now(record, _s, _f), t0))
+                cli, livecap.session_now(record, _s, _f), t0), day=day)
         late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60, req.max_tokens)
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
             print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
@@ -2310,6 +2333,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         beat.unlisted = False
+        daymoney.give(record)
         if req.mode == "write":
             if not oc.started_at:
                 record["attempts"][-1]["contributed"] = False
@@ -2336,6 +2360,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
         if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
             spent = (req.chain_tokens + _tokens(record)["tokens"] if cap.hit.get("unit")
+                     else round(daymoney.used(record), 4) if cap.hit.get("day")
                      else round(req.chain_usd + _spent(record), 4))
             record["max_usd"] = {**cap.hit, "spent": max(spent, cap.hit["spent"]), "stopped_before": livecap.REST}
         _write_record(run_dir, record)
@@ -2963,7 +2988,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                                 or []),
                               merge_of=req.merge_of or (run_id if req.finish_note else None),
-                              finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given,
+                              finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given, usual_cap=req.usual_cap,
                               chain_usd=req.chain_usd + _spent(record),
                               max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
                               chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],

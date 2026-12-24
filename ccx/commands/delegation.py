@@ -422,7 +422,7 @@ def caps(a, cfg: dict) -> dict:
     """Both for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
     return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg),
-            "caps_given": named, "caps_named": named}
+            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False)}
 
 
 def max_tokens(a, cfg: dict) -> int | None:
@@ -2487,6 +2487,7 @@ def register(sub) -> None:
     adv.add_argument("--budget", type=float, metavar="USD", help="experimental: spending cap for its own sub-agents on "
                    "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
                    "ccx resume --budget")
+    adv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)     # from an MCP connection (Request.usual_cap)
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole job (rungs, review, fix "
                      "round, and whatever goes on with it: `ccx resume`, --after, --carry-on) once it has spent USD, API-equivalent; a running attempt is stopped after the "
                      "request that reaches it (its changes stay), except with a CLI that reports its usage only at the "
@@ -2618,6 +2619,7 @@ def register(sub) -> None:
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "
                       "an over_budget stop)")
+    radv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)
     radv.add_argument("--max-usd", type=float, metavar="USD", help="cap on the whole job, what it spent so far "
                       "included, as for ccx run (default: the cap it was started with, else [run] max_usd; 0 = no limit). "
                       "A cap already used up starts nothing. With a pipeline id: the same for the whole pipeline")

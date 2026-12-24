@@ -433,10 +433,12 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
-                       "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
-                       f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`"
+        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `ccx resume {record['run_id']}{env_ok} "
+                        f"--brief-file FILE` {livecap.GO_ON}" if m.get("day") else
+                        f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
+                        "run; check the work yourself, or go on with "
+                        f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
+                        f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`")
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in

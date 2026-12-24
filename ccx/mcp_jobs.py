@@ -159,7 +159,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        from .livecap import amount                   # in tokens when it was the project's `[run] max_tokens`
+        from .livecap import GO_ON, amount, said       # in tokens when it was the project's `[run] max_tokens`
+        if hit.get("day"):
+            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {GO_ON}"
         return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
@@ -785,7 +787,9 @@ class Jobs:
                 pass
         brief = folder / f"{uuid.uuid4().hex}.md"
         brief.write_text(task, encoding="utf-8", newline="")
-        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(self._cap_for(last)), "--brief-file", str(brief)]
+        cap = self._cap_for(last)
+        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(cap),
+                *(["--usual-cap"] if cap == self.max_usd else []), "--brief-file", str(brief)]
 
     def _cap_for(self, last: dict | None) -> float:
         """The cap of the whole job: this connection's, or the lower one last given to it outside of here."""

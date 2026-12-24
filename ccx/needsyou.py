@@ -124,6 +124,9 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
     if kind in ("over_budget", "max_usd"):
         cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
+        if cap.get("day"):                           # today's money of an account billed per token (ccx/daymoney.py)
+            return {"kind": "decide", "what": "a_over_budget", "why": ["w_day_money", {}],
+                    "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
         if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again on top; no form for a number
             used = cap["spent"] if isinstance(cap.get("spent"), int) else cap["cap"]
             return {"kind": "decide", "what": "a_over_budget", "why": ["w_max_usd", {}], "buttons": [show, _btn(

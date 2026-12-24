@@ -1546,7 +1546,15 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
-(default $1); a provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
+(default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
+`daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
+address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
+`daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
+`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection puts on every job is not its own). It
+is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
+use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight. Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
 a quota fallback or as a reviewer on their own; automatic routing leaves them out
 as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration

@@ -1389,7 +1389,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
         unread += sum(1 for a in attempts if ledger.usage_unread(a))
         tried.append(f"{agent}:{model}:{effort}")
-        if rev.get("kind") == "max_usd" and within:        # its own words name --max-usd, which nobody may have set
+        if rev.get("kind") == "max_usd" and within and not (rev.get("max_usd") or {}).get("day"):        # its own words name --max-usd, which nobody may have set
             rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
                                                                  "summary": (rev.get("error") or "")[:300],

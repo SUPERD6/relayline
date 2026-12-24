@@ -228,9 +228,9 @@ hint at one of the three. One small change does not show how well it reviews: ot
 across files and a change with nothing wrong were not tried). One billed per token (`dsh`, every provider) reviews only
 where you wrote it, or
 named it with `--reviewer`: written in `by`, for any writer, it goes first; in `also` it comes after every subscription
-that can still review, and is asked too when two of those could not. One review may cost at most what is left of its
-`daily_usd` that day and of the run's `--max-usd`: it is stopped after the request that reaches that, and not started with
-nothing left (two at the same moment each count what is left). The diff goes to that company's servers. A provider that
+that can still review, and is asked too when two of those could not. One review may cost at most half of what is
+left of its account's `daily_usd` that day, and what is left of the run's `--max-usd`: it is stopped after the request that
+reaches that, and not started with nothing left ([how the day's money is shared](features.md)). The diff goes to that company's servers. A provider that
 runs through Claude Code only reads: it has no shell, but a search of ccx's own (`ccx/readsearch.py`); with
 `mode = "tests"` no provider is asked. One you wrote that cannot be asked (misspelt, not installed, of the company that did
 the work, no key, no `daily_usd`, today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr
