@@ -418,14 +418,15 @@ STATUSES = ("todo", "doing", "blocked", "needs_write", "dep_blocked", "split", *
 
 
 def _fits(v, kind) -> bool:
-    """`kind`: a type or several, a list of one kind, or an object with these fields ("run?": it can be missing)."""
+    """`kind`: a type or several, a list of one kind, or an object with these fields ("run?": it can be missing).
+    Nothing ccx counts is below 0."""
     if isinstance(kind, list):
         return isinstance(v, list) and all(_fits(x, kind[0]) for x in v)
     if isinstance(kind, dict):
         return isinstance(v, dict) and all(
             _fits(v.get(k.rstrip("?")), x) or k.endswith("?") and v.get(k[:-1]) is None for k, x in kind.items())
     if kind in (int, float):
-        return type(v) is int or kind is float and type(v) is float and math.isfinite(v)
+        return (type(v) is int or kind is float and type(v) is float and math.isfinite(v)) and v >= 0
     return isinstance(v, kind)
 
 

@@ -130,7 +130,10 @@ def _queues(p, project, home, counted=()):
             if (not home or _about(root, home)) and _has_its_own(root) and (waits := _worth_a_look(root)):
                 rows.append(lambda root=root, waits=waits: _queue(p, root, waits))
         except ODD:                                          # held by another program, or damaged
-            shut.add(queue.journal(root, p))
+            try:
+                shut.add(queue.journal(root, p))
+            except ODD:
+                shut.add(f)
     return rows, len(shut.difference(counted))
 
 
