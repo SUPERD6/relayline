@@ -190,9 +190,13 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
 
 def _keys_left(root: Path, ids: list[str]) -> dict:
     """{accepted piece: the files in its worktree that look like keys and were never committed}: a merge by hand has none
-    of them. {} where git cannot be asked: the word on the piece is written either way."""
+    of them. {} where git or the queue cannot be asked: the word on the piece is written either way."""
     out = {}
-    for i, it in wq.load(root)["items"].items():
+    try:
+        items = wq.load(root)["items"]
+    except (OSError, wq.QueueUnreadable):
+        return out
+    for i, it in items.items():
         if i in ids and it.get("worktree") and it.get("verdict") is True:
             wt = Path(it["worktree"])
             try:

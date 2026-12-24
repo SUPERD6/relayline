@@ -175,6 +175,22 @@ def test_a_move_lets_nothing_else_in(repo):
     assert staged(repo) == ["A\ta.pem", "D\tserver.pem"]
 
 
+def test_one_moved_with_git_and_filled_in_later_is_named_every_time(repo):
+    """What is staged is the moved file still, what is on disk is not: committing that one lets the next one in."""
+    (repo / "certs").mkdir(), git(repo, "mv", "server.pem", "certs/server.pem"), put(repo, "certs/server.pem", "real\n")
+    for text in ("real\n", "real too\n"):
+        put(repo, "certs/server.pem", text), put(repo, "b.py", text)
+        assert staging.add_all(autonomy._git, repo) == (0, "", ["certs/server.pem"])
+        git(repo, "commit", "-qm", "piece")
+        assert names_in(repo) == ["a.py", "b.py"]
+
+
+def test_a_name_that_only_changed_its_case_is_moved(repo):
+    """Where a disk does not tell the two apart, the old name is still found there."""
+    git(repo, "mv", "server.pem", "Server.pem"), put(repo, "server.pem", "old\n")
+    assert staging._new_to_git(repo, {"Server.pem"}, None) == set()
+
+
 @pytest.mark.parametrize("first", ["TOKEN=\n", ""])
 def test_one_made_from_the_sample_stays_out_before_and_after_it_is_filled_in(repo, first):
     put(repo, ".env.example", first), put(repo, "empty.pem", ""), git(repo, "add", "."), git(repo, "commit", "-qm", "sample")
@@ -307,6 +323,9 @@ class TestAccept(OwnEnv):
         self.assertEqual(finish_done(self.work, [q], [])["left_out"][q]["files"], [".env"])
         with mock.patch.object(staging, "left_out", side_effect=holds.Held({})):     # git may not be asked here
             self.assertNotIn("left_out", finish_done(self.work, [q], []))
+        with mock.patch.object(wq, "load", side_effect=wq.QueueUnreadable("busy")), \
+                mock.patch.object(wq, "settle", return_value={}):                        # the verdict is written already
+            self.assertEqual(finish_done(self.work, [q], []), {"id": q})
         wq.update(self.work, q, verdict=False)
         with mock.patch.object(staging, "left_out", side_effect=AssertionError):     # nor is there a need to
             self.assertNotIn("left_out", finish_done(self.work, [q], []))

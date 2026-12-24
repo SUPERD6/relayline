@@ -74,9 +74,12 @@ def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = F
     if not names or not any(is_key(n) for n in have):
         return names
     top = Path((_names(wt, env, "rev-parse", "--show-toplevel") or [str(wt)])[0].rstrip("\r\n"))
-    # by git, for a file a sparse checkout left out is not gone; and on disk, for one only taken out of the index is not
+    # by git, for a file a sparse checkout left out is not gone; and on disk, for one only taken out of the index is not,
+    # but a name that changed only its case is still found on some disks
+    here = {n.casefold() for n in names}
     gone = [have[n] for n in _names(wt, env, "diff", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z",
-                                    "HEAD") or () if n in have and is_key(n) and not os.path.lexists(top / n)]
+                                    "HEAD") or () if n in have and is_key(n)
+            and (n.casefold() in here or not os.path.lexists(top / n))]
     empty = {hashlib.new(kind, b"blob 0\0").hexdigest() for kind in ("sha1", "sha256")}
     gone = [x for x in gone if x not in empty]
     if not gone:
@@ -119,6 +122,7 @@ def add_all(git: Callable[..., tuple[int, str]], wt: Path, env: dict | None = No
         late = None if staged is None else _new_to_git(wt, {n for n in staged if is_key(n)}, env, staged=True)
         if late is None:
             return 1, "cannot list what was staged", out
+        late |= {*out} & {*staged}      # one that was staged with other content than it has on disk
         out = sorted({*out, *late})
         if not late:
             break
