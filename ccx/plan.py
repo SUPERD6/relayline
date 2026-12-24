@@ -42,7 +42,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
     from .agents import readiness, require_ready
     agents = list(dict.fromkeys(agents))
     states = readiness(p, cfg, agents) if require_ready(cfg) else {}
-    broken = {ag for ag, state in states.items() if state["broken"]}        # by its self-check (ccx/selfcheck.py)
+    broken = {ag for ag, state in states.items() if state.get("broken")}        # by its self-check (ccx/selfcheck.py)
     ready_agents = [ag for ag in agents if states.get(ag, {}).get("installed") and
                     states[ag]["logged_in"] is not False and ag not in broken]
     unready = {ag: state["why"] for ag, state in states.items()
@@ -437,6 +437,8 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
                 why = f"not logged in ({ranked['unready'][default]})"
             else:
                 why = "not eligible"
+            if (ranked.get("readiness") or {}).get(default, {}).get("state") == "broken":
+                why = ranked["unready"][default]
             why_agent += f"; {default} skipped: {why}; first eligible: {agent}"
     if quota and src == "task-routing":
         why_agent += f"; quota: {quota}"
@@ -669,12 +671,17 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     A takeover asks who can take work now (`_who_can_now`): one that cannot is never tried, and one whose quota is
     unknown or nearly gone only when none with quota left can be used."""
     from . import allowlist
+    from .agents import unsafe_to_read
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
     without = _without_a_model(cfg, failed["agent"], exclude) if why is not None else []
+    unsafe = {ag: line for ag in ranked["candidates"] if (line := unsafe_to_read(p, cfg, ag))} if req.mode == "read" else {}
+    if why is not None:
+        why.update(unsafe)
     if without:                          # only to say which tier to give them a model in
         _rung_among(req, p, cfg, failed, without, allow, takeover, why)
     groups, known = _who_can_now(p, cfg, ranked, candidates, fresh=True) if takeover else ([candidates], {})
+    groups = [[ag for ag in group if ag not in unsafe] for group in groups]
     if not any(groups):
         return None
     if ranked.get("why") and req.route is not None:
@@ -1032,7 +1039,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple
         ready_why = ranked.get("why", "")
         from .agents import require_ready
         if (require_ready(cfg) and ranked["eligible"] and
-                all(ranked.get("readiness", {}).get(ag, {}).get("state") == "not_logged_in"
+                all(ranked.get("readiness", {}).get(ag, {}).get("state") in ("not_logged_in", "broken")
                     for ag in ranked["eligible"])):
             # Only an explicit negative login result vetoes a review vendor; Unknown still crosses vendors.
             reviewers = ranked["eligible"]

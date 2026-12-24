@@ -13,6 +13,8 @@ os.environ["CCX_NO_LOCATE"] = "1"
 # #1689: no session start in a test leaves the start summary's detached process behind; the upkeep runs in the hook,
 # as without it. Tests of the process switch it back on (tests/test_start_summary_1689.py pops this).
 os.environ["CCX_NO_START_SUMMARY"] = "1"
+# nor a self-check of the tools (routing.self_check, on as shipped); tests/test_selfcheck.py takes this away
+os.environ["CCX_NO_SELF_CHECK"] = "1"
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo

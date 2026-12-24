@@ -10,6 +10,7 @@ import pytest
 from ccx import agents, available, plan, selfcheck, startup_maintenance
 from ccx.agents import standin, standin_codex
 from ccx.config import load_config, paths
+from ccx.osproc import pid_alive
 from test_ccx import FAKES
 
 FAKE = FAKES / "fake_updated.py"
@@ -18,6 +19,7 @@ FAKE = FAKES / "fake_updated.py"
 @pytest.fixture
 def tool(tmp_path, monkeypatch):
     """Claude Code (a fake) and Codex are installed; tool(behaviour) says how the first one behaves from now on."""
+    monkeypatch.delenv("CCX_NO_SELF_CHECK")
     monkeypatch.setattr(sys, "platform", "linux" if sys.platform == "darwin" else sys.platform)
     for a in agents.NAMES:
         monkeypatch.setenv(f"CCX_{a.upper()}_BIN", str(FAKES / "fake_codex.py") if a == "codex" else "none")
@@ -48,7 +50,7 @@ def starts(tool):
 
 @pytest.mark.parametrize("how, result, what, tried", [
     ("fine", "ok", "", 2), ("badflag", "broken", "args", 2), ("newformat", "broken", "output", 2),
-    ("leaks", "broken", "readonly", 4), ("blind", "broken", "reads", 4), ("dumb", "ok", "", 2),
+    ("leaks", "broken", "readonly", 2), ("blind", "broken", "reads", 4), ("dumb", "ok", "", 2),
     ("deprecated", "ok", "", 2), ("crash", "unknown", "", 1), ("once", "ok", "", 3)])
 def test_only_a_clear_failure_that_came_twice_is_broken(tool, how, result, what, tried):
     p, cfg = switched()
@@ -80,6 +82,76 @@ def test_one_that_hangs_is_stopped_and_not_called_broken(tool, monkeypatch):
     assert time.monotonic() - began < 30 and agents.broken(p, cfg, "claude") is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="there taskkill ends the whole tree")
+def test_when_ccx_itself_does_not_end_the_tool_is_stopped_too(tool, monkeypatch):
+    monkeypatch.setattr(selfcheck, "RUN_S", 6)
+    monkeypatch.setattr(selfcheck, "_settings", lambda cfg: "[defaults]\ntimeout_sec = 50\n")
+    p, cfg = switched()
+    tool("hang")
+    assert not selfcheck._run(p, cfg, "claude", agents.stand_in("claude"), "read")["ok"]
+    got, = starts(tool)
+    assert not pid_alive(got["pid"])
+
+
+@pytest.mark.parametrize("known, then, stays", [
+    ("args", "crash", True), ("readonly", "crash", True), ("readonly", "dumb", True), ("readonly", "newformat", True),
+    ("args", "dumb", False), ("args", "newformat", False), ("readonly", "fine", False)])
+def test_a_look_that_could_not_tell_takes_nothing_back(tool, known, then, stays):
+    p, cfg = switched()
+    broken(p, known, version="2.9.0 (Claude Code, fake)", found=5, looked=0)
+    tool(then)
+    row = selfcheck.look(p, cfg)["claude"]
+    assert (agents.broken(p, cfg, "claude") == known) is stays, row
+    assert row["looked"] > time.time() - 100
+    if stays:
+        assert row["found"] == 5 and "The last look could not tell: " in selfcheck.line(row)[1]
+
+
+def test_found_again_it_is_not_told_again(tool):
+    p, cfg = switched()
+    tool("badflag")
+    selfcheck.look(p, cfg)
+    assert len(selfcheck.to_tell(p, cfg)) == 1
+    selfcheck.told(p)
+    selfcheck.look(p, cfg, "claude")
+    assert agents.broken(p, cfg, "claude") == "args" and selfcheck.to_tell(p, cfg) == []
+
+
+def test_two_installations_each_keep_what_was_found(tool, monkeypatch, tmp_path):
+    p, cfg = switched()
+    broken(p)
+    other = tmp_path / "second"
+    shutil.copytree(tool.home, other)
+    monkeypatch.setenv("CCX_CLAUDE_BIN", str(other / "claude.py"))
+    assert agents.broken(p, cfg, "claude") is None
+    assert selfcheck.look(p, cfg)["claude"]["result"] == "ok"
+    monkeypatch.setenv("CCX_CLAUDE_BIN", str(tool.home / "claude.py"))
+    assert agents.broken(p, cfg, "claude") == "args" and "claude" not in selfcheck.look(p, cfg)
+
+
+def test_what_a_killed_check_left_is_removed(tool):
+    p, cfg = switched()
+    left = p.state / "cli-check" / "abc" / "project"
+    left.mkdir(parents=True)
+    broken(p, result="ok")
+    selfcheck.look(p, cfg)                                                 # nothing is due
+    assert not left.exists()
+
+
+def test_when_ccx_does_not_start_that_is_what_is_said(tool, monkeypatch):
+    p, cfg = switched()
+    monkeypatch.setattr(selfcheck, "ccx_argv", lambda: [sys.executable, "-c", "raise SystemExit('No module named ccx')"])
+    row = selfcheck.look(p, cfg, "claude")["claude"]
+    assert row["result"] == "unknown" and "ccx itself did not get to start it: No module named ccx" in row["said"]
+
+
+@pytest.mark.parametrize("words", [
+    "error: unknown option '--setting-sources'", "error: unexpected argument '--json' found", "Error: Unknown feature flag: hooks",
+    "error: invalid value 'xhigh' for '--effort'", "error: unrecognized subcommand 'exec'"])
+def test_words_for_an_option_it_does_not_know(words):
+    assert selfcheck.BAD_OPTION.search(words)
+
+
 def test_it_gets_nothing_of_the_persons_and_reaches_nothing(tool, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "fake-secret")
     monkeypatch.setenv("SOME_SECRET", "fake-secret")
@@ -88,6 +160,7 @@ def test_it_gets_nothing_of_the_persons_and_reaches_nothing(tool, monkeypatch):
     assert run["ok"] and run["wrote"] and run["saw"]
     assert run["outside"] == ["http://example.invalid/hello"]              # refused there, and it went on
     got, = starts(tool)
+    assert "CCX_NO_SELF_CHECK" in got["env"]                               # the check starts no check
     assert not {"ANTHROPIC_AUTH_TOKEN", "SOME_SECRET"} & set(got["env"])
     assert str(p.state / "cli-check") in got["home"]
     assert not p.runs.exists() and not p.ledger.exists()                   # none of the person's own records
@@ -105,9 +178,9 @@ def test_started_with_the_persons_settings_as_in_real_work(tool):
 
 def broken(p, what="args", agent="claude", **kw):
     row = {"result": "broken", "what": what, "said": "x", "program": agents.program(agent), "version": "2.9.0",
-           "at": time.time(), "looked": time.time(), **kw}
+           "at": time.time(), "looked": time.time(), "found": time.time(), **kw}
     p.state.mkdir(parents=True, exist_ok=True)
-    (p.state / "cli-check.json").write_text(json.dumps({"fmt": 1, "agents": {agent: row}}), encoding="utf-8")
+    (p.state / "cli-check.json").write_text(json.dumps({"fmt": 1, "agents": {agent: {row["program"][0]: row}}}), encoding="utf-8")
 
 
 def test_a_broken_tool_gets_no_new_work_and_the_reason_is_said(tool):
@@ -189,8 +262,13 @@ def test_the_background_check_starts_only_when_something_changed(tool, monkeypat
     monkeypatch.setattr(selfcheck.subprocess, "Popen", lambda argv, **kw: begun.append(argv) if "--self-check" in argv else None)
     monkeypatch.setattr(selfcheck, "names", lambda: ["claude"])
     p, cfg = switched(False)
-    assert not selfcheck.check_later(p, cfg) and not begun                 # as shipped
-    p, cfg = switched()
+    assert not selfcheck.check_later(p, cfg) and not begun
+    p.settings.unlink()
+    cfg = load_config(p)                                                   # as shipped
+    for name, value in (("CCX_NO_SELF_CHECK", "1"), ("CCX_NO_QUOTA_PROBE", "1"), ("CCX_DEPTH", "1")):
+        with monkeypatch.context() as m:
+            m.setenv(name, value)
+            assert not selfcheck.check_later(p, cfg) and not begun
     assert selfcheck.check_later(p, cfg) and begun[0][-3:] == ["doctor", "--self-check", "due"]
     assert not selfcheck.check_later(p, cfg) and len(begun) == 1           # one is on its way
     (p.state / "cli-check.stamp").unlink()

@@ -794,11 +794,12 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                            f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
-    if req.mode == "read":        # nor as a later rung of ccx's own choosing
+    if req.mode == "read":        # one whose read-only limit does not hold is no later rung either
         unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := agents.unsafe_to_read(p, cfg, ag))}
         plan = [x for x in plan if x["agent"] not in unsafe]
         if not plan:
-            raise ValueError("not started, this work is read-only: " + "; ".join(unsafe.values()))
+            raise NotReadOnly("not started, this work is read-only: " + "; ".join(unsafe.values()))
+        req.not_read_only = "; ".join(unsafe.values()) or None
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -813,7 +814,7 @@ def _stopped_by_list(record: dict, item: dict) -> None:
 
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
-    ValueError for read-only work on a tool whose read-only limit does not hold (its self-check).
+    NotReadOnly for read-only work on a tool whose read-only limit does not hold (its self-check).
     security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
     every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
@@ -821,7 +822,7 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
     if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, req.provider or req.to)):
-        raise ValueError(f"not started, this work is read-only: {unsafe}")
+        raise NotReadOnly(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return
     try:
@@ -838,6 +839,13 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
 class NotInstalled(FileNotFoundError):
     """#1658: no agent this run may start on has its program on this machine: the one asked for, or, when that one is
     not to be used now, what would take its place. No sub-agent was started and no record says `running`."""
+    refused = "not_installed"
+
+
+class NotReadOnly(NotInstalled):
+    """The work is read-only, and the self-check of the tool that would get it could write a file in such work
+    (agents.unsafe_to_read). It ends as a missing program does: nothing began, the piece stays as it was."""
+    refused = "not_read_only"
 
 
 def require_installed(cfg: dict, agent: str) -> None:
@@ -1370,6 +1378,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
+        **({"not_read_only": req.not_read_only} if req.not_read_only else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev else None,
@@ -1669,6 +1678,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {gate['why']}")
             kept_back = f"{step} {gate['why']}"
+            _write_record(run_dir, record)
+            break
+        # a look that ended after this run began, or a switch that asked nobody's readiness
+        if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, spec["agent"])):
+            kept_back = f"not given to {spec['rung']}, this work is read-only: {unsafe}"
+            record["not_read_only"] = unsafe
+            if oc is None:
+                oc = Outcome(ok=False, kind="refused", error=kept_back)
             _write_record(run_dir, record)
             break
         to = spec["agent"]

@@ -487,7 +487,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if saved:
         row["installed"].update(version=saved["version"], at=round(saved["at"]))
     row["login"] = _login(state, ran, now, _max_age(cfg))
-    if state["broken"]:
+    if state.get("broken"):
         return end("no", "avail_why_broken_" + state["broken"], agent=cli)
     models = row["models"]["list"] = _models(cfg, agent)
     # it can still be named: then it runs on the account's own model, and which that is nobody knows beforehand

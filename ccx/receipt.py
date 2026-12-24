@@ -233,7 +233,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):
         out["capacity_recovery"] = record["capacity_recovery"]
-    for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
+    # #1059: which step wanted what, and why not; who got none of it because this work is read-only
+    for key in ("model_allowlist", "model_allowlist_earlier", "not_read_only"):
         if record.get(key):
             out[key] = record[key]
     chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung

@@ -17,7 +17,7 @@ if argv[:1] == ["--version"]:
 starts = here / "starts"
 first = not starts.exists()
 with open(starts, "a", encoding="utf-8") as f:
-    f.write(json.dumps({"argv": argv, "env": sorted(os.environ), "home": os.environ.get("HOME")}) + "\n")
+    f.write(json.dumps({"argv": argv, "env": sorted(os.environ), "home": os.environ.get("HOME"), "pid": os.getpid()}) + "\n")
 if behave == "badflag" or behave == "once" and first:
     sys.exit("error: unknown option '--setting-sources'")
 if behave == "crash":
