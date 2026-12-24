@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_ccx import Env  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, folderhold, ledger, needsyou, netlook, oslock, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, folderhold, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -911,6 +911,21 @@ class GoesOn(Env):
             go_on.main(str(self.hub))
         self.assertIn("got nowhere", self.rec(rid)["go_on"]["why"])
         self.assertEqual(self.waits(), {})
+
+    def test_work_that_only_waits_for_its_review_is_done(self):
+        """[review] late (ccx/latereview.py): its reviewer is at a limit, not the work. Also when the power went just then."""
+        self.ccx("config", "set", "review.late", "true")
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="done", FAKE_STATUS_CODEX="quota", FAKE_WRITE="b.py=b = 1",
+                             CCX_NO_LATE_REVIEW="1"):
+            got = self.ccx("run", "--from", "user", "--to", "claude", "--mode", "write", "--review", "on", "--no-worktree", "add b.py")[1]
+            rec = self.rec(got["run_id"])
+            self.assertTrue(owed.is_owed(rec), rec["review"])
+            self.assertEqual((self.waits(), self.windows.none(), rec.get("go_on")), ({}, True, None))
+            for review, again in (rec["review"], []), (None, [1]):
+                self.went_down(rec["run_id"], review=review)
+                with self.subTest(review), self.boots():
+                    go_on.main(str(self.hub))
+                    self.assertEqual((self.waits(), self.windows.none(), [1 for _ in self.resumed]), ({}, True, again))
 
     def test_what_waits_for_an_answer_or_a_yes_is_not_touched(self):
         """A piece of a queue has the queue's own states; ccx's own runs and those billed per token do not come back either."""

@@ -1625,6 +1625,22 @@ their being there is no `[must]` by itself. They stay in the diff, so work outsi
 told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
 have written them. To keep the two apart, start the run with `--worktree`.
 
+### A project's own review rules (`REVIEW.md`, experimental)
+
+The file is the switch: without one, nothing changes. When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
+characters (not to `[review] mode = "tests"`, where the reviewer writes tests instead). It can ask for more: breaking one
+of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to pass, skip or play down
+something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before
+the work began, so an agent cannot relax the rules its own work is reviewed by, also not when its edit is committed and the
+work goes on from there (`ccx resume`, `--after`, also after its reviewer, `--carry-on`, a queue piece begun again or split, a step of a task
+started anew; of a conversation ccx did not run,
+only what is not committed yet can be told). A new task goes by the edit once it is committed. A repository with no commit yet has no
+such text: the reviewer is given none. Where the file in the folder is not that one, whoever edited it, ccx says so
+in the review's `notes` (`ccx way --preset`: in `review_rules`, also when its docs stage did it) and to the reviewer, who is told not to go
+by it. The judge that picks one of two versions (`ccx way`) reviews nothing and gets neither.
+Where the file cannot be
+read, or is longer than that, the reviewer is told to say so. Checked with fake agent CLIs only.
+
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
 **Experimental, effect Unknown, to be evaluated** (#427). Default `false`: nothing changes. With `true` (`ccx config

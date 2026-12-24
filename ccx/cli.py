@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import sys
@@ -26,7 +27,8 @@ GROUPS = (
     ("Accounting and reports", ("verify", "stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "walk", "demo")),
+                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "walk", "demo",
+                  "owed")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),
@@ -227,6 +229,24 @@ def _say_left_outside(a) -> None:
         pass
 
 
+def _with_late_reviews(a, run) -> int:
+    """`run` the command `a`. A review ccx still owes is looked at in the background, before it (it may run for hours: `ccx
+    ui`) and after it (it may have left one). Nothing owed: one look into a folder."""
+    from .config import paths
+    from .owed import ids
+
+    def look() -> None:
+        with contextlib.suppress(OSError, ValueError):       # settings nobody can read: `ccx init --force` repairs them
+            if a.cmd != "owed" and ids(p := paths()):
+                from .latereview import kick
+                kick(p)
+    look()
+    try:
+        return run()
+    finally:
+        look()
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -248,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
         _say_left_outside(a)
-        return onlyperson.through(a, argv, a.fn)
+        return _with_late_reviews(a, lambda: onlyperson.through(a, argv, a.fn))
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}

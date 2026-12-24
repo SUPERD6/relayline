@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -527,6 +528,29 @@ def _names_under(seen: dict, key: str, me: str) -> list:
     by = seen.get(key)
     names = by.get(me) if isinstance(by, dict) else None
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+_NO_TOOL = ("counted", "said")      # keys of handoff.seen.json that are no tool's name
+
+
+def shown_to(seen: dict, name: str, ts: str) -> list[str]:
+    """Which tools were shown this handoff, for a file that is about to leave the folder: the list forgets those gone."""
+    return [me for me, val in seen.items() if me not in _NO_TOOL and _seen_in(val, name, ts)]
+
+
+@contextmanager
+def shown_before(root: Path, marks: dict[str, list[str]]):
+    """A with-block that brings handoffs back into the folder: {tool: names it was shown} is noted first, so that no
+    session start takes an old one for new. No start changes the list meanwhile."""
+    with _seen_lock(root):
+        seen = _seen(root, strict=True)
+        for me, names in marks.items():
+            old = seen.get(me)
+            if me not in _NO_TOOL and (old is None or isinstance(old, list)):       # (old format: all up to a time)
+                seen[me] = sorted({*(n for n in old or [] if isinstance(n, str)), *names}, key=lambda n: _order(Path(n)))
+        if marks:
+            _write_seen(root, seen)
+        yield
 
 
 def _write_seen(root: Path, seen: dict) -> None:

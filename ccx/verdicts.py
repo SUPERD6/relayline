@@ -281,7 +281,8 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
     partial = (record.get("result") or {}).get("status") == "partial"
     learn_ok = ok and not partial
     record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time(),
-                         **({"run_status": "partial"} if partial else {})}
+                         **({"run_status": "partial"} if partial else {}),
+                         **({"unreviewed": True} if ok and review_status(record) == "owed" else {})}
     record.pop("dismissed", None)                     # a real verdict counts again (ledger._mark_dismissed too)
     learned, learn_skipped = [], None
     how = record.get("learned")

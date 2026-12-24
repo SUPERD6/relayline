@@ -89,7 +89,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
 from . import uiactions
 from . import queue as wq
-from .assessment import receipt_ok, review_shown
+from .assessment import late_problems, receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .metering import _is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
@@ -461,7 +461,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         skip.append(STEP["check"])
     rv = rec.get("review") or {}
     seen = review_shown(rv)                         # never `verdict` alone: a pass that does not count says so (#1796)
-    if seen in ("none", "not-run", "skipped", "not-independent"):
+    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual"):
         skip.append(STEP["review"])
     if running:
         status, step = "run", STEP["working"]
@@ -842,6 +842,8 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="queued", act=None)
         elif st == "doing" and pc["status"] not in ("run", "decide"):
             pc["status"] = "run"
+        elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
+            pass                                          # accepted before its review: the run's own words stand
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
             pc.update(status="review", step=STEP["verdict"],
                       act={"kind": "review", "what": "a_review", "why": None,
@@ -996,7 +998,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             "headline": leadview.record_headline(rec),
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
-            "review": review_shown(rv) if rv.get("verdict") not in (None, "not-run") else None,
+            "review": None if (seen := review_shown(rv)) in ("none", "not-run") else seen,
             "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
             "verdict": v.get("ok") if v else None, "outcome": _outcome(rec, verdict),
             "notes": brief_notes(rd, p.runs / rec["run_id"])}
@@ -3485,7 +3487,8 @@ class UI:
         return self.idle_for(now) > limit
 
     def _watch(self):
-        observed = 0.0
+        from .latereview import kick
+        observed, looked = 0.0, time.time()
         while not self._done.wait(1.0):
             with self.lock:
                 self._drop_expired(time.time())
@@ -3495,6 +3498,9 @@ class UI:
                 except (OSError, ValueError):          # run.json may be replaced while a process finishes
                     pass
                 observed = time.time()
+            if time.time() - looked >= 30:             # a review that is owed (`ccx owed`), made in the background
+                kick(self.p)
+                looked = time.time()
             if self.should_stop():
                 self.why_stopped = "page closed" if self.last_beat else "page never opened"
                 self.httpd.shutdown()
