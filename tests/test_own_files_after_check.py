@@ -218,15 +218,20 @@ def test_a_check_that_was_stopped_says_it_without_a_verdict():
 def test_the_page_does_not_ask_for_another_check():
     act = needsyou._act({**rec("R1", "check_broken"), "check": spoilt()}, None, 0.0, None)
     assert act["what"] == "a_own_files" and act["why"][1] == {"files": "settings.toml", "cmd": "c1", "ok": "ccx verify R1 --ok 1"} and len(act["buttons"]) == 1
+    page = {**spoilt(), "cmd": ""}                          # `ccx walk` without a check: the page did it
+    assert needsyou._act({**rec("R1", "check_broken"), "check": page}, None, 0.0, None)["why"] == [
+        "w_own_files_page", {"files": "settings.toml", "ok": "ccx verify R1 --ok 1"}]
     # a queue's piece: its id is good in its project's folder only, and of a worktree that folder is not known
     q = {**rec("R1", "check_broken"), "check": spoilt(), "label": "q:q1", "parent_run": "q-x"}
     assert own_files.accept_with({**q, "cwd": "/my work"}) == ['ccx q --cwd "/my work" done q1 --ok 1']
     tree = {**q, "cwd": "/repo/.ccx/worktrees/w1"}
+    assert needsyou._act({**tree, "check": page}, None, 0.0, None)["why"] == [
+        "w_own_files_q_page", {"files": "settings.toml", "ok": "ccx q done q1 --ok 1", "then": "ccx q accept q1"}]
     why = needsyou._act(tree, None, 0.0, None)["why"]
     assert why[0] == "w_own_files_q" and (why[1]["ok"], why[1]["then"]) == ("ccx q done q1 --ok 1", "ccx q accept q1")
     assert own_files.then(tree).endswith("`ccx q done q1 --ok 1` and `ccx q accept q1`, both in the project's folder")
     strings = json.loads((Path(needsyou.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
-    assert all({"a_own_files", "w_own_files", "w_own_files_q", "h_own_files"} <= set(x) for x in strings.values() if "a_check_broken" in x)
+    assert all({"a_own_files", "w_own_files", "w_own_files_page", "w_own_files_q_page", "w_own_files_q", "h_own_files"} <= set(x) for x in strings.values() if "a_check_broken" in x)
 
 
 ONCE = """import os, pathlib, time

@@ -303,7 +303,10 @@ def test_only_a_person_at_a_terminal_says_ok(repo, monkeypatch, around):
     for k, v in (around or {}).items():
         monkeypatch.setenv(k, v)
     rc, out, err = typed("--ok", tty=around is not None)
-    assert rc == 3 and "only a person" in out + err
+    if {"CCX_ROLE", "CCX_DEPTH"} & set(around or {}):        # a job of ccx: turned down before `held` itself asks
+        assert rc == 2 and "only the person" in out
+    else:
+        assert rc == 3 and "only a person" in out + err
     assert holds.held(repo)
     assert json.loads(typed(tty=False)[1])["held"][0]["names"] == ["core.pager"]         # anybody may read the list
 

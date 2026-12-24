@@ -158,9 +158,9 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 ## 查看当前项目的未结事项：`ccx now`（实验性）
 
 在项目里运行 `ccx now` 查看只读现状卡。先列等你的，再列卡住、在做、排队和已交付待验收的事项。
-「等你的」有五种：智能体在留言板上问你的问题；AI 经 MCP 想派、要你先同意的活（[说明](mcp-jobs.zh.md)）；ccx 停下来等你看过的仓库设置或 AI 工具设置（`ccx held`）；
+「等你的」有六种：智能体在留言板上问你的问题；AI 经 MCP 想派、要你先同意的活（[说明](mcp-jobs.zh.md)）；ccx 派出去的 AI 敲了只有你能办的命令（[说明](threat-model.zh.md)）；ccx 停下来等你看过的仓库设置或 AI 工具设置（`ccx held`）；
 放到 GitHub issue 上问你的问题（`ccx intake`，每个项目里都会显示）；
-工作队列里不是 ccx 写进去的内容（`ccx q confirm`）。后四种是同一份清单，`ccx ui` 的两个网页和开工时那句「有 N 件等你」也读它。
+工作队列里不是 ccx 写进去的内容（`ccx q confirm`）。后五种是同一份清单，`ccx ui` 的两个网页和开工时那句「有 N 件等你」也读它。
 每次都重新读取本地运行、队列、留言板和未结束的断点任务，七天前的未结事项也保留。检查通过只说明当时那一版，
 当前版本显示为未知。`incomplete` 统计读不了的工作记录条数，再加上会话列表读取不完整的工具数，每种工具只计一次。
 在跑的活，行尾写它的 AI 还没跑完的那条命令，没有就写最近做的一件事（`running pytest -q`、`read a.py`，密钥遮掉），和 `ccx show <id>` 的 `doing` 一样：
@@ -801,7 +801,7 @@ Git 可能漏报带有 `assume-unchanged` 或 `skip-worktree` 标记的文件改
 表示 Unknown，why 写 `no login file found; keychain or env login possible`。
 Unknown 不降序，角色 `other` 仍照常跨厂家审查。一般路由中，所有登录结果均为否定时仍保留原回退顺序，
 说明 `no login evidence for X, trying anyway`；配额规则仍适用。显式 CLI/模型选择仍保留。
-路由新增的就绪信息只输出 `state`（`ready`、`unknown`、`not_logged_in`）和 `why`，不输出缓存时间戳、
+路由新增的就绪信息只输出 `state`（`ready`、`unknown`、`not_logged_in`、`broken`）和 `why`，不输出缓存时间戳、
 文件路径或探针元数据。已有配额字段和决策保持 main 的实时投影与过期判断；读数未变不代表不同时刻的配额数值相同。
 角色 `other` 中，可用审查厂商均被 doctor 明确判为未登录时，使用已有的同厂家不同模型回退，
 `why` 写明 `reviewer vendor claude: no login evidence → same-vendor other model`（替换为实际厂商）。
@@ -1121,6 +1121,29 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 
 默认关闭；不加这个选项，页面和 JSON 都不变。只读账本，多一个 `real_use` 对象和一节：当天的接力回执（`relay_check` 行：通过 / 失败 / 没法测）、当天派活里人判定被改过的次数（`ccx verify`），以及截至当天累计的可比真实派活数（不含评测、审查、内部运行和还在跑的；其中带人判定的有几次），对照 #541 的 20 次门槛。接上没有仍由 `--quota-events` 逐事件判定，两个选项可以一起用。门槛按样本数，不按天数。
 
+### 命令行更新后自检（实验性）
+
+Claude Code 或 Codex 更新以后，可能不再认 ccx 用的某个参数，可能换了回答的格式，「只读」的意思也可能变。`ccx doctor --self-check`
+在真干活之前先查出来：两家各跑两遍（一遍可以写，一遍只读），由 `ccx run` 按你的权限设置启动，但用单独的文件夹和单独的
+用户目录、一个假密钥，对面是本机的假服务。不读你的登录，不花额度；假服务同时设成代理，工具经它去连别的地方一律拒绝。
+每家在 Linux 上约 2 到 3 秒，在 Windows 上约 7 到 15 秒。用真的 Claude Code 2.1.358、Codex 0.164.0 和 0.180.0（都没登录）在 Linux、GitHub 的
+Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在个人的 Windows 电脑上跑过。
+
+- 它自己会查（`routing.self_check`，出厂是开的；`ccx config set routing.self_check off` 关掉）：开会话和 `ccx run` 时，ccx 看一眼程序
+  文件（谁也不用等）；变了的，或上次查过去了一天的，在后台查（隔了一天、已经过了的同一个版本，只问一下版本号；这次或上次没读出版本号，或只读限制本来能看、当时没看成的，完整重查）。环境变量 `CCX_NO_SELF_CHECK=1` 或 `CCX_NO_QUOTA_PROBE=1` 让这个环境里不查。
+- 明确没过、而且连着两次都没过的（只读时写出了文件，一次就算），不再派新活：`--to auto`、接手、挑审查者都改找别家，回执、`ccx agents --now` 和下一次开会话时会说原因。
+  你点名的（`--to codex`）照样跑，同时提醒一句；只有「只读限制拦不住写」时，只读的活点名也不派。能接活的全都没过时，照以前的办法派。
+  （关掉 `routing.require_ready` 时，只剩这条拒绝还在。）
+- 这条拒绝不看开关：你手动查出来的也算。接着跑、接手、同一次运行里往后的档、提问、讨论、点名的审查者都一样。什么都没启动时写在报错里；
+  运行绕开这家继续了的，回执写在 `not_read_only`，没人接手时写在 `quota_no_switch`。
+- 会自己恢复：程序换了版本就算没查过；没过的每天重查一次，也可以用 `ccx doctor --self-check codex` 马上重查。超时、因为别的原因没启动、
+  硬盘满或电脑本身出了问题、工具听不懂假服务，都算「没查成」，什么也不改：同一个版本以前查出来的毛病不会因此清掉；「只读限制拦不住写」要等到有一次亲眼看到它拦住了才清掉。
+- 工具说某个参数以后要淘汰的，记在 `ccx doctor` 里，活照干。
+- 每家只看一种启动方式：你最高一档的型号，不带 MCP 和子智能体。只在别处变了的（比如 Codex 最低档的精简启动），它看不到。
+- 不查的：Gemini CLI、Antigravity、dsh（没有给它们做假服务），macOS 上的 Claude Code（它可能去看钥匙串），Windows 上 Codex 的只读限制
+  （它装沙箱时可能要管理员点头）。真服务通不通、你的登录和额度好不好，它看不出来。
+- 查到的结果存在 `<hub>/ccx/cli-check.json`。
+
 ### 现在哪几家 AI 能接活（`ccx agents --now`）
 
 装了的每家一行：版本、登录、额度、ccx 会用的模型，都写明从哪读的、什么时候读的；最后一行说现在可以派给谁和理由。
@@ -1344,12 +1367,18 @@ review = "on"
 check = "python -m pytest -q tests/test_parser.py"
 ```
 
-全局写在 `<hub>/ccx/tiers.toml`；项目 `.ccx/roles.toml` 使用同样的 `[roles]` 格式，优先覆盖角色和各项默认值。
+全局写在 `<hub>/ccx/tiers.toml`；项目 `.ccx/roles.toml` 使用同样的 `[roles]` 格式，优先覆盖角色用谁；
+它写的默认值只在更严时才算（见下）。
 角色名以字母开头，可含字母、数字、`_`、`-`；`defaults` 为保留名。支持的默认值是 `mode`、`worktree`、
 `review`、`check`，没有隐式开启项。显式旗标始终优先，包括 `--no-worktree`、`--review off`、`--mode read`、
 `--check`。`--to` 显式指定另一家时，也解除原角色的模型限定；仍可用 `--model` 明确指定。
 argparse 接受的缩写（如 `--che`）具有相同优先级，`route.explicit_flags` 保存完整旗标名。
 `roles set/unset` 保持角色节之外的字节不变，包括 `[[tools]]`、`[[jobs]]` 等数组表。
+
+**项目文件只能让一次运行更严。** 它跟着仓库来，所以 `mode`、`review`、`worktree` 三项只采用不比你自己的默认值松的
+（你没设就和 ccx 不设时比）：`mode = "read"`，把审查从 `auto`、`off` 改成 `on`，`worktree = true`。更松的不采用：
+`ccx roles` 列在 `looser` 里；这次运行因此和它要的不一样时，stderr 和回执会说一句。你确实想要，就在命令里写明，或写进
+hub 的文件。角色用哪家、哪个模型仍可以由项目定。
 
 **check 的执行权限**：验收命令在 ccx 主机 shell 中执行，不在子智能体沙箱里。项目 `check` 保留在 `defaults`
 中供查看，并注明来源，但不自动采用；`effective_defaults` 只保留已配置的全局 check。CLI 提示、收据和 UI
@@ -1383,7 +1412,8 @@ ccx run --role build "实现解析器"
 并提示 `--project` 写入项目级配置。有角色时输出不变。
 
 可选模板 `.ccx/briefs/templates/build.md` 中写 `实现：{task}`，并填写明确的“只动”范围。只替换字面量
-`{task}`，JSON 和代码的其他花括号不受影响。展开后自动附项目 `AGENTS.md` 路径、范围提醒和实际 check。
+`{task}`，JSON 和代码的其他花括号不受影响；模板里没有它，任务就接在末尾。指到项目外面的模板（链接）不读，
+ccx 会说一声。简报里写明任务前后的话来自哪个文件，并说明它们不能要求任务以外的事。展开后自动附项目 `AGENTS.md` 路径、范围提醒和实际 check。
 显式 `--brief-file` 视为完整简报，不套模板；没有模板就原样传任务。路由先看原任务，模板套话不抬高难度。
 
 UI 对话框的“按角色”按钮行，每个合并后角色一个按钮。点击只预填 `ccx run --role <name>`；预览显示模板与
