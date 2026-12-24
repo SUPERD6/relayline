@@ -37,7 +37,7 @@ WORD = "only the agent says so: ccx has no copy of the file from then"
 
 def _git(top: Path, *args: str, data: bytes = b"") -> tuple[int, bytes]:
     r = subprocess.run([git_exe(top), "-c", "core.quotepath=off", *args], cwd=top, input=data, capture_output=True,
-                       env={**real_objects(), "GIT_NO_LAZY_FETCH": "1"})
+                       env={**real_objects(), "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"})
     return r.returncode, r.stdout
 
 
@@ -77,7 +77,7 @@ def _spelled(top: Path, rel: str) -> str:
 
 def _top_of(cwd: Path) -> Path:
     """The top of the project a run worked in, when only its folder is known."""
-    return worktree_repo(cwd) or next((x for x in (cwd, *cwd.parents) if (x / ".git").exists()), cwd)
+    return worktree_repo(cwd) or next((x for x in (cwd, *cwd.parents) if os.path.exists(x / ".git")), cwd)
 
 
 def _main(top: Path) -> Path:
@@ -150,8 +150,10 @@ class _Run:
         return at if full.is_relative_to(at := canonical(self.repo)) else _main(self.repo)
 
     def trees(self) -> list:
-        return [self.first.get("tree"), self.last.get("tree"), self.first.get("commit"), self.snap.get("base"),
-                self.snap.get("head"), self.after.get("tree"), self.after.get("head")]
+        return [*self.commits(), self.first.get("tree"), self.last.get("tree"), self.after.get("tree")]
+
+    def commits(self) -> list:
+        return [self.first.get("commit"), self.snap.get("base"), self.snap.get("head"), self.after.get("head")]
 
     def _copied(self, asked: _Asked, copy: dict, rel: str) -> str | None:
         """The file in one of the two copies; None when it was left out there, or may have been."""
@@ -242,10 +244,17 @@ def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[_Run
                 "ask" if in_git and (not os.path.exists(at) or its == os.path.normcase(at) and os.path.isfile(at / ".git")) else ""
         return homes[name]
     try:
-        folders = [d for d in p.runs.iterdir() if (d / "run.json").is_file()]
-    except OSError:
+        folders = list(p.runs.iterdir())
+    except FileNotFoundError:
         return [], [], [], [], 0
     for d in folders:
+        try:
+            (d / "run.json").stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            lost += 1
+            continue
         snap = notin.snapshot(d)
         if snap.get("repo") and not where(snap["repo"]):
             continue
@@ -349,8 +358,8 @@ def history(p, file: str) -> dict:
     asked.want(*(x for r in readable if not r.snap.get("store") for x in r.trees()))
     if in_git:
         asked.ask(top)
-    # such a folder was a worktree of this project when a commit or tree of its run is here
-    readable = [r for r in readable if r.id in sure or any(asked(x) is not None for x in r.trees())]
+    # such a folder was a worktree of this project when a commit of its run is here (every repository has the empty tree)
+    readable = [r for r in readable if r.id in sure or any(asked(x) is not None for x in r.commits())]
     going += [r.id for r in readable if r.rec.get("state") == "running"]
     readable = [r for r in readable if r.rec.get("state") != "running"]
     by_id = {r.id: r for r in (*runs, *readable)}

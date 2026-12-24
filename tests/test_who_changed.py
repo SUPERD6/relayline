@@ -239,6 +239,11 @@ def test_worktrees_of_a_repository_without_a_folder(proj):
     run = proj.run_it(put("a.txt", "2\n"), *HERE, "change it")[0]["run_id"]
     proj.work = main
     assert runs(show(proj, "a.txt", cwd=two)) == [([run], False)]
+    f = proj.runs / run / "run.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    f.write_text(json.dumps({**rec, "state": "running", "ccx_pid": os.getpid(), "ccx_start": None, "ts": time.time()}))
+    out = show(proj, "a.txt", cwd=two)
+    assert out["still_running"]["runs"] == [run] and "not_checked" not in out
 
 
 def test_a_folder_that_was_put_in_git_later(home):
@@ -379,22 +384,38 @@ def test_what_is_asked_wrong(proj):
         who._place(Path("/no/such/disk.txt"))
 
 
-def test_a_project_nobody_may_enter_is_no_reason_to_stop(proj, monkeypatch):
+@pytest.mark.parametrize("undo", [True, False])
+def test_a_project_nobody_may_enter_is_no_reason_to_stop(proj, monkeypatch, undo):
     run = proj.give(put("a.txt", "2\n"), "change a")["run_id"]
     shut = proj.work.parent / "shut"
     there = proj.runs / "20260101-000000-0000"
     there.mkdir()
     (there / "run.json").write_text(json.dumps({"run_id": there.name, "mode": "write", "cwd": str(shut), "state": "finished"}))
-    (there / "undo.json").write_text(json.dumps({"repo": str(shut), "base": "ab" * 20, "head": "ab" * 20}))
+    if undo:
+        (there / "undo.json").write_text(json.dumps({"repo": str(shut), "base": "ab" * 20, "head": "ab" * 20}))
+    (proj.runs / "locked").mkdir()
     real = os.stat
 
     def stat(path, *args, **kwargs):
-        if isinstance(path, (str, Path)) and str(path).startswith(str(shut)):
+        if isinstance(path, (str, Path)) and str(path).startswith((str(shut), str(proj.runs / "locked" / "run.json"))):
             raise PermissionError(13, "no", str(path))
         return real(path, *args, **kwargs)
     monkeypatch.setattr(os, "stat", stat)
     out = who.history(Paths(proj.hub), str(proj.work / "a.txt"))
     assert runs(out) == [([run], True)] and "not_checked" not in out
+    assert "1 runs have no readable record" in out["note"]
+
+
+def test_a_project_that_began_empty_and_is_gone_is_another_one(proj):
+    new = proj.work.parent / "new"
+    new.mkdir()
+    proj.git("init", "-q", cwd=new)
+    main, proj.work = proj.work, new
+    assert proj.run_it(put("a.txt", "from nothing\n"), *HERE, "write it")[0]["ok"]
+    proj.work = main
+    shutil.rmtree(new)
+    out = show(proj, "a.txt")
+    assert not out["jobs"] and "not_checked" not in out, "every repository has the empty tree"
 
 
 def test_another_project_is_not_looked_at(proj, tmp_path):
