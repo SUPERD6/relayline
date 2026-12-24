@@ -18,8 +18,6 @@ def cmd_autonomy(a) -> int:
     p = paths()
     cfg = load_config(p)
     sub = getattr(a, "autonomy_cmd", None)
-    if a.project:
-        a.project = autonomy.typed(p, a.project)
     if sub == "set":
         if not a.level and a.auto_merge is None:
             raise ValueError("give a level (L0, L1, L2) and/or --auto-merge on|off")

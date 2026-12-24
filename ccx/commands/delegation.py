@@ -495,15 +495,20 @@ def plain_l0(p, cfg, cwd) -> dict | None:
             cands.append(c)
     entry = None
     for c in cands:
-        if entry := autonomy._entry(p, str(c)):
+        try:
+            entry = autonomy._entry(p, str(c))
+        except Exception:
+            entry = None
+        if entry:
             if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
                 cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
             break
+    name = entry["name"] if entry else None
     for c in cands:
-        info = autonomy.level_for(autonomy.in_folder(entry, c), p, cfg)
+        info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
         if info["level"] == "L0":
             return info
-    return _l0_around(p, cfg, [start, *tops], seen, entry, own=found is not None,
+    return _l0_around(p, cfg, [start, *tops], seen, name, own=found is not None,
                       beside=dirs.common.parent if dirs.common else None)
 
 
@@ -513,20 +518,24 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
     from .. import autonomy
     around = [place, *place.parents]
     near, (top, *main) = around[:around.index(home)] if home in around else around, _git_tops(place) or [None]
+    out = []
+    for folders in (near, [x for x in main if x != top] if top in near else []):
+        for f in folders:
+            e = autonomy._entry(p, str(f)) or {"name": None, "path": str(f)}
+            own = autonomy.hub_level(p, e, e["name"])
+            if own.get("level"):
+                out.append(autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}))
+                if not own.get("lowers"):                   # else it may be about another folder: look further out too
+                    break
+    return out
 
-    def first(folders) -> list[dict]:
-        here = (autonomy.listed_in(p, f) for f in folders)
-        return [autonomy.level_for(x, p, {"autonomy": {"level": "L2"}}) for x in here
-                if autonomy.hub_level(p, x, x["name"]).get("level")][:1]
-    return first(near) + first([x for x in main if x != top] if top in near else [])
 
-
-def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, own: bool,
+def _l0_around(p, cfg, inside: list[Path], seen: set[str], name: str | None, own: bool,
                beside: Path | None) -> dict | None:
     """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
     default level is no such setting (level_for gets an empty config for them), except for the project around a folder
     that is none itself (not `own`): runs here went by that one's level before #1425, and no fewer are asked about now.
-    So did those of a git folder kept in it (`beside`: `git init --separate-git-dir`). `mine`: this folder's own entry,
+    So did those of a git folder kept in it (`beside`: `git init --separate-git-dir`). `name`: this folder's own entry,
     whose level counts where the outer project has none."""
     from .. import autonomy, projects
 
@@ -542,16 +551,17 @@ def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, ow
     projects_around = [] if own else [d for d in (*inside[0].parents, *([beside] if beside else []))
                                       if (d / ".ccx" / "context.md").exists()]
     for d in {*projects_around[:1], *(x for x in projects_around if x == beside)}:
-        info = autonomy.level_for(autonomy.listed_in(p, d, mine), p, cfg)
+        entry = autonomy._entry(p, str(d))
+        info = autonomy.level_for({"name": entry["name"] if entry else name, "path": str(d)}, p, cfg)
         if info["level"] == "L0":
             return info
     for k, d in around.items():
-        info = autonomy.level_for(autonomy.in_folder(None, d), p, {}) if k not in seen else {}
+        info = autonomy.level_for({"name": None, "path": str(d)}, p, {}) if k not in seen else {}
         if info.get("level") == "L0":
             return info
     for e in projects.load(p).get("projects") or []:
         if any(key(x) in around for x in [e["path"], *(e.get("also_at") or [])]):
-            info = autonomy.level_for({"name": e["name"], "path": None, "worktree_of": e["path"]}, p, {})
+            info = autonomy.level_for({"name": e["name"], "path": None}, p, {})
             if info["level"] == "L0":
                 return info
     return None

@@ -5,7 +5,7 @@
   for a project notices nothing in the terminal. To write the folder down for a level that is there already, set it
   once more. A level stays with its folder when a scan leaves the project out, and
   `ccx autonomy set` then still takes the name or the folder. When a project is listed under another name, or another
-  project gets its name, a level set before can only make it stricter; set it once more for a looser one.
+  project gets its name, a level set before can only make it stricter; set it once more for a looser one. Setting a level never changes the one of another folder.
   A linked worktree has the level of its repository. `ccx autonomy merge RUN --project NAME` goes by the level of the
   project the run was in as well.
 - Jobs through MCP wait for the person while the list of projects is there but cannot be read, or is gone although a

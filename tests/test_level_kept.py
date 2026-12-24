@@ -108,7 +108,7 @@ def test_a_scan_that_leaves_the_project_out_or_names_it_anew(pet, tmp_path):
         for now in (rest, renamed):
             projects.save(p, now)
             got = seen(pet)
-            called = "group/desk-pet" if now is renamed else os.path.realpath(pet)
+            called = "group/desk-pet" if now is renamed else "desk-pet"
             assert (got["source"], got["project"]) == ("hub project", called)
             assert seen(pet.parent / "notes-site") is None and seen(tmp_path) is None
 
@@ -123,8 +123,7 @@ def test_set_anew_under_another_name(pet, old):
             e["aliases"] = []
     projects.save(p, cat)
     for merge in (True, False):                                 # says nothing about the level: that stays
-        with pytest.raises(ValueError, match="give the level as well"):
-            autonomy.set_level(p, None, "group/desk-pet", auto_merge=merge)
+        autonomy.set_level(p, None, "group/desk-pet", auto_merge=merge)
         got = autonomy.level_for("group/desk-pet", p, {"autonomy": {"level": "L2"}})
         assert (got["level"], got["auto_merge"]) == ("L0", False) and seen(pet)["level"] == "L0"
     out = autonomy.set_level(p, "L2", "group/desk-pet", auto_merge=True)
@@ -140,20 +139,45 @@ def rename(new, folder):
 
 
 def test_two_folders_of_one_name(pet, tmp_path):
-    """The name goes to another folder: each keeps its own level, and `set` for one leaves the other's."""
+    """The name goes to another folder: the level can only make that one stricter, and `set` for it leaves the first its own."""
     p, site = paths(), pet.parent / "notes-site"
-    autonomy.set_level(p, "L0", "desk-pet")
-    rename("old-pet", pet)
-    rename("desk-pet", site)
-    assert seen(site) is None and autonomy.level_for("desk-pet", p, {})["source"] == "config"
-    autonomy.set_level(p, "L2", "desk-pet")
-    assert seen(pet)["level"] == autonomy.level_for("old-pet", p, {})["level"] == "L0"
-    assert autonomy.level_for("desk-pet", p, {})["level"] == "L2"
-    projects.save(p, {**(cat := projects.load(p)), "projects": [e for e in cat["projects"] if e["path"] != str(pet)]})
+    for level, kept in (("L2", "L1"), ("L0", "L0")):
+        projects.save(p, catalog_of(pet, "desk-pet", site, "notes-site"))
+        autonomy.store(p).unlink(missing_ok=True)
+        autonomy.set_level(p, level, "desk-pet", auto_merge=True)
+        projects.save(p, catalog_of(pet, "old-pet", site, "desk-pet"))
+        for name in ("old-pet", "desk-pet"):
+            got = autonomy.level_for(name, p, {})
+            assert (got["level"], got["auto_merge"], got["project"]) == (kept, False, name)
+        for merge in (True, False):
+            with pytest.raises(ValueError, match="give the level as well"):
+                autonomy.set_level(p, None, "desk-pet", auto_merge=merge)
+        assert autonomy.set_level(p, "L2", "desk-pet") == {"project": "desk-pet", "level": "L2"}
+        got = autonomy.level_for("desk-pet", p, {})
+        assert (got["level"], got["auto_merge"], autonomy.level_for("old-pet", p, {})["level"]) == ("L2", False, kept)
+    projects.save(p, {"projects": []})
     got = seen(pet)
     assert got["level"] == "L0"
     autonomy.set_level(p, "L1", got["project"])                 # what a refusal says to give, although not listed
-    assert seen(pet) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2"
+    assert seen(pet) is None
+
+
+def test_a_name_that_goes_on_twice_leaves_the_strictest(pet):
+    p, site = paths(), pet.parent / "notes-site"
+    for first, second in (("L0", "L2"), ("L2", "L0")):
+        autonomy.store(p).unlink(missing_ok=True)
+        for level in (first, second):
+            projects.save(p, catalog_of(pet, "x"))
+            autonomy.set_level(p, level, "x")
+            projects.save(p, catalog_of(site, "x"))
+            autonomy.set_level(p, "L1", "x")
+        projects.save(p, catalog_of(pet, "y", site, "x"))
+        assert autonomy.level_for("y", p, {})["level"] == "L0"
+
+
+def catalog_of(*folders_and_names):
+    pairs = zip(folders_and_names[::2], folders_and_names[1::2])
+    return {"projects": [{"name": n, "path": str(f), "aliases": []} for f, n in pairs]}
 
 
 def test_a_run_of_a_project_whose_name_is_not_the_only_one(pet, tmp_path):
@@ -237,11 +261,8 @@ def test_an_older_level_of_the_repository_and_one_of_its_worktree(tmp_path):
             assert (got["level"], got["auto_merge"], got["project"]) == (level, False, "tool"), got
         code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", str(wt), "x")
         assert out.get("delegated") is False and out["autonomy"]["level"] == level and not calls(tmp_path), out
-        for merge in (True, False):
-            with pytest.raises(ValueError, match="give the level as well"):
-                autonomy.set_level(p, None, "tool", auto_merge=merge)
-        assert autonomy.set_level(p, level, "tool", auto_merge=True)["level"] == level
-        assert list(autonomy.hub_levels(p)[0]["projects"]) == ["tool"]
+        assert autonomy.set_level(p, None, "tool", auto_merge=True) == {"project": "tool", "level": level, "auto_merge": True}
+        assert autonomy.level_for(str(wt), p, {})["level"] == level
 
 
 def test_the_level_of_a_worktree_is_not_taken_over_for_its_repository(tmp_path):
@@ -253,20 +274,21 @@ def test_the_level_of_a_worktree_is_not_taken_over_for_its_repository(tmp_path):
     listed = {"projects": [{**tool, "worktrees": [{"name": "wt", "path": str(wt)}]}]}
     for level, name in (("L2", "tool"), ("L2", str(wt)), ("L0", "tool")):
         older(another={"level": "L1"})
-        projects.store(p).unlink(missing_ok=True)
-        autonomy.set_level(p, "L2", str(wt), auto_merge=True)   # taken while the list is gone
+        projects.save(p, {"projects": [{"name": "wt", "path": str(wt), "aliases": [], "git": True}]})
+        autonomy.set_level(p, "L2", "wt", auto_merge=True)      # listed by itself, without its repository
         projects.save(p, listed)
-        for e in ("tool", str(wt)):
-            got = autonomy.level_for(e, p, {})
-            assert (got["level"], got["auto_merge"], got["source"]) == ("L1", False, "config"), got
-        with pytest.raises(ValueError, match="give the level as well"):
-            autonomy.set_level(p, None, name, auto_merge=True)
-        assert autonomy.set_level(p, level, name) == {"project": "tool", "level": level}
-        assert sorted(autonomy.hub_levels(p)[0]["projects"]) == ["another", "tool"]
+        for merge in (None, True):
+            if merge:
+                assert autonomy.set_level(p, None, name, auto_merge=True) == {"project": "tool", "auto_merge": True}
+            for e in ("tool", str(wt)):
+                got = autonomy.level_for(e, p, {})
+                assert (got["level"], got["auto_merge"], got["source"]) == ("L1", False, "config"), got
+        assert autonomy.set_level(p, level, name, auto_merge=False)["level"] == level
+        assert {autonomy.level_for(e, p, {})["level"] for e in ("tool", str(wt))} == {level}
     older(wt={"level": "L0", "folder": os.path.realpath(wt)})   # listed by itself once; the list does not have it now
     projects.save(p, {"projects": [tool]})
     got = seen(wt)
-    assert (got["level"], got["project"]) == ("L0", os.path.realpath(wt))
+    assert (got["level"], got["project"]) == ("L0", "wt")
     autonomy.set_level(p, "L1", got["project"])
     assert seen(wt) is None
 
@@ -282,7 +304,8 @@ def test_an_entry_on_another_name_only_makes_it_stricter(pet, tmp_path):
         assert (got["level"], got["auto_merge"]) == (kept, False), got
         out = autonomy.set_level(p, "L2", "group/desk-pet")     # leave to merge is not taken over either
         assert out == {"project": "group/desk-pet", "level": "L2"}
-        assert list(autonomy.hub_levels(p)[0]["projects"]) == ["group/desk-pet"]
+        got = autonomy.level_for("group/desk-pet", p, {})
+        assert (got["level"], got["auto_merge"]) == ("L2", False)
         autonomy.store(p).unlink()
     for level, kept in (("L2", "L1"), ("L0", "L0")):
         copy = pet.parent / f"copy-{level}"
@@ -322,7 +345,10 @@ def test_the_nearest_folder_counts(tmp_path):
     projects.save(p, {"projects": [a]})
     assert set_around(p, r / "a" / "b", r / "a") == []
     assert [x["level"] for x in set_around(p, r / "a" / "b", None)] == ["L2"]
-    assert [x["project"] for x in set_around(p, r, None)] == [os.path.realpath(r)]
+    assert [x["project"] for x in set_around(p, r, None)] == ["r"]
+    older(r={"level": "L0", "folder": str(r)}, a={"level": "L1"})               # `a` may be about another folder
+    projects.save(p, catalog_of(tmp_path / "x", "x"))
+    assert [(x["level"], x["project"]) for x in set_around(p, r / "a", None)] == [("L1", "a"), ("L0", "r")]
 
 
 def test_a_project_that_was_moved(pet, tmp_path):
@@ -354,40 +380,60 @@ def test_an_older_level_for_a_name_that_is_also_anothers(pet, tmp_path):
     older(**{"pet-repo": {"level": "L0"}})
     got = seen(repo)
     assert (got["level"], got["project"]) == ("L0", os.path.realpath(repo))
-    autonomy.set_level(p, "L2", got["project"])
+    with pytest.raises(ValueError, match="ccx projects scan"):
+        autonomy.set_level(p, "L2", got["project"])
+    projects.save(p, {**cat, "projects": [*cat["projects"], {"name": "pet-repo", "path": str(repo), "aliases": []}]})
+    assert seen(repo)["project"] == "pet-repo"
+    autonomy.set_level(p, "L2", "pet-repo")
     assert seen(repo) is None and autonomy.level_for("desk-pet", p, {})["source"] == "config"
 
 
-def test_set_says_the_level_of_a_folder_given_from_here(pet, tmp_path, monkeypatch):
-    p, cat = paths(), projects.load(paths())
-    autonomy.set_level(p, "L0", "desk-pet")
-    projects.save(p, {**cat, "projects": [e for e in cat["projects"] if e["name"] != "desk-pet"]})
-    monkeypatch.chdir(pet.parent)
-    code, out = run_ccx(run_env(tmp_path), "autonomy", "set", "L2", "--project", "./desk-pet")
-    assert code == 0 and out["now"]["level"] == "L2" and seen(pet) is None, out
+def link(at, to):
+    at.rmdir()
+    try:
+        at.symlink_to(to, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
 
 
-def test_a_folder_given_as_the_one_here_is_that_folder(tmp_path, monkeypatch):
-    """`.` or `./x` typed in two places is two folders; with and without a place in the catalog."""
-    p, env = paths(), run_env(tmp_path)
-    tops = [tmp_path / "ws" / n for n in ("one", "two")]
-    for t in tops:
-        (t / "api").mkdir(parents=True)
-    every = [{"name": f"{t.name}-{n}", "path": str(t / n), "aliases": []} for t in tops for n in ("", "api")]
-    projects.save(p, {"projects": every})
-    for e in every:
-        autonomy.set_level(p, "L0", e["name"])
-    for listed in (every, []):
-        projects.save(p, {"projects": listed})
-        for t, level in zip(tops, ("L1", "L2")):
-            for at, as_typed in ((t, "."), (t, "./api"), (t / "api", ".."), (t / "api", ".")):
-                monkeypatch.chdir(at)
-                code, out = run_ccx(env, "autonomy", "set", level, "--project", as_typed)
-                assert code == 0 and out["now"]["level"] == level, out
-        for t, level in zip(tops, ("L1", "L2")):
-            for f in (t, t / "api"):
-                assert autonomy.level_for(autonomy.in_folder(None, f), p, {})["level"] == level, (listed, f)
-    assert sorted(autonomy.hub_levels(p)[0]["projects"]) == sorted(e["name"] for e in every)        # the labels stay
+def unlink(at):
+    (at.rmdir if os.name == "nt" else at.unlink)()
+    at.mkdir()
+
+
+@pytest.mark.parametrize("scanned", [False, True])
+def test_set_for_a_link_leaves_the_project_it_leads_to(pet, scanned):
+    """`copy` is a link to another project by now: what is set for `copy` never changes what was set for that one."""
+    p, site, copy = paths(), pet.parent / "notes-site", pet.parent / "copy"
+    copy.mkdir()
+    both, one = catalog_of(site, "notes-site", copy, "copy"), catalog_of(site, "notes-site")
+    projects.save(p, both)
+    autonomy.set_level(p, "L0", "notes-site")
+    autonomy.set_level(p, "L0", "copy")
+    link(copy, site)
+    projects.save(p, one if scanned else both)
+    autonomy.set_level(p, "L2", "copy", auto_merge=True)
+    assert seen(site)["level"] == "L0" and autonomy.level_for("notes-site", p, {})["level"] == "L0"
+    leave(None)
+    assert seen(site)["level"] == "L0"
+    projects.save(p, one if scanned else both)
+    autonomy.set_level(p, "L0", "copy")
+    unlink(copy)
+    projects.save(p, both)                                      # a folder of its own again: its level still counts
+    assert seen(copy)["level"] == "L0"
+
+
+def test_set_for_a_repository_leaves_the_project_its_worktree_became(pet, tmp_path):
+    p, site, wt, tool = paths(), pet.parent / "notes-site", tmp_path / "copies" / "wt", tmp_path / "tool"
+    wt.mkdir(parents=True)
+    tool.mkdir()
+    cat = catalog_of(site, "notes-site", tool, "tool")
+    cat["projects"][1]["worktrees"] = [{"name": "wt", "path": str(wt)}]
+    projects.save(p, cat)
+    autonomy.set_level(p, "L0", "notes-site")
+    link(wt, site)
+    autonomy.set_level(p, "L2", "tool")
+    assert seen(site)["level"] == "L0" and autonomy.level_for("notes-site", p, {})["level"] == "L0"
 
 
 def test_another_name_of_a_folder_that_leads_elsewhere_now(pet):
