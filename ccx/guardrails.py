@@ -121,11 +121,12 @@ def _plain(name: str) -> str:
     return unicodedata.normalize("NFC", name).casefold()
 
 
-def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> dict:
-    """`auto`: nobody looks at the list first, so what is in git and the newest of each two tools stay too."""
+def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False, closing: bool = False) -> dict:
+    """`auto`: nobody looks at the list first, so what is in git and the newest of each two tools stay too. `closing`:
+    what is in git stays, what was brought back lately does not."""
     hdir = root / ".ccx" / "handoffs"
     archive_dir = tidy.folder(root)
-    restored = tidy.restored(root)
+    restored = set() if closing else tidy.restored(root)
     if not gitpaths._path_stays_inside(hdir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
@@ -174,7 +175,7 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> di
                 newest[m.group(1), m.group(2)] = f.name
 
     for f in files:
-        if f.name in protected_tail:
+        if f.name in protected_tail and not closing:
             kept.append({"name": f.name, "reason": "within_keep_limit"})
             continue
         try:
@@ -200,10 +201,13 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> di
         if _HANDOFFS + f.name in restored:
             kept.append({"name": f.name, "reason": "brought_back"})
             continue
-        if auto and (stays := "newest_of_pair" if newest.get((sender, target)) == f.name else
+        if (auto or closing) and (stays := "newest_of_pair" if newest.get((sender, target)) == f.name else
                      "git_did_not_answer" if tracked is None else
                      "in_git" if in_git & {_plain(f.name), _plain(f.stem + ".items.json")} else ""):
             kept.append({"name": f.name, "reason": stays})
+            continue
+        if f.name in protected_tail:            # closing: one nobody read has said so above
+            kept.append({"name": f.name, "reason": "within_keep_limit"})
             continue
         candidates.append(f.name)
         for who in project.shown_to(seen, f.name, stamp):
@@ -231,10 +235,11 @@ def _in_git(names: list[str]) -> dict:
             "tracked_note": "these are in git: once archived, `git status` shows them as deleted"} if names else {}
 
 
-def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = False) -> dict:
+def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = False, closing: bool = False) -> dict:
     rdir = root / ".ccx" / "reports"
     archive_dir = tidy.folder(root)
-    restored = tidy.restored(root)
+    restored = set() if closing else tidy.restored(root)
+    careful = auto or closing                   # leaves what is in a git
     if not gitpaths._path_stays_inside(rdir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
@@ -265,7 +270,7 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = 
     in_git = {_plain(n) for n in tracked or ()}
     for cur_str, dirs, files in os.walk(rdir, followlinks=False):
         cur = Path(cur_str)
-        if auto and (os.path.lexists(cur / ".git")      # a clone someone put here, or a bare one: git's own files
+        if careful and (os.path.lexists(cur / ".git")      # a clone someone put here, or a bare one: git's own files
                      or {"objects", "refs"} <= {*dirs} and "HEAD" in files):
             dirs[:] = []
             continue
@@ -290,7 +295,7 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = 
             total_bytes += st.st_size
             rel = item.relative_to(rdir).as_posix()
             if st.st_mtime < cutoff and _REPORTS + rel not in restored \
-                    and not (auto and (tracked is None or _plain(rel) in in_git)):
+                    and not (careful and (tracked is None or _plain(rel) in in_git)):
                 candidates.append({"rel": rel, "bytes": st.st_size})
             else:
                 kept_count += 1
@@ -387,8 +392,10 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
-    `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`."""
+    `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
+    (taken out too): every run of the project, {run_id, cwd, ts, state}."""
     output: list[dict] = []
+    here: list[dict] = []
     cutoff = now_ts - keep_days * 86400.0
     active_cwds: list[Path] = []
     protected_run_ids: set[str] = set()
@@ -406,6 +413,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             "running_count": 0,
             "keep_runs_days": keep_days,
             "output": output,
+            "here": here,
         }, active_cwds, protected_run_ids, seen_run_dirs
 
     root_can = workspace.canonical(root)
@@ -441,6 +449,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         if not (_same_or_inside(cwd_path, root_can) or _same_or_inside(cwd_path, wt_sibling)
                 or _same_or_inside(cwd_path, wt_inside)):
             continue
+        here.append({"run_id": d.name, "cwd": cwd_path, "ts": rec.get("ts"), "state": state})
         total_runs += 1
         total_bytes += _dir_size(d)
         if state == "running":
@@ -461,6 +470,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         "running_count": running,
         "keep_runs_days": keep_days,
         "output": output,
+        "here": here,
     }, active_cwds, protected_run_ids, seen_run_dirs
 
 
@@ -808,10 +818,11 @@ def prune_project(
     keep_output_days: float = DEFAULT_KEEP_OUTPUT_DAYS,
     max_output_mb: float = DEFAULT_MAX_OUTPUT_MB,
     auto: bool = False,
+    closing: bool = False,
 ) -> dict:
     """What of a project is old: with `apply`, stale handoffs and reports go into one pack and clean merged ccx worktrees
     are removed; with `run_output` too, what its finished runs' tools printed goes into a pack in each run's folder.
-    `auto`: as `tidy_now` does it, with nobody looking at the list first."""
+    `auto`: as `tidy_now` does it, with nobody looking at the list first. `closing`: as `ccx project close` does it."""
     if isinstance(keep_handoffs, bool) or keep_handoffs < 0:
         raise ValueError("keep_handoffs must be >= 0")
     if isinstance(keep_reports_days, bool) or not math.isfinite(keep_reports_days) or keep_reports_days < 0:
@@ -826,8 +837,8 @@ def prune_project(
     now_ts = time.time()
 
     def look() -> tuple[dict, dict]:
-        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs, auto=auto),
-                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts, auto=auto))
+        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs, auto=auto, closing=closing),
+                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts, auto=auto, closing=closing))
     handoffs, reports = look()
     if auto and 0 < (few := len(handoffs["candidates"])) < AUTO_MIN_HANDOFFS:       # not a pack a day with one in it
         handoffs.update(candidates=[], waiting_for_more=few)
@@ -840,6 +851,7 @@ def prune_project(
     else:
         runs, _, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
         worktrees = {"skipped": True, "candidates": [], "kept": [], "removed": [], "errors": []}
+    runs.pop("here")
     output = _run_output(p, runs.pop("output"), apply=apply and run_output, keep_days=keep_output_days,
                          max_mb=max_output_mb, now_ts=now_ts)
     return {

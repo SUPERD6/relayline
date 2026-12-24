@@ -842,6 +842,19 @@ def cmd_project(a) -> int:
         _out(out)
     elif a.project_cmd == "compact":
         _out(memory.compact(project.ProjectPaths(root)))
+    elif a.project_cmd == "close":
+        from .. import closing
+        if not a.apply:
+            _out(closing.preview(root, paths(), worktrees=not a.no_worktrees, cwd=Path.cwd()))
+            return 0
+        out = closing.close(root, paths(), anyway=a.anyway, worktrees=not a.no_worktrees, cwd=Path.cwd())
+        _out(out)
+        return 1 if out["mode"] == "refused" else 0
+    elif a.project_cmd == "reopen":
+        from .. import closing
+        out = closing.reopen(root, paths(), anyway=a.anyway)
+        _out(out)
+        return 1 if out["mode"] == "partly" else 0
     elif a.project_cmd == "prune":
         from .. import guardrails, tidy
         if back is not None:
@@ -1024,7 +1037,7 @@ def register(sub) -> None:
     cadd.add_argument("text", nargs="+")
     c.add_argument("--cwd")
     c.set_defaults(fn=cmd_ctx)
-    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune")
+    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune, close, reopen")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
     hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
@@ -1041,6 +1054,15 @@ def register(sub) -> None:
     pp.add_argument("--keep-runs-days", type=float, default=30.0, help="report hub runs older than D days (report only, default 30)")
     pp.add_argument("--no-worktrees", action="store_true", help="skip scanning linked ccx worktrees")
     pp.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
+    cl = pjs.add_parser("close", help="a project that is over: list what is unfinished and what would be put away; --apply does it (nothing "
+                        "but merged worktrees is deleted, `ccx project reopen` gives the rest back)")
+    cl.add_argument("--apply", action="store_true", help="put handoffs, reports, printed output and ccx's conversations away, clear merged worktrees")
+    cl.add_argument("--anyway", action="store_true", help="with --apply: although something is unfinished (it stays where it is)")
+    cl.add_argument("--no-worktrees", action="store_true", help="leave the worktrees: their runs can still be undone")
+    cl.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
+    ro = pjs.add_parser("reopen", help="give back what `ccx project close` put away (worktrees are not made again)")
+    ro.add_argument("--anyway", action="store_true", help="list the project again although something could not come back")
+    ro.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pj.add_argument("--cwd")
     pj.set_defaults(fn=cmd_project)
     hlp = ("not recommended (give the session the file's path instead): keep a file/email the user gave you in "

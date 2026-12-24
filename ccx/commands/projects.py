@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
-from .. import projects
+from .. import closing, projects
 from ..config import load_config, paths
 from .common import _out
 
@@ -36,13 +37,22 @@ def cmd_projects(a) -> int:
             raise ValueError(f"no project named {a.name!r} in the catalog; `ccx projects` lists them")
         _out(e)
         return 0
-    rows = []
-    for e in projects.fold(cat, live=False)["projects"]:     # worktrees under their repository; gone folders shown
+    rows, hidden = [], 0
+    listed = projects.fold(cat, live=False)["projects"]      # worktrees under their repository; gone folders shown
+    over = closing.closed(p, listed)
+    for e in listed:
+        at = over.get(e["path"])
+        if (at is None) is a.closed:
+            hidden += at is not None
+            continue
         row = projects.brief_row(e)
+        if at is not None:
+            row["closed"] = time.strftime("%Y-%m-%d", time.localtime(at))
         if not os.path.isdir(e["path"]):
             row["missing"] = True
         rows.append(row)
-    _out({"scanned_at": cat.get("scanned_at"), "projects": rows})
+    _out({"scanned_at": cat.get("scanned_at"), "projects": rows,
+          **({"closed": hidden, "next": "`ccx projects --closed` lists those"} if hidden else {})})
     return 0
 
 
@@ -102,6 +112,7 @@ def register(sub) -> None:
     wh.add_argument("--limit", type=int, default=5)
     wh.set_defaults(fn=cmd_where)
     pj = sub.add_parser("projects", help="your projects on this machine (catalog in the hub): list, scan, show")
+    pj.add_argument("--closed", action="store_true", help="only those put away with `ccx project close`")
     pjs = pj.add_subparsers(dest="projects_cmd")
     sc = pjs.add_parser("scan", help="find every project under projects.roots (full rescan)")
     sc.add_argument("--root", action="append", help="scan this folder instead of projects.roots (repeatable)")

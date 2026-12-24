@@ -34,6 +34,31 @@ first: files that are in git stay, the newest handoff between each two tools sta
 and worktrees are not touched (nor does a session that starts in a worktree with its own `.ccx/context.md` set it off). `ccx project prune` shows under `auto` whether it is on and what it last did. The limits are
 `tidy.keep_handoffs`, `tidy.keep_days` and `tidy.max_output_mb`.
 
+**A project that is over**
+
+```
+ccx project close                    # only looks: how much there is, what is unfinished, what cannot be taken back
+ccx project close --apply            # puts it away
+ccx project close --apply --anyway   # although something is unfinished: that stays where it is
+ccx project reopen                   # gives it back
+```
+
+- **It refuses while a run is at work**, and, without `--anyway`, when something is unfinished: a run that was cut off, a
+  piece in the queue, a question nobody answered, a worktree with changes or commits that are not merged, a handoff nobody read.
+- **What goes into packs**: all handoffs that were read but the newest, all reports, what the tools of finished runs printed;
+  no 30 days to wait. Files that are in git stay. The conversations of finished runs go where `ccx archive` puts them.
+- **What is cleared**: worktrees whose work is merged and that hold nothing else. **This cannot be taken back: the runs that
+  worked in them can no longer be undone or gone on with.** The list says how many, first thing; `--no-worktrees` leaves them.
+- **What is not touched**: your own files, your git, `.ccx/context.md`, the records and costs of runs, what `ccx undo` needs
+  (`.ccx/undo/` and the snapshots in git are only listed with their size). `reminders` says what in your git is not committed or not pushed.
+- **Your own conversations** are only listed, with how to archive them in each app. ccx archives none of them. Those of Codex
+  and Antigravity are not counted.
+- `ccx projects` leaves a closed project out (`--closed` lists those) until `ccx project reopen`, or until work goes on there:
+  a run is started in it, or the next `ccx projects scan` finds newer files.
+- ccx never deletes a pack. To be rid of them for good, delete `.ccx/archives/` yourself.
+- `reopen` brings back all packs made since the closing. Something that cannot come back is named, and the project stays closed so
+  that you can try again (`--anyway` lists it again all the same).
+
 **How it is kept safe**
 
 - A pack is written under another name, read back and compared with the originals, then named. Only then are the

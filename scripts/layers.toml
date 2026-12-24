@@ -143,6 +143,7 @@ work = [
     "briefcheck",
     "capacity",
     "changed",
+    "closing",
     "check_artifacts",
     "check_baseline",
     "check_programs",
