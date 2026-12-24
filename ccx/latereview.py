@@ -27,7 +27,7 @@ from pathlib import Path
 from . import diskroom, holds, jobcost, ledger, oslock, owed
 from .assessment import check_status, given_up, review_shown, review_status, review_word
 from .check_baseline import remove_tree
-from .config import Paths
+from .config import Paths, load_config
 from .jsonfile import utc_now
 from .paidreview import may_come_back, not_today
 from .printed import file_name
@@ -163,9 +163,9 @@ def _went_on(p: Paths, rid: str, *, whole: bool = False) -> dict | None:
 
 def pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
     """Review one run now, if somebody can. {run_id, review: the word for it, why: when it is still owed}."""
-    with owed.making(p, rec["run_id"], {"ccx_pid": os.getpid(), "ccx_start": proc_start(os.getpid()),
-                                        "host": socket.gethostname()}):
-        return _pay(p, cfg, rec, note)
+    me = {"ccx_pid": os.getpid(), "ccx_start": proc_start(os.getpid()), "host": socket.gethostname()}
+    with owed.making(p, rec["run_id"], me, note):
+        return _pay(p, cfg, rec, {**note, "making": me})
 
 
 def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
@@ -175,11 +175,11 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         review, kind = _review(p, cfg, rec, note, cost)
     except NotNow as e:
         if e.by_hand:                                     # nothing here changes that soon: not looked at every two minutes
-            owed.write(p, rid, {**(owed.read(p, rid) or note), "next_try": time.time() + AGAIN_S})
+            owed.change(p, rid, note, next_try=time.time() + AGAIN_S)
         _still_owed(p, rid, str(e), e.waiting, by_hand=e.by_hand)
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Stopped as e:
-        owed.write(p, rid, {**(owed.read(p, rid) or note), "tries": MAX_TRIES})
+        owed.change(p, rid, note, tries=MAX_TRIES)
         _still_owed(p, rid, str(e), [], _together(cost))
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except DispatchStopped as e:                          # `ccx stop --all`, until it is lifted: no failure of the review
@@ -295,7 +295,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
                     raise NotNow(f"{name} was ignored by git when one company took over from the other, and is in the "
                                  f"change now; {WHO}", waiting, nobody)
         at.show(note["tree"])
-        return _each_other(p, cfg, rec, at, cost, [x for x in parts if x["change"][0]])
+        return _each_other(p, cfg, rec, note, at, cost, [x for x in parts if x["change"][0]])
 
 
 def _said_there(p: Paths, later: dict) -> dict | None:
@@ -388,12 +388,11 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     return review, kind
 
 
-def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict],
+def _each_other(p: Paths, cfg: dict, rec: dict, note: dict, at: _Copy, cost: list[dict],
                 parts: list[dict]) -> tuple[dict, str | None]:
     """Every part reviewed by a company that did not write it, put together into one review. Finished parts are kept in
     the note while another is still owed, and not made twice."""
-    rid, note = rec["run_id"], owed.read(p, rec["run_id"])
-    done, kind = dict(note.get("parts_done") or {}), None
+    rid, done, kind = rec["run_id"], dict(note.get("parts_done") or {}), None
     if not parts:
         raise NotNow("nothing is left of this change: look at it yourself", by_hand=NEVER)
     for i, part in enumerate(parts):
@@ -408,7 +407,8 @@ def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict],
         if any(review_overlap((Writer(part["agent"], part["vendor"]),), by, wrote_tests=False)):
             raise RuntimeError(f"the part {part['agent']} wrote was not reviewed by another company")
         done[key] = {**review, "wrote": part["agent"], "from": part["from"], "to": part["to"]}
-        owed.write(p, rid, {**owed.read(p, rid), "parts_done": done})
+        note["parts_done"] = done                         # paid for: also when its file cannot be read any more
+        owed.change(p, rid, note, parts_done=done)
         cost.clear()                                      # it is in there now
     said = [done[f"{x['from'] or 'start'}..{x['to']}"] for x in parts]
     words = {r["verdict"] for r in said}
@@ -541,9 +541,8 @@ def _again(p: Paths, rec: dict) -> dict | None:
 
 def _failed(p: Paths, rid: str, note: dict, *, count: bool = True) -> None:
     """Not again before a while. `count`: as one of its MAX_TRIES; not a used-up quota, nor a computer without network or space."""
-    now = owed.read(p, rid) or note
-    tries = now.get("tries", 0) + count
-    owed.write(p, rid, {**now, "tries": tries, "next_try": time.time() + AGAIN_S * (2 ** min(tries, 5) if count else 1)})
+    tries = (owed.read(p, rid) or note).get("tries", 0) + count
+    owed.change(p, rid, note, tries=tries, next_try=time.time() + AGAIN_S * (2 ** min(tries, 5) if count else 1))
 
 
 def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict | None = None, *,
@@ -609,7 +608,7 @@ def _as_the_whole(p: Paths, rec: dict, review: dict) -> dict:
 
 def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
     from .workspace import full_tree
-    from .queuerules import piece_of
+    from .queuerules import piece_of, why_no_more
     v, piece = rec.get("verdict") or {}, piece_of(rec)
     if piece.get("merged") or piece.get("verdict") is not None:
         v = {"ok": piece.get("verdict") is not False}
@@ -620,7 +619,7 @@ def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
     if rec.get("kind") != "review_issues":
         return "it had its fix round already"
     if not rec.get("session_id") or not isinstance(note.get("again"), dict):
-        return "the session it was written in was not kept"
+        return "how to go on in the session it was written in was not kept"
     if rec.get("stop_requested") or owed.asked_to_stop(p, rec["run_id"]):
         return "it was stopped (`ccx stop`)"
     if rec.get("repo_settings_not_compared"):             # a fix round would take what this run changed as given
@@ -630,21 +629,39 @@ def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
     if full_tree(Path(note["cwd"])) != note["tree"]:
         return "the files were changed since, so what the review says may not fit them any more"
     later = _went_on(p, rec["run_id"])
-    return f"run {later['run_id']} went on with this work since" if later else None
+    return f"run {later['run_id']} went on with this work since" if later else why_no_more(rec)
+
+
+def _asks_first(p: Paths, *folders: str | None) -> str:
+    """Why nobody may be sent to edit there without the person's word, "" when somebody may: the level as it is set now,
+    which may not be what it was when the work was given out. A folder of no project has one too."""
+    from . import autonomy
+    cfg = load_config(p)
+    level = next((x for f in dict.fromkeys(folders) if f and (x := autonomy.plain_l0(p, cfg, f))), None)
+    if not level:
+        return ""
+    return ("the autonomy level that counts for its folder cannot be read (`ccx doctor` says why), so ccx only proposes there"
+            if level.get("problem") else f"ccx only proposes in its folder now (autonomy level L0, {level['source']})")
 
 
 def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     """Hand the problems back to the agent that wrote the change, once, as after any review. What came of it."""
     from . import delegate, folderhold
     from .livecap import flag
+    from .queuerules import why_no_more
     from .request import Request
     from .review import fix_rereview
     from .workspace import write_end_tree
     rid, release = rec["run_id"], None
 
     def last_look(*_) -> None:
+        if why := _asks_first(p, rec["cwd"], rec.get("asked_in")):
+            raise RuntimeError(why)
         if owed.asked_to_stop(p, rid):
             raise RuntimeError("it was stopped (`ccx stop`)")
+        if why := why_no_more(rec):
+            raise RuntimeError(why)
+        _change(p, rid, fix_round_not_started=None)
     try:
         try:
             release = folderhold.hold(p, Path(note["cwd"]), "a fix after a late review")
@@ -662,7 +679,6 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
         if not why:
             if fix_rereview(cfg.get("review") or {}) == "focus":
                 write_end_tree(p.runs / rid, Path(note["cwd"]))
-            _change(p, rid, fix_round_not_started=None)
             try:
                 asked = replace(delegate.fix_request(req, rec), before_start=last_look)
                 fix = delegate.link_fix(p, rec, delegate.run(asked, p))

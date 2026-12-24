@@ -24,7 +24,7 @@
 也不能由提取器裁定。
 
 `review-contract.json` 用规范 JSON 的 SHA256 `contract_hash` 冻结来源、行为、缺口和生成器，
-只创建、不覆盖；复用时检查 hash 和来源完全一致。只有实际运行诊断，精简收据才新增
+一步写完，已经有了就不再写；复用时检查 hash 和来源完全一致。只有实际运行诊断，精简收据才新增
 `contract_diagnostic`、`evidence_level`、`evidence_scope`、`covered_ids` 和 `coverage_note`：
 
 | JSON 值 | 含义 |

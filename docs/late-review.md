@@ -46,11 +46,13 @@ restart too; `ccx project close` counts such work as unfinished ([tidy.md](tidy.
 
 **When it finds problems.** They go back to the agent that wrote the change, once, as after any review, and the fix is
 reviewed again. ccx asks you instead, and starts nothing, when the files were changed since, when you already accepted or
-rejected the work, when it had its round of fixes before, when the run's spending cap is reached, or when it is not
-known whether the run changed settings of the repository that start programs. A review that comes to no clear answer ends
-the wait too, as it does right after a run: it says so and never counts as a pass. A piece of
-the queue you had accepted before is held back by `ccx q accept` until you say again that it is ok
-(`ccx verify RUN --ok 1`).
+rejected the work, when it had its round of fixes before, when the run's spending cap is reached or the budget of its
+queue or piece is used up, when its list was stopped, when it is not known whether the run changed settings of the
+repository that start programs, or when ccx only proposes in that folder by now: its autonomy level is L0, or cannot be
+read. The level is looked at right before the fix, not when the work was given out; the review itself is made at any
+level. A review that comes to no clear answer ends the wait too, as it does right after a run: it says so and never
+counts as a pass. A piece of the queue you had accepted before is held back by `ccx q accept` until you say again that it
+is ok (`ccx verify RUN --ok 1`).
 
 **When the work went on meanwhile.** A resume that carried on from exactly what the run left is reviewed together with it,
 once for both. A new task in the same session, or a resume after somebody else's commit or edit, settles nothing for the

@@ -9,4 +9,5 @@
   it. Without `ccx q nod` a queue goes on, stops and asks as before.
 - Every queue piece keeps what each failed try came to (`tries`), and the brief of the next try tells it.
 - A yes to a list is no review: with `[review] late` on, a piece that nobody could review yet stays `unverified`, what
-  waits on it does not start, and the list goes on once the later review has passed.
+  waits on it does not start, and the list goes on once the later review has passed. Problems found by such a review
+  are left to you, with no fix begun, once the list was stopped or its budget or the piece's is used up.

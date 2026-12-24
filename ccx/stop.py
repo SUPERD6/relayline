@@ -18,7 +18,6 @@ the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import socket
@@ -140,8 +139,7 @@ def _fix_may_come(p: Paths, rec: dict) -> bool:
 
 
 def _request(run_dir, host: str) -> None:
-    (run_dir / "stop.request").write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": host}),
-                                          encoding="utf-8")
+    atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host})
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:

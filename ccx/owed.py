@@ -18,7 +18,7 @@ from pathlib import Path
 from . import daymoney, ledger
 from .assessment import given_up, late_problems, receipt_ok, review_status
 from .config import Paths
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, read_json
 from .writers import own_attempts
 
 FOLDER = "owed-reviews"
@@ -134,15 +134,24 @@ def ids(p: Paths) -> list[str]:
 
 
 def read(p: Paths, run_id: str) -> dict:
-    try:
-        d = json.loads(file_of(p, run_id).read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    """{} when there is none or it cannot be read: then nothing is written from it alone (`change`)."""
+    return read_json(file_of(p, run_id))[0] or {}
 
 
 def write(p: Paths, run_id: str, note: dict) -> None:
     atomic_json(file_of(p, run_id), note)
+
+
+def change(p: Paths, run_id: str, note: dict, **fields) -> None:
+    """Write these fields into the file of this run. `note`: what it held (`owing`), for one that cannot be read just now:
+    where the files are and how the work goes on must not get lost with it."""
+    write(p, run_id, {**(read(p, run_id) or note), **fields})
+
+
+def _from_record(record: dict) -> dict:
+    """What the run's record still knows of a file that is gone or cannot be read; not how a fix round would go on."""
+    return {"run_id": record["run_id"], "cwd": record.get("cwd"), "tree": record.get("written_end"), "git": None,
+            "tries": 0, "next_try": 0, "again": None}
 
 
 def being_made(p: Paths, run_id: str) -> bool:
@@ -170,10 +179,10 @@ def asked_to_stop(p: Paths, run_id: str) -> bool:
 
 
 @contextmanager
-def making(p: Paths, run_id: str, me: dict):
-    """`me` (runners.ccx_alive's fields) is at the review of this run as long as this lasts."""
+def making(p: Paths, run_id: str, me: dict, note: dict):
+    """`me` (runners.ccx_alive's fields) is at the review of this run as long as this lasts. `note`: as in `change`."""
     _stop_file(p, run_id).unlink(missing_ok=True)
-    write(p, run_id, {**read(p, run_id), "making": me})
+    change(p, run_id, note, making=me)
     try:
         yield
     finally:
@@ -273,7 +282,7 @@ def owing(p: Paths) -> list[tuple[dict, dict]]:
         if rec.get("state") == "running":
             continue                                    # it is just being closed
         if waits(p, rec):
-            out.append((rec, read(p, rid)))
+            out.append((rec, read(p, rid) or _from_record(rec)))
         elif not being_made(p, rid):                    # its fix may be starting, and `ccx stop` looks here
             drop(p, rid)
     return out
@@ -290,8 +299,8 @@ def restore(p: Paths, days: float = 60) -> int:
         if name in have or not name[:8].isdigit() or name[:8] < since:
             continue
         rec, _ = ledger.look_record(p.runs / name / "run.json")
-        if rec and rec.get("run_id") == name and rec.get("state") != "running" and waits(p, rec):
-            write(p, name, {"run_id": name, "cwd": rec.get("cwd"), "tree": rec.get("written_end"), "git": None,
-                            "tries": 0, "next_try": 0, "again": None})
+        if (rec and rec.get("run_id") == name and rec.get("state") != "running" and waits(p, rec)
+                and not os.path.lexists(file_of(p, name))):           # the run wrote it since the look above
+            write(p, name, _from_record(rec))
             n += 1
     return n
