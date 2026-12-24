@@ -143,6 +143,40 @@ def test_the_row_goes_back_to_the_run_before(proj):  # noqa: F811
     assert (proj.work / "a.txt").read_text() == "two\n" and (proj.work / "c.txt").read_text() == "mine\n"
 
 
+def test_a_resume_that_stopped_before_it_changed_anything(proj):  # noqa: F811
+    """Nothing committed in between: what the resume says it changed is the whole chain's, the first run's work too."""
+    a = proj.give(TWO + "\nopen('新 的.txt','w').write('n')", "change a")["run_id"]
+    verify(proj, a, "--ok", "1")
+    b = go_on(proj, a, "")
+    assert listed(proj, a)
+    verify(proj, b, "--ok", "0", "--reason", "wrong")
+    assert listed(proj, a)
+    assert proj.accept(a)["accepted"][0]["run"] == a and (proj.work / "a.txt").read_text() == "two\n"
+
+
+def test_a_later_run_that_was_dismissed(proj):  # noqa: F811
+    a = proj.give(TWO, "change a")["run_id"]
+    verify(proj, a, "--ok", "1")
+    b = go_on(proj, a)
+    verify(proj, b, "--dismiss")
+    assert listed(proj, a) and not listed(proj, b)
+    assert b in why(proj.accept(a, code=2))                 # its change is still in the same files
+
+
+def test_merged_by_hand_and_the_worktree_removed(proj):  # noqa: F811
+    rec = proj.give(TWO, "change a")
+    run = rec["run_id"]
+    verify(proj, run, "--ok", "1")
+    proj.commit({"a.txt": "mine\n"})
+    proj.accept(run, code=2)
+    proj.commit({"a.txt": "two, by hand\n"})
+    proj.git("worktree", "remove", "--force", rec["cwd"]), proj.git("branch", "-D", f"ccx/{run}")
+    said = why(proj.accept("q1", code=2))
+    assert "`ccx q done q1 --ok 1`" in said and "worktree is gone" in said
+    assert proj.ccx("q", "done", "q1", "--ok", "1").returncode == 0
+    assert not listed(proj, run)
+
+
 def step(e, do, n):
     d = e.work / ".ccx" / "tasks" / "t1"
     d.mkdir(parents=True, exist_ok=True)

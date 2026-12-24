@@ -32,6 +32,17 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) else project
 
 
+def _end(run_dir: Path) -> tuple | None:
+    """How the run left the files (workspace.mark_run_end); None when that is not known of every one of them."""
+    try:
+        snap = json.loads((run_dir / "undo.json").read_text(encoding="utf-8"))
+        after, new = snap["after"], snap.get("end_blobs") or {}
+        whole = after["tree"] and not after.get("big") and len(new) == len(after["untracked"])
+        return (after["tree"], new) if whole else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
 def _undone(run_dir: Path) -> dict | None:
     """What undone.json says; {} when it cannot be read, None when there is none."""
     try:
@@ -51,6 +62,9 @@ def stands(run_dir: Path, rec: dict) -> bool:
     if rec.get("state") == "running":
         return True
     if rec.get("no_changes") or rec.get("diffstat") == "no changes":
+        return False
+    before = rec.get("resumed_from")                 # what a resume says it changed counts from the start of its chain
+    if isinstance(before, str) and (end := _end(run_dir)) and end == _end(run_dir.parent / before):
         return False
     done = _undone(run_dir)
     return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)
@@ -88,11 +102,14 @@ def earlier(recs: dict, run: str) -> set[str]:
 
 def speaks(runs: Path, recs: dict, later: str, rid: str, latest: bool) -> bool:
     """Do the lists show `later` in the place of `rid`, whose work it went on with? Judged right, or the latest and still to
-    be looked at. One that was judged wrong, was taken back or changed nothing leaves `rid` as good as it was."""
-    said = recs[later].get("verdict") or {}
-    sure = type(said.get("ok")) is bool and not said.get("soft")
-    return (rid in earlier(recs, later) and stands(runs / later, recs[later]) and _undone(runs / later) is None
-            and (said["ok"] if sure else latest))
+    be looked at. One judged wrong, taken back, dismissed, or that changed nothing leaves `rid` as good as it was."""
+    rec, said = recs[later], recs[later].get("verdict") or {}
+    if (rid not in earlier(recs, later) or _undone(runs / later) is not None or rec.get("dismissed")
+            or rec.get("kind") == "no_changes"):
+        return False
+    if type(said.get("ok")) is bool and not said.get("soft"):
+        return said["ok"]                            # both are in the same copy: this one is listed, or was settled
+    return latest and stands(runs / later, rec)
 
 
 def kept(runs: Path, recs: dict[str, dict], rid: str, group, latest: str | None) -> bool:

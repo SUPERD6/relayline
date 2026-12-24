@@ -144,7 +144,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return None  # explicitly named unverified piece, already in the project
     if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
         return f"its worktree is gone ({it['worktree']})" + ("" if cut_off else (
-            f"; when its work is in the project (merged by hand, or you did it yourself): `{_by_hand_said(it)}`"))
+            f"; when its work is in the project (merged by hand, or you did it yourself): `ccx q done {it['id']} --ok 1`"))
     if later := _later_run(p, it, rec):
         return later
     branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
@@ -444,7 +444,8 @@ def merged_by_hand(p, root: Path, it: dict, *, said: bool = False) -> str | None
         return None
     into = autonomy._confirmed(root)[0]                # no `head` in merge.json: that is a merge commit ccx made
     autonomy.keep_merge(p, it["run"], {"ts": time.time(), "result": "by_hand", "into": into, "at": head})
-    _write_down(p, {"run": it["run"], "key": "by_hand", "head": head}, into)
+    _write_down(p, {"run": it["run"], "key": "by_hand", "head": head, **({} if head else {
+        "why": "the person said so (`ccx q done`); git does not show it"})}, into)
     return head
 
 
