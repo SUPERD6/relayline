@@ -102,7 +102,7 @@ class Watch:
 
     def __init__(self, p, beat):
         self.p, self.beat, self.over, self.why = p, beat, threading.Event(), None
-        self.threads, self.cfg, self.listed = [], None, False
+        self.threads, self.cfg = [], None
         if os.environ.get("CCX_PARENT_RUN"):            # inside another run, which does this
             return
         try:
@@ -136,7 +136,6 @@ class Watch:
                     waitlist.arm(self.p, got)
                 finally:
                     waitlist.write(self.p, got)
-                    self.listed = True
         except Exception as e:  # noqa: BLE001 — the work itself goes on; the receipt says it
             self.why = str(e)[:300]
 
@@ -173,14 +172,12 @@ class Watch:
 
     def _settle(self, rec: dict, cfg: dict) -> None:
         at, why = back_at(rec)
-        if at and (self.p.runs / rec["run_id"] / "stop.request").exists():
-            at, why = None, "it was stopped"
         if at and (why := _paid(rec, cfg)):
             at = None
         with waitlist.lock(self.p):
             got = waitlist.read(self.p)
-            if at and self.listed and rec["run_id"] not in got["runs"]:         # after it had ended, before this
-                at, why = None, "it was called off"
+            if at and _settled(self.p, ledger.load_run(self.p, rec["run_id"]), ledger.read_verdicts(self.p)):
+                at, why = None, "it was called off"     # after it had ended, before this
             mine = got["runs"].pop(rec["run_id"], {})
             idle = 0 if _tokens(rec)["tokens"] >= NOTHING_DONE else mine.get("idle", 0)
             if at and idle >= TRIES:
@@ -405,6 +402,14 @@ def starts(p, cfg: dict, one: dict, new: str) -> bool:
     return True
 
 
+def not_started(p, rid: str) -> None:
+    """`starts` said yes, and then no process came of it."""
+    with waitlist.lock(p):
+        got = waitlist.read(p)
+        if got["runs"].get(rid, {}).pop("new", None):
+            waitlist.write(p, got)
+
+
 def settle(p, drop=(), later=(), again: float | None = None) -> None:
     """After the alarm rang: forget `drop`, and set the next alarm, or none. `later`: those of `due` that could not go on
     yet; looked at `again`, without waking the computer for it."""
@@ -421,20 +426,20 @@ def settle(p, drop=(), later=(), again: float | None = None) -> None:
 def stumbled(p, again: float, only: list[str] | None = None) -> None:
     """ccx itself failed when the alarm rang, at those or before it came to any (`only` None: all that were due): looked at
     `again`, but not for ever. One that is at work, or whose time has not come, keeps what it has."""
-    given_up = []
+    given_up, now = [], time.time()
     with waitlist.lock(p):
         got = waitlist.read(p)
         for rid, e in list(got["runs"].items()):
-            if rid in only if only is not None else (e.get("at") or 0) <= time.time():
+            if rid in only if only is not None else (e.get("at") or 0) <= now:
                 try:
                     rec = ledger.load_run(p, rid)
                 except (OSError, ValueError):
                     rec = {}
                 if rec.get("state") == "running":
                     continue
-                at = e.get("at") or back_at(rec)[0] or 0
-                e.update(at=max(at, again), quiet=at < again, errors=e.get("errors", 0) + 1)
-                e.pop("new", None)
+                e["errors"] = e.get("errors", 0) + 1
+                at = e.get("at") or back_at(rec)[0] or (now if rec else None)       # none: `_look` finds out
+                e.update({"at": again, "quiet": True} if at and at <= now else {"at": at})
                 if e["errors"] >= TRIES:
                     given_up.append(rid)
                     del got["runs"][rid]

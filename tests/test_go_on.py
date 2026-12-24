@@ -367,24 +367,39 @@ class GoesOn(Env):
                 go_on.main(str(self.hub))
         self.assertEqual((self.waits()[waits]["at"], self.waits()[works]), (at, {"at": None, "idle": 0}))
         self.assertEqual((self.windows.entry["at"], self.windows.waker["at"]), (None, at))
-        for n in (1, 2, 3):                                     # its record cannot be read for a moment
-            standby.stumbled(self.p, time.time() + go_on.AGAIN_S, [waits])
-            if n < 3:
-                self.assertEqual((self.waits()[waits]["at"], self.waits()[waits]["quiet"], self.windows.waker["at"]), (at, False, at))
-        self.assertNotIn(waits, self.waits())
+
+    def test_a_record_that_cannot_be_read_for_a_moment_keeps_its_time(self):
+        rid, _ = self.stopped()
+        real, at = ledger.load_run, time.time() + 600           # sooner than ccx would look again
+        no = mock.patch.object(ledger, "load_run", mock.Mock(side_effect=PermissionError("in use")))
+        for kept in (at, None):
+            self.wait_for(rid, kept)
+            with self.subTest(kept), no:
+                go_on.go(self.p)
+                error = self.p.state / "go-on-error.txt"
+                self.assertIn("PermissionError", error.read_text(encoding="utf-8"))
+                error.unlink()
+            self.assertEqual((self.waits()[rid]["at"], self.waits()[rid].get("quiet")), (kept, None))
+        self.assertEqual(self.resumed, [])
+        with no:
+            standby.stumbled(self.p, time.time() + go_on.AGAIN_S, [rid])
+        self.assertNotIn(rid, self.waits(), "the third time")
+        self.assertIs(ledger.load_run, real)
 
     def test_a_stop_while_the_run_is_being_closed_holds(self):
         """It has ended, and ccx has not yet written down that it goes on."""
         real = standby.Watch._settle
-        for argv in (("stop",), ("verify", "--ok", "1")):
+        for argv, listed in ((("stop",), True), (("stop",), False), (("verify", "--ok", "1"), True), (("verify", "--dismiss"), True)):
             said = []
 
             def settle(watch, rec, cfg):
+                if not listed:                                  # switched on only while it worked
+                    waitlist.clear(self.p)
                 said.append(self.ccx(argv[0], rec["run_id"], *argv[1:]))
                 real(watch, rec, cfg)
-            with self.subTest(argv), mock.patch.object(standby.Watch, "_settle", settle):
+            with self.subTest(argv, listed=listed), mock.patch.object(standby.Watch, "_settle", settle):
                 rid, got = self.stopped()
-                self.assertEqual((said[0][0], self.waits(), self.windows.none()), (0, {}, True))
+                self.assertEqual((said[0][0], self.waits(), self.windows.none()), (0 if listed else 2, {}, True))
                 self.assertIn("called off", got["go_on"])
 
     def test_stopped_while_the_limit_hit_does_not_wait(self):
@@ -395,7 +410,7 @@ class GoesOn(Env):
             real(watch, rec, cfg)
         with mock.patch.object(standby.Watch, "_settle", settle):
             _, got = self.stopped()
-        self.assertIn("it was stopped", got["go_on"])
+        self.assertIn("it was called off", got["go_on"])
         self.assertTrue(self.windows.none())
 
     def test_called_off_before_its_record_says_when(self):
@@ -601,6 +616,11 @@ class GoesOn(Env):
         other, _ = self.stopped()
         watch.end()
         self.assertEqual({*self.waits()}, {rid, other}, "on by then: it waits as well, and the other one still does")
+        watch = standby.Watch(self.p, beat)
+        self.ccx("config", "set", "run.go_on", "false")
+        self.ccx("config", "set", "run.go_on", "true")
+        watch.end()
+        self.assertEqual([*self.waits()], [rid], "off and on again: as it is when it ends")
         watch = standby.Watch(self.p, beat)
         self.ccx("config", "set", "run.go_on", "false")
         watch.end()
