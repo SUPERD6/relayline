@@ -63,6 +63,15 @@ QUOTA, MIDWAY = {'quota_fallback': {'from': 'claude', 'to': 'codex'}}, {'takeove
     (tries('claude sonnet', 'claude opus', takeover={'from': 'claude', 'to': None}), 'an earlier try did not pass'),
     (tries('claude sonnet', 'claude opus', rung_why={'changes': [OTHER]}), 'an earlier try did not pass'),
     (tries('claude sonnet', 'claude opus', 'codex gpt', **QUOTA), 'claude was out of quota; an earlier try did not pass'),
+    ({**(two := tries('claude sonnet', 'codex gpt', 'antigravity gem')), 'attempts': [
+        {**two['attempts'][0], 'kind': 'auth', 'login_refused': True}, {**two['attempts'][1], 'kind': 'quota'}, two['attempts'][2]],
+      'takeover': {'from': 'claude', 'to': 'codex', 'logged_out': True}, 'quota_fallback': {'from': 'codex', 'to': 'antigravity'}},
+     'claude was logged out; codex was out of quota'),                                  # each once, in the order they had it
+    ({**two, 'attempts': [{**two['attempts'][0], 'kind': 'quota'}, {**two['attempts'][1], 'kind': 'capacity'}, two['attempts'][2]],
+      'capacity_recovery': [{'from': 'codex:gpt:low', 'to': 'antigravity:gem:low'}], **QUOTA},
+     'claude was out of quota; codex:gpt:low was at capacity'),
+    (tries('codex gpt', resumed_from='r0', hands_before=[{'agent': 'claude', 'end': 'capacity'}, {'agent': 'codex', 'end': 'ok'}]),
+     "claude's model was at capacity"),                                                 # the entry stays with the earlier run
     (tries('claude haiku', 'claude sonnet', 'claude opus', rung_why={'changes': [CHEAP]}), CHEAP + '; an earlier try did not pass'),
     (tries('claude sonnet', 'codex gpt', capacity_recovery=[{'from': 'claude:sonnet:low', 'to': 'codex:gpt:low'}, {'from': 'codex:gpt:low', 'to': None}]),
      'claude:sonnet:low was at capacity'),
@@ -83,7 +92,8 @@ def test_who_did_it_instead_and_why(record, said):
 
 
 @pytest.mark.parametrize('damaged', [
-    {'attempts': 5}, {'attempts': ['x', None]}, *({k: v} for k in ('rung_why', 'capacity_recovery', 'quota_fallback', 'takeover', 'requested_model')
+    {'attempts': 5}, {'attempts': ['x', None]}, {'attempts': [{'agent': 'claude', 'kind': []}, {'agent': 'codex', 'model': 'gpt'}]},
+    {'hands_before': [{'agent': 'claude', 'end': {}}, {'agent': 'codex'}]}, *({k: v} for k in ('rung_why', 'capacity_recovery', 'quota_fallback', 'takeover', 'requested_model')
                                                   for v in (5, 'x', ['x', 5, None], {'changes': 5, 'to': 'codex'}, {'changes': [5]}))])
 def test_a_damaged_record_is_still_shown(damaged):
     leadview.who_changed({**tries('codex gpt'), **damaged}, 'codex', 'gpt')

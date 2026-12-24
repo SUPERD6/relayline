@@ -125,6 +125,13 @@ def args_key_names(provider: dict) -> set[str]:
     return set().union(*(_override_names(str(a)) for a in provider.get("args") or []))
 
 
+def override_values(provider: dict, field: str) -> list[str]:
+    """What a provider's `args` set `field` of its Codex model_providers table to."""
+    tables = [t for a in provider.get("args") or [] if isinstance(got := _override(str(a), "model_providers").get(
+        "model_providers"), dict) for t in got.values()]
+    return [str(t[field]) for t in tables if isinstance(t, dict) and field in t]
+
+
 def provider_key_names(cfg: dict) -> set[str]:
     """Every provider's key variables (upper case): the shipped ones, any "$NAME" a [providers.*] env table puts
     into a *_API_KEY / *_AUTH_TOKEN variable (so an address like $DASHSCOPE_ANTHROPIC_BASE_URL is not one), and

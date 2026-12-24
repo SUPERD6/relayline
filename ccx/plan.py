@@ -6,8 +6,8 @@ import functools
 import sys
 from typing import TYPE_CHECKING
 
-from . import learn, ledger, modeltable
-from .config import Paths, daily_cap, next_tier, provider_env, provider_of
+from . import daymoney, learn, ledger, modeltable
+from .config import Paths, next_tier, provider_env, provider_of
 from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
 
@@ -128,13 +128,17 @@ class NoRungLeft(ValueError):
     """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round)."""
 
 
+class DayUsedUp(NoRungLeft):
+    """One of them only for today: its account has no money left until tomorrow."""
+
+
 def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
-    """Drop pay-per-token rungs once today's spend reached the agent's daily_usd cap, and rungs whose model has
+    """Drop pay-per-token rungs once today's money for them is used up (ccx/daymoney.py), and rungs whose model has
     no price: ccx could not count what they spend, so the cap could not hold."""
-    keep, why = [], ""
+    keep, why, today = [], "", False
     for spec in plan:
-        ag, cap = spec["agent"], daily_cap(cfg, spec["agent"])
-        if cap is None:
+        ag = spec["agent"]
+        if not daymoney.limits(cfg, ag):
             keep.append(spec)
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
@@ -143,13 +147,13 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
         elif spec["model"] in modeltable.in_use(p).get(ag, {}).values() and not modeltable.followed(p):
             why = why or (f"{ag}: the routing table in use has the old model's price for {spec['model']!r}, so its "
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
-        elif ledger.spent_today(p, ag) >= cap:
-            why = why or (f"{ag}: today's budget is used up (daily_usd = {cap:g}); raise it, wait until tomorrow, "
-                          f"or pick another agent")
+        elif used_up := daymoney.left(p, cfg, ag)[1]:
+            today = True
+            why = why or f"{used_up}; raise it, wait until tomorrow, or pick another agent"
         else:
             keep.append(spec)
     if not keep:
-        raise NoRungLeft(why)
+        raise (DayUsedUp if today else NoRungLeft)(why)
     return keep
 
 
@@ -557,7 +561,7 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: 
                    takeover: bool | str = False, why: dict[str, str] | None = None) -> dict | None:
     """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
     one security.allowed_models does not list: then there is no fallback (#1059). `exclude`: agents that may not take
-    it, nor any other of their vendors' (whoever reviewed this job must not go on to write it). `takeover`: "crash" (or
+    it, nor any other of their vendors' (who had the job already; who reviewed it, while somebody else can). `takeover`: "crash" (or
     True) = the agents defaults.crash_fallback names; "quota" = those and the two that quota pressure may switch between;
     empty = only these two. `why` gets, for each agent that could work but has no model fit to go on, the reason."""
     fb = _fallback_target(req, p, cfg, failed, exclude, takeover, why)
@@ -716,7 +720,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     def told(spec: dict) -> dict:                   # what is left of the quota it will use, not of its tool's other one
         row = own(spec["agent"], spec["model"])
         return {**spec, "why": row["why"]} if row else spec
-    named = _model_named(req)
+    named, stood = _model_named(req), failed.get("floor") or failed      # one that took over itself: the one it went on for
     if not tier and not named and (not req.resume_run or req.continued or req.handover) and (b is None or route.get("source") == "tier"):
         tier = next((t for t in (req.tier, route.get("tier")) if t in cfg["tiers"]), None)     # it ran on the account's own model
     if (b is not None and not named and route.get("source") != "tier"
@@ -743,14 +747,14 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
         why[to] = "; ".join(refused[to][k] for k in ("list", "quota", "account") if k in refused[to])
     for to in candidates:
         if named:
-            rungs, why[to] = _no_weaker(p, cfg, failed, to, can, broke)
+            rungs, why[to] = _no_weaker(p, cfg, stood, to, can, broke)
         else:
             rungs = _tier_rungs(cfg, tier, to)
             rungs = rungs if takeover else [r for r in rungs if r["tier"] == tier]
             why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}{model_hint(to, tier)}"
         for spec in rungs:
             if can is None or can(to, spec["model"]):
-                spec = {**spec, "floor": failed if named else spec}
+                spec = {**spec, "floor": stood if named else spec}
                 if not named and learn.is_unavailable(p, to, spec["model"], broke):   # known: what would be swapped in later
                     spec = swap_no_weaker(p, cfg, spec, allow, broke)
                     if spec is None:
