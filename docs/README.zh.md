@@ -26,6 +26,7 @@
 | [brief-check](brief-check.zh.md) | 启动智能体之前，对任务简报里的明显矛盾做的廉价静态检查和提醒 |
 | [capacity](capacity.zh.md) | 「模型已满载」失败怎样和额度、认证、传输错误区分开 |
 | [check-baseline](check-baseline.zh.md) | `check.baseline` / `check.sensitivity`：失败的 `--check` 在干净的树上重跑，看是不是本来就失败 |
+| [walk](walk.zh.md) | `ccx walk`：审查之前把改过的网页照步骤点一遍，留截图（实验性） |
 | [check-shell](check-shell.zh.md) | Windows 上 `--check` 命令由哪个 shell 运行，以及不可信仓库用的 `check.no_cwd_exe` |
 | [dispatch](dispatch.zh.md) | `dispatch.cheap_first`：有独立 `--check` 时，写任务先从更便宜的一档开始 |
 | [git-pending](git-pending.zh.md) | 每次运行都记录的 `git_pending` 字段：冲突、没暂存的已解决路径、没收尾的 merge 或 rebase |

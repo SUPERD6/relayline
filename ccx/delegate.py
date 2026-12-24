@@ -32,7 +32,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import metering, own_files, plan_check, quota, readwatch, recover, repofiles, subagents, walk
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -345,6 +345,35 @@ def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> di
         if record.get("attempts"):      # per attempt too: a later rung's run overwrites record["namecheck"]
             record["attempts"][-1]["namecheck"] = {"mode": nc.get("mode"), "hits": len(nc.get("hits") or [])}
     return namecheck.as_check(nc, req.check) if nc and nc["mode"] == "fail" and nc["hits"] else None
+
+
+def _walk_plan(req: Request, p: Paths, cwd: Path, run_id: str) -> tuple[walk.Plan | None, str]:
+    """`ccx walk`: (None, "") unless the person set it up for this project. What goes wrong here (the second: why) never
+    ends the run."""
+    if req.mode != "write":
+        return None, ""
+    try:
+        return walk.begin(p, cwd, run_id, p.runs / req.resume_run if req.resume_run else None), ""
+    except (OSError, ValueError) as e:
+        return None, str(e)[:300]
+
+
+def _walk_through(plan: walk.Plan, req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path,
+                  stop_file: Path) -> None:
+    """Sets record["walk"]. It decides nothing, except when ccx's own settings changed meanwhile: then the check does
+    not count, as when a check did it."""
+    from .changed import changes
+    from .review_task import find_task
+    try:
+        snap = run_snapshot(p, record)
+        files = changes(cwd, snap, names_only=True)[0] if snap else (record.get("result") or {}).get("files_changed") or []
+        record["walk"] = walk.go(plan, p, cfg, run_dir, [str(f) for f in files], find_task(p, req)[0], stop_file)
+    except Exception as e:  # noqa: BLE001 - said, and the run goes on without it
+        record["walk"] = {"state": walk.NOT_WALKED, "why": f"{type(e).__name__}: {e}"[:300]}
+    if changed := record["walk"].pop("own_files_changed", None):
+        check = record.setdefault("check", {"cmd": plan.setup["start"], "exit": None, "tail": ""})
+        own_files.spoil(check, changed)
+        record["kind"] = "check_broken"
 
 
 def _seen_tree(cwd: Path, timeout: float | None = None) -> str | None:
@@ -1431,6 +1460,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     first_prompt = user_words.attach(first_prompt, words)
     if fresh_prompt is not None:
         fresh_prompt = user_words.attach(fresh_prompt, words)
+    walking, no_walk = _walk_plan(req, p, cwd, run_id)
+    if walking:
+        first_prompt += walking.ask()
+        fresh_prompt = fresh_prompt and fresh_prompt + walking.ask()
     (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
     if not prev or restart or cont:
         # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
@@ -1709,7 +1742,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if follow_up:
             body += ("\n\nWhat is left to do (an independent review asked for it):\n" if fix_round else
                      "\n\nWhat to do now (asked after the work above):\n") + req.brief.strip()
-        return user_words.attach(make_fresh_prompt(body), words)
+        return user_words.attach(make_fresh_prompt(body), words) + (walking.ask() if walking else "")
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
@@ -1719,7 +1752,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     rcfg = cfg.get("review") or {}
     could_skip = (skip_when_clean(rcfg) and checks.sensitivity != "off" and req.review == "auto"
                   and not req.review_round and req.risk not in ("visible", "critical") and trigger(rcfg) == "auto")
-    defer_review = checks.defer_review or could_skip
+    defer_review = checks.defer_review or could_skip or bool(walking)       # the reviewer reads how the steps went
 
     def on_start(pid: int) -> None:
         # what `ccx stop` needs: the child's process tree, and whether this ccx process is still there to close it
@@ -2735,9 +2768,19 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #828: `ccx stop` came after the sub-agent ended. A check still running was ended (no verdict); one that had
         # finished keeps its result. Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
+    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped", "env")
+    if no_walk:
+        record["walk"] = {"state": walk.NOT_WALKED, "why": no_walk}
+    if walking:
+        if (oc.ok and status in ("done", "partial") and record.get("kind") not in no_review
+                and not record.get("git_held") and not stop_file.exists()):
+            _walk_through(walking, req, p, cfg, record, cwd, run_dir, stop_file)
+            look_at_git_config()                  # the page's code ran, as in a check
+            check_passed = None if record.get("kind") == "check_broken" else check_passed
+        else:
+            walk.tidy(walking)
     if record.get("git_held") and oc.ok:          # the check did it
         oc, check_passed = _git_stop(oc, record), None
-    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped", "env")
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)

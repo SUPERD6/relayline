@@ -173,6 +173,8 @@ def receipt_notes(res: dict) -> list[str]:
         n = missed.get("count")
         notes.append(f"namecheck: {n} file{'s' if n != 1 else ''} not checked" if n else
                      "namecheck: the changed files were not checked")
+    if res.get("walk"):                             # #1903: how far the changed page was clicked through, or why not
+        notes.append("page: " + res["walk"])
     if res.get("subagent_tools") == "told only":    # #1880
         notes.append("own sub-agents: only told not to start any (their tools could not be removed on this run)")
     planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged

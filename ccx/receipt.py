@@ -402,6 +402,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         missed = unchecked(record["namecheck"])
         if missed:
             out["namecheck_not_checked"] = missed
+    if record.get("walk"):
+        from .walk import line as walked
+        if said := walked(record["walk"]):
+            out["walk"] = f"{said} (`ccx walk show {record['run_id']}`)"
     if record.get("edited_tests") and "edited_tests" not in out:
         out["edited_tests"] = record["edited_tests"]
     if before := edited_before(record):
