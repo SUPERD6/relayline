@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import archive, assessment, automerge, guardrails, latereview, owed, quota
+from ccx import archive, assessment, automerge, guardrails, latereview, ledger, owed, quota, stop
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -371,6 +371,42 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
         self.assertIn("it was stopped", self.rec(rid)["fix_round_not_started"])
         self.assertFalse(owed.ask_to_stop(self.p, rid))       # nobody is at it any more
+
+    def test_a_stop_says_what_became_of_the_work(self):
+        _, rec = self.one_vendor()
+        rid, me = rec["run_id"], {"ccx_pid": os.getpid(), "host": socket.gethostname()}
+
+        def said(rows=(), **one):
+            one = {"run_id": rid, "stopped": False, "why": "not running: nothing to stop", **one}
+            with owed.making(self.p, rid, me), mock.patch.object(stop, "_stop_members", return_value=list(rows)), \
+                    mock.patch.object(stop, "_single", return_value=one):
+                return stop.stop_for_cli(self.p, rid, 0)
+        queue = {"run_id": "q-" + "0" * 32, "stopped": True}                # one that this run had started
+        out = said([queue])
+        self.assertEqual((out["children"], out["requested"]), ([queue], True))
+        self.assertIn("is as it was", out["why"])
+        out = said(status="stop_unknown", why="processes it started are still running: 7")
+        self.assertEqual((out["stopped"], out["why"]), (False, "processes it started are still running: 7"))
+        self.assertNotIn("requested", out)
+        latereview._settle(self.p, rid, {"verdict": "issues", "issues": ["[must] x"], "by": "codex:x"}, "review_issues")
+        fix = {**self.rec(rid), "run_id": rid[:15] + "-ffff", "resumed_from": rid, "review_of": rid, "review_round": 1}
+        (self.p.runs / fix["run_id"]).mkdir()
+        ledger.write_record(self.p.runs / fix["run_id"], fix)
+        out = said()
+        self.assertEqual((out["stopped"], out["fix_run"]), (False, fix["run_id"]))       # it was through: files did change
+        self.assertNotIn("as it was", out["why"])
+        out = said([{"run_id": fix["run_id"], "stopped": True}])
+        self.assertEqual((out["run_id"], out["stopped"], out["followed_from"]), (fix["run_id"], True, rid))
+
+    def test_a_note_that_cannot_be_deleted_just_then_holds_nothing_up(self):
+        self.steps("codex", {"quota": True})
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}})
+        _, it = self.queued()
+        rid = it()["run"]
+        with mock.patch.object(owed, "drop", side_effect=PermissionError("in use")):
+            latereview._settle(self.p, rid, {"verdict": "pass", "by": "codex:x", "independent": True, "usd_unknown": 1}, None)
+        self.assertEqual((it()["status"], it()["cost_unknown"], self.rec(rid)["review"]["usd_unknown"]), ("done", True, 1))
+        self.assertEqual((owed.owing(self.p), owed.read(self.p, rid)), ([], {}))
 
     def test_a_pause_of_everything_is_no_failure_of_the_review(self):
         _, rec = self.one_vendor()

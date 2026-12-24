@@ -1681,6 +1681,17 @@ class TestJobs(AdapterEnv):
                 out = jobs.decide({"id": "r", "decision": "stop"}, None)
                 self.assertEqual(out.get("stop") or out["state"], state, said)
                 self.assertIn(out["state"], mcp_jobs.STATES)
+        review, fix = "its late review", "the fix after its late review"
+        for said, state in (({"stopped": True}, f"{review} was stopped"), ({"requested": True}, f"{review} was told to stop"),
+                            ({"stopped": True, "followed_from": "r"}, f"{fix} was stopped; files may be half changed"),
+                            ({"stopped": False, "fix_run": "f"}, f"{fix} had already ended"),
+                            ({"stopped": False, "status": "stop_unknown"}, f"{review} is not known to have stopped")):
+            with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
+                    mock.patch.object(jobs, "_record", return_value=({"run_id": "r"}, False)), \
+                    mock.patch.object(jobs, "_short", return_value={"id": "r", "state": "not reviewed yet"}), \
+                    mock.patch.object(mcp_jobs.owed, "being_made", return_value=True), \
+                    mock.patch.object(jobs, "_started_here", return_value=True):
+                self.assertEqual(jobs.decide({"id": "r", "decision": "stop"}, None)["stop"], state)
 
     def _jobs(self):
         with mock.patch.dict(os.environ, self.env, clear=True):

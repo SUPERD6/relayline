@@ -230,13 +230,15 @@ def late_review(record: dict) -> None:
         wq.settle(root)
 
 
-def late_cost(record: dict, usd: float) -> None:
-    """What a late review of this piece, or the fix after it, cost: the piece's budget counts it too."""
-    for root, item_id in _verdict_queues(record) if usd else []:
+def late_cost(record: dict, usd: float, unknown: bool = False) -> None:
+    """What a late review of this piece, or the fix after it, cost: the piece's budget counts it too. `unknown`: some of
+    it is not known, so the figure is a floor (#1061)."""
+    for root, item_id in _verdict_queues(record) if usd or unknown else []:
         with wq._lock(root):
             it = wq.load(root)["items"].get(item_id, {})
             if it.get("run") == record.get("run_id"):
-                wq._append(root, {"ev": "update", "id": item_id, "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6)})
+                wq._append(root, {"ev": "update", "id": item_id, "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6),
+                                  **({"cost_unknown": True} if unknown else {})})
 
 
 def late_fix(record: dict, fix: dict) -> None:

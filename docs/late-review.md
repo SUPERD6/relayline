@@ -47,7 +47,8 @@ once for both. A new task in the same session, or a resume after somebody else's
 run before: that one gets its own review.
 
 **To stop one that is being made:** `ccx stop ID` with the run's id. The work stays as it is and not reviewed, and ccx does not try
-again by itself; `ccx owed --run ID` does. `ccx owed` says `being_reviewed` while it lasts.
+again by itself; `ccx owed --run ID` does. `ccx owed` says `being_reviewed` while it lasts. If the review is over and the
+fix after it has begun, the stop goes to the fix: the answer names that run, and it may have changed files halfway.
 
 **When two companies wrote it.** Any third company that can work reviews the whole. If there is none, or it has no quota
 either, whoever comes back first decides: the third one reviews the whole, or, once both writers can work, each reviews
@@ -60,6 +61,7 @@ does not guess who wrote what: the work stays `not reviewed yet` until a third c
 - The kept files are objects in the repository that no branch names, and git removes those after about two weeks (`git
   gc`). A review that comes later than that cannot be made; the work stays marked. Outside git nothing can be kept.
 - `review.mode tests` is not covered.
-- A late review uses quota like any other, without asking again. It counts against the run's own `--max-usd`.
+- A late review uses quota like any other, without asking again. It counts against the run's own `--max-usd`
+  and, for a piece of the queue, in what the piece has cost.
 - Nobody clicks through a user interface as a user would: only the change is read.
 - To switch it off for one command, set `CCX_NO_LATE_REVIEW=1`. Work already marked stays listed in `ccx owed`.

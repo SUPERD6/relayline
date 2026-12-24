@@ -29,7 +29,7 @@ from .assessment import check_status, given_up, review_shown, review_status, rev
 from .check_baseline import _remove_tree
 from .config import Paths
 from .jsonfile import utc_now
-from .receipt import _capped, _spent, _tokens
+from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
 from .writers import Writer, implementation_writers, review_overlap
 
@@ -253,9 +253,11 @@ def _said_there(p: Paths, later: dict) -> dict | None:
 
 
 def _together(reviews: list[dict]) -> dict:
-    """What these cost: {"usd", "used"}, the tokens only when they were counted."""
-    used = _used(*reviews)
-    return {"usd": round(sum(r.get("usd") or 0 for r in reviews), 4), **({"used": used} if used else {})}
+    """What these cost: {"usd", "used", "usd_unknown"}: the tokens only when they were counted, and how many agents had
+    no known cost when there were any."""
+    used, unknown = _used(*reviews), sum(int(r.get("usd_unknown") or 0) for r in reviews)
+    return {"usd": round(sum(r.get("usd") or 0 for r in reviews), 4), **({"used": used} if used else {}),
+            **({"usd_unknown": unknown} if unknown else {})}
 
 
 def _used(*reviews: dict) -> dict:
@@ -297,7 +299,8 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
         out = run(asked, hub)
-        cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "used": _tokens(out) if capped else {}})
+        cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
+                     "used": _tokens(out) if capped else {}})
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked
         return out
@@ -342,10 +345,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict], par
            "issues_full": [x for r in said for x in r.get("issues_full") or r.get("issues") or []],
            "notes": [x for r in said for x in r.get("notes") or []],
            "summary": " / ".join(r.get("summary") or "" for r in said)[:400],
-           "usd": round(sum(r.get("usd") or 0 for r in said), 4),
-           "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said]}
-    if used := _used(*said):
-        out["used"] = used
+           "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said], **_together(said)}
     if any(r.get("status", "done") != "done" for r in said):
         out["status"] = "partial"
     if verdict == "issues":
@@ -378,8 +378,8 @@ class _Copy:
         if (source / "shallow").is_file():
             shutil.copy(source / "shallow", self.top / ".git" / "shallow")
         for key in ("core.autocrlf", "core.eol", "core.symlinks", "core.filemode", "core.ignorecase"):
-            r = subprocess.run([git_exe(self.top), f"--git-dir={source}", "config", "--get", key], cwd=self.top, text=True,
-                               capture_output=True, stdin=subprocess.DEVNULL, env=self._env())
+            r = subprocess.run([git_exe(self.top), f"--git-dir={source}", "config", "--get", key], cwd=self.top, text=True, encoding="utf-8",
+                               errors="replace", capture_output=True, stdin=subprocess.DEVNULL, env=self._env())
             if r.returncode == 0 and r.stdout.strip():
                 self.git("config", key, r.stdout.strip())
         if len(str(snap.get("head") or "")) in (40, 64):
@@ -462,13 +462,11 @@ def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict |
         new = {k: v for k, v in old.items() if k not in ("until", "waiting_for", "quota")}
         new.update({k: v for k, v in owed.mark(old.get("reason"), why, waiting).items() if k != "since"})
         if tried:                                         # what it cost is not lost
-            new["usd"] = round((old.get("usd") or 0) + (tried.get("usd") or 0), 4)
-            if used := _used(old, tried):
-                new["used"] = used
+            new.update(_together([old, tried]))
         if new != old:
             rec["review"] = new
             ledger.write_record(p.runs / rid, rec)
-    _count(rec, (tried or {}).get("usd") or 0)
+    _count(rec, tried or {})
 
 
 def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
@@ -476,20 +474,20 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
     with ledger.verdict_lock(p, rid):
         rec = ledger.load_run(p, rid)
         if not owed.is_owed(rec):
-            owed.drop(p, rid)
+            _drop(p, rid)
             return None
-        old, used = rec["review"], _used(rec["review"], review)
-        rec["review"] = {**_as_the_whole(p, rec, review), **({"used": used} if used else {}), "reason": old.get("reason"), "late": True, "since": old.get("since"), "at": time.time(),
-                         "usd": round((old.get("usd") or 0) + (review.get("usd") or 0), 4)}
+        old = rec["review"]
+        rec["review"] = {**_as_the_whole(p, rec, review), **_together([old, review]), "reason": old.get("reason"),
+                         "late": True, "since": old.get("since"), "at": time.time()}
         if kind:
             rec["kind"] = kind
             rec["fix_round_not_started"] = CUT_OFF        # until it starts: a crash from here on still tells the person
         ledger.write_record(p.runs / rid, rec)
     ledger.append_event(p, {"type": "late_review", "run_id": rid, "review": review_shown(rec["review"]),
                             "by": review.get("by"), "usd": review.get("usd"), "ts": time.time()})
-    _count(rec, review.get("usd") or 0)
+    _count(rec, review)
     if not kind:                                          # else _fix still needs the note
-        owed.drop(p, rid)
+        _drop(p, rid)
         try:
             from . import archive, queuerules
             queuerules.late_review(rec)
@@ -568,8 +566,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
                 asked = replace(delegate.fix_request(req, rec), before_start=last_look)
                 fix = delegate.link_fix(p, rec, delegate.run(asked, p))
                 _take_over(p, rec, fix)
-                with suppress(OSError):                       # somebody reads it just now: `owed.owing` drops it later
-                    owed.drop(p, rid)
+                _drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
                 why = str(e)[:300] or type(e).__name__
@@ -577,8 +574,14 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
         if release:
             release()
     _change(p, rid, fix_round_not_started=why, max_usd=rec.get("max_usd"))
-    owed.drop(p, rid)
+    _drop(p, rid)
     return f"not started: {why}"
+
+
+def _drop(p: Paths, rid: str) -> None:
+    """The record says how it went. Windows cannot delete a note that somebody reads just then: `owed.owing` does later."""
+    with suppress(OSError):
+        owed.drop(p, rid)
 
 
 def _change(p: Paths, rid: str, **fields) -> None:
@@ -588,10 +591,10 @@ def _change(p: Paths, rid: str, **fields) -> None:
         ledger.write_record(p.runs / rid, {k: v for k, v in rec.items() if v is not None or k not in fields})
 
 
-def _count(rec: dict, usd: float) -> None:
+def _count(rec: dict, cost: dict) -> None:
     from . import queuerules
     with suppress(Exception):                             # accounting only
-        queuerules.late_cost(rec, usd)
+        queuerules.late_cost(rec, cost.get("usd") or 0, bool(cost.get("usd_unknown")))
 
 
 def _ended(run: dict) -> bool:
@@ -608,7 +611,7 @@ def _take_over(p: Paths, rec: dict, fix: dict) -> None:
         if review is not fix.get("review") and review:
             fix["review"] = review
             _change(p, fix["run_id"], review=review)
-    _count(rec, _spent(fix))
+    _count(rec, {"usd": _spent(fix), "usd_unknown": _unknown(fix)})
     with suppress(Exception):
         if (_ended(fix) or told) and queuerules.piece_of(rec):
             lanes.commit_block(fix)                       # as `ccx q run` does: a merge of the piece takes commits only

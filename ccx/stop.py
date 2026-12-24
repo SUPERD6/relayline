@@ -471,19 +471,28 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
 
 def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
     """The reviewer first, then a look at whether the fix came all the same: that one may have changed files."""
+    from .fixrounds import _fix_round
     rows = _stop_members(p, run_id, wait)
     out = _single(p, run_id, wait)
-    fix = next((r for r in rows if ledger.load_run(p, r["run_id"]).get("review_round")), None)
-    if fix and "followed_from" not in out:
-        out = {**fix, "followed_from": run_id, "why": f"{run_id} had already ended; the fix after its late review, "
-                                                      f"{fix['run_id']}, had just begun and was told to stop"}
-    rows = [r for r in rows if r is not fix]
-    unknown = next((r for r in rows if not r["stopped"]), None)
     if "followed_from" not in out:
-        gone = not unknown and not owed.being_made(p, run_id)
-        out.update({"stopped": gone, **({} if gone else {"requested": True}),
-                    "why": "the work had ended and is as it was; its late review " + (
-                        "was stopped" if gone else "was told to stop and starts nothing more")})
+        fix = _fix_round(p, ledger.load_run(p, run_id)) or {}
+        mine = next((r for r in rows if r["run_id"] == fix.get("run_id")), None)
+        if mine:
+            rows.remove(mine)
+            out = {**mine, "followed_from": run_id,
+                   "why": f"{run_id} had already ended; the fix after its late review, {mine['run_id']}, had just begun "
+                          "and was told to stop" + (f": {mine['why']}" if mine.get("why") else "")}
+        elif fix and out.get("status") != "stop_unknown":
+            out.update(fix_run=fix["run_id"], why="not running: nothing to stop. Its late review found problems, and the "
+                                                  f"fix, {fix['run_id']}, has ended")
+        elif out.get("status") != "stop_unknown":
+            gone = all(r["stopped"] for r in rows) and not owed.being_made(p, run_id)
+            waits = owed.is_owed(ledger.load_run(p, run_id))
+            out.update({"stopped": gone, **({} if gone else {"requested": True}),
+                        "why": "the work had ended and is as it was; its late review " + (
+                            "was told to stop and starts nothing more" if not gone else
+                            "was stopped" if waits else "had just ended too, and nothing more is started")})
+    unknown = next((r for r in rows if not r["stopped"]), None)
     if unknown:
         out.setdefault("status", "stop_unknown")
         out.setdefault("hint", unknown["hint"])
