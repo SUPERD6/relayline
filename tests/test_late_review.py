@@ -1582,6 +1582,18 @@ class TestTwoCompaniesWroteIt(Late):
                               self.repo, self.p.runs / rec["run_id"], run_agent=mock.Mock(side_effect=AssertionError))
         self.assertEqual(sorted(shadow["review"]["waiting_for"]), ["claude", "codex"])
 
+    def test_that_a_reviewer_was_never_seen_with_an_account_is_still_said(self):
+        real = review.reviewer_receipt
+        _, rec = self.two_vendors()
+        self.bring_back("codex")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(
+                review, "reviewer_receipt", lambda *a, **k: {**real(*a, **k), "reviewer_not_proven": "never seen"}):
+            self.assertEqual(latereview.pay_all(self.p, load_config(self.p))[0]["review"], "reviewed by each other")
+        now = self.rec(rec["run_id"])
+        self.assertEqual(now["review"]["reviewer_not_proven"], "never seen")
+        said = latereview._said_there(self.p, {**now, "verdict": None})                # taken over by the run before it
+        self.assertEqual(said["reviewer_not_proven"], "never seen")
+
     def test_one_of_the_two_would_go_on_for_money(self):
         _, rec = self.two_vendors()
         cfg, shadow = load_config(self.p), {k: v for k, v in rec.items() if k != "review"}

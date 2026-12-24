@@ -314,7 +314,8 @@ def _said_there(p: Paths, later: dict) -> dict | None:
             or time.time() - (p.runs / rid / "run.json").stat().st_mtime > AGAIN_S):         # its fix may be starting
         raise NotNow(f"run {rid} went on with this work, and the review of that one is of all of it",
                      by_hand=owed.left_to_you(later))
-    return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "run_id") if k in said},
+    return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "run_id",
+                                    "reviewer_not_proven") if k in said},
             "issues": said.get("issues") or [], "in_run": rid}
 
 
@@ -423,6 +424,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, note: dict, at: _Copy, cost: lis
            "issues_full": [x for r in said for x in r.get("issues_full") or r.get("issues") or []],
            "notes": list(dict.fromkeys(x for r in said for x in r.get("notes") or [])),
            "summary": " / ".join(r.get("summary") or "" for r in said)[:400],
+           "reviewer_not_proven": "; ".join(dict.fromkeys(filter(None, (r.get("reviewer_not_proven") for r in said)))) or None,
            "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said], **_together(said)}
     if any(r.get("status", "done") != "done" for r in said):
         out["status"] = "partial"

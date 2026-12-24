@@ -14,9 +14,10 @@ def installed_agents() -> list[str]:
 
 
 def auto_agents(cfg: dict, found: list[str], tier: str | None = None) -> list[str]:
-    """Those of the installed agents ccx may pick on its own (agents.has_model): for one tier, or for any."""
-    from .agents import has_model
-    return [a for a in found if has_model(a, cfg, tier)]
+    """Those of the installed agents ccx may pick on its own (agents.has_model): for one tier, or for any. Never one
+    billed per token: the person names that one."""
+    from .agents import get, has_model
+    return [a for a in found if has_model(a, cfg, tier) and not get(a).pay_per_token]
 
 
 def provider_agents(cfg: dict) -> list[str]:
@@ -37,8 +38,7 @@ def auto_installed(cfg: dict) -> tuple[list[str], list[str]]:
     routed = list(auto_routed())
     have = auto_agents(cfg, installed_agents())
     pool = [ag for ag in routed if ag in have]
-    rest = [ag for ag in have if ag not in routed and ag in NAMES
-            and get(ag).can_work and not get(ag).pay_per_token]
+    rest = [ag for ag in have if ag not in routed and ag in NAMES and get(ag).can_work]
     return pool, rest
 
 

@@ -4,6 +4,8 @@ import os
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from test_ccx import FAKES, Env
@@ -202,6 +204,15 @@ class TestSelftest(AdapterEnv):
         self.assertEqual(agents, {"codex", "claude", "gemini"})
         self.assertTrue(out["all_ok"])
         self.assertTrue(all(r["session"] for r in out["selftest"]))
+
+    def test_one_billed_per_token_is_tried_only_when_named(self):
+        from ccx.commands import install
+        said = []
+        with mock.patch.object(install, "installed_agents", return_value=["dsh"]), mock.patch.object(install, "_out", said.append), \
+                mock.patch.object(install, "auto_agents", return_value=[]):
+            self.assertEqual(install.cmd_selftest(SimpleNamespace(agents=None, provider=None)), 2)
+        self.assertEqual((said[0]["selftest"], said[0]["all_ok"], said[0]["left_out"]), ([], False, ["dsh"]))
+        self.assertIn("--agents dsh", said[0]["hint"])
 
 
 class TestHubTools(AdapterEnv):

@@ -406,7 +406,8 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
         summary, pts = points(rec.get("result"))
         last = (rec.get("attempts") or [{}])[-1]
         t = {"round": rnd, "role": role, "agent": agent, "model": last.get("model"), "part": part,
-             "summary": summary, "points": pts, "run_id": rec.get("run_id")}
+             "summary": summary, "points": pts, "run_id": rec.get("run_id"),
+             **({"agent_not_proven": rec["agent_not_proven"]} if rec.get("agent_not_proven") else {})}
         lacks = missing(part, t)
         if lacks and rec.get("run_id"):    # once, same session: say what was missing and the rule again
             again = AGAIN.format(mark=MARK, did=did, role=role, rnd=rnd, rounds=d["rounds"], missing="; ".join(lacks),
@@ -462,5 +463,5 @@ def view(d: dict) -> dict:
         {k: d[k] for k in ("usd_unknown", "git_config_changed", "git_held", "git_config_not_compared",
                            "changed_meanwhile", "read_guard_unchecked", "needs_lead") if d.get(k)} | \
         {"turns": [{k: t.get(k) for k in ("round", "role", "agent", "model", "summary", "points", "usd",
-                                          "usd_unknown", "run_id", "verdict", "format_retry", "unparsed") if k in t}
+                                          "usd_unknown", "run_id", "verdict", "format_retry", "unparsed", "agent_not_proven") if k in t}
                    for t in d.get("turns") or []]}

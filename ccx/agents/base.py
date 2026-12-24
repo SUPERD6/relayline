@@ -80,6 +80,7 @@ class Adapter:
     # out still loads; an empty one means ccx skips that item for this tool (said next to each).
     repo_files: tuple = ()            # files and folders of a repository, from its top folder, that this tool loads by
                                       # itself and that can start programs (ccx/repofiles.py); () = none known
+    repo_files_always: bool = False  # they can also undo the permissions ccx starts it with: asked before a write run too
     repo_files_off: bool = False      # ccx starts its read runs without them; False = there ccx asks a person first
     label: str = ""                   # the name people read ("" = name); its first word where a short one fits
     services: tuple = ()              # addresses its model is reached at, asked whether anybody is there when an attempt

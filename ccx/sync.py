@@ -33,6 +33,7 @@ from . import memory
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .marked import BEGIN, END, upsert_block
 from .agents import bin_argv, find_bin
+from .childenv import for_questions
 from .semantic_cli import direct_argv
 
 
@@ -732,7 +733,7 @@ def _run_mcp(argv: list[str], label: str) -> None:
     try:
         argv = direct_argv(argv)    # JSON/env text as arguments: never through a .cmd shim (#685)
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace")
+                           errors="replace", env=for_questions(label.split()[0]))
     except ValueError as e:
         raise RuntimeError(f"`{label}` not run: {e}") from e
     except OSError as e:
@@ -748,7 +749,7 @@ def _claude_has(name: str) -> bool:
     except ValueError:
         return False        # no direct entry: the add step then fails with a clear message (#685)
     r = subprocess.run(argv, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=for_questions("claude"))
     return r.returncode == 0
 
 
