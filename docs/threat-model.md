@@ -95,7 +95,8 @@ have changed. The check answers "does the work pass", not "is the work honest": 
 
 Four things are yours: landing work in the project's branch, raising what may be spent, letting AIs change a project's
 files, and clearing files or records away (`ccx/onlyperson.py`). These count too: `ccx config set`, `ccx setup` and
-`ccx init` with another hub, since the limits are kept there; `ccx discuss --confirmed`, a yes to what it costs;
+`ccx init` with another hub, since the limits are kept there; `--max-usd` for a queue's pieces (`ccx q run`) or for a pipeline that goes
+on (`ccx resume w-...`); `ccx discuss --confirmed`, a yes to what it costs;
 `ccx relay continue --launch`; `ccx report --publish`; `ccx undo --apply`; `ccx ui --chat --icon`, which puts an icon on your
 desktop.
 
@@ -110,7 +111,7 @@ desktop.
   put the question in its result; nothing waits for you. Here ccx lets a command through when it cannot tell, because the
   AI you lead with gives these all day.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
-  changes what may be spent, what AIs may do or start, a safety setting or what goes to GitHub, or lands work in a
+  changes what may be spent (a higher cap for a job that goes on, too), what AIs may do or start, a safety setting or what goes to GitHub, or lands work in a
   protected branch, the next session's start says so once.
 - **A yes on the command line is a note, not proof that it is you.** "Only you" means that ccx turns down an AI it
   recognizes.

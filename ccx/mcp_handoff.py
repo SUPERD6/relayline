@@ -332,7 +332,8 @@ def main():
                              help="look: see jobs and leave notes; read: also start jobs that change no files; write: any job")
             job.add_argument("--check", action="append", type=named_check, default=[], metavar="NAME=COMMAND",
                              help="An acceptance check jobs may name (repeatable). Only you add commands, never the AI")
-            job.add_argument("--max-usd", type=float, default=2.0, help="Spending cap of one job (2)")
+            job.add_argument("--max-usd", type=float, help="Spending cap of one job, in $ at API prices (default: ccx's own "
+                             "[run] max_usd; 2 while that is 0)")
             job.add_argument("--wait-limit", type=int,
                              help="Seconds one ccx_show may wait: stay under the client's own limit for a tool call. "
                                   "`config` writes 600 for a client known to allow it, else 50")
@@ -371,7 +372,7 @@ def main():
             entry = (get(args.actor).long_wait if args.actor in NAMES else None) if args.wait_limit is None else {}
             if args.wait_limit is None:                   # an entry printed without it keeps the short one
                 args.wait_limit = LONG_WAIT if entry is not None and args.command == "config" else SHORT_WAIT
-            if not (0 < args.max_usd < 1000 and 0 <= args.wait_limit <= 3600):
+            if not ((args.max_usd is None or 0 < args.max_usd < 1000) and 0 <= args.wait_limit <= 3600):
                 raise Rejected("invalid_limits")
             winproc.install()                         # started by a desktop app: no console window per command
             jobs = Jobs(args.state, args.room, args.actor, args.jobs, checks=dict(args.check), max_usd=args.max_usd,
@@ -380,7 +381,7 @@ def main():
             argv = ["-I", "-S", "-B", str(Path(__file__).resolve()), "serve", "--state", str(args.state.resolve()),
                     "--room", args.room, "--actor", args.actor] + (["--write"] if args.write else [])
             if args.jobs:
-                argv += ["--jobs", args.jobs, "--max-usd", str(args.max_usd), "--wait-limit", str(args.wait_limit),
+                argv += ["--jobs", args.jobs, *([] if args.max_usd is None else ["--max-usd", str(args.max_usd)]), "--wait-limit", str(args.wait_limit),
                          *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
                          *(["--rules-ok"] if args.rules_ok else [])]
             entry = {"command": sys.executable, "args": argv} | (args.jobs and entry or {})

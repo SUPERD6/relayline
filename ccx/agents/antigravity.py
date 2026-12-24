@@ -56,7 +56,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..cliparts import ASK_TIMEOUT, Invocation, Outcome, _json_from_text, classify, converse, usage_dict
+from ..cliparts import ASK_TIMEOUT, Invocation, Outcome, _json_from_text, classify, login_refused, converse, usage_dict
 from ..osproc import which
 from . import acp
 from . import bin_argv
@@ -177,6 +177,8 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
         if "authentication required" in said:   # the headless page's wording; no classify() hint matches it
             out.kind = "auth"
         out.auth_problem = out.kind == "auth"
+        if login_refused(error) or not stdout.strip() and any(map(login_refused, stderr.splitlines())):
+            out.logged_out()
     return out
 
 

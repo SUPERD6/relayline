@@ -30,7 +30,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `--jobs read` | 还能开不改文件的活 |
 | `--jobs write` | 还能开改文件的活 |
 | `--check 名字=命令` | 派活时可以点名的验收命令，可写多次。AI 只能选名字 |
-| `--max-usd 2` | 一件活最多花多少；用 `after` 接着做的都算在这一件里，不管换成哪家 |
+| `--max-usd 2` | 一件活最多花多少（按官方 API 价折算；不写就用 `[run] max_usd`，和别的派法同一个数，那里是 0 时按 2 算）；用 `after` 接着做的都算在这一件里，不管换成哪家 |
 | `--wait-limit 600` | 一次 `ccx_show` 最多等几秒。每问一次，派活的 AI 都要把自己的整段对话重读一遍，所以少问几次、每次等久一点更省；活做完了、断了或中途要你拍板，马上就返回（本来就在等你拍板的，最多看 50 秒，看你是不是刚处理完）。客户端自己也有工具超时，所以 `config` 只给叫 `claude`、`codex`、`antigravity` 的成员写 600（后两家需要的超时设置一起写进条目），别的名字写 50；你自己给了数字就用你的，也不另加设置。Claude Code 30 分钟没有回应才断，主对话里超过两分钟的调用会自己转到后台（[官方文档](https://code.claude.com/docs/en/mcp)）；Codex 默认 60 秒，用 `tool_timeout_sec` 改（[官方文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)）；Antigravity 默认 180 秒，用 `timeoutSeconds` 改（[官方文档](https://antigravity.google/docs/mcp)）。都是 2026-12-23 查的，长时间的等还没用真程序试过。客户端中途取消了等待，活照样做，这条连接接下来十分钟每次最多等 50 秒；前一次同样的问话还在等时，新的一次也最多等 50 秒。以前打印的条目还是 50 |
 | `--rules-ok` | 只有你能加，意思见下面 |
 
@@ -85,8 +85,8 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 这句话是从记录里拼出来的，不问任何 AI；AI 的输出里看不出最近做了什么时，就不写后半句。`usd_so_far` 是已经结束的步骤花了多少（ccx 估算），`usd_cap` 是花费上限。
 一步要结束了才知道花了多少，所以第一步还在做时没有 `usd_so_far`。
 `steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
-换了一家 AI 接着做时，`moved` 写从谁换到谁；没人能接手时，`not_moved` 写为什么。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
-接着别的活做的，`usd` 是这一段花的，`usd_whole_job` 是整件活花的；上限按整件活算。用完以后 `after` 不再开工，要不要加由你定（把那家配置里的 `--max-usd` 写高）。
+换了一家 AI 接着做时，`moved` 写从谁换到谁（换过不止一次时，按先后写经过的每一家和各自为什么停）；没人能接手时，`not_moved` 写为什么；`needs_login` 写哪家看起来没登录、怎么登。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
+接着别的活做的，`usd` 是这一段花的，`usd_whole_job` 是整件活花的；上限按整件活算。用完以后 `after` 不再开工，要不要加由你定（把那家配置里的 `--max-usd` 写高；配置里没写的，调高 `[run] max_usd`）。
 `before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。
 
 想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活

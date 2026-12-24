@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify,
+from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused,
                         converse, decode_output, match_hint, usage_dict)
 from . import bin_argv, cli_version, codex_log
 from .base import Adapter, ends_with
@@ -276,13 +276,15 @@ def launch_kw(mcp: bool | None, cfg: dict, extra: dict, switches: dict, record: 
     rung), and the person's MCP servers off ([codex_subagent] mcp = false and no --mcp, the run has not gone on with
     them: record's mcp_retry). The servers are named from the CODEX_HOME ccx sees, so only when the child reads that
     same one (no provider env table of its own, no home of its own without CODEX_HOME): else an override names a
-    server the child's config lacks and Codex does not start."""
+    server the child's config lacks and Codex does not start. With them on after a sub-agent asked: mcp_retry `started`."""
     kw = {} if switches["codex_memories"] else {"memories": False}
     same_home = not extra.get("CODEX_HOME") and (
         bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
     if same_home and "mcp_retry" not in record and not (
             mcp if mcp is not None else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
         kw["mcp"] = False
+    elif same_home and "mcp_retry" in record:
+        record["mcp_retry"]["started"] = True
     return kw
 
 
@@ -402,6 +404,8 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
                     out.retry_after = parse_reset_time(msg)
                     if out.retry_after:
                         break
+    if errors and login_refused(errors[-1]) and (rc != 0 or not text):      # else it answered after that error
+        out.logged_out()
     return out
 
 

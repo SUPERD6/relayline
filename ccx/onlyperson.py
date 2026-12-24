@@ -49,6 +49,9 @@ def _yes(*flags):
     return lambda a: any(getattr(a, x, None) for x in flags) and "yes"
 
 
+_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok")
+
+
 # command, subcommand (None: it has none) -> (what it would do: one of WORDS or "yes", or None when these arguments do
 # nothing of the kind; is it one that the person is told of when a leading AI does it, and that is refused also when it is
 # unclear who types). tests/test_onlyperson.py names every other command.
@@ -57,6 +60,10 @@ TABLE = {
     ("autonomy", "set"): (lambda a: "write", True),
     ("q", "accept"): (lambda a: not a.dry_run and "merge", lambda a: a.into_protected),
     ("q", "budget"): (lambda a: not a.lower_only and "cap", lambda a: _raises(a)),
+    # the piece keeps the amount; both at once: `through` looks at the yes first
+    **{("q", x): (lambda a: "cap" if a.max_usd is not None else _said_yes(a), lambda a: a.max_usd is not None and _lifts(a))
+       for x in ("run", "resume")},
+    ("resume", None): (lambda a: a.run_id.startswith("w-") and a.max_usd is not None and "cap", True),     # a pipeline: the same
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
@@ -69,7 +76,7 @@ TABLE = {
     ("archive", None): (lambda a: a.apply and "delete", False),
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
-    **{x: (_yes("approved", "autonomy", "proposal", "rules_ok"), False) for x in (("run", None), ("q", "run"), ("q", "resume"))},
+    ("run", None): (_said_yes, False),
     ("q", "add"): (_yes("check"), False),                   # a check typed there runs as given, one from a plan does not
     ("q", "done"): (lambda a: "yes", False),
     ("q", "decide"): (lambda a: "yes", False),
@@ -87,6 +94,29 @@ def _raises(a) -> bool:
     except (OSError, ValueError):
         return True                                         # what is there cannot be read: rather say it once too often
     return now is not None and not a.usd <= now
+
+
+def _lifts(a) -> bool:
+    """Is the cap typed here (0: none) above the one that a piece it may start has now?"""
+    from . import queue, queuerules
+    from .config import load_config, paths
+    try:
+        items = queue.load(queuerules.root_of(a))["items"]
+        one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
+        usual = (load_config(paths()).get("run") or {}).get("max_usd")
+        have = [usual if it.get("max_usd") is None else it["max_usd"]
+                for it in ([one] if one else [x for x in items.values() if x["status"] not in queue.TERMINAL])]
+        return any(cap and not 0 < a.max_usd <= cap for cap in have)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return True                                         # as above
+
+
+def raised_cap(p, line: str) -> None:
+    """A job goes on with a higher cap than it had (jobcost.take_over): told as the commands above are. A sub-agent never
+    gets there, it can start no work."""
+    from .lead import lead_identity
+    if (who := lead_identity()) != "user":
+        _note(p, {"what": "cap", "short": line}, who, True)
 
 
 def asked(a) -> tuple[str, bool] | None:
@@ -112,17 +142,19 @@ def through(a, argv: list[str], run) -> int:
         if os.environ.get("CCX_DEPTH"):
             raise
         p = None
-    if what == "yes":
+    if what == "yes" or a.cmd == "q" and _said_yes(a):
         if why := nested.inside_job(p, sure=True) if p else None:
             print(json.dumps({"ok": False, "refused": "only the person", "why": "only the person, or the AI that leads "
                               f"for them, may say yes to work or judge it, and {why}", "next": "do not try another way: "
                               "say in your result what they should decide, and why"}, ensure_ascii=False, indent=2))
             return 2
-        return run(a)
+        if what == "yes":
+            return run(a)
     row = _request(a, argv, what)
     why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
-    if why and not (unclear and (not tell or a_person())):
+    again = "CCX_QUEUE_BG" in os.environ                    # the detached half of `q run --bg`: the first one came through here
+    if why and not (unclear and (again or not tell or a_person())):
         kept = _keep(p, row, why)
         print(json.dumps({
             "ok": False, "refused": "only the person", "why": f"only the person may {WORDS[what]}, and {why}",
@@ -138,7 +170,7 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and (who := lead_identity()) != "user":
+        if tell and not again and (who := lead_identity()) != "user":
             with contextlib.suppress(OSError, ValueError):
                 p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
             if p:
