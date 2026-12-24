@@ -29,7 +29,7 @@ those, and what waits there for an answer or a yes keeps waiting); reviews and o
 provider (`--to deepseek` and the like); a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
 
 You see it in three places: the receipt of the stopped run says when it goes on, or why it will not (`go_on`); the receipt of the
-run that went on says when that was, why, and for the how manieth time in this job (`went_on`), and so does the page's list of what waits for you.
+run that went on says when that was, why, and how many times this job has done so (`went_on`), and so does the page's list of what waits for you.
 
 ## What it leaves on your computer
 
@@ -51,4 +51,6 @@ can still send it to sleep, and nothing is changed in the system's settings.
 - A computer that is switched off is not switched on, and after a restart nothing goes on before you sign in.
 - A window closed on a run, followed by a power cut before the next ccx command, looks like a run the power cut ended.
 
-Evidence: **engineering check**, with fake AI tools. E2E_EN
+Evidence: **engineering check**, with fake AI tools. With the real Task Scheduler of GitHub's Windows Server and a fake Claude Code
+(2026-12-24, one run): the entry was registered, started ccx 62 seconds later, the work went on and ended, and nothing was left; registering takes
+about 0.08 s, `run.go_on false` 0.15 s. **Unknown:** waking a sleeping computer, going on after a real restart or power cut, a real tool's limit.
