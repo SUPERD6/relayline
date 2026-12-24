@@ -39,7 +39,7 @@ Existing settings and denies are preserved. Inline settings are required when
 enabled; uninspectable settings and permission bypass are refused before launch.
 User configuration files are not edited. Read rules also cover recognized file
 commands, but arbitrary Python/Node programs, recursive searches from a parent,
-`cd ~ && cat .claude/.credentials.json`, path aliases and MCP can bypass tool rules.
+`cd ~ && cat .claude/.credentials.json`, path aliases and MCP can bypass tool rules (ccx's own search for provider read runs keeps the named files out).
 On Windows, Bash rules include drive-letter/backslash, Git Bash `/c/...` and
 `//c/...` forms, plus lowercase and uppercase whole-path spellings. Bash wildcard
 rules are **case sensitive**; arbitrary mixed-case spellings remain a bypass. Read

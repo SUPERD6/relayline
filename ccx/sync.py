@@ -7,7 +7,7 @@
                       (re-rendered on `ccx mem compact` / `ccx sync`)
   hooks  : SessionStart in both tools runs `ccx mem delta --as <tool>`
            (prints only the other side's new entries; usually nothing)
-  plugin : where the relayline plugin is enabled it brings the bundled skills (and in Claude
+  plugin : where the relayo plugin is enabled it brings the bundled skills (and in Claude
            Code the hooks); sync then leaves those to it and drops its own earlier copies
   mcp    : <hub>/mcp/servers.json is the one registry; registered into each
            tool through its own CLI (`claude mcp add-json`, `codex mcp add`),
@@ -173,7 +173,7 @@ def claude_memory_block(p: Paths) -> str:
     other = "、".join(short_name(n) for n in names) or "其他工具"
     return (f"## 共享记忆与协作（ccx）\n@{p.memory_index.as_posix()}\n"
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
-            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by claude`\n"
+            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"用自己的话写一句\" --by claude`\n"
             + _delegate_line(names) + shared_line()
             + ("\n" + slim if slim else ""))
 
@@ -199,7 +199,7 @@ def lead_memory_block(p: Paths, agent: str) -> str:
     return ("## 共享记忆与协作（ccx，自动生成，勿手改；原件 "
             f"{p.memory_index.as_posix()}）\n"
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
-            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by {agent}`\n"
+            f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"用自己的话写一句\" --by {agent}`\n"
             + delegate + shared_line() + now
             + ("\n" + slim if slim else "") + "\n\n" + _defang_block_markers(snap.strip(), "memory"))
 
@@ -312,75 +312,123 @@ def _is_turn_hook(cmd: str) -> bool:
     return "ccx" in cmd and ("lead --hint" in cmd or " turn --as" in cmd)
 
 
-PLUGIN = "relayline"       # the plugin this repo publishes as its own marketplace (.claude-plugin/)
+PLUGIN = "relayo"          # the plugin this repo publishes as its own marketplace (.claude-plugin/)
+OLD_PLUGIN = "relayline"   # its name before the rename (#1384): an install made under it is still found
+PLUGIN_NAMES = (PLUGIN, OLD_PLUGIN)
 
 
-def plugin_tools() -> set[str]:
-    """The tools where the relayline plugin is enabled ("claude", "codex"). There the plugin brings the four
-    skills (as relayline:<skill>), and in Claude Code also the SessionStart / UserPromptSubmit hooks, so `ccx sync`
-    leaves those to it: a hook in settings.json and the same one in a plugin both run (DECISIONS, 2026-10-25)."""
-    out = set()
+def _own_keys(keys_enabled) -> list[str]:
+    """Of (key, enabled) pairs like ("relayo@relayo", True): the enabled keys of this plugin, the current name first."""
+    on = [str(k) for k, v in keys_enabled if v]
+    return [k for n in PLUGIN_NAMES for k in on if k.startswith(n + "@")]
+
+
+def plugin_keys() -> dict[str, list[str]]:
+    """{tool: the `plugin@marketplace` keys this plugin is enabled under} for "claude" and "codex": one under PLUGIN, one
+    under OLD_PLUGIN for an install made before the rename (#1384), or both when the new one was added beside the old one
+    (every hook then runs twice). A tool without it is left out. Nothing here raises."""
+    out: dict[str, list[str]] = {}
     try:
         data = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8") or "{}")
-        if any(str(k).startswith(PLUGIN + "@") and v for k, v in (data.get("enabledPlugins") or {}).items()):
-            out.add("claude")
+        if on := _own_keys((data.get("enabledPlugins") or {}).items()):
+            out["claude"] = on
     except (OSError, ValueError, AttributeError):
         pass
     try:
         conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-        if any(str(k).startswith(PLUGIN + "@") and (v or {}).get("enabled", True)
-               for k, v in (conf.get("plugins") or {}).items()):
-            out.add("codex")
+        if on := _own_keys((k, (v or {}).get("enabled", True)) for k, v in (conf.get("plugins") or {}).items()):
+            out["codex"] = on
     except (OSError, tomllib.TOMLDecodeError, AttributeError):
         pass
     return out
 
 
-REPO_ID = "superd6/relayline"      # what identifies this repository in a marketplace source (case-insensitive)
+def plugin_tools() -> set[str]:
+    """The tools where the relayo plugin is enabled ("claude", "codex"), under its current or its old name. There the
+    plugin brings the four skills (as relayo:<skill>), and in Claude Code also the SessionStart / UserPromptSubmit
+    hooks, so `ccx sync` leaves those to it: a hook in settings.json and the same one in a plugin both run
+    (DECISIONS, 2026-10-25)."""
+    return set(plugin_keys())
+
+
+# What identifies this repository in a marketplace source (case-insensitive). GitHub redirects the old name, so a
+# marketplace added as SUPERD6/relayline before the rename (#1384) is still this repository.
+REPO_IDS = ("superd6/relayo", "superd6/relayline")
 
 
 def _source_is_ours(texts: list) -> bool:
     """True when a marketplace source points at this repository, or when it cannot be told (no text to look at). A
-    marketplace that is merely *named* relayline but comes from a fork or a local path is someone else's (#686)."""
+    marketplace that is merely *named* relayo (or relayline) but comes from a fork or a local path is someone else's
+    (#686)."""
     texts = [str(t).lower().replace("\\", "/") for t in texts if t]
-    return not texts or any(REPO_ID in t for t in texts)
+    return not texts or any(r in t for r in REPO_IDS for t in texts)
+
+
+def _marketplaces() -> dict[str, dict]:
+    """{tool: {marketplace name: its record}} for the names this repository's marketplace has or had, as the tools keep
+    them (Claude Code's known_marketplaces.json, Codex's config.toml). Nothing here raises."""
+    out: dict[str, dict] = {"claude": {}, "codex": {}}
+    try:
+        known = json.loads((claude_home() / "plugins" / "known_marketplaces.json").read_text(encoding="utf-8"))
+        out["claude"] = {n: known[n] for n in PLUGIN_NAMES if isinstance(known.get(n), dict)}
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        known = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8")).get("marketplaces") or {}
+        out["codex"] = {n: known[n] for n in PLUGIN_NAMES if isinstance(known.get(n), dict)}
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        pass
+    return out
+
+
+def _source(record: dict) -> tuple[bool, str | None]:
+    """(whether a marketplace record points at this repository, the git ref it is pinned to). Claude Code keeps both under
+    `source`; Codex keeps the address in `source` and the ref beside it."""
+    src = record.get("source")
+    if isinstance(src, dict):
+        return _source_is_ours([src.get("repo"), src.get("url"), src.get("path")]), str(src.get("ref") or "") or None
+    return _source_is_ours([src]), str(record.get("ref") or "") or None
+
+
+def plugin_marketplaces(tool: str) -> dict[str, bool]:
+    """{marketplace name: whether it comes from this repository} for the names it has or had, as `tool` records them."""
+    return {n: _source(r)[0] for n, r in _marketplaces().get(tool, {}).items()}
 
 
 def plugin_pins() -> dict[str, dict]:
-    """What the relayline plugin is pinned to, per tool: {"claude": {"ref": "v0.8.2" | None, "version": "0.8.2" | None},
-    "codex": {"ref": ..., "version": None}}. `ref` is the git ref recorded on the relayline marketplace (None: it follows
-    the default branch). A tool is left out when its marketplace record is missing, unreadable, or does not come from
-    this repository. Codex only: `"missing": True` when the plugin is enabled in config.toml but the marketplace record
-    is gone (the middle of a `marketplace remove` that was not followed by the add; Claude Code's remove uninstalls the
-    plugin with it, so it has no such state; checked 2026-11-30). Read from Claude Code's known_marketplaces.json /
-    installed_plugins.json and Codex's config.toml; nothing here raises (#686)."""
+    """What the relayo plugin is pinned to, per tool: {"claude": {"ref": "v0.8.2" | None, "version": "0.8.2" | None,
+    "name": "relayo"}, "codex": {"ref": ..., "version": None, "name": ...}}. `name` is the marketplace looked at: the one
+    the enabled plugin came from, else PLUGIN, else OLD_PLUGIN (an install made before the rename, #1384). `ref` is the
+    git ref recorded on that marketplace (None: it follows the default branch). A tool is left out when its marketplace
+    record is missing, unreadable, or does not come from this repository. Codex only: `"missing": True` when the plugin
+    is enabled in config.toml but the marketplace record is gone (the middle of a `marketplace remove` that was not
+    followed by the add; Claude Code's remove uninstalls the plugin with it, so it has no such state; checked
+    2026-11-30). Nothing here raises (#686)."""
     out: dict[str, dict] = {}
-    try:
-        base = claude_home() / "plugins"
-        src = json.loads((base / "known_marketplaces.json").read_text(encoding="utf-8"))[PLUGIN].get("source") or {}
-        if _source_is_ours([src.get("repo"), src.get("url"), src.get("path")]):
-            ref = src.get("ref")
-            version = None
-            try:
-                inst = json.loads((base / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"][f"{PLUGIN}@{PLUGIN}"]
-                version = str((inst[0] if isinstance(inst, list) else inst).get("version") or "") or None
-            except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError):
-                pass
-            out["claude"] = {"ref": str(ref) if ref else None, "version": version}
-    except (OSError, ValueError, KeyError, AttributeError, TypeError):
-        pass
-    try:
-        conf = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-        mk = (conf.get("marketplaces") or {}).get(PLUGIN)
-        if mk is not None:
-            if _source_is_ours([mk.get("source")]):
-                ref = mk.get("ref")
-                out["codex"] = {"ref": str(ref) if ref else None, "version": None}
-        elif (conf.get("plugins") or {}).get(f"{PLUGIN}@{PLUGIN}", {}).get("enabled", False):
-            out["codex"] = {"ref": None, "version": None, "missing": True}
-    except (OSError, tomllib.TOMLDecodeError, AttributeError, TypeError):
-        pass
+    keys = plugin_keys()
+    for tool, known in _marketplaces().items():
+        used = [k.partition("@")[2] for k in keys.get(tool, [])]
+        for name in sorted(PLUGIN_NAMES, key=lambda n: used.index(n) if n in used else len(used)):
+            if (record := known.get(name)) is not None:
+                ours, ref = _source(record)
+                if ours:
+                    out[tool] = {"ref": ref, "name": name,
+                                 "version": _claude_plugin_version(name) if tool == "claude" else None}
+                    break
+            elif tool == "codex" and name in used:
+                out[tool] = {"ref": None, "version": None, "missing": True, "name": name}
+                break
     return out
+
+
+def _claude_plugin_version(marketplace: str) -> str | None:
+    """The installed version Claude Code records for this plugin from `marketplace`, under its current or its old name."""
+    try:
+        data = json.loads((claude_home() / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
+        inst = next(data[k] for n in PLUGIN_NAMES if (k := f"{n}@{marketplace}") in data)
+        return str((inst[0] if isinstance(inst, list) else inst).get("version") or "") or None
+    except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError, StopIteration):
+        return None
 
 
 CLAUDE_HOOKS = {"SessionStart": lambda c: "ccx" in c and "mem delta" in c, "UserPromptSubmit": _is_turn_hook}
@@ -479,10 +527,10 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
         # The bundled plugin owns the ordinary hooks, but not the opt-in relay hook.
         if changed := drop_claude_hooks(data, include_relay=False):
             text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-            plan.do(f"remove ccx {' and '.join(changed)} hook(s) from {sj}: the relayline plugin runs them",
+            plan.do(f"remove ccx {' and '.join(changed)} hook(s) from {sj}: the relayo plugin runs them",
                     lambda: _write(sj, text))
         else:
-            plan.actions.append("(skip) Claude hooks: the relayline plugin runs them")
+            plan.actions.append("(skip) Claude hooks: the relayo plugin runs them")
         data = None
     if data is not None:
         cmd = ccx_command("mem", "delta", "--as", "claude")
@@ -599,6 +647,21 @@ def _link(src: Path, dst: Path) -> None:
         os.symlink(src, dst, target_is_directory=True)
 
 
+def _own_dead_link(link: Path, name: str) -> bool:
+    """`link` points into the folder of an installed ccx package that is gone (removed, renamed, moved to another
+    environment). Only the folder a ccx package keeps its skills in counts, so nobody else's broken link does."""
+    return _is_link(link) and not link.exists() and _target(link).parts[-3:] == ("ccx", "_skills", name)
+
+
+def mend_hub_skills(p: Paths, plan: Plan) -> None:
+    """The links `ccx skills install` made in the hub, when the ccx package they pointed into is gone."""
+    for src in _skill_dirs(data_dir("skills")).values():
+        dst = p.skills / src.name
+        if _own_dead_link(dst, src.name):
+            plan.do(f"link skill {src.name} again: {dst} -> {src} (the ccx package it pointed into is gone)",
+                    lambda s=src, d=dst: (_unlink(d), _link(s, d)))
+
+
 def _skill_dirs(root: Path) -> dict[str, Path]:
     out = {}
     if not root.is_dir():
@@ -636,9 +699,9 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                 continue
             dst = tdir / name
             if tool in plugged and name in bundled:
-                # the relayline plugin brings it as relayline:<name>; a second copy would trigger twice
-                if _is_link(dst) and _norm(dst.resolve()) == _norm(src.resolve()):
-                    plan.do(f"remove skill link {dst}: the relayline plugin brings {name}",
+                # the relayo plugin brings it as relayo:<name>; a second copy would trigger twice
+                if _own_dead_link(dst, name) or (_is_link(dst) and _norm(dst.resolve()) == _norm(src.resolve())):
+                    plan.do(f"remove skill link {dst}: the relayo plugin brings {name}",
                             lambda d=dst: _unlink(d))
                 continue
             if dst.exists() or _is_link(dst):
@@ -649,6 +712,10 @@ def sync_skills(p: Paths, plan: Plan) -> None:
                     pass
                 if not _is_link(dst):
                     continue  # a real, different skill with the same name: never overwrite
+                if _own_dead_link(dst, name):
+                    plan.do(f"link skill {name} again: {dst} -> {src} (the ccx package it pointed into is gone)",
+                            lambda s=src, d=dst: (_unlink(d), _link(s, d)))
+                    continue
                 plan.warnings.append(f"{dst} links elsewhere; left unchanged")
                 continue
             plan.do(f"link skill {name}: {dst} -> {src}", lambda s=src, d=dst: _link(s, d))
@@ -776,6 +843,8 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
     if apply:
         p.state.mkdir(parents=True, exist_ok=True)
     external = bool(p.layout.get("external_sync"))
+    if "skills" in parts:
+        mend_hub_skills(p, plan)
     if external and ("skills" in parts or "mcp" in parts):
         run_external_sync(p, plan)          # it owns skill links + MCP registration; don't duplicate
         parts = [x for x in parts if x not in ("skills", "mcp")]

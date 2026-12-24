@@ -25,15 +25,15 @@ If it is older or missing: install a newer one from [python.org](https://www.pyt
 **1. Install the program.**
 
 ```bash
-pipx install relayline
+pipx install relayo
 ccx --version
 ```
 
 You should see `ccx` and a number.
-If `pipx` is not found: `uv tool install relayline` does the same, or [a virtual environment](#install).
+If `pipx` is not found: `uv tool install relayo` does the same, or [a virtual environment](#install).
 If `ccx` is not found: run `pipx ensurepath` and open a new terminal.
 Step 7 and the first part of `ccx demo` need a version later than 0.8.2. Until it is out, get them with
-`pipx install --force git+https://github.com/SUPERD6/relayline` (with uv: `uv tool install --force git+https://github.com/SUPERD6/relayline`; with pip: `python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayline`, in a virtual environment with the `python` of that environment). It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
+`pipx install --force git+https://github.com/SUPERD6/relayo` (with uv: `uv tool install --force git+https://github.com/SUPERD6/relayo`; with pip: `python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayo`, in a virtual environment with the `python` of that environment). It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
 
 **2. Look what this machine needs.** In a terminal the command asks one question. Yes means steps 3 to 6 are done for you at once. One part of that you may not
 want: MCP servers you have in Codex are added to Claude Code too, for all your projects (step 4 has the details). If you would rather see every change first,
@@ -126,12 +126,12 @@ little quota of the AI that does it.
 ```bash
 ccx uninstall
 ccx uninstall --apply
-pipx uninstall relayline
+pipx uninstall relayo
 ```
 
 The first line shows what would be removed, the second removes it from the settings of your AI tools, the MCP connections of
 all projects included. If it says `WARN` and that a server is still in a file, run it again before the third line; if that does not help, close the tool and
-delete the entry of that name in that file by hand. (Installed with uv: `uv tool uninstall relayline` in place of the third line; with pip: `python -m pip uninstall relayline`; in a virtual environment: delete its folder.)
+delete the entry of that name in that file by hand. (Installed with uv: `uv tool uninstall relayo` in place of the third line; with pip: `python -m pip uninstall relayo`; in a virtual environment: delete its folder.)
 A `note:` names an entry of a project folder that is not there now. If that folder comes back, run the second line again before the third.
 What stays: your own data in `~/.ccx-hub`, the setting `~/.ccx/config.toml`, the `.ccx-backup-` copies, files that ccx had to create, now empty, and MCP servers of
 yours that step 5 gave to the other tool (`claude mcp remove -s user NAME` takes one out). Delete them yourself when you don't want them.
@@ -143,7 +143,7 @@ extractor. Keep the original trusted ZIP and the partial copy. Extract the ZIP a
 folder near the drive root. Allow room for the folder name inside the ZIP. No system settings need to change.
 
 Open PowerShell in the extracted folder containing `ccx.py`. This read-only check looks for the entry point,
-the package and a deep file that was missing in [#1444](https://github.com/SUPERD6/relayline/issues/1444).
+the package and a deep file that was missing in [#1444](https://github.com/SUPERD6/relayo/issues/1444).
 
 ```powershell
 $files = @(
@@ -190,7 +190,7 @@ the fake CLIs or the workflow itself; minutes per step land in the job summary. 
 reason is shown as "Known issue" with its issue number, not skipped.
 
 It does **not** prove real `claude`/`codex` logins, quota or model behaviour, plugin installation from GitHub, or
-anything on Windows (the tests job covers Windows); the human walkthrough stays [#555](https://github.com/SUPERD6/relayline/issues/555).
+anything on Windows (the tests job covers Windows); the human walkthrough stays [#555](https://github.com/SUPERD6/relayo/issues/555).
 It adds to, and does not replace, `scripts/walkthrough.py` above.
 
 ## Install
@@ -203,12 +203,12 @@ It adds to, and does not replace, `scripts/walkthrough.py` above.
 **Without a clone** (the skills and config ship inside the package):
 
 ```bash
-pipx install relayline
+pipx install relayo
 ccx setup        # guided: one question (recommended settings); --advanced asks every step
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
 ```
 
-To use the latest code that has not been released yet: `pipx install git+https://github.com/SUPERD6/relayline`.
+To use the latest code that has not been released yet: `pipx install git+https://github.com/SUPERD6/relayo`.
 
 The last line is your first delegation (the same one README and `ccx setup` suggest). Run it from a project folder containing `README.md` (a git repository for the README's `--check` version); in an empty folder it has nothing to read. Step by step instead of
 `ccx setup`: `ccx init --hub <your hub path>`, `ccx sync`, `ccx sync --apply`, `ccx doctor`. The hub is one folder
@@ -219,33 +219,65 @@ are). The same goes for a `--snapshot` / `--external-sync` that would replace a 
 No pipx? A virtual environment of its own does the same:
 
 ```bash
-python3 -m venv ~/.relayline
-~/.relayline/bin/python -m pip install relayline
+python3 -m venv ~/.relayo
+~/.relayo/bin/python -m pip install relayo
 ```
 
 ```powershell
-python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scripts\python.exe" -m pip install relayline
+python -m venv "$env:USERPROFILE\.relayo"; & "$env:USERPROFILE\.relayo\Scripts\python.exe" -m pip install relayo
 ```
 
 Then run `ccx` from that environment's `bin` (Windows: `Scripts`) folder, or link just `ccx` into a folder on your
 PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 
-**From the plugin marketplace** (the repository is its own marketplace, `relayline`):
+**From the plugin marketplace** (the repository is its own marketplace, `relayo`):
 
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.2     # Claude Code 2.1.275+, one step
-# older Claude Code: claude plugin marketplace add SUPERD6/relayline#v0.8.2
-# then: claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline@v0.8.2   # Codex 0.164
-codex plugin add relayline@relayline
+claude plugin install relayo --marketplace SUPERD6/relayo#v0.8.2     # Claude Code 2.1.275+, one step
+# older Claude Code: claude plugin marketplace add SUPERD6/relayo#v0.8.2
+# then: claude plugin install relayo@relayo
+codex plugin marketplace add SUPERD6/relayo@v0.8.2   # Codex 0.164
+codex plugin add relayo@relayo
 ```
 
 `#v0.8.2` / `@v0.8.2` fixes the marketplace to the git tag of that release, so the plugin stays on the code you
-installed instead of following the default branch ([#686](https://github.com/SUPERD6/relayline/issues/686)); use the
+installed instead of following the default branch ([#686](https://github.com/SUPERD6/relayo/issues/686)); use the
 tag of the version you want. Drop it to follow the default branch (unreleased commits included).
 `ccx setup --advanced` fills in the tag of the installed ccx by itself.
 
-**Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayline/issues/543))**, both installs run for real from
+**Installed it as relayline?** The project was called `relayline` before the rename
+([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
+stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below. When
+you do move, move ccx first, then the plugin: a ccx up to 0.8.2 does not know the plugin under its new name and adds its own
+hooks next to the plugin's.
+
+- **ccx installed with pipx, in this order:** `pipx uninstall relayline`, `pipx install --force relayo`,
+  `ccx sync --apply`, then trust the hook again in Codex (`/hooks`). The last two are needed: the hooks and skill links ccx
+  wrote point into the old package's folder, which pipx deletes. `--force` is for the case that `relayo` is already there:
+  the `ccx` command goes with `relayline`, and a plain install would not bring it back. What you pasted yourself from
+  `ccx doctor --codex-rule` or `mcp_handoff.py config` ([MCP jobs](mcp-jobs.md)) names that folder too: print it again.
+- **ccx installed with pip** (a virtual environment such as `~/.relayline` too), with that environment's Python:
+  `python -m pip uninstall relayline`, then `python -m pip install relayo`; the environment stays where it is, whatever its
+  name, so the hooks go on working. Both packages hold the same files, so uninstalling `relayline` after installing
+  `relayo` takes `ccx` away with it. If that happened: `python -m pip uninstall relayline relayo`, then
+  `python -m pip install relayo`.
+- **ccx from a clone** goes on working after `git pull`, whatever name it was installed under; leave the clone's folder where
+  it is, the hooks and skill links point into it. To have pipx show the new name: run the install script again, then
+  `pipx uninstall relayline`, then `ccx sync --apply`.
+- **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
+  entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
+  `claude plugin marketplace remove relayline` (this uninstalls the plugin and deletes its saved options and data), then
+  the install command above.
+- **The plugin in Codex** goes on working, but not pinned it no longer updates: Codex refuses a marketplace whose name
+  changed. To move it: `codex plugin remove relayline@relayline`, `codex plugin marketplace remove relayline`, then the two
+  commands above.
+
+What was run: Claude Code 2.1.358 and codex-cli 0.180.0, not logged in, Linux, isolated home, a local git repository in
+GitHub's place, pip 26.3, pipx 1.22.0, 2026-12-24. Not run: Windows, macOS, a logged-in session.
+
+The records below are from before the rename, so their commands say `relayline`.
+
+**Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayo/issues/543))**, both installs run for real from
 GitHub, in an isolated home (temporary `HOME`/`USERPROFILE`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`; no login, no
 credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164.0, Windows 11:
 
@@ -256,7 +288,7 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 | `codex plugin add relayline@relayline` | Works: `installed, enabled`, version 0.8.0, the five skills are in Codex's plugin cache. |
 | Codex or Claude Code then *using* the skills in a session | Needs login, not run. |
 
-- **Pinning a tag, checked 2026-11-30 ([#686](https://github.com/SUPERD6/relayline/issues/686))**, run for real from
+- **Pinning a tag, checked 2026-11-30 ([#686](https://github.com/SUPERD6/relayo/issues/686))**, run for real from
   GitHub in an isolated home, Claude Code 2.1.316 and codex-cli 0.172.0 (the Codex flags were also read in `--help`;
   the Claude Code forms are in its docs, "Plugin commands reference"):
   - `claude plugin install relayline --marketplace "SUPERD6/relayline#v0.8.2" --json` works: `known_marketplaces.json`
@@ -310,7 +342,7 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
       marketplace is pinned to another tag, and an optional "pin it" note when it follows the default branch;
       `ccx doctor`'s `plugin version` warning gives the same remove + add commands for a pinned plugin (and keeps
       `plugin update` for an unpinned one). ccx removes nothing for you.
-- **Can `ccx setup` install the plugin for you?** Yes, as an optional step of `ccx setup --advanced` ([#592](https://github.com/SUPERD6/relayline/issues/592)):
+- **Can `ccx setup` install the plugin for you?** Yes, as an optional step of `ccx setup --advanced` ([#592](https://github.com/SUPERD6/relayo/issues/592)):
   where `claude` / `codex` is on PATH and the plugin is not enabled yet, it shows the commands above and runs them
   only after a yes (default no; it downloads from GitHub, needs no login). The one-question default path and `--yes`
   never do it, and without a terminal `ccx setup` only lists the commands. If a command fails, setup prints the
@@ -336,8 +368,8 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
   ends as an environment problem (`kind: env`): it does not move up to another model or agent.
 - Codex prints a harmless warning about PATH aliases when `CODEX_HOME` is under the system temporary folder.
 
-- **Claude Code** gets the five skills (as `relayline:agent-delegate`, `relayline:task-routing`, `relayline:task-split`,
-  `relayline:task-checkpoint`, `relayline:project-manager`) and ccx's two hooks: the start-of-session shared-memory
+- **Claude Code** gets the five skills (as `relayo:agent-delegate`, `relayo:task-routing`, `relayo:task-split`,
+  `relayo:task-checkpoint`, `relayo:project-manager`) and ccx's two hooks: the start-of-session shared-memory
   delta and the per-turn board / shared-document line. The hooks run the copy of ccx inside the plugin (`bin/ccx`, through `sh`; on Windows that is
   the Git Bash Claude Code uses for hooks), so they need Python 3.11+ but no separate install. Before `ccx init` they
   print nothing.
@@ -346,19 +378,19 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 - **DeepSeek Harness (`dsh`)** has no plugin marketplace or skill install yet (its README, read 2026-10-25); `ccx sync`
   writes its lead instructions as before when `dsh` is on PATH. A `dsh` found only inside the installed desktop
   app is not connected by default; sync mentions it once as optional (put it on PATH, then `ccx sync` again).
-- **Still install ccx itself** (`pipx install relayline`, then `ccx init` or
+- **Still install ccx itself** (`pipx install relayo`, then `ccx init` or
   `ccx setup`) to delegate from a terminal or from Codex. `ccx doctor` says so when the plugin is enabled but ccx is
   not installed on its own.
 - **Two copies, two versions:** the plugin tracks the repository's default branch unless you added it pinned to a tag
   (the commands above; `ccx setup` pins it to its own version when that tag exists), while
-  `pipx install relayline` gives the PyPI release, so the two can differ. The hooks and Claude Code's Bash tool run the
+  `pipx install relayo` gives the PyPI release, so the two can differ. The hooks and Claude Code's Bash tool run the
   plugin's copy; your terminal and Codex run the pipx one; both write the same hub. `ccx doctor` shows a `plugin version`
   warning when they differ, from either side (run from the terminal it reads the plugin's copy; run from Claude Code's
   Bash tool, which is the plugin copy, it runs `ccx --version` on the standalone ccx found on PATH, and says so if
-  there is none): update both together (`pipx upgrade relayline` and `claude plugin update relayline`; the
+  there is none): update both together (`pipx upgrade relayo` and `claude plugin update relayo`; the
   `update` subcommand is listed by `claude plugin --help` in Claude Code 2.1.316). The check compares version numbers
   only: it cannot see unreleased commits on the default branch that keep the same number; a plugin pinned to
-  the tag does not have that gap ([#686](https://github.com/SUPERD6/relayline/issues/686), left over from [#661](https://github.com/SUPERD6/relayline/issues/661)).
+  the tag does not have that gap ([#686](https://github.com/SUPERD6/relayo/issues/686), left over from [#661](https://github.com/SUPERD6/relayo/issues/661)).
 - **No double wiring:** where the plugin is enabled, `ccx sync` leaves the Claude hooks and the five skills to it and
   takes out the copies it wrote earlier (`ccx:` hooks in `settings.json`, links in the tools' `skills/` folders);
   Codex's hook block stays. `ccx doctor` warns if a hook is still there twice.
@@ -366,8 +398,8 @@ credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164
 **From a clone** (to develop, or to let `git pull` upgrade the skills linked into your hub):
 
 ```powershell
-git clone https://github.com/SUPERD6/relayline
-cd relayline
+git clone https://github.com/SUPERD6/relayo
+cd relayo
 .\install.ps1 -Hub <your hub path>      # Windows; macOS/Linux (experimental, CI only): ./install.sh <hub path>
 ```
 
@@ -424,7 +456,7 @@ ccx stop --all                        # pause this hub and stop active delegatio
 ccx stop --lift                       # confirm in a terminal or pass --yes (person only)
                                       # (during the check or review it starts nothing more and ends when that step ends)
 ccx task status | resume <task>       # long tasks: one command continues the interrupted step (hands off on quota)
-ccx handoff --by claude --to codex "what's done / decided / next" [--next "task 5" ...]   # switch leads
+ccx handoff --by claude --to codex "what's done / decided / next" [--next "task 5" ...]   # switch leads; longer: --file FILE
 ccx lead                                     # what each turn of your lead conversations re-reads and costs
 ccx lead --breakdown | --cache | --suggest   # each re-read part / where the cache broke / a model for the lead itself
 ccx sum -- python -m pytest -q               # run a command, show the lead only what matters (tests: failures); full output in .ccx/sum/
@@ -545,7 +577,7 @@ ccx say --to codex --now "msg"   # message a live Codex desktop / interactive se
                                  # for agents); send pushes the text as is. In the Codex desktop app say --now is
                                  # experimental (not verified): use send to reach a desktop app window
 ccx say --to codex|claude|deepseek|all "msg"   # the board: open sessions in this project see it on their next turn
-ccx board [--thread T] / ccx reply <id> "msg"  # read what is new for you / answer one (docs/board.md)
+ccx board [--thread T] / ccx reply <id> "msg"  # read what is new for you / answer one (docs/board.md); longer: --file FILE, also on say
 ccx peek codex|claude|deepseek        # shared work context: what another tool's open session here has been doing
 ccx run --context auto|on|off ...     # attach the lead's recent work to a delegated task (auto: write tasks only)
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
@@ -573,7 +605,7 @@ ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file 
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
 ```
 
-**Storage & start-up context guardrails (`#1500`):** at session start, `pending_handoff` lists the newest handoff plus at most **5** older unseen one-liners (`HANDOFF_OLDER_MAX = 5`), omitting earlier ones with a count line while advancing the seen cursor (so those omitted files will not re-flood the next session start and become eligible for archival once beyond `--keep-handoffs`; archived/moved files remain readable in `.ccx/archives/`). `ccx project prune` is read-only **dry-run by default** (`--cwd` works either before or after `prune`); with `--apply`, it archives only already-seen handoffs beyond `--keep-handoffs` (default `50`, always keeping the newest baton and every unseen handoff) to `.ccx/archives/handoffs/`, archives `.ccx/reports/` files older than `--keep-reports-days` (default `30`) to `.ccx/archives/reports/`, keeps hub `runs/` report-only (`--keep-runs-days`, default `30`, never deletes ledger records), and removes only clean, merged, unlocked, inactive `ccx/*` (or detached) linked worktrees without `--force` (skipping symlinks/junctions, nested worktrees, active or starting runs, in-progress git operations, and non-`ccx/` user branches).
+**Storage & start-up context guardrails (`#1500`):** at session start, `pending_handoff` lists the newest handoff plus at most **5** older unseen one-liners (`HANDOFF_OLDER_MAX = 5`), omitting earlier ones with a count line while advancing the seen cursor, so those omitted files will not re-flood the next session start. They were only counted, not shown, so `prune` leaves them where they are (receipts excepted: what one says is also in the entry of the handoff it answers). `ccx project prune` is read-only **dry-run by default** (`--cwd` works either before or after `prune`); with `--apply`, it archives only already-seen handoffs beyond `--keep-handoffs` (default `50`, always keeping the newest baton, every unseen handoff, and those whose reader has not really got them: only counted at a start, asked for an acknowledgement (`--target-session`, or a wake notice to a tool that can show one, by `--wake` or `handoff.auto_wake`) and not answered, answered `blocked`, or never marked `read`; `kept` gives the reason, the `handoff_id` and who it waits for, and `kept_note` how to let one go; what starts before this version only counted is known only while `.ccx/handoff.receipts.json` still lists it as `delivered`) to `.ccx/archives/handoffs/`, archives `.ccx/reports/` files older than `--keep-reports-days` (default `30`) to `.ccx/archives/reports/`, keeps hub `runs/` report-only (`--keep-runs-days`, default `30`, never deletes ledger records), and removes only clean, merged, unlocked, inactive `ccx/*` (or detached) linked worktrees without `--force` (skipping symlinks/junctions, nested worktrees, active or starting runs, in-progress git operations, and non-`ccx/` user branches). A worktree that holds files git ignores (a `.env`, say) stays too, named under `ignored`, since removing it would delete the only copy; only what a tool makes again (`node_modules`, `__pycache__`, a virtual environment with nothing else in it, a tagged cache folder and the like) goes with it. The same for one with tracked files git was told not to look at (`assume-unchanged`, `skip-worktree`), named under `hidden`. Handoffs and reports that are in git are archived all the same, and listed under `tracked_by_git`, as `git status` then shows them as deleted.
 
 **Controlled handoff wake & receipt state (`#1499`):** `ccx handoff` tracks four distinct states in `.ccx/handoff.receipts.json` — `delivered`, `read`, `accepted`, and `blocked` (reading or session-start display moves state at most to `read`, never `accepted`, and never downgrades `accepted`/`blocked`). Directed wake is **off by default** (`ccx config set handoff.auto_wake true`, default `false`, never starts a background daemon); opt in with `--wake [--target-session ID]` or `handoff.auto_wake = true` to leave a project-scoped `UserPromptSubmit` hook notice for the target client/session (shown on that session's next turn, expires after 24 h per `ccx/wake.py`, and does not push into an idle window; omitting `--target-session` matches the first next turn of the target client in this project, while same-vendor handoffs require a distinct `--target-session` to avoid waking the sender; broadcast `--to any` and tools without hook support degrade visibly as pending). Passing `--handoff-id ID` makes identical redelivery idempotent and rejects conflicting sender/target/content/session reuse. Confirm with `ccx handoff --ack ID --by AGENT --state read|accepted|blocked [--step ...] [--reason ...] [--write-receipt]` and inspect with `ccx handoff --receipt-status [--handoff-id ID]`; receipts always record `transfer_lead: false`, never overwrite `.ccx/handoff.md`, never trigger wake loops, and cannot themselves be acknowledged.
 

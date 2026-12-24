@@ -1,8 +1,8 @@
 # 一句话分工去做
 
-[English](split-and-dispatch.md) · 中文 · [#1200](https://github.com/SUPERD6/relayline/issues/1200)
+[English](split-and-dispatch.md) · 中文 · [#1200](https://github.com/SUPERD6/relayo/issues/1200)
 
-装好 relayline 后，一句话就能让活分工去做，不用提 ccx，也不用记命令。Claude Code 或 Codex 里的助手会用自带的
+装好 relayo 后，一句话就能让活分工去做，不用提 ccx，也不用记命令。Claude Code 或 Codex 里的助手会用自带的
 `project-manager` 技能：把活拆成几块，定每块谁做，算出哪些能同时做，亮一张分工表，然后派出去、收回来、验收、汇报。
 
 ## 两种用法

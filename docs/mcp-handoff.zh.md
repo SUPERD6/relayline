@@ -1,6 +1,6 @@
 # 关掉主控台，换一个客户端接着答
 
-[English](mcp-handoff.md) · 中文 · 实验功能 · [#1442](https://github.com/SUPERD6/relayline/issues/1442)
+[English](mcp-handoff.md) · 中文 · 实验功能 · [#1442](https://github.com/SUPERD6/relayo/issues/1442)
 
 在一个 MCP 客户端留下一条问题，关掉它。另一端可以认领、回复。发起端重新连上后，仍能读到同一条记录。
 两端不需要同时在线，也不用把桌面软件一直开着。
@@ -22,7 +22,7 @@ python -I -S -B scripts/demo/mcp_handoff.py
 
 ## 试一次合并失败再修正
 
-上面的交接停在「已收到回复，等待验收」。这个[独立的离线样例](https://github.com/SUPERD6/relayline/issues/1479)
+上面的交接停在「已收到回复，等待验收」。这个[独立的离线样例](https://github.com/SUPERD6/relayo/issues/1479)
 演示 ccx 队列怎么验收两份改动。准备好命令行能找到的 Git 和 Python 3.11 或更新版本。
 把源码完整解压，在根目录运行 `python -I -S -B scripts/demo/joint_check.py`。
 Windows 也可双击 `scripts/demo/try-joint-check.cmd`。

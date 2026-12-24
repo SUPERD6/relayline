@@ -221,8 +221,8 @@ def test_a_node_without_zlib_zstd_is_no_decoder(need_node, tmp_path, monkeypatch
     pre.write_text("require('zlib').zstdDecompressSync=undefined;\n", encoding="ascii")
     f = write(tmp_path, raw_zstd(jl(1)))
     node = zstdlines._node()
-    run = lambda env: subprocess.run([*node[0], "-e", cs._DECODE_JS, str(f)], capture_output=True, timeout=60,
-                                     stdin=subprocess.DEVNULL, cwd=str(Path.home()), env=env).returncode
+    run = lambda env: subprocess.run([*node[0], "-e", cs._DECODE_JS], capture_output=True, timeout=60, cwd=str(Path.home()),
+                                     stdin=subprocess.DEVNULL, env={**env, "CCX_DSH_FILE": str(f)}).returncode
     assert run({**os.environ, **node[1]}) == 0            # the same script, the same file: fine with zstd
     monkeypatch.setenv("NODE_OPTIONS", f'--require "{pre.as_posix()}"')
     assert run({**os.environ, **node[1]}) == 3            # exit 3 because the function is gone, not a Node that did not start

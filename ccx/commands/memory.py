@@ -170,9 +170,9 @@ def _way_back(first: str, me: str | None) -> str:
     """How to hand the work to the tool that had it first, once that one can go on again (#1828): a tool that took over
     may have no ccx skill that says so."""
     return "" if me in (None, "any", first) else (
-        f"\n\n## To hand it back\nOnly when the person asks for the work to go back to {first}: finish the piece in hand, run "
-        f"`ccx handoff --by {me} --to {first} \"what is done; what is next; what not to do again\"` (on one line), and leave the rest "
-        f"to it. A new {first} conversation in this folder is shown it where ccx's start hook is on.")
+        f"\n\n## To hand it back\nOnly when the person asks for the work to go back to {first}: finish the piece in hand, write "
+        f"what is done, what is next and what not to do again to a file under .ccx/, run `ccx handoff --by {me} --to {first} --file FILE`, "
+        f"and leave the rest to it. A new {first} conversation in this folder is shown it where ccx's start hook is on.")
 
 
 def _missed(unread: list) -> str:

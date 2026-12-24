@@ -1,6 +1,6 @@
 # Hand off a question without keeping a desktop open
 
-English · [中文](mcp-handoff.zh.md) · Experimental · [#1442](https://github.com/SUPERD6/relayline/issues/1442)
+English · [中文](mcp-handoff.zh.md) · Experimental · [#1442](https://github.com/SUPERD6/relayo/issues/1442)
 
 Leave a question in one MCP client. Close it. Another local client can pick up the question and leave a reply.
 Reopen the first client to see the same ticket. Nobody needs to keep a terminal or desktop application running.
@@ -23,7 +23,7 @@ The sample uses a temporary directory. It does not run a coding agent or test th
 
 ## Try a failed joint check
 
-The handoff above ends with a reply waiting for review. This separate [offline example](https://github.com/SUPERD6/relayline/issues/1479)
+The handoff above ends with a reply waiting for review. This separate [offline example](https://github.com/SUPERD6/relayo/issues/1479)
 shows how the ccx queue handles two changes. It needs Git and Python 3.11+ on PATH.
 From the root of the extracted source, run `python -I -S -B scripts/demo/joint_check.py`.
 On Windows you can also double-click `scripts/demo/try-joint-check.cmd`.

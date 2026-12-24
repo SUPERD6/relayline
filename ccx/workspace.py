@@ -28,6 +28,7 @@ from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonic
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
+from .logfile import replace
 from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
                         _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed)   # (moved there, #1589)
 
@@ -257,6 +258,11 @@ PYTEST_BROKEN = {4: "pytest usage error (exit 4): a named file or option does no
 _TOKEN = re.compile(r"\"[^\"]*\"|'[^']*'|\S+")
 
 
+def _cmd_word(name: str) -> str:
+    """A file's name as one word of a cmd.exe line: in quotes unless it is plain (no name on Windows holds a `"`)."""
+    return name if re.fullmatch(r"[\w./:+@~-]+", name) else f'"{name}"'
+
+
 def _expand_globs(cmd: str, cwd: Path) -> str:
     """For cmd.exe, which knows neither globs nor single quotes, in one pass over the tokens: expand unquoted * / ?
     tokens relative to cwd the way a POSIX shell would (a token with no match stays as it is), and turn a
@@ -269,8 +275,16 @@ def _expand_globs(cmd: str, cwd: Path) -> str:
         if any(c in tok for c in "\"'") or not any(c in tok for c in "*?") or tok.startswith("-"):
             return tok
         hits = sorted(glob.glob(tok, root_dir=str(cwd)))
-        return " ".join(h.replace("\\", "/") for h in hits) if hits else tok
-    return "".join(t if t.isspace() else one(t) for t in _shell_words(cmd))
+        return " ".join(_cmd_word(h.replace("\\", "/")) for h in hits) if hits else tok
+    words, new = _shell_words(cmd), []
+    for t in words:
+        n = t if t.isspace() else one(t)
+        if n != t and t[0] != "'" and '"' in n and ("".join(new).count('"') % 2 or '^"' in cmd):
+            n = t                       # to cmd.exe a quote is open here (a `\"` before): one more would close it
+        new.append(n)
+    if "".join(new).count("%") > 1:     # cmd.exe fills `%name%` in within quotes too: a glob whose names hold one stays
+        new = [t if "%" in n and t[0] != "'" else n for t, n in zip(words, new)]
+    return "".join(new)
 
 
 _BOOL_WORDS = ("or", "and", "not")
@@ -412,9 +426,13 @@ def missing_test_paths(cmd: str, cwd: Path) -> list[dict]:
             known = sorted(q.relative_to(cwd).as_posix() for q in tests.rglob("*.py")) if tests.is_dir() else []
         want = path.replace("\\", "/")
         stem = want.removesuffix(".py") + "_"
+        # these two are written into the check in its place: only plain names
         prefix = [] if "::" in tok else [k for k in known if k.startswith(stem) and "/" not in k[len(stem):]]
+        sure = [k for k in known if _typo_of(want, k)]
+        if not all(re.fullmatch(r"[\w./+@~-]+", k) for k in prefix + sure):
+            prefix = sure = []                  # nor another one instead: the person says which
         out.append({"path": path, "close": difflib.get_close_matches(want, known, n=3, cutoff=0.5),
-                    "sure": [k for k in known if _typo_of(want, k)], "prefix": prefix})
+                    "sure": sure, "prefix": prefix})
     return out
 
 
@@ -1273,7 +1291,14 @@ def tree_state(cwd: Path) -> dict | None:
 
 def keep_snapshot(run_dir: Path, snap: dict) -> None:
     """Write the run's undo.json: the snapshot `ccx undo` goes by. Written only here."""
-    (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+    f = run_dir / "undo.json"
+    part = f.with_suffix(".tmp")
+    try:
+        part.write_text(json.dumps(snap), encoding="utf-8")
+        replace(part, f)                   # in one step: a full disk (#1876) leaves the one before it as it was
+    except OSError:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def mark_run_end(run_dir: Path, cwd: Path) -> None:

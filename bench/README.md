@@ -10,7 +10,7 @@ English · [中文](README.zh.md) · numbers we published: [docs/measured.md](..
 
 ## What this is
 
-relayline (the `ccx` command) lets Claude Code hand work to Codex (and the other way round) and keeps a receipt of
+relayo (the `ccx` command) lets Claude Code hand work to Codex (and the other way round) and keeps a receipt of
 each hand-off. This benchmark measures whether handing work off that way is as right and cheaper than letting the
 agent do it itself. Words used below: a **lead** is the Claude Code agent that gets the task; an **arm** is one way
 of working (the lead does it itself, or hands it off); a **unit** is one task × one arm × one round; a **tag** names
@@ -50,8 +50,8 @@ PATH). The `ccx` arm also needs [Codex CLI](https://github.com/openai/codex). Yo
 the evaluation runs it from this checkout.
 
 ```bash
-git clone https://github.com/SUPERD6/relayline.git
-cd relayline
+git clone https://github.com/SUPERD6/relayo.git
+cd relayo
 python -m venv .venv
 ```
 
@@ -227,7 +227,7 @@ freezegun, or has humanize / itsdangerous installed); the eval Codex home has sk
 
 ## Licence and what is copied
 
-This repository's tasks and everything in `bench/` are MIT, like the rest of relayline. The external tasks are only
+This repository's tasks and everything in `bench/` are MIT, like the rest of relayo. The external tasks are only
 pointers: repository URL, the full commit, the test file's path. Nothing of humanize (MIT) or itsdangerous
 (BSD-3-Clause) is copied here; r5.py fetches them from GitHub when you run, and their code and tests stay under their
 own licences. The hidden tests are public, as they always were in each commit's history: an agent that looks the

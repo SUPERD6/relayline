@@ -10,7 +10,7 @@
 | 页面 | 内容 |
 |---|---|
 | [install](install.zh.md) | 一步步安装（敲什么、应该看到什么）和拆掉、最初几条命令，以及从克隆出发、不需要任何凭据的走查 |
-| [faq](faq.zh.md) | 常见问题，以及 relayline 和名字相近的项目有什么不同 |
+| [faq](faq.zh.md) | 常见问题，以及 relayo 和名字相近的项目有什么不同 |
 | [advanced](advanced.zh.md) | 所有命令、选项和配置键集中一页，每项标明普通功能、实验性或已测 |
 | [features](features.zh.md) | ccx 做什么、怎么做，逐个功能讲，并写明各自的局限 |
 | [pipeline](pipeline.zh.md) | 一句话流水线（`ccx way --preset`，实验性）：配自己的阵容、先预览、停和续、花费上限、撤回 |

@@ -8,7 +8,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import __version__, cmdline, commands, hooktimeout
+from . import __version__, cmdline, commands, diskroom, hooktimeout
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -258,4 +258,12 @@ def main(argv: list[str] | None = None) -> int:
                            "let it write to the ccx hub and use the network: see `ccx doctor --codex-lead`, row "
                            "'Codex as lead (sandbox)'.")
         _out(out)
+        return 3
+    except OSError as e:
+        if not diskroom.is_full(e):
+            raise
+        from .commands.common import _out
+        # #1876. It may have done a part of its work: "run it again" is not ccx's to say here
+        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.DiskFull) else
+              f"a disk is full, and this command stopped there ({e}). Free some space; what it had finished before is kept"})
         return 3

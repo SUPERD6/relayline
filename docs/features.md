@@ -622,6 +622,21 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      already have recorded `stopped` for its child while descendants listed in `left_running.others` still run.
      The same checks apply to the active stage of `ccx stop w-<id>`.
 
+     On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
+     it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program
+     whose parent has already exited, and ccx waits up to 5 seconds until they are gone, so that nothing keeps the
+     folder's files open. That includes a background service it started and a delegation it began with `ccx run --bg`.
+     `ccx stop` on the parent closes that one's record as `stopped`; after any other stop the next
+     `ccx show <run_id> --wait` or session start closes it as `interrupted`, and `ccx resume` goes on with it. One that
+     was still preparing is closed only after 10 minutes, and until then `ccx stop` says `stop_unknown` (exit 2) for it;
+     one that had no record yet stays without one. A sub-agent that ends by itself leaves what it started running. If such a service still holds the sub-agent's output, though,
+     ccx waits for it until the time limit, as before, and then ends it. The job lets no process leave it: a program that
+     asks to break away (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5). Not covered: a run
+     whose own ccx has died (the job is gone with it, the process tree is still ended), a program another service starts
+     for the sub-agent, and one that left the process tree in the moment before the job held it. If the job cannot be made
+     or joined, or something in it is not gone after 5 seconds, `tree_job` in that attempt of the run record says why
+     (not after Ctrl-C, which leaves no such note).
+
      `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
      to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
      plain `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
@@ -1522,8 +1537,9 @@ DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, dee
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
 (default $1); a provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
-a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
-calibration and prices), the others need `--provider` / `--to` until they are calibrated.
+a quota fallback or as a reviewer on their own; automatic routing leaves them out
+as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
+and prices); the others need `--provider` / `--to` until they are calibrated.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
@@ -1564,7 +1580,7 @@ Pass/Fail labels apply only to items with preregistered gates; recommendations w
 | Focused fix-round re-review: `[review] fix_rereview = "focus"` | Full vs focused replay, 40 pairs, 2026-10-28 | **Fail** (replay gate not met): paired median saving 2.4 s, below the 10 s bar; rescues retained 9/10. Focus missed 24/33 recorded must-fix issues, full replay 21/33; one replay each, not distinguishable from noise. [Decision and method: 2026-10-28 row](DECISIONS.md) |
 | Lead model selection: `ccx2@auto` / `--lead-model auto`; `lead.model_by_task = true` | Per-task lead selection vs fixed models, r6a | **Unknown**: n=10 per arm, one round, all three right 9/10; total cost ccx2 $1.0126, ccx2@auto-medium $1.499, ccx2nc $0.9122. Auto cost about 48% more than ccx2, median wall 187.2 s. [Raw summary and paired comparisons](../bench/results/r5-dev-summary.json); the [data notes](../bench/README.md) draw no published conclusion for r6a, and no preregistered gate was located. The [2026-10-28 decision row](DECISIONS.md) and [CHANGELOG](../CHANGELOG.md) warn that difficulty from reference-change size is an oracle upper bound; only tasks with pre-estimated minutes count for enabling it. Distinct from normal `ccx route` selection. |
 | Warm lanes: `ccx batch --lanes N` / `[lanes] default` | 2/3 lanes vs ten parallel runs and one combined run, 2026-10-25 | **Default adoption not recommended** (report recommendation, no preregistered gate): 2 rounds per arm, all 10/10 right. Sub-agent cost about 40% below ten fresh runs, but 4–5× one combined run; wall 82–101 s vs parallel 28–43 s. Descriptive, one task type; not a formal preregistered Pass/Fail gate. [Report](research/2026-10-25-warm-lanes.md) |
-| Task-derived test review: `review.mode = "tests"` | Preregistered R2 (final round), replay of 29 pg3b receipts (15 wrong, 14 correct), pin `b7f9463`; figures here come from the post-hoc diagnostic report | **Fail**: confirmed catches 0/15; even counting 7 wrong Unknowns as catches gives 7/15 = 46.7%, below 50%. Correct cases: 5/14 Unknown. R1 **Unknown**: catches 0/15, 25/29 Unknown. [Diagnostic report](research/2026-11-05-p2-r2-diagnostics.md); [unchanged gate and R1 result (preregistration branch, Chinese only)](https://github.com/SUPERD6/relayline/blob/prereg/optimize-20261104/docs/research/prereg/2026-11-04-p2-r2.zh.md) |
+| Task-derived test review: `review.mode = "tests"` | Preregistered R2 (final round), replay of 29 pg3b receipts (15 wrong, 14 correct), pin `b7f9463`; figures here come from the post-hoc diagnostic report | **Fail**: confirmed catches 0/15; even counting 7 wrong Unknowns as catches gives 7/15 = 46.7%, below 50%. Correct cases: 5/14 Unknown. R1 **Unknown**: catches 0/15, 25/29 Unknown. [Diagnostic report](research/2026-11-05-p2-r2-diagnostics.md); [unchanged gate and R1 result (preregistration branch, Chinese only)](https://github.com/SUPERD6/relayo/blob/prereg/optimize-20261104/docs/research/prereg/2026-11-04-p2-r2.zh.md) |
 
 B3 has only 30 clean pairs per arm (nomem 29 valid), rather than the registered 50, and shares one baseline.
 B3 ratios of medians were lower (0.645, 0.565, 0.538), but paired statistics do not support reliable savings; see the [report, “The median and the pairs disagree”](research/2026-10-31-b3-lean-switches.md).
@@ -1802,7 +1818,7 @@ yourself or wait for the earliest known usable reset (Unknown if unavailable). E
 as requested; `--quota` readings override disk values. This ordering does not remove the existing quota
 shadow pricing in the cost model.
 Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `--to dsh`. Only the existing
-Claude/Codex candidates and already eligible configured providers can be picked automatically. Keyword routing
+Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
 A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
@@ -1838,7 +1854,8 @@ other agent with its own reason. The rules:
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
-  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` and
+  the agents in `[providers.*]` never take over (they are paid per token). A
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
@@ -2000,7 +2017,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into.
     The folder is looked up in every working tree of the repository the run is in and in their submodules: a relative
     `core.hooksPath` is another one in each (the one of your global config counts even where a repository has its own). A hook that one of these folders of the same repository had before the run,
-    word for word, does not count: `npm install` with husky in a new worktree stops nothing. husky's hooks only call the
+    word for word, does not count: `npm install` with husky in a new worktree stops nothing. It has to be the same file,
+    too, or the one in the same place of its own working tree: a link in place of a hook, or of a hooks folder, counts
+    although the text there is the same, and so does a link that leads elsewhere now. A folder that became one is named
+    `hooks`; for a folder among the project's own files, the hooks in it are named instead. A link both have, to what a new
+    working tree has not installed yet, does not. husky's hooks only call the
     scripts in `.husky/`, which each working tree has its own of: those are files of the project, so look at them in the
     diff (another working tree's: with `git status` there). Where the hooks are files of the
     project (`core.hooksPath = .githooks`), another version of one, by a change of branch in any of these working trees or in a new one, stops a run too. Installing hooks
@@ -2321,7 +2342,7 @@ models on held-out tasks. The role feature itself is checked offline with fake C
 | Role | Assignment | Evidence / source |
 |---|---|---|
 | lead | `claude:opus:medium` | Measured: coordinating this project; maintainer P0-16 brief, 2026-11-01 |
-| build | `codex:gpt-6.1-sol:auto` | Measured: T2/T3 work in [#230](https://github.com/SUPERD6/relayline/pull/230)–[#233](https://github.com/SUPERD6/relayline/pull/233); same brief |
+| build | `codex:gpt-6.1-sol:auto` | Measured: T2/T3 work in [#230](https://github.com/SUPERD6/relayo/pull/230)–[#233](https://github.com/SUPERD6/relayo/pull/233); same brief |
 | review | `other:auto:auto` | Measured: Claude's second-round review found real bugs; Codex found P1s in all four 11-01 assignments; same brief, observational reports |
 | test | `codex:gpt-6-luna:low` | Measured: T1 workflow; [published measurements](measured.md), same brief |
 | fix | `claude:fable:high` | **Unmeasured**: brief reports $10 input / $50 output per 1M tokens and 2× Claude quota; reserve for the final escalation rung; not independently verified here |

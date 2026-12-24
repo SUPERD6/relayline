@@ -82,3 +82,9 @@ def one_line(text, size: int) -> str:
 def spaced(s: str) -> str:
     """`s` with line breaks and other control characters as spaces."""
     return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in s)
+
+
+def file_name(name, most: int = 200) -> str:
+    """A file's name in the text of a brief: one line, without the backtick that would end a quotation, cut to `most`."""
+    s = spaced(str(name)).replace("`", "'")
+    return s if len(s) <= most else s[:most - 1] + "…"

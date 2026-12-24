@@ -18,8 +18,8 @@ CLI checked against that CLI. Please keep it that way.
 ## Set up
 
 ```bash
-git clone https://github.com/SUPERD6/relayline
-cd relayline
+git clone https://github.com/SUPERD6/relayo
+cd relayo
 python -m pip install -e . pytest
 python -m pytest -q tests            # must pass before every commit
 ```
@@ -73,7 +73,7 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
 - **One change note per PR**: add `changes/<PR number>.md` with the lines for the CHANGELOG instead of editing
   `CHANGELOG.md` (see [changes/README.md](changes/README.md)); they are folded in when releasing, so parallel PRs
   don't conflict. `docs/STATUS.md` is kept by the maintainers.
-- **Releasing**: push the `v<version>` tag first, then publish to PyPI. `ccx setup` pins the relayline plugin to that
+- **Releasing**: push the `v<version>` tag first, then publish to PyPI. `ccx setup` pins the relayo plugin to that
   tag; when the tag is missing it falls back to an unpinned install and says so.
 - **Check external facts**: a flag, event field or price you rely on must be confirmed with `--help` or official docs;
   note the version you checked (`TESTED_VERSIONS` in `ccx/runners.py`, the "External facts" section of [docs/measured.md](docs/measured.md)).

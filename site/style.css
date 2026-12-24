@@ -1,4 +1,4 @@
-/* relayline site — one stylesheet for every language; no external fonts or CDNs. */
+/* relayo site — one stylesheet for every language; no external fonts or CDNs. */
 :root{
   --bg:#f6f7f9;--panel:#ffffff;--ink:#1c2129;--muted:#5b6573;--line:#d8dce3;--soft:#eef1f5;
   --amber:#b4690e;--teal:#0f7c80;--violet:#6e4fc4;--ok:#1f7a3a;--term:#11161c;--termInk:#d9dee5;--termMuted:#8b95a3;--focus:#0f7c80;

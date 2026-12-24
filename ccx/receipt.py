@@ -129,7 +129,8 @@ def stop_note(record: dict) -> str:
 # review_failed: the same rule in the hint, `ccx ui`'s card (ui.py) and the agent-delegate skill (SKILL.md, README.zh.md)
 REVIEW_FAILED_HINT = ("an independent review still finds problems after one fix round (review.issues): decide "
                       "yourself: check each [must] item against the diff, fix the real ones yourself and drop the wrong "
-                      "ones, then give your verdict (`ccx verify {run_id} --ok 1|0`). Another round (`ccx resume {run_id} \"...\"`) costs a run: "
+                      "ones, then give your verdict (`ccx verify {run_id} --ok 1|0`). Another round "
+                      "(`ccx resume {run_id} --brief-file FILE`) costs a run: "
                       "only when the person asks for it")
 NO_CHANGES_NOTE = "ran on unchanged tree"
 
@@ -199,6 +200,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["brief_warnings"] = record["brief_warnings"]
     if record.get("fix_round_not_started"):
         out["fix_round_not_started"] = record["fix_round_not_started"]
+    if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
+        out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
+    if record.get("not_saved"):
+        out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
         if key in record:
             out[key] = record[key]
@@ -264,7 +269,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             why = record["check"].get("broken") or "the check tested nothing"
             out["needs_lead"] = "check_broken: " + why.split(";")[0]
             out["hint"] = (f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
-                           f"\"what to test\" --check \"...\"`")
+                           "--brief-file FILE --check \"...\"` (FILE: what to test)")
         if record["kind"] == "no_changes":
             st = r.get("status") or "done"
             out["hint"] = (f"the sub-agent said {st} but changed nothing (no edit, no new file, no commit) since the "
@@ -290,7 +295,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = (("the review held it against the task text and passed; " if reviewed_ok(record) else "") +
                            "hold the change against the task text yourself (each name, signature, return value, error "
                            "and case it states), or give it a check on tests that existed before the run: "
-                           f"`ccx resume {record['run_id']} \"...\" --check \"...\"`")
+                           f"`ccx resume {record['run_id']} --brief-file FILE --check \"...\"`")
         if record["kind"] == "model" and record.get("model_refusal"):
             out["hint"] = record["model_refusal"]
         if record["kind"] == "needs_write":
@@ -303,7 +308,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             if not record.get("git_held"):           # that one is said below, by gitconfig.note
                 out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
                                      "could not start a process here") + "; tell the person, and only after they "
-                                     f"fixed it `ccx resume {record['run_id']} --env-fixed`")
+                                     "fixed it " + (f"`ccx resume {record['run_id']} --env-fixed`" if not
+                                                    record.get("ephemeral") else "ask again"))
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
@@ -421,7 +427,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']}{env_ok} \"...\" {livecap.flag(m)} "
+                       f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
                        f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set

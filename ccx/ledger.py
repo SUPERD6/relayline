@@ -429,8 +429,10 @@ def _append_row(p: Paths, row: dict) -> None:
     try:
         side = _write_side(p, row)
     except OSError as e:
-        raise OSError(f"ccx: the ledger lock {why}, and the row could not be kept in {side_dir(p)} either "
-                      f"({type(e).__name__}: {e}); it is not recorded") from e
+        again = OSError(f"ccx: the ledger lock {why}, and the row could not be kept in {side_dir(p)} either "
+                        f"({type(e).__name__}: {e}); it is not recorded")
+        again.errno = e.errno
+        raise again from e
     if why == "was busy":
         _say(f"ccx: ledger lock was busy, row kept in {side}; the next ledger write merges it")
     else:
@@ -484,6 +486,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
                                        "lead_session", "continue_depth", "ephemeral", "mode_source")}
     if record.get("asked_by"):
         slim["asked_by"] = record["asked_by"]
+    if record.get("session_kept"):            # a review billed per token: its session can be archived
+        slim["session_kept"] = True
     slim["role"] = record.get("role") or (record.get("route") or {}).get("role")
     if record.get("merge_of"):        # a follow-up / spun-off run of a `ccx batch --merge` run: count it with that plan
         slim["merge_of"] = record["merge_of"]
@@ -1046,8 +1050,12 @@ def _claim(f: Path, by: str) -> bool:
         fd = os.open(f, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError:                        # a full disk (#1876): an empty claim would be somebody else's to everyone
+        f.unlink(missing_ok=True)
+        raise
     return True
 
 

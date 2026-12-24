@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, gitconfig, grants, handdown, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -404,12 +404,12 @@ def _unfinished_next(u: dict) -> str:
         return (f'unfinished: {where}; next q run retries when ready. Before taking over manually, '
                 f'park it with `ccx q done {u["id"]} --ok 0`')
     return (f'unfinished: {where}; look with `git -C "{wt}" status` and `git -C "{wt}" show --stat HEAD`, go on with '
-            f'`ccx resume {u.get("run") or "<run>"} "what is left"`, or if you do not need its changes: '
+            f'`ccx resume {u.get("run") or "<run>"} --brief-file FILE` (what is left), or if you do not need its changes: '
             f'`git worktree remove "{wt}"` (the branch stays)')
 
 
 def _partial_next(item_id: str, run_id: str, worktree: str | None) -> str:
-    return (f'only part of it was done: go on with `ccx resume {run_id} "what is left"` or finish it yourself, then '
+    return (f'only part of it was done: go on with `ccx resume {run_id} --brief-file FILE` (what is left) or finish it yourself, then '
             f"`ccx q done {item_id} --ok 1`" + (f" and `ccx q accept {item_id}`" if worktree else ""))
 
 
@@ -522,6 +522,10 @@ def _until_in_reach(step):
         except OUT_OF_REACH:
             if time.monotonic() > end:
                 raise
+        except OSError as e:
+            if not diskroom.is_full(e):
+                raise
+            raise wq.QueueUnreadable(f"the disk the queue is on is full ({e})") from e       # #1876
         time.sleep(2)
 
 
@@ -685,15 +689,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
             return stale()
-        if rec.get("git_held") and not rec.get("attempts") and not rec.get("review_of"):
-            # #1681: held just before its first attempt: like a piece refused before it started (Held, below). Not so a
+        if (rec.get("git_held") or rec.get("disk_full")) and not rec.get("attempts") and not rec.get("review_of"):
+            # #1681: held (or #1876: out of space) just before its first attempt: like a piece refused before it started (Held, below). Not so a
             # held fix round (review_of): the work before it was done and paid for
             why = str(rec.get("error") or gitconfig.said_held(rec["git_held"]))
+            stop = "held" if rec.get("git_held") else "disk full"
             if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
                                                        **earlier)):
                 return stale()
             if got is not None:
-                got["stop"] = {"stopped": "held", "ask": why}
+                got["stop"] = {"stopped": stop, "ask": why}
             return {"id": it["id"], "skipped": why, "run": rec["run_id"]}
         if rec.get("kind") == "stale_receipt":
             # Our worker finished without a usable result. A plain q run can resume it next time.
@@ -774,10 +779,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, diskroom.DiskFull)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
-                     or isinstance(e, NotInstalled) and not (Path(p.runs) / live / "run.json").exists())):
+                     or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
             # #1656: a person has to look at the repository first (#1663: or install a program). The piece never
             # started: no failure of it
             why, left = str(e), {}
@@ -790,7 +795,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if isinstance(e, NotInstalled):
                 return {**_not_here(it, why), **left}
             if got is not None:
-                got["stop"] = {"stopped": "held", "ask": why}
+                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):

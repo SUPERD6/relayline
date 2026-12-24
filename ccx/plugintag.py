@@ -1,16 +1,16 @@
-"""Which release tag the relayline plugin is pinned to, and the commands that install it or move it to another tag.
+"""Which release tag the relayo plugin is pinned to, and the commands that install it or move it to another tag.
 `ccx setup` runs or prints them, `ccx doctor` names them."""
 from __future__ import annotations
 
 from pathlib import Path
 
-PLUGIN_SOURCE = "SUPERD6/relayline"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
+PLUGIN_SOURCE = "SUPERD6/relayo"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
 # The install commands, checked against `claude plugin install --help` (Claude Code 2.1.316) and
 # `codex plugin add|marketplace add --help` (codex-cli 0.164.0 / 0.172.0). Needs the network; no login, no credentials.
 # This is the unpinned form (the repository's default branch): the fallback when the release tag is not there.
 PLUGIN_COMMANDS = {
-    "claude": [["plugin", "install", "relayline", "--marketplace", PLUGIN_SOURCE, "--json"]],
-    "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayline@relayline"]],
+    "claude": [["plugin", "install", "relayo", "--marketplace", PLUGIN_SOURCE, "--json"]],
+    "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayo@relayo"]],
 }
 # How each tool pins a marketplace to a git ref (checked for real, #686): Claude Code takes `owner/repo#ref` (or `@ref`)
 # in `marketplace add` and in `install --marketplace`; Codex takes `owner/repo@ref` (or `--ref`). Both record the ref.
@@ -72,11 +72,11 @@ def plugin_manual(agent: str, tag: str | None = None) -> list[str]:
 
 
 def plugin_switch_manual(agent: str, tag: str) -> list[str]:
-    """Moving an installed plugin to another tag (checked 2026-11-30, #686): both tools refuse to add the relayline
+    """Moving an installed plugin to another tag (checked 2026-11-30, #686): both tools refuse to add the relayo
     marketplace again from another source, and `plugin update` stays on the pinned tag, so the marketplace is removed
     first. Claude Code: removing it also uninstalls the plugin (and its saved options and data), the install brings it
     back, 2 commands. Codex: removal keeps the plugin enabled in config.toml, add + plugin add bring it back, 3."""
-    return [f"{agent} plugin marketplace remove relayline", *plugin_manual(agent, tag=tag)]
+    return [f"{agent} plugin marketplace remove relayo", *plugin_manual(agent, tag=tag)]
 
 
 _RELEASE_REF = r"v\d+\.\d+\.\d+"
@@ -93,8 +93,8 @@ def plugin_pin_note(agent: str, pins: dict | None = None) -> str | None:
     if not pin:
         return None
     if pin.get("missing"):
-        return "\n".join([f"{agent}: the relayline plugin is enabled but its marketplace record is gone (a `{agent} "
-                           "plugin marketplace remove relayline` not followed by the add?), so it cannot be updated "
+        return "\n".join([f"{agent}: the relayo plugin is enabled but its marketplace record is gone (a `{agent} "
+                           "plugin marketplace remove relayo` not followed by the add?), so it cannot be updated "
                            "until the marketplace is added again. To finish, in order:",
                            *[f"    {c}" for c in plugin_manual(agent)]])
     tag = release_tag()
@@ -115,3 +115,38 @@ def plugin_pin_note(agent: str, pins: dict | None = None) -> str | None:
         head = (f"{agent}: the plugin follows the repository's default branch{ver}, not a tag. Optional: to pin it to "
                 f"{tag} ({steps}), in order:")
     return "\n".join([head, *[f"    {c}" for c in plugin_switch_manual(agent, tag)]])
+
+
+# Taking one install out. Codex keeps the plugin enabled when its marketplace goes, so both have to go; Claude Code
+# uninstalls it with the marketplace (codex-cli 0.180.0, Claude Code 2.1.358).
+_TAKE_OUT = {"claude": "claude plugin uninstall {key}", "codex": "codex plugin remove {key}"}
+_GOES_WITH_MARKETPLACE = ("claude",)
+
+
+def plugin_name_note(agent: str) -> str | None:
+    """For a plugin enabled as anything but relayo@relayo, that is under the plugin or marketplace name from before the
+    rename (#1384): the commands that lead to one plugin under the new name. None when there is nothing to move, or when it
+    comes from somebody else's marketplace of that name. It goes on working until then. Not pinned, Claude Code also goes on
+    updating it (the marketplace keeps an entry under the old name); Codex refuses to update it, because the marketplace's
+    own name changed."""
+    from .sync import PLUGIN, PLUGIN_NAMES, plugin_keys, plugin_marketplaces
+    ours, new = plugin_marketplaces(agent), f"{PLUGIN}@{PLUGIN}"
+    keys = {k: k.partition("@")[2] for k in plugin_keys().get(agent, [])}
+    keys = {k: m for k, m in keys.items() if m in PLUGIN_NAMES and ours.get(m, True)}
+    old = {k: m for k, m in keys.items() if k != new}
+    if not old:
+        return None
+    kept = new in keys
+    # one plugin has to be left: a marketplace the new one does not use goes too, since a later add would be refused
+    drop = [m for m, own in ours.items() if own and not (kept and m == PLUGIN) and (m in old.values() or not kept)]
+    steps = [_TAKE_OUT[agent].format(key=k) for k, m in old.items() if not (agent in _GOES_WITH_MARKETPLACE and m in drop)]
+    steps += [f"{agent} plugin marketplace remove {m}" for m in drop]
+    names = " and ".join(sorted(old))
+    if kept:
+        head = (f"{agent}: the plugin is enabled as {new} and also as {names}, so its skills are there twice (in Claude Code "
+                f"its hooks run twice too). To keep {new}, in order:")
+    else:
+        head = (f"{agent}: the plugin is installed as {names}, a name from before the project became {PLUGIN}. To move it to "
+                f"{new}, in order:")
+        steps += plugin_manual(agent)
+    return "\n".join([head, *[f"    {c}" for c in steps]])

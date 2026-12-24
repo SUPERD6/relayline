@@ -24,7 +24,7 @@ ccx cannot escalate it.
 ## A big job: the work queue
 
 Split it once, then let the queue carry it: `ccx q add` each piece (`--dep` for order, `--check` for acceptance,
-`--minutes` for size; or `ccx q add --plan plan.json` with task-split's plan), `ccx q run` routes and runs every
+`--minutes` for size; or `ccx q add --plan .ccx/plan.json` with task-split's plan), `ccx q run` routes and runs every
 ready piece in parallel, again and again until nothing is ready. Nothing ready is not always finished: read the
 output. Pieces under `waiting` wait for you: parallel writers in a clean git checkout each work in a worktree, so
 land each listed piece (also those under `unmerged`) with `ccx q accept <id>`; a piece shown `unverified` (no check
@@ -37,7 +37,7 @@ retries it automatically. To take over manually, wait for the runner to stop and
 first (also judges the run wrong). A parked piece cannot rejoin with `--retry`. Finish it manually, then run
 `ccx q done <id> --ok 1`. For an unparked piece at the limit, retry a failed dispatch with
 `ccx q run --retry ID --force --reason "what changed"` (also bypasses `routing.mode=off` and `self_first`). A piece
-whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run> "what is left"` (it needs
+whose sub-agent reported `partial` is stuck too (`blocked`, `why: partial`): go on with `ccx resume <run> --brief-file FILE` (what is left: it needs
 the task text) or finish it yourself, then give your verdict (`ccx q done <id> --ok 1`, and `ccx q accept <id>` for
 a worktree piece). Until then it also holds back the pieces that name a file in common with it
 (`files`, no `--dep` needed): `ccx q ls` shows them as `waits on <id> (only part done: see its line)`. A failed or otherwise blocked piece
@@ -75,17 +75,17 @@ above has been hit by a real run yet. Deeper splits go through the queue (`SPLIT
 ccx runs DeepSeek through Claude Code as its own agent (`--to deepseek`), with its own rungs, prices and learning.
 It costs real money (a few tenths of a cent per small piece) instead of subscription quota, so:
 
-- **When.** Routing compares its real money with the subscriptions' quota at a shadow price (30% of the API
+- **When.** As shipped, only when the user names it (`--to deepseek`) or wrote it in `[review]`: `--to auto`, `ccx route`
+  and `ccx propose` leave it out. After `ccx config set routing.auto_paid true` routing compares its real money with the subscriptions' quota at a shadow price (30% of the API
   price while there is room, rising to the full price near the limit, double beyond; task-routing's method.md
   section 11). So it often wins mid-sized work even with quota to spare, and wins more as quota runs short
-  (ccx reads both quotas by itself and projects them to the reset — `ccx quota`; `--quota claude=0.8` overrides). Ask for it directly with `--to deepseek` when the user
-  wants it.
+  (ccx reads both quotas by itself and projects them to the reset — `ccx quota`; `--quota claude=0.8` overrides). Turning that on is the user's decision, not yours.
 - **What suits it.** Self-contained, checkable work: reformatting, adding tests, following an existing pattern,
   small fixes with a failing test, reading and summarising. Name the files and the check in the brief.
 - **What doesn't.** Design trade-offs, anything where a wrong answer is costly (security, data, money) unless a test
   pins it down, and work that needs the user's own MCP tools or settings (DeepSeek runs with `--bare`: no hooks,
   no CLAUDE.md, no MCP).
-- **Effort and failure.** Routing picks flash at low, high or max by difficulty; on failure low → high → max → Claude,
+- **Effort and failure.** With `routing.auto_paid` on, routing picks flash at low, high or max by difficulty; on failure low → high → max → Claude,
   each checked; Claude starts a fresh session on the user's own login. v4-pro is not used (weaker and pricier).
 - **Limits.** `daily_usd` in `[providers.deepseek]` (default $1) stops it for the day; `ccx report` shows its spend on
   its own line. Off-peak hours (outside UTC 01–04 and 06–10 on weekdays) are half price.
