@@ -156,6 +156,18 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertNotIn("resume", c["argv"])                              # a conversation of its own
         self.assertEqual(len(_off(c["argv"])), 2)                          # no --mcp here: they are off
 
+    def test_a_step_handed_over_after_quota_keeps_its_mcp(self):
+        import subprocess
+        import sys
+        from test_delegate_v02 import CHECKPOINT
+        tid = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "job", "--step", "part a"],
+                             cwd=self.work, capture_output=True, text=True, env=self.env).stdout.strip()
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--no-fallback", "--mcp", "--task", tid,
+               "--step", "1", "part a", env={"FAKE_STATUS": "quota"}, code=2)
+        out = self.j("task", "resume", tid)
+        self.assertEqual(out["handoff"], "codex -> claude (quota)")
+        self.assertTrue(self.rec(out["run_id"])["mcp_asked"])            # the step had --mcp: so does its next leg
+
     def test_the_asked_attempt_is_not_the_models_failure(self):
         from ccx import learn, ways
         self.assertIn("mcp", learn.NOT_ABILITY)

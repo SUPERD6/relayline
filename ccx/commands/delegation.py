@@ -1300,7 +1300,10 @@ def _same_job(p, last: dict) -> dict:
     except (OSError, ValueError):
         return {"mode": last.get("mode") or "write"}
     there = rec.get("cwd") and Path(rec["cwd"]).is_dir()
-    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {})}
+    # the same step goes on: the MCP tools it was given, or asked for, come with it (a hand-over leg does not inherit
+    # them by itself, ccx/delegate.py)
+    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {}),
+            **({"mcp": True} if rec.get("mcp_asked") else {})}
 
 
 def _run_step(req, p, before: dict) -> dict:
