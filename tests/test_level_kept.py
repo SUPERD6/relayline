@@ -123,7 +123,7 @@ def test_set_anew_under_another_name(pet, old):
             e["aliases"] = []
     projects.save(p, cat)
     for merge in (True, False):                                 # says nothing about the level: that stays
-        with pytest.raises(ValueError, match="give the level too"):
+        with pytest.raises(ValueError, match="give the level as well"):
             autonomy.set_level(p, None, "group/desk-pet", auto_merge=merge)
         got = autonomy.level_for("group/desk-pet", p, {"autonomy": {"level": "L2"}})
         assert (got["level"], got["auto_merge"]) == ("L0", False) and seen(pet)["level"] == "L0"
@@ -237,8 +237,38 @@ def test_an_older_level_of_the_repository_and_one_of_its_worktree(tmp_path):
             assert (got["level"], got["auto_merge"], got["project"]) == (level, False, "tool"), got
         code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", str(wt), "x")
         assert out.get("delegated") is False and out["autonomy"]["level"] == level and not calls(tmp_path), out
-        assert autonomy.set_level(p, None, "tool", auto_merge=True)["level"] == level
+        for merge in (True, False):
+            with pytest.raises(ValueError, match="give the level as well"):
+                autonomy.set_level(p, None, "tool", auto_merge=merge)
+        assert autonomy.set_level(p, level, "tool", auto_merge=True)["level"] == level
         assert list(autonomy.hub_levels(p)[0]["projects"]) == ["tool"]
+
+
+def test_the_level_of_a_worktree_is_not_taken_over_for_its_repository(tmp_path):
+    from test_autonomy_plain_run import repo
+    import subprocess
+    p, main, wt = paths(), repo(tmp_path / "roots" / "tool"), tmp_path / "copies" / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=main, check=True)
+    tool = {"name": "tool", "path": str(main), "aliases": [], "git": True}
+    listed = {"projects": [{**tool, "worktrees": [{"name": "wt", "path": str(wt)}]}]}
+    for level, name in (("L2", "tool"), ("L2", str(wt)), ("L0", "tool")):
+        older(another={"level": "L1"})
+        projects.store(p).unlink(missing_ok=True)
+        autonomy.set_level(p, "L2", str(wt), auto_merge=True)   # taken while the list is gone
+        projects.save(p, listed)
+        for e in ("tool", str(wt)):
+            got = autonomy.level_for(e, p, {})
+            assert (got["level"], got["auto_merge"], got["source"]) == ("L1", False, "config"), got
+        with pytest.raises(ValueError, match="give the level as well"):
+            autonomy.set_level(p, None, name, auto_merge=True)
+        assert autonomy.set_level(p, level, name) == {"project": "tool", "level": level}
+        assert sorted(autonomy.hub_levels(p)[0]["projects"]) == ["another", "tool"]
+    older(wt={"level": "L0", "folder": os.path.realpath(wt)})   # listed by itself once; the list does not have it now
+    projects.save(p, {"projects": [tool]})
+    got = seen(wt)
+    assert (got["level"], got["project"]) == ("L0", os.path.realpath(wt))
+    autonomy.set_level(p, "L1", got["project"])
+    assert seen(wt) is None
 
 
 def test_an_entry_on_another_name_only_makes_it_stricter(pet, tmp_path):
@@ -271,6 +301,12 @@ def test_an_entry_on_another_name_only_makes_it_stricter(pet, tmp_path):
             for e in ("notes-site", autonomy.in_folder(None, site)):
                 got = autonomy.level_for(e, p, {})
                 assert (got["level"], got["auto_merge"]) == (kept, False), got
+        autonomy.set_level(p, "L2", "notes-site")
+        assert autonomy.level_for("notes-site", p, {})["level"] == "L2"
+        (copy.rmdir if os.name == "nt" else copy.unlink)()
+        copy.mkdir()                                            # the folder is back, and so is its level
+        projects.save(p, {**cat, "projects": [*cat["projects"], entry]})
+        assert autonomy.level_for("copy", p, {})["level"] == level
         autonomy.store(p).unlink()
 
 

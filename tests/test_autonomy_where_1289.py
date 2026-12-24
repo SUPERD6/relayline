@@ -155,7 +155,8 @@ def test_also_from_a_linked_worktree_the_catalog_does_not_list(tmp_path, capsys)
     linked, main, _ = _linked(tmp_path)
     other = _init(tmp_path / "other", "work")
     _run(linked)
-    projects.save(paths(), {"projects": [{"name": x.name, "path": str(x), "aliases": [], "kind": "git"} for x in (main, other)]})
+    projects.save(paths(), {"projects": [{"name": x.name, "path": str(x), "aliases": [], "kind": "git"}
+                                         for x in (main, other)]})
     autonomy.set_level(paths(), "L2", "other", True)
     autonomy.set_level(paths(), "L0", "main")
     assert cli.main(["autonomy", "merge", RUN, "--project", "other", "--apply"]) == 2
