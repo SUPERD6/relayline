@@ -110,10 +110,11 @@ class TestSpeed(Env):
                 expected_text = (p.state / "report" / "index.html").read_text(encoding="utf-8")
                 # Captured from the unmodified HEAD report.py on the same
                 # fixed fixture. These catch changes shared by both paths.
+                # The two of the JSON were taken anew when its link moved to the new name (#1384): nothing else in it differs.
                 golden = {
-                    False: ("7a24874236b0b4fcc435d45ccf8baf653f999b774793f691618c23299416d2a4",
+                    False: ("75cbcc68c59b329a34e5a4f3a36d3be2d657c1add2a9b9f938711fbb564d25e7",
                             "c2dde94c6b38889f75aed8edd4a3c08090f4c42d52484d41bbcf05c617fea64d"),
-                    True: ("4b4453e85f70d9b8719a3cc0e1430cd710d1e0855653a965d919fe63f1993acd",
+                    True: ("11a3825240df248a38d4c0812ed936971c5b59c02d1655eb8b83e10a0d30d73e",
                            "7a62cfc78a7ea564f63f2b54351a3268e5e14d62478b86e6091fb06db5b4f7f4"),
                 }
                 assert tuple(hashlib.sha256(s.encode()).hexdigest() for s in
