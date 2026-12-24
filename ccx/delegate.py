@@ -59,6 +59,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
 from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP
+from .jsonfile import atomic_json
 from .relaypack import _task_text
 from .request import Request
 from .review import review_run as _review
