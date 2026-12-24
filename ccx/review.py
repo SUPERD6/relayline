@@ -506,7 +506,9 @@ def _cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
         agent, model, _ = split_rung(rung)
     except ValueError:
         return "not written as agent:model:effort"
-    return _not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+    from .agents import unsafe_to_read
+    return (_not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+            or p is not None and unsafe_to_read(p, cfg, agent) or "")
 
 
 def _not_here(cfg: dict, agent: str, installed) -> str:

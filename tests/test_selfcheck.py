@@ -61,6 +61,16 @@ def test_only_a_clear_failure_that_came_twice_is_broken(tool, how, result, what,
     assert not list((p.state / "cli-check").iterdir())                     # its folders are gone again
 
 
+def test_where_no_command_may_run_the_read_only_limit_is_left_open(tool, monkeypatch):
+    monkeypatch.setattr(agents.stand_in("claude"), "runs_commands", lambda: False)
+    p, cfg = switched()
+    tool("leaks")
+    row = selfcheck.look(p, cfg, "claude")["claude"]
+    assert row["result"] == "ok" and not row["readonly"] and "read-only work was not looked at" in selfcheck.line(row)[1]
+    tool("newformat")
+    assert selfcheck.look(p, cfg, "claude")["claude"]["what"] == "output"
+
+
 def test_one_that_hangs_is_stopped_and_not_called_broken(tool, monkeypatch):
     monkeypatch.setattr(selfcheck, "RUN_S", 8)
     p, cfg = switched()
@@ -110,7 +120,6 @@ def test_a_broken_tool_gets_no_new_work_and_the_reason_is_said(tool):
     row = available.rows(p, cfg, ["claude"])[0]
     assert row["usable"] == "no" and "self-check" in row["why"] and "{" not in row["why"]
     assert available.pick(p, cfg)["agent"] == "codex"
-    assert "claude" not in agents.others("codex", cfg)
     # nobody else can: it goes on as before, a run that fails says more than no run
     assert plan.quota_candidates(p, cfg, ["claude"])["eligible"] == ["claude"]
 
@@ -118,9 +127,19 @@ def test_a_broken_tool_gets_no_new_work_and_the_reason_is_said(tool):
 def test_a_takeover_does_not_go_to_a_broken_one_either(tool):
     p, cfg = switched()
     broken(p)
-    ranked, may, out = plan._switch_candidates(p, cfg, "codex", takeover=True)
-    assert "claude" not in may
-    assert "claude" not in ranked["candidates"]
+    cfg = {**cfg, "defaults": {**cfg["defaults"], "crash_fallback": True}}
+    _, may, out = plan._switch_candidates(p, cfg, "codex", takeover="crash")
+    assert may == [] and out == ["claude"]
+    assert "claude: it does not accept the options" in plan.no_switch_reason(p, cfg, "codex")
+
+
+def test_it_reviews_nothing_when_its_read_only_limit_leaks(tool):
+    from ccx.review import reviewers
+    p, cfg = switched()
+    here = {"claude", "codex"}.__contains__
+    assert "claude" in {r[0] for r in reviewers(cfg, "codex", here, p)}
+    broken(p, "readonly")
+    assert "claude" not in {r[0] for r in reviewers(cfg, "codex", here, p)}
 
 
 @pytest.mark.parametrize("change", ["program", "off", "fmt", "damaged", "word"])

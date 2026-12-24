@@ -99,7 +99,7 @@ class Service:
                 with lock:
                     if given:
                         service.read = given
-                    first = given == [] and not service.asked
+                    first = given == [] and not service.asked and tool.runs_commands()
                     service.asked += first
                     service.answered += not first and given is not None
                 self.send(tool.ask(request, look, leave) if first else tool.answer(request), "text/event-stream")

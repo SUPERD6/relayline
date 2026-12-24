@@ -300,6 +300,14 @@ def broken(p, cfg: dict, agent: str, checks: dict | None = None) -> str | None:
     return what if what in BROKEN else None
 
 
+def unsafe_to_read(p, cfg: dict, agent: str) -> str | None:
+    """Why this agent may get no read-only work: its self-check could write a file in it; None: nothing known."""
+    from ..config import provider_of
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    return broken_line(cli, "readonly") if broken(p, cfg, cli) == "readonly" else None
+
+
 def broken_line(agent: str, what: str) -> str:
     return f"{agent}: {BROKEN[what]} (self-check; `ccx doctor --self-check {agent}` looks again)"
 
@@ -395,6 +403,6 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
         from ..config import paths
         p = paths()
         states = readiness(p, cfg, [a.name for a in out])
-        out = [a for a in out if not states[a.name]["broken"]]
-        out.sort(key=lambda a: not states[a.name]["installed"] or states[a.name]["logged_in"] is False)
+        out.sort(key=lambda a: not states[a.name]["installed"] or states[a.name]["logged_in"] is False
+                 or bool(states[a.name]["broken"]))
     return [a.name for a in out]

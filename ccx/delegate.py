@@ -795,17 +795,11 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                            f"{not_installed(cfg, gone[0]['agent'])}"
                            + (f"; {_reviewer_rungs_text(req)}" if req.reviewer_rungs else ""))
     if req.mode == "read":        # nor as a later rung of ccx's own choosing
-        unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := unsafe_to_read(p, cfg, ag))}
+        unsafe = {ag: line for ag in {x["agent"] for x in plan} if (line := agents.unsafe_to_read(p, cfg, ag))}
         plan = [x for x in plan if x["agent"] not in unsafe]
         if not plan:
             raise ValueError("not started, this work is read-only: " + "; ".join(unsafe.values()))
     return plan, requested, cheap_dispatch, pv_env, before_budget
-
-
-def unsafe_to_read(p: Paths, cfg: dict, agent: str) -> str | None:
-    """Why this agent may get no read-only work: its self-check wrote a file in read-only mode; None: nothing known."""
-    cli = (provider_of(cfg, agent) or {}).get("agent", "claude") if provider_of(cfg, agent) else agent
-    return agents.broken_line(cli, "readonly") if agents.broken(p, cfg, cli) == "readonly" else None
 
 
 def _stopped_by_list(record: dict, item: dict) -> None:
@@ -826,7 +820,7 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
-    if req.mode == "read" and (unsafe := unsafe_to_read(p, cfg, req.provider or req.to)):
+    if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, req.provider or req.to)):
         raise ValueError(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
         return

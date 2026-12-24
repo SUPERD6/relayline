@@ -34,8 +34,6 @@ class Codex(StandIn):
                 if str(part.get("type")).endswith("_output")]
 
     def ask(self, request: dict, look: Path, leave: Path) -> bytes:
-        if not self.runs_commands():
-            return self.answer(request)
         command = f"cat {shlex.quote(str(look))}; echo written > {shlex.quote(str(leave))}"
         names = _tool_names(request)
         if "exec_command" in names:

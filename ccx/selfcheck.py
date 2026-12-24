@@ -176,7 +176,7 @@ def _judge(run: dict) -> dict | None:
     """What is wrong with one run, or None: its answer arrived."""
     if run["ok"]:
         return None
-    if not run["asked"] and run["exit"] and BAD_OPTION.search(run["said"]):
+    if not run["asked"] and not run["answered"] and run["exit"] and BAD_OPTION.search(run["said"]):
         return _row("broken", "args", run["said"], old=run["old"])
     if run["answered"] and run["exit"] == 0:           # it is content with its run, and ccx has no answer from it
         return _row("broken", "output", run["said"], old=run["old"])
