@@ -1,0 +1,29 @@
+# Not for main: runs a few test files on Windows before the pull request does.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-roles-1"]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.13", "3.11"]
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - shell: bash
+        run: python -m pytest -q -rs -n auto tests/test_roles*.py tests/test_role_*.py tests/test_onlyperson.py tests/test_job_inside_lookup.py tests/test_reused_parent_number.py tests/test_run_names_its_process.py tests/test_mcp_jobs.py tests/test_grants*.py tests/test_ui_runs.py tests/test_verify_list.py tests/test_queue*.py tests/test_waiting.py
