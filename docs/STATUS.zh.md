@@ -2,7 +2,7 @@
 
 [English](STATUS.md) · 中文 · 更新于 2026-12-11 · main 在 `4eb433c4`；**0.8.2 已上 PyPI**（tag `v0.8.2`；12-11 `pip index versions relayline` 列出 0.8.2 和 0.6.0）；该 tag 之后 main 又合入 151 个提交（`git rev-list --count v0.8.2..4eb433c4`），**未发布**；GitHub Release 页仍停在 0.7.0（12-11 `gh release list`）
 
-**仓库里查到的最近一次真实运行（真实 CLI 和模型，不是假 CLI）：2026-12-01**，Claude Code 2.1.316（haiku，Windows）的 read 模式实测；其中 `ccx run --mode read --mcp` 没有启动仓库 `.mcp.json` 里的服务器（[威胁模型](threat-model.zh.md)）。**端到端走得最远：2026-11-29**，手动触发的接力，双向都走到回执，`ccx` 自己跑的检查通过（[演示](relay-demo.zh.md)）。12-11 又查了一次（`docs/`、`changes/`、12-10 以来已合并 PR 的正文；issue 评论没有逐条查，本机账本没读）：没有更新的带模型的 `ccx` 运行。新增一次只读的、只跑一条命令的实测：PR #1028 的正文记着 `ccx stats --summary` 在一台机器真实的 Codex 会话目录上跑了一次（320 个压缩会话全部读到，40.0 秒，第二次读缓存 14.8 秒，第二个数是 #1031 合入之前量的，之后在真实文件上没有重量）；它不是带模型的 `ccx` 运行，上面的日期不变。12-02 的实测（#792）是真 Claude Code 接假 API，不算。[#930](https://github.com/SUPERD6/relayline/issues/930) 的评论记着 OpenAI 官方插件（不是 `ccx`）12-09 跑过一次审查，不算在内。本页写到 12-11 为止；只有 2026-12-23 真撞上额度那次是后来加的。
+**仓库里查到的最近一次真实运行（真实 CLI 和模型，不是假 CLI）：2026-12-01**，Claude Code 2.1.316（haiku，Windows）的 read 模式实测；其中 `ccx run --mode read --mcp` 没有启动仓库 `.mcp.json` 里的服务器（[威胁模型](threat-model.zh.md)）。**端到端走得最远：2026-11-29**，手动触发的接力，双向都走到回执，`ccx` 自己跑的检查通过（[演示](relay-demo.zh.md)）。12-11 又查了一次（`docs/`、`changes/`、12-10 以来已合并 PR 的正文；issue 评论没有逐条查，本机账本没读）：没有更新的带模型的 `ccx` 运行。新增一次只读的、只跑一条命令的实测：PR #1028 的正文记着 `ccx stats --summary` 在一台机器真实的 Codex 会话目录上跑了一次（320 个压缩会话全部读到，40.0 秒，第二次读缓存 14.8 秒，第二个数是 #1031 合入之前量的，之后在真实文件上没有重量）；它不是带模型的 `ccx` 运行，上面的日期不变。12-02 的实测（#792）是真 Claude Code 接假 API，不算。[#930](https://github.com/SUPERD6/relayline/issues/930) 的评论记着 OpenAI 官方插件（不是 `ccx`）12-09 跑过一次审查，不算在内。本页写到 12-11 为止；只有 2026-12-23 真撞上额度那次，和跟着它等的事项，是后来加的。
 
 供接手时读的一页，由统筹维护。历史见[归档](STATUS-archive.zh.md)；
 改动见 [CHANGELOG](../CHANGELOG.md) 和[各 PR 记录](../changes/README.zh.md)；计划见 [ROADMAP](ROADMAP.zh.md)（追踪 issue [#528](https://github.com/SUPERD6/relayline/issues/528)）。
@@ -60,7 +60,7 @@
 2. **#904（压缩的 Codex 会话）剩下的：** 交接用的 `find_session` 读压缩会话要另写方案；`codex_parent` 的形状假设和 [#1026](https://github.com/SUPERD6/relayline/issues/1026) 一起看；其他读压缩文件的地方（`skillstats`、`recover`、`reqstats`）。[#919](https://github.com/SUPERD6/relayline/issues/919) 仍开着：#983 做了「每个可改键只在一处声明」；它的其他条目这里没有记录到开工许可。
 3. **等维护者先定的：** #888（终端里的 `ccx undo --apply` 不拒绝撤销正在运行的运行）、#924（`way` 的 solo 总花费漏掉第一轮）、#954（没有 `env` 表的自定义 provider：`--bare`、Codex 的 apps 和 plugins）、#976（`config set` 数字键的范围检查）。
 
-[ROADMAP](ROADMAP.zh.md) 里带日期的事项不变：第一次真实额度事件（#526、#541；12-20 前没有达成，验证帖往后等）、新手走查（#555）、验证帖（#554，原定 12-22，现在等着）、信号闸门 01-09、公开发布 2027-01-19。额度事件还没完成：2026-12-23 发生过一次，换另一家做完了，但当时还没开始写文件，审查也不独立。要写到一半撞上额度、另一家做完、审查独立，才算达成。
+[ROADMAP](ROADMAP.zh.md) 里带日期的事项不变：第一次真实额度事件（#526、#541；12-20 前没有达成，验证帖往后等）、新手走查（#555）、验证帖（#554，原定 12-22；现在不定日期，等写到一半撞额度也验证过、发新版本时再说）、信号闸门 01-09、公开发布 2027-01-19。额度事件还没完成：2026-12-23 发生过一次，换另一家做完了，但当时还没开始写文件，审查也不独立。要写到一半撞上额度、另一家做完、审查独立，才算达成。
 
 ## 把握有多大（简版）
 
