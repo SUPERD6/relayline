@@ -22,8 +22,10 @@ python --version
 You should see 3.11 or higher. If `python` is not found, try `python3 --version`.
 If it is older or missing: install a newer one from [python.org](https://www.python.org/downloads/) or with your system's package manager.
 
-**1. Install the program.** Is it already here under its old name, `relayline` (`ccx --version` prints a number)? Then do
-[Installed it as relayline?](#from-relayline) instead of this step, and go on with step 2: installed next to it, the old one would go on running.
+**1. Install the program.** Is it already here under its old name, `relayline`? Installed next to it, the old one would go on
+running. So instead of this step run only the uninstall and install commands of [Installed it as relayline?](#from-relayline), then go on
+with step 2 and do not stop before step 5: its `ccx sync --apply` is the one named there, and you see its list first, in step 4.
+If only the plugin has the old name, do this step as usual.
 
 ```bash
 pipx install relayo

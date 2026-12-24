@@ -20,8 +20,9 @@ python --version
 应该看到 3.11 或更高。提示找不到 `python`，试 `python3 --version`。
 版本太旧或没有装：从 [python.org](https://www.python.org/downloads/) 或系统的软件包管理器装一个新的。
 
-**1. 装程序。** 电脑上已经有用旧名字 `relayline` 装的（`ccx --version` 能显示版本号）？那就不做这一步，改做
-[以前装的是 relayline？](#from-relayline)，再从第 2 步接着做。直接再装一份，跑的还会是旧的那份。
+**1. 装程序。** 电脑上已经有用旧名字 `relayline` 装的？直接再装一份，跑的还会是旧的那份。所以这一步改成只跑
+[以前装的是 relayline？](#from-relayline)里的卸载和安装两条命令，再从第 2 步接着做，一直做到第 5 步别停：那里写的 `ccx sync --apply`
+就是第 5 步，第 4 步先给你看它要改什么。只有插件是旧名字的，这一步照常做。
 
 ```bash
 pipx install relayo
