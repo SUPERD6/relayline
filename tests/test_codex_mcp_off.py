@@ -204,7 +204,8 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertEqual(readmcp.go_on(rec, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low"), ["papers"])
         went, other = json.loads(json.dumps([rec, rec]))
         with mock.patch.dict(os.environ, {"CODEX_HOME": "x", "CODEX_SQLITE_HOME": "x"}):
-            for r, extra in ((went, {}), (other, {"CODEX_HOME": "its own", "CODEX_SQLITE_HOME": "its own"})):      # other: a provider whose own config has none of them
+            # other: a provider whose own config has none of them
+            for r, extra in ((went, {}), (other, {"CODEX_HOME": "its own", "CODEX_SQLITE_HOME": "its own"})):
                 cx.launch_kw(None, {}, extra, {"codex_memories": True, "clean": True}, r)
         self.assertEqual([readmcp.own(x) for x in ("codex", True, False, None)], [None, True, False, None])
         for r in (rec, went, other):
