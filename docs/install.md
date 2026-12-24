@@ -9,7 +9,7 @@ should see and what to do if you don't. Everything after this section is referen
 
 **If you are an AI installing this for someone:** steps 1 to 4 only add a program and a folder of ccx's own. Show the person
 the list of step 4 and wait for their yes before step 5; ask again before step 7, which also writes settings outside the
-project. Leave logging in to them, and never ask for a key. Do not use `ccx setup --yes`: it says yes to every step for them,
+project. Leave logging in to them, and never ask for a key. If `ccx setup` asks you a question in step 2, answer `n`. Do not use `ccx setup --yes`: it says yes to every step for them,
 and ends with a small real job for each AI, which uses some of their quota.
 
 **0. What you need.** Python 3.11 or later, git, and Claude Code or Codex, logged in. Most of what ccx does needs two AI
@@ -33,7 +33,7 @@ You should see `ccx` and a number.
 If `pipx` is not found: `uv tool install relayline` does the same, or [a virtual environment](#install).
 If `ccx` is not found: run `pipx ensurepath` and open a new terminal.
 Step 7 and the first part of `ccx demo` need a version later than 0.8.2. Until it is out, get them with
-`pipx install --force git+https://github.com/SUPERD6/relayline` (with uv: `uv tool install --force git+https://github.com/SUPERD6/relayline`). It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
+`pipx install --force git+https://github.com/SUPERD6/relayline` (with uv: `uv tool install --force git+https://github.com/SUPERD6/relayline`; with pip: `python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayline`). It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
 
 **2. Look what this machine needs.** In a terminal the command asks one question. Yes means steps 3 to 6 are done for you at once. One part of that you may not
 want: MCP servers you have in Codex are added to Claude Code too, for all your projects (step 4 has the details). If you would rather see every change first,
@@ -131,7 +131,8 @@ pipx uninstall relayline
 
 The first line shows what would be removed, the second removes it from the settings of your AI tools, the MCP connections of
 all projects included. If it says `WARN` and that a server is still in a file, run it again before the third line; if that does not help, close the tool and
-delete the entry of that name in that file by hand. (Installed with uv: `uv tool uninstall relayline` in place of the third line; in a virtual environment: delete its folder.)
+delete the entry of that name in that file by hand. (Installed with uv: `uv tool uninstall relayline` in place of the third line; with pip: `python -m pip uninstall relayline`; in a virtual environment: delete its folder.)
+A `note:` names an entry of a project folder that is not there now. If that folder comes back, run the second line again before the third.
 What stays: your own data in `~/.ccx-hub`, the setting `~/.ccx/config.toml`, the `.ccx-backup-` copies, files that ccx had to create, now empty, and MCP servers of
 yours that step 5 gave to the other tool (`claude mcp remove -s user NAME` takes one out). Delete them yourself when you don't want them.
 

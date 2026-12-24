@@ -7,7 +7,7 @@
 给人看，也给替人装的 AI 看，是同一份。大约五分钟。每一步都写了敲什么、应该看到什么、没看到怎么办。这一节之后都是查阅用的细节。
 
 **如果你是替别人装的 AI：** 第 1 到第 4 步只会多一个程序和一个 ccx 自己的文件夹。第 5 步之前，把第 4 步列出的清单给本人看，等他说可以；
-第 7 步也会改项目之外的设置，做之前再问一次。登录让本人自己来，不要向他要密钥。不要用 `ccx setup --yes`：它替本人对每一步都答「是」，
+第 7 步也会改项目之外的设置，做之前再问一次。登录让本人自己来，不要向他要密钥。第 2 步的 `ccx setup` 要是问你，答 `n`。不要用 `ccx setup --yes`：它替本人对每一步都答「是」，
 最后还会让每家 AI 真跑一件小活，要用掉他一点额度。
 
 **0. 要有什么。** Python 3.11 或更新、git，还有登录好的 Claude Code 或 Codex。ccx 的大部分功能要有两家不同公司的 AI 工具才用得上。
@@ -30,7 +30,7 @@ ccx --version
 应该看到 `ccx` 和一个版本号。
 提示找不到 `pipx`：用 `uv tool install relayline` 也一样，或者用[虚拟环境](#安装)。
 提示找不到 `ccx`：运行 `pipx ensurepath`，再开一个新终端。
-第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install --force git+https://github.com/SUPERD6/relayline` 装（用 uv 的：`uv tool install --force git+https://github.com/SUPERD6/relayline`）。
+第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install --force git+https://github.com/SUPERD6/relayline` 装（用 uv 的：`uv tool install --force git+https://github.com/SUPERD6/relayline`；用 pip 的：`python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayline`）。
 它显示的版本号也是 0.8.2；敲 `ccx mcp -h` 能看到帮助，就是装对了。
 
 **2. 看这台电脑还差哪几步。** 在终端里，这条命令只问一个问题，答「是」就一口气替你做完第 3 到第 6 步。其中有一样你可能不想要：
@@ -119,7 +119,8 @@ pipx uninstall relayline
 ```
 
 第一行只列出会拆什么，第二行才从各个 AI 工具的设置里拿掉，所有项目的 MCP 接入也一起拿掉。看到 `WARN`，说有个服务器还留在某个文件里，先再跑一次，再敲第三行；还不行，就关掉那个工具，在那个文件里手工删掉这个名字的条目。
-（用 uv 装的，第三行换成 `uv tool uninstall relayline`；用虚拟环境装的，删掉那个文件夹。）
+（用 uv 装的，第三行换成 `uv tool uninstall relayline`；用 pip 装的，换成 `python -m pip uninstall relayline`；用虚拟环境装的，删掉那个文件夹。）
+看到 `note:`，说的是某个项目的文件夹现在找不到，它的条目还留着。那个文件夹还会回来的话，等它回来再敲一次第二行，然后才敲第三行。
 会留下的：`~/.ccx-hub` 里你自己的数据、`~/.ccx/config.toml` 这份设置、`.ccx-backup-` 的备份、当初由 ccx 新建而现在已经清空的文件，
 还有第 5 步加到另一家去的、你自己的 MCP 服务器（`claude mcp remove -s user 名字` 可以拿掉）。不想要就自己删。
 

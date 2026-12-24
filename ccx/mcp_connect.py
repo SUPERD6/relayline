@@ -274,8 +274,9 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
                 plan.warnings.append(f"{label} is not installed, so its own command cannot remove the MCP server {e.name}"
                                      f"{where}; it stays in {client.file()}")
             elif e.folder and not e.folder.is_dir():
-                plan.notes.append(f"{label}: the folder {e.folder} is gone, so its command cannot remove the MCP server {e.name} "
-                                  f"of it; the entry stays in {client.file()} and does nothing")
+                plan.notes.append(f"{label}: the folder {e.folder} is not there, so its command cannot remove the MCP server "
+                                  f"{e.name} of it; the entry stays in {client.file()}. It does nothing while the folder is "
+                                  "gone; if it is on a drive that comes back, connect the drive and run this again")
             else:
                 try:
                     plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
