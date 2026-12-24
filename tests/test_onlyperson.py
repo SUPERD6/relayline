@@ -239,11 +239,13 @@ def test_the_detached_half_of_a_batch_is_not_held_back_or_told_again(repo, monke
     ({"max_usd": 3.5}, {}, ["ccx resume r1 --max-usd 3.5"]), ({"max_usd": None}, {}, ["ccx resume r1 --max-usd 0"]),
     ({"max_usd": 3}, {"handover": True}, ["ccx run --after r1 --max-usd 3"]), ({"max_usd": 3}, {"resume_run": None}, ["ccx run --carry-on --max-usd 3"]),
     ({"max_tokens": 200}, {}, ["ccx resume r1 --max-tokens 200"]), ({"max_usd": 1.5}, {}, []), ({}, {}, []),
-    ({"max_usd": 3}, {"usual_cap": True}, []), ({"max_usd": 3}, {"to": ""}, []), ({"max_usd": 3}, {"label": "q:q1"}, [])])
+    ({"max_usd": 3}, {"usual_cap": True}, []), ({"max_usd": 3}, {"to": ""}, []),
+    ({"max_usd": 3, "max_tokens": 200}, {"usual_cap": True}, ["ccx resume r1 --max-tokens 200"]),
+    ({"max_usd": 3}, {"label": "q:q1"}, ["ccx resume r1 --max-usd 3"])])      # typed by hand: `ccx q run` tells of its own
 def test_a_higher_cap_for_a_job_that_goes_on_is_told(repo, monkeypatch, new, more, told):
     monkeypatch.setenv("CCX_LEAD", "claude")
     prev = {"run_id": "r1", "state": "finished", "agent": "codex", "to": "codex", "caps_given": ["max_usd", "max_tokens"], "caps_named": [
-        "max_usd", "max_tokens"], "max_usd_cap": 2, "max_tokens_cap": 100}
+        "max_usd", "max_tokens"], "max_usd_cap": 2, "max_tokens_cap": 100, "usual_cap": True}
     (paths().runs / "r1").mkdir(parents=True)
     (paths().runs / "r1" / "run.json").write_text(json.dumps(prev), encoding="utf-8")
     req = Request(**{"to": "codex", "brief": "x", "resume_run": "r1", "caps_given": tuple(new), "caps_named": tuple(new), **new, **more})
