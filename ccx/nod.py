@@ -17,8 +17,7 @@ import re
 import time
 from pathlib import Path
 
-from . import daymoney, decisions, queue as wq
-from .config import daily_cap
+from . import decisions, queue as wq
 from .fence import block
 from .ledger import midnight
 from .printed import one_line
@@ -305,7 +304,9 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
 
 
 def _view(p, q: dict, cfg: dict) -> dict:
-    day = [(cfg.get("run") or {}).get("paid_daily_usd"), *(daily_cap(cfg, a) for a in daymoney.paid(cfg))]
+    # as they are written: whether one makes sense is for the run that goes by it
+    day = [(cfg.get("run") or {}).get("paid_daily_usd"), *(x.get("daily_usd") for k in ("providers", "pay_per_token")
+                                                           for _, x in sorted((cfg.get(k) or {}).items()) if isinstance(x, dict))]
     return {**wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg)), "day_money": day}
 
 
