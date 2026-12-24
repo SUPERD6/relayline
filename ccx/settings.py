@@ -480,7 +480,10 @@ def write_value(path: Path, key: str | tuple[str, ...], val) -> None:
         into = into.setdefault(part, {})
     into[name] = val
     lines = ["# written by `ccx config set`; edit with that command"]
+    lines += [f"{_toml_key(k)} = {toml_value(v)}" for k, v in cur.items() if not isinstance(v, dict)]     # in no section
     for s, vals in cur.items():
+        if not isinstance(vals, dict):
+            continue
         lines.append(f"\n[{_toml_key(s)}]")
         lines += [f"{_toml_key(k)} = {toml_value(v)}" for k, v in vals.items()]
     _write_settings(path, "\n".join(lines) + "\n")
