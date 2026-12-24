@@ -31,6 +31,11 @@ def project_root(cwd: str | None) -> Path | None:
     return c
 
 
+def in_folder(root) -> str:
+    """` --cwd ...` as one types it, "" when the folder is not known."""
+    return f' --cwd "{root}"' if re.search(r"[^\w./:~-]", str(root)) else f" --cwd {root}" if str(root) else ""
+
+
 def queue_piece(record: dict) -> tuple[str, str] | None:
     """(` --cwd ...` for `ccx q`, the piece's id) of a run a queue started. An id is good in its own folder only; of
     a run in a worktree that folder is not known (it may be a subfolder): then the first is ""."""
@@ -38,7 +43,7 @@ def queue_piece(record: dict) -> tuple[str, str] | None:
     if not (label.startswith("q:") and str(record.get("parent_run") or "").startswith("q-")):
         return None
     root = "" if worktree_repo(record.get("cwd")) else str(record.get("cwd") or "")
-    return (f' --cwd "{root}"' if re.search(r"[^\w./:~-]", root) else f" --cwd {root}" if root else ""), label[2:]
+    return in_folder(root), label[2:]
 
 
 def capped_piece(record: dict) -> str | None:

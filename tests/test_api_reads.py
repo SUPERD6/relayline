@@ -256,7 +256,9 @@ class TestReads(AdapterEnv):
         rows = available.survey(self.p, {}, ask=False, refresh=False, probe=False)["agents"]
         with mock.patch.object(available, "survey", return_value={"agents": [{**r, "usable": "no"} for r in rows]}):
             to = {a["agent"]: a.get("handed_to", {}).get("to", {}).get("agent") for a in self.ask("look", api=Api(self.p))["agents"]}
-        self.assertEqual((to["codex"], to["claude"], to["antigravity"]), ("claude", "antigravity", None))
+            self.assertEqual((to["codex"], to["claude"], to["antigravity"]), ("claude", "antigravity", None))
+            upto = self.ask("look", api=Api(self.p))["upto"]
+            self.assertEqual(self.ask("look", api=Api(self.p), lang="zh")["upto"], upto)                   # another language is no news
 
     def test_a_login_refused_on_the_way_waits_for_the_person(self):
         """Another AI went on and did the job: the login is still to be put right."""
@@ -272,6 +274,7 @@ class TestReads(AdapterEnv):
             with mock.patch.object(time, "time", return_value=time.time() + 3 * 3600):                     # nobody was there meanwhile
                 later, = asks("zh")
                 self.assertEqual((later["id"], later["yourself"][:3]), (need["id"], "没登录"))
+                self.assertEqual(later["since"], need["since"])
                 self.assertLess(abs(later["since"] - self.rec(rid)["ts"]), 60)
             self.go("again", to="claude", mode="read")                                                     # it works again
             self.assertEqual(asks(), [])
@@ -291,14 +294,13 @@ class TestReads(AdapterEnv):
         self.assertIn("`ccx resume RID --budget N`", said(kind="over_budget")[1])
         day = {**usd, "day": {"with": ["codex"], "daily_usd": 2, "setting": "run.paid_daily_usd"}}
         ask, do = said(max_usd=day)
-        self.assertIn("Today's money", ask)
-        self.assertEqual(do, "Wait until tomorrow, or first raise the setting run.paid_daily_usd; then type in a terminal: `ccx resume RID`")
+        self.assertIn("its part of today's money", ask)
+        self.assertEqual(do, "To go on, type in a terminal: `ccx resume RID`. That takes a new part of what is left today; when nothing is, wait until "
+                         "tomorrow or raise the setting run.paid_daily_usd.")
         piece = {"label": "q:k1", "parent_run": "q-1"}
         self.assertIn(f"`ccx q --cwd {self.work} run --retry k1 --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
         self.assertIn(f"`ccx q --cwd {self.work} run --retry k1`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
-        do = said(max_usd=tokens, **piece)[1]                                                              # `ccx q run` has no --max-tokens
-        self.assertIn("run.max_tokens", do)
-        self.assertNotIn("--max-tokens", do)
+        self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens, **piece)[1])                 # `ccx q run` has no such cap
 
     def test_a_job_whose_folder_is_gone_does_not_go_on(self):
         rid = self.record(cwd=str(self.work / "gone"), result={"status": "blocked", "summary": "x", "open_questions": ["Which?"]})
