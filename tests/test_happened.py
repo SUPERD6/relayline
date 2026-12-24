@@ -386,3 +386,14 @@ def test_stopped_before_it_began(ai):
     r = proj.ccx("run", "--to", "codex", "--mode", "read", "--no-escalate", "--force", "look", env={"CCX_RUN_ID": run})
     said = told(p.runs / run, "start", "stop", "end")
     assert [x[:2] for x in said] == [("start", "ai"), ("stop", "ai"), ("end", "ccx")], (said, r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("bad", ["{", "[" * 100_000], ids=["cut off", "nested"])
+def test_a_damaged_record_of_the_job_hides_no_other(proj, bad):  # noqa: F811
+    ids = [proj.give("open('a.txt','w').write('two')", "change a", "--force")["run_id"]]
+    for name in "bcd":
+        ids.append(proj.give(f"open('{name}.txt','w').write('b')", f"and {name}", after=ids[-1])["run_id"])
+    (proj.runs / ids[2] / "run.json").write_text(bad, encoding="utf-8")
+    (proj.runs / ids[1] / "events.jsonl").unlink()                  # written by an older ccx: its record says where it came from
+    for asked in ids[0], ids[3]:
+        assert [x for x in story(proj, asked) if x in ids] == ids

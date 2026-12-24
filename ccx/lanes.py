@@ -138,5 +138,6 @@ def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
 def run_lanes(lanes: list[list], step: Callable, lim: dict, threads: int) -> list[dict]:
     """Lanes side by side (at most `threads` at once), each one in order; results lane by lane."""
     with ThreadPoolExecutor(max_workers=max(1, min(threads, len(lanes)))) as ex:
-        done = [ex.submit(copy_context().run, walk, lane, step, lim, n) for n, lane in enumerate(lanes)]
-        return [r for lane in done for r in lane.result()]
+        # map, not submit: once one raises or the wait is cut off, the lanes that have not begun do not begin
+        done = ex.map(lambda ctx, n, lane: ctx.run(walk, lane, step, lim, n), [copy_context() for _ in lanes], range(len(lanes)), lanes)
+        return [r for lane in done for r in lane]

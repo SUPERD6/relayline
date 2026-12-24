@@ -209,7 +209,7 @@ def _happened(p, rec: dict) -> list[str]:
     try:
         found, before = jobcost.runs(p, rec)
     except (AttributeError, TypeError, KeyError, ValueError, RecursionError):       # an odd old record somewhere
-        found, before = {rec["run_id"]: rec}, {}
+        found, before = {rec["run_id"]: rec}, {rec["run_id"]: happened.after(p.runs / rec["run_id"])}
     found = jobcost.past_damaged(p, found, [Path(x).name for x in before.values() if x])
     out = ["what happened:"]
     for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], happened.number((x[1] or {}).get("ts")))):

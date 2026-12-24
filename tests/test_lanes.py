@@ -1,6 +1,8 @@
 """Warm lanes (ccx/lanes.py): small pieces for one agent share a few sessions, one piece after another."""
 import json
 import subprocess
+import threading
+from unittest import mock
 
 from test_adapters import AdapterEnv
 
@@ -143,3 +145,19 @@ class TestQueueLanes(AdapterEnv):
         for r in res:                                  # a failed row says why (it once flaked on Windows CI)
             self.assertIn("run", r, json.dumps(r))
         self.assertEqual(len({self.rec(r["run"])["session_id"] for r in res}), 2)
+
+    def test_a_lane_that_breaks_off_starts_no_waiting_one(self):
+        from ccx import lanes
+        begun, gate = [], threading.Event()
+
+        def step(piece, *_a, **_k):
+            begun.append(piece)
+            if piece == "first":
+                raise KeyboardInterrupt
+            gate.wait(5)
+
+        with mock.patch.object(lanes, "walk", lambda lane, step, lim, n: [step(x) for x in lane]):
+            threading.Timer(1, gate.set).start()
+            with self.assertRaises(KeyboardInterrupt):
+                lanes.run_lanes([["first"], ["second"], ["third"], ["fourth"]], step, {}, 2)
+        self.assertNotIn("fourth", begun)
