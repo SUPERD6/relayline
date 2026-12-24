@@ -508,6 +508,18 @@ def plain_l0(p, cfg, cwd) -> dict | None:
                       beside=dirs.common.parent if dirs.common else None)
 
 
+def set_around(p, place: Path, home: Path | None) -> dict | None:
+    """What the hub set for the nearest folder around `place` (itself too) that is closer than `home`, the project the
+    catalog has for it: a level kept by its folder (`autonomy.kept`), which the catalog does not know. Else None."""
+    from .. import autonomy
+    for f in dict.fromkeys((place, *_git_tops(place), *place.parents)):
+        if f == home:
+            break
+        if autonomy.kept(p, None, str(f)):
+            return autonomy.level_for({"name": None, "path": str(f)}, p, {"autonomy": {"level": "L2"}})
+    return None
+
+
 def _l0_around(p, cfg, inside: list[Path], seen: set[str], name: str | None, own: bool,
                beside: Path | None) -> dict | None:
     """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The

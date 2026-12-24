@@ -18,6 +18,7 @@ import pytest
 
 from _own_procs import noted
 from ccx import holds, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
+from ccx.autonomy import HOW
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -911,11 +912,21 @@ class TestJobs(JobsEnv):
         listed.write_text(good[:40], encoding="utf-8")
         for task, mode in (("add half.py", "write"), ("Compare how the three parsers treat broken input and list each one", "read")):
             out = c.call("run", task=task, to="codex", mode=mode)
-            self.assertEqual((out["state"], out.get("only_the_person")), ("needs the person", "run: ccx projects scan"), out)
+            self.assertEqual((out["state"], out.get("only_the_person")), ("needs the person", HOW), out)
             self.assertIn("projects.json cannot be used", out["why"])
         self.assertEqual(self.runs(), [])
         listed.write_text(good, encoding="utf-8")
         self.assertIn("ccx autonomy set L2", c.call("run", task="add half.py", to="codex")["only_the_person"])
+        self.assertEqual(self.ccx("autonomy", "set", "L1", "--project", self.repo.name).returncode, 0)
+        for text in ('{"projects": []}', json.dumps({"projects": [{"name": "top", "path": str(self.top)}]})):
+            listed.write_text(text, encoding="utf-8")
+            out = c.call("run", task="add half.py", to="codex")
+            self.assertEqual(out["state"], "needs the person", out)
+            self.assertIn("projects.roots", out["only_the_person"])
+        half = json.loads(good) | {"projects": [{"name": self.repo.name}, {"name": "top", "path": str(self.top)}]}
+        listed.write_text(json.dumps(half), encoding="utf-8")              # the folder around it is no answer for it
+        self.assertEqual(c.call("run", task="add half.py", to="codex").get("only_the_person"), HOW)
+        (Paths(self.hub).state / "autonomy.json").unlink()
         listed.unlink()                                                    # as where there never was one
         self.assertEqual(c.call("run", task="add half.py", to="codex")["state"], "running")
 

@@ -400,7 +400,7 @@ class Jobs:
         """The project's own rules and level, for every way a job starts: a new one, one that goes on in a session and
         one that another AI takes over (`ccx run` alone looks at them only for `--project`)."""
         from . import autonomy, projects
-        from .commands.delegation import plain_l0
+        from .commands.delegation import plain_l0, set_around
         cfg, places = config.load_config(self.p), [self.project]
         if last and Path(last["cwd"]).resolve() != self.project:   # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
@@ -419,7 +419,8 @@ class Jobs:
             if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
                 return _held(holds.said(hold, "git"))
             entry, bound = listed(place), listed(self.project)
-            if not entry and (why := autonomy.lost(self.p)):       # it may be one, with rules and a level of its own
+            home = Path(entry["path"]).resolve() if entry else None
+            if home != place and (why := autonomy.lost(self.p)):   # it may be one, with rules and a level of its own
                 return self._refused({"autonomy": {"source": autonomy.LOST}, "why": why})
             rules = projects.approval_rules(entry) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
@@ -428,7 +429,7 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
-            for info in (*infos, plain_l0(self.p, cfg, place)):
+            for info in (set_around(self.p, place, home), *infos, plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
         return None
@@ -841,7 +842,7 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import LOST, UNREADABLE
+        from .autonomy import BY_FOLDER, HOW, LOST, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
@@ -849,7 +850,10 @@ class Jobs:
                         "change the level in the project's own .ccx/autonomy.toml"
                         if own.get("source") == "project .ccx/autonomy.toml" else
                         "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
-                        else "run: ccx projects scan" if own.get("source") == LOST
+                        else HOW if own.get("source") == LOST
+                        else "add the folder this project is in to projects.roots (`ccx config set projects.roots`), run "
+                             "`ccx projects scan`, then: ccx autonomy set L2 --project NAME"
+                        if own.get("source") == BY_FOLDER and not own.get("project")
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"

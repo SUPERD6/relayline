@@ -57,7 +57,7 @@ def test_without_a_folder_beside_it_the_strictest_counts(pet, tmp_path, state):
     assert seen(tmp_path) is None and autonomy.problem(paths()) == ""
     leave(STATES[state])
     got = seen(pet)
-    assert (got["level"], got["source"], got["auto_merge"]) == ("L0", autonomy.LOST, False)
+    assert (got["level"], got["source"], got["auto_merge"]) == ("L0", autonomy.LOST, False), got
     why = autonomy.gate(got, "read", False, {})["why"]
     assert str(projects.store(paths())) in why and "ccx projects scan" in why and "desk-pet" in why
     assert "ccx projects scan" in autonomy.problem(paths())
@@ -102,22 +102,70 @@ def test_a_scan_that_leaves_the_project_out_or_names_it_anew(pet, tmp_path):
         levels()
         for now in (rest, renamed):
             projects.save(p, now)
-            assert seen(pet)["source"] == "hub project" and seen(pet.parent / "notes-site") is None and seen(tmp_path) is None
+            got = seen(pet)
+            assert got["source"] == autonomy.BY_FOLDER and "set for desk-pet counts" in got["problem"]
+            assert ("group/desk-pet" if now is renamed else "projects.roots") in autonomy.gate(got, "read", False, {})["why"]
+            assert seen(pet.parent / "notes-site") is None and seen(tmp_path) is None
 
 
-def test_set_anew_under_another_name(pet):
+@pytest.mark.parametrize("old", [False, True])
+def test_set_anew_under_another_name(pet, old):
     p, cat = paths(), projects.load(paths())
-    autonomy.set_level(p, "L0", "desk-pet")
+    older(**{"desk-pet": {"level": "L0"}}) if old else autonomy.set_level(p, "L0", "desk-pet")
     for e in cat["projects"]:
         if e["name"] == "desk-pet":
-            e["name"] = "pet"
+            e["name"] = "group/desk-pet"
             e["aliases"] = []
     projects.save(p, cat)
-    assert autonomy.level_for("pet", p, {})["level"] == "L0"
-    out = autonomy.set_level(p, "L2", "pet", auto_merge=True)
-    assert out == {"project": "pet", "level": "L2", "auto_merge": True}
-    got = autonomy.level_for("pet", p, {})
+    for merge in (True, False):                                 # says nothing about the level: that stays
+        autonomy.set_level(p, None, "group/desk-pet", auto_merge=merge)
+        got = autonomy.level_for("group/desk-pet", p, {"autonomy": {"level": "L2"}})
+        assert (got["level"], got["auto_merge"]) == ("L0", False) and seen(pet)["level"] == "L0"
+    out = autonomy.set_level(p, "L2", "group/desk-pet", auto_merge=True)
+    assert out == {"project": "group/desk-pet", "level": "L2", "auto_merge": True}
+    got = autonomy.level_for("group/desk-pet", p, {})
     assert (got["level"], got["auto_merge"]) == ("L2", True) and "problem" not in got
+
+
+def test_a_project_that_was_moved(pet, tmp_path):
+    p = paths()
+    autonomy.set_level(p, "L0", "desk-pet")
+    there = tmp_path / "ws" / "desk-pet"
+    pet.rename(there)
+    projects.refresh(p, {}, roots=[str(tmp_path / "ws")])
+    assert seen(there)["source"] == "hub project"
+    leave(None)
+    assert seen(there)["source"] == autonomy.LOST
+
+
+def test_another_name_of_a_folder_that_leads_elsewhere_now(pet):
+    p, cat = paths(), projects.load(paths())
+    site = pet.parent / "notes-site"
+    autonomy.set_level(p, "L0", "notes-site")
+    for e in cat["projects"]:
+        if e["name"] == "desk-pet":
+            e["also_at"] = [str(site)]
+    projects.save(p, cat)
+    autonomy.set_level(p, "L1", "desk-pet")
+    leave(None)
+    assert seen(site)["level"] == "L0" and seen(pet) is None
+
+
+def test_one_odd_entry_costs_only_its_own(pet, tmp_path):
+    p, cat = paths(), projects.load(paths())
+    older(**{"desk-pet": {"level": "L0"}})
+    projects.save(p, {**cat, "projects": [{"name": e["name"]} if e["name"] == "desk-pet" else e for e in cat["projects"]]})
+    assert seen(pet)["source"] == autonomy.LOST and len(projects.load(p)["projects"]) == len(cat["projects"]) - 1
+    projects.save(p, {"roots": cat["roots"], "projects": [{"name": "x"}]})
+    assert projects.refresh(p, {})["projects"] and seen(pet)["source"] == "hub project"        # it still knows the roots
+
+
+def test_what_is_wrong_is_said_also_when_the_list_is_back_meanwhile(pet, monkeypatch):
+    older(**{"desk-pet": {"level": "L0"}})
+    real, first = projects.read, [({}, "ValueError: x")]
+    monkeypatch.setattr(projects, "read", lambda p: first.pop() if first else real(p))
+    said = [x for x in autonomy.kept(paths(), None, str(pet)) if x[1] == autonomy.LOST]
+    assert "ValueError: x" in said[0][2]
 
 
 def test_run_and_queue_stop_and_say_what_to_do(pet, tmp_path):

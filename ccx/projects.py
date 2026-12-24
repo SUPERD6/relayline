@@ -82,7 +82,8 @@ def read(p) -> tuple[dict, str]:
     listed = cat.get("projects")
     good = [e for e in listed if _sound(e)] if isinstance(listed, list) else []
     if good != listed:
-        return {**cat, "projects": good} if good else {}, "it does not hold a list of projects, each with its name and folder"
+        return ({**cat, "projects": good} if good or cat.get("roots") else {},
+                "it does not hold a list of projects, each with its name and folder")
     return cat, ""
 
 
