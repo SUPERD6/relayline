@@ -32,12 +32,12 @@ def test_default_blocks_match_original_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "ccx_command", lambda: "python ccx.py ")
     claude = (f"## 共享记忆与协作（ccx）\n@{p.memory_index.as_posix()}\n"
               "- ccx 命令：`python ccx.py `（下文简写 ccx）\n"
-              '- 学到长期有效、Codex 也该知道的事实/偏好：`ccx mem add "一句话" --by claude`\n'
+              '- 学到长期有效、Codex 也该知道的事实/偏好：`ccx mem add "用自己的话写一句" --by claude`\n'
               "- 把子任务派给 Codex：按 agent-delegate 技能做。\n" + SHARED)
     codex = ("## 共享记忆与协作（ccx，自动生成，勿手改；原件 "
              f"{p.memory_index.as_posix()}）\n"
              "- ccx 命令：`python ccx.py `（下文简写 ccx）\n"
-             '- 学到长期有效、Claude 也该知道的事实/偏好：`ccx mem add "一句话" --by codex`\n'
+             '- 学到长期有效、Claude 也该知道的事实/偏好：`ccx mem add "用自己的话写一句" --by codex`\n'
              "- 把子任务派给 Claude Code：按 agent-delegate 技能做。\n" + SHARED + "\n\n# snapshot\nkeep this")
     assert load_config(p)["lead"]["slim_context"] is False
     for explicit in (False, True):

@@ -19,13 +19,16 @@ said so (`holds.py`, `ccx held --kind git --ok`). ccx never puts the file back.
 from __future__ import annotations
 
 import hashlib
+import json
+import ntpath
 import os
 import re
 import stat
 import struct
 import subprocess
 import sys
-from collections.abc import Iterable, Set
+import time
+from collections.abc import Callable, Iterable, Set
 from contextlib import suppress
 from pathlib import Path
 
@@ -63,9 +66,18 @@ MOVED = "(`.git` leads to another repository)"
 NOT_KEPT = "(ccx could not write down that it stopped here)"
 NOT_READ = "(ccx cannot read what it stopped earlier)"
 KEPT = 50
+WAITS = (0.1, 0.3, 0.6)         # Windows: while another process writes a file, nobody can open it for a moment (#1840)
 HOOK_BYTES = 4 * 1024 * 1024    # a hook larger than this is known by its size and date
 
-Hooks = dict[str, str]          # file name -> what identifies its content
+
+class Cut(KeyboardInterrupt):
+    """Ctrl+C while a file was waited for: settle writes down that nobody has looked before it goes on."""
+
+
+Hooks = dict[str, str]          # file name -> its content \0 the links on the way \0 where they end \0 its own link
+CLOSED = "cannot be looked at"  # ... or this: a broken link, say
+FOLDER = "a folder"             # ... or this: a link to one
+ELSEWHERE = "as ccx sees it: "  # ... with this in front: ccx cannot say what git finds there
 Dirs = tuple[Path, Path]        # (the git folder the worktrees share, this working tree's own one)
 
 
@@ -229,23 +241,127 @@ def _own_places(modules: dict[Path, bytes | None]) -> list[Path]:
 
 
 def _hook_files(folder: Path) -> Hooks | None:
-    """What git could start in a hooks folder: all but the samples it comes with, those a hook may call included."""
+    """What git could start in a hooks folder: all but the samples it comes with, those a hook may call included. One
+    that cannot be looked at (a link that leads nowhere, say) hides no other. Where a link leads counts as well: what is
+    there can become a hook by an ordinary merge. `.` is the folder itself, when it is a link or behind one."""
     out = {}
+    way, end, other = _way(folder)
+    if way:
+        out["."] = f"{ELSEWHERE * other}{FOLDER}\0{way}\0{end}\0"
     try:
         with os.scandir(folder) as found:
-            for x in found:
-                if not x.name.endswith(".sample") and x.is_file():
-                    st = x.stat()
-                    # by size and date too when it is closed to ccx: that hides no other hook
-                    what = (_bytes(Path(x.path)) if st.st_size <= HOOK_BYTES else None) or (
-                        f"{st.st_size} {st.st_mtime_ns}".encode() if st.st_size else b"")
-                    # being executable counts: git passes over one that is not (Windows cannot say)
-                    out[x.name] = f"{bool(st.st_mode & 0o111)} {hashlib.sha256(what).hexdigest()}"
-    except (FileNotFoundError, NotADirectoryError):
-        return {}
-    except OSError:
-        return None
+            entries = [x for x in found if not x.name.endswith(".sample")]
+    except OSError as e:
+        if os.name == "nt" and os.path.isdir(_as_written(os.path.abspath(folder.parent), folder.name)):
+            return None                                  # a folder that has the name of a device
+        with suppress(OSError):                          # `nul`, for no hooks: Python 3.13 has another error for it
+            return None if stat.S_ISDIR(os.stat(folder).st_mode) else out
+        return out if isinstance(e, (FileNotFoundError, NotADirectoryError)) else None
+    for x in entries:
+        link = False
+        try:
+            link = x.is_symlink()
+            if x.is_file():
+                st = x.stat()
+                # by size and date too when it is closed to ccx: that hides no other hook
+                what = (_bytes(Path(x.path)) if st.st_size <= HOOK_BYTES else None) or (
+                    f"{st.st_size} {st.st_mtime_ns}".encode() if st.st_size else b"")
+                # being executable counts: git passes over one that is not (Windows cannot say)
+                seen = f"{bool(st.st_mode & 0o111)} {hashlib.sha256(what).hexdigest()}"
+            elif link:
+                seen = FOLDER if x.is_dir() else CLOSED
+            else:
+                continue
+        except FileNotFoundError:                        # taken out just now
+            continue
+        except OSError:
+            seen = CLOSED
+        there = _way(Path(x.path)) if link else (way, os.path.join(end, x.name), other)
+        out[x.name] = f"{ELSEWHERE * there[2]}{seen}\0{there[0]}\0{there[1]}\0{_led_to(x.path) if link else ''}"
     return out
+
+
+def _known(before: State, common: Path, trees: Iterable[Path], folder: Path, name: str, old: str | None, new: str) -> bool:
+    """Was the very same hook in another folder core.hooksPath names in this repository before the run? Then it is
+    installed in this one, too: the same file, or the one in the same place of its working tree, and no link on the way
+    is news, for a merge can change it. So is a link to what is not in this one (yet), node_modules say. But one that was
+    here and leads elsewhere now, or to no file, was changed."""
+    what, way, end, to = new.split("\0")
+    was, old_way = (old or "\0").split("\0")[:2]
+    nothing = what in (CLOSED, FOLDER)
+    if what.startswith(ELSEWHERE) or nothing and (not to and name != "." or old is not None) or (
+            old is not None and way != old_way and was != CLOSED):      # a broken one that works now was installed
+        return False
+    real = {str(t): os.path.realpath(t) for t in trees}
+
+    def top(at: Path) -> str:
+        return max((real[str(t)] for t in trees if at.is_relative_to(t)), key=len, default="")
+
+    def place(path: str, tree: str) -> str:
+        """In that working tree, or as it is when it is not there."""
+        path = os.path.normcase(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
+        tree = os.path.normcase(tree)
+        return os.path.relpath(path, tree) if tree and Path(path).is_relative_to(tree) else path
+
+    mine = top(folder)
+    links = [(place(at, mine), at, led) for at, led in json.loads(way or "[]")]
+    for f in (f for f, c in before.hooks_of.items() if c == common):
+        there = ((before.hooks.get(f) or {}).get(name) or "\0\0\0").split("\0")
+        its = top(f)
+        same = {(place(at, tree), led) for at, led in json.loads(there[1] or "[]") for tree in (its, "")}
+        end_there = there[2] and place(there[2], its)
+        way_there = [Path(x) for x in (end_there, *(at for at, _ in same)) if x]
+
+        def news(at: str, path: str, led: str) -> bool:
+            if (at, led) in same:
+                return False
+            if os.path.isabs(at):                        # no merge gets there, but to another working tree
+                return any(Path(at).is_relative_to(os.path.normcase(t)) for t in real.values())
+            if not any(x.is_relative_to(at) for x in way_there):
+                return True                              # that hook does not come through there
+            here, that = os.path.realpath(path), os.path.realpath(os.path.join(its, at))
+            return not its or here != that and place(here, mine) != place(that, its)
+        if way != old_way and any(news(*x) for x in links):
+            continue
+        if nothing and (place(str(folder / name), mine), to) in same or there[0] == what and (
+                os.path.realpath(there[2]) == os.path.realpath(end) or end_there == place(end, mine)):
+            return True
+    return False
+
+
+def _way(path: Path) -> tuple[str, str, bool]:
+    """(the links on the way to `path` as JSON: where each is and what it says, where the way ends, does one of them lead
+    every program elsewhere). Those are all in /proc: `/proc/self/cwd`, `/dev/fd`."""
+    at, left, links, other = path.anchor, [*path.parts[:0:-1]], [], False
+    while left and len(links) < 41:                      # Linux gives up there, too
+        part = left.pop()
+        here = os.path.join(at, part)
+        to = _led_to(here) if part != ".." else ""
+        if not to:
+            at = os.path.dirname(at) if part == ".." else here
+            continue
+        with suppress(OSError):
+            other = other or os.name != "nt" and os.lstat(here).st_dev == os.stat("/proc").st_dev != os.stat("/").st_dev
+        links.append((here, to))
+        there = Path(to)
+        at = os.path.join(at, there.anchor) if there.anchor else at
+        left += there.parts[:0:-1] if there.anchor else there.parts[::-1]
+    return json.dumps(links) if links else "", at, other
+
+
+def _as_written(folder: str, name: str) -> str:
+    """For Windows: `name` in `folder` (a whole path) as a name like any other, also when it is that of a device."""
+    if not folder.startswith("\\\\?\\"):
+        folder = "\\\\?\\" + ("UNC" + folder[1:] if folder.startswith("\\\\") else folder)
+    return ntpath.join(folder, name)
+
+
+def _led_to(path: str | Path) -> str:
+    try:
+        to = os.readlink(path)
+    except (OSError, ValueError):
+        return ""
+    return to[4:] if os.name == "nt" and re.match(r"\\\\\?\\[A-Za-z]:", to) else to
 
 
 def _hooks(all_of_them: list[Dirs], modules: list[Path], named: Iterable[Path]) -> dict[Path, Hooks | None]:
@@ -253,9 +369,10 @@ def _hooks(all_of_them: list[Dirs], modules: list[Path], named: Iterable[Path]) 
     return {f: _hook_files(f) for f in dict.fromkeys([*folders, *named])}
 
 
-def _named_hooks(now: State, trees: list[tuple[Path, Path, Path]]) -> dict[Path, Path]:
+def _named_hooks(now: State, trees: list[tuple[Path, Path, Path]], of: dict[Path, Path] | None = None) -> dict[Path, Path]:
     """`hooks_of`: a relative core.hooksPath is another folder in every working tree, and a submodule has its own
-    setting. As git does, by the path as it is written: it can go through a link that leads elsewhere later."""
+    setting. As git does, by the path as it is written: it can go through a link that leads elsewhere later.
+    `of`: gets the working tree that names each first; that of the run comes before those written down in the git folder."""
     out: dict[Path, Path] = {}
     for tree, common, own in trees:
         paths = [now.hooks_all]
@@ -263,7 +380,10 @@ def _named_hooks(now: State, trees: list[tuple[Path, Path, Path]]) -> dict[Path,
             paths += [v[1:] for v in (now.get(f) or {}).get("core.hookspath", [])]
         for path in filter(None, paths):
             with suppress(OSError, ValueError, RuntimeError):
-                out.setdefault(tree / os.path.expanduser(path), common)
+                folder = tree / os.path.expanduser(path)
+                out.setdefault(folder, common)
+                if of is not None:
+                    of.setdefault(folder, tree)
     return out
 
 
@@ -277,7 +397,25 @@ def _bytes(path: Path) -> bytes | None:
         return None
 
 
-def _ask(cwd: Path) -> tuple[Dirs | None, Path | None]:
+def _again(found: dict, read: Callable, was: dict | None = None) -> None:
+    """Look once more at those that could not be read (None), without those that could not be before the run (`was`)."""
+    try:
+        for wait in WAITS:
+            closed = [k for k, v in found.items() if v is None and (was or {}).get(k, k) is not None]
+            if not closed:
+                return
+            time.sleep(wait)
+            for k in closed:
+                found[k] = read(k)
+    except KeyboardInterrupt:
+        raise Cut from None
+    except holds.Held:
+        raise
+    except (OSError, subprocess.SubprocessError):
+        pass                                             # git did not start or did not end: that stays unread
+
+
+def _ask(cwd: Path) -> tuple[Dirs, Path] | None:
     """(`taken`, the hooks folder) in git's own words, None when it takes none or refuses. ccx reads the folders by
     itself as well, for it has to know them where it must not start git; this is for what git reads in another way.
     These questions start no program, whatever the config says: no index, no working tree, no alias, no pager."""
@@ -290,7 +428,7 @@ def _ask(cwd: Path) -> tuple[Dirs | None, Path | None]:
             return ((cwd / said[0]).resolve(), Path(said[1]).resolve()), (cwd / said[2]).resolve()
     except (OSError, ValueError, RuntimeError):
         pass
-    return None, None
+    return None
 
 
 def _ask_all(cwd: Path) -> str:
@@ -337,6 +475,7 @@ def state(cwd: Path) -> State | None:
     try:
         out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
         out |= {f: _read(f) for f in _worktrees(taken) if f not in out}
+        _again(out, _read)
     except (OSError, subprocess.SubprocessError):
         return None
     out.taken, out.ids = taken, holds.ids_of(taken or ())
@@ -345,13 +484,18 @@ def state(cwd: Path) -> State | None:
     out.leads = holds.leads(taken[0], [*places, *_own_places(out.modules)]) if taken else {}
     try:
         # one that includes another file: a change there counts, too. And one that says where its hooks are
-        out |= {f: _read(f) for f, text in out.modules.items()
+        more = {f: _read(f) for f, text in out.modules.items()
                 if text is None or any(x in text.lower() for x in (b"include", b"hookspath"))}
+        _again(more, _read)
+        out |= more
     except (OSError, subprocess.SubprocessError):
         return None
     out.hooks_at = None
     try:
-        out.asked, out.hooks_at = _ask(cwd)
+        said = {cwd: _ask(cwd)}
+        if taken and None not in [out[f] for f in _files(*taken)]:              # else that is why git has no answer
+            _again(said, _ask)
+        out.asked, out.hooks_at = said[cwd] or (None, None)
         out.hooks_all = _ask_all(cwd)
     except holds.Held:
         pass                                             # nothing goes on here either way
@@ -364,6 +508,7 @@ def state(cwd: Path) -> State | None:
     # for a repository made during the run
     mine = Path(os.path.realpath(cwd), out.hooks_all) if out.hooks_all and not taken else None
     out.hooks = _hooks(all_of_them, subs, [*filter(None, (out.hooks_at, mine)), *out.hooks_of])
+    _again(out.hooks, _hook_files)
     return out
 
 
@@ -441,13 +586,15 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
             except (OSError, subprocess.SubprocessError):
                 look[path] = None
     mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
-    after: State = State()
+    after, hung = State(), []
     for path in look:
         if path in mine or os.path.lexists(path.parent):     # else that repository or worktree is gone
             try:
                 after[path] = _read(path)
             except (OSError, subprocess.SubprocessError):
-                after[path] = None
+                hung.append(path)                        # each time would take as long
+    _again(after, _read, look)
+    after |= dict.fromkeys(hung)
 
     def moved(k: str, both: tuple[Path, ...]) -> bool:   # `git sparse-checkout` takes it out of the one into the other
         one, other = ([v for f in both for v in (x.get(f) or {}).get(k, [])] for x in (look, after))
@@ -484,15 +631,20 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
     # once more, for a working tree made during the run, or one that takes its hooks from elsewhere now: git starts what is
     # there as well, and the next run takes it for known
     after.hooks_all = before.hooks_all
-    hooks_of = _named_hooks(after, trees) | before.hooks_of
-    there = _hooks(all_of_them, subs, [*filter(None, [before.hooks_at]), *hooks_of])
+    tree_of: dict[Path, Path] = {}
+    hooks_of = _named_hooks(after, trees, tree_of) | before.hooks_of
+    there = _hooks(all_of_them, subs, [*filter(None, [before.hooks_at]), *hooks_of, *before.hooks])
+    _again(there, _hook_files, before.hooks)
+    all_trees = {*before.trees, *(tree for tree, *_ in trees)}
+    gits = {*subs, *(x for dirs in all_of_them for x in dirs), *hooks_of.values()}
     gone = [tree for tree, had in before.trees.items() if had and not os.path.lexists(tree / ".git")]
     for folder in {**before.hooks, **there}:
-        if not os.path.lexists(folder.parent):               # that repository is gone
+        dots = [(x.get(folder) or {}).get(".") for x in (before.hooks, there)]
+        if not os.path.lexists(folder.parent) and dots[1] in (None, dots[0]):          # that repository is gone
             continue
         # that working tree is (an empty folder stays of a submodule): so are its hooks, but a new one there counts
         left = folder != before.hooks_at and any(folder.is_relative_to(tree) for tree in gone)
-        old, new = before.hooks.get(folder) or {}, there[folder] if folder in there else _hook_files(folder)
+        old, new = before.hooks.get(folder) or {}, there[folder]
         common = hooks_of.get(folder)
         place = folder.parent if folder.name == "hooks" and os.path.isdir(folder.parent / "objects") else common
         if new is None:
@@ -500,16 +652,24 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                 risky.add(UNREADABLE)
                 look_at.append((folder, place))
             continue
+        # one of the project's own folders: what is in it counts, no matter where it is
+        at = Path(os.path.normpath(folder))
+        inside = max((x for x in (*all_trees, *gits) if at.is_relative_to(x)), key=lambda x: len(x.parts), default=None)
+        # not one that a run added around it
+        own_folder = common and inside not in gits and inside == tree_of.get(folder, "")
         for name in sorted({*old, *new}):
-            # the very same one was in another of them before this run: it is installed in this one, too
-            if old.get(name) != new.get(name) and not (left and name not in new) and not (common and name in new and any(
-                    (before.hooks.get(f) or {}).get(name) == new[name]
-                    for f, c in before.hooks_of.items() if c == common)):
-                risky.add(f"hooks/{name if PLAIN.fullmatch(name) else '…'}")
+            was, now_is = old.get(name), new.get(name)
+            if name == "." and own_folder and not (now_is or "").startswith(ELSEWHERE):
+                continue
+            if was != now_is and not (left and now_is is None) and not (
+                    common and now_is is not None and _known(before, common, all_trees, folder, name, was, now_is)):
+                risky.add("hooks" if name == "." else f"hooks/{name if PLAIN.fullmatch(name) else '…'}")
                 look_at.append((folder / name, place))
     if cwd and not risky:                                # git is asked only where nothing speaks against starting it
         try:
-            asked, _ = _ask(cwd)
+            said = {cwd: _ask(cwd)}
+            _again(said, _ask, {cwd: before.asked})
+            asked = said[cwd] and said[cwd][0]
         except holds.Held:
             return names, risky, look_at                 # somebody else's run: settle says so
         except (OSError, subprocess.SubprocessError):
@@ -530,9 +690,11 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
     """Write what changed since `before` into the run's record (`by`: what did it, when it is no run). True when git
     would act on some of it by itself: the repository is then held (holds.py) until a person has looked. True as well
     when somebody else's run got it held in the meantime: what comes next would start git there all the same."""
+    cut = None
     try:
         names, risky, look_at = _changes(before, cwd)
-    except Exception:  # noqa: BLE001 — whatever a run left there that ends the comparison: nobody has looked at it
+    except (Exception, Cut) as e:  # noqa: BLE001 — whatever a run left that ends the comparison: nobody has looked
+        cut = e if isinstance(e, Cut) else None
         config = _files(*(before.taken or before.asked or (cwd / ".git",) * 2))[0]
         names, risky, look_at = {UNREADABLE}, {UNREADABLE}, [(config, config.parent)]
     if names:
@@ -554,6 +716,8 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
         record["git_held"] = [NOT_READ] if other["kind"] is None else (other["names"] or [UNREADABLE])[:KEPT]
         if other.get("unwritten"):
             record["git_held"] = [NOT_KEPT, *record["git_held"]][:KEPT]
+    if cut:
+        raise cut
     return bool(record.get("git_held"))
 
 

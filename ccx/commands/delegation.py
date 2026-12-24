@@ -23,7 +23,7 @@ from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, req
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
-from ..runners import git_exe
+from ..runners import git_exe, proc_start
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
@@ -115,6 +115,8 @@ def _background(argv: list[str], p, procs: list | None = None) -> dict:
     # the lead the one line (ccx/leadview.py)
     proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full"})
     if run_id == given:
+        if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
+            (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")
         (p.runs / run_id / "bg.pid").write_text(str(proc.pid), encoding="ascii")
     if procs is not None:
         procs.append(proc)
@@ -1301,7 +1303,7 @@ def cmd_task(a) -> int:
         _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
               **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
                   "of these runs cannot be read; look at `git diff` and at runs/<id>/ first"} if unread else {}),
-              "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} \"...\"",
+              "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} --brief-file FILE",
               "brief": brief})
         return 0
     last = runs[-1]
@@ -1949,7 +1951,7 @@ def _route_summary(out: dict) -> list[str]:
             lines.append(f"Advice: {out['advice']}")
         if do_self:
             return lines + ["Next: do it yourself"]
-        return lines + [f"Next: ccx run --to {out['rung'].split(':')[0]} \"<the task>\" with the same flags"]
+        return lines + [f"Next: ccx run --to {out['rung'].split(':')[0]} --brief-file FILE with the same flags"]
     tier, label = out.get("tier"), out.get("label")
     why = ", ".join(out.get("reasons") or [])
     if do_self:
@@ -1961,7 +1963,7 @@ def _route_summary(out: dict) -> list[str]:
         nxt = ("do it yourself (a lead's `ccx run` refuses it; from your terminal, `ccx run --to <agent>` still "
                "delegates it, on the cheapest rung)")
     else:
-        nxt = f"ccx run --tier {tier} \"<the task>\""
+        nxt = f"ccx run --tier {tier} --brief-file FILE"
     return ([f"Tier: {tier} ({label})" + (f": {why}" if why else "")] + ([out["auto_note"]] if out.get("auto_note")
                                                                          else [])
             + ([out["unrated"]] if out.get("unrated") and out.get("source") == "tier" else []) + [f"Next: {nxt}"])
@@ -2277,7 +2279,7 @@ def cmd_propose(a) -> int:
             # the delegated part picks its model like save; the proposal row keeps the tier
             out["next"] = (f"tier {tp['tier']} pre-authorises this: ccx run --tradeoff save "
                            + ("--review off " if mode == "direct" else "")
-                           + f"--proposal {row['proposal']} --minutes ... --files ... [--check \"CMD\"] \"<brief>\""
+                           + f"--proposal {row['proposal']} --minutes ... --files ... [--check \"CMD\"] --brief-file FILE"
                            + (", then take its --check result as it is (no review, no acceptance by you) and tell "
                               "the person the result may be wrong. Run through you, your own turns are still paid: "
                               "only a script or CI calling ccx run itself skips the lead's cost"

@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .. import folderhold, takeover, whereabouts
+from .. import folderhold, printed, takeover, whereabouts
 from ..changed import is_test_file
 from ..config import paths
 from ..testrules import edited_before, is_test_settings
@@ -78,6 +78,8 @@ def begin(p, a, held) -> dict | None:
     from ..lead import lead_session_id
     from .common import _brief, _caller
     cwd = Path(a.cwd or os.getcwd())
+    if not cwd.is_dir():
+        raise ValueError(f"--cwd: there is no folder {cwd}. Nothing was started")
     if a.bg and a.brief == ["-"] and not a.brief_file:
         raise ValueError("--bg does not pass stdin on: give what you add as text or --brief-file")
     words = _brief(a).strip() if a.brief or a.brief_file else ""
@@ -365,7 +367,8 @@ def _of_here(a, tool: str, session: str, here: bool | None, place: Path | None, 
 
 def _line(a, tool: str, session: str, folder: Path) -> str:
     """The command as it was typed, with the conversation and the folder named, to be pasted into bash or PowerShell."""
-    named = f'--carry-on {tool}:{session} --cwd {_quoted(str(folder), True) or chr(34) + str(folder) + chr(34)}'
+    where = _quoted(str(folder), True)
+    named = f"--carry-on {tool}:{session} --cwd {where or 'FOLDER'}"
     more = f" --mode {a.mode}" if a.mode else ""
     if a.autonomy:
         more += f" --autonomy {a.autonomy}"
@@ -377,7 +380,7 @@ def _line(a, tool: str, session: str, folder: Path) -> str:
         if word == "--":
             out += [word, *map(_quoted, words)]
             break
-        if name.startswith("--") and name not in ("--carry-on", "--cwd", "--project", "--to", "--mode", "--autonomy"):
+        if re.fullmatch(r"--[\w-]+", name) and name not in ("--carry-on", "--cwd", "--project", "--to", "--mode", "--autonomy"):
             left.append(name)
         if name in ("--carry-on", "--cwd", "--project"):      # a project is another way to name a folder
             if not given:
@@ -388,15 +391,18 @@ def _line(a, tool: str, session: str, folder: Path) -> str:
     line = "ccx " + " ".join(x or "" for x in out)
     if None in out or len(line) > 600 or redact(line, *_SECRETS) != line:
         left = ", ".join([*dict.fromkeys(left), *(["your own words"] if a.brief else [])])
-        return f"ccx run {named} --to {a.to}{more}    (and give again: {left})"
-    return line
+        line = f"ccx run {named} --to {a.to}{more}    (and give again: {left})"
+    return line if where else f"{line}\n    # FOLDER is {printed.one_line(folder, 400)}"       # not in the line to copy
 
 
 def _quoted(word: str, always: bool = False) -> str | None:
-    """`word` as bash and PowerShell both read it and hand it on; None when there is no such way, or for `-` (stdin)."""
+    """`word` as bash and PowerShell both read it and hand it on, to a ccx.cmd too; None when there is no such way, or for
+    `-` (stdin)."""
+    if not word:                    # Windows PowerShell 5.1 leaves an empty one out
+        return None
     if not always and re.fullmatch(r"[\w./:=+-]+", word):
         return word if word != "-" else None
-    if re.search("[\"'\n\u2018-\u201f]|\\s.*\\\\$", word):     # PowerShell takes the curly ones for quotes too
+    if re.search("[\"'\x00-\x1f\x7f&|<>^%\u2018-\u201f]|\\s.*\\\\$", word):     # PowerShell takes the curly ones for quotes too
         return None
     return f"'{word}'" if re.search(r"[$`!]|\\$|\\\\", word) else f'"{word}"'
 

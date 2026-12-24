@@ -1023,7 +1023,7 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
     if again:
         raise NothingToResume(
             f"run {rid} never had a session, and run {again} already started its task anew in a new session: continue "
-            f"that one instead, `ccx resume {again} \"...\"` (starting it anew once more would do the work twice)")
+            f"that one instead, `ccx resume {again} --brief-file FILE` (starting it anew once more would do the work twice)")
     if task is None:
         task = _task_text(p, prev)
     if task is None:
@@ -1031,7 +1031,7 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
             f"run {rid} ended before its sub-agent had a session (it was cut off, or it failed before that), so there "
             f"is no conversation to continue, and its task text ({p.runs / str(rid) / 'brief.md'}) cannot be read to "
             f"start one anew. Send the task again as a new run: `ccx run --to {prev.get('to') or 'AGENT'} --mode "
-            f"{prev.get('mode') or 'write'} \"<the task>\"` (look at `git status` first for anything it already changed)")
+            f"{prev.get('mode') or 'write'} --brief-file FILE` (look at `git status` first for anything it already changed)")
     words = (words or "").strip()
     note = RESTART_NOTE.format(run_id=rid)
     if words and task in words:

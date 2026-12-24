@@ -33,7 +33,7 @@ def cmd_discuss(a) -> int:
     if a.question_file:
         question = read_user_text(a.question_file, "--question-file", or_text=True).strip()
     if not question:
-        raise ValueError("give the question: ccx discuss \"...\" (or --question-file)")
+        raise ValueError("give the question: ccx discuss --question-file FILE, or one line in quotes")
     cfg = load_config(p)
     context = read_user_text(a.context_file, "--context-file") if a.context_file else ""
     names = discuss.participants(cfg, a.with_.split(",") if a.with_ else None)

@@ -435,12 +435,22 @@ class TestWhatIsCarriedOn(Case):
                 rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
                 self.assertEqual((out["ok"], Path(rec["cwd"]).resolve()), (True, places[0].resolve()))
                 self.assertIn(words, self.calls()[-1]["prompt"])
-        for more in (["it's"], ['a "b"'], ["\u201cb\u201d"], ["a\nb"], ["b", "--check", "x --token abc123def"], ["b" * 700]):
+        for more in (["it's"], ['a "b"'], ["\u201cb\u201d"], ["a\nb"], ["b", "--check", "x --token abc123def"], ["b" * 700], ["a & b"]):
             with self.subTest(more):                    # not for both shells, not to be shown, or too long to be read
                 said, given = lines("--carry-on", f"claude:{sid}", "--mode", "read", *more)
                 self.assertIn(f'--cwd "{self.work.resolve()}" --to codex --mode read    (and give again: --from, --tier, '
                               f'--review, {"--check, " if len(more) > 1 else ""}your own words)', said)
                 self.assertNotIn("abc123def", said)
+        for i, name in enumerate(("it's here", "R&D", "100% (new)")):         # no one line names it for both shells: named beside it
+            odd = self.work.parent / name
+            odd.mkdir()
+            self.claude([*claude_lines(*self.edited(odd / "a.py", odd / "b.py")), QUOTA_CLAUDE], sid=(sid := f"{i}8" + OTHER[2:]))
+            said = self.ccx("run", "--to", "codex", "--carry-on", f"claude:{sid}", "--mode", "read").stderr
+            self.assertRegex(said, rf"(?m)^  ccx run .*--carry-on claude:{sid} --cwd FOLDER --mode read$")
+            self.assertIn(f"\n    # FOLDER is {odd.resolve()}\n", said)
+        self.refused("--carry-on", f"claude:{sid}", "--cwd", "FOLDER", says=("there is no folder FOLDER",))
+        said = self.ccx("run", "--to", "codex", "--carry-on", f"claude:{sid}", "--label", "", "--speed up 50% (new)").stderr
+        self.assertRegex(said, r"(?m)^  ccx run .*    \(and give again: --label, your own words\)$")
         self.claude([*claude_lines(*self.ran(f'cd "{beside}" && make')), QUOTA_CLAUDE], sid=(sid := "9" + OTHER[1:]))
         said, given = lines("--carry", f"claude:{sid}", "--cw=.", "--mode", "read", "--label=x", "--", "do", "--cwd")
         self.assertEqual(given[0][given[0].index("--carry-on"):], [

@@ -190,8 +190,8 @@ def storage(cwd: Path) -> Path:
     ignore = folder / ".gitignore"
     previous = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
     if not previous.endswith("*\n"):
-        ignore.write_text(previous + ("\n" if previous and not previous.endswith("\n") else "") + "*\n",
-                          encoding="utf-8", newline="")
+        with ignore.open("a", encoding="utf-8", newline="") as f:         # added at the end: lines of the person's stay
+            f.write(("\n" if previous and not previous.endswith("\n") else "") + "*\n")
     return folder
 
 
