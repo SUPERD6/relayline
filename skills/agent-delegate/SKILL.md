@@ -83,11 +83,13 @@ The same rule — one line with what it costs, act only on a yes — holds for a
 
 Preserve the authorized target, model, effort and read/write scope. A specified model skips
 routing; do not score it again. Use task-routing only for a real unresolved model choice,
-and task-split only if the job needs decomposition. A model that must not change: `--no-escalate`.
-**A named agent starts the work; it need not be the one that ends it.** "Give this to Claude" / "派给 Claude 去做" is
-`--to claude`, without `--no-fallback`: when Claude runs out of quota or stops midway, another agent goes on and the
-first line says so. Add `--no-fallback` only when the person said that nobody else may do it ("only Claude", "只用它"),
-and for now whenever they named Codex. Never add it on your own account. Delegate self-contained, checkable pieces;
+and task-split only if the job needs decomposition. **A name says who starts, not who has to end it.** "Give this to Claude" / "派给 Claude 去做" is `--to claude`,
+"use Opus" adds `--model opus`, both without `--no-fallback`: out of quota or logged out, another agent able to do it
+may go on; ending midway, only one in `defaults.crash_fallback` (shipped: Claude and Antigravity, which needs a model in
+`tiers.toml`). The first line says who did, or why nobody. Add `--no-fallback` only when the person said that nobody
+else may do it ("only Claude", "只用它"), and for now when they named Codex themselves (a role table is not that) and
+did not say that another may go on. A model that must not change: `--no-escalate --no-fallback`. Never add it on your
+own account. Delegate self-contained, checkable pieces;
 parallel execution requires authorization as well as independent work ("分工做" / "split it up and get it done" is
 that authorization: follow project-manager section 7 if installed, else your own way of dispatching work).
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:
@@ -226,9 +228,9 @@ Result JSON: status, summary, files_changed, diffstat, check, verification, open
 When the check passed, the review passed (or none ran) and nothing needs you, it is one line (`"view": "line"`:
 summary, files, diffstat, check, recap; after `--worktree` also a short `commit_state` with the commit command in
 `next`, and "N files uncommitted, see commit_state.next" in the recap); `ccx show <run_id>` has the rest, only if you need it.
-A quota stop, a refused login, and Claude or Antigravity ending midway go on with the other agents, each once
-(`--no-fallback`: section 1); a timeout, another crash or `ccx stop` keeps the session id — `ccx resume <run_id>`
-continues where it stopped.
+After a quota stop, a refused login, or Claude or Antigravity ending midway another agent may go on, each once
+(who, and `--no-fallback`: section 1). Nobody did, or it was a timeout, another crash or `ccx stop`: the session id is
+kept, `ccx resume <run_id>` continues where it stopped.
 
 For work where a wrong result costs more, let the risk choose how it is done:
 `ccx way --risk low|visible|critical --brief-file FILE [--check CMD]`. low = one agent (review when worth it); visible = another vendor plans, one builds, the

@@ -2553,7 +2553,7 @@ def register(sub) -> None:
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
     adv.add_argument("--no-escalate", action="store_true")
     adv.add_argument("--no-fallback", action="store_true", help="only this agent, for when the person said so (naming it "
-                   "with --to does not mean that): when its quota runs out or it stops without a result, stop instead "
+                   "does not mean that, except for now Codex): when its quota runs out or it stops without a result, stop instead "
                    "of going on with another agent (it does not stop a model swap when the account cannot use the model; `ccx ask --no-fallback` does)")
     r.add_argument("--context", choices=["auto", "on", "off"], help="shared work context: attach what your "
                    "conversation has been about lately (the person's recent asks, what was settled, your plan, files "

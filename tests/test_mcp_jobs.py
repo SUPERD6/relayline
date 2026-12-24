@@ -168,6 +168,14 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["state"], "moved" in out), ("failed", False), out)
         self.assertIn("--no-fallback", out["not_moved"])
         self.assertTrue(self.rec(out["id"])["no_fallback"])
+        for to in ("claude", "codex"):                                     # it stays so, in its session and with another AI
+            self.assertTrue(c.call("run", task="go on", after=out["id"], to=to, plan_only=True)["only_to"], to)
+        self.assertTrue(c.call("run", task=long, to="claude", only_to=True, plan_only=True)["only_to"])
+        self.assertNotIn("only_to", c.call("run", task=long, to="claude", plan_only=True))
+        after = c.call("run", task="go on", after=out["id"], to="codex")
+        self.assertTrue(after["only_to"], after)
+        self.done(c, after["id"])
+        self.assertTrue(self.rec(after["id"])["no_fallback"])
         out = self.done(c, c.call("run", task=long, to="claude", only_to=False)["id"])
         self.assertEqual((out["state"], out["moved"]), ("done", "claude -> codex"), out)
 

@@ -48,11 +48,15 @@ DECISION_RULES = {
                  "Don't `ccx resume` for it", "was absent or `weak`",
                  "never write the same files at the same time",
                  "but **without `--proposal`** (that flag says the person agreed to this very piece",   # #1570
-                 "Add `--no-fallback` only when the person said that nobody else may do it"),
+                 "Add `--no-fallback` only when the person said that nobody "
+                 "else may do it",
+                 "and for now when they named Codex themselves",
+                 "A model that must not change: `--no-escalate --no-fallback`"),
     "README.zh.md": ("别再派同一份简报", "还在跑的运行不要 `ccx resume`", "`kind` 只按最终结果判断",
                      "仍是 `review_issues`，说明修改轮没跑成", "不要为此 `ccx resume`", "带 `weak`",
                      "绝不同时写同一批文件", "但**不带 `--proposal`**（这个参数等于说他对这一件点过头",
-                     "只有用户说「只用它」「只准 Claude 做」时才加 `--no-fallback`"),
+                     "只有用户说「只用它」「只准 Claude 做」时才加 `--no-fallback`", "用户自己点名 Codex",
+                     "型号不许变时用 `--no-escalate --no-fallback`"),
 }
 
 

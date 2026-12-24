@@ -188,7 +188,7 @@ asking again; only step 2's one question and what step 7 lists stop you.
      with it). A habit you only
      notice in past runs: suggest it in a line, never set it yourself;
    - a model or effort the person pinned, or "only X may do it": the queue keeps only the vendor (#941), and lets others
-     go on when it stops, so say so (the model is routing's). Only
+     go on when it stops, Codex too, so say so (the model is routing's). Only
      a piece that shares no file and that nothing waits on may go outside the queue: keep it in the table, marked
      outside the queue, but leave it out of the plan you queue (queued too, it would run twice); run it with
      `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"` ("only X": and `--no-fallback`); after checking, commit as its
