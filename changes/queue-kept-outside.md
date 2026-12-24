@@ -21,7 +21,8 @@
 - `ccx verify` reaches the piece also when the project's queue file is gone.
 - **A change:** deleting `.ccx/queue/queue.jsonl` no longer empties the queue. It goes on as ccx has it, and the next
   write puts the file back. For a new, empty queue: `ccx q confirm deleted` (the old content is kept in ccx's folder).
-- The hints at session start mention entries that wait for `ccx q confirm`. The web page does not list them yet.
+- `ccx now`, both web pages and the hints at session start list a queue that waits for `ccx q confirm`, with the line to
+  type. A queue that ccx has no copy of, in a project that is not in its list (`ccx projects`), is told only in that project.
 - A line of the queue file that was cut off while it was written, or has a byte that is not UTF-8, is skipped and counted
   as a damaged line; it no longer makes the whole queue unreadable.
 - `ccx q confirm` does not take over an entry that would stop the queue's own commands (a field of the wrong kind, a

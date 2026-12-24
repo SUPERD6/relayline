@@ -4,13 +4,14 @@ import errno
 import json
 import os
 import shutil
+import subprocess
 import threading
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import cli, ledger, projects, queue as wq, queuecopy
+from ccx import cli, ledger, now, projects, queue as wq, queuecopy, waitcount, waiting
 from ccx.config import paths
 from test_ccx import Env
 
@@ -1598,3 +1599,128 @@ def test_the_line_it_gives_names_the_folder_it_is_about(begun, tmp_path, capsys)
     out = ccx(capsys, "confirm", "--cwd", str(begun))[1]
     assert f'--cwd "{begun}"' in out["next"] and f'--cwd "{begun}"' in out["else"]
     assert ccx(capsys, *shlex.split(out["next"].replace("\\", "/"))[2:])[0] == 0 and titles(begun) == ["One", "Extra"]
+
+
+# ---- told where the person looks
+
+def asks(root=None):
+    rows, bad = waiting.asks(paths(), root)
+    assert bad == 0
+    return [x for x in rows if x["kind"] == "queue"]
+
+
+def test_what_waits_is_in_the_one_list_with_the_line_to_type(begun, capsys):
+    before = waitcount.recount(paths())[0]
+    assert asks() == asks(begun) == []
+    put(begun, *FORGED[:2])
+    [row] = asks()
+    assert asks(begun) == [row] and row["need"] == "queue_lines" and row["title"] == "budget, q2 Extra"
+    assert row["cmd"] == f'ccx q confirm --cwd "{begun}"' and row["root"] == begun
+    assert cli.main(["q", "confirm", "--cwd", str(begun)]) == 0
+    assert len(json.loads(capsys.readouterr().out)["to_confirm"]) == 2 and asks()
+    assert waitcount.recount(paths())[0] == before + 1
+    card = now.render(now.collect(paths(), begun, offline=True), True)
+    assert "budget, q2 Extra" in card and row["cmd"] in card
+    yes(begun)
+    assert asks() == [] and waitcount.recount(paths())[0] == before
+
+
+def test_a_queue_that_may_be_of_a_moved_folder_is_told_there(begun, tmp_path):
+    away = tmp_path / "renamed"
+    os.chdir(tmp_path)
+    begun.rename(away)
+    lacking(there(away))
+    [row] = asks(away)
+    assert row["need"] == "queue_moved" and str(begun) in row["title"] and str(away) in row["cmd"]
+
+
+def test_a_deleted_file_waits_for_nobody_and_another_project_s_queue_is_not_told_here(begun, tmp_path):
+    put(begun, FORGED[1])
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    assert asks(mine) == [] and len(asks()) == 1
+    there(begun).unlink()
+    assert waits(begun) == [("deleted", "deleted")] and asks() == []
+
+
+def test_a_project_in_the_catalog_that_came_with_a_queue_is_told(begun, tmp_path):
+    came = tmp_path / "came"
+    came.mkdir()
+    put(came, FORGED[1])
+    projects.save(paths(), {"projects": [{"path": str(came), "name": "came"}]})
+    assert [x["root"] for x in asks()] == [came]
+
+
+def test_a_project_that_never_had_a_queue_is_not_asked_about(begun, tmp_path, monkeypatch):
+    """Its folder can have the number on the disk that a deleted one had."""
+    new, number = tmp_path / "new", queuecopy._node(begun)
+    os.chdir(tmp_path)
+    shutil.rmtree(begun)
+    new.mkdir()
+    projects.save(paths(), {"projects": [{"path": str(new), "name": "new"}]})
+    monkeypatch.setattr(queuecopy, "_node", lambda r: number if Path(r) == new else 0)
+    assert waits(new) == [("moved", "moved")] and asks() == []
+
+
+@pytest.mark.parametrize("main, own", [(True, False), (True, True), (False, False)])
+def test_a_worktree_is_told_only_when_ccx_q_goes_by_its_own_queue(root, tmp_path, main, own, capsys):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True, capture_output=True)
+    tree = tmp_path / "tree"
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "i")
+    git("worktree", "add", "-q", str(tree))
+    for folder, there_is in ((root, main), (tree, own)):
+        (folder / ".ccx").mkdir()
+        if there_is:
+            (folder / ".ccx" / "context.md").write_text("x", encoding="utf-8")
+    queuecopy.begin(paths())
+    put(tree, FORGED[1])
+    projects.save(paths(), {"projects": [{"path": str(tree), "name": "tree"}]})
+    told = own or not main
+    assert [x["root"] for x in asks()] == [x["root"] for x in asks(tree)] == [tree] * told
+    assert bool(ccx(capsys, "confirm", "--cwd", str(tree))[1]["to_confirm"]) == told           # what the line shows
+
+
+def test_a_copy_that_is_refused_hides_no_other(begun, tmp_path, monkeypatch):
+    put(begun, FORGED[1])
+    other_one, real = kept(other(tmp_path)), queuecopy._first
+    calls = []
+
+    def first(f, wait):
+        if f == other_one:
+            calls.append(f)
+            raise PermissionError("in use")
+        return real(f, wait)
+    monkeypatch.setattr(queuecopy, "_first", first)
+    rows, bad = waiting.asks(paths())
+    assert [x["root"] for x in rows] == [begun] and bad == 1 and calls
+
+
+def test_a_settled_queue_is_not_in_the_next_start_s_count(begun, capsys):
+    put(begun, FORGED[1])
+    before = waitcount.waiting_count(paths())[0]
+    ccx(capsys, *ccx(capsys, "confirm", "--all")[1]["next"].split()[2:])
+    assert waits(begun) == [] and waitcount.waiting_count(paths())[0] == before - 1
+
+
+def test_a_queue_that_cannot_be_read_is_counted_and_hides_no_other(begun, tmp_path, monkeypatch):
+    put(begun, FORGED[1])
+    real = wq.to_confirm
+    other_one = other(tmp_path)
+    monkeypatch.setattr(wq, "to_confirm", lambda r, wait: refuse_one() if r == other_one else real(r, wait))
+
+    def refuse_one():
+        raise PermissionError("in use")
+    rows, bad = waiting.asks(paths())
+    assert [x["root"] for x in rows] == [begun] and bad == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no such name on Windows")
+@pytest.mark.parametrize("name", ['odd "$(x)" name', "my\u3000project", "ends\\", "two\\\\of them"])
+def test_a_folder_whose_name_cannot_be_copied_safely_gets_no_line_to_type(begun, tmp_path, name):
+    odd = tmp_path / name
+    odd.mkdir()
+    put(odd, FORGED[1])
+    [row] = asks(odd)
+    assert row["cmd"] is None and row["need"] == "queue_other"

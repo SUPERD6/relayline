@@ -14,7 +14,8 @@ from ccx import handoff_store, holds, needsyou, now, now_hook, putoff, ui, viewr
 from ccx.config import paths
 
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
-NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_unwritten", "issue"}
+NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_unwritten", "issue",
+         "queue_lines", "queue_moved", "queue_other"}
 
 
 @pytest.fixture
@@ -347,7 +348,7 @@ def test_reading_starts_no_program_and_writes_nothing(repo, state, monkeypatch):
 def test_every_case_has_its_words_on_both_pages_in_both_languages():
     strings = json.loads((STATIC / "strings.json").read_text(encoding="utf-8"))
     for lang in ("zh", "en"):
-        assert {f"ask_{n}" for n in NEEDS} | {f"ask_t_{k}" for k in ("job", "held", "issue")} <= set(strings[lang])
+        assert {f"ask_{n}" for n in NEEDS} | {f"ask_t_{k}" for k in ("job", "held", "issue", "queue")} <= set(strings[lang])
     script = (STATIC / "workbench.js").read_text(encoding="utf-8")
     assert all(f"{n}:t(" in script for n in NEEDS - {"job_other", "held_unwritten"})     # those two in ccx's own words
 

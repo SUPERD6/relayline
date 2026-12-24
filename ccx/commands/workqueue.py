@@ -11,7 +11,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
-    queue as wq, resources, verdicts
+    queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -209,6 +209,7 @@ def _confirm(a, root: Path) -> int:
         raise ValueError("name the pieces or give --all, not both")
     out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
     if "to_confirm" not in out:
+        waitcount.outdated(paths())
         _out({**out, **wq.settle(root)} if a.ok else out)
         return 0
     if not out["to_confirm"]:

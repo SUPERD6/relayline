@@ -56,7 +56,10 @@ def folder(p) -> Path:
 
 
 def _key(root) -> str:
-    return os.path.normcase(str(Path(root).resolve()))
+    try:
+        return os.path.normcase(str(Path(root).resolve()))
+    except RuntimeError:                            # a link that leads to itself (Python 3.12 and before)
+        return os.path.normcase(os.path.abspath(root))
 
 
 def file_for(p, root: Path) -> Path:
@@ -476,6 +479,31 @@ def begin(p, root: Path | None = None, cwd: Path | str | None = None) -> None:
                 left.append(str(r))
         jsonfile.atomic_json(folder(p) / "begun.json", {"fmt": FMT, "ccx": __version__, "ts": time.time(),
                                                         **({"not_read": left} if left else {})})
+
+
+def with_a_queue(p):
+    """One after the other, some twice: the folders whose queue ccx has a copy of (None for a copy that is refused at the
+    moment) and the projects in the catalog that have a queue file. Reads only."""
+    for f in folder(p).glob("*.jsonl"):
+        if re.fullmatch("[0-9a-f]{64}", f.stem):
+            try:
+                head = _first(f, 0)[0]
+            except OSError:
+                yield None
+                continue
+            if head.get("ev") == "queue" and isinstance(head.get("root"), str):
+                yield Path(head["root"])
+    catalog = projects.load(p)
+    if isinstance(catalog, dict) and isinstance(catalog.get("projects"), list):
+        yield from (Path(x) for x in projects.by_folder(catalog) if os.path.isfile(in_project(Path(x))))
+
+
+def changed(root: Path) -> float | None:
+    """When the project's queue file was last written to."""
+    try:
+        return in_project(root).stat().st_mtime
+    except OSError:
+        return None
 
 
 def _text(x) -> str:

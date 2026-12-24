@@ -413,9 +413,16 @@
       job_held:t("先处理写着「ccx 停在这里」的那一条。","First settle the entry that says ccx stopped here."),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
+      queue_lines:t("这些不是 ccx 写进去的，认下之前不起作用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
+        "ccx did not write this, and it does nothing until you take it over. To see what it is, type in a terminal (that changes nothing yet):"),
+      queue_moved:t("这个文件夹可能是改了名、搬来或重建的，先等你说原来的队列接不接着用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
+        "This folder may have been renamed, moved here or made anew, so its old queue waits for your word. To see it, type in a terminal (that changes nothing yet):"),
+      queue_other:t("在 "+a.path+" 里打开终端，输入 ccx q confirm 先看清楚，看的时候什么也不会改。",
+        "Open a terminal in "+a.path+" and type ccx q confirm to see what it is (that changes nothing yet)."),
       issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
+      queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
     box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
       dom("p","small",say[a.need] || a.do));
