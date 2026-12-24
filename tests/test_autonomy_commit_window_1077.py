@@ -107,8 +107,8 @@ def test_work_committed_already_is_merged_at_the_commit_that_was_checked(tmp_pat
     picked = git(wt, "rev-parse", "HEAD")
     real, injected = autonomy.committed_matches, []
 
-    def late_commit(w, sha, checked):
-        ok = real(w, sha, checked)
+    def late_commit(w, sha, checked, *left_out):
+        ok = real(w, sha, checked, *left_out)
         injected.append(1)
         (wt / "later.py").write_text("z = 1\n", encoding="utf-8")
         git(wt, "add", "later.py")
