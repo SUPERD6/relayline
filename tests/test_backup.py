@@ -704,14 +704,17 @@ LEFT = set("""runs backups backup.json backup.lock ledger.lock settings.lock aut
     context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- backup- desk-seen.json memory.lock memory.os.lock notify resources
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json
     cli-check cli-check.json cli-check.lock cli-check.stamp cli-check-told.stamp closed-projects.json closed-projects.os.lock
-    day-money.lock only-person queues queues.lock walk- walk.json""".split())
+    day-money.lock only-person owed-reviews queues queues.lock walk- walk.json""".split())
 
 
 def test_every_name_below_the_state_folder_is_sorted():
     used = set()
     for f in (ROOT / "ccx").rglob("*.py"):
-        for plain, const in re.findall(r'\.state\)? / (?:f?"([^"{]+)|(?:\w+\.)?([A-Z][A-Z_]+)\b)', text := f.read_text(encoding="utf-8")):
-            row = "" if plain else (re.search(rf"^(?:\w+, )*{const}\b[^=\n]*=.*", text, re.M) or [""])[0]
+        text = f.read_text(encoding="utf-8")
+        for plain, module, const in re.findall(r'\.state\)? / (?:f?"([^"{]+)|(?:(\w+)\.)?([A-Z][A-Z_]+)\b)', text):
+            there = f.with_name(f"{module}.py")                     # `owed.FOLDER`
+            its = there.read_text(encoding="utf-8") if there.is_file() else text
+            row = "" if plain else (re.search(rf"^(?:\w+, )*{const}\b[^=\n]*=.*", its, re.M) or [""])[0]
             used |= {plain} if plain else set(re.findall(r'"([^"]+)"', row)) or {f"{const} in {f.name}"}
     assert {"typed-checks", "resources", "ledger-side", "start-summary.json"} <= used
     known = {*backup.FILES, *backup.FOLDERS}
