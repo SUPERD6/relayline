@@ -274,7 +274,7 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
         "truncated": truncated,
         "eof": eof,
         "chunks": chunks,
-        **({"put_away": away} if not parts and (away := tidy.away(run_dir)) else {}),
+        **({"put_away": away} if (away := tidy.away(run_dir)) else {}),
     }
 
 

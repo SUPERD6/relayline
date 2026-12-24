@@ -570,7 +570,8 @@ def test_prune_keeps_worktree_whose_ignored_files_no_tool_makes_again(tmp_path, 
     (odd_name / "local" / "bin").mkdir(parents=True)            # someone's own file beside a virtual environment
     (odd_name / "local" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
     (odd_name / "local" / "笔记 one.txt").write_text("mine\n", encoding="utf-8")
-    for rel, text in ((".ccx/sum/1.log", "out\n"), (".ccx/sum/.gitignore", "*\n"),
+    for rel, text in (*((f".ccx/{n}", "{}") for n in ("board.cursors.json", "handoff.seen.json", "handoff.shown.json")),
+                      (".ccx/sum/1.log", "out\n"), (".ccx/sum/.gitignore", "*\n"),
                       (".ccx/a.lock", ""), ("node_modules/x/i.js", "1\n"), ("__pycache__/a.pyc", "x"), ("myenv/pyvenv.cfg", "home = x\n"),
                       ("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"), ("target/o.bin", "x")):
         f = tools_only / rel
