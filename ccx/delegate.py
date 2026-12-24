@@ -901,7 +901,8 @@ class _Beat(threading.Event):
         self.after = contextlib.ExitStack()
         # #1876, for _full_disk_end: the last attempt's outcome, and whether it is not among the record's attempts yet
         self.room = self.record = self.outcome = self.review = None
-        self.unlisted = self.closing = self.done = False    # this run claimed its end; that end is written
+        # what came of the run is decided; it claimed its end; that end is written
+        self.unlisted = self.decided = self.closing = self.done = False
 
 
 def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
@@ -911,7 +912,7 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     if oc.kind not in ("ok", "error"):
         return oc
     record.update(ok=False, kind="env", error=why, env_error=why)
-    if record.get("attempts"):
+    if record.get("attempts") and record["attempts"][-1].get("kind") in ("ok", "error"):
         record["attempts"][-1]["kind"] = "env"
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
@@ -937,23 +938,24 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     if beat.review and beat.review["thread"].is_alive():
         _finish_review(beat.review, record, p, keep=False)
     cur = record.pop("current", None) or {}
-    if beat.closing:                       # what came of it was decided, and stands: only its record is missing
+    if not beat.closing and (run_dir / "final.lock").exists():
+        return _closed_by_another(p, run_id, run_dir)
+    if beat.decided:                       # what came of it stands: only its record is missing
         record["disk_full"] = why
     else:
-        if (run_dir / "final.lock").exists():
-            return _closed_by_another(p, run_id, run_dir)
         if beat.unlisted:                  # its price is not worked out: unknown, not 0
-            record["attempts"].append({**{k: cur.get(k) for k in ("agent", "vendor", "tier", "rung", "model", "effort")},
-                                       "ok": False, "kind": "error", "seconds": round(time.time() - cur["t0"], 1),
+            who = {k: cur.get(k) for k in ("agent", "tier", "model", "effort")}
+            record["attempts"].append({**who, "vendor": cur.get("vendor"), "rung": cur.get("rung"), "ok": False,
+                                       "kind": oc.kind if oc else "error", "seconds": round(time.time() - cur["t0"], 1),
                                        "usage": (oc and oc.usage) or {}, "usage_partial": True, "cost_usd": None,
-                                       "ae_usd": None, "error": why, "auth_problem": False, "retry_after": None,
+                                       "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
+                                       "retry_after": oc and oc.retry_after,
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
+            record.update(who)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
-        if beat.unlisted:
-            record["attempts"][-1]["kind"] = oc.kind
         record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
                       result=oc.result)
-        if (moved := record.get("quota_fallback")) and record["attempts"][-1]["agent"] == moved["from"]:
+        if (moved := record.get("quota_fallback")) and [a["agent"] for a in record["attempts"][-1:]] == [moved["from"]]:
             _nobody_went_on(record, why)
     try:
         if not beat.closing and not ledger.claim_final(run_dir, "run"):
@@ -964,7 +966,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         print(f"ccx: run {run_id}: {record['not_saved']}", file=sys.stderr)
         return record
     try:                                   # it is written; what follows may meet the full disk again
-        if record.get("mode") == "write" and not beat.closing:
+        if record.get("mode") == "write" and not beat.decided:
             if ds := diffstat(run_snapshot(p, record)):      # which files it had written
                 record["diffstat"] = ds
                 _write_record(run_dir, record)
@@ -2077,7 +2079,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             hb.close()
             room.give()
             if diskroom.is_full(cut):       # #1876: not an interruption: _full_disk_end closes the run
-                beat.outcome, beat.unlisted = None, bool(record.get("pid"))
+                if record.get("pid"):       # it was running: what it said is lost. Else the attempt before it stands
+                    beat.outcome, beat.unlisted = None, True
                 raise
             try:
                 look_at_git_config()        # a resume starts from the config as it is then: said now or never
@@ -2842,6 +2845,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if ed:
                 record["edited_tests"] = ed
     record.pop("current", None)
+    beat.decided = True
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
         # Do not inspect/mutate Git or overwrite git_pending after another finalizer owns this receipt.

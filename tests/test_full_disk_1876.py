@@ -32,14 +32,14 @@ class Disk:
     made (or emptied); what is refused is what goes in it."""
 
     def __init__(self, hub: Path):
-        self.hub, self.full, self.room, self.refused = str(hub.resolve()), False, True, []
+        self.hub, self.full, self.room, self.refused = os.path.realpath(hub), False, True, []
 
     def _check(self, path):
         try:
             f = Path(os.fspath(path))
         except TypeError:                                     # a file descriptor
             return
-        if not self.full or not str(f.absolute()).startswith(self.hub) or f.name == diskroom.MARK:
+        if not self.full or not os.path.realpath(f).startswith(self.hub) or f.name == diskroom.MARK:
             return
         held = f.name == diskroom.FILE or any(Path(self.hub).glob(f"ccx/runs/*/{diskroom.FILE}"))
         if held or not self.room:
@@ -225,6 +225,45 @@ class TestFullDisk(Env):
             out = self.go()[1]
         att, = ledger.load_run(paths(), out["run_id"])["attempts"]
         self.assertEqual((out["kind"], att["kind"], metering.cost_unknown(att)), ("env", "env", True))
+        self.assertIn("its answer never came", out["hint"])
+
+    def test_the_answer_before_the_attempt_that_could_not_start_stands(self):
+        """Its check failed, a stronger model was to go on, and the disk was full before that one started."""
+        real, n = delegate.execute, []
+
+        def second(*a, **k):
+            n.append(1)
+            if len(n) == 2:
+                raise OSError(errno.ENOSPC, "full")
+            return real(*a, **k)
+        with mock.patch.object(delegate, "execute", second):
+            out = self.go("--check", f'"{sys.executable}" -c "raise SystemExit(1)"')[1]
+        atts = ledger.load_run(paths(), out["run_id"])["attempts"]
+        self.assertEqual((len(n), out["summary"], [a["kind"] for a in atts]), (2, ANSWER, ["check_failed"]), out)
+
+    def test_a_fix_round_after_a_quota_move_meets_it_before_its_first_attempt(self):
+        """It carries the first round's `quota_fallback` and has no attempt of its own."""
+        beat = delegate._Beat()
+        run_dir = paths().runs / "20260101-000000-aaaa"
+        run_dir.mkdir(parents=True)
+        beat.room = diskroom.Room(run_dir)
+        beat.record = {"run_id": run_dir.name, "attempts": [], "cwd": str(self.work), "mode": "read", "to": "codex",
+                       "tier": "T2", "state": "running", "quota_fallback": {"from": "claude", "to": "codex"}}
+        rec = delegate._full_disk_end(paths(), beat, OSError(errno.ENOSPC, "full"))
+        self.assertEqual((rec["kind"], rec["state"], len(self.rows())), ("env", "finished", 1))
+
+    def test_what_was_decided_stands_when_the_claim_meets_it(self):
+        real, n = ledger.claim_final, []
+
+        def claim(*a):
+            n.append(1)
+            if len(n) == 1:
+                raise OSError(errno.ENOSPC, "full")
+            return real(*a)
+        with mock.patch.object(ledger, "claim_final", claim):
+            out = self.go("--no-escalate", "--check", f'"{sys.executable}" -c "raise SystemExit(1)"')[1]
+        self.assertEqual((out["kind"], out["summary"], len(self.rows())), ("check_failed", ANSWER, 1), out)
+        self.assertIn("free some space", out["disk_full"])
 
     def test_a_check_that_filled_the_disk_says_nothing_of_the_work(self):
         real = delegate.Checks.__call__
@@ -314,7 +353,6 @@ class TestFullDisk(Env):
         self.assertIn("no sub-agent ran", next(r["skipped"] for r in out["results"] if not r["ok"]))
 
     def test_the_end_of_a_long_text_is_kept(self):
-        """The output's log and what it wrote to stderr."""
         real, seen = Path.write_text, []
 
         def write_text(path, text, *a, **k):

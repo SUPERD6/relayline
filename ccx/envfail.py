@@ -94,10 +94,11 @@ def env_hint(record: dict) -> str:
                 f"`ccx verify {rid} --ok 1|0` says what came of it")
     if record.get("disk_full"):                 # #1876: found by ccx itself, not said by the sub-agent
         ran, one_shot = record.get("attempts"), record.get("ephemeral")
+        said = "its own answer is in the summary" if record.get("result") else "its answer never came"
         files = "" if record.get("mode") != "write" else ", the files it wrote are where it left them"
         unchecked = ("ccx's check and review of it are not complete" if record.get("check") or record.get("review") else
                      "nothing checked it")
-        return ((f"the disk was full when the sub-agent ended: its own answer is in the summary{files}, and {unchecked}"
+        return ((f"the disk was full when the sub-agent ended: {said}{files}, and {unchecked}"
                  if ran else "the disk was full, and no sub-agent was started") +
                 ". Free space where this folder, the hub and the temp folder are; after that " +
                 ("ask again: a one-shot run is not resumed" if one_shot else
