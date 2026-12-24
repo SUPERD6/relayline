@@ -1,0 +1,55 @@
+# Not for main: batch/hub-backup on three systems, and packs carried from one to the others.
+name: try-backup
+on:
+  push:
+    branches: ["try/backup"]
+permissions:
+  contents: read
+concurrency:
+  group: try-backup
+  cancel-in-progress: true
+jobs:
+  make:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python .try/backup_trip.py make packs ${{ runner.os }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pack-${{ runner.os }}
+          path: packs
+      - run: python -m pip install -q pytest
+      - run: python -m pytest -q -rs tests/test_backup.py tests/test_packs.py tests/test_os_locks_1526.py tests/test_transcript.py tests/test_setup_one_question.py tests/test_settings_lock_1401.py
+  back:
+    needs: make
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@v4
+        with:
+          path: packs
+      - run: python .try/backup_trip.py back packs ${{ runner.os }}
