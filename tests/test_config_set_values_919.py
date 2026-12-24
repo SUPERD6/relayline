@@ -132,6 +132,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "routing.small_self_run": on_off("routing.small_self_run"),
     "routing.strict_escalate": on_off("routing.strict_escalate"),
     "routing.find_models": on_off("routing.find_models"),
+    "routing.self_check": on_off("routing.self_check"),
     "routing.cold_start": on_off("routing.cold_start"),
     "routing.small_self": on_off("routing.small_self"),
     "routing.small_self_files": whole("routing.small_self_files"),
@@ -170,6 +171,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "prompt.slim": on_off("prompt.slim"),
     "brief.slim": on_off("brief.slim"),
     "run.stall_minutes": number("run.stall_minutes"),
+    "run.offline_stop": on_off("run.offline_stop"),
+    "run.min_free_mb": number("run.min_free_mb"),
     "run.max_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
         {**{v: "run.max_usd must be 0 (no limit) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},

@@ -101,6 +101,19 @@ def classify(text: str) -> str:
     return "error"
 
 
+# How the error message of a CLI begins when its service refused the login (Claude Code, Codex and agy, as the fakes have them)
+_LOGIN_REFUSED = re.compile(
+    r"\s*(?:error:\s*)?(?:failed to authenticate\b|not logged in\b|authentication required\b|invalid api key\b|"
+    r"(?:your )?(?:oauth |access )?token (?:has |is )?expired\b|(?:api error:\s*|unexpected status\s*|"
+    r"exceeded retry limit, last status:\s*)?401\b)", re.I)
+
+
+def login_refused(message: str) -> bool:
+    """Does the CLI's own error message say that it is logged out? For a message from its protocol or its final answer, not
+    for its log: a word about logins there may come from the files it works on. Then a job may move to another agent."""
+    return bool(_LOGIN_REFUSED.match(message or ""))
+
+
 @dataclass
 class Invocation:
     argv: list[str]
@@ -121,7 +134,8 @@ class Outcome:
     usage: dict = field(default_factory=dict)
     cost_usd: float | None = None
     error: str | None = None
-    auth_problem: bool = False
+    auth_problem: bool = False  # a word about logins is in what it printed: a hint for the person
+    login_refused: bool = False         # set by `logged_out`: the CLI itself said that its login was refused, for sure
     kind: str = "ok"            # ok | quota | auth | error | timeout
     retry_after: str | None = None
     permission_denials: int | None = None   # tool calls the CLI refused (Claude's result event); None: not reported
@@ -142,8 +156,25 @@ class Outcome:
     own_usage: dict | None = None
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
     usage_unsaid: bool = False   # it worked and never said what it used: its cost is unknown, however it ended
-    exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
+    exit_code: int | None = None        # what the program ended with; None: it never started (in the record of a
+                                        # failed attempt)
+    slept_s: int = 0             # how long the computer slept meanwhile (ccx/awake.py): not in its time limit
     tree_job: str = ""          # Windows: why a stop may have missed a program it started (runners._AgentJob); "" = none
+
+    def logged_out(self) -> None:
+        """The CLI's own error is a refused login (`login_refused` above). That is what this run ended with, whatever else is
+        in its log; the error's JSON body is no answer."""
+        self.ok, self.kind, self.auth_problem, self.login_refused, self.result = False, "auth", True, True, None
+
+    def how_it_went(self) -> dict:
+        """Of the program itself, for the attempt's row in the record; only what there is to say."""
+        return {**({"stalled": True} if self.stalled else {}),
+                **({"tree_job": self.tree_job} if self.tree_job else {}),       # #1885
+                **({"slept": self.slept_s} if self.slept_s else {}),            # part of `seconds`, not of the time limit
+                **({"exit_code": self.exit_code} if not self.ok else {}),
+                # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
+                **({"started_at": self.started_at, "first_event_at": self.first_event_at,
+                    "startup_seconds": self.startup_seconds} if self.started_at else {})}
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):

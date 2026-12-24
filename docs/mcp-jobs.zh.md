@@ -86,7 +86,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 这句话是从记录里拼出来的，不问任何 AI；AI 的输出里看不出最近做了什么时，就不写后半句。`usd_so_far` 是已经结束的步骤花了多少（ccx 估算），`usd_cap` 是花费上限。
 一步要结束了才知道花了多少，所以第一步还在做时没有 `usd_so_far`。
 `steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
-换了一家 AI 接着做时，`moved` 写从谁换到谁；没人能接手时，`not_moved` 写为什么。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
+换了一家 AI 接着做时，`moved` 写从谁换到谁（换过不止一次时，按先后写经过的每一家和各自为什么停）；没人能接手时，`not_moved` 写为什么；`needs_login` 写哪家看起来没登录、怎么登。`not_confirmed` 说明 ccx 要的某层保护在这件活里没留下生效的痕迹（见 [threat-model.zh.md](threat-model.zh.md)）；活不会因此算失败。
 接着别的活做的，`usd` 是这一段花的，`usd_whole_job` 是整件活花的；上限按整件活算。用完以后 `after` 不再开工，要不要加由你定（把那家配置里的 `--max-usd` 写高；配置里没写的，调高 `[run] max_usd`）。
 `before_it` 点名前面几段改了、这一段的审查却没看到的文件：中间有人在这个文件夹里提交或改过东西时才会有。
 

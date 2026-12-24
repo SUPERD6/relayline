@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify,
+from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused,
                         converse, decode_output, match_hint, usage_dict)
 from . import bin_argv, cli_version, codex_log
 from .base import Adapter, ends_with
@@ -339,6 +339,8 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
                     out.retry_after = parse_reset_time(msg)
                     if out.retry_after:
                         break
+    if errors and login_refused(errors[-1]) and (rc != 0 or not text):      # else it answered after that error
+        out.logged_out()
     return out
 
 
@@ -499,8 +501,9 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
     ask_quota=ask_quota, ask_models=ask_models,
     live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
-    turn_hook=False, model_args=MODEL_ARGS,
+    turn_hook=False, model_args=MODEL_ARGS, stand_in="ccx.agents.standin_codex:TOOL",
     repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
+    services=("https://chatgpt.com", "https://api.openai.com"),
     label="Codex", long_wait={"tool_timeout_sec": 660},        # 60 without it (docs, 2026-12-22)
     login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),

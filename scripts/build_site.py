@@ -40,7 +40,7 @@ def sample_dashboard(out: Path) -> None:
         env = {**os.environ, "CCX_HUB": str(t / "hub"), "CODEX_HOME": str(t / "codex"),
                "CODEX_SQLITE_HOME": str(t / "codex"), "CLAUDE_CONFIG_DIR": str(t / "claude"), "CCX_CONFIG": str(t / "cfg.toml"),
                "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"), "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
-               "CCX_AB_RATE": "0", "PYTHONUTF8": "1"}
+               "CCX_AB_RATE": "0", "CCX_NO_SELF_CHECK": "1", "PYTHONUTF8": "1"}
         for k in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CCX_DEPTH"):
             env.pop(k, None)
 

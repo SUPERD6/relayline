@@ -23,7 +23,7 @@ class Request:
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);
     effort: str | None = None       # when set, the escalation path comes from the routing ladder
     route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
-    fallback: bool = True           # on quota/rate limit, retry once on the other agent
+    fallback: bool = True           # on quota/rate limit, go on with the other agents
     stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
     model_named: bool = False       # the model was named, now or for the run this one goes on from (plan._model_named)
     task: str | None = None         # task-checkpoint task id ...
@@ -78,6 +78,7 @@ class Request:
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
+    not_read_only: str | None = None          # set by first_plan: why later rungs were left out of read-only work
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume

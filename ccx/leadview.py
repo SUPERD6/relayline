@@ -33,6 +33,7 @@ ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "read_guard_unchecked",     # its shell commands, when nothing shows that ccx's check looked at them
+             "needs_login",              # an agent that had this job looked logged out: only the person can log in
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look
 
@@ -111,7 +112,8 @@ def clean(res: dict) -> bool:
 
 def quota_reassigned(res: dict) -> bool:
     fallback = res.get("quota_fallback") or {}
-    return bool(fallback.get("from") and fallback.get("to") == res.get("agent"))
+    # or somebody after that one did it, whatever stopped it
+    return bool(fallback.get("from") and (fallback.get("to") == res.get("agent") or fallback.get("to") and res.get("went_through")))
 
 
 def review_not_run(res: dict) -> bool:
@@ -140,10 +142,15 @@ def receipt_notes(res: dict) -> list[str]:
     if (pending.get("auto_stage") or {}).get("staged"):
         notes.append("Git: staged resolved conflicts; no commit")
     fallback = res.get("quota_fallback") or {}
-    if quota_reassigned(res):
+    if res.get("went_through"):
+        notes.append("reassigned " + "→".join(res["went_through"]))
+    elif quota_reassigned(res):
         notes.append(f"reassigned {fallback['from']}→{fallback['to']} (quota)")
     elif (res.get("takeover") or {}).get("to"):
-        notes.append(f"{res['takeover']['from']} stopped midway, {res['takeover']['to']} went on")
+        notes.append(f"{res['takeover']['from']} {'was logged out' if res['takeover'].get('logged_out') else 'stopped midway'}, {res['takeover']['to']} went on")
+    elif crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")
+                         and m["to"].split(":")[0] == res.get("agent")), None):        # it did start
+        notes.append(f"reassigned {crowded['from'].split(':')[0]}→{crowded['to'].split(':')[0]} (its model at capacity)")
     elif res.get("substituted_for"):
         before = res["substituted_for"]
         after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
@@ -152,9 +159,12 @@ def receipt_notes(res: dict) -> list[str]:
     took = res.get("takeover") or {}
     for x in (took, took.get("then") or {}):
         if x.get("not_switched"):
-            notes.append(f"{x['from']} stopped midway; {x['not_switched']}")
+            notes.append(f"{x['from']} {'was logged out' if x.get('logged_out') else 'stopped midway'}; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
+    notes += res.get("needs_login") or []
+    if res.get("review_void"):
+        notes.append(res["review_void"])
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:
@@ -314,7 +324,9 @@ def line(res: dict) -> dict:
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
-              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
+              "went_through", "needs_login", "review_void",
+              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
+              "not_read_only"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

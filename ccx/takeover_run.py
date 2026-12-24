@@ -6,11 +6,11 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from .metering import attempts_of
 from .plan import NOT_KNOWN, who
 from .printed import SINGLE_MARKS, one_line, word
 
 PROMPT = "prompt-takeover.md"
-MOVED = "it has already moved to another vendor once"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
 
 
@@ -39,6 +39,32 @@ def stopped_midway(oc) -> bool:
     that ended normally with an answer ccx could not read has likely done its work: none of these is this."""
     return (bool(oc) and not oc.ok and oc.kind == "error" and not oc.result and not oc.auth_problem
             and oc.exit_code not in (None, 0))
+
+
+def way_on(cfg: dict, agent: str, oc, ephemeral: bool = False) -> str | None:
+    """Who is asked to go on after `agent` ended without a result: "crash" = whom defaults.crash_fallback names (it stopped
+    midway), "quota" or "" = as after a quota stop (its CLI said that the login was refused). None: nobody."""
+    if stopped_midway(oc):
+        return "crash" if enabled(cfg, agent) and not ephemeral else None
+    return ("quota" if enabled(cfg) else "") if oc and refused_login(oc) else None
+
+
+def refused_login(oc) -> bool:
+    """Is it logged out for sure? `kind` "auth" alone may be a word such as `login` in what it printed."""
+    return oc.login_refused and oc.kind == "auth"           # a time-out or a stop may have come over it
+
+
+def how_to_log_in(agent: str) -> str:
+    from .agents import NAMES, get
+    if agent not in NAMES:
+        return f"its key was refused, check the one that [providers.{agent}] names"
+    keys = get(agent).login_env
+    return f"its key was refused, check {' or '.join(keys)}" if keys else f"log in once with {get(agent).login_hint()}"
+
+
+def logins(record: dict) -> list[str]:
+    """What the person has to do for each agent that had this job and looked logged out when it stopped."""
+    return [f"{ag} looks logged out: {how_to_log_in(ag)}" for ag in dict.fromkeys(x["agent"] for x in hands(record) if x["end"] == "login")]
 
 
 def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) -> list[str]:
@@ -123,36 +149,150 @@ def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None
 def keep_prompt(run_dir, text: str) -> str | None:
     """Keep what the agent that goes on was sent, with secrets masked; the file's name, None when it could not be written."""
     from .transcript import redact
+    name, n = PROMPT, 1
+    while (run_dir / name).exists():             # one file for each that went on
+        n += 1
+        name = PROMPT.replace(".", f"-{n}.")
     try:
-        (run_dir / PROMPT).write_text(redact(text), encoding="utf-8", errors="replace")
-        return PROMPT
+        (run_dir / name).write_text(redact(text), encoding="utf-8", errors="replace")
+        return name
     except OSError:
         return None
 
 
-def switched_before(prev: dict) -> bool:
-    """Did the earlier run already go on with another vendor's agent (quota, sudden stop, model at capacity)?"""
-    moves = prev.get("capacity_recovery")
-    return bool(prev.get("quota_fallback") or (prev.get("takeover") or {}).get("to")
-                or any(isinstance(m, dict) and m.get("to") and m.get("same_vendor") is False
-                       for m in (moves if isinstance(moves, list) else [])))
+def without_prompt(move: dict) -> dict:
+    """For the fix round's record: that file is in the earlier run's folder."""
+    return {k: without_prompt(v) if k == "before" and isinstance(v, dict) else v for k, v in move.items() if k != "prompt"}
+
+
+LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway", "login": "logged out"}
+
+
+def hands(record: dict) -> list[dict]:
+    """The agents that had this job in their hands, in order: {"agent", "end": the kind of its last attempt, "login" when its login was
+    refused for sure}. A review's fix round has those of the run it fixes in `hands_before`."""
+    before = record.get("hands_before")
+    out = [x for x in before if isinstance(x, dict) and x.get("agent")] if isinstance(before, list) else []
+    for a in attempts_of(record):
+        now = {"agent": a.get("agent"), "end": "login" if a.get("login_refused") else a.get("kind"), "resets_at": a.get("retry_after")}
+        if a.get("agent") and out and out[-1]["agent"] == a["agent"]:
+            out[-1] = now
+        elif a.get("agent"):
+            out.append(now)
+    return out
+
+
+def tried(record: dict) -> tuple[str, ...]:
+    """Who does not get this job again: everyone who had it. Each vendor has one turn, so a job ends."""
+    return tuple(dict.fromkeys(x["agent"] for x in hands(record)))
+
+
+def _with_the_one_at_work(record: dict) -> list[dict]:
+    had, now = hands(record), (record.get("current") or {}).get("agent") if record.get("state") == "running" else None
+    return [*had, {"agent": now, "end": None}] if had and now and now != had[-1]["agent"] else had
+
+
+def last_move(record: dict) -> dict:
+    """{"from", "to"} of the last change to another vendor's agent that did start, whatever stopped the one before; else {}."""
+    had = _with_the_one_at_work(record)
+    return {"from": had[-2]["agent"], "to": had[-1]["agent"]} if len(had) > 1 and had[-2]["end"] in LEFT else {}
+
+
+def went_through(record: dict) -> list[str]:
+    """["claude (out of quota)", "codex (out of quota)", "antigravity"] when more than two had the job, else []: with two the
+    receipt's own keys say it (`quota_fallback`, `takeover`, `capacity_recovery`), except in the fix round after a model
+    was at capacity: that entry stays with the earlier run."""
+    had = _with_the_one_at_work(record)
+    unsaid = len(had) == 2 and len(hands({"hands_before": record.get("hands_before")})) == 2 and had[0]["end"] in LEFT and not any(
+        (record.get(k) or {}).get("to") for k in ("quota_fallback", "takeover"))
+    return [x["agent"] + (f" ({LEFT[x['end']]})" if x["end"] in LEFT and n + 1 < len(had) else "") for n, x in enumerate(had)
+            ] if len(had) > 2 or unsaid else []
+
+
+def resets_at(p, agent: str, said) -> float | None:
+    """When the quota of `agent` is there again: what its own stop `said`, else the latest window on record."""
+    from . import quota
+    windows = quota.pressure(p)["pace"].get(agent) or {}
+    return said or max((w.get("resets_at") or 0 for w in windows.values()), default=0) or None
+
+
+def nobody_left(p, record: dict, why: str) -> dict:
+    """record["quota_no_switch"]: the quota of the one at work is used up and nobody goes on. With several that had the job:
+    how each of them ended, and the first of their quotas that is there again."""
+    from .quota import reset_text
+    had = [{**x, "resets_at": resets_at(p, x["agent"], x["resets_at"]) if x["end"] == "quota" else None} for x in hands(record)]
+    last, out, now = had[-1]["agent"], {}, time.time()
+
+    def when(at) -> str:
+        return "" if not at else f" until {reset_text(at)}" if at > now else f", there again since {reset_text(at)}"
+    if len(had) > 1:
+        why = "; ".join([*(f"{x['agent']}: {LEFT.get(x['end'], 'could not do it')}"
+                           + when(x["resets_at"]) for x in had), why])
+    if first := min((x["resets_at"] for x in had if x["resets_at"] and x["resets_at"] > now), default=None):
+        out["resets_at"] = first
+    return {"from": last, "why": why, **out, "message": f"{last} 限额已停，没有改派（{why}）"
+            + (f"；接过这件活的几家里，最早 {reset_text(first)} 重置" if first else "")}
+
+
+def crowded(p, record: dict, why: str) -> dict:
+    """The same for the entry in record["capacity_recovery"] when the model of the last one is at capacity."""
+    left = nobody_left(p, record, why)
+    return {k: left[k] for k in ("why", "resets_at") if k in left}
+
+
+def crowd_not_left(record: dict, why: str) -> None:
+    """A model was at capacity and another was to go on, and never started: the entry says so, not that it moved."""
+    moves, had = record.get("capacity_recovery"), attempts_of(record)
+    if moves and had and had[-1].get("kind") == "capacity" and moves[-1].get("to") and moves[-1].get("from") == had[-1].get("rung"):
+        moves[-1].update(to=None, action="stop", why=f"{moves[-1]['to']} was not started: {why}"[:300])
+
+
+def nobody_went_on(record: dict, note: dict) -> None:
+    """`note`: {"from", ..., "not_switched"} of an agent that stopped midway or was logged out. The one that had taken over may be the one."""
+    if (record.get("takeover") or {}).get("to"):
+        record["takeover"]["then"] = {**note, "to": None}
+    else:
+        record["takeover"] = {**note, "to": None}
 
 
 def reviewers(prev: dict | None) -> tuple[str, ...]:
-    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor. NOT_KNOWN
-    among them: the receipt does not say who it was, so it may be anybody and nobody takes over (#1677)."""
+    """Agents that reviewed the earlier run: they take its fix round over only when nobody else can (`review_void`).
+    NOT_KNOWN among them: the receipt does not say who it was, so it may be anybody (#1677)."""
     review = (prev or {}).get("review")
     review = review if isinstance(review, dict) else {}
     found = []
     for key in ("by", "first_by"):            # "<agent>:<model>:<effort>"; first_by: a second look replaced it
-        rung = review.get(key)
-        if key == "first_by" and rung is None:
+        rungs = review.get(key)
+        if key == "first_by" and rungs is None:
             continue
-        name = rung.split(":", 1)[0].strip() if isinstance(rung, str) else ""
-        name = name or NOT_KNOWN
-        if name not in found:
-            found.append(name)
+        for rung in rungs.split(" + ") if isinstance(rungs, str) else [""]:       # several reviewed a part each
+            name = rung.split(":", 1)[0].strip() or NOT_KNOWN
+            if name not in found:
+                found.append(name)
     return tuple(found)
+
+
+def review_void(record: dict, req, cfg: dict) -> str | None:
+    """Why the review that asked for this fix round counts for nothing: whoever wrote it went on to write the job itself.
+    None: it was somebody else's. An answer that stood counts also when it changed no file (ccx/writers.py). The fix has a review of its own, by one that wrote nothing, or it counts as not reviewed."""
+    from .agents import same_vendor
+    for agent in dict.fromkeys(a["agent"] for a in attempts_of(record) if a.get("agent") and (a.get("ok") or a.get("contributed") is not False)):
+        if same_vendor(agent, req.fix_writer or req.to, cfg):
+            continue
+        if any(same_vendor(agent, x, cfg) for x in req.reviewed_by if x != NOT_KNOWN):
+            return f"{agent} went on with the job it had reviewed (nobody else could): that review does not count"
+        if NOT_KNOWN in req.reviewed_by:
+            return f"it is not known who reviewed this job before; it may have been {agent}, which went on with it: that review does not count"
+    return None
+
+
+def last_words(oc, before: list[str]) -> str:
+    """What the agent that stopped said last; one refused at once said nothing, then it is what the one before it said."""
+    raw, err = (oc.raw_text or "").strip(), (oc.error or "").strip()
+    said = (oc.result or {}).get("summary") or ("" if raw and err.startswith(raw[:200]) else raw)     # not the refusal itself
+    if said:
+        before.append(said)
+    return before[-1] if before else ""
 
 
 def may_climb(agent: str, writer: str, reviewed: tuple[str, ...], cfg: dict) -> bool:
@@ -169,12 +309,8 @@ def stays(req, prev: dict | None, cfg: dict) -> str | None:
         return "a message answered in an open session stays in that session"
     if not req.fallback:
         return req.stays or "it was started to stay with this agent (--no-fallback, or a step of ccx that keeps its agent)"
-    if req.review_round and prev and not req.continued:
-        if switched_before(prev):
-            return MOVED
-        agent = prev.get("agent") or prev.get("to")
-        if not enabled(cfg, agent):
-            return f"a review's fix round moves to another vendor only with defaults.crash_fallback on for {agent}"
+    if req.review_round and prev and not req.continued and not enabled(cfg):
+        return "a review's fix round moves to another vendor only with defaults.crash_fallback on"
     return None
 
 
@@ -205,8 +341,7 @@ def inherit(req, prev: dict) -> None:
 
 
 def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,
-            tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = (), unfit: dict[str, str] | None = None,
-            takeover: bool = True) -> str:
+            tried: tuple[str, ...] = (), unfit: dict[str, str] | None = None, takeover: bool | str = True) -> str:
     """Why nobody went on. `listed`: what security.allowed_models said about the one that would have; `unfit`: agents that
     could work but have no model fit for the job, and why; `takeover`: any agent was asked, not only those a quota stop
     may switch between."""
@@ -214,18 +349,12 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
         return f"{', '.join(left)} still runs and may edit the files"
     if no_task:
         return "the task as first given could not be read"
-    if NOT_KNOWN in reviewed:
-        return "it is not known who reviewed this job, so it could be the one that would go on"
     from .plan import no_switch_reason
     off_list = f"{listed.get('wanted') or 'its model'} is not in security.allowed_models" if listed else ""
     unfit = dict(unfit or {})
     if off_list and listed.get("agent") and off_list not in unfit.get(listed["agent"], ""):      # there: with what else left it out
         unfit[listed["agent"]] = off_list
-    why = no_switch_reason(p, cfg, agent, tried + reviewed, takeover, unfit)
+    why = no_switch_reason(p, cfg, agent, tried, takeover, unfit)
     if off_list and off_list not in (why or ""):
         why = "; ".join(x for x in (f"{listed.get('agent') or 'the other tool'}: {off_list}", why) if x)
-    if why:
-        return why + (f"; {', '.join(reviewed)} reviewed this job" if reviewed else "")
-    return (
-        f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed
-        else "no other tool is set up and allowed")
+    return why or "no other tool is set up and allowed"

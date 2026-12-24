@@ -38,6 +38,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 |---|---|---|
 | `setup` | guided first run: check, hub, init, sync (asks first), doctor, selftest. `--yes`, `--hub` | Shipped |
 | `doctor` | check installs, logins and wiring. `--verbose`, `--codex-lead`, `--backfill-kinds` (one-off, see below) | Shipped |
+| `doctor --self-check [AGENT]` | run Claude Code and Codex against a pretend service on this computer: options, answers, read-only limit; no login, no quota | Experimental |
 | `doctor --codex-rule` | print a rule that lets a sandboxed Codex lead run ccx outside its sandbox | Experimental (not yet checked on a real run) |
 | `run` | delegate one task to the other agent (all options below) | Measured: see [Measured](measured.md) |
 | `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--reviewer`, `--check`, `--tier`, `--no-escalate`, `--no-fallback`, `--budget`, `--max-usd`, `--max-tokens`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file` | Shipped |
@@ -178,12 +179,13 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.small_self_overhead_usd` (0.035), `routing.small_self_quota` (0.9) | `cost` threshold and the quota share from which small tasks are delegated again | Experimental (0.035 is the pg1 ledger median) |
 | `routing.small_self_run` (`false`) | refuse small-task `ccx run` for leads; `--force` bypasses | Experimental |
 | `routing.strict_escalate` (`false`) | unchecked writes or strict interfaces skip the cheapest rung | Experimental |
+| `routing.self_check` (`true`) | after Claude Code or Codex was updated, check offline that ccx still works with it; one that fails gets no new work until it passes ([details](features.md#self-check-after-an-update-experimental)) | Experimental (fakes; the real tools without a login on Linux, GitHub's Windows and, Codex only, macOS) |
 | `routing.find_models` (`false`) | once a day at session start, ask the tools' own programs for new models; said once, never used by itself | Experimental (fakes only) |
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0: off), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |
 | `defaults.max_escalations` (1) | stronger rungs to try after a verified failure | Shipped |
-| `defaults.crash_fallback` (`["claude", "antigravity"]`) | an agent whose program ends without a result: another vendor goes on once, a review's fix round included, between the agents named (`true`: all, `false`: none); a quota stop then asks these as well as Claude and Codex. Antigravity goes on only with a model for it in `tiers.toml`, at the job's tier or above | Experimental (Claude and Antigravity ran for real, three small jobs each way, cut off on purpose; the rest fake CLIs only) |
-| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Experimental (model-busy switching: fake CLIs only) |
+| `defaults.crash_fallback` (`["claude", "antigravity"]`) | an agent whose program ends without a result: another vendor goes on, each of them once a job, a review's fix round included, between the agents named (`true`: all, `false`: none); a quota stop then asks these as well as Claude and Codex. Antigravity goes on only with a model for it in `tiers.toml`, at the job's tier or above | Experimental (Claude and Antigravity ran for real, three small jobs each way, cut off on purpose; the rest fake CLIs only) |
+| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches of its own, then another vendor | Experimental (model-busy switching: fake CLIs only) |
 | `defaults.focused_retry` (`false`) | a retry after a failed `--check` resumes the session with the failing output | Experimental (the r6a retries were slow; waits for a measured round) |
 | `defaults.max_parallel` (3) | parallel sub-agents in `ccx batch` | Shipped |
 | `defaults.queue_failure_limit` (3) | Failures count until the item succeeds. A result with `retry` means the next `ccx q run` retries it. Before taking over manually, wait for the runner to stop and use `ccx q done ID --ok 0` (also judges the run wrong). A parked item cannot rejoin with `--retry`. Finish it manually, then run `ccx q done ID --ok 1`. An unparked item at the limit stays `failed`. For one more attempt use `ccx q run --retry ID --force --reason "one line"`. A piece ended with `ccx stop` is no failure: it stays `blocked` (`why: stopped`) and what waits on it waits, neither `q run` nor `q resume` starts it again, and `ccx q run --retry ID` alone goes on with it, in the session it was stopped in. Here `--force` also bypasses `routing.mode=off` and `self_first`. | Experimental (fake CLIs only) |
@@ -244,6 +246,8 @@ say why.
 | `defaults.timeout_sec` (1800) | per-attempt timeout ([timeouts](timeouts.md)) | Shipped |
 | `defaults.timeout_reminder` (`false`) | tell the worker the limit and ask for a partial result near it | Experimental |
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
+| `run.offline_stop` (`true`) | an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool ([details](timeouts.md#the-computer-sleeps-has-no-network-or-has-almost-no-disk-left-experimental)) | Experimental |
+| `run.min_free_mb` (100) | start no run while fewer MB are free where ccx's folder, the project or the temp folder is; 0 = do not look | Experimental (100 is an estimate) |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
 | `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |
 | `run.paid_daily_usd` (0) | real money: what all agents billed per token may cost together per day, beside each account's `daily_usd`; 0 = no total | Experimental (fake CLIs only) |

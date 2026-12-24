@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (archive, assessment, automerge, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota, review, stop, ui,
+from ccx import (agents, archive, assessment, automerge, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota, review, stop, ui,
                  workbench)
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
@@ -22,6 +22,7 @@ from ccx.needsyou import _act
 from ccx.receipt import _spent, compact
 from ccx.request import Request
 from ccx.viewreader import Reader
+from ccx.writers import Writer
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 from test_third_vendor import _path_with_only_python_and_git
@@ -156,6 +157,91 @@ class TestOneCompanyWroteIt(Late):
             self.assertEqual("a sub-agent does not start" in said.stdout + said.stderr, "--run" in args, said)
         self.assertEqual((owed.read(self.p, rec["run_id"]).get("tries", 0), self.reviews()), (0, []))
         self.assertEqual(self.pay(), [{"run_id": rec["run_id"], "review": "pass"}])
+
+    def test_no_network_or_no_space_is_no_failure_of_the_review(self):
+        first = self.one_vendor()[1]["run_id"]
+        self.git("add", "one.py", "two.py")
+        self.git("commit", "-q", "-m", "first")
+        self.one_vendor()
+        self.quota("codex", 0.1)
+        self.says("codex", "api_error")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.netlook.offline", return_value=True), \
+                mock.patch("ccx.netlook.sounds_offline", return_value=True):
+            off = latereview.pay_all(self.p, load_config(self.p))
+        tiers = self.hub / "ccx" / "tiers.toml"
+        was = tiers.read_text(encoding="utf-8")
+        tiers.write_text(was + "[run]\nmin_free_mb = 1000000000\n", encoding="utf-8")
+        full = self.pay()
+        tiers.write_text(was, encoding="utf-8")
+        for got, why in ((off, "no network"), (full, "MB")):
+            self.assertEqual([x["run_id"] for x in got], [first], got)         # the second would end the same way
+            self.assertIn(why, got[0]["why"])
+            self.assertIn("this computer", got[0]["not_here"])
+        note = owed.read(self.p, first)
+        self.assertEqual((note.get("tries", 0), note["next_try"] > time.time(), len(self.reviews())), (0, True, 1))
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(latereview, "_copy", side_effect=OSError(28, "full")):
+            latereview.pay_all(self.p, load_config(self.p))
+        self.assertEqual(owed.read(self.p, first)["tries"], 1)                    # what the copy alone fills is its own trouble
+        real = delegate.run
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(delegate, "run", lambda *a: {**real(*a), "disk_full": "a disk is full"}):
+            got = latereview.pay_all(self.p, load_config(self.p))
+        self.assertEqual([x["review"] for x in got], ["pass", "pass"])            # it had answered before the disk was full
+
+    def test_a_second_look_that_could_not_start_makes_no_pass_of_what_the_first_found(self):
+        rid = self.one_vendor()[1]["run_id"]
+        self.quota("codex", 0.1)
+        real, asked = delegate.run, []
+
+        def run(*a):
+            out = real(*a)
+            asked.append(out["run_id"])
+            return out if len(asked) == 1 else {**out, "ok": False, ended: "nothing works"}
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
+            f.write('also = ["codex:gpt-6-astra:high"]\n')
+        for ended, tries in (("offline", 0), ("disk_full", 1)):
+            asked.clear()
+            self.says("codex", "issues", "pass")
+            with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", run), \
+                    mock.patch.object(review, "repro_for", return_value="confirm"), \
+                    mock.patch.object(review, "_musts", lambda v: ["[must] two.py is wrong"] if v["verdict"] == "issues" else []):
+                got = latereview.pay_all(self.p, load_config(self.p))
+            self.assertEqual((len(asked), got[0]["review"], got[0]["why"][-13:]), (2, "not reviewed yet", "nothing works"), got)
+            self.assertEqual((owed.is_owed(self.rec(rid)), owed.read(self.p, rid).get("tries", 0)), (True, tries))
+
+    def test_a_reviewer_whose_read_only_limit_leaks_is_waited_for(self):
+        def found(result):
+            with mock.patch.dict(os.environ, self.env):
+                program = agents.program("codex")
+            row = {"result": result, "what": "readonly" if result == "broken" else "", "said": "x", "program": program,
+                   "readonly": result == "ok", "looked": time.time(), "found": time.time()}
+            self.p.state.mkdir(parents=True, exist_ok=True)
+            (self.p.state / "cli-check.json").write_text(json.dumps({"fmt": 1, "agents": {"codex": {program[0]: row}}}), encoding="utf-8")
+        found("broken")
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}})
+        _, rec = self.write("--no-worktree", to="claude")
+        self.assertEqual((self.reviews(), owed.is_owed(rec), rec["review"].get("waiting_for")), ([], True, ["codex"]), rec["review"])
+        got = self.pay()[0]
+        self.assertIn("self-check", got["why"])
+        self.assertNotIn("installed here", got["why"])
+        rec = self.rec(rec["run_id"])
+        self.assertEqual((owed.left_to_you(rec), rec["review"]["waiting_for"]), ("", ["codex"]))
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            who = [[x["who"] for x in paidreview.not_today(self.p, load_config(self.p), {"gemini:x:high": "gone"}, (Writer("claude", "anthropic"),),
+                                                           named)] for named in (False, True)]
+            with mock.patch.object(review, "named_reviewer", side_effect=ValueError("gemini is gone")), \
+                    self.assertRaises(latereview.NotNow) as no:
+                latereview._plan(self.p, load_config(self.p), {**rec, "reviewer": "gemini:x:high"})
+            shadow = {k: v for k, v in rec.items() if k != "review"}
+            with mock.patch.object(review, "named_reviewer", side_effect=ValueError("gemini is gone")):
+                review.review_run(Request(to="claude", brief="x", cwd=self.repo, review="on", reviewer="gemini:x:high"), self.p,
+                                  load_config(self.p), shadow, self.repo, self.p.runs / rec["run_id"], run_agent=mock.Mock(side_effect=AssertionError))
+        self.assertEqual(who, [["codex"], []])                                    # asked for by name: nobody else will do
+        self.assertEqual((no.exception.waiting, "look at the change yourself" in no.exception.by_hand), ([], True))
+        self.assertEqual((shadow["review"]["verdict"], "owed" in shadow["review"]), ("not-run", False))
+        found("ok")
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        self.assertEqual([x["who"] for x in self.reviews()], ["codex"])
 
     def test_off_as_shipped_nothing_is_owed(self):
         (self.hub / "ccx" / "tiers.toml").write_text("", encoding="utf-8")
@@ -328,6 +414,13 @@ class TestOneCompanyWroteIt(Late):
         with mock.patch.dict(os.environ, self.env, clear=True), self.assertRaises(latereview.NotNow) as no:
             latereview._plan(self.p, cfg, {**rec, "reviewer": rung})
         self.assertEqual([x["who"] for x in no.exception.waiting], ["deepseek"])       # a later look says so too
+        led.unlink()
+        for name in (rung, "deepseek:deepseek-flash", "deepseek"):                     # the key may be there in another terminal
+            with mock.patch.dict(os.environ, {k: v for k, v in self.env.items() if k != "DEEPSEEK_API_KEY"}, clear=True), \
+                    self.assertRaises(latereview.NotNow) as no:
+                latereview._plan(self.p, cfg, {**rec, "reviewer": name})
+            self.assertEqual((no.exception.waiting, no.exception.by_hand), ([], ""), no.exception)
+            self.assertIn("DEEPSEEK_API_KEY", str(no.exception))
 
     def test_it_says_when_it_is_left_to_the_person(self):
         _, rec = self.one_vendor()
@@ -1229,7 +1322,7 @@ class TestTwoCompaniesWroteIt(Late):
         got = automerge._merge(self.p, rec["run_id"], {"level": "L2", "auto_merge": True, "project": str(self.repo)},
                                None, None, True)
         self.assertFalse(got["merged"])
-        self.assertIn("each reviewed the part", json.dumps(got))
+        self.assertIn("each part was reviewed", json.dumps(got))
 
     def test_a_third_one_out_of_quota_does_not_stop_the_two(self):
         self.there("gemini")

@@ -237,6 +237,8 @@ class _Settle:
             return f"{agent} is not installed"
         if state["logged_in"] is False and agents.require_ready(self.cfg):
             return f"{agent} is not logged in"
+        if state.get("broken") and agents.require_ready(self.cfg):
+            return state["why"]
         try:
             if pv:
                 provider_env(self.cfg, agent)

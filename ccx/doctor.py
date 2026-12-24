@@ -539,7 +539,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters, can_ask
+    from .agents import all_adapters, can_ask, program, self_checks
+    from .selfcheck import line as selfcheck_line
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
     # each official one is a FAIL to install, as before, and a tool that is installed but not picked by itself says
@@ -563,6 +564,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             f"{ver} (flags checked against {ad.tested_version}; {ad.support}; {ad.vendor}; {can})")
         if rc == 0 and (drift := version_drift(ver, ad.tested_version, official)):
             add(f"{agent} version", *drift)
+        if checked := self_checks(p).get(agent):
+            if checked.get("program") == program(agent):
+                add(f"{agent} self-check", *selfcheck_line(checked))
+            else:
+                add(f"{agent} self-check", "info", f"it changed since; `ccx doctor --self-check {agent}` looks again")
         if ad.locate and find_bin(agent) == ad.locate():        # not on PATH: say where ccx found it
             add(f"{agent} location", "ok", f"{find_bin(agent)} (found from the installed app, not on PATH)")
         if not ad.login_argv or not can_ask(agent, ver):

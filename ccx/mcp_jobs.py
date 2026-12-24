@@ -20,11 +20,12 @@ import time
 import uuid
 from pathlib import Path
 
-from . import check_reach, config, gitconfig, handdown, holds, ledger, nested, owed, putoff, runners
+from . import check_reach, config, diskroom, gitconfig, handdown, holds, ledger, nested, owed, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
+from .takeover_run import last_move, went_through
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -113,10 +114,18 @@ def _capacity(rec: dict) -> list[dict]:
 
 def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
+    if move := last_move(rec):
+        return move
+    had = [a.get("agent") for a in ledger.attempts_of(rec)]
     for m in reversed(_capacity(rec)):                     # a model at capacity; by rung
-        if m.get("to") and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
+        if m.get("to") and (not had or m["to"].split(":")[0] in had) and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
             return {"from": m["from"].split(":")[0], "to": m["to"].split(":")[0]}
     return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
+
+
+def _path(rec: dict, moved: dict) -> str | None:
+    """Who had the job, in order, with why each of them stopped once there were more than two."""
+    return " -> ".join(went_through(rec)) or (f"{moved.get('from')} -> {moved['to']}" if moved else None)
 
 
 def _kept(d: dict) -> dict:
@@ -330,6 +339,11 @@ class Jobs:
         from .delegate import not_installed
         if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
             raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work")
+        from .delegate import require_space
+        try:
+            require_space(config.load_config(self.p), self.p, Path(last["cwd"]) if last else self.project)
+        except diskroom.DiskFull as e:
+            raise Rejected(str(e)) from None
         if last:
             from . import jobcost
             try:
@@ -1244,7 +1258,7 @@ class Jobs:
             by = now.get("rung") if moved.get("to") == now.get("agent") else None
             return _kept({"id": rid, "state": state, "by": by or rec.get("actual_first_rung") or rec.get("first_rung"),
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
-                          "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
+                          "moved": _path(rec, moved),
                           "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
                           "usd_whole_job": self._whole(rec) if was[0] else None,
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
@@ -1259,7 +1273,7 @@ class Jobs:
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = handdown.files_of(self.p, rec, self.project)
-        moved = _moved(res)
+        moved = _moved(rec)
         took = rec.get("takeover") or {}
         stayed = took.get("then") or took
         full = (_capacity(rec) or [{}])[-1]                  # its model at capacity, and nobody went on
@@ -1281,9 +1295,10 @@ class Jobs:
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
-            "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
+            "moved": _path(rec, moved),
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
+            "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown

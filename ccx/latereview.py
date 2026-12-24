@@ -24,12 +24,12 @@ from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import holds, jobcost, ledger, oslock, owed
+from . import diskroom, holds, jobcost, ledger, oslock, owed
 from .assessment import check_status, given_up, review_shown, review_status, review_word
 from .check_baseline import remove_tree
 from .config import Paths
 from .jsonfile import utc_now
-from .paidreview import done_for_today, may_come_back
+from .paidreview import may_come_back, not_today
 from .printed import file_name
 from .receipt import _capped, _spent, _tokens, _unknown
 from .runners import git_exe, proc_start, real_objects, without_launcher_vars
@@ -44,14 +44,14 @@ HIDDEN_NOTE = ("\nNot in the diff above: {names} (paths from the top of the repo
                "work, or that cannot be told. The diff leaves them out because git ignores them, because they lie outside the "
                "folder the agent worked in, because they are large or many and git did not track them, or because they are a "
                "repository of their own. Open those that belong to the task, and review them with it.")
-PART_NOTE = ("\nTwo companies' agents wrote this change one after the other. The diff above is only the part {writer} "
-             "wrote ({where}); another reviewer has the rest. The files you can open are as the whole change left them: "
-             "a problem of this part that the other part has already put right is none.")
+PART_NOTE = ("\nAgents of more than one company wrote this change one after the other. The diff above is only the part {writer} "
+             "wrote ({where}); somebody else reviews the rest. The files you can open are as the whole change left them: "
+             "a problem of this part that a later part has already put right is none.")
 CUT_OFF = "ccx was cut off before the fix could start"
-MUTUAL_NOTE = ("two companies wrote this change and no third one could review it: each reviewed the part the other "
-               "wrote. Nobody without a hand in it has seen the whole")
-ALONE_NOTE = ("two companies were at work on this change and no third one could review it. What is left of it is what one of "
-              "them wrote, reviewed by the other")
+MUTUAL_NOTE = ("more than one company wrote this change and none without a hand in it could review it: each part was reviewed "
+               "by a company that did not write it. Nobody without a hand in it has seen the whole")
+ALONE_NOTE = ("more than one company was at work on this change and no other could review it. What is left of it is what one of "
+              "them wrote, reviewed by another of them")
 
 
 NEVER = "it cannot be reviewed any more: look at the change yourself"
@@ -65,6 +65,10 @@ class NotNow(Exception):
     def __init__(self, why: str, waiting: list[dict] = (), by_hand: str = ""):
         super().__init__(why)
         self.waiting, self.by_hand = list(waiting), "" if waiting else by_hand
+
+
+class NotHere(Exception):
+    """This computer has no network or no space: the review did not fail, and any other would end the same way now."""
 
 
 class Stopped(Exception):
@@ -130,6 +134,8 @@ def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False) -> 
                 except Exception as e:  # noqa: BLE001 — a full disk, a file in use: the others still get their turn
                     out.append({"run_id": rec["run_id"], "review": review_word(rec["review"]),
                                 "why": f"{type(e).__name__}: {e}"[:300]})
+                if out[-1].get("not_here"):
+                    break
         if out:
             _looked(p).touch()                            # what this wrote is no new debt for `kick`
     return out
@@ -180,12 +186,14 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         _still_owed(p, rid, str(e), [], _together(cost))
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
-        why = f"{type(e).__name__}: {e}"[:300]
-        _failed(p, rid, note, quota=False)
+        here = isinstance(e, NotHere)                     # a disk that only the copy of this work fills is its own trouble
+        why = str(e)[:300] if here else f"{type(e).__name__}: {e}"[:300]
+        _failed(p, rid, note, count=not here)
         _still_owed(p, rid, why, [], _together(cost))
-        return {"run_id": rid, "review": review_word(rec["review"]), "why": why}
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": why,
+                **({"not_here": "nothing else was begun: it would end the same way on this computer now"} if here else {})}
     if review.get("owed"):
-        _failed(p, rid, note, quota=bool(review.get("quota")))
+        _failed(p, rid, note, count=not review.get("quota"))
         why = str(review.get("error") or "").removeprefix("not reviewed yet: ")
         _still_owed(p, rid, why, [{"who": a} for a in review.get("waiting_for") or []], review)
         return {"run_id": rid, "review": review_word(rec["review"]), "why": why}
@@ -193,7 +201,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         done = _settle(p, rid, review, kind)
     except Exception:                                     # it was paid for and could not be written down
         with suppress(OSError):
-            _failed(p, rid, note, quota=False)            # not every two minutes
+            _failed(p, rid, note)                         # not every two minutes
         raise
     out = {"run_id": rid, "review": review_word(review)}
     if done and done.get("kind") in ("review_issues", "review_failed"):
@@ -218,7 +226,9 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
         try:
             can, waiting = owed.able(p, cfg, [named_reviewer(cfg, rec["reviewer"], find_bin)])
         except ValueError as e:
-            raise NotNow(str(e), done_for_today(p, cfg, {rec["reviewer"]: str(e)}, writers)) from None
+            only = {rec["reviewer"]: str(e)}
+            raise NotNow(str(e), not_today(p, cfg, only, writers, named=True), "" if may_come_back(p, cfg, only, writers) else
+                         "the reviewer named for this work cannot be asked: look at the change yourself") from None
         if can:
             return None, [], ""
         raise NotNow(waiting[0]["why"], waiting)
@@ -226,7 +236,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
     can, waiting = owed.able(p, cfg, reviewers(cfg, writers[0], find_bin, p, coauthors=writers[1:], unusable=unusable))
     if can:
         return None, [], ""
-    waiting += done_for_today(p, cfg, unusable, writers)
+    waiting += not_today(p, cfg, unusable, writers)
     third = "; ".join([*(x["why"] for x in waiting)] or [f"{rung}: {no}" for rung, no in unusable.items()]
                       or ["no third company's agent is installed here"])
     nobody = "" if may_come_back(p, cfg, unusable, writers) else NOBODY
@@ -237,8 +247,9 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
         raise NotNow(f"{third}; {WHO}", waiting, nobody)
     out, short = [], []
     for part in parts:
-        cands = reviewers(cfg, Writer(part["agent"], part["vendor"]), find_bin, p, cheapest=True)
-        ok, busy = owed.able(p, cfg, at_full_effort(p, cfg, cands))
+        wrote = Writer(part["agent"], part["vendor"])
+        ok, busy = owed.able(p, cfg, at_full_effort(p, cfg, reviewers(cfg, wrote, find_bin, p, cheapest=True)))
+        busy = busy or not_today(p, cfg, {}, (wrote,))
         if ok:
             out.append({**part, "rung": ":".join(ok[0])})
         short += [] if ok else busy or [{"who": "?", "why": f"nobody can review the part {part['agent']} wrote"}]
@@ -259,6 +270,10 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     if not snap or not note.get("tree"):
         raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself",
                      by_hand=NEVER)
+    try:
+        diskroom.enough(cfg, p.runs, Path(tempfile.gettempdir()))
+    except OSError as e:
+        raise NotHere(str(e)) from None
     with _copy(note, snap) as at:
         if parts is None:
             hidden = at.unseen(note["tree"], at.change(None, note["tree"])[0])
@@ -352,6 +367,11 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
             owed.day_over(p, day, today)
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked
+        if not out.get("ok"):                             # nor of a second look: review_run would drop what asked for it
+            if out.get("offline"):
+                raise NotHere(str(out["offline"]))
+            if out.get("disk_full"):                      # there was room before the copy: the trouble of this one
+                raise RuntimeError(str(out["disk_full"]))
         return out
     said = PART_NOTE.format(writer=part["agent"], where=part["where"]) if part and part["where"] else ""
     if hidden:
@@ -519,10 +539,11 @@ def _again(p: Paths, rec: dict) -> dict | None:
     return again if isinstance(again, dict) else None
 
 
-def _failed(p: Paths, rid: str, note: dict, *, quota: bool) -> None:
+def _failed(p: Paths, rid: str, note: dict, *, count: bool = True) -> None:
+    """Not again before a while. `count`: as one of its MAX_TRIES; not a used-up quota, nor a computer without network or space."""
     now = owed.read(p, rid) or note
-    tries = now.get("tries", 0) + (not quota)
-    owed.write(p, rid, {**now, "tries": tries, "next_try": time.time() + AGAIN_S * (1 if quota else 2 ** min(tries, 5))})
+    tries = now.get("tries", 0) + count
+    owed.write(p, rid, {**now, "tries": tries, "next_try": time.time() + AGAIN_S * (2 ** min(tries, 5) if count else 1)})
 
 
 def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict | None = None, *,

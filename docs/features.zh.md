@@ -800,7 +800,7 @@ Git 可能漏报带有 `assume-unchanged` 或 `skip-worktree` 标记的文件改
 表示 Unknown，why 写 `no login file found; keychain or env login possible`。
 Unknown 不降序，角色 `other` 仍照常跨厂家审查。一般路由中，所有登录结果均为否定时仍保留原回退顺序，
 说明 `no login evidence for X, trying anyway`；配额规则仍适用。显式 CLI/模型选择仍保留。
-路由新增的就绪信息只输出 `state`（`ready`、`unknown`、`not_logged_in`）和 `why`，不输出缓存时间戳、
+路由新增的就绪信息只输出 `state`（`ready`、`unknown`、`not_logged_in`、`broken`）和 `why`，不输出缓存时间戳、
 文件路径或探针元数据。已有配额字段和决策保持 main 的实时投影与过期判断；读数未变不代表不同时刻的配额数值相同。
 角色 `other` 中，可用审查厂商均被 doctor 明确判为未登录时，使用已有的同厂家不同模型回退，
 `why` 写明 `reviewer vendor claude: no login evidence → same-vendor other model`（替换为实际厂商）。
@@ -1088,24 +1088,32 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选；打开
 `routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
-运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，只向另一家可用候选改派一次；
+运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，改派给另一家可用的；
 `--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
 没有人接手时，`quota_no_switch`（运行记录、收据里都有，MCP 派活工具里叫 `not_moved`）写明为什么，每一家各写各的理由。规则：
 
+- **每家轮一次。** 接手的那家额度也用完、程序断掉或型号满载时，再换下一家，直到有一家做完，或者都轮过了；轮过的不再接，返修那一轮也算在内。
+  换几家都还是同一件活、同一个上限（`--max-usd`），换家不重给。第一行写明经过了哪几家、各自为什么停：
+  `reassigned claude (out of quota)→codex (out of quota)→antigravity`（收据里的 `went_through`，MCP 派活工具里的 `moved`）。
+  都用完时，`quota_no_switch` 写每家怎么停的，以及接过这件活的几家里最早几点重置。没设上限的话，一件活最坏会把你装好的每一家都试一遍。只用假 CLI 试过。
+- **没登录的那家跳过。** 算它轮过了，照额度用完的办法换下一家，一开始就派给它的也一样。登录只有你能做，所以收据写明是哪家：
+  `needs_login`，第一行也写（`codex looks logged out: log in once with ...`），别家把活做完了也照样写。停下的那家还有程序在跑，就先不换；只是日志里出现了 login 之类的字样、说不准的，也不换，`hint` 会写明。
+  超时的不换家：它可能还在写文件，活停在它那里并说清楚。
 - **接手的不能比你点名的型号弱。** 接手那家的型号按 task-routing 的能力值不能更低，思考强度也不能更低：`opus` / `xhigh` 换成
   `gpt-6-astra` / `xhigh`，不会因为任务只有一句话就换成便宜型号。能力值里没有的那家（Antigravity），看你在 tiers.toml 里给它填了哪一档：
   填在哪一档，就算它够格接那一档的活。点名的型号算在它自家型号不比它弱的最低那一档（同一个型号填在好几档时，算最高的那档）；填在 T4，T4 管得到的都能接。那一档没填时，理由里会写明要加哪一行。没有够格的，或者说不清点名的型号有多强，就不换。比的是额度用完时正在干活的那个型号，
   升过档的、因为账号用不了而顶替上来的也这样算。接手后才发现账号也用不了接手的型号时，换它家另一个同样够格的，没有就停下
   （按难度挑的活用剩下里最好的）。
 - 指定了档位的活，用接手那家在那一档的型号（续跑的活：用和它原来一样够格的）；按难度挑的活仍按难度挑，除非它已经升到更强的型号。
-  `security.allowed_models` 都照样拦。型号一时满载时的切换也按这些规则，但续跑时、只点名型号没给难度时，和以前一样不换别家
-  （`capacity_recovery` 的 `why` 会写明）。
+  `security.allowed_models` 都照样拦。型号一时满载时的切换也按这些规则，但续跑时（返修也算续跑）、只点名型号没给难度时，和以前一样不从第一家换走
+  （`capacity_recovery` 的 `why` 会写明）；活已经换过家的，满载时照样接着换。
 - **`ccx resume` 续跑时也会换**，带上最初的任务、后来追加的要求和上一次的汇报。第一次运行写的 `--no-fallback` 会存下来
   （`run.json` 的 `no_fallback`），以后每次续跑都算数；早于这条规则的旧记录没写，就留在原来那家。`ccx resume --no-fallback` 从那次起不许换。
   额度用完后的 `ccx task resume` 是你下令把这一步交出去：另一家按 T2 来做，比原来那家弱时，回答里的 `weaker` 会写明。因为是你下的令，用 `--no-fallback` 开始的步骤也会交出去；想留在原来那家用 `--same`。
 - `defaults.crash_fallback` 决定突然断掉时（续跑也算）在哪几家之间换：默认是 Claude 和 Antigravity
   （`["claude", "antigravity"]`），`true` 是都换，`false` 是不换。额度用完时，除了 Claude、Codex，也问这几家里现在能接活的；
-  `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮，写的那家写了名字才换：突然断掉时只换给另一家写了名字的，额度用完时换给上面说的会问的任何一家。
+  `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮：突然断掉时，写的那家写了名字才换，也只换给写了名字的；额度用完时换给上面说的会问的任何一家（`false` 时都不换）。
+  审过这件活的那家排到最后：活不断比审查先到位要紧。真轮到它接时，它那次审查不算数了（`review_void`），改完的由没写过的那家来审，没有就算没审。
   Antigravity 要 `tiers.toml` 里有它的型号（和这件活同一档或更高）才接得了；出厂没有填，所以在你填上之前，只能从 Antigravity
   换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 和 `[providers.*]`
   里的各家从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
@@ -1126,6 +1134,29 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ### 每日页里的真实使用补充（`ccx report --daily --real-use`，#541）
 
 默认关闭；不加这个选项，页面和 JSON 都不变。只读账本，多一个 `real_use` 对象和一节：当天的接力回执（`relay_check` 行：通过 / 失败 / 没法测）、当天派活里人判定被改过的次数（`ccx verify`），以及截至当天累计的可比真实派活数（不含评测、审查、内部运行和还在跑的；其中带人判定的有几次），对照 #541 的 20 次门槛。接上没有仍由 `--quota-events` 逐事件判定，两个选项可以一起用。门槛按样本数，不按天数。
+
+### 命令行更新后自检（实验性）
+
+Claude Code 或 Codex 更新以后，可能不再认 ccx 用的某个参数，可能换了回答的格式，「只读」的意思也可能变。`ccx doctor --self-check`
+在真干活之前先查出来：两家各跑两遍（一遍可以写，一遍只读），由 `ccx run` 按你的权限设置启动，但用单独的文件夹和单独的
+用户目录、一个假密钥，对面是本机的假服务。不读你的登录，不花额度；假服务同时设成代理，工具经它去连别的地方一律拒绝。
+每家在 Linux 上约 2 到 3 秒，在 Windows 上约 7 到 15 秒。用真的 Claude Code 2.1.358、Codex 0.164.0 和 0.180.0（都没登录）在 Linux、GitHub 的
+Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在个人的 Windows 电脑上跑过。
+
+- 它自己会查（`routing.self_check`，出厂是开的；`ccx config set routing.self_check off` 关掉）：开会话和 `ccx run` 时，ccx 看一眼程序
+  文件（谁也不用等）；变了的，或上次查过去了一天的，在后台查（隔了一天、已经过了的同一个版本，只问一下版本号；这次或上次没读出版本号，或只读限制本来能看、当时没看成的，完整重查）。环境变量 `CCX_NO_SELF_CHECK=1` 或 `CCX_NO_QUOTA_PROBE=1` 让这个环境里不查。
+- 明确没过、而且连着两次都没过的（只读时写出了文件，一次就算），不再派新活：`--to auto`、接手、挑审查者都改找别家，回执、`ccx agents --now` 和下一次开会话时会说原因。
+  你点名的（`--to codex`）照样跑，同时提醒一句；只有「只读限制拦不住写」时，只读的活点名也不派。能接活的全都没过时，照以前的办法派。
+  （关掉 `routing.require_ready` 时，只剩这条拒绝还在。）
+- 这条拒绝不看开关：你手动查出来的也算。接着跑、接手、同一次运行里往后的档、提问、讨论、点名的审查者都一样。什么都没启动时写在报错里；
+  运行绕开这家继续了的，回执写在 `not_read_only`，没人接手时写在 `quota_no_switch`。
+- 会自己恢复：程序换了版本就算没查过；没过的每天重查一次，也可以用 `ccx doctor --self-check codex` 马上重查。超时、因为别的原因没启动、
+  硬盘满或电脑本身出了问题、工具听不懂假服务，都算「没查成」，什么也不改：同一个版本以前查出来的毛病不会因此清掉；「只读限制拦不住写」要等到有一次亲眼看到它拦住了才清掉。
+- 工具说某个参数以后要淘汰的，记在 `ccx doctor` 里，活照干。
+- 每家只看一种启动方式：你最高一档的型号，不带 MCP 和子智能体。只在别处变了的（比如 Codex 最低档的精简启动），它看不到。
+- 不查的：Gemini CLI、Antigravity、dsh（没有给它们做假服务），macOS 上的 Claude Code（它可能去看钥匙串），Windows 上 Codex 的只读限制
+  （它装沙箱时可能要管理员点头）。真服务通不通、你的登录和额度好不好，它看不出来。
+- 查到的结果存在 `<hub>/ccx/cli-check.json`。
 
 ### 现在哪几家 AI 能接活（`ccx agents --now`）
 
@@ -1157,7 +1188,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   结果里写明选中的那家当时是什么情况（`takeover.chosen`）；没人能接时，写明每一家为什么不行。
 - 接手的那家用它自己的型号，规则和上面额度用完那一段一样：不比你点名的弱；按难度；或者从它的档位或最近的更强一档里
   取给那家配的型号（配了一档就够，但排在每档都配了的后面）。
-- 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
+- 发给它的原文存成 `prompt-takeover.md`（第二次换家是 `prompt-takeover-2.md`），和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
   一份时仍算能用，标 `tight`（换给它接手时用另一份额度的型号）；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
 - Claude 的某个型号也可能单独用完（“You've hit your Opus limit”），别的型号还能用。这时只跳过这个名字的型号，直到它重置，

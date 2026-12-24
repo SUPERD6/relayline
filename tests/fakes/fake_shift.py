@@ -4,7 +4,7 @@
 step for each call that does work: {"files": {name: text}, "quota": true, "status": "blocked", "hang": true}. It writes the files and, with "quota", ends as the
 fake does when its limit is reached. No step left: it does nothing more than the fake. A call that reviews is written to
 <plan folder>/reviews.jsonl (who, the prompt, the files it finds) and answers with the next word of <agent>.says
-("pass", "issues", "quota", or "hang": no answer for a minute; one per line; "pass" when none is left)."""
+("pass", "issues", "quota", "api_error", or "hang": no answer for a minute; one per line; "pass" when none is left)."""
 import io
 import json
 import os
@@ -31,8 +31,8 @@ if works and not {"--version", "login"} & set(argv):
         said.write_text("\n".join(words[1:]), encoding="utf-8")
         if word == "hang":
             time.sleep(60)
-        if word == "quota":
-            os.environ[f"FAKE_STATUS_{agent.upper()}"] = "quota"
+        if word in ("quota", "api_error"):
+            os.environ[f"FAKE_STATUS_{agent.upper()}"] = word
         else:
             os.environ[f"FAKE_STATUS_{agent.upper()}"] = "done"
             os.environ["FAKE_REVIEW"], os.environ["FAKE_SUMMARY"] = word, f"REVIEW: {word}"

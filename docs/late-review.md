@@ -17,15 +17,16 @@ only, never with the real ones.
 |---|---|---|
 | `not reviewed yet` | a review was due and nobody without a hand in the work could give it | Not finished. `ccx autonomy` and `ccx q accept --all-ready` leave it alone. You may still accept it: that is recorded as accepted unreviewed, and the review still comes |
 | `pass` | an agent of a company that wrote none of it reviewed the whole change, now or later | The same as any independent review |
-| `reviewed by each other` | two companies wrote the change, one after the other, there is no third one that can review it, and each found no problem in the part the other wrote | Finished, but nobody without a hand in it has seen the whole. An automatic merge refuses it: it goes in on your word |
+| `reviewed by each other` | two companies (or more) wrote the change, one after the other, there is no other one that can review it, and each part passed with a company that did not write it | Finished, but nobody without a hand in it has seen the whole. An automatic merge refuses it: it goes in on your word |
 
 Work that is not due a review (a small change with a check that covers it) is never marked.
 
 **When it happens.** ccx keeps no program running for this. A command of ccx, the start of a session that has the ccx
 hooks, and an open `ccx ui` each look whether a review is owed, at most every two minutes, and then make it in the
 background. If you do none of these, nothing happens until you do. It asks no company for its quota: it goes by what is
-on record on this machine, and after a refusal it waits at least ten minutes. One that fails five times for another
-reason waits for you, and says so.
+on record on this machine, and after a refusal it waits at least ten minutes. When this computer
+has no network or too little space, ccx stops looking for that moment and tries again later; that is no failure. One that
+fails five times for another reason (its own copy fills the disk, say) waits for you, and says so.
 
 ```bash
 ccx owed              # what is not reviewed yet, why, and whom it waits for
@@ -59,7 +60,7 @@ run before: that one gets its own review.
 again by itself; `ccx owed --run ID` does. `ccx owed` says `being_reviewed` while it lasts. If the review is over and the
 fix after it has begun, the stop goes to the fix: the answer names that run, and it may have changed files halfway.
 
-**When two companies wrote it.** Any third company that can work reviews the whole. If there is none, or it has no quota
+**When two companies wrote it** (or more: the same holds for each part)**.** Any third company that can work reviews the whole. If there is none, or it has no quota
 either, whoever comes back first decides: the third one reviews the whole, or, once both writers can work, each reviews
 the part of the other. ccx keeps the state of the files at the moment of the hand-over for this. If that is missing it
 does not guess who wrote what: the work stays `not reviewed yet` until a third company can look, or you do. The same when

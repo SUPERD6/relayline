@@ -180,10 +180,15 @@ def _sub_verdict(p: Paths, row: dict, rec: dict, ctx: dict, depth: int = 0) -> d
     frm = _quota_agent(rec, row)
     fb = rec.get("quota_fallback") if isinstance(rec.get("quota_fallback"), dict) else None
     to = str((fb or {}).get("to") or row.get("to") or "?")
+    had = [str(a.get("agent")) for a in _atts(rec) if a.get("agent")]
+    if fb and len(dict.fromkeys(had)) > 2:                 # it moved more than once: who ran out first, who had it last
+        frm, to = next((str(a["agent"]) for a in _atts(rec) if a.get("kind") == "quota" and a.get("agent")), frm), had[-1]
+    else:
+        had = []
     day = _day(t0, ctx["tz"])
     mk = lambda v, why, mach=(), hum=(), to_=None, **kw: _ev(  # noqa: E731
         "sub_agent", "run.json", rid, t0, day, frm, to_ or to, v, why, list(mach), list(hum), chain=[rid],
-        vendors=_vend(frm, to_ or to), **kw)
+        vendors=_vend(frm, to_ or to) if to_ or not had else _vend(*had[had.index(frm):]), **kw)
     if _notes(notes, "lost", rid):
         return mk("failure", "人工记录：丢了未提交的改动", hum=["lost"], claim_fail=True)
     waited = [n for n in _notes(notes, "wait", rid) if n["_ts"] and t0 <= n["_ts"] <= t0 + _N]
