@@ -3,6 +3,7 @@
   codex exec resume <id> ... (no -s/-C, so sandbox goes through -c)"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -13,7 +14,7 @@ from pathlib import Path
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
 from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify,
                         converse, decode_output, match_hint, usage_dict)
-from . import bin_argv, codex_log
+from . import bin_argv, cli_version, codex_log
 from .base import Adapter, ends_with
 from .modelargs import finder
 
@@ -84,28 +85,42 @@ def _project_folders(cwd: Path) -> list[str]:
 # them on ("multi_agent_version": "v2"). A catalog without that key and the two --disable flags leave none
 # (stand-in model, 2026-12-24); the key's absence and "none" behaved alike.
 SUBAGENT_CATALOG_KEYS = ("multi_agent_version", "multi_agent_reasoning_effort")
-SUBAGENT_CATALOG_FILE = "model_catalog.json"
+SUBAGENT_CATALOG_FILE = "model_catalog-{}.json"    # named by its content: one file per catalog, not per run
 
 
-def no_subagent_catalog(model: str, run_dir: Path) -> list[str]:
+def no_subagent_catalog(model: str, folder: Path) -> list[str]:
     """`-c model_catalog_json=<file>` for a run that must not start agents of its own: the catalog Codex keeps in
-    CODEX_HOME/models_cache.json, every entry without SUBAGENT_CATALOG_KEYS, written into the run folder. [] when that
-    cache cannot be read, or does not list `model` (a provider's model: its own catalog is not replaced), or the
-    home is a relative path (the child would read it from another folder)."""
+    CODEX_HOME/models_cache.json, every entry without SUBAGENT_CATALOG_KEYS, in `folder` under a name made from that
+    content (written when missing: ~600 KB, so not one per run; a changed cache makes a new name). Read anew
+    for every attempt, never kept: only a cache the installed Codex wrote itself (its client_version is that
+    Codex's version) is used, so the file is in the shape that Codex reads. [] (the run is only told) when the
+    versions differ or are unknown, the cache cannot be read or has another shape, it does not list `model` (a
+    provider's model: its own catalog is not replaced), or the home is a relative path (the child would read it from
+    another folder)."""
     home = codex_home()
     if not home.is_absolute():
         return []
     try:
         cache = json.loads((home / "models_cache.json").read_text(encoding="utf-8-sig"))
+        installed = re.search(r"\d+\.\d+\.\d+", cli_version("codex"))
+        if not installed or str(cache.get("client_version") or "") != installed.group():
+            return []
         models = cache["models"]
+        if not isinstance(models, list):
+            return []
         if not any(isinstance(m, dict) and m.get("slug") == model for m in models):
             return []
         out = [{k: v for k, v in m.items() if k not in SUBAGENT_CATALOG_KEYS} for m in models if isinstance(m, dict)]
-        f = run_dir / SUBAGENT_CATALOG_FILE
-        f.write_text(json.dumps({"models": out}, ensure_ascii=False), encoding="utf-8")
-    except (OSError, ValueError, KeyError, TypeError):
+        text = json.dumps({"models": out}, ensure_ascii=False, sort_keys=True)
+        f = folder / SUBAGENT_CATALOG_FILE.format(hashlib.sha256(text.encode("utf-8")).hexdigest()[:16])
+        if not f.is_file():
+            folder.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")       # two runs at once: each writes its own, then swaps
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, f)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
-    return ["-c", f"model_catalog_json={json.dumps(str(f))}"]
+    return ["-c", f"model_catalog_json={json.dumps(str(f.resolve()))}"]
 
 
 def has_repo_settings(cwd: Path) -> bool:
