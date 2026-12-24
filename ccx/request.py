@@ -61,6 +61,7 @@ class Request:
     finish_note: str | None = None  # `ccx batch --merge`: the merged run's own Finish text (ccx/merge.py FINISH)
     merge_of: str | None = None     # a follow-up / spun-off run of a merged run (`ccx batch --merge`): that run's id
     max_usd: float | None = None    # P0-15 --max-usd: cap on the whole job (attempts, reviews, whatever goes on with it: jobcost.py)
+    usual_cap: bool = False         # max_usd is what the caller gives every job (an MCP connection), not this one: daymoney.py
     chain_usd: float = 0.0          # what the job cost before this run (a fix round: its first run + review)
     max_tokens: int | None = None   # #1616 --max-tokens: the same cap counted in tokens (livecap.tokens)
     chain_tokens: int = 0           # as chain_usd, in tokens

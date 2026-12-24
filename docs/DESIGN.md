@@ -48,7 +48,8 @@ mechanism; the content stays on their own machine.
    - DeepSeek is a vendor of its own, whichever route: `dsh`, `deepseek` and `deepseek-codex` all say vendor =
      deepseek, so review and fallback treat them as "another vendor" from Claude and Codex, and `ccx report` counts
      them as one DeepSeek stream.
-   - Pay-per-token agents (providers and `dsh`) have a `daily_usd` cap; a model with no known price is refused, and
+   - Pay-per-token agents (providers and `dsh`) have a `daily_usd` cap, one for all that use the same key; each
+     run takes a part of the day before it starts (`ccx/daymoney.py`); a model with no known price is refused, and
      they are never chosen as a quota fallback, nor as a reviewer unless pinned or written in `[review]`.
 2. **Model choice** (task-routing skill, wired in by `ccx/learn.py`):
    - A 5-item rubric gives a difficulty b. The IRT formula P = 1/(1+e^(−1.2(θ−b))) gives each agent:model:effort's

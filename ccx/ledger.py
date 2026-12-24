@@ -24,7 +24,7 @@ from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
-                       attempts_of, billing_config, cost_unknown, quota_units, usage_unread)
+                       attempts_of, billing_config, cost_unknown, day_lost, day_part, quota_units, usage_unread)
 from .rungs import model_of
 
 
@@ -536,6 +536,10 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     unknown = sum(1 for a in atts if cost_unknown(a))
     if unknown:              # #1214: attempts whose cost is unknown (ae_usd above leaves them out: a floor, not the sum)
         slim["ae_unknown"] = unknown
+    if part := day_part(record):          # ccx/daymoney.py: the day it counts for, and what counts beside `ae_by_agent`
+        slim["day_ts"] = part.get("till") or part.get("since")
+        if lost := day_lost(record):
+            slim["day_lost"] = {"with": part["with"], "usd": round(lost, 6)}
     if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
         slim["usage_unread"] = unread
     by: dict[str, float] = {}
@@ -728,14 +732,24 @@ def cannot_read(run_id: str) -> str:
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
-def spent_today(p: Paths, agent: str) -> float:
-    """USD this agent's attempts cost since local midnight (for a daily cap on pay-per-token providers)."""
+def midnight() -> float:
     t = time.localtime()
-    midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def day_of(row: dict) -> float:
+    """When a run counts for the day's money: its last paid attempt's end, for one that took no part of it its start."""
+    return next((float(t) for t in (row.get("day_ts"), row.get("ts")) if _is_finite_num(t)), 0.0)
+
+
+def spent_today(p: Paths, *agents: str, among: list[dict] | None = None) -> float:
+    """USD the attempts of these agents cost since local midnight, as the ledger (or `among`, its rows) has it. What a
+    daily cap still leaves: ccx/daymoney.py."""
+    since = midnight()
     # A row whose `ts` is not a finite number (it cannot be dated: `inf` would count as today) and an amount that is
     # `inf` / `NaN` / too large for a float (it would make the sum `inf` / `NaN`, or raise) are left out (#1151).
-    amounts = ((r.get("ae_by_agent") or {}).get(agent, 0.0) for r in rows(p)
-               if _is_finite_num(r.get("ts")) and r["ts"] >= midnight)
+    amounts = ((r.get("ae_by_agent") or {}).get(a, 0.0) for r in (rows(p) if among is None else among)
+               if day_of(r) >= since for a in agents)
     return sum(v for v in amounts if _is_finite_num(v))
 
 

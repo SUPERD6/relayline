@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report
+from .. import daymoney, hooktimeout, leadview, ledger, ledger_repair, recover, report
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -457,20 +457,24 @@ def cmd_agents(a) -> int:
         else:
             print(available.text(got, choice, current(paths())))
         return 0
+    def day(name):
+        others = [x for x in daymoney.account(cfg, name) if x != name]
+        return {"daily_usd": daily_cap(cfg, name), **({"daily_usd_shared_with": others} if others else {})}
+
     rows = [{"agent": ad.name, "vendor": ad.vendor, "support": ad.support, "tested_version": ad.tested_version,
              "installed": bool(find_bin(ad.name)), **ad.capabilities(), "context_file": ad.context_file,
              "start_hook": ad.start_hook, "session_files": ad.session_files,
              # what it cannot do in ccx (#1199); only when something is missing, so Claude Code's and Codex's rows
              # read as before
              **({"unavailable": agents.unavailable(ad.name)} if agents.unavailable(ad.name) else {}),
-             **({"daily_usd": daily_cap(cfg, ad.name)} if ad.pay_per_token else {})} for ad in agents.all_adapters()]
+             **(day(ad.name) if ad.pay_per_token else {})} for ad in agents.all_adapters()]
     ready = set(provider_agents(cfg))
     for name, pv in (cfg.get("providers") or {}).items():
         rows.append({"agent": name, "vendor": agents.vendor(name, cfg), "support": "community",
                      "provider_of": pv.get("agent", "claude"), "can_work": True, "can_lead": False,
                      "pay_per_token": True, "ready": name in ready, "models": pv.get("models") or [],
                      "needs_env": sorted(str(v)[1:] for v in (pv.get("env") or {}).values() if str(v).startswith("$")),
-                     "daily_usd": pv.get("daily_usd")})
+                     **day(name)})
     _out({"agents": rows})
     return 0
 

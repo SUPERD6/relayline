@@ -6,7 +6,7 @@ import functools
 import sys
 from typing import TYPE_CHECKING
 
-from . import learn, ledger, modeltable
+from . import daymoney, learn, ledger, modeltable
 from .config import Paths, daily_cap, next_tier, provider_env, provider_of
 from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
@@ -142,9 +142,8 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
         elif spec["model"] in modeltable.in_use(p).get(ag, {}).values() and not modeltable.followed(p):
             why = why or (f"{ag}: the routing table in use has the old model's price for {spec['model']!r}, so its "
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
-        elif ledger.spent_today(p, ag) >= cap:
-            why = why or (f"{ag}: today's budget is used up (daily_usd = {cap:g}); raise it, wait until tomorrow, "
-                          f"or pick another agent")
+        elif used_up := daymoney.left(p, cfg, ag)[1]:
+            why = why or f"{used_up}; raise it, wait until tomorrow, or pick another agent"
         else:
             keep.append(spec)
     if not keep:

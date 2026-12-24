@@ -173,6 +173,8 @@ def take_over(p, req, prev: dict | None) -> None:
         if (named or k in given) and k not in req.caps_given:
             setattr(req, k, (named or prev).get(k + "_cap"))
             req.caps_given = (*req.caps_given, k)
+            if k == "max_usd":
+                req.usual_cap = bool((named or prev).get("usual_cap"))
     if req.max_usd is None and req.max_tokens is None:
         return
     try:
