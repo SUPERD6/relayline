@@ -22,6 +22,11 @@ KEYS = ["sk-" + "a1B2" * 6, "ghp_" + "a1B2" * 6, "github_pat_" + "a1B2" * 6, "AK
         "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"]
 
 
+@pytest.fixture(autouse=True)
+def packs_are_made(monkeypatch):
+    monkeypatch.delenv(backup.UNHEARD)                  # tests/conftest.py
+
+
 @pytest.fixture
 def hub(monkeypatch):
     """A hub somebody worked with, as a ccx before backups left it."""

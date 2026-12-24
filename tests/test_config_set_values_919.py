@@ -215,6 +215,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
     "hooks.antigravity_start": on_off("hooks.antigravity_start"),
+    "backup.before_upgrade": on_off("backup.before_upgrade"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
     "ui.agent_friendly": on_off("ui.agent_friendly"),
 }
