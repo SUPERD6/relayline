@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import diskroom, gitconfig, jobcost, own_files
+from .jsonfile import atomic_json
 from .plan import DayUsedUp
 
 if TYPE_CHECKING:
@@ -612,7 +613,5 @@ def _done(p: Paths, out: dict, ids: list[str]) -> dict:
     out["usd"] = round(sum(s["usd"] for s in out["steps"]), 6)
     out.update(_missing(sum(s.get("missing_cost_n", 0) for s in out["steps"])))
     out.update(_whole(p, ids, out["steps"]))
-    d = p.state / "ways"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json(p.state / "ways" / f"{out['id']}.json", out)
     return out
