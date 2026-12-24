@@ -33,7 +33,9 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 你自己的 `config.toml` 放开得更多也一样，Codex 也不会去问谁能不能放一条命令出去。它仍读得到别处的文件；Codex 自己的网页搜索、
 它的 MCP 服务器、你的（或你信任的仓库的）规则放行的命令，不在这个沙箱里。Claude `acceptEdits` /
 `dontAsk` 加工具白名单（`config/tiers.toml` `[permissions.claude]`）——Claude 的白名单不是操作系统沙箱：`Bash(git:*)`、
-`Bash(python:*)`、`Bash(npm:*)`、`Bash(node:*)` 能在工作区外写文件，也能用你的 git 凭据；不能再派（`max_depth = 1`，
+`Bash(python:*)`、`Bash(npm:*)`、`Bash(node:*)` 能在工作区外写文件，也能用你的 git 凭据；
+它的 Read、Write 工具也不限路径（`[claude_subagent] stay_in_folder` 默认关，打开后把这几个工具留在仓库里，管不到它启动的程序：
+[advanced](advanced.zh.md)）；不能再派（`max_depth = 1`，
 `config/tiers.toml` `[defaults] max_depth`，由 `ccx/delegate.py::depth_guard` 按 `CCX_DEPTH` 检查；子智能体重置这个变量就能绕过）；可选 git
 worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_worktree`）；原地写入前拍快照，供 `ccx undo`
 （`ccx/workspace.py::undo_snapshot`；只在 git 仓库里有，`.env` 这类被忽略的文件不在快照里）。CI 发现仓库里有个人路径、

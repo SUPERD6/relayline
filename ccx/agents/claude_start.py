@@ -120,6 +120,21 @@ def named_write_tools(perm: list[str]) -> list[str]:
     return found
 
 
+def deny_write_tools(perm: list[str], record: dict) -> None:
+    """#734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny outranks allow at
+    any level, so the file-writing tools stay refused however `tools_read` or an allow rule is set. One flag with one
+    value (a repeated flag is unverified, #650). A tool the person named is said, once."""
+    named = named_write_tools(perm)
+    add_disallowed(perm, READ_DENIED_TOOLS)
+    record["read_deny_write_tools"] = ("on" if not named else
+                                       f"on: denied although you named {', '.join(named)} (tools_read or the permissions)")
+    if named and record.get("read_deny_write_tools_warned") != named:
+        record["read_deny_write_tools_warned"] = named
+        print(f"ccx: warning: read mode refuses {', '.join(named)}, which your tools_read or permissions name; "
+              "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
+              "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+
+
 def read_guard_state(cfg: dict, perm: list[str]) -> str:
     """Whether a read-mode Claude run is started with ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why.
     "on" here is what ccx asks for; run.json's `read_guard` says it only once the check was called in the run
@@ -131,8 +146,8 @@ def read_guard_state(cfg: dict, perm: list[str]) -> str:
     if "--bare" in perm:
         return "off: --bare skips hooks (provider run)"
     try:
-        from .claude import _extra_settings
-        if _extra_settings().get("disableAllHooks"):
+        from .claude import extra_settings
+        if extra_settings().get("disableAllHooks"):
             return "off: CCX_CLAUDE_SETTINGS sets disableAllHooks"
     except (OSError, ValueError):
         pass                                   # claude_invocation reports a bad CCX_CLAUDE_SETTINGS itself

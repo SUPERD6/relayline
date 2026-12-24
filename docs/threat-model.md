@@ -38,7 +38,8 @@ let one out. It can still read files elsewhere, and Codex's own web search, its 
 yours (or of a repository you trust) allows are outside this sandbox. Claude
 `acceptEdits` / `dontAsk` with a tool allow-list (`config/tiers.toml` `[permissions.claude]`) — Claude's allow-list is not an OS
 sandbox: `Bash(git:*)`, `Bash(python:*)`, `Bash(npm:*)` and `Bash(node:*)` can write outside the workspace and use your
-git credentials; no further delegation (`max_depth = 1`, `config/tiers.toml` `[defaults] max_depth`, checked through `CCX_DEPTH` in
+git credentials, and its Read and Write tools take any path (`[claude_subagent] stay_in_folder`, off by default, keeps those
+tools, not the programs, to the repository: [advanced](advanced.md)); no further delegation (`max_depth = 1`, `config/tiers.toml` `[defaults] max_depth`, checked through `CCX_DEPTH` in
 `ccx/delegate.py::depth_guard`; a sub-agent that resets that variable gets past it); optional git worktree on its own
 branch `ccx/<run>` (`ccx/workspace.py::make_worktree`); a snapshot before every in-place write run for `ccx undo`
 (`ccx/workspace.py::undo_snapshot`; only in a git repository, and ignored files such as `.env` are not in it). CI fails on personal paths, e-mail addresses, machine names and local state in the
