@@ -145,16 +145,26 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     return jobs
 
 
-def last_of_each_chain(p, wrote: list[dict]) -> list[dict]:
+def last_of_each_chain(p, runs: list[dict]) -> list[dict]:
     """Of the rounds that could change files, those whose record of files no later one goes on with. An undo takes a whole
-    chain (workspace.py), and what somebody committed or edited in between begins another."""
+    chain (workspace.py), also through a round that only read; what somebody committed or edited in between begins another."""
+    wrote = [r for r in runs if r.get("mode") == "write"]
     if len(wrote) < 2:
         return wrote
-    chains, last = {}, {}                                  # {run: (its chain, the snapshot it counts from)}, {chain: run}
+    by = {r["run_id"]: r for r in runs}
+    snaps = {i: s if isinstance(s := run_snapshot(p, r), dict) else {} for i, r in by.items()}
+
+    def begins(i: str) -> str:
+        """The first run of its chain: named by its snapshot, or the one it goes on from when it has only that one's."""
+        been = set()
+        while i in by and i not in been:
+            been.add(i)
+            before = by[i].get("resumed_from")
+            i = snaps[i].get("chain_from") or (before if snaps[i] and snaps[i] == snaps.get(before) else i)
+        return i
+    last = {}
     for r in wrote:
-        snap, before = run_snapshot(p, r) or {}, chains.get(r.get("resumed_from"))
-        root = snap.get("chain_from") or (before[0] if before and before[1] == snap else r["run_id"])
-        chains[r["run_id"]] = root, snap
+        root = begins(r["run_id"])
         last.pop(root, None)
         last[root] = r
     return list(last.values())
@@ -169,7 +179,7 @@ class Facts:
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
         self.work = wrote[-1] if wrote else rec            # the files are this round's, also when a later one only read
-        self.parts = last_of_each_chain(self.p, wrote)
+        self.parts = last_of_each_chain(self.p, [*job.asides, *job.runs])
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that

@@ -158,6 +158,7 @@
     "out_of_quota": {"en": "nobody who could go on has quota left", "zh": "没有一家有额度能接"},
     "sign_in": {"en": "an AI needs you to sign in or set it up", "zh": "有一家要你登录或设好"},
     "cap": {"en": "a job reached its spending cap", "zh": "到了花费上限"},
+    "only_you": {"en": "an AI asked for something only you may do. `yourself` is what to type in a terminal if you agree", "zh": "有 AI 想做只有你能定的事。同意的话，照 yourself 在终端里输入"},
     "unclear": {"en": "only in an answer of `plan`: it cannot be done as you want it, or the project is not clear", "zh": "只出现在 plan 的回答里：照原样办不了，或认不准哪个项目"}
    }
   },

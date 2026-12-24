@@ -16,7 +16,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, ledger, projects, queue, review_tests, viewdata
+from . import agents, available, ledger, projects, needsyou, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -25,6 +25,7 @@ from .metering import cost_unknown
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
+KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", "issue": "question"}        # what waiting.asks lists
 LIMIT, MOST, NEWS = 30, 200, 100
 TEXT = 20000
 DAMAGED = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error)
@@ -232,8 +233,8 @@ class Reads:
         out = {}
         for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
-                q = queue.from_events(root, self.rd.records(queue.journal(root), queue.read_event))
-                if any(n and f == queue.journal(root) for f, n in self.rd.skipped.items()):
+                q = queue.from_events(root, self.rd.records(queue.journal(root, self.p), queue.read_event))
+                if any(n and f == queue.journal(root, self.p) for f, n in self.rd.skipped.items()):
                     self.unread.add("needs")
             except DAMAGED:
                 self.unread.add("needs")
@@ -416,6 +417,16 @@ class Reads:
                          options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=f'ccx q decide {held["id"]} --answer "..."')
+        # what is no run and no piece: `ccx now` and the workbench list the same
+        asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
+        stopped = {f.rec["run_id"] for f in good.values() if needsyou.git_stop(f.rec)}
+        for x in asks:
+            if not x["test"] and not waiting.told(x, stopped):
+                need(KINDS[x["kind"]], f"{x['kind']} {x['id']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
+                     project=viewdata.project_key(x["root"]) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
+                     yourself=clean(x["cmd"] or x["do"]))
+        if lost:
+            self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
 
     # ---- for one caller ----

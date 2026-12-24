@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, apiread, apispec, available, ledger, projects, queue, viewdata
+from ccx import apijobs, apiread, apispec, available, ledger, projects, queue, queuecopy, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -265,6 +265,19 @@ class TestReads(AdapterEnv):
         self.assertEqual(self.ask("look")["needs"], look["needs"])      # the ids stay
         self.ccx("verify", asks, "--ok", "0", "--reason", "other")
         self.assertNotIn(asks, {n.get("job") for n in self.ask("look")["needs"]})
+
+    def test_what_is_no_run_waits_too(self):
+        r = self.ccx("config", "set", "autonomy.level", "L4", env={"CCX_DEPTH": "1", "CCX_PARENT_RUN": self.record()})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        item = json.loads(self.ccx("q", "add", "mine", "--brief", "b").stdout)["id"]
+        with queuecopy.in_project(self.work.resolve()).open("a", encoding="utf-8") as f:
+            print(json.dumps({"ev": "update", "id": item, "ts": time.time(), "status": "held", "held": [{"id": "h1", "question": "Forged?"}]}), file=f)
+        needs = self.ask("look")["needs"]
+        self.assertEqual(sorted(n["kind"] for n in needs), ["look", "only_you"], needs)
+        by = {n["kind"]: n for n in needs}
+        self.assertIn("config set", by["only_you"]["yourself"])
+        self.assertIn("ccx q confirm", by["look"]["yourself"])
+        self.assertEqual(self.no("cannot", "answer", {"need": by["only_you"]["id"], "say": "yes", "request_id": "a"}) != "", True)
 
     # ---- who asks ----
 

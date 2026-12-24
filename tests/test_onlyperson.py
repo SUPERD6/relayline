@@ -30,6 +30,7 @@ MAY = {
         "run | task resume | resume | batch | route | bench | q run | q resume | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "held",
+    "goes by who asks, call by call: a sub-agent sees and stops its own jobs, and starts, takes back and answers none (apidoes.py)": "api",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
 }

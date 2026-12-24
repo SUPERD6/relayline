@@ -535,6 +535,18 @@ class TestUndo(Writes):
                 self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text()), (True, f"x = {1 + committed}"))
                 (self.work / "b.py").unlink()
 
+    def test_a_round_that_only_read_breaks_no_chain(self):
+        row = self.made("a.py=x = 1")
+        self.ask("go_on", job=row["id"], seen=row["rev"], mode="read", say="look", request_id="g1")
+        row = self.ended(row["id"])
+        with writes("b.py=y = 1"):
+            self.ask("go_on", job=row["id"], seen=row["rev"], mode="write", say="more", request_id="g2")
+        ask, yes = self.undone(self.ended(row["id"]), "u")
+        self.assertNotIn("rounds before", ask["confirm"]["say"])
+        done = yes()["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text().strip(), "undone" in done, done["in_folder"]),
+                         (False, "x = 0", True, "no"))
+
     def test_a_yes_is_for_what_was_shown(self):
         row = self.made("a.py=x = 1")
         ask, yes = self.undone(row)
