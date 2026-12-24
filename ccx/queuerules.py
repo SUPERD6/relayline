@@ -248,17 +248,20 @@ def why_no_more(record: dict) -> str | None:
     if not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):
         return None
     given_out_in = canonical(record.get("asked_in") or record["cwd"])
-    lists = [(root, q, it) for root, i in _verdict_queues(record) if (it := (q := wq.load(root))["items"].get(i))
-             and (it.get("run") == record["run_id"] or canonical(root) == given_out_in)]
-    if not lists:
-        return "its list (`ccx q ls`) does not show the piece, so whether it was stopped is not known"
-    for root, q, it in lists:
-        if q["meta"].get("stopped") or asked_to_stop(paths(), root):
+    found = False
+    for root, item_id in _verdict_queues(record):
+        asked = asked_to_stop(paths(), root)                # before the list is read: a runner notes it there, then takes it away
+        q = wq.load(root)
+        it = q["items"].get(item_id)
+        if not it or it.get("run") != record["run_id"] and canonical(root) != given_out_in:
+            continue
+        found = True
+        if asked or q["meta"].get("stopped"):
             return "its list was stopped (`ccx stop`)"
         for whose, most, used in (("list", q["budget_usd"], wq.spent(q)), ("piece", it.get("budget_usd"), it.get("cost_usd"))):
             if most is not None and float(used or 0) >= float(most):
                 return f"the budget of its {whose} is used up"
-    return None
+    return None if found else "its list (`ccx q ls`) does not show the piece, so whether it was stopped is not known"
 
 
 def late_review(record: dict) -> None:

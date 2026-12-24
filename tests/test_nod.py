@@ -2,6 +2,7 @@
 restart in the middle changes nothing. Fake AI tools only."""
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -314,7 +315,7 @@ class TestWhatTheYesCovers(NodEnv):
         self.add("two")
         self.q("nod")                                       # beside a record that makes no sense, the others are still held
         left = paths().state / "queue-runs"
-        good = json.loads(next(left.glob("q-*.json")).read_text(encoding="utf-8"))
+        good = {"host": socket.gethostname(), "pid_start": None, "parent_run": None, "root": str(self.work)}
         for i, rec in ("0", {**good, "run_id": "q-" + "0" * 32, "pid": 2 ** 70}), ("1", {**good, "run_id": "q-" + "1" * 32, "pid": "x"}), ("2", []):
             (left / f"q-{i * 32}.json").write_text(json.dumps(rec), encoding="utf-8")
         self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "012"})

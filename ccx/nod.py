@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import decisions, queue as wq
@@ -176,11 +177,14 @@ def given_out(root: Path) -> None:
 
 def note_stop(root: Path) -> None:
     """A runner that was killed after `ccx stop` had asked it to end could not note that: done now."""
-    if (asked := asked_to_stop(paths(), root)) and "unknown" not in (now := runner(root) or {}):
-        for request, pid in asked:
-            if pid != now.get("pid"):
-                stopped(root)
-                request.unlink(missing_ok=True)
+    try:
+        left = asked_to_stop(paths(), root, gone=True)
+    except PermissionError:
+        return                                              # the request stays: the next one who looks notes it
+    for request in left:
+        stopped(root)
+        request.with_suffix(".json").unlink(missing_ok=True)
+        request.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- a try that came to nothing
@@ -293,13 +297,14 @@ def given_up(q: dict) -> dict[str, dict]:
 
 # ---------------------------------------------------------------- when the list goes on
 def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = False) -> dict:
-    """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`. Reads only.
+    """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`.
     {"next": "now" | "at" (with "at", seconds) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
     brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
     right or judge) | "done", "ids": the pieces it is about}.
     `left_alone`: is the project at L0? `mine`: asked by the `q run` that works on it."""
     if not mine:
-        note_stop(root)
+        with suppress(OSError, ValueError, RuntimeError):   # held by another: `ccx q run` notes it, or does not begin
+            note_stop(root)
     q = wq.load(root)
     nod = standing(q, left_alone)
     if not nod:

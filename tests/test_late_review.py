@@ -1,5 +1,6 @@
 """[review] late: work nobody from another company can review now is "not reviewed yet", and reviewed later (ccx/owed.py,
 ccx/latereview.py). Fake CLIs only."""
+import contextlib
 import json
 import os
 import shutil
@@ -1000,11 +1001,25 @@ class TestOneCompanyWroteIt(Late):
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.queue._lock", side_effect=AssertionError):
             self.assertEqual(stop.stop_for_cli(self.p, "q-" + "a" * 32, 0.1)["status"], "stop_unknown")
 
+    def test_a_stop_is_noted_however_the_runner_ends(self):
+        self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "look", "--mode", "read")
+        self.j("q", "--cwd", str(self.repo), "nod")
+        files = lambda: len(list((self.p.state / "queue-runs").iterdir()))
+        for held, left in ((True, 2), (False, 0)):                       # its list cannot be written then: the request stays
+            self.ask_a_runner_to_stop(self.repo)
+            with mock.patch("ccx.queue._lock", side_effect=PermissionError) if held else contextlib.nullcontext():
+                self.assertFalse(self.busy.__exit__(KeyboardInterrupt, KeyboardInterrupt(), None))
+            self.assertEqual((files(), bool(wq.load(self.repo)["meta"].get("stopped"))), (left, not held))
+
     def test_a_stop_is_not_lost_with_a_runner_that_was_killed(self):
         self.steps("claude", {"files": {"one.py": ONE}})
         i = self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "write one.py", "--mode", "write", "--to", "claude")["id"]
         self.j("q", "--cwd", str(self.repo), "nod")
         self.ask_a_runner_to_stop(self.repo)                             # and never comes to note it
+        known = self.p.state / "queue-runs" / ("q-" + "a" * 32 + ".json")
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        known.write_text(json.dumps({**json.loads(known.read_text(encoding="utf-8")), "pid": gone.pid}), encoding="utf-8")
         status = lambda: wq.load(self.repo)["items"][i]["status"]
         self.ccx("q", "--cwd", str(self.repo), "run")
         self.assertEqual((status(), nod.due(self.p, self.repo, load_config(self.p))["why"]), ("todo", "look"))

@@ -23,7 +23,7 @@ import re
 import socket
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ledger, nod, oslock, owed, recover, runners
@@ -94,11 +94,18 @@ def queue_runner(p: Paths, qid: str, root: Path):
     path = request.with_suffix(".json")
     atomic_json(path, {"run_id": qid, "pid": os.getpid(), "pid_start": runners.proc_start(os.getpid()),
                        "host": socket.gethostname(), "parent_run": os.environ.get("CCX_PARENT_RUN"), "root": str(root)})
+    noted = True
     try:
         yield request
     finally:
-        path.unlink(missing_ok=True)
-        request.unlink(missing_ok=True)
+        if request.exists():                                # also when a piece or Ctrl-C broke it off
+            noted = False
+            with suppress(OSError, ValueError, RuntimeError):
+                nod.stopped(root)
+                noted = True
+        if noted:                                           # else both stay, for nod.note_stop
+            path.unlink(missing_ok=True)
+            request.unlink(missing_ok=True)
 
 
 def _left_json(pid: int, rec: dict, left=None) -> dict:
