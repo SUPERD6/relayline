@@ -542,6 +542,12 @@ def test_the_folder_is_gone(home, tmp_path):
     home.work.mkdir()
 
 
+def test_what_to_do_about_it_is_not_cut_off_in_a_batch():
+    from ccx.commands.delegation import _why
+    said = "not started: " + "x" * 400 + " `--no-copy` starts it"
+    assert _why(folders.NoCopy(said)) == said and len(_why(ValueError(said))) == 300
+
+
 def test_no_room_for_the_copy(home):
     home.config.write_text("[snapshots]\nno_git = true\n[run]\nmin_free_mb = 0\n", encoding="utf-8")   # that look is an earlier one
     usage = mock.Mock(free=folders.ROOM + 100)
