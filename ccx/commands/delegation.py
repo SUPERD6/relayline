@@ -23,7 +23,7 @@ from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, req
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
-from ..runners import git_exe
+from ..runners import git_exe, proc_start
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
@@ -115,6 +115,8 @@ def _background(argv: list[str], p, procs: list | None = None) -> dict:
     # the lead the one line (ccx/leadview.py)
     proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full"})
     if run_id == given:
+        if start := proc_start(proc.pid):      # first: whoever finds the number finds whose it is too (#1866)
+            (p.runs / run_id / "bg.start").write_text(start, encoding="ascii")
         (p.runs / run_id / "bg.pid").write_text(str(proc.pid), encoding="ascii")
     if procs is not None:
         procs.append(proc)
