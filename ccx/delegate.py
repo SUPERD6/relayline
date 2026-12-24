@@ -996,8 +996,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
     room, record, oc = beat.room, beat.record, beat.outcome
     room.give()
     if record is None:
-        raise diskroom.DiskFull(f"not started, no sub-agent ran: a disk is full ({e}). Free some space and run the same "
-                                "command again") from e
+        raise diskroom.DiskFull(f"not started, this run sent nothing: a disk is full ({e}). Free some space") from e
     if beat.done:                          # its end is written; only what comes after that is missing
         return record
     room.mark()

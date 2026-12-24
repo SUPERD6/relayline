@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import time
+import tomllib
 
 import pytest
 
@@ -240,6 +241,10 @@ def test_it_gets_nothing_of_the_persons_and_reaches_nothing(tool, monkeypatch):
     assert not {"ANTHROPIC_AUTH_TOKEN", "SOME_SECRET"} & set(got["env"])
     assert str(p.state / "cli-check") in got["home"]
     assert not p.runs.exists() and not p.ledger.exists()                   # none of the person's own records
+
+
+def test_the_space_that_must_be_free_is_the_persons(tool):
+    assert tomllib.loads(selfcheck._settings({"run": {"min_free_mb": 5, "timeout_x": 1}}))["run"] == {"min_free_mb": 5}
 
 
 def test_started_with_the_persons_settings_as_in_real_work(tool):

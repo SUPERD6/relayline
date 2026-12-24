@@ -24,6 +24,7 @@ from ccx import awake, delegate, diskroom, envfail, needsyou, netlook, runners, 
 from ccx.agents import get  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
 from ccx.cliparts import Invocation, Outcome  # noqa: E402
+from ccx.config import load_config  # noqa: E402
 
 NIGHT = 8 * 3600
 
@@ -257,6 +258,18 @@ def test_a_folder_that_cannot_say_its_size_is_not_a_full_disk(tmp_path, monkeypa
             diskroom.enough({"run": {"min_free_mb": 100}}, tmp_path)
     else:
         diskroom.enough({"run": {"min_free_mb": 100}}, tmp_path)
+
+
+def test_only_the_persons_own_settings_count(tmp_path, monkeypatch):
+    """A file in the project a sub-agent works in switches none of the three off."""
+    said = "[run]\noffline_stop = false\nmin_free_mb = 0\n[routing]\nself_check = false\n"
+    for name in ("tiers.toml", "settings.toml", "config.toml", "ccx.toml"):
+        for at in (tmp_path, tmp_path / ".ccx", tmp_path / "config", tmp_path / "ccx"):
+            at.mkdir(exist_ok=True)
+            (at / name).write_text(said, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    cfg = load_config()
+    assert (cfg["run"]["offline_stop"], cfg["run"]["min_free_mb"], cfg["routing"]["self_check"]) == (True, 100, True)
 
 
 def test_a_queue_stops_at_a_run_that_waited_for_the_network():
