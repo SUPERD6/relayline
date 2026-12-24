@@ -2,7 +2,7 @@
 name: try-suite
 on:
   push:
-    branches: ["try/nod-suite"]
+    branches: ["try/nod-suite", "try/interface-suite"]
 permissions:
   contents: read
 jobs:
