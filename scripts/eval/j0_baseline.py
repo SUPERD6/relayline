@@ -168,8 +168,9 @@ def ledger_sessions(files: list[Path]) -> set[str]:
 
 def headless_sessions(since: float, claude_root: Path | None = None, codex_root: Path | None = None) -> set[str]:
     """Sessions a program started, not a person: Claude Code `-p` (entrypoint sdk-cli / sdk-*) and `codex exec`
-    (originator codex_exec)."""
+    (originator codex_exec, or source exec when started from the desktop app: usage.codex_headless)."""
     from ccx.config import claude_home, codex_home
+    from ccx.usage import codex_headless
     out = set()
     root = (claude_root or claude_home()) / "projects"
     for f in root.glob("*/*.jsonl") if root.exists() else ():
@@ -196,7 +197,7 @@ def headless_sessions(since: float, claude_root: Path | None = None, codex_root:
                 meta = (json.loads(fh.readline()) or {}).get("payload") or {}
         except (OSError, ValueError):
             continue
-        if meta.get("originator") == "codex_exec":
+        if codex_headless(meta):
             out.add(meta.get("id") or f.stem)
     return out
 
