@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import os
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 
-PAGE = "CCX_FROM_PAGE"               # set for a command that a button of the page started
-_from_page = bool(os.environ.pop(PAGE, None))          # taken out: what this command starts was not clicked by anybody
+BEHIND = "CCX_CAUSED_BY"             # `page` for a command that a button of the page started; in the detached half of a command, what the first half told
+_handed_on = os.environ.pop(BEHIND, None)              # taken out: what this command starts was not asked for by anybody
+_for: ContextVar[dict | None] = ContextVar("ccx_for", default=None)
 
 
 def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
@@ -71,10 +74,28 @@ def a_person() -> bool:
 
 
 def caused_by() -> str:
-    """Whoever is behind this command, in the words of events.jsonl (events.WHO)."""
-    if _from_page:
+    """Whoever is behind this command, in the words of events.jsonl (events.WHO). A note for later, never a permission."""
+    if _handed_on == "page":
         return "page"
-    return "line" if a_person() else "ai" if lead_identity() != "user" else "unknown"
+    if lead_identity() != "user":
+        return "ai"
+    return "line" if a_person() or _handed_on == "line" else "unknown"
+
+
+def behind() -> dict:
+    """caused_by for a record: `who`, which AI (`by`), and the approval of the person's it went by (`grant`)."""
+    who = caused_by()
+    return {"who": who, **({"by": lead_identity()} if who == "ai" else {}), **(_for.get() or {})}
+
+
+@contextmanager
+def acting_for(**said):
+    """What is written down in here says this of whoever is behind it: the page's own process, or a grant that is used."""
+    kept = _for.set({**(_for.get() or {}), **said})
+    try:
+        yield
+    finally:
+        _for.reset(kept)
 
 
 def lead_session_id(caller: str | None = None) -> str | None:

@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, ledger, oslock
+from . import __version__, oslock
 from .logfile import append_separator, loads_line
 
 NAME = "events.jsonl"
@@ -86,11 +86,16 @@ def capped(data: dict) -> dict:
         most //= 2
 
 
-def append(run_dir: Path, kind: str, who: str, data: dict, wait: float = 5.0) -> int:
-    """Add a line -> its `n`. Raises Refused (nothing written: too long, another ccx holds the file, no lock to be had, a
-    newer format) or OSError (a full disk, say: then half a line may be there, which the next one leaves behind)."""
-    if who not in WHO:
-        raise ValueError(f"who: {who!r} is none of {', '.join(WHO)}")
+def append(run_dir: Path, kind: str, who: str, data: dict, *, job: str | None = None, wait: float = 5.0) -> int:
+    """add for one line -> its `n`."""
+    return add(run_dir, lambda: [(kind, who, data)], job=job, wait=wait)
+
+
+def add(run_dir: Path, make, *, job: str | None = None, wait: float = 5.0) -> int:
+    """Add the lines [(kind, who, data)] that `make()` gives -> `n` of the last one. It is asked while nobody else can
+    write, so it may look at what is there. `job`: the job this run is a part of, for the header of a new file.
+    Raises Refused (nothing written: too long, another ccx holds the file, no lock to be had, a newer format) or OSError
+    (a full disk, say: then half a line may be there, which the next one leaves behind)."""
     path = run_dir / NAME
     try:
         lock = oslock.take(run_dir / "events.lock", wait, lambda: oslock.Busy("another ccx is writing to it"))
@@ -103,15 +108,19 @@ def append(run_dir: Path, kind: str, who: str, data: dict, wait: float = 5.0) ->
                 if why := refused(run_dir):
                     raise Refused(why)
                 new = not path.exists() or path.stat().st_size == 0
-                row = {"n": 1 if new else _last(path) + 1, "at": _now(), "kind": kind, "who": who, "ccx": __version__,
-                       "data": data}
-                line = _line(row)
-                if len(line) > LINE_MAX:
-                    raise Refused(f"{len(line)} bytes, over {LINE_MAX} for one line of {NAME}")
-                if new:
-                    line = _line({"fmt": FMT, "kind": "header", "run": run_dir.name, "job": _job(run_dir), "n": 0,
-                                  "at": row["at"], "who": "ccx", "ccx": __version__}) + line
-                line = append_separator(path).encode() + line       # a line that was cut off stays one of its own
+                n, at = 0 if new else _last(path), _now()
+                lines = [_line({"fmt": FMT, "kind": "header", "run": run_dir.name, "job": job, "n": 0, "at": at, "who": "ccx",
+                                "ccx": __version__})] if new else []
+                for kind, who, data in make():
+                    if who not in WHO:
+                        raise ValueError(f"who: {who!r} is none of {', '.join(WHO)}")
+                    n += 1
+                    lines.append(_line({"n": n, "at": at, "kind": kind, "who": who, "ccx": __version__, "data": data}))
+                    if len(lines[-1]) > LINE_MAX:
+                        raise Refused(f"{len(lines[-1])} bytes, over {LINE_MAX} for one line of {NAME}")
+                if len(lines) == new:
+                    return n
+                line = append_separator(path).encode() + b"".join(lines)    # one that was cut off stays one of its own
                 f = open(path, "ab")
                 break
             except PermissionError:                 # Windows: a virus scanner or a reader has it for a moment
@@ -122,15 +131,9 @@ def append(run_dir: Path, kind: str, who: str, data: dict, wait: float = 5.0) ->
             f.write(line)
             f.flush()
             os.fsync(f.fileno())
-        return row["n"]
+        return n
     finally:
         oslock.let_go(lock)
-
-
-def _job(run_dir: Path) -> str | None:
-    """The job this run is a part of: its `task_id`, which a resume and a hand-over to another AI keep."""
-    rec = ledger.look_record(run_dir / "run.json")[0]
-    return (rec.get("task_id") or run_dir.name) if rec else None
 
 
 def read(run_dir: Path) -> tuple[list[dict], int]:

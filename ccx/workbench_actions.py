@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ability, archive, board, ledger, queue, queuecopy, queuerules, uiactions, verdicts, viewdata, viewreader
+from . import ability, archive, board, lead, ledger, queue, queuecopy, queuerules, uiactions, verdicts, viewdata, viewreader
 from . import workbench, workspace
 
 ACTIONS = ("reply", "accept", "reject")
@@ -315,7 +315,8 @@ class Clerk:
         """What `ccx verify` writes, and for a queue piece what `ccx q done` adds, in the same order."""
         row, item = entry.row, entry.item
         rid, ok, root = row["run_id"], job["action"] == "accept", entry.root
-        verdicts.verify(self.p, rid, ok, job["text"], job["reason"])
+        with lead.acting_for(who="page"):
+            verdicts.verify(self.p, rid, ok, job["text"], job["reason"])
         out = {"ok": True, "action": job["action"], "key": row["key"], "run_id": rid, "verdict": ok,
                "queue_id": row.get("queue_id")}
         if item:

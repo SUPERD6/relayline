@@ -1518,10 +1518,11 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
 
 def _write_down(p, row: dict, target: str, was: str | None = None) -> None:
     """What became of it, in the run's events.jsonl: who put it into the project, into what, or what stood in the way."""
-    who = lead.caused_by()
+    said = lead.behind()
+    who = said.pop("who")
     data = {"result": "merged" if row.get("merged") else row["key"], "into": row.get("into") or target,
             **({"was": was} if was else {}), **{k: row[k] for k in ("head", "why", "conflicts") if row.get(k)},
-            **({"by": lead.lead_identity()} if who == "ai" else {})}
+            **said}
     if row.get("run") and (why := notin.tried(p.runs / row["run"], who, data)):
         row["warning"] = f"{row['warning']}; {why}" if row.get("warning") else why
 

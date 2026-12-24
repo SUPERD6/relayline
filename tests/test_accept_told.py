@@ -7,7 +7,7 @@ from test_accept_lock_1212 import wait_for
 from test_accept_run import Project, proj  # noqa: F401 (the fixture)
 from test_demo import get, post
 
-from ccx import events, notin, queue as wq, ui
+from ccx import events, ledger, notin, queue as wq, ui
 from ccx.config import Paths
 
 TWO = "open('a.txt','w').write('two\\n')"
@@ -125,6 +125,9 @@ def test_a_later_run_in_the_same_copy_speaks_for_both(proj):  # noqa: F811
 def test_one_of_an_older_ccx_is_not_brought_up_again(proj):  # noqa: F811
     run = proj.give(TWO, "change a")["run_id"]
     (proj.runs / run / events.NAME).unlink()
+    rec = ledger.read_record(proj.runs / run / "run.json")
+    del rec["started_by"]["who"]                                    # it did not write down who either
+    ledger.write_record(proj.runs / run, rec)
     verify(proj, run, "--ok", "1")
     assert not waits(proj)
     assert proj.accept(run)["accepted"]
@@ -165,10 +168,10 @@ def test_what_a_page_command_starts_was_not_clicked(monkeypatch):
     import os
 
     from ccx import lead
-    monkeypatch.setenv(lead.PAGE, "1")
+    monkeypatch.setenv(lead.BEHIND, "page")
     try:
         importlib.reload(lead)
-        assert lead.caused_by() == "page" and lead.PAGE not in os.environ
+        assert lead.caused_by() == "page" and lead.BEHIND not in os.environ
     finally:
         importlib.reload(lead)
 

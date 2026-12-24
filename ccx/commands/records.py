@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from .. import daymoney, hooktimeout, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
+from .. import daymoney, happened, hooktimeout, jobcost, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -204,6 +204,16 @@ def _doing(p, rec, rid) -> dict:
     return {"doing": seen} if seen else {}
 
 
+def _happened(p, rec: dict) -> list[str]:
+    """What happened in the whole job of this run, from its first run on (ccx/happened.py)."""
+    found = jobcost.runs(p, rec)[0]
+    out = ["what happened:"]
+    for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], x[1].get("ts") or 0)):
+        rows = happened.lines(p.runs / rid, one)
+        out += [f"  {rid}", *(f"    {when}  {what}" for when, what in rows or [("", "nothing was written down (a run of an older ccx)")])]
+    return out
+
+
 def cmd_show(a) -> int:
     p = paths()
     ids = a.run_id
@@ -245,7 +255,15 @@ def cmd_show(a) -> int:
             lead_out(_result(rec, run_id, rid, False))     # one line when nothing needs a look (ccx/leadview.py)
         return 0
     snapshots.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
-    rec, rid = follow_chain(p, ledger.load_run(p, run_id))
+    try:
+        rec = ledger.load_run(p, run_id)
+    except (OSError, ValueError, RecursionError) as e:
+        if isinstance(e, FileNotFoundError) or not (told := happened.lines(p.runs / run_id, None)):
+            raise
+        print(f"ccx: {ledger.cannot_read(run_id)}: {type(e).__name__}. What happened in it:\n")
+        print("\n".join(f"  {when}  {what}" for when, what in told))
+        return 1
+    rec, rid = follow_chain(p, rec)
     if a.full:
         _out(leadview.with_headline(rec))
         if rid != run_id:
@@ -254,6 +272,7 @@ def cmd_show(a) -> int:
         if seen := _doing(p, rec, rid):
             print(f"\n{seen['doing']}")
         print(f"\nlogs: {p.runs / rid}")
+        print("\n" + "\n".join(_happened(p, rec)))
         return 0
     res = _result(rec, run_id, rid, False)           # as --wait reports the chain, including role evidence
     if fix_round_due(p, rec):

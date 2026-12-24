@@ -291,8 +291,7 @@ def _stop_reviews(p: Paths, run_id: str, scan: int = 50) -> None:
             continue
         if rec.get("label") == f"review:{run_id}" and rec.get("state") == "running":
             try:
-                (d / "stop.request").write_text("ccx: the check failed, this review is not needed",
-                                                encoding="utf-8")
+                atomic_json(d / "stop.request", {"ts": time.time(), "who": "ccx", "why": "the check failed, this review is not needed"})
             except OSError:
                 pass
 
@@ -1317,6 +1316,12 @@ def _branch(cwd: Path) -> str | None:
     return None
 
 
+def _asked(req: Request) -> dict:
+    """Who had this run started, for its record: ccx itself for a review, a fix round and what follows a merge."""
+    from .lead import behind
+    return {"who": "ccx"} if req.review_round or req.merge_of or req.caller in ("ccx-review", "ccx-test-review") else behind()
+
+
 def _write_record(run_dir: Path, record: dict) -> None:
     """An abandoned agent can still report a session or exit. Keep its owner's
     intermediate writes from replacing the final record made by --abandon."""
@@ -1746,7 +1751,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
         # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
         "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(),
-                       "clock": max(CLOCK_BASE_AT_START, clock_base())},
+                       "clock": max(CLOCK_BASE_AT_START, clock_base()), **_asked(req)},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
@@ -1776,7 +1781,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     try:
         dispatch_guard(p, parent)
     except DispatchStopped:
-        (run_dir / "stop.request").touch()
+        if not (run_dir / "stop.request").exists():
+            atomic_json(run_dir / "stop.request", {"ts": time.time(), "who": "ccx", "why": "what started it was stopped"})
 
     # heartbeat: where the pid can't be checked (another machine, or before the sub-agent has started and `ccx_pid` is
     # written), a stale one tells the run is gone. Started with the record (#1050): the steps below (undo snapshot, the

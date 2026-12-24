@@ -121,6 +121,7 @@ records = [
     "decisions",
     "desk_seen",
     "events",
+    "happened",
     "grants",
     "handoff_items",
     "handoff_receipt_store",

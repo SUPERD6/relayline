@@ -1,0 +1,205 @@
+"""Who did what, and when, in one job: the lines of a run's events.jsonl (ccx/events.py) that follow from its records.
+ledger.write_record is the one place where a run's record is written, and it hands each version to `keep`: what the record
+says and the file does not yet is added. So the two cannot tell different stories, and a line that could not be written is
+made up for the next time. Who it was stands in the records themselves, written by whoever did it (lead.behind)."""
+from __future__ import annotations
+
+import math
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from . import events, hookbudget
+from .jsonfile import read_json
+
+WAIT = 0.3                      # for another ccx that writes there: the caller may hold a lock others wait for
+_APART = ("dismissed", "left_out", "piece", "abandoned")        # each of these beside others of its kind, not in their place
+_said: set[str] = set()
+
+
+def _dict(v) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
+def _rows(v) -> list[dict]:
+    return [_dict(x) for x in v] if isinstance(v, list) else []
+
+
+def _num(v) -> float:
+    return v if isinstance(v, (int, float)) else 0
+
+
+def _data(**fields) -> dict:
+    """What is known of it: short values only, so that nothing a person or an AI wrote gets in."""
+    out = {}
+    for k, v in fields.items():
+        if isinstance(v, str) and v:
+            out[k] = v.encode("utf-8", "replace").decode()[:200]
+        elif isinstance(v, (bool, int)) or isinstance(v, float) and math.isfinite(v):
+            out[k] = v
+    return out
+
+
+def _by(src: dict) -> tuple[str, dict]:
+    """(who, what else is known of them): from a record that lead.behind was written into."""
+    who = src.get("who")
+    return who if who in events.WHO else "unknown", {k: src.get(k) for k in ("by", "grant")}
+
+
+def _check(chk: dict, **more) -> tuple[str, str, dict]:
+    return "check", "ccx", _data(**more, **{k: chk.get(k) for k in ("passed", "broken", "stopped", "seconds")})
+
+
+def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
+    """[(kind, who, data)] that this record, its stop.request and its undone.json say, oldest first; [] for a run of an
+    older ccx, which did not write down who: its lines would have wrong times."""
+    began = _dict(rec.get("started_by"))
+    if "who" not in began:
+        return []
+    who, more = _by(began)
+    out = [("start", who, _data(
+        ts=rec.get("ts"), mode=rec.get("mode"), **more, parent=rec.get("parent_run"), after=rec.get("resumed_from"),
+        fix=rec.get("review_round") or None, new_task=bool(rec.get("continued")) or None))]
+    for n, a in enumerate(_rows(rec.get("attempts")), 1):
+        out.append(("attempt", "ccx", _data(n=n, **{k: a.get(k) for k in (
+            "agent", "model", "effort", "ok", "kind", "seconds")})))
+    checks = [] if rec.get("checks_of") else _rows(rec.get("checks"))       # else of the run that finished this one's work
+    out += [_check(c, n=n) for n, c in enumerate(checks, 1)]
+    if last := _dict(rec.get("check")):                     # the one that counts, when it is not the last of them as it was
+        row = _check(last)
+        if not checks or row != _check(checks[-1]):
+            out.append(("check", "ccx", {**row[2], "counts": True}))
+    if review := _dict(rec.get("review")):
+        found = review.get("issues")
+        out.append(("review", "ccx", _data(run=review.get("run_id"), verdict=review.get("verdict"), by=review.get("by"),
+                                           issues=len(found) if isinstance(found, list) else found)))
+    asked, why = read_json(run_dir / "stop.request")
+    if asked or why:
+        who, more = _by(asked or {})
+        out.append(("stop", who, _data(ts=_dict(asked).get("ts"), **more)))
+    if rec.get("state") not in (None, "running"):
+        out.append(("end", "ccx", _data(state=rec["state"], ok=rec.get("ok"), kind=rec.get("kind"))))
+    later = []
+    for name in ("verdict", "dismissed", "left_out"):
+        if said := _dict(rec.get(name)):
+            who, more = _by(said)
+            later.append(("verdict", who, _data(ts=said.get("ts"), **more, **(
+                {"ok": said.get("ok"), "soft": said.get("soft")} if name == "verdict" else {name: True}))))
+    done, why = read_json(run_dir / "undone.json")
+    if done or why:
+        done = done or {}
+        who, more = _by(done)
+        out_of = [x for k in ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")
+                  if isinstance(done.get(k), list) for x in done[k]]
+        later.append(("undo", who, _data(ts=done.get("ts"), **more, **{"with": done.get("undone_with")}, left=len(out_of) or None)))
+    return out + sorted(later, key=lambda r: _num(r[2].get("ts")))
+
+
+def _which(kind: str, data: dict) -> tuple:
+    return kind, data.get("n"), data.get("counts"), *(data.get(k) for k in _APART)
+
+
+def missing(rows: list[dict], said: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
+    """Those of `said` that are not the last word of `rows` on the same thing. What was said and is not any more is no
+    event: an older copy of the record may have been written over it."""
+    last = {_which(r["kind"], _dict(r.get("data"))): (r.get("who"), r.get("data")) for r in rows}
+    return [(kind, who, data) for kind, who, data in said if last.get(_which(kind, data)) != (who, data)]
+
+
+def job(rec: dict, run_dir: Path) -> str:
+    return rec.get("task_id") or run_dir.name
+
+
+def keep(run_dir: Path, rec: dict | None) -> None:
+    """Add what the record says and events.jsonl does not. Never raises: the record is written, and the run goes on."""
+    _never_fails(run_dir, lambda: _keep(run_dir, rec or {}))
+
+
+def _keep(run_dir: Path, rec: dict) -> None:
+    said = facts(run_dir, rec)
+    if missing(events.read(run_dir)[0], said):
+        events.add(run_dir, lambda: missing(events.read(run_dir)[0], said), job=job(rec, run_dir), wait=hookbudget.lock_wait(WAIT))
+
+
+def note(run_dir: Path, rec: dict | None, kind: str, data: dict, behind: dict) -> None:
+    """One that leaves nothing in the records to go by."""
+    who, more = _by(behind)
+    if facts(run_dir, rec or {}):
+        _never_fails(run_dir, lambda: events.append(run_dir, kind, who, _data(**data, **more), job=job(rec, run_dir),
+                                                    wait=hookbudget.lock_wait(WAIT)))
+
+
+def _never_fails(run_dir: Path, do) -> None:
+    try:
+        do()
+    except Exception as e:  # noqa: BLE001 — a damaged old record, a full disk: never worth the run
+        if str(run_dir) not in _said:
+            _said.add(str(run_dir))
+            print(f"ccx: what happened in {run_dir.name} could not be written down ({type(e).__name__}: {e}); "
+                  "tried again when its record is written next", file=sys.stderr)
+
+
+# ---- as `ccx show RUN --full` prints it ----
+
+def lines(run_dir: Path, rec: dict | None) -> list[tuple[str, str]]:
+    """[(when, what)] of one run, in the order it happened, with what the record says and the file has not got."""
+    try:
+        rows, bad = events.read(run_dir)
+    except OSError as e:
+        rows, bad = [], 0
+        out = [("", f"{events.NAME} cannot be read: {type(e).__name__}")]
+    else:
+        out = [("", f"{bad} damaged line(s) in {events.NAME}")] if bad else []
+    told = [(_when(r), _words(r["kind"], r.get("who"), _dict(r.get("data")))) for r in rows]
+    lost = [(_when({"data": data}), _words(kind, who, data) + " (from its record: it was not written down when it happened)")
+            for kind, who, data in missing(rows, facts(run_dir, rec or {}))] if rec else []
+    return out + told + lost
+
+
+def _when(row: dict) -> str:
+    """Its own time, else that of the line; the person's clock."""
+    ts = _dict(row.get("data")).get("ts")
+    try:
+        at = datetime.fromtimestamp(ts) if ts else datetime.fromisoformat(row["at"].replace("Z", "+00:00")).astimezone()
+        return at.strftime("%Y-%m-%d %H:%M:%S")
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError, OSError):
+        return ""
+
+
+_WHO = {"line": "you, at the command line", "page": "you, on the page", "ccx": "ccx", "unknown": "somebody (not known who)"}
+
+
+def _words(kind: str, who, d: dict) -> str:
+    by = _WHO.get(who) or f"an AI ({d.get('by') or '?'})"
+    if d.get("grant"):
+        by += f", with your approval {d['grant']}"
+    took = f", {d['seconds']:.0f} s" if isinstance(d.get("seconds"), (int, float)) else ""
+    if kind == "start":
+        return (f"started by {by}" + (f", from inside {d['parent']}" if d.get("parent") else "")
+                + (f", {'a new task in the conversation of' if d.get('new_task') else 'going on from'} {d['after']}" if d.get("after") else "")
+                + (f", to fix what the review found (round {d['fix']})" if d.get("fix") else ""))
+    if kind == "attempt":
+        name = " ".join(str(d[k]) for k in ("agent", "model", "effort") if d.get(k))
+        return f"attempt {d.get('n')} by {name}: {d.get('kind') or ('ok' if d.get('ok') else 'not ok')}{took}"
+    if kind == "check":
+        said = "stopped" if d.get("stopped") else "does not count" if d.get("broken") else "passed" if d.get("passed") else "failed"
+        return f"check{'' if d.get('counts') else ' ' + str(d.get('n'))}: {said}{took}" + (" (the one that counts)" if d.get("counts") else "")
+    if kind == "review":
+        return f"reviewed by {d.get('by') or '?'}: {d.get('verdict')}" + (f", {d['issues']} found" if d.get("issues") else "")
+    if kind == "stop":
+        return f"{'given up, without stopping it,' if d.get('abandoned') else 'stop asked for'} by {by}"
+    if kind == "end":
+        return f"ended: {d.get('state')}, {d.get('kind') or ('ok' if d.get('ok') else 'not ok')}"
+    if kind == "verdict":
+        said = ("set aside" if d.get("dismissed") else "left out of the project" if d.get("left_out")
+                else f"{'probably ' if d.get('soft') else ''}judged {'right' if d.get('ok') else 'wrong'}")
+        return f"{said} by {by}"
+    if kind == "undo":
+        return (f"taken back by {by}" + (f": only the piece {d['piece']}" if d.get("piece") else "")
+                + (f", together with {d['with']}" if d.get("with") else "") + (f"; {d['left']} file(s) were left as they are" if d.get("left") else ""))
+    if kind == "accept":
+        into = f" into {d['into']}" if d.get("into") else ""
+        return f"put into the project{into} by {by}" if d.get("result") == "merged" else f"not put{into}, tried by {by}: {d.get('result')}"
+    if kind == "snapshot":
+        return f"files kept ({d.get('when')})"
+    return kind

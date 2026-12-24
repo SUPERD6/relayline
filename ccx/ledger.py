@@ -18,7 +18,7 @@ from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from . import hookbudget, oslock
+from . import happened, hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .jsonfile import atomic_text
@@ -1132,6 +1132,18 @@ def write_record(run_dir: Path, record: dict) -> None:
     record["role"] = record.get("role") or (record.get("route") or {}).get("role")
     # a part too deep to write is a note: the run keeps its final record (#1037)
     atomic_text(run_dir / "run.json", _dumps(record, indent=2))
+    happened.keep(run_dir, record)
+
+
+def keep_told(p: Paths, run_id: str) -> None:
+    """After a change to what lies beside the record (undone.json): what happened is told from all of it."""
+    happened.keep(p.runs / run_id, look_record(p.runs / run_id / "run.json")[0])
+
+
+def job_of(run_dir: Path) -> str | None:
+    """The job a run is a part of: its `task_id`, which a resume and a hand-over to another AI keep."""
+    rec = look_record(run_dir / "run.json")[0]
+    return happened.job(rec, run_dir) if rec else None
 
 
 @contextmanager

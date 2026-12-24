@@ -2023,7 +2023,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
-    env = {**os.environ, lead.PAGE: "1"}
+    env = {**os.environ, lead.BEHIND: "page"}
     if background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
         out_f.parent.mkdir(parents=True, exist_ok=True)

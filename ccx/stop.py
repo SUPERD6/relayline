@@ -26,7 +26,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, oslock, recover, runners, snapshots
+from . import happened, lead, ledger, oslock, recover, runners, snapshots
 from .assessment import review_word, task_program
 from .config import Paths
 from .jsonfile import atomic_json
@@ -135,7 +135,7 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
 
 
 def _request(run_dir, host: str) -> None:
-    atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host})
+    atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host, **lead.behind()})
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:
@@ -292,6 +292,7 @@ def _abandon(p: Paths, run_id: str) -> dict:
     why = "Abandoned without stopping the process. It may still be running."
     rec = ledger.load_run(p, run_id)
     if rec.get("state") == "running":
+        happened.note(p.runs / run_id, rec, "stop", {"abandoned": True}, lead.behind())
         rec = (recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
                                   claim_guard=record_guard(p.runs / run_id, required=True))
                or ledger.load_run(p, run_id))

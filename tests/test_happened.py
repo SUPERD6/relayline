@@ -1,0 +1,298 @@
+"""Who did what and when in one job, in events.jsonl and in `ccx show RUN --full` (ccx/happened.py). Whole runs with a fake
+sub-agent, and records written by hand for what is hard to bring about."""
+import copy
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+
+from ccx import events, happened, lead, ledger, oslock, stop, verdicts, workbench_actions  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from test_accept_run import proj  # noqa: E402,F401
+
+TRY = {"agent": "codex", "model": "m", "effort": "low", "ok": True, "kind": "ok", "seconds": 2.0}
+GOOD, BAD = ({"passed": x, "seconds": 1.0, "cmd": "secret --token abc"} for x in (True, False))
+
+
+def rows(run_dir, *kinds):
+    return [r for r in events.read(run_dir)[0] if not kinds or r["kind"] in kinds]
+
+
+def told(run_dir, *kinds):
+    """[(kind, who, data without the time)]"""
+    return [(r["kind"], r["who"], {k: v for k, v in r["data"].items() if k != "ts"}) for r in rows(run_dir, *kinds)]
+
+
+@pytest.fixture
+def run(tmp_path):
+    d = tmp_path / "runs" / "20260101-000000-aaaa"
+    d.mkdir(parents=True)
+    return d
+
+
+@pytest.fixture
+def rec(run):
+    r = {"run_id": run.name, "ts": 1.0, "task_id": run.name, "mode": "write", "state": "running", "ok": False, "kind": None,
+         "attempts": [], "started_by": {"pid": 1, "who": "line"}}
+    ledger.write_record(run, r)
+    return r
+
+
+def test_a_line_for_each_thing_and_none_twice(run, rec):
+    ledger.write_record(run, rec)
+    rec["attempts"].append(dict(TRY))
+    ledger.write_record(run, rec)
+    rec["attempts"][0]["kind"] = "check_failed"                     # known only after the check
+    rec["checks"] = [BAD]
+    ledger.write_record(run, rec)
+    rec["attempts"].append({**TRY, "agent": "claude"})
+    rec["checks"] = [BAD, GOOD]
+    rec["check"] = GOOD
+    ledger.write_record(run, rec)
+    rec["review"] = {"verdict": "issues", "by": "claude:opus:high", "run_id": "r", "issues": ["what it said", "more"], "summary": "words"}
+    rec.update(state="finished", ok=True, kind="ok", result={"summary": "an answer"})
+    for _ in range(3):
+        ledger.write_record(run, rec)
+    a = {"n": 1, "agent": "codex", "model": "m", "effort": "low", "ok": True, "seconds": 2.0}
+    assert told(run) == [
+        ("start", "line", {"mode": "write"}),
+        ("attempt", "ccx", {**a, "kind": "ok"}), ("attempt", "ccx", {**a, "kind": "check_failed"}),
+        ("check", "ccx", {"n": 1, "passed": False, "seconds": 1.0}),
+        ("attempt", "ccx", {**a, "n": 2, "agent": "claude", "kind": "ok"}),
+        ("check", "ccx", {"n": 2, "passed": True, "seconds": 1.0}),
+        ("review", "ccx", {"run": "r", "verdict": "issues", "by": "claude:opus:high", "issues": 2}),
+        ("end", "ccx", {"state": "finished", "ok": True, "kind": "ok"})]
+    text = (run / events.NAME).read_text(encoding="utf-8")
+    assert not any(x in text for x in ("secret", "what it said", "words", "an answer"))
+    assert happened.missing(rows(run), happened.facts(run, rec)) == [] and events.trouble(run) is None
+
+
+def test_the_second_yes_is_a_line_of_its_own(run, rec):
+    rec.update(state="finished", verdict={"ok": True, "soft": True, "ts": 5.0, "who": "ccx"})
+    ledger.write_record(run, rec)
+    for ts, who in ((6.0, {"who": "ai", "by": "claude"}), (7.0, {"who": "page"})):
+        rec["verdict"] = {"ok": True, "note": "private words", "ts": ts, **who}
+        ledger.write_record(run, rec)
+    assert told(run, "verdict") == [("verdict", "ccx", {"ok": True, "soft": True}), ("verdict", "ai", {"ok": True, "by": "claude"}),
+                                    ("verdict", "page", {"ok": True})]
+    late = copy.deepcopy(rec)
+    del late["verdict"]                                             # an older copy written over it takes nothing back
+    ledger.write_record(run, late)
+    assert len(rows(run, "verdict")) == 3 and "private" not in (run / events.NAME).read_text(encoding="utf-8")
+
+
+def test_the_check_that_counts_when_it_is_none_of_the_list(run, rec):
+    rec.update(attempts=[dict(TRY)], checks=[GOOD], check={"passed": False, "reason": "namecheck"})
+    ledger.write_record(run, rec)
+    assert told(run, "check")[1:] == [("check", "ccx", {"passed": False, "counts": True})]
+    rec["checks_of"] = "another run"                                # merge.finish puts the last run's checks into the first one's
+    rec["checks"] = [GOOD, BAD, GOOD]
+    ledger.write_record(run, rec)
+    assert len(rows(run, "check")) == 2
+
+
+def test_nothing_is_made_up_for_a_run_of_an_older_ccx(run):
+    old = {"run_id": run.name, "mode": "write", "state": "finished", "ok": True, "attempts": [TRY], "started_by": {"pid": 1},
+           "verdict": {"ok": True, "ts": 5.0, "who": "line"}, "cwd": str(run.parent / "worktrees" / "x")}
+    ledger.write_record(run, old)
+    happened.note(run, old, "undo", {"piece": "p"}, {"who": "line"})
+    assert not (run / events.NAME).exists()                         # notin.waits: would bring it up again
+
+
+def test_what_could_not_be_written_is_made_up_for_with_who_it_was(run, rec, monkeypatch, capsys):
+    rec.update(attempts=[dict(TRY)], state="finished", ok=True, kind="ok", verdict={"ok": True, "ts": 5.0, "who": "page"})
+    monkeypatch.setattr(events, "add", lambda *a, **kw: (_ for _ in ()).throw(OSError(28, "no space")))
+    for _ in range(3):
+        ledger.write_record(run, rec)
+    assert capsys.readouterr().err.count("could not be written down") == 1 and len(rows(run)) == 1
+    shown = [what for _, what in happened.lines(run, rec)]
+    assert "judged right by you, on the page (from its record: it was not written down when it happened)" in shown
+    monkeypatch.undo()
+    monkeypatch.setattr(lead, "caused_by", lambda: "ai")            # whoever writes the record next is not the one who said yes
+    ledger.write_record(run, rec)
+    assert told(run, "verdict") == [("verdict", "page", {"ok": True})]
+    assert not any("from its record" in what for _, what in happened.lines(run, rec))
+
+
+def test_the_first_line_too_can_come_late(run, rec):
+    (run / events.NAME).unlink()
+    rec["attempts"] = [dict(TRY)]
+    ledger.write_record(run, rec)
+    assert [r["kind"] for r in rows(run)] == ["start", "attempt"]
+
+
+def test_a_busy_file_costs_no_time(run, rec):
+    held = oslock.take(run / "events.lock", 5, lambda: oslock.Busy("x"))
+    rec.update(state="finished")
+    try:
+        t = time.monotonic()
+        ledger.write_record(run, rec)
+        assert time.monotonic() - t < 2                             # the caller may hold the lock of the queue
+    finally:
+        oslock.let_go(held)
+    assert json.loads((run / "run.json").read_text(encoding="utf-8"))["state"] == "finished" and not rows(run, "end")
+
+
+def test_two_that_write_the_same_record_add_it_once(run, rec):
+    rec.update(attempts=[dict(TRY)] * 5, state="finished")
+    go = threading.Barrier(6)
+
+    def write():
+        go.wait()
+        happened.keep(run, rec)
+    all_ = [threading.Thread(target=write) for _ in range(6)]
+    [t.start() for t in all_]
+    [t.join() for t in all_]
+    happened.keep(run, rec)
+    assert [r["kind"] for r in rows(run)] == ["start", *["attempt"] * 5, "end"]
+
+
+@pytest.mark.parametrize("bad", [
+    {"attempts": "x"}, {"attempts": [None, 3]}, {"checks": {"a": 1}}, {"check": []}, {"review": "pass"}, {"verdict": True},
+    {"verdict": {"ok": True, "ts": "soon", "who": ["line"]}, "dismissed": {"ts": 3}},
+    {"ts": float("nan"), "mode": "\ud800", "parent_run": {"x": 1}}, {"started_by": {"who": "me"}}, {"state": ["x"]}])
+def test_a_damaged_record_never_stops_the_run(run, rec, bad, capsys):
+    happened.keep(run, {**rec, **bad})
+    happened.keep(run, {**rec, **bad})
+    happened.lines(run, {**rec, **bad})
+    assert len({json.dumps([r["kind"], r["who"], r["data"]]) for r in rows(run)}) == len(rows(run))
+
+
+def test_a_newer_file_is_left_alone(run, rec):
+    f = run / events.NAME
+    f.write_text(f.read_text(encoding="utf-8").replace('"fmt":1', '"fmt":2', 1), encoding="utf-8", newline="")
+    was = f.read_bytes()
+    rec["state"] = "finished"
+    ledger.write_record(run, rec)
+    assert f.read_bytes() == was
+
+
+def test_who_asked_for_the_stop(run, rec, monkeypatch):
+    monkeypatch.setattr(lead, "caused_by", lambda: "line")
+    stop._request(run, "here")
+    ledger.write_record(run, rec)
+    assert told(run, "stop") == [("stop", "line", {})]
+    (run / "stop.request").write_text("", encoding="utf-8")         # of an older ccx, or cut short
+    ledger.write_record(run, rec)
+    assert told(run, "stop")[-1] == ("stop", "unknown", {})
+
+
+def test_given_up(run, rec, tmp_path, monkeypatch):
+    monkeypatch.setattr(lead, "caused_by", lambda: "line")
+    p = Paths(tmp_path)
+    d = p.runs / run.name
+    d.mkdir(parents=True)
+    ledger.write_record(d, rec)
+    assert stop._abandon(p, run.name)["status"] == "abandoned"
+    assert told(d, "stop", "end") == [("stop", "line", {"abandoned": True}), ("end", "ccx", {"state": "abandoned", "ok": False, "kind": "abandoned"})]
+
+
+def test_who_is_behind_it(monkeypatch):
+    for k in ("CCX_LEAD", "CLAUDECODE", "CCX_DEPTH", "CCX_PARENT_RUN", "CCX_ROLE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(lead, "lead_identity", lambda env=None: "user")
+    monkeypatch.setattr(lead, "_handed_on", None)
+    assert lead.behind() == {"who": "unknown"}
+    monkeypatch.setattr(lead, "_handed_on", "line")                 # the detached half of what the person typed
+    assert lead.behind() == {"who": "line"}
+    with lead.acting_for(who="page"), lead.acting_for(grant="g1"):
+        assert lead.behind() == {"who": "page", "grant": "g1"}
+    monkeypatch.setattr(lead, "lead_identity", lambda env=None: "codex")
+    assert lead.behind() == {"who": "ai", "by": "codex"}            # an AI is around it all the same
+    monkeypatch.setattr(lead, "_handed_on", "page")                 # a page opened from an AI's terminal: the click was a person's
+    assert lead.behind() == {"who": "page"}
+
+
+def test_what_the_page_writes(monkeypatch, tmp_path):
+    """The page judges in its own process."""
+    class Done(Exception):
+        pass
+
+    def verify(*a, **kw):
+        raise Done(lead.behind()["who"])
+    monkeypatch.setattr(verdicts, "verify", verify)
+    monkeypatch.setattr(lead, "caused_by", lambda: "ai")
+    monkeypatch.setattr(lead, "lead_identity", lambda env=None: "claude")
+
+    class Entry:
+        row, item, root = {"run_id": "r", "key": "k", "queue_id": None}, None, tmp_path
+
+    class Page:
+        p = None
+    with pytest.raises(Done, match="page"):
+        workbench_actions.Clerk._verdict(Page(), Entry(), {"action": "accept", "text": "", "reason": ""})
+
+
+# ---- whole runs ----
+
+@pytest.fixture
+def ai(proj):  # noqa: F811
+    """The commands are typed by Claude Code."""
+    proj.env.update(CLAUDECODE="1", CCX_LEAD_VIEW="full")
+    return proj
+
+
+def story(proj, run):
+    out = proj.ccx("show", run, "--full").stdout
+    return [x.strip().split("  ", 1)[-1] for x in out[out.index("what happened:"):].splitlines()[1:]]
+
+
+def test_a_job_from_its_start_to_the_undo(ai):
+    proj = ai
+    one = proj.give("open('a.txt','w').write('two')", "change a, the password is hunter2", "--force", "--check", f'"{sys.executable}" -c 1')["run_id"]
+    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    proj.accept(two)
+    proj.undo(two)
+    said = story(proj, one)
+    assert said == story(proj, two), "the whole job, whichever run of it is asked for"
+    who = "an AI (claude)"
+    at = [next((i for i, x in enumerate(said) if x.startswith(w)), None) for w in (
+        one, f"started by {who}", "attempt 1 by codex", "check 1: passed", "ended: finished", two, f"judged right by {who}",
+        f"put into the project into work by {who}", f"taken back by {who}")]
+    assert None not in at and at == sorted(at), said
+    assert f"started by {who}, going on from {one}" in said
+    for r in (one, two):
+        text = (proj.runs / r / events.NAME).read_text(encoding="utf-8")
+        assert "hunter2" not in text and "change a" not in text
+        assert len(rows(proj.runs / r, "start")) == len(rows(proj.runs / r, "end")) == 1
+
+
+def test_a_record_that_cannot_be_read(proj):  # noqa: F811
+    run = proj.give("open('a.txt','w').write('two')", "change a")["run_id"]
+    (proj.runs / run / "run.json").write_text("{", encoding="utf-8")
+    r = proj.ccx("show", run)
+    assert r.returncode == 1 and "cannot be read" in r.stdout and "attempt 1 by codex" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_fix_round_and_its_review_are_not_said_to_be_the_persons(ai):
+    proj = ai
+    proj.env["FAKE_REVIEW"] = "issues,pass"
+    rec, r = proj.run_it("open('a.txt','a').write('x')", "run", "--to", "codex", "--mode", "write", "--worktree", "--no-escalate",
+                         "--review", "on", "--force", "change a")
+    by = {d.name: (told(d, "start"), ledger.read_record(d / "run.json")) for d in proj.runs.iterdir()}
+    who = sorted((x["caller"], bool(x.get("review_round")), s[0][1]) for s, x in by.values())
+    assert who[-1] == ("claude", True, "ccx") and who[-2] == ("claude", False, "ai"), (who, r.stdout, r.stderr)
+    assert {w for c, _, w in who if c == "ccx-review"} == {"ccx"}
+    first = next(d for d in proj.runs.iterdir() if not by[d.name][1].get("review_round") and by[d.name][1]["caller"] == "claude")
+    assert told(first, "review")[-1][2]["verdict"] == "issues"
+
+
+def test_a_page_command_that_detaches_is_the_pages(proj):  # noqa: F811
+    proj.env[lead.BEHIND] = "page"
+    r = proj.ccx("run", "--to", "codex", "--mode", "read", "--no-escalate", "--bg", "--wait", "60", "look")
+    run = json.loads(r.stdout)["run_id"]
+    assert told(proj.runs / run, "start")[0][1] == "page", r.stdout + r.stderr
+
+
+def test_stopped_before_it_began(ai):
+    proj, p = ai, Paths(ai.hub)
+    run = ledger.new_run_id(p)
+    proj.ccx("stop", run)
+    r = proj.ccx("run", "--to", "codex", "--mode", "read", "--no-escalate", "--force", "look", env={"CCX_RUN_ID": run})
+    said = told(p.runs / run, "start", "stop", "end")
+    assert [x[:2] for x in said] == [("start", "ai"), ("stop", "ai"), ("end", "ccx")], (said, r.stdout, r.stderr)

@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import diskroom, folders, merge  # noqa: E402
+from ccx import diskroom, events, folders, merge  # noqa: E402
 from ccx.plan import DayUsedUp  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
@@ -279,6 +279,8 @@ class TestBatchMerge(AdapterEnv):
         dry = json.loads(self.ccx("undo", run_id, "--piece", "p0").stdout)
         self.assertEqual((dry["restore"], dry["piece"]), (["a.txt"], "p0"))
         done = json.loads(self.ccx("undo", run_id, "--piece", "p0", "--apply").stdout)
+        told = [r["data"].get("piece") for r in events.read(Paths(self.hub).runs / run_id)[0] if r["kind"] == "undo"]
+        self.assertEqual(told, ["p0"])
         self.assertTrue(done["applied"])
         self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "old a")
         self.assertEqual((self.work / "b.txt").read_text(encoding="utf-8"), "new b")

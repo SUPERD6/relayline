@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, holds, keptgit, ledger, notkept, own_files, printed, staging
+from . import childenv, diskroom, happened, holds, keptgit, lead, ledger, notkept, own_files, printed, staging
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -2982,7 +2982,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if wrong:
             raise ValueError("--wrong records a verdict on the whole run; with --piece only files are put back")
         from .pieces import piece_files
-        declared = piece_files(ledger.load_run(p, run_id), piece)
+        declared = piece_files(whole := ledger.load_run(p, run_id), piece)
     f = p.runs / run_id / "undo.json"
     if not f.exists():
         copies = ledger.look_record(p.runs / run_id / "run.json")[0]
@@ -3520,13 +3520,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
+            happened.note(p.runs / run_id, whole, "undo", {"piece": piece}, lead.behind())
             return out
         # #969: only recorded, no file decision hangs on it. `new_left`: files the run made (untracked at its end, not
         # before it) that are left because they differ from the end tree now: added to git since. Without a usable end
         # record nothing is told apart, so nothing is left for that reason and the list is empty
         made = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
         new_left = [x for x in late_tracked if x in made and x not in carried]
-        done = {"ts": time.time(), "wrong": wrong}
+        done = {"ts": time.time(), "wrong": wrong, **(behind := lead.behind())}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
                                        ("not_restored", not_restored), ("new_left", new_left),
@@ -3542,10 +3543,12 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             kept = {k: v for k, v in done.items() if k in ("not_undone", "not_moved", "not_restored", "new_left",
                                                                  "left_untracked", "left_ignored")}
             atomic_json(p.runs / other / "undone.json",
-                        {"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
+                        {"ts": time.time(), "wrong": False, "undone_with": run_id, **behind, **kept,
                          **({"lists_scope": "group"} if kept else {})})
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
+        for x in (run_id, *joined):
+            ledger.keep_told(p, x)
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):
             judged = verify(p, run_id, False, note="undone with ccx undo --wrong", reason="wrong")
             out["verdict"] = "recorded as wrong (undo --wrong)"
