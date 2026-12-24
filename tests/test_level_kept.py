@@ -357,6 +357,32 @@ def test_leave_for_a_project_holds_in_all_of_it(tmp_path):
     assert all(plain_l0(p, {"autonomy": {"level": "L2"}}, f) for f in everywhere)
 
 
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_folder_inside_a_project_keeps_its_own(tmp_path, listed):
+    from ccx.commands.delegation import plain_l0
+    from test_autonomy_plain_run import repo
+    p, main = paths(), repo(tmp_path / "tool")
+    pkg = main / "pkg"
+    (pkg / "sub").mkdir(parents=True)
+    both = catalog_of(main, "tool", pkg, "pkg")
+    projects.save(p, both)
+    autonomy.set_level(p, "L0", "pkg")
+    if listed:
+        (main / ".ccx").mkdir(exist_ok=True)
+        (main / ".ccx" / "context.md").write_text("x", encoding="utf-8")
+    else:
+        projects.save(p, catalog_of(main, "tool"))
+    for level in (None, "L2"):
+        if level:
+            autonomy.set_level(p, level, "tool")
+        for f in (pkg, pkg / "sub"):
+            got = plain_l0(p, {}, f)
+            assert got and got["project"] == "pkg", (level, f, got)
+        assert plain_l0(p, {}, main) is None
+    autonomy.set_level(p, "L1", "pkg")                          # what the refusal says to do helps
+    assert plain_l0(p, {}, pkg) is None and plain_l0(p, {}, pkg / "sub") is None
+
+
 def test_the_nearest_folder_counts(tmp_path):
     from ccx.commands.delegation import set_around
     from test_autonomy_plain_run import repo

@@ -106,7 +106,7 @@ def _row(p: Paths, name: str, own) -> tuple[dict, str, str]:
         return {**own, **({"level": _norm(own["level"])} if own.get("level") is not None else {})}, "", ""
     except (TypeError, AttributeError, ValueError):
         at = _folder(own)
-        at = at if at and _entry(p, at) else name                           # what `set` takes
+        at = at if at and (_entry(p, at) or {}).get("name") == name else name       # what `set` takes, for this entry
         return {}, ODD_ENTRY, (
             f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
             f'`ccx autonomy set LEVEL --project "{at}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
