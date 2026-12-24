@@ -24,6 +24,7 @@ from . import config, diskroom, gitconfig, handdown, holds, ledger, nested, puto
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
+from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 
 LEVELS = ("look", "read", "write")
@@ -494,7 +495,7 @@ class Jobs:
             yield given_up
         for rid, request in given_up.items():
             with contextlib.suppress(OSError):             # only the words change with it; the new job has its place
-                (self.p.runs / rid / REPLACED).write_text(json.dumps(request), encoding="ascii")
+                atomic_json(self.p.runs / rid / REPLACED, request)
 
     def _give_up(self, db, rid: str, began: bool, given_up: dict[str, list]) -> None:
         """The request goes to a new job. Within `_writing`."""
@@ -839,14 +840,14 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import UNREADABLE
+        from .autonomy import NO_CATALOG, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
                     os.environ.get("CCX_PRACTICE") or (          # set by practice.py: there it is another command
                         "change the level in the project's own .ccx/autonomy.toml"
                         if own.get("source") == "project .ccx/autonomy.toml" else
-                        "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
+                        "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
@@ -1030,7 +1031,7 @@ class Jobs:
     def _instead(self, rid: str) -> str | None:
         """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
         try:
-            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="ascii"))
+            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):           # none, or one from before it said whose
             return None
         named, db = not AUTO.fullmatch(request), self._db()

@@ -84,6 +84,33 @@ def test_a_damaged_levels_file_is_the_strictest_and_says_so(tmp_path, text):
     assert "cannot be read" in autonomy.problem(p) and "problem" in autonomy.overview(p, load_config(p))
 
 
+@pytest.mark.parametrize("text", ['{"projects": [{"na', "", "[]", '{"projects": {}}', '{"projects": [1]}'],
+                         ids=["cut", "empty", "list", "table", "odd-entry"])
+def test_a_damaged_catalog_leaves_no_project_without_its_level(tmp_path, capsys, text):
+    """Which folder is which project is not known then, so an L0 of one of them could be anybody's."""
+    from ccx import projects
+    from ccx.commands.delegation import plain_l0
+    catalog(tmp_path)
+    p, pet, env = paths(), str(tmp_path / "ws" / "group" / "desk-pet"), run_env(tmp_path)
+    set_setting(p, "autonomy.level", "L2")
+    autonomy.set_level(p, "L0", "desk-pet")
+    run = ("run", "--from", "claude", "--to", "codex", "--mode", "write", "--force", "--cwd", pet, "change it")
+    whole, out = projects.store(p).read_bytes(), run_ccx(env, *run)[1]
+    assert (out["delegated"], out["autonomy"]["source"]) == (False, "hub project")
+    projects.store(p).write_text(text, encoding="utf-8")
+    out = run_ccx(env, *run)[1]
+    assert (out["delegated"], out["autonomy"]["source"]) == (False, autonomy.NO_CATALOG) and "ccx doctor" in out["why"]
+    assert plain_l0(p, load_config(p), tmp_path)["level"] == "L0" and "ccx projects scan" in projects.problem(p)
+    with pytest.raises(ValueError, match="nothing was set"):
+        autonomy.set_level(p, "L2", "desk-pet")
+    with pytest.raises(ValueError, match="--root DIR"):             # which folders it was made from went with it
+        projects.refresh(p, load_config(p))
+    for command in (["projects"], ["where", "pet"]):
+        assert cli.main(command) and "cannot be read" in capsys.readouterr().out
+    projects.store(p).write_bytes(whole)
+    assert not projects.problem(p) and level("notes-site")["level"] == "L2"
+
+
 def test_setting_a_level_leaves_a_damaged_file_as_it_is(tmp_path):
     catalog(tmp_path)
     p = paths()
