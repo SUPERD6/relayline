@@ -2002,7 +2002,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into.
     The folder is looked up in every working tree of the repository the run is in and in their submodules: a relative
     `core.hooksPath` is another one in each (the one of your global config counts even where a repository has its own). A hook that one of these folders of the same repository had before the run,
-    word for word, does not count: `npm install` with husky in a new worktree stops nothing. husky's hooks only call the
+    word for word, does not count: `npm install` with husky in a new worktree stops nothing. It has to be the same file,
+    too, or the one in the same place of its own working tree: a link in place of a hook, or of a hooks folder, counts
+    although the text there is the same, and so does a link that leads elsewhere now. A folder that became one is named
+    `hooks`; for a folder among the project's own files, the hooks in it are named instead. A link both have, to what a new
+    working tree has not installed yet, does not. husky's hooks only call the
     scripts in `.husky/`, which each working tree has its own of: those are files of the project, so look at them in the
     diff (another working tree's: with `git status` there). Where the hooks are files of the
     project (`core.hooksPath = .githooks`), another version of one, by a change of branch in any of these working trees or in a new one, stops a run too. Installing hooks

@@ -524,9 +524,10 @@ def _dsh_write(add: set[str], remove: set[str]) -> tuple[bool, str]:
 
 
 def _codex(verb: str, sid: str) -> tuple[bool, str]:
+    from .semantic_cli import launch_argv
     try:
-        rc, msg = _run([*bin_argv("codex"), verb, sid])
-    except (OSError, subprocess.SubprocessError) as e:
+        rc, msg = _run(launch_argv([*bin_argv("codex"), verb, sid]))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         return False, str(e)
     return rc == 0, msg or f"exit {rc}"
 

@@ -1803,9 +1803,12 @@ class TestJobs(AdapterEnv):
     def _dead_start(self, request_id):
         """As after a crash of the detached ccx before its record: an id in the table, a log, a process that is gone."""
         gone = subprocess.Popen([sys.executable, "-c", ""])
+        start = runners.proc_start(gone.pid)               # Windows gives the number to another process soon after
         gone.wait()
         p = Paths(self.hub)
         rid = ledger.new_run_id(p)
+        if start:
+            (p.runs / rid / "bg.start").write_text(start, encoding="ascii")
         (p.runs / rid / "bg.log").write_text("ccx: error: the disk is full\n", encoding="utf-8")
         (p.runs / rid / "bg.pid").write_text(str(gone.pid), encoding="ascii")
         import hashlib
@@ -1834,6 +1837,34 @@ class TestJobs(AdapterEnv):
         other = c.call("run", task="add y instead", to="codex", request_id="r1")      # nothing ran: free for another task too
         self.assertEqual(other["state"], "running", other)
         self.done(c, other["id"])
+
+    def test_a_dead_start_whose_number_another_process_took_is_not_running(self):
+        if not runners.proc_start(os.getpid()):
+            self.skipTest("the start of a process cannot be read here")
+        c = self.client()
+        rid = self._dead_start("r0")
+        d = Paths(self.hub).runs / rid
+        other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        try:
+            (d / "bg.pid").write_text(str(other.pid), encoding="ascii")
+            said = []
+            for start in (runners.proc_start(other.pid), runners.proc_start(os.getpid()), None):
+                (d / "bg.start").unlink(missing_ok=True)
+                if start:
+                    (d / "bg.start").write_text(start, encoding="ascii")
+                said.append(c.call("show", id=rid)["state"])
+        finally:
+            other.communicate()
+        # its own process; someone else's; not known whose: as before
+        self.assertEqual(said, ["running", "not started", "running"])
+
+    def test_a_started_job_notes_whose_number_it_is(self):
+        c = self.client()
+        out = c.call("run", task="add x", to="codex")
+        d = Paths(self.hub).runs / out["id"]
+        self.assertEqual((d / "bg.start").exists(), bool(runners.proc_start(os.getpid())))
+        self.assertTrue((d / "bg.pid").exists())
+        self.done(c, out["id"])
 
     def test_a_job_whose_ccx_is_gone_shows_as_interrupted_at_once(self):
         gone = subprocess.Popen([sys.executable, "-c", ""])
