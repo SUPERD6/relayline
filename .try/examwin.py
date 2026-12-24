@@ -53,6 +53,15 @@ def until(what, limit, since=0):
 
 
 threading.Thread(target=read, daemon=True).start()
+def done(n):              # the last of the three folders it looks through
+    end = time.monotonic() + 1000
+    while time.monotonic() < end:
+        if "".join(screen)[n:].count("个文件：") >= 3:
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def go(args, stop=None):
     n = len("".join(screen))
     t.write(f'"{sys.executable}" "{HERE / "exam" / "量总结.py"}" {args}\r')
@@ -62,7 +71,7 @@ def go(args, stop=None):
         at = time.monotonic()
         t.write("\x03")
         print("answered Ctrl+C:", until("正在停下", 60, n), f"after {time.monotonic() - at:.1f} s")
-    print(args or "all", "back at the prompt:", until("个文件：", 1000, n) and until("READY>", 60, "".join(screen).rindex("个文件：")))
+    print(args or "all", "back at the prompt:", done(n) and until("READY>", 60, "".join(screen).rindex("个文件：")))
     time.sleep(2)
 
 
@@ -71,8 +80,8 @@ try:
     t.write("chcp 936\r")
     time.sleep(1)
     go("--small")
+    go("--small")          # nothing left to do: must not say a key was left
     go("", 15)
-    go("")
 finally:
     srv.kill()
     ps.kill()

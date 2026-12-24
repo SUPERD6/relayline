@@ -94,7 +94,7 @@ assert total_minutes([(a, c), (b, c)]) == 180 and total_minutes([(a, D(2026, 1, 
 T("settings", "settings.py", """
 In settings.py add three functions for `key = value` text.
 parse(text): a dict of str to str. Blank lines and lines whose first non-space character is # are skipped; spaces around key and value are removed; a value may itself contain =; a line without = raises ValueError naming its line number (from 1).
-get_int(conf, key, default): the value as int; default when the key is missing. A value that is no whole number raises ValueError.
+get_int(conf, key, default): the value as int; default when the key is missing. A value int() does not take raises ValueError.
 layered(*confs): one dict of all of them, later ones win; none of the dicts passed in is changed.
 """, '''
 def parse(text):
@@ -332,7 +332,7 @@ assert age(d(2004, 2, 29), d(2026, 2, 28)) == 21 and age(d(2004, 2, 29), d(2026,
 
 T("retry", "retry.py", """
 In retry.py add two functions.
-delays(first, factor, cap, tries): the list of waits between `tries` attempts: tries - 1 numbers, the first is `first`, each next one `factor` times the one before, none above cap. first is not above cap, factor is at least 1. ValueError when tries < 1.
+delays(first, factor, cap, tries): the list of waits between `tries` attempts: tries - 1 numbers, the first is `first`, each next one `factor` times the one before, none above cap. first is not above cap, factor is at least 1, tries at most 50. ValueError when tries < 1.
 call(fn, waits, retry_on, sleep): calls fn() and returns what it returns. When it raises one of the exception types in retry_on (a tuple), it sleeps the next number of waits (with the function sleep) and tries again; when the waits are used up, the last exception is raised. Any other exception is raised at once.
 """, '''
 def delays(first, factor, cap, tries):

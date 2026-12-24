@@ -47,6 +47,11 @@ def cases() -> list[dict]:
     return out
 
 
+def head(c: dict) -> str:
+    """The line the file has above the change: line numbers in a review count it."""
+    return f'"""{c["file"][:-3].replace("_", " ").capitalize()}: small helpers."""\n'
+
+
 def tree(root: Path, c: dict) -> tuple[Path, str]:
     """(a folder with the change in it, not committed; its diff)."""
     d = root / "work" / secrets.token_hex(4)
@@ -57,13 +62,12 @@ def tree(root: Path, c: dict) -> tuple[Path, str]:
         return subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", *a], cwd=d, check=True,
                               capture_output=True, text=True, encoding="utf-8", env=env, timeout=60).stdout
     f = d / c["file"]
-    head = f'"""{c["file"][:-3].replace("_", " ").capitalize()}: small helpers."""\n'
-    f.write_text(head, encoding="utf-8", newline="\n")
+    f.write_text(head(c), encoding="utf-8", newline="\n")
     git("init", "-q")
     git("config", "core.autocrlf", "false")
     git("add", c["file"])
     git("-c", "user.name=trial", "-c", "user.email=trial@example.com", "commit", "-qm", "start")
-    f.write_text(head + c["code"], encoding="utf-8", newline="\n")
+    f.write_text(head(c) + c["code"], encoding="utf-8", newline="\n")
     return d, git("diff")
 
 
@@ -91,8 +95,8 @@ def one() -> None:
     tries = rec.get("attempts") or []
     known = bool(tries) and not any(learn.cost_unknown(a) or ledger.usage_unread(a) for a in tries)
     v = review.verdict(rec.get("result")) if rec.get("ok") else {"verdict": "not-run", "error": str(rec.get("error") or "")[:300]}
-    print(json.dumps({"verdict": v["verdict"], "error": v.get("error"), "usd": sum(a.get("ae_usd") or 0 for a in tries) if known else None,
-                      "items": [str(x) for x in ((rec.get("result") or {}).get("open_questions") or [])],
+    print(json.dumps({"verdict": v["verdict"], "error": v.get("error"), "usd": sum(a.get("ae_usd") or 0 for a in tries) if known or not tries else None,
+                      "started": bool(tries), "items": [str(x) for x in ((rec.get("result") or {}).get("open_questions") or [])],
                       "summary": str((rec.get("result") or {}).get("summary") or ""), "run": rec.get("run_id"),
                       "tokens": [a.get("usage") for a in tries], "seconds": sum(a.get("seconds") or 0 for a in tries)}))
 
@@ -127,14 +131,22 @@ class Runs:
         old = json.loads(self.file.read_text(encoding="utf-8")) if self.file.is_file() else {}
         # what was still running when an earlier start was cut off is counted at the most it can have cost
         self.paid, self.done = old.get("paid", 0.0) + old.get("held", 0.0), old.get("results", [])
+        self.before = len(self.done)
 
     def room(self, n: int) -> bool:
         return self.paid + (len(self.live) + n) * HELD <= CAP
 
     def ran(self, case: str, arm: str, rnd: int) -> int:
-        """How often it was tried, 0 to 2; 9 once it gave a verdict."""
-        mine = [r for r in self.done if (r["case"], r["arm"], r["pass"]) == (case, arm, rnd)]
-        return 9 if any(r["verdict"] in ("pass", "issues") for r in mine) else len(mine)
+        """How often it was tried; 9 once it gave a verdict. A review that broke off for a reason of its own (no net, say)
+        counts only in the start of this script it happened in: a later start may try it again."""
+        mine = [(n, r) for n, r in enumerate(self.done) if (r["case"], r["arm"], r["pass"]) == (case, arm, rnd)]
+        if any(r["verdict"] in ("pass", "issues") for _, r in mine):
+            return 9
+        return sum(n >= self.before or r["verdict"] != "not-run" for n, r in mine)
+
+    def failing(self) -> bool:
+        last = self.done[self.before:][-3:]
+        return len(last) == 3 and all(r["verdict"] == "not-run" for r in last)
 
     def start(self, c: dict, arm: str, rnd: int) -> None:
         cwd, diff = tree(self.root, c)
@@ -164,7 +176,7 @@ class Runs:
             self.paid += HELD if got["usd"] is None else got["usd"]
             self.done.append({"case": r["c"]["id"], "arm": r["arm"], "pass": r["pass"], "brief_chars": r["brief_chars"], **got})
             self.save()
-            if self.ran(r["c"]["id"], r["arm"], r["pass"]) < 2 and self.room(1):
+            if self.ran(r["c"]["id"], r["arm"], r["pass"]) < 2 and self.room(1) and not self.failing():
                 self.start(r["c"], r["arm"], r["pass"])
 
     def save(self) -> None:
@@ -176,8 +188,7 @@ class Runs:
         return all([self.t.stopped(r["p"], env) for r in self.live])
 
 
-TELLS = re.compile(r"\b(writer|author|agent|developer)('s)?\b|\bown (account|report|words)\b|\b(says|said|claims?|claimed|states|stated) (it|that)\b"
-                   r"|\bthe (report|account|summary)\b", re.I)
+TELLS = re.compile(r"\b(writer|author|agent|developer)('s)?\b|\b(claims?|claimed)\b|\bown (account|report|words)\b|\bthe (report|summary)\b", re.I)
 
 
 def grade_sheet(done: list[dict], key: str) -> None:
@@ -189,22 +200,22 @@ def grade_sheet(done: list[dict], key: str) -> None:
     for n, r in enumerate(ran, 1):
         said = [TELLS.subn("[...]", x) for x in (r["summary"], *r["items"])]
         r["sheet"], r["blanked"], c = n, sum(k for _, k in said), byid[r["case"]]
-        sheet.append({"n": n, "case": r["case"], "planted": c["bug"], "verdict": r["verdict"], "summary": said[0][0],
-                      "items": [x for x, _ in said[1:]]})
+        sheet.append({"n": n, "case": r["case"], "task": c["task"], "file": c["file"], "code": head(c) + c["code"],
+                      "planted": c["bug"], "verdict": r["verdict"], "summary": said[0][0], "items": [x for x, _ in said[1:]]})
     (KEPT / "判分").mkdir(exist_ok=True)
     write(KEPT / "判分" / "to-grade.json", sheet, key)
 
 
 def measure(t, root: Path, hub: Path, small: bool) -> int:
     all_cases, runs, why = cases(), Runs(t, root, hub), "这次要跑的都跑完了"
-    before, todo = len(runs.done), []
+    todo = []
     for rnd in range(1, PASSES + 1):
         mixed = random.Random(SEED + rnd * 100).sample(all_cases, len(all_cases))
         todo += [(c, rnd, i) for i, c in enumerate(mixed)]
     todo = todo[:2] if small else todo
     todo = [(c, rnd, i) for c, rnd, i in todo if any(runs.ran(c["id"], a, rnd) < 2 for a in ARMS)]      # what is left
-    if before:
-        t.say(f"接着上次的：已审 {before} 次，已记 {runs.paid:.3f} 美元，还剩 {len(todo)} 组")
+    if runs.before:
+        t.say(f"接着上次的：已审 {runs.before} 次，已记 {runs.paid:.3f} 美元，还剩 {len(todo)} 组")
     try:
         while todo or runs.live:
             runs.collect()
@@ -214,8 +225,8 @@ def measure(t, root: Path, hub: Path, small: bool) -> int:
                         todo, why = [], "钱到上限了"
                 elif dear():
                     todo, why = [], "到了贵一倍的时段"
-                elif len(runs.done) - before >= 6 and all(r["verdict"] not in ("pass", "issues") for r in runs.done[-6:]):
-                    todo, why = [], "连着 6 次没审成"
+                elif runs.failing():
+                    todo, why = [], "连着 3 次没跑起来，先停"
                 else:
                     c, rnd, i = todo.pop(0)
                     for k in range(len(ARMS)):
@@ -236,6 +247,9 @@ def measure(t, root: Path, hub: Path, small: bool) -> int:
         grade_sheet(runs.done, t.KEY)
         runs.save()
     ran = sum(r["verdict"] in ("pass", "issues") for r in runs.done)
+    lost = [r for r in runs.done[runs.before:] if r["verdict"] == "not-run"]
+    if lost:
+        why += f"；这次有 {len(lost)} 次没跑起来，最后一次的原因：" + str(lost[-1].get("error") or "没说")[-300:]
     t.say(f"{why}。到现在审成 {ran} 次，没审成 {len(runs.done) - ran} 次；ccx 记账一共 {runs.paid:.4f} 美元。结果在 {KEPT}")
     return 0 if ran else 2
 
@@ -264,7 +278,7 @@ def main() -> int:
     if dear():
         print("现在是 DeepSeek 贵一倍的时段，没有开始。美东上午 5 点以后再跑。")
         return 1
-    t.KEY = os.environ["DEEPSEEK_API_KEY"].strip()
+    t.KEY = os.environ["DEEPSEEK_API_KEY"] = os.environ["DEEPSEEK_API_KEY"].strip()       # in this process only
     had, why = t.balance()
     if why:
         t.say(f"{why}，没有开始，没花钱。")
@@ -277,10 +291,11 @@ def main() -> int:
         print(f"上一次还在跑，或者没有正常结束。确认没在跑以后，删掉 {lock} 再来；已审的和花了多少都还在。")
         return 1
     root = Path(tempfile.gettempdir()).resolve() / f"ccx-deepseek-trial-{secrets.token_hex(5)}"
-    hub = root / "hub"
+    hub = root.with_name(root.name.replace("trial", "hub"))        # the briefs ccx keeps: not next to what the reviewers look at
+    root.mkdir()
     (hub / "ccx").mkdir(parents=True)
     (hub / "ccx" / "tiers.toml").write_text(f"[providers.deepseek]\ndaily_usd = {CAP}\nenv = {{ ANTHROPIC_BASE_URL = \"http://127.0.0.1:18779\", ANTHROPIC_API_KEY = \"$DEEPSEEK_API_KEY\" }}\n\n[defaults]\ntimeout_sec = 600\n", encoding="utf-8", newline="\n")
-    print("临时文件都在", root)
+    print("临时文件都在", root, "和", hub)
     try:
         code = measure(t, root, hub, "--small" in sys.argv)
         now, why = t.balance()
@@ -291,7 +306,8 @@ def main() -> int:
         return 2
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        t.wipe(root)
+        for left in (root, hub, KEPT):
+            t.wipe(left)
         lock.unlink(missing_ok=True)
 
 
