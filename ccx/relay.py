@@ -414,11 +414,13 @@ def _run_check(cwd: Path, out: dict, base=None) -> None:
     spec = out["check"]
     try:
         r = run_check(spec["cmd"], cwd, timeout=int(math.ceil(out["check_timeout_seconds"])), base=base)
-        timed_out = r["exit"] == -1 and str(r.get("tail", "")).startswith("timed out after")
+        timed_out = r["exit"] == -1 and "timed out after" in str(r.get("tail", "")).removeprefix(
+            f"{r.get('broken')}\n")[:15]
         verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
                   **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held",
-                                      "program_from_task_dir", "programs_passed_over")
+                                      "program_from_task_dir", "programs_passed_over", "env_withheld", "login_hint",
+                                      "own_files_changed", "own_files_longer")
                      if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"

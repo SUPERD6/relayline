@@ -221,7 +221,7 @@ ccx stop --all                      # 暂停这个 hub 的派活并停止正在�
 ccx stop --lift                     # 本人在终端确认解除，也可加 --yes
                                     # （验收或审查期间：不再启动后续步骤，这一步结束后收尾）
 ccx task status | resume <任务>     # 长任务：一条命令接着做中断的那一步（额度用完时自动换另一边）
-ccx handoff --by claude --to codex "做完了什么/定了什么/接下来做什么" [--next "任务5" ...]   # 换主导接力
+ccx handoff --by claude --to codex "做完了什么/定了什么/接下来做什么" [--next "任务5" ...]   # 换主导接力；字多用 --file 文件
 ccx lead                                     # 主会话每一轮要重读多少 token、花多少钱
 ccx lead --breakdown | --cache | --suggest   # 每轮重读的东西逐项拆开 / 缓存断在哪 / 主导自己该用哪档
 ccx sum -- python -m pytest -q               # 跑命令，只给主导看要紧的（测试只看失败），完整输出留在 .ccx/sum/
@@ -334,7 +334,7 @@ ccx say --to codex --now "消息"   # 发消息给正在运行的 Codex 桌面/�
                                   # say --now 进对话板、按对话板消息包装（当数据看；agent 写的受轮数上限约束）；
                                   # send 原样推送。Codex 桌面应用里 say --now 实验性（没验证）：推到桌面应用窗口用 send
 ccx say --to codex|claude|deepseek|all "消息"   # 对话板：本项目开着的会话下一轮就能看到
-ccx board [--thread T] / ccx reply <id> "消息"  # 看给我的新留言 / 回某一条（docs/board.zh.md）
+ccx board [--thread T] / ccx reply <id> "消息"  # 看给我的新留言 / 回某一条（docs/board.zh.md）；字多用 --file 文件，say 也行
 ccx peek codex|claude|deepseek        # 共享工作上下文：看另一家在本项目开着的会话最近在做什么
 ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（auto：只给可写任务）
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）

@@ -25,8 +25,9 @@ from pathlib import Path
 from . import hooktimeout, oslock, tailread
 from .config import Paths
 from .hooktimeout import say_skipped
+from .inplace import NotRewritten, read, rewrite, text_of
 from .logfile import (append_separator, collect_lines, loads_line, log_lines, open_append,  # noqa: F401
-                      read_log_text, write_log_text)    # moved (#1589); some still ask for them here
+                      read_log_text, replace, write_log_text)    # moved (#1589); some still ask for them here
 
 NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
 NOTES_END = "<!-- ccx:notes end -->"
@@ -137,9 +138,10 @@ def archived_entries(p: Paths) -> list[dict]:
 
 def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
     """Remove these note lines from the snapshot's notes section (in place, keeps hard links)."""
-    if not texts or not p.memory_index.exists():
+    was = read(p.memory_index) if texts else None
+    if was is None:
         return
-    text = p.memory_index.read_text(encoding="utf-8")
+    text = text_of(was)
     m = NOTES_BEGIN.search(text)
     end = text.find(NOTES_END, m.end()) if m else -1
     if end == -1:
@@ -149,10 +151,7 @@ def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
             if not (ln.startswith("- ") and ln[2:].strip() in texts)]
     new = text[:m.end()] + "".join(kept) + text[end:]
     if new != text:
-        with open(p.memory_index, "r+", encoding="utf-8", newline="") as fh:
-            fh.seek(0)
-            fh.write(new)
-            fh.truncate()
+        rewrite(p.memory_index, new.encode("utf-8"), was)
 
 
 def _placed(e) -> bool:
@@ -364,7 +363,7 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
             e["kind"] = parse_kind(kind)
         if source:
             e["source"] = source           # where the fact came from (a file, a command, a page)
-        fold_text = None
+        fold_text = not_replaced = None
         if supersedes:
             old = [x for x in es + archived_entries(p) if x["seq"] == supersedes]
             if not old:
@@ -374,13 +373,16 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
         with open_append(_journal(p)) as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
         if fold_text:
-            _drop_from_snapshot(p, {fold_text})    # after the journal write: a failed write must not lose the old line
+            try:                                   # after the journal write: a failed write must not lose the old line
+                _drop_from_snapshot(p, {fold_text})
+            except (NotRewritten, OSError) as x:   # the note is saved: an error here would make the caller save it twice
+                not_replaced = f"{x}. The new note is saved; the next `ccx mem compact` takes the old one out"
         # the writer has obviously "seen" its own entry
         c = load_cursors(p)
         if c.get(by, 0) == seq - 1:
             c[by] = seq
             _save_cursors(p, c)
-        return e
+        return {**e, "not_replaced": not_replaced} if not_replaced else e
 
 
 def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
@@ -717,7 +719,10 @@ def compact(p: Paths) -> dict:
         es, shown, left = _split_journal(p)
         if not es:
             return {"folded": 0, "seq": snapshot_seq(p)}
-        text = p.memory_index.read_text(encoding="utf-8")
+        was = read(p.memory_index)
+        if was is None:
+            raise FileNotFoundError(f"snapshot {p.memory_index} does not exist")
+        text = text_of(was)
         head, found, tail = _split_notes(text)
         blocks: dict[str, list[str]] = {}
         for topic, items in found.items():      # a heading or journal line from before the checks in `add`
@@ -739,15 +744,17 @@ def compact(p: Paths) -> dict:
         body = "\n".join(f"### {topic}\n" + "\n".join(f"- {t}" for t in items) for topic, items in blocks.items())
         section = f"<!-- ccx:notes begin seq={seq} -->\n{NOTES_TITLE}\n\n{body}\n{NOTES_END}"
         new = head.rstrip() + "\n\n" + section + ("\n" + tail.lstrip("\n") if tail.strip() else "\n")
-        with open(p.memory_index, "r+", encoding="utf-8", newline="") as f:   # in place: keeps hard links
-            f.seek(0)
-            f.write(new)
-            f.truncate()
+        rewrite(p.memory_index, new.encode("utf-8"), was)
         arch = p.memory / "journal.archive.jsonl"
         with open_append(arch) as f:
             for e in es:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        write_log_text(_journal(p), "".join(line + "\n" for line in left))
+        rest = _journal(p).with_name(f"{_journal(p).name}.{os.getpid()}.tmp")       # ccx's own file: replaced in one step
+        try:
+            write_log_text(rest, "".join(line + "\n" for line in left))
+            replace(rest, _journal(p))
+        finally:
+            rest.unlink(missing_ok=True)
         return {"folded": len(es), "seq": seq, "snapshot": str(p.memory_index),
                 "snapshot_bytes": len(new.encode("utf-8"))}
 

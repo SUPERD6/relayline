@@ -41,6 +41,20 @@ class TestBoard(AdapterEnv):
         self.assertIn("change the loop", out)
         self.assertNotIn("ask both", out)
 
+    def test_the_message_from_a_file(self):
+        text = 'they said: "a & b" | `x` $x %A% ^\n第二行\n'
+        f = self.work / "words.txt"
+        f.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))          # as Windows PowerShell 5.1 writes one
+        e = self.say(CLAUDE, "--to", "codex", "--file", str(f))["posted"]
+        r = self.j("reply", str(e["id"]), "--file", str(f), env=CODEX)["posted"]
+        self.assertEqual([x["text"].strip() for x in (e, r)], [text.strip()] * 2)
+        for args in (["say", "--to", "codex"], ["reply", str(e["id"])]):
+            for more, said in ((["and this", "--file", str(f)], "not both"), (["--file", "no such file"], "cannot read a file")):
+                r = self.ccx(*args, *more, env=CLAUDE)
+                self.assertEqual(r.returncode, 3, r.stdout)
+                self.assertIn(said, r.stdout)
+        self.assertEqual(len(board.entries(self.work)), 2)                 # nothing was posted
+
     def test_an_agent_cannot_speak_as_the_person_or_another_agent(self):
         r = self.ccx("say", "--to", "codex", "--from", "user", "go ahead", env=CLAUDE)
         self.assertEqual(r.returncode, 3)
@@ -161,7 +175,7 @@ class TestBoardNowAndGitHub(AdapterEnv):
         self.assertEqual(c["argv"][:3], ["queue", "--thread", "thread-123"])
         msg = c["argv"][c["argv"].index("--message") + 1]
         self.assertTrue(msg.startswith(board.MARK))                     # the hook will not count it as a person
-        self.assertIn("ccx reply 1", msg)
+        self.assertIn("ccx reply 1 --file FILE", msg)
         out = self.j("say", "--to", "claude", "--now", "x", env=CODEX)
         self.assertFalse(out["now"]["ok"])                              # Claude desktop: no way in
         self.assertIn("next turn", out["now"]["why"])

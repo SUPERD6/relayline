@@ -239,12 +239,27 @@ def _judge(x: dict, said: dict[str, str]) -> None:
     """A piece's state from its check (when it has one) or its own line."""
     if x.get("check"):
         x["ok"] = bool(x["check"]["passed"])
+        if x["check"].get("own_files_changed"):
+            x["state"] = "check_broken"
+            return
         x["state"] = "done" if x["ok"] else BASELINE_FAILED if only_baseline(x["check"]) else "check_failed"
         return
     st = said.get(x["id"])
     x["said"] = st or x.get("said")
     x["ok"] = st == "done"
     x["state"] = {"done": "done", "partial": "partial", "failed": "failed"}.get(st or "", "unconfirmed")
+
+
+def _own_files(pieces: list[dict]) -> bool:
+    """A check changed ccx's own files: start nothing more under what it left there, a person looks first. Another
+    check would find them as they are by then, and pass."""
+    return any((x.get("check") or {}).get("own_files_changed") for x in pieces)
+
+
+def _check(checks: Checks, cmd: str, pieces: list[dict]) -> dict:
+    """The command's result for a piece. One that does not count holds for every piece with that command: once more, it
+    would find ccx's files as they are by then, and pass."""
+    return next((x["check"] for x in pieces if x["check_cmd"] == cmd and _own_files([x])), None) or checks(cmd)
 
 
 def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
@@ -277,7 +292,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     for r, t, pid in zip(reqs, tasks, ids):
         x = {"id": pid, "paths": sorted(_files(t)) or None, "check_cmd": r.check}
         if r.check and not rec.get("git_held"):
-            x["check"] = checks(r.check)
+            x["check"] = _check(checks, r.check, pieces)
         _judge(x, said)
         pieces.append(x)
     # how the group ends when no piece can be judged done on its own: the run's own verdict holds for every piece
@@ -288,7 +303,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     if rec.get("result") is None and not stop_kind and not held:
         stop_kind = kind or "error"                      # it ended without a result: nothing was reported done
     fix_id, fix_runs = None, []
-    todo = [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
+    todo = [] if _own_files(pieces) else [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
     told = {x["id"]: plan_check.shown(r) for x, r in zip(pieces, reqs)}      # a plan's check in words (plan_check)
     if todo and not (stop_kind or held) and rec.get("session_id"):
         lines = []
@@ -323,7 +338,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["fixed_in"] = fix_id
             if x.get("check_cmd"):
                 if not (git_held or rec.get("git_held")):
-                    x["check"] = checks(x["check_cmd"])
+                    x["check"] = _check(checks, x["check_cmd"], pieces)
                 _judge(x, {})
             else:
                 # its line in the follow-up, else what it said before (a failed / partial stays that)
@@ -331,7 +346,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                     x["id"])) else {})
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
-        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held")
+        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()])
                 or x["state"] in ("unconfirmed", BASELINE_FAILED)):
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
@@ -347,7 +362,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         # later runs changed the same folder: a check that passed before is run again, the last result counts
         for n, x in enumerate(pieces):
             if n not in spun and x.get("check_cmd") and x["ok"] and not (git_held or rec.get("git_held")):
-                x["check"] = checks(x["check_cmd"])
+                x["check"] = _check(checks, x["check_cmd"], pieces)
                 _judge(x, {})
     if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
         gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
@@ -382,7 +397,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
             d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds",
-                                        "git_config_changed", "git_held") if k in rec})
+                                        "git_config_changed", "git_held", "own_files_longer") if k in rec})
             ledger.write_record(p.runs / rid, d)
         except Exception:  # noqa: BLE001 — bookkeeping; the results below still say everything
             pass
@@ -449,6 +464,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 out["kind"] = "unconfirmed"
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
                                f"the diff (`ccx show {rec['run_id']} --full`)")
+            elif _own_files([x]):
+                out["kind"], out["hint"] = x["state"], x["check"]["broken"]
             else:
                 out["kind"] = x["state"]
                 out["hint"] = f"not done after the merged run and its follow-up; see `ccx show {rec['run_id']} --full`"

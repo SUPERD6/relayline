@@ -145,9 +145,10 @@ def _expire_days(key: str, val: int) -> None:
 # docs/advanced.md and .zh.md, and a row of example values in CASES of tests/test_config_set_values_919.py (that test
 # fails without it).
 SETTINGS = {
-    "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents (default true); "
+    "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents, and every AI login "
+                                  "from acceptance commands (default true); "
                                   "false = inherit them as before"),
-    "security.env_pass": (_var_names, "variable names sub-agents get although that list would withhold them, "
+    "security.env_pass": (_var_names, "variable names sub-agents and acceptance commands get although that list would withhold them, "
                                       "separated by ';' (replaces the whole list; a provider run never gets a Claude "
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
@@ -216,6 +217,9 @@ SETTINGS = {
                                     "behavior", choices=("auto", "self_first")),
     "relay.enabled": (_bool, "true | false: experimental quota capture and explicit continuation (default false)"),
     "routing.require_ready": (_bool, "true | false: prefer installed CLIs with local login evidence (default true)"),
+    "routing.auto_paid": (_bool, "true | false: `--to auto` may also pick an agent that costs money per token, when its key "
+                                 "is set (default false: such an agent works only when you name it, or as a "
+                                 "reviewer you wrote in [review])"),
     "routing.small_self_run": (_bool, "true | false: experimental small-task run refusal for leads; --force bypasses (default false)"),
     "routing.strict_escalate": (_bool, "true | false: experimental cheapest-rung guard for unchecked writes or strict interfaces (default false)"),
     "routing.find_models": (_bool, "true | false: experimental: once a day, at session start, ask each tool's own program "

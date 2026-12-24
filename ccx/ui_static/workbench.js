@@ -651,6 +651,8 @@
       if (r.check.cmd) b.append(line(t("检查命令","Command"),r.check.cmd,true));
       if (r.check.exit!=null) b.append(line(t("退出码","Exit code"),r.check.exit));
       if (r.check.weak) b.append(line(t("检查提醒","Check note"),r.check.weak));
+      if (r.check.broken) b.append(line(t("检查提醒","Check note"),r.check.broken));
+      if (r.check.login_hint) b.append(line(t("检查提醒","Check note"),r.check.login_hint));
       if (r.check.tail) b.append(dom("pre","",r.check.tail));
     }
     if (r.reviewer) b.append(line(t("复核人","Reviewer"),r.reviewer));

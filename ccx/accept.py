@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, check_programs, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
+from . import autonomy, check_programs, gitconfig, landing, ledger, own_files, plan_check, queue as wq, unfinished
 from .assessment import assess
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
@@ -35,7 +35,7 @@ FAILED_WHY = {
     "review_failed": "its review failed: fix it (`ccx resume <run>`) and run it again",
     "review_issues": "its review found issues: fix them (`ccx resume <run>`) and run it again",
     "check_failed": "its check failed",
-    "check_broken": "its check tested nothing (fix the check)",
+    "check_broken": "its check tested nothing or does not count (`ccx show <run>` says why)",
 }
 
 
@@ -127,7 +127,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     v = now.get("verdict") or {}
     if v.get("ok") is False and not v.get("soft"):
         return (f"you rejected this run (`ccx verify {now['run_id']} --ok 0`): send it back "
-                f"(`ccx resume {now['run_id']} \"...\"`) or verify it ok first")
+                f"(`ccx resume {now['run_id']} --brief-file FILE`) or verify it ok first")
     if now.get("state") == "running":
         return "its run is still running"
     if review_running(p, now["run_id"]):
@@ -749,6 +749,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 if chk.get("git_held"):              # #1656
                     halt = f"stopped: {gitconfig.said_held(chk['git_held'])}"
+                if chk.get("own_files_changed"):
+                    halt = f"{halt}; {chk['broken']}" if halt else f"stopped: {chk['broken']}"
                 not_landed.add(i)
                 continue
             skipped = []
@@ -778,6 +780,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if kept:
             halt = halt or (f"stopped: {i}, whose earlier accept was cut off, is not settled: look at what it says "
                             "before accepting the rest")
+        if (own := (row.get("check") or {}).get("own_files_changed")) and not halt:
+            halt = f"stopped: {own_files.said(own)}"
         if row.get("merged"):
             tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
@@ -1322,7 +1326,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         said, mine = gitconfig.said_held(chk["git_held"]), new or again
         what = "the joint check changed git's settings" if chk.get("git_config_changed") else (
             "git was held while the joint check ran")
-        brief = {"cmd": cmd, "exit": chk["exit"], "git_held": chk["git_held"]}
+        if chk.get("own_files_changed"):             # said here: the next check starts from the files as they are now
+            said += f"; {own_files.said(chk['own_files_changed'], '')}"
+        brief = {"cmd": cmd, "exit": chk["exit"], "git_held": chk["git_held"], **own_files.kept(chk)}
         ledger.append_event(p, {**event, "result": "rollback_failed", "head": at if mine else None, "check": brief,
                                 "rollback_error": "git is held"})
         return {**row, "key": "rollback_failed", "head": at, "prev": tip, "check": brief, "keep_record": True,
@@ -1335,7 +1341,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                     else " (看过放行后再验收一次：会重新检查)")}
     if chk:
         moved = _moved(root, target, ref, at)
-    why = "the joint check failed on the merged tree" if chk and not chk["passed"] else None
+    why = None if not chk or chk["passed"] else (
+        f"the joint check does not count: {chk['broken']}" if chk.get("own_files_changed") else
+        "the joint check failed on the merged tree")
     if not moved and not why:
         note = f"ccx q accept: merged {branch} into {target} at {at[:12]}"
         if chk:
@@ -1369,7 +1377,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             if kept:
                 row["warning"] += (f"; still with this merge in it, made on top of it: {_few(kept)} "
                                    "(这些分支是在合并之后建的，里面还有这一块)")
-        brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:]} if chk else None
+        brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:], **own_files.kept(chk),
+                 **({"login_hint": chk["login_hint"]} if chk.get("login_hint") else {})} if chk else None
         # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
         # whose tail keeps only how many
         logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})} if chk else None
@@ -1403,7 +1412,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                        f"{f'still in {target}' if still else f'not cleanly out of {target}'}, not accepted"}
     head = at
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"],
-             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over") if k in chk}} if chk else None
+             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint") if k in chk},
+             **own_files.kept(chk)} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)
     if run_id:
