@@ -183,6 +183,8 @@ def through(a, argv: list[str], run) -> int:
                              ensure_ascii=False, indent=2))
             return 2
         personcheck.passed(argv, row["folder"], answer == "ok")
+    who = _who() if tell and not again else "user"
+    begun = _note(p, row, who, None) if who != "user" and p else ""         # now: it may be stopped by force
     code = None
     try:
         code = run(a)
@@ -190,11 +192,13 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and not again and (who := _who()) != "user":
+        if who != "user":
+            begun = begun and _ended(p, begun, code == 0)
+            now = p
             with contextlib.suppress(OSError, ValueError):
-                p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
-            if p:
-                _note(p, row, who, code == 0)
+                now = paths()                               # another hub now, after `ccx init --hub`: starts read that one
+            if now and not (begun and now.state == p.state):
+                _note(now, row, who, code == 0)
     return code
 
 
@@ -303,18 +307,31 @@ def waiting(p) -> tuple[list[dict], int]:
     return out, bad
 
 
-def _note(p, row: dict, who: str, ok: bool) -> None:
-    with contextlib.suppress(OSError):
+def _note(p, row: dict, who: str, ok: bool | None) -> str:
+    """Its id for `_ended`, "" when it could not be written. `ok` None: it is about to be done."""
+    note = os.urandom(8).hex()
+    return note if _add(p, {"at": time.time(), "what": row["what"], "who": who, "ok": ok, "line": row["short"], "id": note}) else ""
+
+
+def _ended(p, note: str, ok: bool) -> bool:
+    return _add(p, {"ended": note, "ok": ok})
+
+
+def _add(p, row: dict) -> bool:
+    try:
         f = p.state / FOLDER / "done.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)
         with f.open("a", encoding="utf-8", newline="") as out:
-            out.write(json.dumps({"at": time.time(), "what": row["what"], "who": who, "ok": ok, "line": row["short"]}) + "\n")
+            out.write(json.dumps(row) + "\n")
+        return True
+    except OSError:
+        return False
 
 
 def to_tell(p) -> list[dict]:
     """What leading AIs did in the person's place that no session's start has told yet (`told`), oldest first. This goes into
     a prompt: nothing but plain words of a command line and a tool's name. `ok` False: it ended with an error, and may have
-    done a part (`ccx q accept` of two pieces, one of them refused)."""
+    done a part (`ccx q accept` of two pieces, one of them refused). None: it had not ended, or was stopped by force."""
     try:
         lines = (p.state / FOLDER / "done.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
     except (OSError, ValueError):
@@ -323,14 +340,17 @@ def to_tell(p) -> list[dict]:
         since = _then(json.loads((p.state / FOLDER / "told").read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError, RecursionError):
         since = 0.0
-    out = []
-    for x in lines[-MOST:]:
+    out, ended = [], {}
+    for x in reversed(lines[-2 * MOST:]):                   # how one ended is a line of its own, after it
         with contextlib.suppress(ValueError, KeyError, TypeError, RecursionError):
             row = json.loads(x)
-            if _then(row["at"]) > since and re.fullmatch(r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
+            if "ended" in row:
+                ended[row["ended"]] = row["ok"] is True
+            elif _then(row["at"]) > since and re.fullmatch(r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
                 who = row["who"] if re.fullmatch(r"[A-Za-z0-9_-]{1,30}", row["who"]) else "an AI"
-                out.append({"at": row["at"], "line": row["line"], "who": who, "ok": row["ok"] is True})
-    return out
+                out.append({"at": row["at"], "line": row["line"], "who": who, "ok": ended.get(
+                    row.get("id")) if row["ok"] is None else row["ok"] is True})
+    return out[:MOST][::-1]
 
 
 def told(p, rows: list[dict]) -> None:

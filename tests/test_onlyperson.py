@@ -251,6 +251,35 @@ def test_the_detached_half_of_a_batch_is_not_held_back_or_told_again(repo, monke
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
 
 
+def test_what_is_stopped_by_force_is_told_as_well(repo, monkeypatch, capsys):
+    """And what goes on while another session starts is told then, once."""
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    monkeypatch.setattr(nested, "inside_job", lambda *a, **k: None)
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    argv = ["q", "run", "--max-usd", "50"]
+    code = ("import os; from ccx import cli, nested, onlyperson; nested.inside_job = lambda *a, **k: None; "
+            f"onlyperson.through(cli.parse({argv}), {argv}, lambda a: os._exit(9))")
+    env = {**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])}
+    assert subprocess.run([sys.executable, "-c", code], cwd=repo, env=env, timeout=60).returncode == 9
+    assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [("ccx q run --max-usd 50", None)]
+    assert "`ccx q run --max-usd 50` (claude; it has not ended yet, or was stopped by force)" in start(capsys)
+    assert onlyperson.to_tell(paths()) == []
+
+    def meanwhile(a):
+        rows = onlyperson.to_tell(paths())
+        assert [x["ok"] for x in rows] == [None]
+        if told:
+            onlyperson.told(paths(), rows)
+        return code
+    for told, code in ((True, 0), (True, 1), (False, 0), (False, 1)):
+        assert onlyperson.through(cli.parse(argv), argv, meanwhile) == code
+        rows = onlyperson.to_tell(paths())
+        assert [x["ok"] for x in rows] == ([] if told else [code == 0])
+        if rows:
+            onlyperson.told(paths(), rows)
+
+
 @pytest.mark.parametrize("word", ["1", "0" * 32])
 def test_a_raised_cap_is_told_whatever_the_environment_says(repo, monkeypatch, word):
     argv = ["q", "run", "--max-usd", "50"]
@@ -348,7 +377,7 @@ def test_a_switch_to_another_hub_is_told_where_the_next_start_looks(repo, monkey
     old, new = paths(), tmp_path / "hub2"
     monkeypatch.setattr("ccx.commands.install.cmd_init", lambda a: monkeypatch.setenv("CCX_HUB", str(new)) or 0)
     assert ask(capsys, "init", "--hub", str(new), "--force")[0] == 0
-    assert paths().hub != old.hub and len(onlyperson.to_tell(paths())) == 1 and onlyperson.to_tell(old) == []
+    assert paths().hub != old.hub and len(onlyperson.to_tell(paths())) == len(onlyperson.to_tell(old)) == 1
 
 
 def test_a_config_that_cannot_be_read_does_not_stop_the_command_that_repairs_it(repo, monkeypatch):
