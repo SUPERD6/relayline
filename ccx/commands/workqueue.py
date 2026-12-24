@@ -789,6 +789,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
             note["max_usd"] = max_usd
+        again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
+        if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
+            note["again_of"] = again
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
         batch = (got or {}).get("batch")
@@ -815,8 +818,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                  + spec["brief"]
                  + ("" if resume else handdown.before(p, wq.load(root), it, root))      # its session has it
                  + decisions.answers(questions))
-        if not resume and it.get("run"):
-            kw["route"] = {**(kw.get("route") or {}), "again_of": it["run"]}       # begun anew, the same work: review_task.first_commit
+        if not resume and again:
+            kw["route"] = {**(kw.get("route") or {}), "again_of": again}           # the same work: review_task.first_commit
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         if got is not None:

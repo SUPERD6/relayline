@@ -108,11 +108,21 @@ def begin(p, a, held) -> dict | None:
 
 
 def _began(p, session: str, cwd: Path) -> str | None:
-    """The last commit before the work began that ccx's newest run in this conversation was part of; also for a run that
-    only reads: one that may write can go on from it."""
+    """The last commit before the work began that is taken over, which is what ccx's newest run in this conversation was
+    part of; also for one that only reads: one that may write can go on from it. A run that changed nothing here does not
+    say where that was: then the one before it, as what is there may be that one's."""
+    from .. import ledger
     top = folderhold.tree(cwd)[0]
-    for r in reversed(_chain(p, session)):
-        if _same_tree(r.get("cwd"), _snapshot(p, r), top) and (commit := first_commit(p, r)):
+
+    def whole(r: dict) -> dict:
+        try:
+            return ledger.load_run(p, r["run_id"])
+        except (OSError, ValueError, RecursionError):
+            return r
+    own = sorted(_runs_with(p, session), key=lambda r: str(r["run_id"]), reverse=True)
+    for r in own or _chain(p, session):                   # none: the conversation was the person's, and a run of ccx's went on with it
+        r = whole(r)
+        if isinstance(r, dict) and _same_tree(r.get("cwd"), _snapshot(p, r), top) and (commit := first_commit(p, r)[0]):
             return commit
     return None
 

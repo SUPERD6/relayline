@@ -136,40 +136,48 @@ def task_quote(quote, task: str | tuple[str, ...]) -> bool:
     return bool(normalized) and any(normalized in normalized_quote(text) for text in sources)
 
 
-def first_commit(p: Paths, record: dict, snap: dict | None = None) -> str:
-    """The last commit before the work `record`'s run is part of began ("HEAD": there was none yet; "": not known). Back
-    through what it goes on from: a resume, a hand-over, a queue piece begun again (`again_of`), a merged run it was spun off
-    from, a conversation of ccx's it took over (`began`). A new task in an old session is work of its own.
+def first_commit(p: Paths, record: dict, snap: dict | None = None) -> tuple[str, str]:
+    """The last commit before the work `record`'s run is part of began ("HEAD": there was none yet; "": not known), and
+    the run whose record cannot be read, when the work may have begun before that commit. Back through what it goes on
+    from: a resume, a hand-over, work begun again (`again_of`), a merged run it was spun off from, a pipeline or a
+    conversation of ccx's (`began`). A new task in an old session is work of its own.
     `snap`: its undo snapshot, when not written yet."""
-    commit, seen = "", set()
-    while record and record.get("run_id") not in seen:
-        seen.add(record.get("run_id"))
+    commit, seen, rid = "", set(), str(record.get("run_id"))
+    while rid not in seen:
+        seen.add(rid)
         try:
-            own = snap or json.loads((p.runs / str(record["run_id"]) / "undo.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError, KeyError):              # it could only read, or ended before it had one
+            own = snap or json.loads((p.runs / rid / "undo.json").read_text(encoding="utf-8"))
+            if not isinstance(own, dict):
+                return commit, rid
+        except FileNotFoundError:                            # it could only read, or ended before it had one
             own = {}
+        except (OSError, ValueError, RecursionError):
+            return commit, rid
+        commit, snap = str(own.get("rules_commit") or own.get("head") or commit), None
         if own.get("rules_commit"):
-            return str(own["rules_commit"])
-        commit, snap = str(own.get("head") or commit), None
-        route = record.get("route") if isinstance(record.get("route"), dict) else {}
+            return commit, str(own.get("rules_unsure") or "")
+        route, line = (x if isinstance(x, dict) else {} for x in (record.get("route"), record.get("pipeline")))
         on = route.get("carried_on")
-        if isinstance(on, dict) and on.get("began"):
-            return str(on["began"])
+        if began := line.get("began") or isinstance(on, dict) and on.get("began"):
+            return str(began), ""
         before = route.get("again_of") or (None if record.get("continued") else record.get("resumed_from") or record.get("merge_of"))
+        if not before:
+            break
+        rid = str(before)
         try:
-            record = ledger.load_run(p, str(before)) if before else {}
-        except (OSError, ValueError):
-            return commit
-    return commit
+            record = ledger.load_run(p, rid)
+        except (OSError, ValueError, RecursionError):
+            return commit, rid
+        if not isinstance(record, dict):
+            return commit, rid
+    return commit, ""
 
 
 def rules_from(p: Paths, snap: dict, record: dict) -> dict:
     """`snap` as undo.json gets it: with the commit whose REVIEW.md counts, when that is not the one before this run."""
-    try:
-        commit = first_commit(p, record, snap)
-    except (AttributeError, TypeError, ValueError):          # a damaged record never fails the run
-        return snap
-    return {**snap, "rules_commit": commit} if commit and commit != snap.get("head") else snap
+    commit, unread = first_commit(p, record, snap)
+    return {**snap, **({"rules_commit": commit} if commit != snap.get("head") else {}),
+            **({"rules_unsure": unread} if unread else {})}
 
 
 def _rules_commit(snap: dict | None) -> str:
@@ -178,23 +186,23 @@ def _rules_commit(snap: dict | None) -> str:
 
 def rules_edited(cwd: Path, snap: dict | None) -> str:
     """What to say when REVIEW.md in the folder is not the one a review goes by, whoever edited it; "" when it is."""
-    from . import holds
-    from .check_baseline import show_file, top_folder
-    commit = _rules_commit(snap)
+    from . import folderhold, holds
+    from .check_baseline import show_file
+    commit, there, held = _rules_commit(snap), False, None
     if not commit:
         return ""
     try:
-        if holds.held(cwd, "git"):                           # #1656
+        now = folderhold.tree(cwd)[0] / RULES_FILE
+        there = RULES_FILE in os.listdir(now.parent)         # not `exists`: Windows and macOS would take a review.md for it
+        if held := holds.held(cwd, "git"):                   # #1656
             raise OSError("git is held here")
-        top = top_folder(cwd)
-        text, now = None if commit == "HEAD" else show_file(cwd, commit, RULES_FILE), top / RULES_FILE
-        if RULES_FILE not in os.listdir(top):                # not `exists`: Windows and macOS would take a review.md for it
-            same = text is None
-        else:                                                # line ends are git's to change
-            same = (text is not None and not now.is_symlink() and now.is_file()
-                    and now.read_text(encoding="utf-8", errors="replace").split() == text.split())
+        text = None if commit == "HEAD" else show_file(cwd, commit, RULES_FILE)
+        if (there or text is not None) and (unread := (snap or {}).get("rules_unsure")):
+            raise OSError(f"this work goes on from run {unread}, whose record cannot be read")
+        same = (text is None if not there else text is not None and not now.is_symlink() and now.is_file()
+                and now.read_text(encoding="utf-8", errors="replace").split() == text.split())      # line ends are git's to change
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        return f"whether {RULES_FILE} was changed is not known: {' '.join(str(e).split())[:120]}"
+        return "" if held and not there else f"whether {RULES_FILE} was changed is not known: {' '.join(str(e).split())[:160]}"
     return "" if same else (f"{RULES_FILE} is not as in the last commit before this work began; no reviewer goes by it as it "
                             "is now")
 
@@ -213,7 +221,8 @@ def project_rules(cwd: Path, snap: dict | None) -> str:
     commit = _rules_commit(snap)
     if not commit:                                           # no snapshot
         return ""
-    edited = RULES_EDITED if rules_edited(cwd, snap).startswith(RULES_FILE) else ""
+    said = rules_edited(cwd, snap)
+    edited = RULES_EDITED if said.startswith(RULES_FILE) else f"\nSay in a [note]: {said}.\n" if said else ""
     try:
         text = None if commit == "HEAD" else show_file(cwd, commit, RULES_FILE)      # HEAD: no commit yet
     except (OSError, ValueError, subprocess.SubprocessError) as e:

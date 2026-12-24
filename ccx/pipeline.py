@@ -896,7 +896,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             (folder / f"{slug}.brief.md").write_text(brief, encoding="utf-8")
         req = dict(to=s.agent, model=s.model, effort=s.effort, tier=s.tier, mode=s.mode, brief=brief, cwd=cwd,
                    caller=lead, pinned=True, fallback=False, escalate=False, review="off",
-                   allow_subagents=False, label=label, pipeline={"id": wid, "stage": name}, user_task=task, **kw)
+                   allow_subagents=False, label=label, user_task=task,
+                   pipeline={"id": wid, "stage": name, **({"began": rs["rules_commit"]} if rs.get("rules_commit") else {})}, **kw)
         if prior:
             req["resume_run"] = prior                       # the same run's session, model and effort go on
         req["caps_given"] = ("max_usd",)                    # none is the pipeline's to say, too, not a stage's to look up
@@ -1479,8 +1480,9 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
     out["summary"] = f"{out['headline']} preset={out['preset']} check={'given' if check else 'none'} cost={out['cost']}"
     if out.get("look_at"):            # #1265: files nobody can tell apart as a stage's or the person's
         out["summary"] += f"; look at the files in look_at ({len(out['look_at'])} stage(s))"
+    out.pop("review_rules", None)
     if said := rules_edited(Path(out["cwd"]), {"head": rs.get("rules_commit")}):     # by any stage, the docs one too
-        out["look_at"] = [x for x in out.get("look_at") or [] if x != said] + [said]
+        out["review_rules"] = said
     if not check:
         out["unverified"] = "no executed check: nothing ran to verify the work"
     changed = [s for s in out["stages"] if s.get("files_changed")]
@@ -1559,7 +1561,7 @@ def receipt_lines(out: dict) -> list[str]:
     for s in out["stages"]:
         if s.get("undo_note"):
             tail.append(f"{s['stage']} {s['run_id']}: {s['undo_note']}")
-    tail += [f"look at: {x}" for x in out.get("look_at") or []]
+    tail += [f"look at: {x}" for x in [*(out.get("look_at") or []), out.get("review_rules")] if x]
     tail += (out.get("for_the_person") or "").splitlines()
     if out.get("resume"):
         tail.append(f"go on: {out['resume']}")
