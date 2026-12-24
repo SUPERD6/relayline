@@ -1,0 +1,205 @@
+"""When Windows Hello is asked and what its answer means (ccx/personcheck.py, called by ccx/onlyperson.py and the dashboard).
+A fake powershell answers (tests/fakes/fake_powershell.py); no case shows a real prompt."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from ccx import cli, grants, hello, onlyperson, personcheck, queue, ui_grants
+from ccx.config import load_config, paths
+
+FAKE = Path(__file__).resolve().parent / "fakes" / "fake_powershell.py"
+
+
+@pytest.fixture(autouse=True)
+def ps(tmp_path, monkeypatch):
+    """Windows 11 with the fake powershell."""
+    log = tmp_path / "ps.log"
+    monkeypatch.setenv("FAKE_PS_LOG", str(log))
+    monkeypatch.setattr(personcheck, "_seen", {})
+    monkeypatch.setattr(personcheck, "_too_old", lambda *a: "")
+    real = hello.run_script
+    monkeypatch.setattr(hello, "run_script", lambda mode, message, argv=None, timeout=60.0: real(
+        mode, message, argv=[sys.executable, str(FAKE)], timeout=timeout))
+
+    def calls():
+        return [json.loads(x)["request"] for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    return calls
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    root = tmp_path / "my example"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    return root.resolve()
+
+
+def switch(value="true"):
+    f = paths().user_tiers
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(f"[security]\nhello_verifier = {value}\n", encoding="utf-8")
+
+
+def typed(capsys, *argv):
+    capsys.readouterr()
+    code = cli.main(list(argv))
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_off_as_shipped_and_then_nothing_is_asked(project, ps, capsys):
+    assert load_config(paths())["security"]["hello_verifier"] is False
+    assert personcheck.check("cap", "ccx q budget 5", str(project)) == ("off", "")
+    assert personcheck.status() == {"available": False, "why": "off"} and personcheck.verifier() is None
+    assert typed(capsys, "config", "set", "run.max_usd", "5")[0] == 0
+    assert ps() == []
+
+
+@pytest.mark.parametrize("word, answer", [
+    ("Verified", "ok"), ("Canceled", "no"), ("RetriesExhausted", "no"), ("DeviceNotPresent", "unavailable"),
+    ("NotConfiguredForUser", "unavailable"), ("DisabledByPolicy", "unavailable"), ("DeviceBusy", "unavailable"),
+    ("verified", "unavailable"), ("", "unavailable")])
+def test_only_verified_goes_on(project, ps, monkeypatch, capsys, word, answer):
+    switch()
+    monkeypatch.setenv("FAKE_PS_ANSWER", word)
+    ran = []
+    argv = ["config", "set", "run.max_usd", "5"]
+    code = onlyperson.through(cli.parse(argv), argv, lambda a: ran.append(1) or 0)
+    assert personcheck.check("cap", "x", "y")[0] == answer
+    assert (code, ran) == ((0, [1]) if answer == "ok" else (2, []))
+    if answer != "ok":
+        out = json.loads(capsys.readouterr().out)
+        assert out["ok"] is False and out["refused"] == "person check" and out["answer"] == answer
+        assert "nothing was done" in out["why"] and str(paths().user_tiers) in out["next"]
+
+
+@pytest.mark.parametrize("how", ["exit1", "garbage", "wrong_nonce", "extra_line"])
+def test_an_odd_reply_is_no_yes(ps, monkeypatch, how):
+    switch()
+    monkeypatch.setenv("FAKE_PS_HOW", how)
+    assert personcheck.check("merge", "x", "y")[0] == "unavailable"
+
+
+def test_a_machine_that_cannot_ask_refuses(project, ps, monkeypatch, capsys):
+    switch()
+    monkeypatch.setattr(personcheck, "_too_old", lambda *a: "not_windows")
+    before = load_config(paths())["run"]["max_usd"]
+    code, out = typed(capsys, "config", "set", "run.max_usd", "5")
+    assert code == 2 and out["answer"] == "unavailable" and "not_windows" in out["why"]
+    assert load_config(paths())["run"]["max_usd"] == before and ps() == []
+
+
+@pytest.mark.parametrize("text", ['[security]\nhello_verifier = "true"\n', "[security]\nhello_verifier = 1\n",
+                                  "[security]\nhello_verifier = true\n[broken\n"])
+def test_a_switch_nobody_can_read_is_not_off(ps, text):
+    switch()
+    paths().user_tiers.write_text(text, encoding="utf-8")
+    assert personcheck.check("cap", "x", "y")[0] == "unavailable"
+    assert personcheck.status() == {"available": False, "why": "setting"} and ps() == []
+
+
+def test_settings_that_do_not_name_it_and_cannot_be_read_are_off(ps):
+    switch()
+    paths().user_tiers.write_text("[broken\n", encoding="utf-8")
+    assert personcheck.check("settings", "ccx init --force", "y") == ("off", "")
+
+
+def test_the_window_says_what_and_where(project, ps, capsys):
+    switch()
+    assert typed(capsys, "config", "set", "run.max_usd", "5")[0] == 0
+    (asked,) = ps()
+    assert asked["mode"] == "verify"
+    for x in ("改能花多少", "change what may be spent", "ccx config set run.max_usd 5", project.name):
+        assert x in asked["message"]
+
+
+def test_the_longest_and_oddest_line_fits_the_window(ps):
+    assert set(personcheck.SAYS) == set(onlyperson.WORDS)
+    switch()
+    for what in personcheck.SAYS:
+        assert personcheck.check(what, "ccx " + "x\u202e\n" * 900, "D:/" + "很长" * 400 + "/last")[0] == "ok"
+    assert all(len(x["message"]) <= hello.MAX_SUMMARY and x["message"].endswith("/last") for x in ps())
+
+
+def test_a_line_the_window_cannot_show_is_refused(ps):
+    switch()
+    assert personcheck.check("merge", "ccx q accept a\u200bb", "y") == ("unavailable", "error:summary") and ps() == []
+
+
+def test_everyday_commands_do_not_ask(project, ps, capsys):
+    """What a leading AI does all day, the first limit of a queue, a lower one, and a setting that lets nothing through."""
+    switch()
+    queue.add(project, "one", "do it")
+    for line in ("q budget 5", "q budget 4", "config set ui.lang zh", "q ls"):
+        assert cli.main(line.split()) == 0, line
+    assert ps() == []
+    assert typed(capsys, "q", "budget", "50")[0] == 0 and len(ps()) == 1
+
+
+def test_a_sub_agent_is_refused_before_anything_is_shown(project, ps, monkeypatch, capsys):
+    switch()
+    monkeypatch.setenv("CCX_DEPTH", "1")
+    code, out = typed(capsys, "config", "set", "run.max_usd", "5")
+    assert code == 2 and out["refused"] == "only the person" and ps() == []
+
+
+def test_a_no_keeps_what_waits_for_the_person(project, ps, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_DEPTH", "1")
+    typed(capsys, "config", "set", "run.max_usd", "5")
+    monkeypatch.delenv("CCX_DEPTH")
+    switch()
+    monkeypatch.setenv("FAKE_PS_ANSWER", "Canceled")
+    typed(capsys, "config", "set", "run.max_usd", "5")
+    assert len(onlyperson.waiting(paths())[0]) == 1
+    monkeypatch.setenv("FAKE_PS_ANSWER", "Verified")
+    typed(capsys, "config", "set", "run.max_usd", "5")
+    assert onlyperson.waiting(paths())[0] == []
+
+
+# ---- the dashboard ----
+
+def test_the_page_asks_windows_once_for_many_clicks(ps, monkeypatch):
+    switch()
+    monkeypatch.setenv("FAKE_PS_ANSWER", "Available")
+    assert [personcheck.status() for _ in range(3)] == [{"available": True, "why": None}] * 3
+    assert isinstance(personcheck.verifier(), hello.HelloVerifier)
+    assert [x["mode"] for x in ps()] == ["check"]
+    monkeypatch.setattr(personcheck, "FRESH_S", 0)
+    monkeypatch.setenv("FAKE_PS_ANSWER", "DeviceNotPresent")
+    assert personcheck.status() == {"available": False, "why": "DeviceNotPresent"} and personcheck.verifier() is None
+    switch("false")
+    assert personcheck.status()["why"] == "off"
+
+
+@pytest.mark.parametrize("word", ["Verified", "Canceled"])
+def test_a_grant_is_approved_by_that_window_and_no_other_way(ps, monkeypatch, word):
+    switch()
+    monkeypatch.setattr(personcheck, "_seen", {"word": "Available", "at": float("inf")})
+    monkeypatch.setenv("FAKE_PS_ANSWER", word)
+    guard = grants.Guard(paths().state / "grants.jsonl", {"merge": grants.Kind(
+        read_target=lambda op: {"head": "abc"}, execute=lambda payload: {"ok": True})})
+    monkeypatch.setattr(ui_grants.grant_actions, "guard", lambda p: guard)
+    gid = guard.draft(kind="merge", project="/repo/demo", executor="ccx", payload={"argv": ["ccx"]},
+                      strength="verified")["id"]
+    if word == "Verified":
+        ui_grants.Prompts().approve(paths(), gid)
+        assert guard.consume(gid)["state"] == "done"
+    else:
+        with pytest.raises(grants.Refused):
+            ui_grants.Prompts().approve(paths(), gid)
+        with pytest.raises(grants.Refused):
+            guard.consume(gid)
+    assert [x["mode"] for x in ps()] == ["verify"]
+
+
+# ---- by hand ----
+
+def test_by_hand_check_never_asks_and_try_asks_once(ps, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_PS_ANSWER", "Available")
+    assert personcheck.main(["check"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"switch": False, "available": True, "why": "Available"}
+    assert personcheck.main(["try"]) == 1                   # "Available" is no yes to the question
+    assert [x["mode"] for x in ps()] == ["check", "check", "verify"]
+    monkeypatch.setattr(personcheck, "_too_old", lambda *a: "old_windows")
+    assert personcheck.main(["try"]) == 1 and len(ps()) == 3

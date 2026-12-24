@@ -2,7 +2,7 @@
 
 English · [中文](grants.zh.md)
 
-**Experimental.** Grants cover dispatch and the named actions below. This build has no system verifier.
+**Experimental.** Grants cover dispatch and the named actions below. The [person check](#person-check-windows-hello) that verified ones need is off by default.
 
 A grant binds one random ID to an action kind, project, executor, exact payload and the target seen in the
 preview (for example, the commit to merge). The guard builds the summary and a SHA-256 digest from that snapshot.
@@ -16,6 +16,41 @@ It also records the approval strength, source and deadline. The default lifetime
 | `recorded` | `cli_dispatch` | The guard stores `recorded:` plus a citation. It cannot confirm who approved. |
 
 Unknown kinds are refused. A recorded grant cannot be upgraded.
+
+## Person check (Windows Hello)
+
+**Experimental, off by default, and the window has not been tried on a real machine yet.** It needs Windows 11 (build 22000
+or later) with Windows Hello set up. A PIN, a fingerprint and a face all count. Once it is on, ccx asks in a Windows
+window whether it is you:
+
+- **In a terminal,** before a command that [the next start would tell you of](threat-model.md#what-only-you-decide): changing what may
+  be spent, changing what AIs may do or a safety setting, or landing work in a protected branch. It is the same whether you or
+  an AI at your terminal typed it. The window shows what the command would do, the command and the folder.
+- **On the dashboard,** for the protected buttons [below](#dashboard-experimental).
+
+No answer is no yes. If you cancel, nobody answers within a minute, the machine cannot ask, or ccx cannot read the switch,
+nothing is done (exit 2, `refused: person check`). Everyday settings and landing work in an ordinary branch do not ask.
+`ccx q confirm` does not ask either: whether more can be spent is known only afterwards, and the next start says so.
+
+1. `python -m ccx.personcheck check` says whether it is switched on and whether this machine can ask. It opens no window.
+2. `python -m ccx.personcheck try` asks once and allows nothing.
+3. If that worked, add this to `ccx/tiers.toml` in your hub. To switch it off, take it out again.
+
+```toml
+[security]
+hello_verifier = true
+```
+
+A window opened from a terminal can come to the front. From the dashboard, which runs in the background, it usually cannot,
+because of the [Windows foreground lock](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow):
+look for it in the taskbar.
+
+It shows that you are there, not that you meant it: an AI on your desktop can bring the window up, and a glance is enough for
+your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.
+
+The PowerShell script is fixed and gets the text as data. A text with hidden or control characters, or over 512 characters,
+is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or late
+reply does not.
 
 ## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
 
@@ -126,8 +161,8 @@ exit code stands. In both cases the grant is spent. Check the actual outcome bef
 With a verifier, desktop agent mode previews protected buttons and chat `ccx run`. Match the eight-character
 fingerprint in the system dialog, then verify. The child command spends the grant. A background launch only
 confirms startup. Check the run or log before retrying. Chat `discuss` and `say`, board replies, workbench
-decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
-actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
+decisions and replies, and memory approvals remain copy-only. **While the [person check](#person-check-windows-hello) is
+off, all protected actions fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
 The preview lists each piece and its checks in separate fields. A newline in one undo path appears as `\n` inside a quoted name. In the system summary, `\u00b7` stands for a literal middle dot and `\\` for a backslash.
 In a chat command preview, an invisible character such as a zero-width space appears as `\u200b`. A typed backslash followed by `u200b` appears as `\\u200b`.
 The system summary shortens long project paths after accounting for escaped characters. Check the complete path on the page.
@@ -208,7 +243,7 @@ a fresh grant.
 
 ## Limits
 
-Once integrated with a trusted person check, verified actions can resist desktop agents clicking buttons,
+With the person check on, verified actions can resist desktop agents clicking buttons,
 forged text approvals, stale previews and double clicks. Call `consume(id)` while holding the action's own
 lock (merge lock, queue lock), so its target read is the recheck under that lock. Lifetimes are capped at
 one hour.

@@ -110,7 +110,8 @@ files, and clearing files or records away (`ccx/onlyperson.py`). These count too
   AI you lead with gives these all day.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
   changes what may be spent, what AIs may do or start, a safety setting or what goes to GitHub, or lands work in a
-  protected branch, the next session's start says so once.
+  protected branch, the next session's start says so once. On Windows 11 you can have ccx ask for your PIN, fingerprint or
+  face before these ([person check](grants.md#person-check-windows-hello), experimental, off by default).
 - **A yes on the command line is a note, not proof that it is you.** "Only you" means that ccx turns down an AI it
   recognizes.
 - **What a repository brings:** the `mode`, `review`, `worktree` and `check` in its `.ccx/roles.toml` never make a run looser
