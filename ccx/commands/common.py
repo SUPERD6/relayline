@@ -23,7 +23,8 @@ from ..sessionguard import _claim_file, foreign_claim
 
 
 def _out(obj) -> None:
-    print(json.dumps(obj, ensure_ascii=False, indent=2))
+    # A file name UTF-8 cannot hold becomes its JSON escape, not a crash after the work is done.
+    print(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace").decode("utf-8"))
 
 
 def lead_out(res: dict, cfg: dict | None = None) -> None:
