@@ -1733,6 +1733,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["quota_fallback"] = takeover.without_prompt(prev["quota_fallback"])
         if (prev.get("takeover") or {}).get("to"):
             record["takeover"] = takeover.without_prompt(prev["takeover"])
+    if prev and (req.review_round or (record.get("went_on") or {}).get("why") == "restart"):   # after a limit: a new turn for each
         record["hands_before"] = takeover.hands(prev)
     from .archive import start_resumed
     if queue_id:

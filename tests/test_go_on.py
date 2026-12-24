@@ -283,6 +283,55 @@ class GoesOn(Env):
         self.assertIn("refused", self.rec(rid)["go_on"]["why"])
         self.assertIsNone(self.windows.entry)
 
+    def two_tried(self, codex="quota", *more):
+        """Claude's limit stopped it, and Codex went on, whose own words name no time."""
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota", FAKE_STATUS_CODEX=codex):
+            got = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "write", "--review", "off", *more, "add b.py")[1]
+        self.assertEqual(self.agents(got["run_id"]), ["claude", "codex"])
+        return got["run_id"]
+
+    def agents(self, rid):
+        return [a["agent"] for a in self.rec(rid)["attempts"]]
+
+    def test_when_every_vendor_is_out_it_goes_on_with_the_first_that_is_back(self):
+        """Each has one turn, then the job waits; after the wait each has one again. It stays one job with one cap."""
+        rid = self.two_tried("quota", "--max-usd", "5")
+        self.assertEqual(self.windows.waker["at"], int(os.environ["FAKE_RESETS"]) + standby.MARGIN_S)
+        rec = self.rec(rid)
+        for a, usd in zip(rec["attempts"], (0.5, 0.25)):
+            a.update(usd=usd, ae_usd=usd)
+        ledger.write_record(self.p.runs / rid, rec)
+        for f in self.p.state.glob("quota*"):                   # Claude's is back
+            f.unlink()
+        with mock.patch.dict(os.environ, FAKE_STATUS_CODEX="quota"):
+            self.rings()
+        new = self.last()
+        self.assertEqual((new["resumed_from"], self.agents(new["run_id"]), new["ok"]), (rid, ["codex", "claude"], True))
+        self.assertAlmostEqual(new["cap_chain"]["usd"], 0.75)
+        self.assertEqual((new["max_usd_cap"], self.waits()), (5, {}))
+
+    def test_a_job_whose_cap_two_vendors_used_up_is_not_started_again(self):
+        rid = self.two_tried("quota", "--max-usd", "0.7")
+        rec = self.rec(rid)
+        for a, usd in zip(rec["attempts"], (0.5, 0.25)):
+            a.update(usd=usd, ae_usd=usd)
+        ledger.write_record(self.p.runs / rid, rec)
+        calls = len(self.calls())
+        self.rings()
+        self.assertEqual((len(self.calls()), self.waits()), (calls, {}))
+        self.assertIn("refused", self.rec(rid)["go_on"]["why"])
+
+    def test_after_a_power_cut_nobody_has_a_second_turn(self):
+        """The computer went down while Codex was at work: that is no wait for a limit, so Claude had its turn."""
+        rid = self.went_down(self.two_tried("done"))
+        for f in self.p.state.glob("quota*"):
+            f.unlink()
+        with self.boots(), mock.patch.dict(os.environ, FAKE_STATUS_CODEX="quota", FAKE_STATUS_CLAUDE="done"):
+            go_on.main(str(self.hub))
+        new = self.last()
+        self.assertEqual((new["went_on"]["why"], self.agents(new["run_id"]), new["kind"]), ("restart", ["codex"], "quota"))
+        self.assertIn("claude: out of quota", new["quota_no_switch"]["why"])
+
     def test_a_project_that_asks_each_time_is_asked(self):
         rid, _ = self.stopped()
         (self.work / ".ccx").mkdir(exist_ok=True)
