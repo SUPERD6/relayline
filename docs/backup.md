@@ -51,7 +51,8 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
 3. Each file of the pack takes the place of the one that is there, of which a copy goes to `backups/replaced-<time>/`. A
    file the pack does not have stays. If one cannot be replaced, all are put back; if the power goes in the middle, the
    next command of ccx finishes what was going on and says so. A file you or a tool changed in between is copied to
-   `backups/replaced-<time>-later/` first; rows of the ledger go into the ledger.
+   `backups/replaced-<time>-later/` first; rows of the ledger go into the ledger
+   (into that folder where there was no ledger before and the restore could not be finished).
 4. The ledger keeps every row it has and gets those only the pack has, so what was spent stays counted, once. Notes are not
    merged: it says which file has the later ones, and where it is.
 5. Four settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`.
@@ -74,5 +75,6 @@ Where your tools are already connected to ccx, they see the restored memory and 
 skills only after `ccx sync --apply`. The settings count at once, and they can name programs and web addresses: restore only
 a backup of your own. On Linux and macOS a skill's script is no longer marked as a program (`chmod +x` it again).
 
-Evidence: **engineering checks** only (Linux, made-up data; about 0.06 s for a ledger of 400 rows, 0.5 s for 20,000).
+Evidence: **engineering checks** only (made-up data on GitHub's Windows, Linux and macOS, 2026-12-24: a pack from each put
+back on each; about 0.06 s for a ledger of 400 rows, 0.5 s for 20,000).
 **Unknown:** a real upgrade and a real move between two computers.

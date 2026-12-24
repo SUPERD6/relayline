@@ -595,8 +595,11 @@ def _put(p: Paths, n: str, of: Path | None, aside: Path, comes: Path) -> None:
     """`n` of the hub becomes what it is in `of` (None: it was not there). A file that has a second name (a hard link, by
     which another tool may read it) is written in place."""
     at, was, new = p.hub / n, aside / n, of and of / n
-    if n != LEDGER and at.exists() and not _same(at, was) and not _same(at, comes / n):
-        _keep(at, _later(aside) / n)                    # an editor, or another ccx, wrote it since the copies were made
+
+    def look() -> None:
+        if n != LEDGER and at.exists() and not _same(at, was) and not _same(at, comes / n):
+            _keep(at, _later(aside) / n)                # an editor, or another ccx, wrote it since the copies were made
+    look()
     if new is None:
         return at.unlink(missing_ok=True)
     if _same(at, new):
@@ -614,6 +617,7 @@ def _put(p: Paths, n: str, of: Path | None, aside: Path, comes: Path) -> None:
         _copy(new, tmp)
         os.chmod(tmp, mode)
         for again in range(20):
+            look()
             try:
                 return os.replace(tmp, at)
             except PermissionError:                     # Windows refuses what another program has open for a moment
