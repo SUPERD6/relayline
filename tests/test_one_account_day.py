@@ -70,8 +70,14 @@ class Day(Env):
     def left(self, who="deepseek"):
         return daymoney.left(self.p, self.cfg(), who)
 
+    def answered(self, rec):
+        """The run's agent has its answer in its own session file."""
+        return any(f.read_bytes().count(b"\n") == 2 for f in self.home_claude.glob(f"projects/*/{rec.get('session_id')}.jsonl"))
+
     def start(self, *argv, **env):
-        """The same in the background: (process, its run's folder once its agent works)."""
+        """The same in the background: (process, its run's folder once its agent works). With HANG its ccx has then
+        noted the session and the agent has written its one answer down: it prints nothing more, so it stays also when nobody
+        reads its output (#1957)."""
         before = {d.name for d in self.p.runs.iterdir()} if self.p.runs.exists() else set()
         child = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), *argv], cwd=self.work, env={**self.env, **env},
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
@@ -80,7 +86,7 @@ class Day(Env):
         while time.monotonic() < end and child.poll() is None:
             for d in self.p.runs.iterdir() if self.p.runs.exists() else ():
                 rec = ledger.look_record(d / "run.json")[0] or {}
-                if d.name not in before and rec.get("pid"):
+                if d.name not in before and rec.get("pid") and ("FAKE_TRANSCRIPT_OUT" not in env or self.answered(rec)):
                     return child, d.name
             time.sleep(0.1)
         self.fail("its agent did not start")
@@ -296,7 +302,6 @@ class TestHeld(Day):
     def test_a_power_cut_gives_its_part_back(self):
         self.cap(1)
         child, rid = self.start(*self.argv("deepseek", "--model", "deepseek-flash"), **HANG)
-        time.sleep(1)                                              # its first request is in its files
         child.send_signal(signal.SIGKILL)
         os.killpg(self.rec(rid)["pid"], signal.SIGKILL)
         child.wait()
