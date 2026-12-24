@@ -158,7 +158,7 @@ def _went_on(p: Paths, rid: str, *, whole: bool = False) -> dict | None:
         for later in after.pop(todo.pop(), []):
             todo.append(later["run_id"])
             found += [later] if later.get("mode") == "write" else []
-    return max(found, key=lambda r: r["run_id"], default=None)
+    return max(reversed(found), key=lambda r: r["run_id"][:15], default=None)     # in the same second: the one that went on last
 
 
 def pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
