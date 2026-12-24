@@ -399,6 +399,7 @@
         fields.usd = add(add(card, "label", t("act_usd")), "input");
         fields.usd.type = "number";
         fields.usd.step = "0.01";
+        if (b.usd) fields.usd.value = b.usd;
       }
       if (b.argv.includes("{note}")) {
         fields.note = add(add(card, "label", t("af_reason")), "input");

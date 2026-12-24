@@ -13,7 +13,7 @@ from . import oslock
 
 # what makes it the same task; `--bg`, `--wait` or a budget do not make it another one
 NAMED = ("to", "provider", "model", "effort", "tier", "mode", "role", "seat", "label", "check", "worktree",
-         "user_words_file", "user_task_file")
+         "user_words_file", "user_task_file", "after")
 WAIT_S = 1.0                    # outlasts the short look of a `--bg` call, not a run
 NAME_S = 3.0                    # a holder names its run right after it took the lock: wait for that, the caller needs it
 

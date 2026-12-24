@@ -9,6 +9,7 @@ from . import ledger
 
 POLL_SEC = 2.0                          # `ccx show --wait` reads run.json this often
 FIX_ROUND_GRACE = 30.0                  # a review fix round's run.json appears within this after its parent ends
+NOTHING_RAN = ("refused", "not_delegated", "never_began")      # kinds of a run whose agent was never started
 FIX_ROUND_STEP = "the fix round after the review"      # the step name `ccx show` reads: no fix round will start
 
 
@@ -63,6 +64,17 @@ def follow_chain(p, rec: dict) -> tuple[dict, str]:
             return rec, rec["run_id"]
         seen.add(nxt["run_id"])
         rec = nxt
+
+
+def last_that_ran(p, rec: dict) -> dict:
+    """rec, or the last fix round it led to that did start: what whoever goes on with the job finds in the folder."""
+    last, seen = rec, {rec["run_id"]}
+    while (nxt := _fix_round(p, rec)) and nxt.get("run_id") not in seen:
+        seen.add(nxt["run_id"])
+        rec = nxt
+        if rec.get("kind") not in NOTHING_RAN:
+            last = rec
+    return last
 
 
 def fix_round_due(p, rec: dict) -> bool:
