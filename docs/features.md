@@ -2112,6 +2112,15 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When a part of the piece was merged before and reverted since, it is not merged either: the files are named, and the
   way on is to revert that revert and accept again. A part that somebody took out
   again on purpose, with a later piece say, reads the same: then merge the rest by hand.
+  When ccx commits a piece's worktree (`ccx q run`, batch lanes, `ccx autonomy merge --apply`, `ccx q accept`), it
+  leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
+  `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
+  them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, commit it there
+  yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
+  also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
+  counts as new (the commit then has the old place deleted and not the new one).
+  Only names are looked at: a key written into an ordinary file is not noticed, and neither is what a sub-agent
+  committed itself. When a piece cannot be committed, `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
   something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This

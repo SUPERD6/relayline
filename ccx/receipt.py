@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap, own_files
+from . import childenv, gitconfig, learn, ledger, livecap, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -523,12 +523,15 @@ def commit_note(wt: str, cs: dict) -> dict:
     """The receipt's `commit_state` for a --worktree run (#334), as the run left the worktree: sub-agents are told
     not to commit and a single `ccx run` commits nothing, so the lead sees what is left and how to commit it.
     (`ccx q` and batch lanes then commit each piece themselves: lanes.commit_block.)"""
-    files = cs.get("uncommitted") or []
+    keys = cs.get("left_out") or []
+    files = [f for f in cs.get("uncommitted") or [] if f not in keys]
     out = {"state": "uncommitted" if files else "committed", "as_of": "run end", "files": files[:20]}
     if len(files) > 20:
         out["more"] = len(files) - 20
     if files:
         out["next"] = f"not committed: review, then `git -C \"{wt}\" add <paths>` and `git -C \"{wt}\" commit`"
+    if keys:
+        out["left_out"] = staging.said(keys)
     if cs.get("committed"):
         out["note"] = ("a sub-agent of this run (or of the run it continued) committed in the worktree although told "
                        "not to: check `git log` there")
