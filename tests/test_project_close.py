@@ -383,13 +383,16 @@ def test_problems_a_later_review_found_are_unfinished_until_someone_says_what_be
     assert closing.close(root, p)["worktrees_cleared"] == 1 and not wt.exists()
 
 
-def test_problems_somebody_went_on_with_are_no_longer_open(proj):
+@pytest.mark.parametrize("later", [{"ok": False, "kind": "quota"}, {"ok": True, "kind": "ok", "mode": "read"},
+                                   {"ok": True, "kind": "ok"}], ids=["failed", "only looked", "nobody said yes"])
+def test_problems_are_not_settled_by_a_run_that_went_on(proj, later):
     root, p = proj
-    d, _, _ = waiting(proj)
-    change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2}, fix_round_not_started="no quota")
-    assert closing.preview(root, p)["unfinished_total"] == 1
-    record(p, root, "r-2", state="finished", ok=True, kind="ok", resumed_from="r-1")
-    assert closing.preview(root, p)["unfinished_total"] == 0
+    d, wt, _ = waiting(proj, verdict={"ok": True, "ts": 1})
+    change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2}, fix_round_not_started="accepted")
+    record(p, wt, "r-2", state="finished", resumed_from="r-1", **later)
+    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["r-1"]
+    kept = guardrails.prune_project(root, p, prune_worktrees=True, leave=closing.needed(root, p)[0])["worktrees"]["kept"]
+    assert [w["reason"] for w in kept] == ["unfinished"]
 
 
 def test_a_late_review_that_is_being_made_is_at_work(proj):
@@ -398,10 +401,13 @@ def test_a_late_review_that_is_being_made_is_at_work(proj):
     d, wt, _ = waiting(proj)
     change(d, review={"verdict": "issues", "issues": ["wrong"], "late": True, "at": 2})
     owed.write(p, "r-1", {"run_id": "r-1", "cwd": str(wt), "making": {"ccx_pid": os.getpid(), "host": socket.gethostname()}})
+    assert workspace.canonical(wt) in closing.needed(root, p)[0]
     out = closing.close(root, p, anyway=True)
     assert out["why"] == "running" and "ccx stop r-1" in out["next"] and wt.exists()
     kept = guardrails.prune_project(root, p, apply=True, prune_worktrees=True)["worktrees"]["kept"]
     assert [w["reason"] for w in kept] == ["active_run"]
+    owed.write(p, "r-1", {"run_id": "r-1", "cwd": str(wt), "making": {"ccx_pid": "x"}})                # a damaged file
+    assert closing.close(root, p, anyway=True)["mode"] == "applied"
 
 
 def test_an_odd_record_of_a_review_stops_nothing(proj):

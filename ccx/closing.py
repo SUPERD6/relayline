@@ -128,10 +128,10 @@ def _open_work(root: Path, p: Paths, here: list[dict], cwd: Path | None = None) 
                         "next": (r["by_hand"] or f"ccx owed --run {r['run_id']}") + (
                             "; you said yes to it already: --anyway closes the project without that review" if r["judged"] else
                             f"; or, when it does not matter any more: ccx verify {r['run_id']} --dismiss")})
-        elif r["review"] == "problems" and r["run_id"] not in gone_on:
+        elif r["review"] == "problems":             # (a run that went on from it may have failed, or only looked)
             out.append({"kind": "run", "id": r["run_id"], "text": "a later review found problems, and nobody has said since "
-                        "what is to become of it", "next": f"ccx show {r['run_id']} --full, then ccx resume {r['run_id']} "
-                        f"--brief-file FILE  (what to put right) or ccx verify {r['run_id']} --ok 1 (or 0)"})
+                        "what is to become of it", "next": f"ccx show {r['run_id']} --full; when that is put right (ccx resume "
+                        f"{r['run_id']} --brief-file FILE) or need not be: ccx verify {r['run_id']} --ok 1 (or 0)"})
         else:
             continue
         needs.append(r["cwd"])

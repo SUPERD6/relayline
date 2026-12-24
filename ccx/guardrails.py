@@ -1047,8 +1047,8 @@ def runs_places(p: Paths) -> list[RunAt]:
             taken_over.add(up)
         elif up:
             looks[d.name] = up
-        seen.append((RunAt(d.name, cwd, piece, review == "owed" or _at_work(p, rec, d),
-                           work and not (rec.get("dismissed") or said == "accepted"), said == "rejected"), cut_off or review == "problems"))
+        seen.append((RunAt(d.name, cwd, piece, bool(review) or _at_work(p, rec, d),
+                           work and not (rec.get("dismissed") or said == "accepted"), said == "rejected"), cut_off))
     for run in [*taken_over]:                   # what went on from a look went on from what that looked at
         while run := looks.pop(run, None):
             taken_over.add(run)

@@ -139,7 +139,7 @@ def being_made(p: Paths, run_id: str) -> bool:
     """Is somebody at the late review of this run right now, or at what comes of it (latereview.pay)?"""
     from .runners import ccx_alive
     at = read(p, run_id).get("making")
-    return isinstance(at, dict) and ccx_alive(at)
+    return isinstance(at, dict) and isinstance(at.get("ccx_pid"), int) and ccx_alive(at)
 
 
 def _stop_file(p: Paths, run_id: str) -> Path:
