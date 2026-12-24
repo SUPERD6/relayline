@@ -69,8 +69,9 @@ def look(p, cwd: Path, not_agent=()) -> None:
         raise InUse(who)
 
 
-def at_work(p, cwd: Path, not_agent=(), doubts=True) -> str | None:
-    """Who is, or may be, changing files in this working tree, in words; None when there is nobody."""
+def at_work(p, cwd: Path, not_agent=(), doubts=True, unread=True) -> str | None:
+    """Who is, or may be, changing files in this working tree, in words; None when there is nobody. `unread` False: a run
+    whose record cannot be read is passed over (it may be anywhere)."""
     here, since = tree(cwd), time.strftime("%Y%m%d", time.localtime(time.time() - nested.DAYS * 86400))
     for d in dict.fromkeys((here[0], Path(os.path.realpath(cwd)))):
         if said := relay_lock.held(d):
@@ -94,7 +95,7 @@ def at_work(p, cwd: Path, not_agent=(), doubts=True) -> str | None:
         except (FileNotFoundError, NotADirectoryError):     # a run has its record before its AI starts
             continue
         except (*nested.UNREADABLE, TypeError, AttributeError, OverflowError):      # refused, damaged, or odd values
-            said = nested.moving(folder) and (f"{ledger.cannot_read(name)} and something was written there just now, so "
+            said = unread and nested.moving(folder) and (f"{ledger.cannot_read(name)} and something was written there just now, so "
                                               "it may be at work here: try again in a moment")
         if said:
             return said

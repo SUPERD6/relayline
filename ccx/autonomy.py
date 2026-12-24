@@ -327,7 +327,7 @@ def _confirmed(root: Path) -> tuple[str, str, str]:
     return (name, ref, tip) if rc == 0 and rc2 == 0 and name else ("", "", "")
 
 
-def _repo_of(wt: Path) -> Path | None:
+def repo_of(wt: Path) -> Path | None:
     """The working tree the run's worktree `wt` was made from, as the worktree's own path says (#1289). The folder git
     keeps the repository in does not tell: a linked worktree shares that of the main checkout, a submodule has it
     inside the repository above. None when that is no working tree of the same repository (any more): what ccx cannot
@@ -517,7 +517,7 @@ def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
     return rec, None
 
 
-def _run_chain(p: Paths, rec: dict, run_id: str, hops: int = 20) -> list[str]:
+def run_chain(p: Paths, rec: dict, run_id: str, hops: int = 20) -> list[str]:
     """`run_id` and the runs it resumed, back to the first one; [] when the records break off before it (one missing
     or unreadable, not a run id, a loop, more than `hops` resumes)."""
     ids = [run_id]
@@ -591,7 +591,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
     if rc != 0 or not meet:
         return [f"cannot tell whether {branch} still grows from where its run started (无法确认运行分支是不是还接在原来的起点上；"
                 f"看过之后可以手动合), so the person merges it: {meet[-200:] or 'no output'}. {_by_hand(repo, branch, wt)}"]
-    chain = _run_chain(p, rec, run_id)
+    chain = run_chain(p, rec, run_id)
     began = (start or {}).get("sha")
     if not began and chain and wt.name == chain[-1]:
         began = _run_head(p, chain[-1], "undo.json")
@@ -926,10 +926,10 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
-def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | None = None,
+def commit_sha(wt: Path, run_id: str, ident: bool = False, *, approved: dict | None = None,
                out: list[str] | None = None) -> tuple[str | None, str | None]:
-    """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
-    which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
+    """Commit whatever the worktree of `run_id` still has uncommitted (a piece's work is normally committed already) and
+    say which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
     new file from the commit; a failed `git add -A` stops here instead of committing what it left staged. HEAD is
     read before anything is committed: with nothing to commit that is the answer, otherwise the new commit's parent
@@ -956,7 +956,7 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
             return None, "the worktree changed during staging. Changes are staged, nothing committed"
     if left and _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
         return pre, None                      # they were all there was
-    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
+    rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", staging.title(wt, run_id))
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"
     rc, sha = _git(wt, "rev-parse", "HEAD")

@@ -56,6 +56,19 @@ def test_a_piece_is_committed_without_it(tmp_path):
     assert (wt / ".env").read_text(encoding="utf-8") == FAKE and (wt / "sub dir/server.pem").exists()
 
 
+@pytest.mark.parametrize("way", ["lane", "merge"])
+def test_the_title_of_the_commit_only_says_which_files(tmp_path, way):
+    _, run_id = repo_with_run(tmp_path)
+    rec = {**record_of(run_id), "mode": "write", "label": "the client with the unpaid bill"}
+    wt = Path(rec["cwd"])
+    for name in ("b 二.py", "c.py", "d.py"):
+        put(wt, name, "x\n")
+    end = " (ok)" if way == "lane" else ""
+    assert lanes.commit_block(rec) if way == "lane" else autonomy.commit_sha(wt, run_id)[0]
+    said = git(wt, "log", "-1", "--format=%B").strip()
+    assert said == f"ccx run {run_id}: a.py, b 二.py, c.py and 1 more{end}"
+
+
 LIM = {"max_blocks": 3, "max_tokens": 1}
 
 

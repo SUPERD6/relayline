@@ -5,7 +5,7 @@ import hashlib
 import math
 from pathlib import Path
 
-from . import grants, ledger, project, queue as wq, queuerules, recover, workspace
+from . import grants, ledger, project, queue as wq, queuerules, snapshots, workspace
 from .budget_hold import Holds
 from .config import load_config
 from .modes import resolve_mode
@@ -28,6 +28,8 @@ def operation(p, a, files=None) -> dict:
     for key in ("reviewer", "max_tokens", "after"):
         if payload.get(key) is None:
             payload.pop(key, None)           # not given: the same operation as before the option existed
+    if not payload.get("no_copy"):
+        payload.pop("no_copy", None)
     if getattr(a, "role", None):
         payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
     kind = "spend"
@@ -83,7 +85,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
         return {"mode": args["effective_mode"]}
     if cmd == "resume":
         if not live:     # as `ccx resume` does first: a run whose ccx was killed is closed, which changes its record
-            recover.sweep(p)
+            snapshots.sweep(p)
         rec = ledger.load_run(p, args["run_id"])
         if prev is not None and prev != rec:
             return {"changed_during_resume": True}

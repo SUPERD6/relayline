@@ -54,7 +54,7 @@ def _yes(*flags):
     return lambda a: any(getattr(a, x, None) for x in flags) and "yes"
 
 
-_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok")
+_said_yes = _yes("approved", "autonomy", "proposal", "rules_ok", "no_copy")     # no_copy: it cannot be undone then
 
 
 # command, subcommand (None: it has none) -> (what it would do: one of WORDS or "yes", or None when these arguments do
@@ -68,7 +68,8 @@ TABLE = {
     # the piece keeps the amount; both at once: `through` looks at the yes first
     **{("q", x): (lambda a: "cap" if a.max_usd is not None else _said_yes(a), lambda a: a.max_usd is not None and _lifts(a))
        for x in ("run", "resume")},
-    ("resume", None): (lambda a: a.run_id.startswith("w-") and a.max_usd is not None and "cap", True),     # a pipeline: the same
+    ("resume", None): (lambda a: "cap" if a.run_id.startswith("w-") and a.max_usd is not None else _said_yes(a), True),     # a
+    # pipeline: the same
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),

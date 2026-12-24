@@ -12,7 +12,11 @@ FULL = "no space left on device"        # one of envfail.DISK_FULL: how kind `en
 FILE, MARK = "disk-room", "disk-full"
 
 
-class DiskFull(OSError):
+class NotStarted(OSError):
+    """The run did not start: nothing was sent, nothing was spent. What it says is for the person as it is."""
+
+
+class DiskFull(NotStarted):
     """The run did not start because a disk is full: nothing was sent, nothing was spent."""
 
     def __init__(self, said: str):

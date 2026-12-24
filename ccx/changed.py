@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .gitpaths import _known, z_names
 from .runners import git_exe, real_objects, without_launcher_vars
-from .untracked import _behind_link, untracked_changed
+from .untracked import behind_link, untracked_changed
 
 UNTRACKED_READ_CHARS = 4000     # changes() puts at most this much of a new untracked file into the diff
 CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php",
@@ -110,7 +110,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     def text_now(n: str) -> str:
         f, note = Path(snap["repo"]) / n, ""
         try:
-            if _behind_link(Path(snap["repo"]), [n]):       # git lists files behind a Windows junction
+            if behind_link(Path(snap["repo"]), [n]):       # git lists files behind a Windows junction
                 return "\\ ccx: its folder is a link, so its text is not given here\n"
             if f.is_symlink():                     # what git would show; never the text of a file outside
                 return f"+{os.readlink(f)}\n"

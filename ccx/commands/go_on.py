@@ -22,7 +22,7 @@ def _start(p, one: dict):
     new run, its process), or None: it is not to start any more."""
     import json
 
-    from ccx import ledger, standby, unattended
+    from ccx import lead, ledger, standby, unattended
     from ccx.commands.common import detach
     from ccx.config import load_config
     cfg = load_config(p)                                    # as it is now, after the wait for the network
@@ -33,7 +33,7 @@ def _start(p, one: dict):
         return None
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
     env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came),
-           "CCX_UNHEARD": "1"}
+           lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
     try:
         return rid, detach(argv, p.runs / rid / "bg.log", env)
     except Exception:
@@ -66,7 +66,7 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import folderhold, recover, standby, waitlist
+    from ccx import folderhold, snapshots, standby, waitlist
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
     broke: list[str] = []
@@ -79,7 +79,7 @@ def go(p) -> None:
         except Exception:  # noqa: BLE001 — kept in a file, as in `main`
             _keep(p)
             broke.append(rid)
-    recover.sweep(p)
+    snapshots.sweep(p)
     works, later, looked = {}, [], 0.0       # run id -> (its working tree, the id of the run that goes on with it, process)
     while True:
         for rid, (_, new, proc) in list(works.items()):

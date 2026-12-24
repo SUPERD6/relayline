@@ -308,6 +308,14 @@ class TestCap(Job):
         self.p.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         for rid in (one, two):
             self.assertAlmostEqual(jobcost.before(self.p, self.rec(rid))["chain_usd"], self.cost(one) + self.cost(two), places=5)
+        leg, both = {**self.rec(two), "cap_chain": None}, self.cost(one) + self.cost(two)
+        (self.p.runs / one / "run.json").write_text("{", encoding="utf-8")      # damaged: its row still says what it cost, once
+        got = jobcost.before(self.p, leg)
+        self.assertAlmostEqual(got["chain_usd"], both, places=5)
+        self.assertEqual(got["chain_unknown"], 0)
+        rows = [{**r, "carried_on": "s"} if r.get("run_id") == one else r for r in rows]       # and it had gone on from another
+        self.p.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        self.assertEqual(jobcost.before(self.p, leg)["chain_unknown"], 1)
 
     def test_a_run_before_the_one_that_is_gone_is_not_known(self):
         one = self.first("--review", "off")
