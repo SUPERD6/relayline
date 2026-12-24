@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_go_on import HOUR, Alarmed  # noqa: E402
 
-from ccx import doctor, folderhold, gitpaths, listwake, netlook, nod, queue as wq, queueruns, standby, waitlist  # noqa: E402
+from ccx import doctor, folderhold, gitpaths, listwake, netlook, nod, owed, queue as wq, queueruns, standby, waitlist  # noqa: E402
 from ccx.commands import go_on, workqueue  # noqa: E402
 from ccx.commands.workqueue import left_alone  # noqa: E402
 from ccx.config import load_config  # noqa: E402
@@ -642,6 +642,23 @@ class TheList(Alarmed):
         got = self.ccx("q", "run", "--from", "codex")[1]
         self.assertIn("dsh", got["go_on"])
         self.assertEqual(self.lists(), {})
+
+    def test_a_piece_that_only_waits_for_its_review_is_not_done_again(self):
+        self.ccx("config", "set", "review.late", "true")
+        os.environ.update(CCX_CODEX_BIN=os.environ["CCX_CLAUDE_BIN"].replace("fake_claude", "fake_codex"), FAKE_STATUS_CODEX="quota",
+                          FAKE_WRITE="b.py=b = 1", CCX_NO_LATE_REVIEW="1")
+        self.answers(one=[DONE], two=[LIMIT, DONE])
+        one = self.ccx("q", "add", "one", "--brief", "fix the bug in <one>", "--to", "claude")[1]["id"]
+        two = self.add("two")
+        self.ccx("q", "nod")
+        self.ccx("q", "run", "--from", "codex", "--max", "1")
+        piece = wq.load(self.work)["items"][one]
+        self.assertTrue(owed.is_owed(self.rec(piece["run"])))
+        self.assertEqual((piece["status"], self.status(two)), ("unverified", "todo"))
+        self.limit_is_back()
+        self.alarm()
+        self.assertEqual((self.status(one), self.status(two), self.asked("one"), self.asked("two")), ("unverified", "done", 1, 2))
+        self.assertTrue(self.windows.none())
 
     def test_the_conversation_that_is_told_is_not_handed_to_the_sub_agents(self):
         with mock.patch.dict(os.environ, CCX_LEAD_SESSION="s-1"):
