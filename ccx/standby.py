@@ -120,11 +120,10 @@ class Watch:
         self.threads.append(t)
 
     def _begin(self) -> None:
-        while self.beat.record is None:                 # its record is written once all is prepared
-            if self.over.wait(0.2):
-                return
-        rec = self.beat.record
-        if not own(rec) or _paid(rec, self.cfg):
+        while self.beat.record is None and not self.over.wait(0.2):     # its record is written once all is prepared
+            pass
+        rec = self.beat.record                          # there also when all of it was over within that time
+        if rec is None or not own(rec) or _paid(rec, self.cfg):
             return
         try:
             with waitlist.lock(self.p):
