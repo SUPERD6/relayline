@@ -122,20 +122,30 @@ def review_not_run(res: dict) -> bool:
 def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
     """One line when another agent or model did the job than the one it was given to first: which, and why. `rec`: the
     whole run record; agent, model: who did it."""
-    first, wanted = rec.get("requested_agent"), rec.get("requested_model")
-    if not first or not agent or agent == "unknown" or (agent == first and (model or "") == (wanted or model or "")):
+    from .ledger import attempts_of
+    first, wanted, tried = rec.get("requested_agent"), rec.get("requested_model"), attempts_of(rec)
+    if not first or not tried or not agent or agent == "unknown" or (agent == first and (model or "") == (wanted or model or "")):
         return None
-    attempts = [a for a in rec.get("attempts") or [] if isinstance(a, dict)]
-    why = [c for c in (rec.get("rung_why") or {}).get("changes") or [] if not c.startswith(("model not available", "strict_escalate"))]
-    why += [f"{a['substituted_for']} is not available on this account" for a in attempts if a.get("substituted_for")]
-    why += [f"{m.get('from')} was at capacity" for m in rec.get("capacity_recovery") or [] if m.get("to")]
-    if (rec.get("quota_fallback") or {}).get("to"):
-        why.append(f"{rec['quota_fallback']['from']} was out of quota")
-    if (rec.get("takeover") or {}).get("to"):
-        why.append(f"{rec['takeover']['from']} stopped midway")
+
+    def entry(value) -> dict:                              # a damaged record is shown as far as it can be read
+        return value if isinstance(value, dict) else {}
+    why, ran = [], [(a.get("agent"), a.get("model")) for a in tried]
+    if ran[0] != (first, wanted):
+        changes = entry(rec.get("rung_why")).get("changes")
+        why += [c for c in (changes if isinstance(changes, list) else []) if isinstance(c, str) and (
+            c.startswith(("cheap-first dispatch: starts on", "daily budget:")) or f"{first}:{wanted}:" in c and "left out" in c)]
+    swaps = [f"{a['substituted_for']} is not available on this account" for a in tried if a.get("substituted_for")]
+    full = rec.get("capacity_recovery")
+    moves = [f"{m.get('from')} was at capacity" for m in map(entry, full if isinstance(full, list) else []) if m.get("to")]
+    for name, what in (("quota_fallback", "was out of quota"), ("takeover", "stopped midway")):
+        if (move := entry(rec.get(name))).get("to"):
+            moves.append(f"{move.get('from')} {what}")
+    why += swaps + moves
+    told = len(moves) + sum(bool(a.get("substituted_for")) for a in tried[1:])
+    if sum(a != b for a, b in zip(ran, ran[1:])) > told:
+        why.append("an earlier try did not pass")
     if not why:
-        why = ["what was tried before did not pass" if len(attempts) > 1 else "it changed in an earlier round" if rec.get("resumed_from")
-               else "the reason is not on record"]
+        why = ["it changed in an earlier round" if rec.get("resumed_from") else "the reason is not on record"]
     text = f"given to {first}{f' {wanted}' if wanted else ''}, done by {agent}{f' {model}' if model else ''}: {'; '.join(dict.fromkeys(why))}"
     return text if len(text) <= WHO_CHARS else text[:WHO_CHARS - 3] + "..."
 

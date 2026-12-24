@@ -550,7 +550,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    not ok: kind `no_answer`, with a hint to ask again on a stronger tier.
    Receipts use `agent` / `model` / `effort` for the final executor (`model` remains `model/effort` in compact output),
    retain the initial pick as `requested_agent` / `requested_model`. When another agent or model did the job than the one
-   it was given to, `who_changed` right after `headline` (and the first line in a terminal) says so and why, as in
+   it was given to, `who_changed` right after `headline` (and the `Result:` line in a terminal) says so and why, as in
    `given to claude sonnet, done by codex gpt-6.3-astra: claude was out of quota`. They also add `reassigned claude→codex (quota)` to the
    one-line result and recap after a quota reassignment; old records without the new fields remain readable.
    Budget stops say `stopped: budget $X reached, review not run` (or name the fix round when review already ran),

@@ -39,28 +39,51 @@ def test_compact_headline_preserves_existing_fields(extra, headline):
     assert json.loads(leadview.dumps(receipt, False)) == original
 
 
-GIVEN = {'requested_agent': 'claude', 'requested_model': 'sonnet'}
+def tries(*rungs, **more):
+    """A record that was given to claude sonnet, with an attempt on each of these."""
+    return {'requested_agent': 'claude', 'requested_model': 'sonnet',
+            'attempts': [dict(zip(('agent', 'model'), r.split()), **({'substituted_for': r.split()[2]} if r.count(' ') > 1 else {})) for r in rungs], **more}
 
 
-@pytest.mark.parametrize(('record', 'agent', 'model', 'said'), [
-    (GIVEN, 'claude', 'sonnet', None),
-    ({**GIVEN, 'requested_model': None}, 'claude', 'opus', None),                       # no model was named
-    ({}, 'codex', 'gpt', None),                                                         # an older record
-    (GIVEN, None, None, None),                                                          # nobody has started yet
-    (GIVEN, 'unknown', None, None),
-    ({**GIVEN, 'quota_fallback': {'from': 'claude', 'to': 'codex'}}, 'codex', 'gpt', 'claude was out of quota'),
-    ({**GIVEN, 'takeover': {'from': 'claude', 'to': 'codex'}}, 'codex', 'gpt', 'claude stopped midway'),
-    ({**GIVEN, 'takeover': {'from': 'claude', 'to': None}, 'attempts': [{}, {}]}, 'claude', 'opus', 'what was tried before did not pass'),
-    ({**GIVEN, 'capacity_recovery': [{'from': 'claude:sonnet:low', 'to': 'codex:gpt:low'}, {'from': 'codex:gpt:low', 'to': None}]}, 'codex', 'gpt',
+CHEAP = 'cheap-first dispatch: starts on claude:haiku:low, then the planned rungs'
+BUDGET = 'daily budget: claude:sonnet:low skipped, starts on codex:gpt:low'
+OTHER = 'security.allowed_models: codex:x:high left out of the plan (codex allows: gpt)'
+OWN = 'security.allowed_models: claude:sonnet:low left out of the plan (claude allows: opus)'
+QUOTA, MIDWAY = {'quota_fallback': {'from': 'claude', 'to': 'codex'}}, {'takeover': {'from': 'claude', 'to': 'codex'}}
+
+
+@pytest.mark.parametrize(('record', 'said'), [
+    (tries('claude sonnet'), None),
+    (tries(), None),                                                                    # nobody has started yet
+    ({'attempts': [{'agent': 'codex', 'model': 'gpt'}]}, None),                         # an older record
+    ({**tries('claude opus'), 'requested_model': None}, None),                          # no model was named
+    (tries('claude haiku', 'claude sonnet', rung_why={'changes': [CHEAP]}), None),
+    (tries('claude sonnet', 'codex gpt', **QUOTA), 'claude was out of quota'),
+    (tries('claude sonnet', 'codex gpt', **MIDWAY), 'claude stopped midway'),
+    (tries('claude sonnet', 'claude opus', takeover={'from': 'claude', 'to': None}), 'an earlier try did not pass'),
+    (tries('claude sonnet', 'claude opus', rung_why={'changes': [OTHER]}), 'an earlier try did not pass'),
+    (tries('claude sonnet', 'claude opus', 'codex gpt', **QUOTA), 'claude was out of quota; an earlier try did not pass'),
+    (tries('claude haiku', 'claude sonnet', 'claude opus', rung_why={'changes': [CHEAP]}), CHEAP + '; an earlier try did not pass'),
+    (tries('claude sonnet', 'codex gpt', capacity_recovery=[{'from': 'claude:sonnet:low', 'to': 'codex:gpt:low'}, {'from': 'codex:gpt:low', 'to': None}]),
      'claude:sonnet:low was at capacity'),
-    ({**GIVEN, 'attempts': [{'substituted_for': 'claude:sonnet:low'}]}, 'claude', 'opus', 'claude:sonnet:low is not available on this account'),
-    ({**GIVEN, 'rung_why': {'changes': ['daily budget: claude:sonnet:low skipped, starts on codex:gpt:low']}}, 'codex', 'gpt',
-     'daily budget: claude:sonnet:low skipped, starts on codex:gpt:low'),
-    ({**GIVEN, 'resumed_from': 'r0'}, 'codex', 'gpt', 'it changed in an earlier round'),
-    (GIVEN, 'codex', 'gpt', 'the reason is not on record'),
+    (tries('claude opus claude:sonnet:low'), 'claude:sonnet:low is not available on this account'),
+    (tries('claude sonnet', 'claude opus claude:sonnet:low'), 'claude:sonnet:low is not available on this account'),
+    (tries('codex gpt', rung_why={'changes': [BUDGET]}), BUDGET),
+    (tries('claude opus', rung_why={'changes': [OTHER, OWN]}), OWN),
+    (tries('codex gpt', resumed_from='r0'), 'it changed in an earlier round'),
+    (tries('codex gpt'), 'the reason is not on record'),
 ])
-def test_who_did_it_instead_and_why(record, agent, model, said):
-    assert leadview.who_changed(record, agent, model) == (said and f'given to claude sonnet, done by {agent} {model}: {said}')
+def test_who_did_it_instead_and_why(record, said):
+    last = (record['attempts'] or [{}])[-1]
+    by = last.get('agent'), last.get('model')
+    assert leadview.who_changed(record, *by) == (said and f'given to claude sonnet, done by {by[0]} {by[1]}: {said}')
+
+
+@pytest.mark.parametrize('damaged', [
+    {'attempts': 5}, {'attempts': ['x', None]}, *({k: v} for k in ('rung_why', 'capacity_recovery', 'quota_fallback', 'takeover', 'requested_model')
+                                                  for v in (5, 'x', ['x', 5, None], {'changes': 5, 'to': 'codex'}, {'changes': [5]}))])
+def test_a_damaged_record_is_still_shown(damaged):
+    leadview.who_changed({**tries('codex gpt'), **damaged}, 'codex', 'gpt')
 
 
 def test_who_did_it_comes_right_after_the_label():
