@@ -20,11 +20,9 @@ python --version
 应该看到 3.11 或更高。提示找不到 `python`，试 `python3 --version`。
 版本太旧或没有装：从 [python.org](https://www.python.org/downloads/) 或系统的软件包管理器装一个新的。
 
-**1. 装程序。** 电脑上已经有用旧名字 `relayline` 装的（`pipx list` 或 `uv tool list` 里能看到）？直接再装一份，跑的还会是旧的那份。所以这一步改成只跑
-[以前装的是 relayline？](#from-relayline)里的卸载和安装两条命令，再从第 2 步接着做，一直做到第 5 步别停：那里写的 `ccx sync --apply`
-就是第 5 步，第 4 步先给你看它要改什么。
-第 6 步之后，再做那里写的其余几件：接过 MCP 的项目里再跑一次 `ccx mcp add --apply`，从 `ccx doctor --codex-rule` 贴出去的内容重新打印一次。
-只有插件是旧名字的，这一步照常做。
+**1. 装程序。**
+电脑上已经有用旧名字 `relayline` 装的（`pipx list` 或 `uv tool list` 里能看到）？那就改做
+[以前装的是 relayline？](#from-relayline)，代替第 1 到第 5 步：直接再装一份，跑的还会是旧的那份。
 
 ```bash
 pipx install relayo
@@ -230,7 +228,8 @@ codex plugin add relayo@relayo
 命令、你的 hub、设置和所有记录都不变，也不用马上处理。`ccx doctor` 会认出你装的是哪种，并列出下面的命令。
 要换的时候先换 ccx 本体，再换插件：0.8.2 及更早的 ccx 不认得新名字的插件，会在插件自带的 hook 之外再加一份自己的。
 
-- **用 pipx 装的 ccx，按这个先后：** `pipx uninstall relayline`、`pipx install --force relayo`、`ccx sync --apply`，再到 Codex
+- **用 pipx 装的 ccx，按这个先后：** `pipx uninstall relayline`、`pipx install --force relayo`、`ccx sync`（先列出要改什么，见第 4 步；
+  AI 来做的，把清单给本人看，等点头）、`ccx sync --apply`，再到 Codex
   里重新信任一次 hook（`/hooks`）。后两步不能省：ccx 写的 hook 和技能链接指向旧包的文件夹，pipx 会把它删掉。`--force`
   是给已经先装了 `relayo` 的人的：`ccx` 命令会跟着 `relayline` 一起没，普通安装找不回来。你自己从 `ccx doctor --codex-rule`
   或 `mcp_handoff.py config`（[MCP 派活](mcp-jobs.zh.md)）贴到别处的内容也写着那个文件夹，要重新打印一次；
@@ -240,7 +239,7 @@ codex plugin add relayo@relayo
   `relayo` 再卸 `relayline`，`ccx` 会跟着没了；已经这样了就 `python -m pip uninstall relayline relayo`，再
   `python -m pip install relayo`。
 - **从克隆装的 ccx**，`git pull` 以后照常能用，当时用哪个名字装的都行；克隆的文件夹别挪，hook 和技能链接指向它。想让
-  pipx 里也显示新名字，按这个先后：`pipx uninstall relayline`、再跑一次安装脚本、`ccx sync --apply`，
+  pipx 里也显示新名字，按这个先后：`pipx uninstall relayline`、再跑一次安装脚本、照上面跑 `ccx sync` 和 `ccx sync --apply`，
   再到 Codex 里重新信任一次 hook；接过 MCP 的项目里再跑一次 `ccx mcp add --apply`。
 - **Claude Code 里的插件** 照常能用。没固定 tag 的还能照常更新（插件市场里留着旧名字那一条），更新后技能名变成
   `relayo:...`；固定了 tag 的停在那个 tag。要换过来：`claude plugin marketplace remove relayline`（会卸掉插件，并删掉它存的

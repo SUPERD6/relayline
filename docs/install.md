@@ -22,12 +22,9 @@ python --version
 You should see 3.11 or higher. If `python` is not found, try `python3 --version`.
 If it is older or missing: install a newer one from [python.org](https://www.python.org/downloads/) or with your system's package manager.
 
-**1. Install the program.** Is it already here under its old name, `relayline` (`pipx list` or `uv tool list` names it)? Installed next to it, the old one would go on
-running. So instead of this step run only the uninstall and install commands of [Installed it as relayline?](#from-relayline), then go on
-with step 2 and do not stop before step 5: its `ccx sync --apply` is the one named there, and you see its list first, in step 4.
-After step 6, do what else is said there: run `ccx mcp add --apply` again in the projects you connected, and print again what you pasted from
-`ccx doctor --codex-rule`.
-If only the plugin has the old name, do this step as usual.
+**1. Install the program.**
+Is it already here under its old name, `relayline` (`pipx list` or `uv tool list` names it)? Then do
+[Installed it as relayline?](#from-relayline) instead of steps 1 to 5: installed next to it, the old one would go on running.
 
 ```bash
 pipx install relayo
@@ -258,7 +255,8 @@ you do move, move ccx first, then the plugin: a ccx up to 0.8.2 does not know th
 hooks next to the plugin's.
 
 - **ccx installed with pipx, in this order:** `pipx uninstall relayline`, `pipx install --force relayo`,
-  `ccx sync --apply`, then trust the hook again in Codex (`/hooks`). The last two are needed: the hooks and skill links ccx
+  `ccx sync` (lists what it would change, see step 4; an AI shows the person the list and waits for a yes), `ccx sync --apply`,
+  then trust the hook again in Codex (`/hooks`). The last two are needed: the hooks and skill links ccx
   wrote point into the old package's folder, which pipx deletes. `--force` is for the case that `relayo` is already there:
   the `ccx` command goes with `relayline`, and a plain install would not bring it back. What you pasted yourself from
   `ccx doctor --codex-rule` or `mcp_handoff.py config` ([MCP jobs](mcp-jobs.md)) names that folder too: print it again, and run
@@ -270,7 +268,7 @@ hooks next to the plugin's.
   `python -m pip install relayo`.
 - **ccx from a clone** goes on working after `git pull`, whatever name it was installed under; leave the clone's folder where
   it is, the hooks and skill links point into it. To have pipx show the new name, in this order:
-  `pipx uninstall relayline`, the install script again, `ccx sync --apply`, then trust the hook again in Codex, and run
+  `pipx uninstall relayline`, the install script again, `ccx sync` and `ccx sync --apply` as above, then trust the hook again in Codex, and run
   `ccx mcp add --apply` again in the projects you connected.
 - **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
   entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
