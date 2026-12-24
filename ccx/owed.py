@@ -252,6 +252,10 @@ def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) 
     from .workspace import full_tree
     rid = record["run_id"]
     try:
+        # the folder the work was given out in: a worktree is of the whole repository and does not say it, nor does a run
+        # that goes on in one
+        if (asked := (prev or {}).get("asked_in") or str(req.cwd.resolve() if req else cwd)) != str(cwd):
+            record["asked_in"] = asked
         end = full_tree(cwd, timeout=60)
         if end:
             # somebody changed them while it was reviewed (`written_end` is from before): whose that is, is not known
@@ -263,9 +267,7 @@ def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) 
             record["review"]["not_kept"] = "git could not store the files as they are now"
         dirs = repo_dirs(cwd)
         write(p, rid, {"run_id": rid, "cwd": str(cwd), "tree": end, "git": str(dirs[1]) if dirs else None,
-                       "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None,
-                       # a worktree does not say which folder of the repository the work was given out in
-                       **({"asked_in": str(req.cwd.resolve())} if req else {})})
+                       "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None})
     except Exception as e:  # noqa: BLE001 — the mark in the record stands without it
         if is_owed(record):
             record["review"]["not_kept"] = f"{type(e).__name__}: {e}"[:200]

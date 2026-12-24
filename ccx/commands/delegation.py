@@ -24,7 +24,7 @@ from ..delegate import (ModelNotAllowed, NotInstalled, NotReadOnly, Request, che
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
-from ..runners import git_exe, proc_start
+from ..runners import proc_start
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths

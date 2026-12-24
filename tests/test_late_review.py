@@ -762,16 +762,25 @@ class TestOneCompanyWroteIt(Late):
         (part / "a.py").write_text("a = 1\n", encoding="utf-8")
         self.git("add", "part")
         self.git("commit", "-qm", "a part")
-        self.steps("codex", {"quota": True})
-        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": "fixed = 1\n"}})
-        rec = self.write("--worktree", "--cwd", str(part))[1]         # the worktree is of the whole repository
-        (self.hub / "ccx" / "projects.json").write_text(json.dumps(
+        at = self.hub / "ccx"
+        (at / "projects.json").write_text(json.dumps(
             {"projects": [{"name": "part", "path": str(part), "aliases": []}]}), encoding="utf-8")
-        (self.hub / "ccx" / "autonomy.json").write_text('{"projects": {"part": {"level": "L0"}}}', encoding="utf-8")
-        self.quota("codex", 0.1)
-        self.says("codex", "issues")
-        self.assertIn("autonomy level L0", self.pay(rec["run_id"])[0]["fix"])
-        self.assertIn("return 2", (Path(rec["cwd"]) / "two.py").read_text(encoding="utf-8"))
+        for resumed in (False, True):
+            with self.subTest(resumed=resumed):
+                (at / "autonomy.json").unlink(missing_ok=True)
+                self.quota("codex", 1.0)
+                self.steps("codex", {"quota": True})
+                self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, *[{"files": {"two.py": TWO + "# more\n"}}] * resumed,
+                           {"files": {"two.py": "fixed = 1\n"}})
+                rec = self.write("--worktree", "--cwd", str(part))[1]         # the worktree is of the whole repository
+                if resumed:
+                    rec = self.rec(self.j("resume", rec["run_id"], "one more line")["run_id"])
+                self.assertTrue(owed.is_owed(rec), rec["review"])
+                (at / "autonomy.json").write_text('{"projects": {"part": {"level": "L0"}}}', encoding="utf-8")
+                self.quota("codex", 0.1)
+                self.says("codex", "issues")
+                self.assertIn("autonomy level L0", self.pay(rec["run_id"])[0]["fix"])
+                self.assertIn("return 2", (Path(rec["cwd"]) / "two.py").read_text(encoding="utf-8"))
 
     def test_no_fix_when_the_level_is_lowered_at_the_last_moment(self):
         _, rec = self.one_vendor(more=({"files": {"two.py": "fixed = 1\n"}},))
@@ -799,16 +808,6 @@ class TestOneCompanyWroteIt(Late):
                 self.assertEqual((owed.restore(self.p), "making" in now), (0, False))
                 self.quota("codex", 0.1)
                 self.assertEqual(self.pay(rid), [{"run_id": rid, "review": "pass"}])
-
-    def test_a_note_that_breaks_while_the_review_is_made_loses_nothing(self):
-        _, rec = self.one_vendor()
-        rid = rec["run_id"]
-        (_, note), = owed.owing(self.p)
-        owed.file_of(self.p, rid).write_text("", encoding="utf-8")
-        latereview._failed(self.p, rid, note)
-        now = owed.read(self.p, rid)
-        self.assertEqual((now["tries"], now["tree"], now["again"]), (1, note["tree"], note["again"]))
-        self.assertIsNotNone(note["again"])
 
     def test_restore_does_not_write_over_a_note_written_since_it_looked(self):
         _, rec = self.one_vendor()
@@ -1431,6 +1430,25 @@ class TestTwoCompaniesWroteIt(Late):
         self.git("commit", "-q", "-m", "ignore " + rule)
         for name, text in files.items():
             (self.repo / name).write_text(text, encoding="utf-8")
+
+    def test_a_note_that_breaks_between_the_two_reviews_loses_nothing(self):
+        _, rec = self.two_vendors()
+        rid, note, ask = rec["run_id"], owed.read(self.p, rec["run_id"]), latereview._ask
+        self.bring_back("codex")
+
+        def broken(*a):                                       # before the first is written down, and again before the second fails
+            owed.file_of(self.p, rid).write_text("", encoding="utf-8")
+            if self.reviews():
+                raise RuntimeError("enough")
+            return ask(*a)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(latereview, "_ask", broken):
+            latereview.pay_all(self.p, load_config(self.p))
+        now = owed.read(self.p, rid)
+        self.assertEqual((len(self.reviews()), len(now["parts_done"]), now["tries"]), (1, 1, 1))
+        self.assertEqual({k: now[k] for k in ("cwd", "tree", "git", "again")}, {k: note[k] for k in ("cwd", "tree", "git", "again")})
+        self.assertTrue(note["again"])
+        self.assertEqual(self.pay(rid)[0]["review"], "reviewed by each other")
+        self.assertEqual(len(self.reviews()), 2)              # what was paid for is not made again
 
     def test_two_only_each_reviews_what_the_other_wrote(self):
         _, rec = self.two_vendors()

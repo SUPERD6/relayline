@@ -407,6 +407,7 @@ def _each_other(p: Paths, cfg: dict, rec: dict, note: dict, at: _Copy, cost: lis
         if any(review_overlap((Writer(part["agent"], part["vendor"]),), by, wrote_tests=False)):
             raise RuntimeError(f"the part {part['agent']} wrote was not reviewed by another company")
         done[key] = {**review, "wrote": part["agent"], "from": part["from"], "to": part["to"]}
+        note["parts_done"] = done                         # paid for: also when its file cannot be read any more
         owed.change(p, rid, note, parts_done=done)
         cost.clear()                                      # it is in there now
     said = [done[f"{x['from'] or 'start'}..{x['to']}"] for x in parts]
@@ -618,7 +619,7 @@ def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
     if rec.get("kind") != "review_issues":
         return "it had its fix round already"
     if not rec.get("session_id") or not isinstance(note.get("again"), dict):
-        return "the session it was written in was not kept"
+        return "how to go on in the session it was written in was not kept"
     if rec.get("stop_requested") or owed.asked_to_stop(p, rec["run_id"]):
         return "it was stopped (`ccx stop`)"
     if rec.get("repo_settings_not_compared"):             # a fix round would take what this run changed as given
@@ -653,10 +654,11 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     rid, release = rec["run_id"], None
 
     def last_look(*_) -> None:
+        if why := _asks_first(p, rec["cwd"], rec.get("asked_in")):
+            raise RuntimeError(why)
         if owed.asked_to_stop(p, rid):
             raise RuntimeError("it was stopped (`ccx stop`)")
-        if why := _asks_first(p, note["cwd"], note.get("asked_in")):
-            raise RuntimeError(why)
+        _change(p, rid, fix_round_not_started=None)
     try:
         try:
             release = folderhold.hold(p, Path(note["cwd"]), "a fix after a late review")
@@ -674,7 +676,6 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
         if not why:
             if fix_rereview(cfg.get("review") or {}) == "focus":
                 write_end_tree(p.runs / rid, Path(note["cwd"]))
-            _change(p, rid, fix_round_not_started=None)
             try:
                 asked = replace(delegate.fix_request(req, rec), before_start=last_look)
                 fix = delegate.link_fix(p, rec, delegate.run(asked, p))
