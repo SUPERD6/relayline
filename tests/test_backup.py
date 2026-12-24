@@ -626,7 +626,7 @@ def test_a_yes_from_before_does_not_come_back(hub, then, now, want, by_hand, cap
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     cfg, out = load_config(hub), capsys.readouterr().out
     assert (cfg["autonomy"]["level"], cfg["policy"]["picked"], cfg["check"]["plan_commands"], cfg["routing"]["auto_paid"]) == want
-    assert ("autonomy.level was" in out) == (then["autonomy.level"] == "L2" and want[0] != "L2")
+    assert ("autonomy.level would be" in out) == (then["autonomy.level"] == "L2" and want[0] != "L2")
 
 
 def test_every_switch_only_the_person_turns_on_is_held_to_both(hub):
@@ -648,10 +648,52 @@ def test_what_the_person_set_here_since_stays(hub, capsys):
     cfg, out = load_config(hub), capsys.readouterr().out
     assert (cfg["run"]["max_usd"], cfg["review"]["late"], cfg["security"]["credential_guard"], cfg["defaults"]["tradeoff"]) == (
         2, False, True, "save")
-    assert all(f"{k} was " in out for k in ("run.max_usd", "review.late", "security.credential_guard")) and "tradeoff was" not in out
+    assert all(f"{k} would be " in out for k in ("run.max_usd", "review.late", "security.credential_guard")) and "tradeoff would" not in out
     hub.settings.unlink()                                       # a new computer: nothing was set there
     assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
     assert (load_config(hub)["run"]["max_usd"], load_config(hub)["review"]["late"]) == (9, False)
+
+
+def test_a_lower_limit_written_by_hand_stays(hub, capsys):
+    pack_has = """[pay_per_token.dsh]
+daily_usd = 10
+[providers."my.own"]
+daily_usd = 10
+note = "from the pack"
+[policy.save]
+small = "direct"
+"""
+    hub.user_tiers.write_text(pack_has, encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("daily_usd = 3\n" + pack_has.replace("10", "1").replace("direct", "lead")
+                              + "[providers.mine]\ndaily_usd = 1\n", encoding="utf-8")
+    for _ in range(2):                                          # and once more over what the first one wrote
+        assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+        cfg, out = load_config(hub), capsys.readouterr().out
+        assert (cfg["pay_per_token"]["dsh"]["daily_usd"], cfg["providers"]["my.own"], cfg["policy"]["save"]["small"]) == (
+            1, {"daily_usd": 1, "note": "from the pack"}, "lead")
+        assert "mine" not in cfg["providers"], "half of one: the pack does not say where it is"
+        assert "providers.my.own.daily_usd would be 10" in out
+        settings.set_setting(hub, "defaults.tradeoff", "save")
+
+
+def test_a_damaged_settings_file_the_pack_lacks_is_named(hub, capsys):
+    pack = backup.make(hub, "test")["pack"]
+    hub.user_tiers.write_text("damaged [", encoding="utf-8")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 3
+    assert "tiers.toml cannot be read" in capsys.readouterr().out and hub.user_tiers.read_text(encoding="utf-8") == "damaged ["
+
+
+def test_work_does_not_go_on_by_itself_in_the_middle_of_a_restore(hub, monkeypatch, tmp_path):
+    from ccx.commands import go_on
+    monkeypatch.setattr("ccx.awake.on_mains", lambda: True)
+    monkeypatch.setattr("ccx.netlook.offline", lambda *a: False)
+    monkeypatch.setattr("ccx.folderhold.at_work", lambda *a: False)
+    rec = {"to": "claude", "cwd": str(tmp_path)}
+    assert go_on._not_now(hub, load_config(hub), rec) is None
+    backup.folder(hub).mkdir(parents=True, exist_ok=True)
+    (backup.folder(hub) / backup.MARK).write_text("{}", encoding="utf-8")
+    assert "put back" in go_on._not_now(hub, load_config(hub), rec)
 
 
 def test_what_ccx_starts_in_the_background_leaves_the_backup_to_a_command_somebody_sees():

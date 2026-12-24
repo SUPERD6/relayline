@@ -43,7 +43,7 @@ def _start(p, one: dict):
 
 def _not_now(p, cfg: dict, rec: dict) -> str | None:
     """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts."""
-    from ccx import awake, diskroom, folderhold, netlook
+    from ccx import awake, backup, diskroom, folderhold, netlook
     from ccx.delegate import require_space
     end = time.monotonic() + NET_S
     while awake.on_mains() and netlook.offline(rec.get("agent") or rec["to"], os.environ):
@@ -56,6 +56,7 @@ def _not_now(p, cfg: dict, rec: dict) -> str | None:
     except diskroom.DiskFull:
         return "too little room on a disk"
     return ("on battery" if not awake.on_mains() else f"there is no {cwd.anchor}" if not cwd.exists() else
+            "ccx's data is being put back" if backup.under_way(p) else
             "somebody is at work there" if folderhold.at_work(p, cwd) else None)
 
 

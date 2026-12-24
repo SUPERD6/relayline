@@ -10,8 +10,8 @@ The first command of another version of ccx packs ccx's own data into a zip file
 
 That takes well under a second, happens once per version (again when `pip` installs the same number anew; a checkout of the
 source counts by its version number alone), and needs nothing from you. pip replaces ccx without asking it, so the new
-version's first command is the earliest moment there is. Session hooks, what they start in the background, and sub-agents
-never pack; they leave it to the next ordinary command, so a hook of the new version may have added a row before that.
+version's first command is the earliest moment there is. Session hooks, what ccx starts by
+itself in the background (work it goes on with, late reviews), and sub-agents never pack; they leave it to the next ordinary command, so a hook of the new version may have added a row before that.
 
 **What is in it:** the ledger, shared memory, settings, model tables, learned routing, the MCP registry and your skills.
 **What is not:**
@@ -62,7 +62,7 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
 5. Seven settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`,
    `relay.enabled`, `review.late`, `run.go_on`. They come back only as far as the pack and this computer both allow. The other
    ones only you change (limits on spending, `security.*` and the like) stay as they are where you set them on this computer,
-   and come back where you did not. It names each one it did not take. So it does
+   and come back where you did not, or where the file with them is damaged. It names each one it did not take. So it does
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
    a hidden folder of the hub (`.agents/skills`) is only taken where `ccx/layout.toml` says the same: say so there first,
    the whole pack is refused otherwise.

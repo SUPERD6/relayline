@@ -248,7 +248,7 @@ def _with_late_reviews(a, run) -> int:
 
     def look() -> None:
         with contextlib.suppress(OSError, ValueError):       # settings nobody can read: `ccx init --force` repairs them
-            if a.cmd != "owed" and not getattr(a, "restore", None) and ids(p := paths()):       # it waits for no work to run
+            if a.cmd != "owed" and not (a.cmd == "setup" and a.restore) and ids(p := paths()):       # it waits for no work to run
                 from .latereview import kick
                 kick(p)
     look()

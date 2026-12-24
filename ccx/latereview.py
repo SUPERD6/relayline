@@ -301,11 +301,14 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
 def _said_there(p: Paths, later: dict) -> dict | None:
     """What the review of a run that went on with the work says of the whole of it, this run's part included. None: it
     has none, so this run needs its own. NotNow while that one is still to come."""
+    from .standby import cut_at
     rid, status, said = later["run_id"], review_status(later), later.get("review") or {}
     if owed.undone(p, rid):                               # `ccx undo` takes back the whole chain and marks the one run
         return {"verdict": "not-run", "error": f"the change was taken back with run {rid} before anybody reviewed it"}
-    if later.get("state") != "running" and not given_up(later) and rid in waitlist.listed(p):
-        raise NotNow(f"run {rid} took this work on and goes on by itself later: the review of that is of all of it")
+    waits = waitlist.listed(p).get(rid)                   # without a time: its window was closed, or the power just came back
+    if later.get("state") != "running" and not given_up(later) and waits and (
+            waits.get("at") or waits.get("new") or waits.get("cut") or cut_at(p.runs / rid)):
+        raise NotNow(f"run {rid} took this work on and goes on by itself later (not wanted: ccx stop {rid}): the review of that is of all of it")
     if later.get("state") != "running" and (given_up(later) or status not in ("passed", "mutual", "issues", "owed")):
         return None
     if later.get("state") == "running" or status == "owed" or status == "issues" and not (
@@ -339,8 +342,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     """One review through the ordinary path (review.review_run), on the copy. `cost` gets what each agent it asked
     used, for a caller that gets no review out of it. `before`: reviews of this change that are
     paid for already; with what the run says of its own they count against its cap. `hidden`: _Copy.unseen."""
-    from .delegate import since_then, run
-    from .relaypack import task_text
+    from .delegate import all_asked, run
     from .request import Request
     from .review import Saved, review_run
     shadow = {k: v for k, v in copy.deepcopy(rec).items() if k not in ("review", "review_skip", "max_usd")}
@@ -351,8 +353,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     chain = rec.get("max_usd_chain") or (0.0, 0)           # when the note was lost, the record still has this cap
     caps = {k: v for k, v in (_again(p, rec) or {"max_usd": rec.get("max_usd_cap"), "chain_usd": chain[0],
                                                  "chain_unknown": chain[1]}).items() if k.startswith(("max_", "chain_"))}
-    task = (task_text(p, rec) or rec.get("user_task") or "") + since_then(p, rec, report=False, fixes=False)
-    req = Request(to=rec["to"], brief=task, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
+    req = Request(to=rec["to"], brief=all_asked(p, rec), cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
     jobcost.later(p, req, rec, shadow)
@@ -657,6 +658,7 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
             req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=rec.get("reviewer"),
                           risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
                           check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
+                          whole_task=delegate.all_asked(p, rec) if rec.get("went_on") else None,
                           **{k: v for k, v in note["again"].items() if k in owed.AGAIN})
             jobcost.later(p, req, rec, rec)
             if _capped(req, rec, "fix round"):

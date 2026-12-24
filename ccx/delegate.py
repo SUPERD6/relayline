@@ -1286,6 +1286,12 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     return None
 
 
+def all_asked(p: Paths, rec: dict) -> str:
+    """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
+    task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
+    return task + since_then(p, rec, report=False, fixes=False)
+
+
 def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
     """The task as first given with what was asked since; None when its text cannot be read."""
     task = task_text(p, prev)
@@ -1381,7 +1387,7 @@ def fix_request(req: Request, record: dict, git_config: dict | None = None, walk
                    # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
                    allow_subagents=req.allow_subagents, subagents=req.subagents,
                    budget_usd=req.budget_usd, mcp=req.mcp,
-                   step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
+                   step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress, whole_task=req.whole_task,
                    queue_run=req.queue_run,
                    prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                      or []),
@@ -1799,7 +1805,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if prev:
         takeover.take_along(record, prev, req.review_round)
         if record.get("went_on"):                           # its words are ccx's: they say nothing of the task
-            req.whole_task = (first := task_text(p, prev) or "") and first + since_then(p, prev, report=False, fixes=False)
+            req.whole_task = all_asked(p, prev)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
