@@ -191,7 +191,7 @@ asking again; only step 2's one question and what step 7 lists stop you.
      go on when it stops, Codex too, so say so (the model is routing's). Only
      a piece that shares no file and that nothing waits on may go outside the queue: keep it in the table, marked
      outside the queue, but leave it out of the plan you queue (queued too, it would run twice); run it with
-     `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"` ("only X": and `--no-fallback`); after checking, commit as its
+     `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"` ("only X": and `--no-fallback`; the model must not change: and `--no-escalate --no-fallback`); after checking, commit as its
      `commit_state.next` says, merge its branch `ccx/<run_id>` and `ccx verify <run_id> --ok 1|0`. An effort
      without a model cannot be pinned;
    - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that
