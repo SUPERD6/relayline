@@ -102,10 +102,10 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   限制：只对 ccx 启动的 read 模式 Claude 生效；
   以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
   provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，`--bare` 下读文件的工具只剩 Read，所以 ccx 另给一个只读的搜索 `ccx/readsearch.py`；2026-12-23 用 Claude Code 2.1.357（Linux）接本机假接口核对过：`Bash`、`Write` 都是「没有这个工具」，搜索能用，项目外的路径它拒绝（它的边界见下面「read 模式与 MCP 工具」一段；设 `read_deny_write_tools = false` 会把命令行还回去，写文件的工具也不再拦）；
-  `read_guard` 只有在这次运行里检查真的被调用过才写 `on`：它每次被调用都留一个记号（运行目录里的 `read-guard.N.seen`；`read_guard_checked` 是各次尝试加起来的次数），因为把 hook 交给 Claude Code，不等于 Claude Code 跑了它。
-  没有记号就写 `not confirmed`（没确认）和原因：没跑过 shell 命令、运行还没结束，或者要跑 shell 命令却没有东西表明检查看过它们。
-  最后这种情况，stderr 和回执也会说（`read_guard_unchecked` 是条数）；`ok` 不变，也不撤回什么。有一次尝试是这样就算没确认，后面的尝试检查过也不抵。
-  记号说明检查被调用过，不说明每条命令都查过。`read_deny_write_tools`、`read_git_env`、`read_repo_settings` 写的是 ccx 交给 Claude Code 的东西，目前没有东西能确认它们生效；
+  `read_guard` 只有在这次运行里检查真的被调用过才写 `on`：它每次被调用都留一个记号（运行目录里的 `read-guard.N.seen`；`read_guard_checked` 是各次尝试加起来的次数，两次同时写时可能少记一次），因为把 hook 交给 Claude Code，不等于 Claude Code 跑了它。
+  没有记号就写 `not confirmed`（没确认）和原因：没看到 Bash 调用；ccx 还没去看（子 agent 结束后才看，所以中途被杀的运行会一直这么写）；或者要跑 shell 命令却没有东西表明检查看过它们。
+  最后这种情况，stderr 和回执也会说（`read_guard_unchecked` 是条数，MCP 派活工具里是 `not_confirmed`）；`ok` 不变，也不撤回什么。有一次尝试是这样，或者有命令行却没带检查，就算没确认，后面的尝试检查过也不抵。
+  检查被调用的次数比有回应的 Bash 调用少时，`read_guard` 写这两个数，不写 `on`；只有这一点时不另外提醒，因为 Claude Code 自己拒掉的调用可能根本到不了检查。PowerShell 的调用不检查也不计数（默认就禁用）。`read_deny_write_tools`、`read_git_env`、`read_repo_settings` 写的是 ccx 交给 Claude Code 的东西，目前没有东西能确认它们生效；
   其它平台测了什么、没测什么：`tests/test_readguard_exec.py`（#706、#650、#780）用一份确定性语料（约 59,900 条）喂给检查函数，把放行的输入用真 shell 在临时 Git 仓库里实际执行，前后比较整个目录树（工作区文件、`.git` 的 config / hooks / refs / index / objects、POSIX 上的权限位、HOME / TMPDIR / XDG 目录、仓库外的一个目录）。
   自检证明追加写已有文件、改 `.git/config`、放新 hook、`chmod +x`、删除、写到仓库外、`%G?` 格式（HEAD 带假签名加一个 gpg 探针）都抓得到，也证明 zsh 开 `extendedglob` 时 `^a.txt` 真会变成选项。
   这只是尽力检查：覆盖的是语料里的输入，不是 shell 语法的全部；

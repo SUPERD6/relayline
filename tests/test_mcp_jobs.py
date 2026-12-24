@@ -646,6 +646,9 @@ class TestJobs(AdapterEnv):
         rec["quota_fallback"] = {"from": "codex", "to": "claude"}          # it had moved before
         out = jobs._short(first, rec | {"state": "finished", "ok": False, "kind": "error", "agent": "claude", "model": "x"}, False)
         self.assertEqual((out["moved"], out["not_moved"]), ("codex -> claude", "nobody took over: no quota"))
+        self.assertNotIn("not_confirmed", out)
+        out = jobs._short(first, rec | {"state": "finished", "agent": "claude", "model": "x", "read_guard_unchecked": 2}, False)
+        self.assertIn("2 shell commands were asked for in a read-only run", out["not_confirmed"])
 
     def test_a_damaged_record_hides_no_other_job(self):
         jobs, good = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")

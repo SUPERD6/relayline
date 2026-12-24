@@ -40,7 +40,7 @@ class TestRun(Env):
 
     def test_a_run_without_a_shell_command_is_not_called_on_and_nobody_is_bothered(self):
         out, rec, err = self.look("--no-fallback")
-        self.assertEqual(rec["read_guard"], "not confirmed: no shell command was run, so the check was never called")
+        self.assertEqual(rec["read_guard"], "not confirmed: no Bash call was seen, and the check was not called")
         self.assertNotIn("confirm", out["recap"] + err)
         self.assertNotIn("read_guard_unchecked", out)
 
@@ -65,10 +65,15 @@ def bash(*ids, name="Bash"):
         {"type": "tool_use", "id": i, "name": name, "input": {"command": "ls"}}]}}) for i in ids)
 
 
-def test_while_it_runs_and_when_ccx_dies_it_is_not_called_on(tmp_path, monkeypatch):
+def answers(*ids):
+    return "\n" + "\n".join(json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": i, "content": "ok"}]}}) for i in ids)
+
+
+def test_before_ccx_has_looked_it_is_not_called_on(tmp_path, monkeypatch):
     record = {"attempts": []}
     kw = asked(tmp_path, record, monkeypatch, "pytest -q")
-    assert record["read_guard"] == "not confirmed: the run has not ended"
+    assert record["read_guard"] == "not confirmed: ccx looks when the agent has ended"
     assert kw["read_guard"] is True and kw["read_guard_allow"] == ("pytest -q",)
 
 
@@ -94,6 +99,40 @@ def test_an_attempt_that_ran_no_command_keeps_what_the_one_before_showed(tmp_pat
     assert record["read_guard"] == "on"
 
 
+def test_fewer_checks_than_answered_calls_is_not_on_and_brings_no_warning(tmp_path, monkeypatch, capsys):
+    for marks, said in ((b"..", "on"), (b".", "not confirmed: 2 Bash calls were answered, the check was called 1 times")):
+        record = {"attempts": []}
+        kw = asked(tmp_path, record, monkeypatch)
+        kw["read_guard_seen"].write_bytes(marks)
+        claude_start.settle_read_guard(record, kw, bash("a", "b", "c") + answers("a", "b", "r"))     # c: ended before it ran
+        assert record["read_guard"] == said
+    record["attempts"].append({})
+    kw = asked(tmp_path, record, monkeypatch)
+    kw["read_guard_seen"].write_bytes(b".")
+    claude_start.settle_read_guard(record, kw, bash("d") + answers("d"))
+    assert record["read_guard"] == said                        # the next attempt does not make up for it
+    assert not capsys.readouterr().err
+
+
+def test_an_attempt_that_had_a_shell_and_no_check_is_not_hidden_by_the_next(tmp_path, monkeypatch, capsys):
+    record = {"attempts": []}
+    assert claude_start.ask_read_guard({}, ["--bare"], record, tmp_path, None, False) == {}
+    off = record["read_guard"]
+    record["attempts"].append({})
+    kw = asked(tmp_path, record, monkeypatch)
+    kw["read_guard_seen"].write_bytes(b".")
+    claude_start.settle_read_guard(record, kw, bash("a") + answers("a"))
+    assert off.startswith("off: --bare") and record["read_guard"] == f"{off} (in another attempt of this run)"
+
+
+def test_an_attempt_without_a_shell_does_not_hide_the_unchecked_one_before(tmp_path, monkeypatch):
+    record = {"attempts": []}
+    claude_start.settle_read_guard(record, asked(tmp_path, record, monkeypatch), bash("a"))
+    record["attempts"].append({})
+    claude_start.ask_read_guard({}, ["--bare"], record, tmp_path, None, True)
+    assert record["read_guard"].startswith("not confirmed: 1 shell command was asked for")
+
+
 def test_a_start_without_it_is_left_as_said(tmp_path):
     record = {"attempts": [], "read_guard": "off: why"}
     claude_start.settle_read_guard(record, {}, bash("a"))
@@ -102,8 +141,9 @@ def test_a_start_without_it_is_left_as_said(tmp_path):
 
 def test_commands_are_counted_once_and_only_when_asked_for():
     said = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": 'the "Bash" tool'}]}})
-    odd = ['{"Bash"', '["Bash"]', '{"type": "assistant", "message": "Bash"}', '{"type": "assistant", "message": {"content": "\\"Bash\\""}}']
-    assert claude_start.shell_calls("\n".join([bash("a", "a", "b"), bash("c", name="Read"), said, *odd])) == 2
+    odd = ['{"tool_use"', '["tool_use"]', '{"message": "tool_use"}', '{"message": {"content": "tool_use"}}',
+           '{"message": {"content": ["tool_use"]}}']
+    assert claude_start.shell_calls("\n".join([bash("a", "a", "b"), bash("c", name="Read"), answers("b", "c"), said, *odd])) == (2, 1)
 
 
 @pytest.mark.parametrize("seen", ["mark", "no such folder/mark"])

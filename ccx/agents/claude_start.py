@@ -152,32 +152,47 @@ def ask_read_guard(cfg: dict, perm: list[str], record: dict, run_dir: Path, chec
     """The invocation's keywords for the guard of this attempt; none when it does not get one. Recorded as asked for."""
     state = read_guard_state(cfg, perm)
     if state == "on":
-        record["read_guard"] = "not confirmed: the run has not ended"
-        return {"read_guard": True, "read_guard_seen": (run_dir / f"read-guard.{len(record['attempts'])}.seen").absolute(),
+        record["read_guard"] = "not confirmed: ccx looks when the agent has ended"
+        return {"read_guard": True,
+                "read_guard_seen": (run_dir / f"read-guard.{len(record['attempts'])}.seen").absolute(),
                 **({"read_guard_allow": (check,)} if check else {})}      # the acceptance command, allowed exactly as given
-    record["read_guard"] = f"{state}; not needed, the run has no shell" if shell_off else state
     if not shell_off and record.get("read_guard_warned") != state:
         record["read_guard_warned"] = state
         print(f"ccx: warning: read-mode guard is {state}; only the deny list stops git --output, "
               "and a Bash(*)-style allow in your settings lets shell writes through (see docs/threat-model.md)", file=sys.stderr, flush=True)
+    record["read_guard"] = _whole_run(record, f"{state}; not needed, the run has no shell" if shell_off else state)
     return {}
 
 
-def shell_calls(stdout: str) -> int:
-    """How many shell commands a stream-json output says the agent (or a sub-agent of its own) asked for."""
-    ids = set()
+def _whole_run(record: dict, now: str) -> str:
+    """What `read_guard` says of the run when this attempt's answer is `now`: a guarded attempt does not make up for one
+    whose shell commands nothing was seen to check."""
+    if missed := record.get("read_guard_unchecked"):
+        return f"not confirmed: {not_checked(missed)}"
+    off = record.get("read_guard_warned")
+    return now if off in (None, now) else f"{off} (in another attempt of this run)"
+
+
+def shell_calls(stdout: str) -> tuple[int, int]:
+    """How many Bash calls a stream-json output shows, by the agent or a sub-agent of its own: (asked for, answered)."""
+    asked, answered = set(), set()
     for line in stdout.splitlines():
-        if '"Bash"' not in line:
+        if "tool_use" not in line:                  # `tool_use` or the `tool_use_id` of an answer
             continue
         try:
             ev = loads_deep_safe(line)
         except ValueError:
             continue
-        msg = ev.get("message") if isinstance(ev, dict) and ev.get("type") == "assistant" else None
+        msg = ev.get("message") if isinstance(ev, dict) else None
         parts = msg.get("content") if isinstance(msg, dict) else None
-        ids |= {str(x.get("id")) for x in (parts if isinstance(parts, list) else ())
-                if isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") == "Bash"}
-    return len(ids)
+        for x in parts if isinstance(parts, list) else ():
+            if not isinstance(x, dict):
+                continue
+            if x.get("type") == "tool_use" and x.get("name") == "Bash":
+                asked.add(str(x.get("id")))
+            elif x.get("type") == "tool_result":
+                answered.add(str(x.get("tool_use_id")))
+    return len(asked), len(asked & answered)
 
 
 def settle_read_guard(record: dict, asked: dict, stdout: str) -> None:
@@ -190,15 +205,16 @@ def settle_read_guard(record: dict, asked: dict, stdout: str) -> None:
         checked = seen.stat().st_size
     except OSError:
         checked = 0
+    calls, answered = shell_calls(stdout)
     if checked:
         record["read_guard_checked"] = record.get("read_guard_checked", 0) + checked
-    elif calls := shell_calls(stdout):
+        if checked < answered:              # a call Claude Code turned down itself may never have got to the check
+            record["read_guard_partly"] = f"not confirmed: {answered} Bash calls were answered, the check was called {checked} times"
+    elif calls:
         record["read_guard_unchecked"] = record.get("read_guard_unchecked", 0) + calls
         print(f"ccx: warning: {not_checked(calls)} (see docs/threat-model.md)", file=sys.stderr, flush=True)
-    missed = record.get("read_guard_unchecked")         # one attempt without it is enough: another does not make up for it
-    record["read_guard"] = (f"not confirmed: {not_checked(missed)}" if missed else
-                            "on" if record.get("read_guard_checked") else
-                            "not confirmed: no shell command was run, so the check was never called")
+    record["read_guard"] = _whole_run(record, record.get("read_guard_partly") or (
+        "on" if record.get("read_guard_checked") else "not confirmed: no Bash call was seen, and the check was not called"))
 
 
 def not_checked(n: int) -> str:
