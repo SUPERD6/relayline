@@ -41,17 +41,6 @@ def snapshot(run_dir: Path) -> dict:
     return snap if isinstance(snap, dict) else {}
 
 
-def _end(run_dir: Path) -> tuple | None:
-    """How the run left the files (workspace.mark_run_end); None when that is not known of every one of them."""
-    snap = snapshot(run_dir)
-    try:
-        after, new = snap["after"], snap.get("end_blobs") or {}
-        whole = after["tree"] and not after.get("big") and len(new) == len(after["untracked"])
-        return (after["head"], after["tree"], new) if whole else None
-    except (KeyError, TypeError, AttributeError):
-        return None
-
-
 def _undone(run_dir: Path) -> dict | None:
     """What undone.json says; {} when it cannot be read, None when there is none."""
     try:
@@ -65,17 +54,13 @@ def _undone(run_dir: Path) -> dict | None:
 
 def stands(run_dir: Path, rec: dict) -> bool:
     """Did this run leave a change of its own in its files? Not when it changed nothing (stopped on a quota, say) or was
-    taken back whole; when its records cannot tell, it did. For what the lists show: `ccx q accept` looks at the files."""
+    taken back whole; when its records cannot tell, it did (as for one of an older ccx)."""
     if rec.get("mode") != "write":
         return False
     if rec.get("state") == "running":
         return True
-    if rec.get("no_changes") or rec.get("diffstat") == "no changes":
-        return False
-    # In a chain it began from just what the run before it left, and what it says it changed counts from the chain's start.
-    # Outside one it counts from its own start: files like those of an older run can be a change (it put them back)
-    before = rec.get("resumed_from") if undo_group(run_dir) != run_dir.name else None
-    if isinstance(before, str) and (end := _end(run_dir)) and end == _end(run_dir.parent / before):
+    snap = snapshot(run_dir)         # not its diffstat: that counts from the start of the chain, the runs before it too
+    if snap.get("began") and snap["began"] == snap.get("ended"):
         return False
     done = _undone(run_dir)
     return done is None or "ts" not in done or any(done.get(k) for k in UNDO_LISTS)

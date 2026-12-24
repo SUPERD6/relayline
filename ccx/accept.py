@@ -29,8 +29,7 @@ from .assessment import assess
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
 from .verdicts import check_not_counted, evidence
-from .untracked import blobs, undo_path
-from .workspace import canonical, full_tree, run_check, tree_state, worktree_repo
+from .workspace import canonical, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
     "no_changes": "its run changed nothing: there is nothing to merge",
@@ -181,11 +180,11 @@ def _later_run(p, it: dict, rec: dict) -> str | None:
     if undone := notin.taken_back(Path(p.runs), rec, runs):
         return ("its work was taken back" + (f" together with run {undone}, which went on from it" if undone != it["run"]
                 else "") + " (`ccx undo`): what is left in its worktree is not what you looked at (已经撤回了)")
-    after = [(run, (_rec(p, run) or {}).get("verdict") or {}) for run in runs[len(chain):] if run > it["run"]]
-    after = [(run, said) for run, said in after if said.get("ok") is not True or said.get("soft")]
-    if after and _as_left(Path(p.runs) / it["run"], wt):
-        return None                                        # they changed nothing, or it was taken back
-    for run, said in after:
+    for run in runs[len(chain):]:
+        later = _rec(p, run) or {}
+        said = later.get("verdict") or {}
+        if run <= it["run"] or said.get("ok") is True and not said.get("soft") or not notin.stands(Path(p.runs) / run, later):
+            continue
         if said.get("ok") is False and not said.get("soft"):
             apart = notin.undo_group(Path(p.runs) / run) != notin.undo_group(Path(p.runs) / it["run"])
             return (f"run {run} worked in the same worktree after it and you judged it wrong: " + (
@@ -195,32 +194,6 @@ def _later_run(p, it: dict, rec: dict) -> str | None:
         return (f"run {run} worked in the same worktree after it and you have not said that it is right: look at that one, "
                 f"then `ccx q accept {run}` (同一个副本里后来又做过一次，还没看过)")
     return None
-
-
-def _as_left(run_dir: Path, wt: Path) -> bool:
-    """Is every file in this worktree just as the run left it, committed since or not? Not when that cannot be told."""
-    snap = notin.snapshot(run_dir)
-    then, now = snap.get("after"), tree_state(wt)
-    if not isinstance(then, dict) or not now:
-        return False
-    repo = Path(str(snap.get("repo") or wt))
-    new = blobs(repo, now["untracked"])
-    was = _files(repo, then, snap.get("end_blobs") or {}, set())
-    runnable = {n for n in new if os.name == "posix" and os.access(undo_path(repo / n), os.X_OK)}
-    return was is not None and was == _files(repo, now, new, runnable)
-
-
-def _files(repo: Path, state: dict, new: dict, runnable: set[str]) -> dict[str, str] | None:
-    """{name: its mode and content} of what workspace.tree_state saw; `new`: the content of the untracked ones. None when
-    one of them is not known."""
-    if not state.get("tree") or state.get("big") or len(new) != len(state.get("untracked") or ()):
-        return None
-    rc, out = autonomy._git(repo, "ls-tree", "-r", "-z", "--full-tree", state["tree"])
-    if rc != 0:
-        return None
-    rows = (row.partition("\t") for row in out.split("\0") if row)
-    return {**{name: about for about, _, name in rows},
-            **{name: f"{'100755' if name in runnable else '100644'} blob {i}" for name, i in new.items()}}
 
 
 def _by_hand_said(it: dict) -> str:

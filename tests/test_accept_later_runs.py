@@ -2,6 +2,7 @@
 was given or says why not, and what was judged right stays in every list until it is in. Real git, a fake sub-agent."""
 import json
 import os
+import subprocess
 
 import pytest
 
@@ -176,11 +177,41 @@ def test_a_later_run_that_put_files_back_did_change_something(proj, name, back):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="files have no such bit there")
-def test_a_new_file_made_runnable_later_is_a_change(proj):  # noqa: F811
-    good = proj.give("open('new.sh','w').write('ls')", "add it")["run_id"]
+@pytest.mark.parametrize("then", ["0o755", "0o644", "same"])
+def test_the_bit_that_makes_a_new_file_runnable_counts(proj, then):  # noqa: F811
+    good = proj.give("open('new.sh','w').write('ls')" + ("" if then == "0o755" else "; os.chmod('new.sh', 0o755)"),
+                     "add it")["run_id"]
     verify(proj, good, "--ok", "1")
-    last = go_on(proj, good, "os.chmod('new.sh', 0o755)")
-    assert last in why(proj.accept(good, code=2))
+    last = go_on(proj, good, "" if then == "same" else f"os.chmod('new.sh', {then})")
+    if then == "same":
+        assert proj.accept(good)["accepted"]
+    else:
+        assert last in why(proj.accept(good, code=2))
+
+
+def test_what_the_person_did_in_the_copy_is_not_the_later_runs(proj):  # noqa: F811
+    """A resume that changed nothing; then a conflict, which the person settles in the copy as accept says to."""
+    rec = proj.give(TWO, "change a")
+    a = rec["run_id"]
+    verify(proj, a, "--ok", "1")
+    go_on(proj, a, "")
+    proj.commit({"a.txt": "mine\n"})
+    proj.accept(a, code=2)
+    subprocess.run(["git", "merge", "-q", "work"], cwd=rec["cwd"], capture_output=True)
+    proj.commit({"a.txt": "both\n"}, cwd=rec["cwd"])
+    assert listed(proj, a)
+    assert proj.accept(a)["accepted"] and (proj.work / "a.txt").read_text() == "both\n"
+
+
+def test_an_edit_of_the_persons_own_and_a_later_run_taken_back(proj):  # noqa: F811
+    rec = proj.give(TWO, "change a")
+    a = rec["run_id"]
+    verify(proj, a, "--ok", "1")
+    proj.commit({"mine.txt": "mine\n"}, cwd=rec["cwd"])
+    b = go_on(proj, a)
+    verify(proj, b, "--ok", "0", "--reason", "wrong")
+    assert proj.ccx("undo", b, "--apply").returncode == 0
+    assert proj.accept(a)["accepted"] and (proj.work / "mine.txt").exists() and not (proj.work / "b.txt").exists()
 
 
 def test_a_question_about_a_good_run_does_not_stand_for_it(proj):  # noqa: F811

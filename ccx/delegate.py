@@ -65,7 +65,7 @@ from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, rece
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
-                        handoff_content_matches, handoff_visible, keep_snapshot, make_worktree, mark_run_end,
+                        handoff_content_matches, handoff_visible, keep_start, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -1678,7 +1678,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
                 # followed back past a run that ended before it had an undo.json
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
-            keep_snapshot(run_dir, snap)
+            keep_start(run_dir, snap, cwd)
             if prev and not cont:
                 try:
                     record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}

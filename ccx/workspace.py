@@ -6,6 +6,7 @@ import codecs
 import difflib
 import errno
 import glob
+import hashlib
 import json
 import os
 import queue
@@ -1357,6 +1358,29 @@ def keep_snapshot(run_dir: Path, snap: dict) -> None:
         raise
 
 
+def files_id(cwd: Path) -> str | None:
+    """One id for HEAD and every file git would commit here as it is now, new ones included: what it says and, where files
+    have it, the bit that makes it runnable. Two that are the same: nothing changed in between. None when one is not known."""
+    snap = undo_snapshot(cwd, marks=False)
+    if not snap or snap.get("big"):
+        return None
+    repo, base = Path(str(snap["repo"])), git_base(snap)
+    rc, tree = _git(cwd, "rev-parse", base + "^{tree}")
+    new = blobs(repo, snap["untracked"])
+    if rc != 0 or not tree or len(new) != len(snap["untracked"]):
+        return None
+    rows = sorted((n, i, os.name == "posix" and os.access(undo_path(repo / n), os.X_OK)) for n, i in new.items())
+    return hashlib.sha256(json.dumps([snap.get("head"), tree, rows]).encode()).hexdigest()
+
+
+def keep_start(run_dir: Path, snap: dict, cwd: Path) -> None:
+    """keep_snapshot for a run that starts. One that starts in a worktree where another worked before also keeps how it found
+    the files (`began`; mark_run_end adds `ended`): the snapshot itself may be from the start of the chain."""
+    if worktree_repo(cwd) and run_dir.name not in Path(cwd).parts:
+        snap["began"] = files_id(cwd)
+    keep_snapshot(run_dir, snap)
+
+
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
     """Add to a write run's undo.json how it left the tree, so a resume can tell whether anything changed since, and
     whether it left a merge open (`merging`, beside `after`: a resume compares `after` as a whole)."""
@@ -1372,6 +1396,8 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
                 snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
                 if isinstance(snap.get("untracked_marks"), dict):
                     snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
+                if "began" in snap:
+                    snap["ended"] = files_id(cwd)
                 snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             keep_snapshot(run_dir, snap)
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
@@ -1518,7 +1544,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index",
-                                                            "end_marks", "end_blobs")}
+                                                            "end_marks", "end_blobs", "began", "ended")}
     _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
@@ -2774,7 +2800,6 @@ def _missing_with_staged_edits(repo: Path, base: str, start: str | None,
 
 def _working_version(handles: ExitStack, repo: Path, rel: str) -> bytes | str | None:
     """Some new entries rely entirely on a working file. A timestamp does not identify its contents."""
-    import hashlib
     import stat
 
     try:
