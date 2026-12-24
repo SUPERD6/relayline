@@ -26,7 +26,7 @@ ccx project prune --restore <运行编号>          # 取回那次运行打印�
 
 **自动收**
 
-`ccx config set tidy.auto true`（默认关）以后，打开 AI 开工时，后台会做同样的事，每个项目一天最多一次，开工不等它。
+`ccx config set tidy.auto true`（默认关）以后，打开 AI 开工时，后台会做同样的事（也收打印的东西），每个项目一天最多一次，开工不等它。
 因为没人先看清单，它比手动更小心：进了 git 的不收，每两家之间最新的那份交接不收，能收的交接攒够 20 份才收，工作文件夹不碰。
 `ccx project prune` 的 `auto` 里写着开没开、上次收了什么。界限用 `tidy.keep_handoffs`、`tidy.keep_days`、`tidy.max_output_mb` 改。
 
@@ -41,7 +41,7 @@ ccx project prune --restore <运行编号>          # 取回那次运行打印�
 - 包里可能有交接、报告里写过的内容，包括别人贴进去的密钥。Linux 和 macOS 上只有你自己能读；Windows 上和原件一样，能读项目文件夹的人就能读。
   `.ccx/archives/` 里自带 `.gitignore`，除非有人强行添加，不会进 git。
 
-**做评测用的 hub 不要加 `--run-output`**：`scripts/eval/` 和 `scripts/research/` 里的脚本要读旧运行打印的东西。`ccx quota --backfill` 也会读，
+**做评测用的 hub 不要加 `--run-output`，也不要开 `tidy.auto`**：`scripts/eval/` 和 `scripts/research/` 里的脚本要读旧运行打印的东西。`ccx quota --backfill` 也会读，
 收进包里的它会跳过。要用时先把那次运行取回来。
 
 旧版本搬到 `.ccx/archives/handoffs/` 和 `.ccx/archives/reports/` 的文件，照原样留在那里。

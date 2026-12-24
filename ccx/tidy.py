@@ -3,6 +3,7 @@ anything: a pack is read back whole before an original goes (ccx/packs.py), and 
 (ccx/guardrails.py)."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
@@ -261,9 +262,14 @@ def auto_due(root: Path) -> bool:
     return not (ledger._is_finite_num(at) and 0 <= time.time() - at < AUTO_EVERY_S)     # (a date to come is a wrong one)
 
 
+def auto_lock(root: Path):
+    return oslock.hold(_ready(root) / "auto.os.lock", 0.0, "tidying this project by itself")
+
+
 def note_auto(root: Path, what: dict) -> dict:
     _ready(root)
-    out = {"at": time.time(), **what}
+    # a file name that is no UTF-8 may stand in an error: shown with a `?`, so that the note can be written
+    out = json.loads(json.dumps({"at": time.time(), **what}, ensure_ascii=False).encode("utf-8", "replace"))
     jsonfile.atomic_json(_auto_file(root), out)
     return out
 

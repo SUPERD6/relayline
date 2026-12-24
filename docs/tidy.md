@@ -28,8 +28,8 @@ brings it back.
 
 **By itself**
 
-`ccx config set tidy.auto true` (off by default) does the same in the background after a session start, at most once a
-day per project; the start does not wait for it. It is more careful than the command, since nobody looks at the list
+`ccx config set tidy.auto true` (off by default) does the same, printed output included, in the background after a session start,
+at most once a day per project; the start does not wait for it. It is more careful than the command, since nobody looks at the list
 first: files that are in git stay, the newest handoff between each two tools stays, handoffs go only when 20 or more can,
 and worktrees are not touched. `ccx project prune` shows under `auto` whether it is on and what it last did. The limits are
 `tidy.keep_handoffs`, `tidy.keep_days` and `tidy.max_output_mb`.
@@ -50,7 +50,7 @@ and worktrees are not touched. `ccx project prune` shows under `auto` whether it
   Windows whoever may read the project folder can, as with the originals. `.ccx/archives/` has its own `.gitignore`, so packs do not get into git
   unless someone adds them by force.
 
-**Do not use `--run-output` on a hub for evaluations**: the scripts in `scripts/eval/` and `scripts/research/` read
+**Do not use `--run-output` or `tidy.auto` on a hub for evaluations**: the scripts in `scripts/eval/` and `scripts/research/` read
 the printed output of old runs. `ccx quota --backfill` also reads it, and passes over what is in a pack. Bring a run back first where you need it.
 
 Files an older version moved to `.ccx/archives/handoffs/` and `.ccx/archives/reports/` stay there as they are.

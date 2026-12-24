@@ -849,7 +849,6 @@ def cmd_project(a) -> int:
                 raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
             _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
             return 0
-        cfg = load_config()
         out = guardrails.prune_project(
             root,
             paths(),
@@ -863,8 +862,12 @@ def cmd_project(a) -> int:
             max_output_mb=a.max_output_mb,
             current_cwd=Path.cwd(),
         )
+        try:
+            auto = {"on": guardrails.auto_on(load_config())}
+        except (OSError, ValueError) as e:              # settings nobody can read: said, the list is there all the same
+            auto = {"on": False, "error": str(e)}
         last = tidy.auto_last(root)
-        _out({**out, "auto": {"on": guardrails.auto_on(cfg), **({"last": last} if last else {})}})
+        _out({**out, "auto": {**auto, **({"last": last} if last else {})}})
     return 0
 
 

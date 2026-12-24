@@ -6,6 +6,7 @@ import math
 import os
 import subprocess
 import time
+import unicodedata
 from pathlib import Path
 from typing import Callable
 
@@ -115,6 +116,11 @@ def _tracked(folder: Path) -> set[str] | None:
     return None if any((d / ".git").exists() for d in folder.parents) else set()
 
 
+def _plain(name: str) -> str:
+    """macOS may spell an accented name otherwise than git does, Windows and macOS its capitals."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> dict:
     """`auto`: nobody looks at the list first, so what is in git and the newest of each two tools stay too."""
     hdir = root / ".ccx" / "handoffs"
@@ -161,6 +167,7 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> di
     if tracked is None:
         errors.append({"name": ".ccx/handoffs", "error": _NOT_ASKED})
 
+    in_git = {_plain(n) for n in tracked or ()}
     if auto:
         for f in files:                         # oldest first, so the last one written stands
             if m := project._HEAD.match(project._read_doc(f)):
@@ -194,7 +201,8 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> di
             kept.append({"name": f.name, "reason": "brought_back"})
             continue
         if auto and (stays := "newest_of_pair" if newest.get((sender, target)) == f.name else
-                     "git_did_not_answer" if tracked is None else "in_git" if f.name in tracked else ""):
+                     "git_did_not_answer" if tracked is None else
+                     "in_git" if in_git & {_plain(f.name), _plain(f.stem + ".items.json")} else ""):
             kept.append({"name": f.name, "reason": stays})
             continue
         candidates.append(f.name)
@@ -254,8 +262,12 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = 
     if tracked is None:
         errors.append({"rel": ".ccx/reports", "error": _NOT_ASKED})
 
+    in_git = {_plain(n) for n in tracked or ()}
     for cur_str, dirs, files in os.walk(rdir, followlinks=False):
         cur = Path(cur_str)
+        if auto and os.path.lexists(cur / ".git"):      # a clone someone put here: its files are in that git
+            dirs[:] = []
+            continue
         safe_dirs = []
         for d in sorted(dirs):
             dp = cur / d
@@ -277,7 +289,7 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = 
             total_bytes += st.st_size
             rel = item.relative_to(rdir).as_posix()
             if st.st_mtime < cutoff and _REPORTS + rel not in restored \
-                    and not (auto and (tracked is None or rel in tracked)):
+                    and not (auto and (tracked is None or _plain(rel) in in_git)):
                 candidates.append({"rel": rel, "bytes": st.st_size})
             else:
                 kept_count += 1
@@ -845,14 +857,22 @@ def prune_project(
 # ------------------------------------------------------------------ by itself, once a day
 def tidy_now(p: Paths, cwd: Path, cfg: dict) -> dict | None:
     """What a session start sets off in the background (ccx/archive_worker.py), with `tidy.auto` on: `prune_project` for
-    the project `cwd` is in, once a day. Packs only, worktrees stay. None: off, no project here, or done today."""
-    if not auto_on(cfg):
-        return None
+    the project `cwd` is in, once a day. Packs only, worktrees stay. None: off, no project here, done today, or another
+    start is at it."""
+    if not auto_on(cfg) or any(os.environ.get(k) for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")):
+        return None                 # (git would answer for the repository named there: another day then)
     root = project.find_root(cwd)
     if root is None or not tidy.auto_due(root):
         return None
+    try:
+        with tidy.auto_lock(root):
+            return _tidy_now(p, root, cfg["tidy"]) if tidy.auto_due(root) else None
+    except oslock.Busy:
+        return None
+
+
+def _tidy_now(p: Paths, root: Path, opts: dict) -> dict:
     tidy.note_auto(root, {"state": "started"})          # before the work: one cut off is not begun again at each start
-    opts = cfg["tidy"]
     try:
         got = prune_project(root, p, apply=True, prune_worktrees=False, run_output=True, auto=True,
                             keep_handoffs=opts.get("keep_handoffs", DEFAULT_KEEP_HANDOFFS),

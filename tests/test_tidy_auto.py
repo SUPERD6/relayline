@@ -56,7 +56,52 @@ def test_few_handoffs_wait_until_there_are_more(proj):  # noqa: F811
     root, p = proj
     hs, a = handoffs(root, 21), report(root, "a.log")
     out = guardrails.tidy_now(p, root, ON)
-    assert out["handoffs"] == 0 and all(f.exists() for f in hs) and not a.exists()
+    assert out["handoffs"] == 0 and all(f.exists() for f in hs) and not a.exists()      # 19 could go
+    more = handoffs(root, 1, start=21)
+    (tidy.folder(root) / "auto.json").unlink()
+    assert guardrails.tidy_now(p, root, ON)["handoffs"] == 20 and more[0].exists()
+
+
+def test_the_limits_come_from_the_settings(proj):  # noqa: F811
+    root, p = proj
+    a, d = report(root, "a.log", days=9), printed(p, root, "r-1", days=9)
+    for tidy_opts, gone in (({"keep_days": 10, "max_output_mb": 500}, (False, False)),
+                            ({"keep_days": 10, "max_output_mb": 0}, (False, True)),
+                            ({"keep_days": 8, "max_output_mb": 500}, (True, True))):
+        (tidy.folder(root) / "auto.json").unlink(missing_ok=True)
+        guardrails.tidy_now(p, root, {"tidy": {**ON["tidy"], **tidy_opts}})
+        assert (not a.exists(), not (d / "events.0.log").exists()) == gone, tidy_opts
+
+
+def test_one_cut_off_is_not_begun_again_at_each_start(proj):  # noqa: F811
+    root, p = proj
+    with mock.patch.object(guardrails, "prune_project", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        guardrails.tidy_now(p, root, ON)
+    assert tidy.auto_last(root)["state"] == "started" and guardrails.tidy_now(p, root, ON) is None
+
+
+def test_a_second_start_at_the_same_time_leaves_it_to_the_first(proj):  # noqa: F811
+    root, p = proj
+    a = report(root, "a.log")
+    with tidy.auto_lock(root):
+        assert guardrails.tidy_now(p, root, ON) is None
+    assert a.exists() and tidy.auto_last(root) is None
+
+
+def test_not_with_another_repository_named_in_the_environment(proj, monkeypatch):  # noqa: F811
+    root, p = proj
+    a = report(root, "a.log")
+    monkeypatch.setenv("GIT_DIR", str(root))
+    assert guardrails.tidy_now(p, root, ON) is None and a.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux lets a file name be any bytes")
+def test_a_name_that_is_no_utf8_does_not_lose_the_note(proj):  # noqa: F811
+    root, p = proj
+    report(root, os.fsdecode(b"bad\xff.log"))
+    out = guardrails.tidy_now(p, root, ON)
+    assert out["state"] == "done" and out["errors_total"] == 1 and tidy.auto_last(root) == out
+    assert not list(tidy.folder(root).glob("*.tmp"))
 
 
 def test_the_newest_of_each_two_tools_stays(proj):  # noqa: F811
@@ -85,10 +130,28 @@ def test_what_is_in_git_stays_and_so_does_all_when_git_does_not_say(tmp_path):
     assert subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout.count(" D ") == 0
 
 
+def test_a_clone_in_the_reports_and_a_handoff_whose_items_are_in_git_stay(tmp_path):
+    root, p = tmp_path / "proj", Paths(tmp_path / "hub")
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    project.init(root)
+    hs, src, a = handoffs(root, 25), report(root, "clone/src/a.py"), report(root, "R\u00e9sum\u00e9.log")
+    subprocess.run(["git", "init", "-q"], cwd=root / ".ccx" / "reports" / "clone", check=True)
+    items = hs[0].with_name(hs[0].stem + ".items.json")
+    items.write_text("{}", encoding="utf-8")
+    subprocess.run(["git", "add", "-f", str(items)], cwd=root, check=True)
+    real = guardrails._tracked          # as git may spell it: other capitals, the accents composed or not
+    with mock.patch.object(guardrails, "_tracked", side_effect=lambda d: real(d) | {"re\u0301sume\u0301.log"}):
+        out = guardrails.tidy_now(p, root, ON)
+    assert (out["handoffs"], out["reports"]) == (22, 0), out
+    assert all(f.exists() for f in (hs[0], items, src, a))
+
+
 def test_a_failure_is_noted_and_not_tried_again_at_each_start(proj):  # noqa: F811
     root, p = proj
     with mock.patch.object(guardrails, "prune_project", side_effect=OSError("disk full")) as run:
-        assert guardrails.tidy_now(p, root, ON)["error"] == "disk full"
+        out = guardrails.tidy_now(p, root, ON)
+        assert out["error"] == "disk full" and tidy.auto_last(root) == out
         assert guardrails.tidy_now(p, root, ON) is None
         assert run.call_count == 1
     bad = {"tidy": {**ON["tidy"], "keep_days": "soon"}}
@@ -119,3 +182,13 @@ def test_the_worker_of_a_session_start_does_it_for_the_folder_it_started_in(proj
                        capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)})
     auto = json.loads(r.stdout)["auto"]
     assert auto["on"] is on and (auto["last"]["reports"] == 1 if on else "last" not in auto)
+
+
+def test_the_list_is_there_when_the_settings_cannot_be_read(proj):  # noqa: F811
+    root, p = proj
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text("[tidy\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(REPO / "ccx.py"), "project", "prune", "--cwd", str(root)],
+                       capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)})
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["auto"]["on"] is False and json.loads(r.stdout)["auto"]["error"]
