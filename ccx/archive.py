@@ -282,7 +282,8 @@ def finished_runs(p: Paths, older_than_h: float = 0, done=None) -> list[str]:
     cutoff = time.time() - older_than_h * 3600
     return [r["run_id"] for r in ledger.rows(p)
             if not r.get("type") and r["run_id"] not in done
-            and (not r.get("ephemeral") or str(r.get("label") or "").startswith("discuss:"))  # those keep a session
+            and (not r.get("ephemeral") or str(r.get("label") or "").startswith("discuss:")
+                 or r.get("session_kept"))                                # those keep a session
             and not str(r.get("label") or "").startswith("seat:")     # named seats keep their session
             and (r.get("ts") or 0) <= cutoff and (r.get("sessions") or r.get("session_id"))]
 

@@ -85,6 +85,8 @@ if mode == "real_quota":
         if line and not line.startswith("#"):
             print(line, flush=True)
     sys.exit(0)
+if "[ccx review" in prompt and os.environ.get("FAKE_REVIEW_HANG"):
+    mode = "hang"
 if mode in ("hang", "vanish"):
     if os.environ.get("FAKE_HANG_WRITE"):
         name, _, content = os.environ["FAKE_HANG_WRITE"].partition("=")

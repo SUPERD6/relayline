@@ -855,7 +855,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
@@ -1070,8 +1070,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 所有候选都紧时，建议自己做或等最早已知可用的重置时间；没有重置时间就写 Unknown。
 显式指定的目标或模型保持原选择；`--quota` 优先于文件读数。关闭新增排序不影响原成本模型已有的
 配额影子定价。
-配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选及
-已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
+配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选；打开
+`routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，只向另一家可用候选改派一次；
 `--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
@@ -1092,8 +1092,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
   （`["claude", "antigravity"]`），`true` 是都换，`false` 是不换。额度用完时，除了 Claude、Codex，也问这几家里现在能接活的；
   `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮，写的那家写了名字才换：突然断掉时只换给另一家写了名字的，额度用完时换给上面说的会问的任何一家。
   Antigravity 要 `tiers.toml` 里有它的型号（和这件活同一档或更高）才接得了；出厂没有填，所以在你填上之前，只能从 Antigravity
-  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 从不接手
-  （它按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
+  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 和 `[providers.*]`
+  里的各家从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
   它改到一半的文件按 git 看到的列进 `files_changed`（#1860），失败回执的 `next` 里给出整条 `ccx run --carry-on ...` 命令，让现在能接活的另一家从断的地方接着做，`hint` 里写接之前先确认什么；
   派活时给的验收命令、上限、审查者都带上（上限从头算）；各家 shell 读法不一或含密钥的不写进去，在 `hint` 里点名让你再给一次。
   给不出命令时 `hint` 写明原因：没有谁能接、读不到它的对话、是队列里的块（用 `ccx q run` 重新开始）、派活时要求只留在这一家（#1853；只用假 CLI 试过）。

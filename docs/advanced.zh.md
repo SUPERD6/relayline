@@ -169,6 +169,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `defaults.tradeoff`（`save`） | `save`、`balanced`、`fast`、`cheapest`，或 0..1 旋钮 | `save` 是发布的默认值（没有测量把它和其他档位比过） |
 | `policy.picked`（空） | 你为所有活选的档位；预先授权这一档会派的活；空 = 先提议 | 普通功能 |
 | `routing.require_ready`（`true`） | 优先已安装且有本地登录证据的 CLI | 普通功能 |
+| `routing.auto_paid`（`false`） | 按量付费的那家只在你点名，或者写进 `[review]` 当审查者时才用；`true`：密钥放好以后，`--to auto` 也可以选它（不超过它的 `daily_usd`） | 实验性（只用假程序测过） |
 | `routing.default`（`auto`） | `self_first`：先自己做的派活门（[self-first](self-first.zh.md)） | 实验性（未实测） |
 | `routing.small_self`（`false`） | `route` 和 `propose` 建议小活自己做（[小任务](small-tasks.zh.md)） | 实验性（等实测一轮支持） |
 | `routing.small_self_by`（`files`）、`routing.small_self_files`（1） | “小”按什么量：文件数，或 `cost` | `cost`：实验性 |
@@ -215,8 +216,11 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 `fix_rounds`（1）、`max_diff_chars`（12000）、`by`、`also`、`coverage_rubric`（`true`）。下面都默认关，属于已测不推荐或实验性：
 `fix_rereview = "focus"`（Fail：回放 40 对）、`context = true`（回放：28 次已知 bug 只抓到 11 次，不附时 19 次）、
 `must_needs_repro`（结论未定）、`cache_ttl`（没做 A/B 实测）；它们的依据是 `config/tiers.toml` 里的注释，不在功能详解的表里。
-`by` 和 `also` 写 `agent:model:effort`，agent 要能审查：`codex`、`claude`、`gemini`、`dsh`、`antigravity`（`[providers.*]` 里的能接活，不能审查）。
-你写的那个叫不来（名字写错、没装、和干活的同一家）不会卡住：换下一个审，原因写在 `review.passed_over` 和 stderr 的一行提醒里。
+`by` 和 `also` 写 `agent:model:effort`，agent 要能审查：`codex`、`claude`、`gemini`、`dsh`、`antigravity`，或者 `[providers.*]` 里的名字，如 `deepseek:deepseek-flash:high`（实验性：用假程序、以及真 Claude Code 接本机假接口测过，还没花钱真审过）。
+按量付费的（`dsh` 和每个 provider）只在你写了它、或用 `--reviewer` 点名时才审：写在 `by` 里（给哪一家写的都算）排最前；写在 `also` 里排在所有还能审的订阅后面，前两个都没审成时也会再问它。
+一次审查最多花到它当天 `daily_usd` 和这件活 `--max-usd` 剩下的数：到了就在那次请求之后停下，一点不剩就不启动（两个同时跑的各按剩下的数算）。改动内容会发到那家的服务器。
+经 Claude Code 跑的 provider 只能读：没有命令行，用 ccx 自己的搜索（`ccx/readsearch.py`）；`mode = "tests"` 时不叫 provider。
+你写的那个叫不来（名字写错、没装、和干活的同一家、没放密钥、没写 `daily_usd`、当天的钱花完）不会卡住：换下一个审，原因写在 `review.passed_over` 和 stderr 的一行提醒里。
 
 ### 上限、时间和会话
 
