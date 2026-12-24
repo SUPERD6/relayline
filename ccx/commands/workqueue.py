@@ -757,22 +757,12 @@ def _none_here(a, p, root: Path) -> str | None:
     return "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items()) or None
 
 
-def _named_cap(it: dict, typed: float | None) -> float | None:
-    """The cap named for this piece, None when nobody named one. `ccx q run --max-usd` (`typed`) is for every piece it starts:
-    a part of a split piece keeps its share of what that one had left when the share is less (0 is no limit, so never
-    less), unless the part itself is named, with --retry (#1944)."""
-    own = it.get("max_usd")
-    if typed is None or own and it.get("parent") and "_retry_reason" not in it and not 0 < typed < own:
-        return own
-    return typed
-
-
 def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False, max_usd: float | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
-    max_usd: `ccx q run --max-usd`; the piece keeps what `_named_cap` makes of it."""
+    max_usd: `ccx q run --max-usd`; the piece keeps what `wq.named_cap` makes of it."""
     rec, live = None, None
     published = finished = False
     earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
@@ -789,7 +779,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        named = _named_cap(it, max_usd)
+        named = wq.named_cap(it, max_usd, alone="_retry_reason" in it)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
@@ -835,7 +825,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note["max_usd"] = named
+            note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}))
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
         batch = (got or {}).get("batch")
