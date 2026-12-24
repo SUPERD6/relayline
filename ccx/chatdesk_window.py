@@ -12,13 +12,15 @@ from .winproc import BACKGROUND
 
 ICON = Path(__file__).with_name("ui_static") / "chat.ico"
 ASKED = ["ui", "--chat", "--window"]
-# The values come in as variables of the process: nothing is ever written into the script.
+# The values come in as variables of the process: nothing is ever written into the script. Save() cannot write to a folder whose
+# name has letters outside the computer's own code page (a desktop called 桌面 on an English Windows), so the file is made elsewhere and copied.
 _MAKE = """$ErrorActionPreference='Stop'
 $folder=if($env:CCX_ICON_FOLDER){$env:CCX_ICON_FOLDER}else{[Environment]::GetFolderPath('Desktop')}
 $path=Join-Path $folder 'relayline.lnk'
-$s=(New-Object -ComObject WScript.Shell).CreateShortcut($path)
+$made=Join-Path ([IO.Path]::GetTempPath()) ('ccx-'+[Guid]::NewGuid().ToString('N')+'.lnk')
+$s=(New-Object -ComObject WScript.Shell).CreateShortcut($made)
 $s.TargetPath=$env:CCX_ICON_RUNS;$s.Arguments=$env:CCX_ICON_WITH;$s.IconLocation=$env:CCX_ICON_LOOKS;$s.WorkingDirectory=$env:USERPROFILE
-$s.Save()
+try{$s.Save();[IO.File]::Copy($made,$path,$true)}finally{[IO.File]::Delete($made)}
 [Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::Out.Write($path)"""
 
 

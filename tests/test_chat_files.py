@@ -236,7 +236,7 @@ class TestTheAIs(Writes):
         shot = self.give("shot.png", PNG)
         plan = self.go("plan", text="add x to a.py, codex writes, no review", attached=[shot])
         self.assertNotIn("attached", plan["wish"]["task"])
-        folder = self.work / ".ccx" / "attached"
+        folder = self.work.resolve() / ".ccx" / "attached"                   # as the task names it: no short Windows names
         self.assertFalse(folder.exists())                                    # a plan changes nothing
         with writes():
             job = self.go("start", plan=plan["plan"]["id"], request_id="1")["done"]["job"]
