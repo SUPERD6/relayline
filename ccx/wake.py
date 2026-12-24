@@ -43,6 +43,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import hooktimeout
+from .jsonfile import atomic_json
 
 SOCK = "CLAUDE_CODE_MESSAGING_SOCKET"
 TOKEN = "CLAUDE_CODE_MESSAGING_TOKEN"
@@ -158,22 +159,11 @@ def _vendor(who: str | None) -> str:
 
 
 def _pending(p, run_id: str, lead: str | None, session: str | None, cwd: str | None, line: str) -> None:
-    """Leave the notice for the hook. Written to a temp file next to it and renamed (ledger.replace, which waits for
-    a reader on Windows), so `take()` never sees half a file and deletes it as damaged (#993). The temp name ends in
-    `.tmp`, which `take()`'s `*.json` scan does not match; a writer killed mid-way leaves one, `take()` clears it."""
-    from . import ledger
-    d = _dir(p)
-    d.mkdir(parents=True, exist_ok=True)
-    dst = d / f"{run_id}.json"
-    tmp = d / f"{run_id}.json.{os.getpid()}.tmp"
-    try:
-        tmp.write_text(json.dumps({"run_id": run_id, "ts": time.time(), "lead": _vendor(lead),
-                                   "lead_session": session, "cwd": cwd, "line": line},
-                                  ensure_ascii=False), encoding="utf-8")
-        ledger.replace(tmp, dst)
-    except BaseException:
-        _rm(tmp)                                # no leftover when the write or the rename failed
-        raise
+    """Leave the notice for the hook. Written in one step, so `take()` never sees half a file and deletes it as damaged
+    (#993). The name it has until then ends in `.tmp`, which `take()`'s `*.json` scan does not match; a writer killed
+    mid-way leaves one, `take()` clears it."""
+    atomic_json(_dir(p) / f"{run_id}.json", {"run_id": run_id, "ts": time.time(), "lead": _vendor(lead),
+                                             "lead_session": session, "cwd": cwd, "line": line})
 
 
 def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str | None = None,
@@ -209,7 +199,7 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
     except Exception as e:  # noqa: BLE001 — a notice must never fail the run
         out["error"] = repr(e)[:300]
     try:
-        (record or p.runs / run_id / "wake.json").write_text(json.dumps(out), encoding="utf-8")
+        atomic_json(record or p.runs / run_id / "wake.json", out, cache=True)
     except OSError:
         pass
     return out
@@ -244,7 +234,7 @@ def queue_ended(p, cfg: dict, out: dict | None, lead: str | None, session: str |
     if not (todo or out.get("open")) and any(_waited_on(p, str(r["run"])) for r in out.get("results") or [] if r.get("run")):
         try:
             if record:
-                record.write_text(json.dumps(rec), encoding="utf-8")
+                atomic_json(record, rec, cache=True)
         except OSError:
             pass
         return rec
