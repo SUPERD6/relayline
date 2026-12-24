@@ -16,7 +16,7 @@ itself in the background (work it goes on with, late reviews), and sub-agents ne
 **What is in it:** the ledger, shared memory, settings, model tables, learned routing, the MCP registry and your skills.
 **What is not:**
 
-- the folders of the runs (`ccx/runs/`): large, and a new version does not rewrite them;
+- the folders of the runs (`ccx/runs/`) and the copies of folders without git from before a run (`ccx/folders/`): large, and a new version does not rewrite them;
 - **any file that seems to hold a key or a password.** The whole file stays out and is named; logins are not in the hub in
   the first place;
 - what you had allowed (grants, a project's level, how a page is started for `ccx walk`): an old backup must not bring back
