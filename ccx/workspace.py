@@ -28,6 +28,7 @@ from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonic
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
+from .logfile import replace
 from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
                         _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed)   # (moved there, #1589)
 
@@ -1290,7 +1291,14 @@ def tree_state(cwd: Path) -> dict | None:
 
 def keep_snapshot(run_dir: Path, snap: dict) -> None:
     """Write the run's undo.json: the snapshot `ccx undo` goes by. Written only here."""
-    (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+    f = run_dir / "undo.json"
+    part = f.with_suffix(".tmp")
+    try:
+        part.write_text(json.dumps(snap), encoding="utf-8")
+        replace(part, f)                   # in one step: a full disk (#1876) leaves the one before it as it was
+    except OSError:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
