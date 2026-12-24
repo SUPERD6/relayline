@@ -29,7 +29,7 @@ class Request:
     task: str | None = None         # task-checkpoint task id ...
     step: int | None = None         # ... and step this run belongs to
     provider: str | None = None     # e.g. deepseek: same agent CLI, another model API
-    mcp: bool | None = None         # Claude sub-agent: load MCP tool definitions (default from config)
+    mcp: bool | None = None         # load MCP tools (Claude: their schemas; Codex: ~/.codex servers); default from config
     continued: bool = False         # resume_run is a finished earlier task: reuse its session for a NEW task
     side_message: bool = False      # resume_run's session answers a board message: not a follow-up of its task
     fork_lead: str | None = None    # Claude lead session id: the sub-agent starts as a fork of it (same tool only)

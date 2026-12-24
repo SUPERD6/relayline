@@ -103,19 +103,20 @@ def user_mcp_servers() -> list[str]:
     (codex-cli 0.177.3 with a stand-in model, 2026-12-24), and a repository's own .codex/config.toml is loaded only in
     a folder the person trusted, which ccx does not decide."""
     try:
-        cfg = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+        cfg = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8-sig"))
     except (OSError, tomllib.TOMLDecodeError):
         return []
     servers = cfg.get("mcp_servers")
-    return [n for n, v in servers.items() if isinstance(v, dict) and v.get("enabled", True) is not False] \
-        if isinstance(servers, dict) else []
+    # a plain name only: how Codex splits a quoted dotted -c key is not checked (a `projects."<path>"` one is refused,
+    # see without_repo_settings), and a wrong split would name an undefined server: such a server stays on
+    return [n for n, v in servers.items() if isinstance(v, dict) and v.get("enabled", True) is not False
+            and re.fullmatch(r"[A-Za-z0-9_-]+", n)] if isinstance(servers, dict) else []
 
 
 def mcp_off_args(names: list[str]) -> list[str]:
     out = []
     for n in names:
-        key = n if re.fullmatch(r"[A-Za-z0-9_-]+", n) else json.dumps(n, ensure_ascii=False)
-        out += ["-c", f"mcp_servers.{key}.enabled=false"]
+        out += ["-c", f"mcp_servers.{n}.enabled=false"]
     return out
 
 
@@ -150,9 +151,11 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
         common += ["--ignore-rules", *ISOLATE_SETTINGS]
     elif not memories:
         common += list(MEMORIES_OFF)
-    off = [] if mcp or lean or isolate else user_mcp_servers()
+    # perm can carry --ignore-user-config of its own ([permissions] / [providers] args): those servers are not loaded
+    off = [] if mcp or lean or isolate or "--ignore-user-config" in perm else user_mcp_servers()
     common += mcp_off_args(off)
-    prompt = EXEC_NOTE + (mcp_off_note(off) if off and not resume_id else "") + prompt   # every system, fresh exec and resume alike
+    # EXEC_NOTE on every system, fresh exec and resume alike; the tools line once, the session keeps it
+    prompt = EXEC_NOTE + (mcp_off_note(off) if off and not resume_id else "") + prompt
     if resume_id:
         argv = [*bin_argv("codex"), "exec", "resume", resume_id, *common, "-"]
     else:
