@@ -120,6 +120,26 @@ class TestStopFollowsTheFixRound(StopEnv):
         self.assertTrue((self.run_dir(fix) / "stop.request").exists())
         self.assertFalse((self.run_dir(rid) / "stop.request").exists())
 
+    def test_a_fix_round_that_takes_longer_to_end_is_answered_as_by_its_own_id(self):
+        # #1864: on a slow machine its check had not ended when ccx stop answered. The request is in, so exit 0 on
+        # either id (docs/features.md); an active run the fix round started is still named, and is what makes it a 2
+        rid, fix, inner = "20261202-000000-847p", "20261202-000001-847q", "20261202-000002-847r"
+        alive = {"state": "running", "ccx_pid": os.getpid(), "pid": None, "child": "codex"}
+        write_run(self, rid, state="finished", kind="review_issues", ok=True, session_id="s1", ccx_pid=os.getpid())
+        write_run(self, fix, resumed_from=rid, review_round=1, **alive)
+        for given in (fix, rid):
+            r = self.ccx("stop", given, "--wait", "0.2")
+            out = json.loads(r.stdout)
+            self.assertEqual((r.returncode, out["run_id"], out["requested"], out["stopped"], out["state"]),
+                             (0, fix, True, False, "running"), r.stdout)
+            self.assertFalse({"status", "children"} & out.keys(), r.stdout)
+        write_run(self, inner, parent_run=fix, **alive)
+        r = self.ccx("stop", rid, "--wait", "0.2")
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["status"], [c["run_id"] for c in out["children"]]),
+                         (2, "stop_unknown", [inner]), r.stdout)
+        self.assertTrue((self.run_dir(inner) / "stop.request").exists())
+
     def test_no_fix_round_shows_up_while_it_may_still_start_says_so_and_exits_2(self):
         rid = "20261202-000000-847m"
         write_run(self, rid, state="finished", kind="review_issues", ok=True, session_id="s1", ccx_pid=os.getpid())
