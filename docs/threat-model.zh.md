@@ -28,7 +28,10 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 | relay 接力包（`ccx relay`，实验性，默认关） | 另一家额度用完的会话：由主导填写或捕获的目标、进度、下一步，以及 ccx 自己读的 Git 信息 | 低到中 | 只存在本机 `.ccx/relay/`，由本地 `.gitignore` 挡在 Git 之外；不读私有 transcript，不存完整 diff（文件清单和 diffstat 有上限）；包里的文字会进新主导的提示，所以被带偏的旧会话可以往里放指令：`ccx relay continue` 不带 `--launch` 和 `--old-stopped` 就什么都不启动，也不会自己启动另一家，并且告诉新主导先检查半成品。包里存的验收命令除非你传 `--use-packet-check` 否则不运行（它放在工作区里）；你自己给的 `--check` 才会运行。见 [relay](relay.zh.md) |
 | 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。原生子智能体启动时按固定名单去掉别家的登录，保留自家的和地址、路由变量（`ccx/childenv.py::for_native`）；原生 Codex 另拿到你自己的 Codex 配置里 `env_key` / `env_http_headers` 指到的变量，任务目录里的配置不算（`ccx/childenv.py::codex_names`）。接第三方模型（如 DeepSeek）的运行，启动时先按这份名单去掉登录变量（`ccx/childenv.py::for_provider`），再给它配置里写的那些（`ccx/config.py::provider_env`，以及它自己 `args` 里的 `env_key` / `env_http_headers`）；主导跑在第三方模型上时起的 Claude 子智能体一个都不给，前提是 ccx 认得出主导的地址是某个已配置 provider 的（`ccx/childenv.py::subscription_env`）。`[security] env_pass` 可以放行名字，后两种情况放不回 Claude / OpenAI 的登录和地址。扣下的变量只记名字、不记值（`env_withheld`）。`ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理（启动记录里有 `env_rule`、`env_withheld`）；没有 `env` 表的自定义 provider 在环境变量上和其他接第三方模型的运行一样清理（走 Claude CLI 时不加 `--bare`，Claude 磁盘上的登录不受这层保护，[#954](https://github.com/SUPERD6/relayline/issues/954)）。ccx 跑的验收命令同样拿不到这份名单上的登录（`ccx/childenv.py::for_check`）。名单外的变量和文件不在覆盖范围，系统本来就会给你任何程序的东西也不在：设在 Windows 用户环境变量里的，能跑命令的子智能体仍然读得到；`[security] env_scrub = false` 恢复原来的继承方式（旧主导的收件箱变量无论开关都不给接力进程） |
 
-子智能体被带偏之后靠什么兜住：Codex `sandbox_mode="workspace-write"` / `"read-only"`，Claude `acceptEdits` /
+子智能体被带偏之后靠什么兜住：Codex `sandbox_mode="workspace-write"` / `"read-only"`，写任务还有
+`[codex_subagent] write_reach = "project"`（`ccx/agents/codex.py::reach_args`）：命令只能改任务所在的文件夹和临时文件夹、不能联网，
+你自己的 `config.toml` 放开得更多也一样，Codex 也不会去问谁能不能放一条命令出去。它仍读得到别处的文件；Codex 自己的网页搜索、
+它的 MCP 服务器、你的（或你信任的仓库的）规则放行的命令，不在这个沙箱里。Claude `acceptEdits` /
 `dontAsk` 加工具白名单（`config/tiers.toml` `[permissions.claude]`）——Claude 的白名单不是操作系统沙箱：`Bash(git:*)`、
 `Bash(python:*)`、`Bash(npm:*)`、`Bash(node:*)` 能在工作区外写文件，也能用你的 git 凭据；不能再派（`max_depth = 1`，
 `config/tiers.toml` `[defaults] max_depth`，由 `ccx/delegate.py::depth_guard` 按 `CCX_DEPTH` 检查；子智能体重置这个变量就能绕过）；可选 git

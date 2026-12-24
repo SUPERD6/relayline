@@ -2002,7 +2002,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 ## Safety
 
 - Sub-agents **may edit files** by default:
-  - Codex: `workspace-write` sandbox.
+  - Codex: `workspace-write` sandbox, for the task's folder (and the temporary folder) without network, whatever your
+    own `~/.codex/config.toml` opens. For a task that installs or downloads something:
+    `ccx config set codex_subagent.write_reach network` ([more](threat-model.md)).
   - Claude: `acceptEdits` plus a tool allow-list; only git/python/pytest/npm/node commands are allowed.
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its

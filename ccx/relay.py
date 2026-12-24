@@ -8,13 +8,15 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import uuid
 
-from .config import load_config, paths, relay_enabled
+from .config import codex_write_reach, load_config, paths, relay_enabled
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
+from .agents.codex import reach_args, reach_note
 from .runners import kill_tree, without_launcher_vars
 
 
@@ -195,7 +197,10 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
                       "Bash/PowerShell or test-command allowlist. ") +
                    "Run checks only if the existing policy permits them. If tests are denied, "
                    "report the exact blocked command and tests as not-run; do not bypass permissions or claim verification.")
-    argv = (bin_argv(target) + (["exec", "--json", "--sandbox", "workspace-write", "-"] if target == "codex"
+    reach = codex_write_reach(load_config()) if target == "codex" else ""
+    if launch and reach and (line := reach_note(reach)):
+        print(f"ccx: note: {line}", file=sys.stderr, flush=True)
+    argv = (bin_argv(target) + (["exec", "--json", "--sandbox", "workspace-write", *reach_args(reach), "-"] if reach
                               else ["-p", "--output-format", "stream-json", "--verbose",
                                     "--permission-mode", "acceptEdits", "--permission-prompts", "none"]))
     out = {"packet": packet_id, "to": target, "budget_seconds": budget, "argv": argv,

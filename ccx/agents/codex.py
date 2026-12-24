@@ -186,6 +186,56 @@ def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
     return ["-c", f"projects={{ {table} }}", *policy]
 
 
+def reach_args(reach: str) -> list[str]:
+    """Arguments for [codex_subagent] write_reach (config.py). They outrank config.toml, where the person may have opened
+    the network or other folders for their own sessions; `approval_policy`, because Codex can be set to let an AI reviewer
+    allow a command outside the sandbox. In front of what [permissions.codex] says, so that a line there still counts.
+    Checked with codex-cli 0.180.0 and a stand-in model, exec and exec resume, 2026-12-24."""
+    if reach == "config":
+        return []
+    return ["-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.writable_roots=[]",
+            "-c", f"sandbox_workspace_write.network_access={'true' if reach == 'network' else 'false'}"]
+
+
+_OPENS = re.compile(r"sandbox|approv|permissions|profile|^--(add-dir|full-auto|yolo)|^-[sp]")
+
+
+def own_write_args(cfg: dict, provider: list[str] = ()) -> str:
+    """Where somebody wrote arguments of their own that come after `reach_args` and can open more: "[permissions.codex]
+    write", or the `args` of the provider that runs."""
+    if cfg["permissions"]["codex"]["write"] != ["-c", 'sandbox_mode="workspace-write"']:
+        return "[permissions.codex] write"
+    return "the provider's args" if any(_OPENS.search(x) for x in provider) else ""
+
+
+def write_reach(reach: str, cfg: dict, provider: list[str], record: dict) -> list[str]:
+    """`reach_args` for one attempt of a run; the record says what it got, and the person is told once what is left out."""
+    own = own_write_args(cfg, provider)
+    if "codex_write_reach" not in record and not own and (line := reach_note(reach)):
+        print(f"ccx: note: {line}", file=sys.stderr, flush=True)
+    record["codex_write_reach"] = f"{reach}, then {own}" if own else reach
+    return reach_args(reach)
+
+
+def reach_note(reach: str) -> str:
+    """For somebody whose config.toml opens more than a write run gets: what is left out, and the setting for it."""
+    try:
+        cfg = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    ws = cfg.get("sandbox_workspace_write")
+    ws = ws if isinstance(ws, dict) else {}
+    out = [*(["the network"] if ws.get("network_access") is True and reach == "project" else []),
+           *(["other folders"] if ws.get("writable_roots") and reach != "config" else [])]
+    if not out:
+        return ""
+    ask = "`ccx config set codex_subagent.write_reach "
+    return (f"your Codex config.toml opens {' and '.join(out)}; a Codex sub-agent that ccx starts does not get that. "
+            + (f"For a task that installs or downloads something: {ask}network` (project files and network). " * (
+                reach == "project")) + f"For all that config.toml opens: {ask}config` "
+            "(not with security.credential_guard on: it never uses these settings)")
+
+
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
                      memories: bool = True, repo_settings: bool = True) -> Invocation:

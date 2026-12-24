@@ -107,7 +107,8 @@ def test_eval_tmp_reaches_first_exec_and_resume_outside_checkout(tmp_path, monke
                               text=True, encoding="utf-8", errors="replace").stdout == ""
         invocations = [c for c in calls if "argv" in c and c["argv"][:1] == ["exec"]]
         for c in invocations:
-            assert "--add-dir" not in c["argv"] and not any("writable_roots" in x for x in c["argv"])
+            roots = [x for x in c["argv"] if "writable_roots" in x]
+            assert "--add-dir" not in c["argv"] and roots == ["sandbox_workspace_write.writable_roots=[]"]
         # A directory left by a killed launcher remains ignored (in the linked worktree too).
         child = Path(checks[-1]["cwd"])
         stale = child / ".ccx-eval-tmp-aborted"

@@ -337,6 +337,7 @@ class TestRelay(Env):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         call = json.loads((self.work / "relay-fake-call.json").read_text(encoding="utf-8"))
         self.assertEqual(call["argv"][:2], ["exec", "--json"])
+        self.assertIn("sandbox_workspace_write.network_access=false", call["argv"])         # [codex_subagent] write_reach
         self.assertIn("git diff --cached", call["prompt"])
         self.assertEqual((self.git("diff", "--cached"), self.git("diff")), (staged, diff))
         self.assertEqual(self.ccx(*args, "--launch").returncode, 3)  # no duplicate writer
