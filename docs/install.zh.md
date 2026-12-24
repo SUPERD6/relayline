@@ -30,7 +30,7 @@ ccx --version
 应该看到 `ccx` 和一个版本号。
 提示找不到 `pipx`：用 `uv tool install relayline` 也一样，或者用[虚拟环境](#安装)。
 提示找不到 `ccx`：运行 `pipx ensurepath`，再开一个新终端。
-第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install --force git+https://github.com/SUPERD6/relayline` 装（用 uv 的：`uv tool install --force git+https://github.com/SUPERD6/relayline`；用 pip 的：`python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayline`）。
+第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install --force git+https://github.com/SUPERD6/relayline` 装（用 uv 的：`uv tool install --force git+https://github.com/SUPERD6/relayline`；用 pip 的：`python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayline`，装在虚拟环境里的要用那个环境的 `python`）。
 它显示的版本号也是 0.8.2；敲 `ccx mcp -h` 能看到帮助，就是装对了。
 
 **2. 看这台电脑还差哪几步。** 在终端里，这条命令只问一个问题，答「是」就一口气替你做完第 3 到第 6 步。其中有一样你可能不想要：
@@ -40,7 +40,7 @@ ccx --version
 ccx setup
 ```
 
-答「是」之后，应该看到它改了什么和检查结果，接着看第 7 步就行。由 AI 来跑，或者不在终端里，它不问也不改：应该看到这台电脑要做的几步，最后一行是 `Nothing was changed.`
+答「是」之后，应该看到它改了什么和检查结果，接着看第 7 步就行。不在终端里（AI 来跑通常就是这样），它不问也不改：应该看到这台电脑要做的几步，最后一行是 `Nothing was changed.`
 看到 `NOT logged in`：本人打开那个工具登录，再跑一次。
 
 **3. 建 ccx 自己的文件夹。**

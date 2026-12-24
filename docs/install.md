@@ -33,7 +33,7 @@ You should see `ccx` and a number.
 If `pipx` is not found: `uv tool install relayline` does the same, or [a virtual environment](#install).
 If `ccx` is not found: run `pipx ensurepath` and open a new terminal.
 Step 7 and the first part of `ccx demo` need a version later than 0.8.2. Until it is out, get them with
-`pipx install --force git+https://github.com/SUPERD6/relayline` (with uv: `uv tool install --force git+https://github.com/SUPERD6/relayline`; with pip: `python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayline`). It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
+`pipx install --force git+https://github.com/SUPERD6/relayline` (with uv: `uv tool install --force git+https://github.com/SUPERD6/relayline`; with pip: `python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayline`, in a virtual environment with the `python` of that environment). It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
 
 **2. Look what this machine needs.** In a terminal the command asks one question. Yes means steps 3 to 6 are done for you at once. One part of that you may not
 want: MCP servers you have in Codex are added to Claude Code too, for all your projects (step 4 has the details). If you would rather see every change first,
@@ -43,8 +43,8 @@ answer `n` and do steps 3 to 6 yourself.
 ccx setup
 ```
 
-After a yes you should see the changes and the health check; go on with step 7. Run by an AI, or anywhere that is not a
-terminal, it asks nothing and changes nothing: you should see the steps for this machine and at the end `Nothing was changed.`
+After a yes you should see the changes and the health check; go on with step 7. Where there is no terminal to ask in,
+as is usual when an AI runs it, it asks nothing and changes nothing: you should see the steps for this machine and at the end `Nothing was changed.`
 If it says `NOT logged in`: open that tool and log in yourself, then run it again.
 
 **3. Make ccx's own folder.**
