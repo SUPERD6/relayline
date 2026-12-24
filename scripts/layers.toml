@@ -18,6 +18,7 @@ moving = [
 base = [
     "__init__",
     "allowlist",
+    "awake",
     "cmdline",
     "config",
     "diskroom",
@@ -81,6 +82,7 @@ tools = [
     "cliparts",
     "credential_guard",
     "deny_marks",
+    "netlook",
     "ghpriv",
     "gitconfig",
     "handoff_files",

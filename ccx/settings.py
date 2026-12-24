@@ -304,6 +304,11 @@ SETTINGS = {
     "run.stall_minutes": (float, "experimental: stop an attempt whose CLI printed no event (stdout line) for this "
                                  "many minutes, as a timeout marked stalled (default 0 = off; keep it above the longest "
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
+    "run.offline_stop": (_bool, "true | false: experimental: when an attempt lost its connection and ccx can reach no AI "
+                                "tool's service, stop and keep the work instead of trying another tool, which would fail "
+                                "the same way (default true)"),
+    "run.min_free_mb": (float, "experimental: start no run while fewer MB than this are free on the disk of ccx's folder, "
+                               "the project or the temp folder (default 100; 0 = do not look)"),
     "run.max_usd": Setting(float, "default --max-usd of ccx run / resume / way --preset: stop the delegation (its attempts, review "
                                   "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
                                   "the default; `ccx way --preset` reads it as the whole pipeline's cap, which its own --max-usd "

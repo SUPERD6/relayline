@@ -17,6 +17,8 @@ os.environ["CCX_NO_LOCATE"] = "1"
 os.environ["CCX_NO_START_SUMMARY"] = "1"
 # nor a self-check of the tools (routing.self_check, on as shipped); tests/test_selfcheck.py takes this away
 os.environ["CCX_NO_SELF_CHECK"] = "1"
+# and no test asks the real services whether this computer is online (ccx/netlook.py)
+os.environ["CCX_NO_NET_LOOK"] = "1"
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo

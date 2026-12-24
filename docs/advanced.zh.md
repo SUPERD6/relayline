@@ -231,6 +231,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `defaults.timeout_sec`（1800） | 每次尝试的超时（[timeouts](timeouts.zh.md)） | 普通功能 |
 | `defaults.timeout_reminder`（`false`） | 告诉做的人时限，接近时先写阶段结果 | 实验性 |
 | `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled` | 实验性 |
+| `run.offline_stop`（`true`） | 断了连接、各家 AI 的服务一家都连不上：停下、留着已做的，不换别家（[说明](timeouts.zh.md#电脑睡着断网硬盘快满实验性)） | 实验性 |
+| `run.min_free_mb`（100） | ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工；0 = 不看 | 实验性（100 是估的） |
 | `run.preflight_files`（`false`） | 简报或 `git diff -- 路径` 检查点名的文件不存在就在启动子 agent 前停下（额外的窄规则；关闭时与以前完全一样）；`--no-preflight-files` 跳过（[简报检查](brief-check.zh.md)） | 实验性 |
 | `run.max_usd`（0） | 默认的 `--max-usd`；0 = 不限 | 普通功能 |
 | `run.max_tokens`（0） | 默认的 `--max-tokens`；0 = 不限 | 实验性（只用假 CLI 测过） |

@@ -302,7 +302,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     stop_run = rec["run_id"]
     if rec.get("result") is None and not stop_kind and not held:
         stop_kind = kind or "error"                      # it ended without a result: nothing was reported done
-    fix_id, fix_runs = None, []
+    fix_id, fix_runs, no_net = None, [], None         # no_net: the later run that met a computer without a network
     todo = [] if _own_files(pieces) else [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
     told = {x["id"]: plan_check.shown(r) for x, r in zip(pieces, reqs)}      # a plan's check in words (plan_check)
     if todo and not (stop_kind or held) and rec.get("session_id"):
@@ -321,6 +321,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                           review=_review_of(reqs), risk=_risk_of(reqs), fallback=False, label=rec.get("label") or "",
                           progress=reqs[0].progress, merge_of=first, finish_note=FINISH), p)
         fix_id = fix["run_id"]
+        no_net = fix_id if fix.get("offline") else None
         if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
             gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
         git_held = bool(fix.get("git_held"))
@@ -346,7 +347,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                     x["id"])) else {})
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
-        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()])
+        if (x["ok"] or stop_kind or held or no_net or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()])
                 or x["state"] in ("unconfirmed", BASELINE_FAILED)):
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
@@ -355,6 +356,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                                       reviewer_kept=True), p)     # named for this work: gone by now, its review says so
         x["spun_off"] = own["run_id"]
         spun[n] = own
+        no_net = own["run_id"] if own.get("offline") else None
         git_held = bool(own.get("git_held"))
         if git_held:
             rec["git_held"] = own["git_held"]
@@ -472,5 +474,5 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         if x.get("fixed_in"):
             out["piece_fix"] = x["fixed_in"]
         results.append(out)
-    return {"results": results, "merged": {"run_id": rec["run_id"], **merged}}
+    return {"results": results, "merged": {"run_id": rec["run_id"], **merged}, "offline": no_net}
 

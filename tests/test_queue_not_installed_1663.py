@@ -84,6 +84,19 @@ class TestNotHere(DispatchEnv):
         self.assertEqual([x["status"] for x in self.run_it(argv, gid)["results"]], ["done"])
         self.assertEqual(self.row(gid)["state"], "done")
 
+    def test_a_yes_for_the_batch_is_not_used_up_on_a_nearly_full_disk(self):
+        self.piece("ok", to="codex")
+        argv = self.batch()
+        gid = self.issue(argv)
+        limits = self.hub / "ccx" / "tiers.toml"
+        limits.write_text("[run]\nmin_free_mb = 1000000000\n", encoding="utf-8")
+        out = self.run_it(argv, gid)
+        self.assertEqual((out["delegated"], out["refused"]), (False, "disk_full"), out)
+        self.assertIn("more must be free", out["why"])
+        self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
+        limits.unlink()
+        self.assertEqual([x["status"] for x in self.run_it(argv, gid)["results"]], ["done"])
+
     def test_a_yes_is_used_when_one_piece_can_start(self):
         self.piece("no")
         self.add("ok")

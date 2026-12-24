@@ -170,6 +170,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "prompt.slim": on_off("prompt.slim"),
     "brief.slim": on_off("brief.slim"),
     "run.stall_minutes": number("run.stall_minutes"),
+    "run.offline_stop": on_off("run.offline_stop"),
+    "run.min_free_mb": number("run.min_free_mb"),
     "run.max_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
         {**{v: "run.max_usd must be 0 (no limit) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
