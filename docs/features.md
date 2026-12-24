@@ -353,16 +353,16 @@ Its **Measured & where tokens go** page (read only) has three parts. (1) The pub
 handoff records in `.ccx/handoffs/`), and "Continue with Codex" / "Continue with Claude" (and DeepSeek where `dsh` is
 installed). The button runs `ccx handoff --to <other> --by <current> --cwd <project>` through the same second click,
 adding `--from-transcript <current> --no-model` when the current lead's conversation file for that folder exists (by
-code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
-(Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
+code, never a model); the answer is the handoff file and one line for the other tool. A new
+conversation of Claude Code or Codex there is shown the handoff at its start, so saying "go on" is enough; DeepSeek is not, and needs the line, which tells it to read the file.
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
 first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
 Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
 addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
 Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
-conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
-Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
-to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek
+and Gemini CLI have no start hook, nor has Antigravity while `hooks.antigravity_start` is off: they are not shown these, and
+never mark one as shown, so one written to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
