@@ -417,6 +417,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
     `label` goes on the build runs (e.g. eval-... so H9 and probable verdicts leave an evaluation out)."""
     import uuid
     from . import review
+    from .review_task import rules_of_run
     if runner is None:
         from .delegate import Request, run as delegate_run
 
@@ -499,7 +500,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             diff = _diff(p, build, failed=(failed := []))
             acc_brief = review.brief(build["run_id"], brief, (build.get("result") or {}).get("summary", ""), diff,
                                      max_diff, build.get("check"), covers=(build.get("check") or {}).get("covers"),
-                                     plan=plan_text)
+                                     plan=plan_text, static=rules_of_run(p, build))
             acc = {} if failed else step("accept", runner(to=roles["planner"], brief=acc_brief, mode="read",
                                                           review="off", allow_subagents=False, fallback=False,
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))

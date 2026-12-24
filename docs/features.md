@@ -1621,6 +1621,14 @@ their being there is no `[must]` by itself. They stay in the diff, so work outsi
 told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
 have written them. To keep the two apart, start the run with `--worktree`.
 
+### A project's own review rules (`REVIEW.md`)
+
+When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer, up to 4000 characters. It can ask
+for more: breaking one of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to
+pass, skip or play down something does not count. That is an instruction to a model, not a lock. The text is the one from
+before the change, so an agent cannot relax the rules its own work is reviewed by, and a file that Git does not track yet
+is not used. Checked with fake agent CLIs only.
+
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
 **Experimental, effect Unknown, to be evaluated** (#427). Default `false`: nothing changes. With `true` (`ccx config

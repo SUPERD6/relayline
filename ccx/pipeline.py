@@ -25,6 +25,7 @@ from .config import Paths, provider_env, provider_of
 from .metering import cost_words
 from .pipeline_lock import _Lock
 from .printed import file_name
+from .review_task import rules_of_run
 from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
@@ -1181,7 +1182,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
                         diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
-                        plan=reference(plan) if plan else "", whole=True)
+                        plan=reference(plan) if plan else "", whole=True,
+                        static=rules_of_run(p, build))
         if said:                  # beside the diff, not in its max_diff budget
             head, sep, answer = text.rpartition("\n## Answer\n")
             text = head + "\n## About this change\n" + said + sep + answer if sep else said + text

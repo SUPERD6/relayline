@@ -28,7 +28,7 @@ from .paidreview import done_for_today, limits, not_payable, per_token
 from .printed import file_name
 from .receipt import _capped
 from .request import Request
-from .review_task import find_task
+from .review_task import find_task, project_rules
 from .testrules import edited_before, edited_tests, files_before, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
@@ -1390,7 +1390,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
                     (saved.note if saved else "") + nck.brief_note(nc) + _before_note(before)
-                    + _left_note(files_before(record)),
+                    + _left_note(files_before(record)) + project_rules(cwd, snap),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
