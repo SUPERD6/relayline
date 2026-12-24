@@ -30,14 +30,15 @@ mechanism; the content stays on their own machine.
    The sub-agent must answer in a JSON schema. The lead reads only that compact result; the full log stays on disk.
    - The session id is saved the moment it appears, so a crash or timeout can be continued with `ccx resume`.
    - Failures are classified ok / quota / auth / timeout / error:
-     - quota or rate limit: one retry on the other agent, never on a weaker model than the one named for it (or standing in for that one), a resume included;
-       when nobody goes on, `quota_no_switch` says why;
+     - quota or rate limit: another vendor's agent goes on, never on a weaker model than the one named for it (or standing in for that one), a resume included.
+       Each has one turn, whatever stopped the one before (its quota, its program, its model at capacity), the fix round included (a resume does not leave its first agent for a model at capacity); when all
+       have had theirs or none can, `quota_no_switch` says how each ended and why nobody goes on. `went_through` names them in order;
+     - logged out, said so by its CLI in its own error (`login_refused`; a word about logins in its log is not enough): passed over by the same rules; `needs_login` tells the person whom to log in. A time-out moves nothing;
      - between the agents `[defaults] crash_fallback` names (as shipped the two tried for real, Claude and Antigravity): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
-       agent goes on once from the files as they are (`takeover` in the result), picked among those that can take work now
-       (`ccx/available.py`). Not while something it started still runs, never a tool of the vendor that reviewed the job
-       (nobody at all when the review does not say who did it), and once a job, its fix round included (where it also
-       covers a quota stop).
+       agent goes on from the files as they are (`takeover` in the result), picked among those that can take work now
+       (`ccx/available.py`). Not while something it started still runs. In a fix round a tool of the vendor that reviewed the job
+       comes last; when it does go on, `review_void` says that its review counts no more, and so when the review does not say who did it.
        Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
        last words; 4000 characters at most), also after a quota stop with the setting off;
      - `blocked` or `failed`: one rung up, in the same session. A ladder that goes on on another vendor's agent
@@ -48,7 +49,8 @@ mechanism; the content stays on their own machine.
    - DeepSeek is a vendor of its own, whichever route: `dsh`, `deepseek` and `deepseek-codex` all say vendor =
      deepseek, so review and fallback treat them as "another vendor" from Claude and Codex, and `ccx report` counts
      them as one DeepSeek stream.
-   - Pay-per-token agents (providers and `dsh`) have a `daily_usd` cap; a model with no known price is refused, and
+   - Pay-per-token agents (providers and `dsh`) have a `daily_usd` cap, one for all that use the same key; each
+     run takes a part of the day before it starts (`ccx/daymoney.py`); a model with no known price is refused, and
      they are never chosen as a quota fallback, nor as a reviewer unless pinned or written in `[review]`.
 2. **Model choice** (task-routing skill, wired in by `ccx/learn.py`):
    - A 5-item rubric gives a difficulty b. The IRT formula P = 1/(1+e^(−1.2(θ−b))) gives each agent:model:effort's

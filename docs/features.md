@@ -781,7 +781,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      ledger says it succeeded. Only the sweep takes over another machine's run. Plain `ccx stop` never closes a run of
      another machine (it asks that machine's ccx to stop it).
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
-     limit) stops the whole delegation once its attempts, review and fix round together have spent that much
+     limit, which holds every job, whichever command starts it) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
      and the result says `max_usd: {cap, spent, stopped_before, note: "budget cap reached"}` with a `needs_lead`
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
@@ -799,13 +799,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
      how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
-     (without `--new`), a message (`ccx send`) and the pieces of a queue start at zero.
+     (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
+     is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
+     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
-     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price, and `unknown_attempts` (when there are any) says how many attempts' tokens could not all be read and are missing from it (#1769). `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
+     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price, and `unknown_attempts` (when there are any) says how many attempts' tokens could not all be read and are missing from it (#1769). `ccx run` and `ccx resume` take `--max-tokens` (else `[run] max_tokens`); `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, holds what each of these starts: every piece, step, version or turn is a job. `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
-     (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+     (`way` without `--preset` refuses `--max-usd`). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
      each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
      the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
@@ -1553,7 +1555,17 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
-(default $1); a provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
+(default $1). Agents that use the same key are one account: `deepseek`, `deepseek-codex` and `dsh` cost at most one
+`daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
+address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
+`daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
+`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
+is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
+use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
+on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight. Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+`[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
+Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
+A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
 a quota fallback or as a reviewer on their own; automatic routing leaves them out
 as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
@@ -1839,10 +1851,21 @@ Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `
 Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
-A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
+A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
+
+- **Each vendor has one turn.** When the next one is out of quota too, stops midway or finds its model at capacity, the one after
+  it goes on, until one does the job or all have had their turn; nobody gets it twice, the review's fix round included. It stays
+  one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
+  `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
+  tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
+- **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
+  the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
+  out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
+  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
@@ -1855,8 +1878,8 @@ other agent with its own reason. The rules:
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
   difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
-  switch when a model is at capacity follows the same rules, but neither a resume nor a model named without a difficulty
-  moves to another vendor for that, as before (`why` in `capacity_recovery` says so).
+  switch when a model is at capacity follows the same rules, but neither a resume (a fix round is one) nor a model named without a difficulty
+  moves away from the first agent for that, as before (`why` in `capacity_recovery` says so); once the job has moved, it moves on for that too.
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
@@ -1866,9 +1889,10 @@ other agent with its own reason. The rules:
 - `defaults.crash_fallback` says between whom a job may move after a sudden stop, a resume included: as shipped Claude
   and Antigravity (`["claude", "antigravity"]`), `true` for every agent, `false` for none. A quota stop then asks those
   as well as Claude and Codex, whoever can take work now; with `false` only Claude and Codex
-  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves only when the
-  agent that writes it is named: after a sudden stop to another one named, after a quota stop to any of those a quota
-  stop asks.
+  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves after a
+  sudden stop only when the agent that writes it is named, after a quota stop to any of those a quota stop asks (with `false`
+  it does not move). Who reviewed the job comes last: a job that goes on matters more than a review in place. When it does go on,
+  its review counts no more (`review_void`), and the fix is reviewed by one that wrote nothing of it, or counts as not reviewed.
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
@@ -1975,7 +1999,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 - Whoever takes over gets its own model by the rules under a quota stop, above: never a weaker one than you named; by the
   job's difficulty; or from its tier or the nearest stronger one that has a model for that agent (one filled tier is
   enough, but such a tool comes after those with a model in every tier).
-- What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
+- What it was sent is kept as `prompt-takeover.md` (`prompt-takeover-2.md` after a second move) beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
   models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
   model of the other one), and when one could not be read it is `unknown`. An Antigravity older than

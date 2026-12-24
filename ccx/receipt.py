@@ -12,6 +12,7 @@ from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words
+from .runroot import capped_piece
 from .stop import stop_check_state, stopped_hint
 from .testrules import edited_before, files_before
 from .workspace import worktree_repo
@@ -237,6 +238,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
         out["takeover"] = record["takeover"]
+    from .takeover_run import went_through
+    if through := went_through(record):     # more than one move: everyone that had the job, in order
+        out["went_through"] = through
+    if record.get("review_void"):
+        out["review_void"] = record["review_void"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
     if record.get("quota_no_switch"):
@@ -438,18 +444,27 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         #                                                                                the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
+    from .takeover_run import hands, how_to_log_in, logins
+    if needs := logins(record):              # also when another agent went on and did the job
+        out["needs_login"] = needs
     if record.get("auth_problem"):
-        out["hint"] = f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
+        sure = [x["end"] for x in hands(record)[-1:]] == ["login"]
+        out["hint"] = "; ".join(needs + ([] if sure else [
+            f"{record['to']} may be logged out (what it printed has a word about logins; ccx was not sure and asked nobody "
+            f"else): if so, {how_to_log_in(record['to'])}"]))
     if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step
         m = record["max_usd"]
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
-                       "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
-                       f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`"
-                       + (f"; {out['hint']}" if out.get("hint") else ""))
+        queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
+        on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
+        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.GO_ON}" if m.get("day") else
+                        f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
+                        "run; check the work yourself, or go on with "
+                        f"`{on} {livecap.flag(m)} "
+                        f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`")
+                       + (f"; {out['hint']}" if out.get("hint") and not queue else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
@@ -615,7 +630,9 @@ def _next(record: dict) -> str:
     """The recap's next command: the login after an auth failure (the hint says so; `ccx show` did not help), the fix
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
-        return f"run `{record.get('to')} login` (see hint)"
+        from .takeover_run import hands, how_to_log_in
+        sure = [x["end"] for x in hands(record)[-1:]] == ["login"]
+        return f"{'' if sure else 'if it is logged out: '}{how_to_log_in(record['to'])} (see hint)"
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":

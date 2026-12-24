@@ -25,6 +25,7 @@ from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
+from .takeover_run import last_move, went_through
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -112,10 +113,18 @@ def _capacity(rec: dict) -> list[dict]:
 
 def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
+    if move := last_move(rec):
+        return move
+    had = [a.get("agent") for a in ledger.attempts_of(rec)]
     for m in reversed(_capacity(rec)):                     # a model at capacity; by rung
-        if m.get("to") and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
+        if m.get("to") and (not had or m["to"].split(":")[0] in had) and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
             return {"from": m["from"].split(":")[0], "to": m["to"].split(":")[0]}
     return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
+
+
+def _path(rec: dict, moved: dict) -> str | None:
+    """Who had the job, in order, with why each of them stopped once there were more than two."""
+    return " -> ".join(went_through(rec)) or (f"{moved.get('from')} -> {moved['to']}" if moved else None)
 
 
 def _kept(d: dict) -> dict:
@@ -159,7 +168,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        from .livecap import amount                   # in tokens when it was the project's `[run] max_tokens`
+        from .livecap import GO_ON, amount, said       # in tokens when it was the project's `[run] max_tokens`
+        if hit.get("day"):
+            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {GO_ON}"
         return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
@@ -167,13 +178,16 @@ def _cap(d: dict) -> str | None:
         "it leaves out what has no known price" if free else ""))) or None
 
 
+USD = 2.0          # of a job, where neither the entry nor `[run] max_usd` says
+
+
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
-                 max_usd: float = 2.0, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
+                 max_usd: float | None = None, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
         if actor in OURS:
             raise Rejected("this name stands for the person or ccx in the records; give the program a name of its own")
         self.where = (state.resolve(), room, actor, True)
-        self.actor, self.checks, self.max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
+        self.actor, self.checks, self._max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
         self.wait_limit = wait_limit
         self.program = actor not in config.DELEGATE_AGENTS         # not an AI tool of ccx but a program of the person's
         self.p, self.closing = config.paths(), threading.Event()        # closing: the client is gone, wait no longer
@@ -795,7 +809,15 @@ class Jobs:
                 pass
         brief = folder / f"{uuid.uuid4().hex}.md"
         brief.write_text(task, encoding="utf-8", newline="")
-        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(self._cap_for(last)), "--brief-file", str(brief)]
+        cap = self._cap_for(last)
+        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(cap),
+                *(["--usual-cap"] if cap == self.max_usd else []), "--brief-file", str(brief)]
+
+    @property
+    def max_usd(self) -> float:
+        """The cap of a job: the entry's own, else the one every way of giving work has. An AI's jobs always have one."""
+        from . import jobcost
+        return self._max_usd if self._max_usd is not None else jobcost.from_settings(config.load_config(self.p)) or USD
 
     def _cap_for(self, last: dict | None) -> float:
         """The cap of the whole job: this connection's, or the lower one last given to it outside of here."""
@@ -1237,7 +1259,7 @@ class Jobs:
             by = now.get("rung") if moved.get("to") == now.get("agent") else None
             return _kept({"id": rid, "state": state, "by": by or rec.get("actual_first_rung") or rec.get("first_rung"),
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
-                          "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
+                          "moved": _path(rec, moved),
                           "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
                           "usd_whole_job": self._whole(rec) if was[0] else None,
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
@@ -1252,7 +1274,7 @@ class Jobs:
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = handdown.files_of(self.p, rec, self.project)
-        moved = _moved(res)
+        moved = _moved(rec)
         took = rec.get("takeover") or {}
         stayed = took.get("then") or took
         full = (_capacity(rec) or [{}])[-1]                  # its model at capacity, and nobody went on
@@ -1270,9 +1292,10 @@ class Jobs:
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
-            "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
+            "moved": _path(rec, moved),
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
+            "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown

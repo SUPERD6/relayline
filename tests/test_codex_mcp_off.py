@@ -4,6 +4,7 @@ override for one no loaded config defines stops Codex ("invalid transport", code
 import json
 import os
 from pathlib import Path
+from unittest import mock
 
 from test_adapters import AdapterEnv
 
@@ -190,7 +191,28 @@ class TestDelegatedCodexRun(AdapterEnv):
                      env={"FAKE_STATUS_CODEX": "blocked_then_done", "FAKE_QUESTION": "need node_repl"})
         rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual([a.get("kind") for a in rec["attempts"]][0], "mcp")
-        self.assertTrue(rec["mcp_asked"])
+        self.assertEqual(rec["mcp_asked"], "codex")                       # and a Claude that goes on is not given its own
+        self.assertTrue(rec["mcp_retry"]["started"])
+        n = len(self.calls())
+        again = self.j("resume", out["run_id"], "and y")
+        self.assertEqual(self.rec(again["run_id"])["mcp_asked"], "codex")
+        self.assertNotIn("mcp_off", self.rec(again["run_id"]))
+
+    def test_the_run_ends_before_it_goes_on_with_them(self):
+        from ccx import leadview, readmcp
+        rec = {"attempts": [{"agent": "codex"}], "mcp_off": ["papers"]}
+        self.assertEqual(readmcp.go_on(rec, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low"), ["papers"])
+        went, other = json.loads(json.dumps([rec, rec]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "x", "CODEX_SQLITE_HOME": "x"}):
+            # other: a provider whose own config has none of them
+            for r, extra in ((went, {}), (other, {"CODEX_HOME": "its own", "CODEX_SQLITE_HOME": "its own"})):
+                cx.launch_kw(None, {}, extra, {"codex_memories": True, "clean": True}, r)
+        self.assertEqual([readmcp.own(x) for x in ("codex", True, False, None)], [None, True, False, None])
+        for r in (rec, went, other):
+            readmcp.not_gone_on(r)
+        for r in (rec, other):
+            self.assertIn("asked for: papers, but did not go on with them", "; ".join(leadview.receipt_notes(r)))
+        self.assertIn("; went on with them on after the sub-agent asked for: papers", "; ".join(leadview.receipt_notes(went)))
 
     def test_only_once_and_only_for_a_server_it_went_without(self):
         n = len(self.calls())
@@ -207,7 +229,7 @@ class TestDelegatedCodexRun(AdapterEnv):
 
     def test_one_that_ended_early_takes_its_own_way(self):
         n = len(self.calls())
-        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review z",
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--no-fallback", "review z",
                      env={"FAKE_STATUS_CODEX": "blocked_then_auth", "FAKE_QUESTION": "need node_repl"}, code=2)
         self.assertFalse([c for c in self.calls()[n:] if "You said you need" in c["prompt"]])
         self.assertNotIn("mcp_retry", out)
