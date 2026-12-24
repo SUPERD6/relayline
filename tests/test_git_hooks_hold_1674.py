@@ -121,11 +121,13 @@ class TestWhatCounts(Hooks):
     def test_a_folder_that_has_the_name_of_a_device_is_a_folder(self):
         folder = f"\\\\?\\{self.work.resolve()}\\nul"
         os.mkdir(folder)
-        self.addCleanup(shutil.rmtree, folder, True)
-        with open(f"{folder}\\pre-commit", "w", encoding="utf-8", newline="") as f:
-            f.write("#!/bin/sh\n")
-        # its hooks, or that they cannot be read
-        self.assertNotEqual(gitconfig._hook_files(self.work.resolve() / "nul"), {})
+        try:
+            with open(f"{folder}\\pre-commit", "w", encoding="utf-8", newline="") as f:
+                f.write("#!/bin/sh\n")
+            # its hooks, or that they cannot be read
+            self.assertNotEqual(gitconfig._hook_files(self.work.resolve() / "nul"), {})
+        finally:
+            shutil.rmtree(folder)       # by this path, and before tearDown: by the plain one Windows removes no `nul`
 
     def test_one_that_cannot_be_looked_at_counts_and_hides_no_other(self):
         if not self.links():
