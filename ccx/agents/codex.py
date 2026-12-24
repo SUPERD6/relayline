@@ -274,7 +274,6 @@ def launch_kw(mcp: bool | None, cfg: dict, extra: dict, switches: dict, record: 
     them: record's mcp_retry). The servers are named from the CODEX_HOME ccx sees, so only when the child reads that
     same one (no provider env table of its own, no home of its own without CODEX_HOME): else an override names a
     server the child's config lacks and Codex does not start."""
-    import os
     kw = {} if switches["codex_memories"] else {"memories": False}
     same_home = not extra.get("CODEX_HOME") and (
         bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
