@@ -8,9 +8,10 @@ The first command of another version of ccx packs ccx's own data into a zip file
 <hub>/ccx/backups/ccx-20261224-091500-upgrade.zip
 ```
 
-That takes well under a second, happens once per version (again when `pip` installs the same number anew), and needs
-nothing from you. pip replaces ccx without asking it, so the new version's first command is the earliest moment there is.
-Session hooks and sub-agents never pack; they leave it to the next ordinary command.
+That takes well under a second, happens once per version (again when `pip` installs the same number anew; a checkout of the
+source counts by its version number alone), and needs nothing from you. pip replaces ccx without asking it, so the new
+version's first command is the earliest moment there is. Session hooks and sub-agents never pack; they leave it to the next
+ordinary command, so a hook of the new version may have added a row before that.
 
 **What is in it:** the ledger, shared memory, settings, model tables, learned routing, the MCP registry and your skills.
 **What is not:**
@@ -19,13 +20,20 @@ Session hooks and sub-agents never pack; they leave it to the next ordinary comm
 - **any file that seems to hold a key or a password.** The whole file stays out and is named; logins are not in the hub in
   the first place;
 - what you had allowed (grants, a project's level): an old backup must not bring back a yes you took back;
-- links (ccx's own skills are links), single files over 20 MB, and the skills when they are over 20 MB together.
+- links (ccx's own skills are links), single files over 20 MB except the ledger and the memory journal, and the skills when
+  they are over 20 MB together.
+
+What "seems to hold a key" means: the usual shapes of keys (`sk-...`, `ghp_...`, private key blocks) in any file; in
+settings and the MCP registry also a value whose name says so (`api_key`, `password`, `Authorization`), one in an argument or
+an address, and a long random string; in a skill's scripts a value given to such a name; and files named like one (`.env`,
+`id_rsa`). `$MY_TOKEN` or `MY_API_KEY`, which only say where the key is, are not one. **A password written into a note in plain
+words is not recognized**, so treat a pack as private.
 
 Only you can read a pack (on Windows: whoever may read the hub). ccx never deletes one. `ccx doctor` says how many there
-are and what was left out because of a key. If your hub is in a synced folder, so are its backups; git ignores them.
+are and what is not in the last one. If your hub is in a synced folder, so are its backups; git ignores them.
 
 **When it cannot be made** (a full disk, say), ccx says so once, goes on, and tries again an hour later: versions so far
-do not change the format of the data. One that does will not touch the data without a pack, and says why.
+do not change the format of the data. One that does will not touch the data without a pack that has all of it, and says why.
 
 Off: `ccx config set backup.before_upgrade false`.
 
@@ -35,13 +43,19 @@ Off: `ccx config set backup.before_upgrade false`.
 ccx setup --restore <pack>          # shows what would be replaced, asks, then does it
 ```
 
-1. It refuses while a run is at work, and a pack that is damaged or holds anything that does not belong.
+It shows first what in the pack can start programs here: the skills, the MCP servers, the settings that change.
+
+1. It refuses while a run is at work, and a pack that is damaged, holds anything that does not belong, or is from a newer
+   ccx whose data this one does not know.
 2. What is there now goes into a pack of its own. If that fails, nothing is touched.
-3. Each file of the pack takes the place of the one that is there, which moves to `backups/replaced-<time>/`. A file the
-   pack does not have stays. If one move fails, all are taken back.
-4. Rows the ledger got since then are put back into it, so what was spent stays counted. Notes are not merged: it says
-   which file has the later ones, and where it is.
-5. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
+3. Each file of the pack takes the place of the one that is there, of which a copy goes to `backups/replaced-<time>/`. A
+   file the pack does not have stays. If one cannot be replaced, all are put back; if the power goes in the middle, the
+   next command of ccx finishes it and says so.
+4. The ledger keeps every row it has and gets those only the pack has, so what was spent stays counted, once. Notes are not
+   merged: it says which file has the later ones, and where it is.
+5. Four settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`.
+   They come back only as far as the pack and this computer both allow, and it names each one it did not take.
+6. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer.
 
 To go back to an older ccx, install that version; the data can stay as it is, since the format has not changed.
@@ -52,8 +66,9 @@ To go back to an older ccx, install that version; the data can stay as it is, si
 2. Copy the newest pack over.
 3. `ccx setup --restore <pack>`, then go through the list it prints.
 
-Your tools get nothing from it until you run `ccx sync --apply`. The settings count at once, and they can name programs and
-web addresses: restore only a backup of your own.
+Where your tools are already connected to ccx, they see the restored memory and skills at once; new MCP servers and new
+skills only after `ccx sync --apply`. The settings count at once, and they can name programs and web addresses: restore only
+a backup of your own. On Linux and macOS a skill's script is no longer marked as a program (`chmod +x` it again).
 
 Evidence: **engineering checks** only (Linux, made-up data; about 0.06 s for a ledger of 400 rows, 0.5 s for 20,000).
 **Unknown:** a real upgrade and a real move between two computers.

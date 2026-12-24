@@ -9,13 +9,16 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import time
+import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import __version__, gitpaths, oslock
+from . import __version__, gitpaths, inplace, keyfiles, oslock
 from .config import Paths, load_config
 from .jsonfile import atomic_json
-from .logfile import log_lines, read_log_text, write_log_text
+from .logfile import loads_line, log_lines, read_log_text, write_log_text
 
 KIND = "ccx-data"
 # below <hub>/ccx: what a person set, decided or would miss. Runs, queues at work, locks, readings and caches are not
@@ -24,12 +27,18 @@ KIND = "ccx-data"
 FILES = ("ledger.jsonl", "settings.toml", "tiers.toml", "layout.toml", "version.json", "ability.json",
          "ability-overrides.toml", "models.json", "intake.json", "improvements.jsonl", "archived.jsonl",
          "trials.jsonl", "mem-suggestions.json", "cursors.json", "routing-state.json", "split-state.json")
-FOLDERS = ("ways", "ab", "proposals", "daily")
+FOLDERS = ("ways", "ab", "proposals", "daily", "ledger-side")
 BIG = 20 << 20                  # one file, and all skills together: the command that packs is waited for
+GROWS = ("ledger.jsonl", "journal.jsonl")       # as long as they are, they go in
+# a yes that is an ordinary setting: after a restore it holds only where the pack and this computer both say it
+YES = ("autonomy.level", "policy.picked", "check.plan_commands", "routing.auto_paid")
 AGAIN_S = 3600.0                # a pack that failed is tried again then, not at every command
-# `SOME_TOKEN = "value"`, not the name of a variable that has it ("$TOKEN", "MY_TOKEN")
-_NAMED_KEY = re.compile(r"""(?:key|token|secret|passw(?:or)?d|credential|authorization)[\w-]*["']?\s*[:=]\s*"""
-                        r"""["'](?!\$|(?-i:[A-Z][A-Z0-9_]*)["'])[^"'\s]{8,}""", re.I)
+MARK = "under-way.json"         # in `folder`: a restore has begun to replace files
+_NAMED = re.compile(r"(?:key|token|secret|passw(?:or)?d|passphrase|credentials?|authorization|cookie)[_-]?\d*$", re.I)
+_SCHEME = re.compile(r"(?:bearer|basic|token|oauth)\s+", re.I)
+# "$TOKEN", "%TOKEN%", "MY_API_KEY": where the key is, not the key
+_POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]")
+_RANDOM = re.compile(r"(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=\D*\d)[A-Za-z0-9+_=-]{20,}")
 
 
 def _state(p: Paths) -> Path:
@@ -40,8 +49,10 @@ def _had(p: Paths) -> dict:
     """{"seen": [versions], "last", "pack", "left_out", "failed"}; damaged: as if nothing was noted, so one pack more."""
     try:
         got = json.loads(_state(p).read_text(encoding="utf-8"))
-        return got if isinstance(got, dict) and isinstance(got.get("seen", []), list) else {}
-    except (FileNotFoundError, ValueError):
+        whole = (isinstance(got, dict) and isinstance(got.get("seen", []), list) and isinstance(got.get("failed", {}), dict)
+                 and all(isinstance(x, dict) and {"name", "why"} <= x.keys() for x in got.get("left_out", [])))
+        return got if whole else {}
+    except (FileNotFoundError, ValueError, TypeError):
         return {}
 
 
@@ -65,19 +76,30 @@ def before_upgrade(p: Paths) -> str | None:
     made stops nobody, as long as the format of the data stays (install._migrate_hub makes its own before it changes)."""
     now = this_version()
     try:
-        if not p.state.is_dir() or now in (had := _had(p)).get("seen", ()) or os.environ.get("CCX_DEPTH", "0") != "0":
+        if os.environ.get("CCX_DEPTH", "0") != "0" or not p.state.is_dir():
+            return None
+        if (folder(p) / MARK).exists() and (said := go_through(p)):
+            return said
+        if now in (had := _had(p)).get("seen", ()) or not wanted(p):
             return None
         if (failed := had.get("failed")) and failed.get("version") == now and 0 <= time.time() - failed["at"] < AGAIN_S:
             return None
-        if (load_config(p).get("backup") or {}).get("before_upgrade") is not True:
-            return None
-    except (OSError, ValueError, TypeError, KeyError):
-        return None                                     # a damaged setting is said by the command itself
-    try:
         fresh(p)
+        if lost := _missed(_had(p).get("left_out", ())):
+            return f"the backup before this version's first use is not whole: {lost}"
+    except PermissionError:                             # not even the lock: a sandboxed lead. `ccx doctor` says it
+        return None
     except Exception as e:  # noqa: BLE001
         return f"ccx could not back up its data before this version's first use, and goes on: {e}"
     return None
+
+
+def wanted(p: Paths) -> bool:
+    try:
+        said = load_config(p).get("backup")
+    except (OSError, ValueError):
+        return False                                    # a damaged setting is said by the command itself
+    return isinstance(said, dict) and said.get("before_upgrade") is True
 
 
 def _used(p: Paths) -> bool:
@@ -86,28 +108,51 @@ def _used(p: Paths) -> bool:
 
 
 def fresh(p: Paths) -> str | None:
-    """The pack from before this version's first use, made now if there is none; None: there was nothing to pack."""
+    """The pack from before this version's first use, made now if there is none; None: there was nothing to pack, or
+    this ccx may not write here (a sandboxed lead): the next command that may does it."""
     now = this_version()
     with oslock.hold(p.state / "backup.lock", 60.0, "the backup of ccx's data"):
         had = _had(p)
         if now in had.get("seen", ()):
             return had.get("pack")
-        try:
-            made = make(p, "upgrade", since=had.get("last"), to=now) if _used(p) else None
-        except Exception as e:
-            _note(p, {**had, "failed": {"version": now, "at": time.time(), "why": str(e)[:300]}})
-            raise
+        made = None
+        if _used(p):
+            # first: where this cannot be written down, every command would try again, or make one more pack
+            if not _note(p, {**had, "failed": {"version": now, "at": time.time(), "why": "it was cut off"}}):
+                return None
+            try:
+                made = make(p, "upgrade", since=had.get("last"), to=now)
+            except Exception as e:
+                _note(p, {**had, "failed": {"version": now, "at": time.time(), "why": str(e)[:300]}})
+                raise RuntimeError(str(e)) from e
         had.pop("failed", None)
         _note(p, {**had, "seen": [*had.get("seen", ()), now], "last": now, "pack": made and made["pack"],
                   "left_out": made["about"]["left_out"] if made else []})
         return made and made["pack"]
 
 
-def _note(p: Paths, state: dict) -> None:
+def _note(p: Paths, state: dict) -> bool:
     try:
         atomic_json(_state(p), state)
+        return True
     except OSError:
-        pass                                            # tried again at the next command
+        return False
+
+
+WHY = {"key": "holds a key or a password", "big": "too big", "link": "a link", "twice": "another file has that name in other capitals",
+       "outside": "outside the hub, or a name not every system can have"}
+
+
+def _missed(out) -> str:
+    """What the data itself lacks in a pack; "" when it is all there. A skill or an MCP registry with a key is not that."""
+    return ", ".join(f"{x['name']} ({WHY.get(x['why'], x['why'])})" for x in out if x["name"].startswith(("ccx/", "memory")))
+
+
+def whole(p: Paths, why: str, **about) -> None:
+    """A pack before the format of the data changes. Raises where there is none, or one that lacks a part of the data."""
+    made = make(p, why, **about)
+    if made and (lost := _missed(made["about"]["left_out"])):
+        raise ValueError(f"not in the backup: {lost}")
 
 
 def _names(p: Paths) -> tuple[list[str], list[dict]]:
@@ -115,8 +160,7 @@ def _names(p: Paths) -> tuple[list[str], list[dict]]:
     from . import packs                                 # here and below: every command imports this module
     out: list[dict] = []
     found = [p.state / x for x in FILES] + [p.mcp_registry]
-    if not p.snapshot_external:                         # else it is the person's own file, not ccx's
-        found.append(p.memory_index)
+    found.append(p.memory_index)
     for top in (*(p.state / x for x in FOLDERS), p.memory):
         found += _below(p, top, out)
     skills = _below(p, p.skills, out)
@@ -124,22 +168,28 @@ def _names(p: Paths) -> tuple[list[str], list[dict]]:
         out.append({"name": _name(p, p.skills), "why": "big"})
     else:
         found += skills
-    names = {}
+    if p.snapshot_external:                             # the person's own file, not ccx's
+        found = [f for f in found if f != p.memory_index]
+    names: dict[str, str] = {}
     for f in dict.fromkeys(found):
         name = _name(p, f)
         if not os.path.lexists(f):
             continue
         why = ("link" if gitpaths.is_link_or_reparse(f) else "outside" if not packs.packable(name) or not f.is_file()
-               else "big" if f.name != "ledger.jsonl" and _size(f) > BIG else "key" if _has_key(f) else None)
+               else "big" if f.name not in GROWS and _size(f) > BIG else "key" if _has_key(p, f, name)
+               else "twice" if names.get(name.casefold(), name) != name else None)
         if why:
             out.append({"name": name, "why": why})
         else:
-            names.setdefault(name.casefold(), name)
+            names[name.casefold()] = name
     return sorted(names.values()), out
 
 
 def _name(p: Paths, f: Path) -> str:
-    return Path(os.path.relpath(f, p.hub)).as_posix()
+    try:
+        return Path(os.path.relpath(f, p.hub)).as_posix()
+    except ValueError:                                  # on another drive
+        return f.as_posix()
 
 
 def _size(f: Path) -> int:
@@ -162,19 +212,64 @@ def _below(p: Paths, top: Path, out: list[dict]) -> list[Path]:
                 folders.remove(d)
             elif d in (".git", "__pycache__", "node_modules"):
                 folders.remove(d)
-        found += [Path(at, n) for n in names if not n.endswith((".tmp", ".lock"))]
+        found += [Path(at, n) for n in names if not n.endswith(".tmp")]
     return found
 
 
-def _has_key(f: Path) -> bool:
-    """Something in it looks like a key or a password. A note or a row is told by the look of the key alone, a settings
-    file also by the name before it."""
-    from .transcript import KEYS
+def _has_key(p: Paths, f: Path, name: str) -> bool:
+    """Something in it looks like a key or a password. A note or a row is told by the look of the key alone (docs/backup.md
+    says so); settings and the MCP registry also by the name before it, a skill's scripts by both."""
+    from .transcript import COMMAND_SECRETS, KEYS
+    if keyfiles.is_key(name):
+        return True
     try:
         text = f.read_bytes().decode("utf-8", "replace")
     except OSError:
         return False                                    # `pack` says why it cannot be read
-    return bool(KEYS.search(text) or f.suffix in (".toml", ".json") and _NAMED_KEY.search(text))
+    if KEYS.search(text):
+        return True
+    if f in (p.settings, p.user_tiers, p.state / "layout.toml", p.mcp_registry):
+        try:
+            return _in(tomllib.loads(text) if f.suffix == ".toml" else json.loads(text))
+        except (ValueError, RecursionError):
+            return _said_in(text)
+    if gitpaths.path_stays_inside(f, p.skills) and f.suffix.lower() not in (".md", ".txt"):
+        return any(re.search(r"\d", v) and re.search(r"[A-Za-z]", v) and len(v) >= 8 and not re.search(r"[\[(.$<{]", v)
+                   and _is_one(v) for v in _values(text, COMMAND_SECRETS[:1]))
+    return False
+
+
+def _in(x, name: str = "") -> bool:
+    """A key anywhere in settings already read."""
+    if isinstance(x, dict):
+        return any(_in(v, str(k)) for k, v in x.items())
+    if isinstance(x, list):
+        return any(_in(v, name) for v in x) or _said_in(" " + " ".join(v for v in x if isinstance(v, str)))      # arguments
+    return isinstance(x, str) and bool(_NAMED.search(name) and _is_one(x) or _RANDOM.fullmatch(x) or _said_in(x))
+
+
+def _said_in(text: str) -> bool:
+    from .transcript import COMMAND_SECRETS
+    return any(_is_one(v) for v in _values(text, COMMAND_SECRETS))
+
+
+def _values(text: str, kinds):
+    for k in kinds:
+        for m in k.finditer(text):
+            v = m.group("v") if "v" in k.groupindex else m.group().partition(":")[2]        # name:password@ of an address
+            yield v.strip("\\\"'")
+
+
+def _is_one(value: str) -> bool:
+    v = _SCHEME.sub("", value.strip(), count=1)
+    return len(v) >= 5 and not v.isdigit() and not _POINTS.match(v)
+
+
+def _made(into: Path) -> Path:
+    into.mkdir(parents=True, exist_ok=True)
+    if not (ignore := into / ".gitignore").exists():
+        ignore.write_text("*\n", encoding="utf-8")      # a hub kept in git does not carry its backups along
+    return into
 
 
 def make(p: Paths, why: str, **about) -> dict | None:
@@ -183,31 +278,90 @@ def make(p: Paths, why: str, **about) -> dict | None:
     names, out = _names(p)
     if not names:
         return None
-    into = folder(p)
-    into.mkdir(parents=True, exist_ok=True)
-    if not (ignore := into / ".gitignore").exists():
-        ignore.write_text("*\n", encoding="utf-8")      # a hub kept in git does not carry its backups along
+    into = _made(folder(p))
     packs.sweep(into)
     return packs.pack(p.hub, names, into / f"ccx-{time.strftime('%Y%m%d-%H%M%S')}-{why}.zip",
                       about={"kind": KIND, "why": why, "ccx": __version__, "left_out": out, **about})
 
 
-def allowed(name: str) -> bool:
-    """May a pack put this file into a hub? Of ccx's own folder only what `make` takes from it."""
-    from . import packs
-    top, _, rest = name.partition("/")
-    return packs.packable(name) and (top.casefold() != "ccx" or rest in FILES or rest.partition("/")[0] in FOLDERS)
-
-
 def look(path: Path) -> dict:
-    """A pack of ccx's data, read whole and compared. ValueError: it is something else, or holds what does not belong."""
+    """The list of a pack of ccx's data, read whole and compared. ValueError: it is something else, or too big for one."""
     from . import packs
     made = packs.check(path)
-    if (made.get("about") or {}).get("kind") != KIND:
+    about = made.get("about")
+    if not isinstance(about, dict) or about.get("kind") != KIND:
         raise ValueError(f"{path.name} is a pack of ccx, but not of its data")
-    if bad := [r["name"] for r in made["files"] if not allowed(r["name"])]:
-        raise ValueError(f"{path.name} holds files that do not belong into ccx's data: {', '.join(bad[:5])}")
+    out = about.get("left_out") or []
+    if not isinstance(out, list) or not all(isinstance(x, dict) and isinstance(x.get("name"), str) and x.get("why") in WHY for x in out):
+        raise ValueError(f"{path.name} says in a way ccx does not know what is missing in it")
+    if big := [r["name"] for r in made["files"] if r["size"] > BIG and r["name"].rpartition("/")[2] not in GROWS]:
+        raise ValueError(f"{path.name} holds files too big for a backup of ccx: {', '.join(big[:5])}")
     return made
+
+
+def unpacked(p: Paths, path: Path, into: Path) -> dict:
+    """`look`, and all its files under `into`, a folder of their own. ValueError: one does not belong into ccx's data, or
+    ccx could not read its settings afterwards. Nothing of the hub `p` is touched."""
+    from . import packs
+    made = look(path)
+    if (free := shutil.disk_usage(into.parent).free) < 2 * sum(r["size"] for r in made["files"]):
+        raise OSError(f"there is not enough space for it ({free >> 20} MB are free)")
+    got = packs.restore(path, into)
+    if got["kept"]:
+        raise OSError("; ".join(f"{k['name']}: {k.get('error') or k['why']}" for k in got["kept"][:3]))
+    its = Paths(into) if (into / "ccx" / "layout.toml").exists() else p
+    at = [its.layout[k] for k in ("skills", "mcp", "snapshot")]
+    if bad := [a for a in at if not packs.packable(a) or a.startswith(".") or a.casefold().partition("/")[0] == "ccx"]:
+        raise ValueError(f"{path.name} puts skills, MCP servers or notes where they do not belong: {', '.join(bad)}")
+    if bad := [r["name"] for r in made["files"] if not _belongs(r["name"], *at)]:
+        raise ValueError(f"{path.name} holds files that do not belong into ccx's data: {', '.join(bad[:5])}")
+    try:
+        load_config(Paths(into))
+    except ValueError as e:
+        raise ValueError(f"{path.name} holds settings ccx cannot read: {e}") from e
+    return made
+
+
+def _belongs(name: str, skills: str, *files: str) -> bool:
+    top, _, rest = name.partition("/")
+    if top.casefold() == "ccx":
+        return top == "ccx" and (rest in FILES or rest.partition("/")[0] in FOLDERS)
+    return top == "memory" or name.startswith(skills + "/") or name in files
+
+
+def brings(p: Paths, path: Path) -> dict:
+    """What a pack would change that can start a program, for the person to see before the yes, and its `format`."""
+    with tempfile.TemporaryDirectory(prefix="ccx-") as tmp:
+        into = Path(tmp) / "pack"
+        into.mkdir()
+        made, its = unpacked(p, path, into), Paths(into)
+        lay = its if (into / "ccx" / "layout.toml").exists() else p
+        skills, registry = into / lay.layout["skills"], into / lay.layout["mcp"]
+        try:
+            raw = json.loads(registry.read_text(encoding="utf-8")) if registry.exists() else {}
+            servers = [*(raw.get("mcpServers") or raw.get("servers") or {})]
+        except (ValueError, AttributeError):
+            servers = []
+        now, then = _flat(_config(p)), _flat(load_config(its))
+        try:
+            fmt = json.loads((its.state / "version.json").read_text(encoding="utf-8")).get("hub_format")
+        except (OSError, ValueError, AttributeError):
+            fmt = None
+        return {"made": made, "skills": sorted(d.name for d in skills.iterdir()) if skills.is_dir() else [], "servers": servers,
+                "settings": sorted(k for k in {*now, *then} if now.get(k) != then.get(k)),
+                "command": lay.layout["external_sync"] if lay.layout["external_sync"] != p.layout["external_sync"] else "", "format": fmt}
+
+
+def _config(p: Paths) -> dict:
+    """The settings in force; where they cannot be read, as shipped."""
+    try:
+        return load_config(p)
+    except (OSError, ValueError):
+        return load_config(Paths(folder(p) / "none"))
+
+
+def _flat(x: dict, at: str = "") -> dict:
+    return {k: v for n, y in x.items() for k, v in (_flat(y, f"{at}{n}.") if isinstance(y, dict) else {at + n: y}).items()}
 
 
 def at_work(p: Paths) -> list[str]:
@@ -223,73 +377,198 @@ def at_work(p: Paths) -> list[str]:
     return sorted(out)
 
 
+@contextmanager
+def _alone(p: Paths, wait: float):
+    """No other ccx packs, or writes settings, notes or the ledger."""
+    from . import memory
+    with oslock.hold(p.state / "backup.lock", wait and 60.0, "the backup of ccx's data"), \
+            oslock.hold(p.state / "settings.lock", wait, "ccx's settings"), memory.locked(p, wait), \
+            oslock.hold(p.state / "ledger.lock", wait, "the ledger"):
+        yield
+
+
 def restore(p: Paths, path: Path) -> dict:
     """Put each file of a pack in the place of the one that is there; a file the pack does not have stays. All that is
-    there goes into a pack of its own first, and what is replaced aside, never away; rows the ledger got since come back
-    into it. When it cannot, it raises, and everything is as it was."""
-    from . import packs
-    made = look(path)
-    if busy := at_work(p):
-        raise RuntimeError(f"work is running ({', '.join(busy[:3])}): wait for it or `ccx stop --all`, then try again")
+    there goes into a pack of its own first, and a copy of what is replaced aside; the ledger keeps its own rows and gets
+    the pack's. When it cannot, it raises, and everything is as it was. Cut off (a power cut), the next command of ccx
+    goes through with it."""
     p.state.mkdir(parents=True, exist_ok=True)
-    with oslock.hold(p.state / "backup.lock", 60.0, "the backup of ccx's data"), \
-            oslock.hold(p.state / "ledger.lock", 10.0, "the ledger"):
+    with _alone(p, 10.0):
+        if busy := at_work(p):
+            raise RuntimeError(f"work is running ({', '.join(busy[:3])}): wait for it or `ccx stop --all`, then try again")
+        if (mark := folder(p) / MARK).exists():
+            _go_through(p, mark)
         before = make(p, "before-restore")
-        stamp = time.strftime("%Y%m%d-%H%M%S")
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}"
         aside, comes = folder(p) / f"replaced-{stamp}", folder(p) / f"incoming-{stamp}"
         try:
-            got = packs.restore(path, comes)
-            if got["kept"]:
-                raise OSError("; ".join(f"{k['name']}: {k.get('error') or k['why']}" for k in got["kept"][:3]))
-            rows = _later_rows(p.ledger, comes / "ccx" / "ledger.jsonl")
-            old = [n for n in got["restored"] if os.path.lexists(p.hub / n)]
-            notes = [n for n in old if n.startswith("memory/") and (p.hub / n).read_bytes() != (comes / n).read_bytes()]
-            _swap(p.hub, [(n, p.hub, aside) for n in old] + [(n, comes, p.hub) for n in got["restored"]])
-        finally:
-            shutil.rmtree(comes, ignore_errors=True)            # copies out of the pack; what was there is in `aside`
-    return {"restored": len(got["restored"]), "from": str(path), "made_at": made["made_at"], "ledger_rows_kept": rows,
-            "before": before and before["pack"], "aside": str(aside) if old else None,
-            "notes_changed": notes,
-            "fill_in": made["about"].get("left_out") or []}
+            _made(folder(p))
+            comes.mkdir()
+            made = unpacked(p, path, comes)
+            rows = _join(p.ledger, comes / "ccx" / "ledger.jsonl")
+            held = _no_yes_from_before(p, comes)
+            names = sorted(Path(at, n).relative_to(comes).as_posix() for at, _, some in os.walk(comes) for n in some)
+            old = []
+            for n in names:
+                if not gitpaths.path_stays_inside(p.hub / n, p.hub):
+                    raise OSError(f"{n} is a link, or in a folder that is one")
+                if os.path.lexists(p.hub / n):
+                    old.append(n)
+                    _copy(p.hub / n, aside / n)
+            notes = [n for n in old if n.startswith("memory/") and not _same(p.hub / n, comes / n)]
+            atomic_json(mark, {"names": names, "old": old, "aside": aside.name, "comes": comes.name})
+        except BaseException:                           # nothing was replaced yet: both hold copies only
+            shutil.rmtree(comes, ignore_errors=True)
+            shutil.rmtree(aside, ignore_errors=True)
+            raise
+        _go_through(p, mark)
+    return {"restored": len(names), "from": str(path), "made_at": made["made_at"], "ledger_rows_kept": rows,
+            "before": before and before["pack"], "aside": str(aside) if old else None, "notes_changed": notes,
+            "yes_not_taken": held, "fill_in": made["about"].get("left_out") or []}
 
 
-def _swap(hub: Path, moves: list[tuple[str, Path, Path]]) -> None:
-    """Every move (name, from, to), or none."""
-    done = []
+def go_through(p: Paths) -> str | None:
+    """A restore that was cut off, finished by the next command. What to tell the person."""
     try:
-        for n, at, to in moves:
-            if not gitpaths.path_stays_inside(hub / n, hub):
-                raise OSError(f"{n} is a link, or in a folder that is one")
-            (to / n).parent.mkdir(parents=True, exist_ok=True)
-            os.rename(at / n, to / n)
-            done.append((n, at, to))
-    except BaseException:
-        for n, at, to in reversed(done):
-            os.replace(to / n, at / n)
+        with _alone(p, 0.0):
+            if (mark := folder(p) / MARK).exists():
+                aside = _go_through(p, mark)
+                return f"`ccx setup --restore` was cut off before; it is finished now. What was there: {aside}"
+    except oslock.Busy:
+        pass                                            # it is at it
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
+        return f"`ccx setup --restore` was cut off before, and could not be finished: {e}"
+    return None
+
+
+def _go_through(p: Paths, mark: Path) -> Path:
+    """Replace what is not replaced yet, or put all of it back. -> where the copies of what was there are."""
+    job = json.loads(mark.read_text(encoding="utf-8"))
+    aside, comes = folder(p) / Path(job["aside"]).name, folder(p) / Path(job["comes"]).name
+    try:
+        for n in job["names"]:
+            if (comes / n).exists():
+                _put(comes / n, p.hub / n)
+    except BaseException as e:
+        lost = []
+        for n in reversed(job["names"]):
+            try:
+                if n not in job["old"]:
+                    if not (comes / n).exists():
+                        (p.hub / n).unlink(missing_ok=True)
+                elif not _same(aside / n, p.hub / n):
+                    _copy(aside / n, comes / n)
+                    _put(comes / n, p.hub / n)
+            except (OSError, RuntimeError):
+                lost.append(n)
+        mark.unlink(missing_ok=True)
+        shutil.rmtree(comes, ignore_errors=True)
+        if lost:
+            raise RuntimeError(f"{e}. These could not be put back as they were, their copies are in {aside}: {', '.join(lost)}") from e
         raise
+    mark.unlink(missing_ok=True)
+    shutil.rmtree(comes, ignore_errors=True)
+    return aside
 
 
-def _later_rows(now: Path, comes: Path) -> int:
-    """Put the rows only the ledger of `now` has into the one that takes its place: what was spent stays counted."""
+def _same(a: Path, b: Path) -> bool:
+    return a.is_file() and b.is_file() and a.read_bytes() == b.read_bytes()
+
+
+def _copy(at: Path, to: Path) -> None:
+    to.parent.mkdir(parents=True, exist_ok=True)
+    with open(at, "rb") as f, open(to, "wb") as g:
+        shutil.copyfileobj(f, g)
+        g.flush()
+        os.fsync(g.fileno())
+    shutil.copystat(at, to)
+
+
+def _put(new: Path, at: Path) -> None:
+    """`new` takes the place of `at`, of which there is a copy aside. One that has a second name (a hard link, by which
+    another tool may read it) is written in place."""
+    at.parent.mkdir(parents=True, exist_ok=True)
+    if at.exists():
+        os.chmod(new, mode := at.stat().st_mode & 0o777)
+        if os.name == "nt":
+            os.chmod(at, mode | 0o200)                  # a read-only file is not replaced there
+        if at.stat().st_nlink > 1:
+            at.with_name(at.name + inplace.KEPT).unlink(missing_ok=True)        # of a rewrite cut off here
+            inplace.rewrite(at, new.read_bytes(), inplace.read(at))
+            new.unlink()
+            return
+    for again in range(20):
+        try:
+            return os.replace(new, at)
+        except PermissionError:                         # Windows refuses what another program has open for a moment
+            if os.name != "nt" or again == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _join(now: Path, comes: Path) -> int:
+    """The ledger that takes the place of `now`: its own rows, as they are (`ccx repair` may have put a cost right since),
+    after those only the pack has. What was spent stays counted, once. How many of its own the pack did not have."""
     if not now.exists() or not comes.exists():
         return 0
-    was = log_lines(read_log_text(comes))
-    have = set(was)
-    more = [x for x in log_lines(read_log_text(now)) if x.strip() and x not in have]
-    if more:
-        write_log_text(comes, "\n".join([*was, *more]) + "\n")
-    return len(more)
+    def rows(f):
+        return {_row(x): x for x in log_lines(read_log_text(f)) if x.strip()}
+    was, own = rows(comes), rows(now)
+    write_log_text(comes, "".join(x + "\n" for x in [*(x for k, x in was.items() if k not in own), *own.values()]))
+    return sum(k not in was for k in own)
+
+
+def _row(line: str) -> str:
+    row = loads_line(line)
+    if isinstance(row, dict):
+        for key in ("side_id", *(() if row.get("type") else ("run_id",))):
+            if isinstance(row.get(key), str):
+                return f"{key} {row[key]}"
+    return line
+
+
+def _no_yes_from_before(p: Paths, comes: Path) -> list[tuple[str, object]]:
+    """Set each of YES in the settings that come to what both sides allow. -> [(setting, what the pack said)]."""
+    from . import settings
+    its = Paths(comes)
+    there = [f for f in ("settings.toml", "tiers.toml") if (its.state / f).exists()]
+    for f in {"settings.toml", "tiers.toml"} - {*there}:            # the pack leaves that one as it is
+        if (p.state / f).exists():
+            its.state.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p.state / f, its.state / f)
+    try:
+        now, then = _flat(_config(p)), _flat(load_config(its))
+        out = []
+        for key in YES:
+            a, b = now.get(key), then.get(key)
+            both = (b if a == b else min(a, b) if key == "autonomy.level" and {a, b} <= {"L0", "L1", "L2"}
+                    else [x for x in b if x in a] if isinstance(a, list) and isinstance(b, list)
+                    else {"autonomy.level": "L0", "policy.picked": "", "check.plan_commands": []}.get(key, False))
+            if both != b:
+                settings.write_value(its.settings, key, both)
+                out.append((key, b))
+        return out
+    finally:
+        for f in {"settings.toml", "tiers.toml"} - {*there}:
+            if _same(p.state / f, its.state / f):
+                (its.state / f).unlink()
 
 
 def status(p: Paths) -> tuple[str, str] | None:
     """The row of `ccx doctor`, or None: no backup yet and none was due."""
     had = _had(p)
     found = sorted(folder(p).glob("ccx-*.zip")) if folder(p).is_dir() else []
+    if (folder(p) / MARK).exists():
+        return "WARN", "`ccx setup --restore` was cut off; the next command of ccx finishes it"
     if failed := had.get("failed"):
-        return "WARN", f"the backup before {failed['version']} could not be made: {failed['why']}"
+        return "WARN", f"the backup before {failed.get('version')} could not be made: {failed.get('why')}"
+    if wanted(p) and _used(p) and this_version() not in had.get("seen", ()):
+        return "WARN", f"none from before this version: ccx could not write into {p.state}"
     if not found:
         return None
     size = sum(_size(f) for f in found) / (1 << 20)
-    keys = [x["name"] for x in had.get("left_out", ()) if x["why"] == "key"]
-    return "ok", (f"{len(found)} backup(s), {size:.1f} MB, newest {found[-1].name}; ccx never deletes them"
-                  + (f"; not in it, because of a key: {', '.join(keys)}" if keys else ""))
+    out = had.get("left_out", ())
+    rest = [x for x in out if x["why"] != "link"]
+    return ("WARN" if _missed(out) else "ok"), (
+        f"{len(found)} backup(s), {size:.1f} MB, newest {found[-1].name}; ccx never deletes them"
+        + (f"; not in the last one: {', '.join(x['name'] + ' (' + WHY.get(x['why'], x['why']) + ')' for x in rest)}" if rest else ""))

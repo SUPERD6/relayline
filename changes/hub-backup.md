@@ -3,4 +3,5 @@
   backup; one that cannot be made is said once and stops nobody, except a version that changes the format of the data. On as
   shipped, off with `ccx config set backup.before_upgrade false` ([docs](docs/backup.md)).
 - `ccx setup --restore <pack>` puts it back, on the same computer or a new one: what is there is packed and kept aside first,
-  later rows of the ledger are kept, and it lists what is left for you to fill in or log in to.
+  the ledger keeps its rows, settings that let ccx do more by itself come back only as far as both sides allow, and it lists
+  what is left for you to fill in or log in to. Cut off half way, the next command finishes it.

@@ -249,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             return hooktimeout.run(name, lambda: a.fn(a), paths())
         from . import backup
         from .config import paths
-        if said := backup.before_upgrade(paths()):
+        if "--hook" not in argv and (said := backup.before_upgrade(paths())):
             print(f"ccx: {said}", file=sys.stderr, flush=True)
         _say_left_outside(a)
         return a.fn(a)

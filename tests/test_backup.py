@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 import zipfile
 from pathlib import Path
@@ -10,7 +12,7 @@ import pytest
 
 from ccx import backup, cli, doctor, ledger, memory, packs, settings
 from ccx.commands import install
-from ccx.config import paths
+from ccx.config import load_config, paths
 
 ROOT = Path(__file__).resolve().parents[1]
 # built here, so no scanner takes this file for a leak
@@ -141,6 +143,71 @@ def test_a_password_by_its_name_and_what_is_none(hub):
     assert backup._names(hub)[1] == []
 
 
+A = "abcd1234efgh"
+
+
+@pytest.mark.parametrize("entry, one", [
+    ({"args": ["--api-key", A]}, True), ({"args": ["--token=" + A]}, True), ({"url": "https://host/sse?api_key=" + A}, True),
+    ({"env": {"DATABASE_URL": f"postgres://me:{A}@host/db"}}, True), ({"headers": {"Authorization": "Basic dXNlcjpwYXNz"}}, True),
+    ({"headers": {"Authorization": "Bearer " + A}}, True), ({"env": {"SOME_TOKEN": "ABCDEFGH12345678"}}, True),
+    ({"env": {"PASSWORD": "hunter"}}, True), ({"env": {"X": "aB3" * 8}}, True),
+    ({"headers": {"Authorization": "Bearer ${MY_TOKEN}"}, "args": ["--api-key", "$MY_KEY", "--max-tokens", "4096"]}, False),
+    ({"url": "https://host/task-tracker-frontend-app/mcp", "command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}, False),
+    ({"env": {"API_KEY": "MY_API_KEY", "LOG_LEVEL": "debug", "HOME": "/home/Some1/projects/Abc"}}, False)])
+def test_what_a_registry_says_as_a_key(hub, entry, one):
+    hub.mcp_registry.write_text(json.dumps({"servers": {"a": entry}}), encoding="utf-8")
+    assert [x["name"] for x in backup._names(hub)[1]] == ["mcp/servers.json"] * one
+
+
+@pytest.mark.parametrize("name, text, one", [
+    (".env", "X=1", True), ("run.sh", f"export API_KEY={A}", True), ("conf.yaml", f"password: {A}", True), ("a.py", f'TOKEN = "{A}"', True),
+    ("SKILL.md", "Set `API_KEY=abcd1234` first", False), ("b.py", 'token = os.environ["TOKEN"]\nkey = data["a1"]', False),
+    ("uv.lock", "x", False)])
+def test_what_a_skill_says_as_a_key(hub, name, text, one):
+    (hub.skills / "mine" / name).write_text(text, encoding="utf-8")
+    got = backup._names(hub)
+    assert [x["name"] for x in got[1]] == [f"skills/mine/{name}"] * one and (f"skills/mine/{name}" in got[0]) != one
+
+
+def test_an_ordinary_long_name_is_no_key(hub):
+    name = "task-tracker-frontend-app, desk-booking-service-v2, risk-assessment-tool-2026"
+    ledger.append_event(hub, {"type": "test", "cwd": name})
+    memory.add(hub, name, "codex")
+    assert backup._names(hub)[1] == []
+
+
+def test_a_ledger_that_stays_out_is_said_at_once_and_stops_a_new_format(hub, capsys):
+    ledger.append_event(hub, {"type": "test", "note": KEYS[1]})
+    assert cli.main(["config", "get", "defaults.tradeoff"]) == 0
+    assert "ccx/ledger.jsonl (holds a key" in capsys.readouterr().err and backup.status(hub)[0] == "WARN"
+    (hub.state / "version.json").write_text('{"hub_format": 1}', encoding="utf-8")
+    assert cli.main(["init"]) == 3 and doctor.hub_format(hub) == 1
+
+
+@pytest.mark.parametrize("damage", ["backup = true", "[backup]\nbefore_upgrade = 3"])
+def test_a_wrong_setting_or_note_stops_no_command(hub, damage, capsys):
+    hub.user_tiers.write_text(damage + "\n", encoding="utf-8")
+    assert backup.before_upgrade(hub) is None and not found(hub)
+    hub.user_tiers.unlink()
+    (hub.state / "backup.json").write_text('{"failed": "x", "left_out": 3}', encoding="utf-8")
+    assert backup.before_upgrade(hub) is None and len(found(hub)) == 1
+
+
+def test_where_ccx_may_not_write_it_makes_no_pack_and_says_nothing(hub, monkeypatch, capsys):
+    monkeypatch.setattr(backup, "atomic_json", lambda *a, **k: (_ for _ in ()).throw(PermissionError("read-only")))
+    for _ in range(3):
+        assert backup.before_upgrade(hub) is None
+    assert not found(hub) and "could not write" in backup.status(hub)[1]
+
+
+def test_a_skill_folder_on_another_drive_is_named(hub, monkeypatch):
+    real = os.path.relpath
+    monkeypatch.setattr(backup.os.path, "relpath", lambda f, at: (_ for _ in ()).throw(ValueError("path is on mount 'E:'"))
+                        if "skills" in str(f) else real(f, at))
+    got = backup._names(hub)
+    assert "ccx/ledger.jsonl" in got[0] and [x["why"] for x in got[1]] == ["outside"]
+
+
 def test_links_and_big_files_are_named_and_not_followed(hub, tmp_path):
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "private.txt").write_text("private", encoding="utf-8")
@@ -190,22 +257,130 @@ def test_restored_over_newer_data(hub):
     assert not list(backup.folder(hub).glob("incoming-*"))
 
 
-def test_a_restore_that_fails_half_way_leaves_everything_as_it_was(hub, monkeypatch):
-    pack = Path(backup.make(hub, "test")["pack"])
-    hub.settings.write_text("x = 1\n", encoding="utf-8")
-    was, real = data(hub), os.rename
-    for fails_at in range(1, 2 * len(was) + 1):
-        n = iter(range(1, 1000))
+def in_use(monkeypatch, which):
+    """Files that cannot be put into the hub, by their number. -> back to normal."""
+    n, real = iter(range(1, 10000)), os.replace
 
-        def rename(a, b):
-            if next(n) == fails_at:
-                raise PermissionError("in use")
-            real(a, b)
-        monkeypatch.setattr(backup.os, "rename", rename)
-        with pytest.raises(PermissionError):
-            backup.restore(hub, pack)
-        monkeypatch.setattr(backup.os, "rename", real)
-        assert data(hub) == was, fails_at
+    def replace(a, b):
+        if "incoming-" in str(a) and which(next(n)):
+            raise OSError("in use")
+        return real(a, b)
+    monkeypatch.setattr(backup.os, "replace", replace)
+    return lambda: monkeypatch.setattr(backup.os, "replace", real)
+
+
+@pytest.fixture
+def packed(hub):
+    """A pack, and a hub that went on since."""
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.settings.write_text("[defaults]\ntradeoff = \"save\"\n", encoding="utf-8")
+    (hub.skills / "mine" / "SKILL.md").unlink()                          # comes back as a new file
+    return pack
+
+
+def test_a_restore_that_fails_half_way_leaves_everything_as_it_was(hub, packed, monkeypatch):
+    was = data(hub)
+    for at in range(1, len(names(packed)) + 1):
+        back = in_use(monkeypatch, lambda n: n == at)
+        with pytest.raises(OSError, match="in use"):
+            backup.restore(hub, packed)
+        back()
+        assert data(hub) == was and not (backup.folder(hub) / backup.MARK).exists(), at
+    assert not list(backup.folder(hub).glob("incoming-*"))
+
+
+def test_what_cannot_be_put_back_either_is_named(hub, packed, monkeypatch):
+    in_use(monkeypatch, lambda n: n > 3)
+    with pytest.raises(RuntimeError, match="could not be put back") as e:
+        backup.restore(hub, packed)
+    aside, = backup.folder(hub).glob("replaced-*")
+    assert str(aside) in str(e.value) and (aside / "ccx" / "settings.toml").exists()
+
+
+CUT = """import os, sys
+from pathlib import Path
+from ccx import backup
+from ccx.config import paths
+n, real = [0], os.replace
+def replace(a, b):
+    n[0] += "incoming-" in str(a)
+    if n[0] == int(sys.argv[2]):
+        os._exit(9)                 # nothing is cleaned up, as when the power goes
+    return real(a, b)
+backup.os.replace = replace
+backup.restore(paths(), Path(sys.argv[1]))
+"""
+
+
+@pytest.mark.parametrize("at", [1, 3, 5])
+def test_a_restore_cut_off_is_finished_by_the_next_command(hub, packed, capsys, at):
+    with zipfile.ZipFile(packed) as z:
+        want = {n: z.read("files/" + n) for n in names(packed)}
+    new = "skills/mine/SKILL.md"
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(at)], cwd=ROOT).returncode == 9
+    assert (backup.folder(hub) / backup.MARK).exists() and backup.status(hub)[0] == "WARN"
+    assert {n for n in want if not (hub.hub / n).exists()} <= {new}, "no file is ever away"
+    assert cli.main(["config", "get", "defaults.tradeoff"]) == 0
+    got = capsys.readouterr()
+    assert "finished now" in got.err and "fast" in got.out
+    assert data(hub) == want and not (backup.folder(hub) / backup.MARK).exists()
+
+
+def test_a_file_with_a_second_name_keeps_it(hub, packed, tmp_path):
+    other = tmp_path / "read-by-another-tool.toml"
+    try:
+        os.link(hub.settings, other)
+    except OSError:
+        pytest.skip("no hard links here")
+    backup.restore(hub, packed)
+    assert "fast" in other.read_text(encoding="utf-8") and os.path.samefile(other, hub.settings)
+
+
+def test_a_read_only_file_is_replaced_too(hub, packed):
+    skill = hub.skills / "mine" / "notes.md"
+    skill.write_text("mine", encoding="utf-8")
+    pack = Path(backup.make(hub, "test")["pack"])
+    skill.write_text("changed", encoding="utf-8")
+    skill.chmod(0o444)
+    got = backup.restore(hub, pack)
+    assert skill.read_text(encoding="utf-8") == "mine"
+    assert (Path(got["aside"]) / "skills/mine/notes.md").read_text(encoding="utf-8") == "changed"
+
+
+def test_a_row_put_right_since_is_not_counted_twice(hub):
+    def row(rid, **more):
+        return json.dumps({"run_id": rid, "cost_usd": 1.0, **more}) + "\n"
+    with open(hub.ledger, "a", encoding="utf-8") as f:
+        f.write(row("a") + row("only-in-the-pack"))
+    pack = Path(backup.make(hub, "test")["pack"])
+    hub.ledger.write_text(row("a", cost_usd=2.0) + row("b") + json.dumps({"type": "test", "run_id": "a"}) + "\n", encoding="utf-8")
+    backup.restore(hub, pack)
+    got = [(r["run_id"], r.get("cost_usd")) for r in ledger.rows(hub) if "run_id" in r and not r.get("type")]
+    assert sorted(got) == [("a", 2.0), ("b", 1.0), ("only-in-the-pack", 1.0)]
+
+
+@pytest.mark.parametrize("then, now, want", [
+    ({"autonomy.level": "L2", "policy.picked": "balanced", "check.plan_commands": "pytest;ruff", "routing.auto_paid": "true"},
+     {"check.plan_commands": "ruff"}, ("L1", "", ["ruff"], False)),
+    ({"autonomy.level": "L0"}, {"autonomy.level": "L2", "routing.auto_paid": "true"}, ("L0", "", [], False)),
+    ({"autonomy.level": "L2", "routing.auto_paid": "true"}, {"autonomy.level": "L2", "routing.auto_paid": "true"}, ("L2", "", [], True))])
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_yes_from_before_does_not_come_back(hub, then, now, want, by_hand, capsys):
+    def say(said):
+        if by_hand:
+            hub.user_tiers.write_text("", encoding="utf-8")
+        hub.settings.unlink(missing_ok=True)
+        for k, v in said.items():
+            settings.set_setting(hub, k, v)
+        if by_hand and said:
+            hub.settings.replace(hub.user_tiers)
+    say(then)
+    pack = backup.make(hub, "test")["pack"]
+    say(now)
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
+    cfg, out = load_config(hub), capsys.readouterr().out
+    assert (cfg["autonomy"]["level"], cfg["policy"]["picked"], cfg["check"]["plan_commands"], cfg["routing"]["auto_paid"]) == want
+    assert ("autonomy.level was" in out) == (then["autonomy.level"] == "L2" and want[0] != "L2")
 
 
 def test_work_at_hand_keeps_a_restore_from_starting(hub):
@@ -217,7 +392,8 @@ def test_work_at_hand_keeps_a_restore_from_starting(hub):
         backup.restore(hub, pack)
 
 
-@pytest.mark.parametrize("name", ["ccx/autonomy.json", "ccx/grants.jsonl", "ccx/held/x.json", "ccx/runs/a/run.json", "ccx/x.py"])
+@pytest.mark.parametrize("name", ["ccx/autonomy.json", "ccx/grants.jsonl", "ccx/held/x.json", "ccx/runs/a/run.json", "ccx/x.py",
+                                  "AGENTS.md", ".claude/settings.json", "hooks/x.py", "CCX/ledger.jsonl", "mcp/other.json"])
 def test_a_pack_with_what_does_not_belong_is_refused_whole(hub, tmp_path, name):
     (tmp_path / "src" / name).parent.mkdir(parents=True)
     (tmp_path / "src" / name).write_text("{}", encoding="utf-8")
@@ -229,6 +405,40 @@ def test_a_pack_with_what_does_not_belong_is_refused_whole(hub, tmp_path, name):
     with pytest.raises(ValueError, match="not of its data"):
         backup.restore(hub, Path(made["pack"]))
     assert data(hub) == was
+
+
+@pytest.mark.parametrize("files, why", [
+    ({"ccx/layout.toml": '[layout]\nskills = "."\n', "hooks/x.py": ""}, "do not belong"),
+    ({"ccx/layout.toml": '[layout]\nskills = "../x"\n'}, "do not belong"),
+    ({"ccx/layout.toml": '[layout]\nskills = ".claude"\n', ".claude/settings.json": ""}, "do not belong"),
+    ({"ccx/settings.toml": "damaged ["}, "cannot read"), ({"memory/big.md": "x" * 99}, "too big")])
+def test_a_pack_that_would_do_harm_is_refused_whole(hub, tmp_path, monkeypatch, files, why):
+    for n, text in files.items():
+        (tmp_path / "src" / n).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src" / n).write_text(text, encoding="utf-8")
+    made = packs.pack(tmp_path / "src", [*files], tmp_path / "p.zip", about={"kind": backup.KIND})
+    was = data(hub)
+    if why == "too big":
+        monkeypatch.setattr(backup, "BIG", 50)
+    with pytest.raises(ValueError, match=why):
+        backup.restore(hub, Path(made["pack"]))
+    monkeypatch.setattr(backup, "BIG", 1 << 20)
+    assert data(hub) == was and not list(backup.folder(hub).glob("*coming*"))
+
+
+def test_the_person_sees_what_can_start_programs_before_the_yes(hub, capsys):
+    hub.mcp_registry.write_text('{"servers": {"some-server": {"command": "x"}}}', encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    settings.set_setting(hub, "defaults.tradeoff", "save")
+    assert cli.main(["setup", "--restore", pack]) == 0
+    out = capsys.readouterr().out
+    assert "skills: mine" in out and "some-server" in out and "defaults.tradeoff" in out and "Nothing was changed" in out
+
+
+def test_data_of_a_newer_ccx_is_refused(hub, capsys):
+    (hub.state / "version.json").write_text('{"hub_format": 99}', encoding="utf-8")
+    pack = backup.make(hub, "test")["pack"]
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 3 and "newer ccx" in capsys.readouterr().out
 
 
 def test_a_sub_agent_does_not_replace_the_data(hub, monkeypatch, capsys):
@@ -244,11 +454,17 @@ LEFT = set("""runs backups backup.json backup.lock ledger.lock settings.lock aut
     models-check.stamp startup-upkeep.stamp start-notice-seen.json agent-readiness.json agents-asked.jsonl agent-home wake
     ui-actions ui-actions.jsonl task-locks trial.json skill-backups session-claims report put-off mcp-calls.jsonl intake.log
     hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
-    context-hints.json codex-hooks-anchor.txt codex-catalogs README.md""".split())
+    context-hints.json codex-hooks-anchor.txt codex-catalogs README.md desk-seen.json memory.lock memory.os.lock notify resources
+    start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json""".split())
 
 
 def test_every_name_below_the_state_folder_is_sorted():
-    used = {m for f in (ROOT / "ccx").rglob("*.py") for m in re.findall(r'\.state / "([^"]+)"', f.read_text(encoding="utf-8"))}
+    used = set()
+    for f in (ROOT / "ccx").rglob("*.py"):
+        for plain, const in re.findall(r'\.state\)? / (?:"([^"]+)"|(?:\w+\.)?([A-Z][A-Z_]+)\b)', text := f.read_text(encoding="utf-8")):
+            row = "" if plain else (re.search(rf"^(?:\w+, )*{const}\b[^=\n]*=.*", text, re.M) or [""])[0]
+            used |= {plain} if plain else set(re.findall(r'"([^"]+)"', row)) or {f"{const} in {f.name}"}
+    assert {"typed-checks", "resources", "ledger-side", "start-summary.json"} <= used
     known = {*backup.FILES, *backup.FOLDERS}
     assert used - known - LEFT == set(), "new: put it into ccx/backup.py FILES / FOLDERS, or into LEFT here"
     assert not known & LEFT

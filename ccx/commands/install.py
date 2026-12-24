@@ -85,7 +85,7 @@ def _migrate_hub(p) -> list[str]:
     if cur < HUB_FORMAT and (vf.exists() or p.ledger.exists()):
         from .. import backup
         try:
-            backup.make(p, "format", since=cur, to=HUB_FORMAT)
+            backup.whole(p, "format", since=cur, to=HUB_FORMAT)
         except Exception as e:  # noqa: BLE001 — whatever it was: no way back, no way on
             raise RuntimeError(f"the data stays in format {cur}: ccx could not back it up first ({e}). Run this again "
                                "when that is put right") from e

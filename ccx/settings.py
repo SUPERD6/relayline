@@ -434,14 +434,17 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
-        cur = {}
-        if p.settings.exists():
-            cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
-        sec, name = key.split(".", 1)
-        cur.setdefault(sec, {})[name] = val
-        lines = ["# written by `ccx config set`; edit with that command"]
-        for s, vals in cur.items():
-            lines.append(f"\n[{s}]")
-            lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
-        _write_settings(p.settings, "\n".join(lines) + "\n")
+        write_value(p.settings, key, val)
     return {key: val}
+
+
+def write_value(path: Path, key: str, val) -> None:
+    """One value in a settings file, the rest as it is. The caller holds its lock and has looked at the value."""
+    cur = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    sec, name = key.split(".", 1)
+    cur.setdefault(sec, {})[name] = val
+    lines = ["# written by `ccx config set`; edit with that command"]
+    for s, vals in cur.items():
+        lines.append(f"\n[{s}]")
+        lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
+    _write_settings(path, "\n".join(lines) + "\n")
