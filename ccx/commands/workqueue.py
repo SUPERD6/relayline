@@ -9,9 +9,10 @@ import sys
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, ledger, livecap, onlyperson, own_files, \
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, livecap, onlyperson, own_files, \
     plan_check, printed, queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
@@ -170,7 +171,8 @@ def cmd_q(a) -> int:
             if stop:
                 _out(stop)
                 return 0
-        return _run(a, root)
+        with lead.acting_for(**({"grant": a.grant} if a.grant is not None else {})):
+            return _run(a, root)
     return 0
 
 
@@ -1347,7 +1349,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                                      "batch": approved}
                         wt = bool(tree.get(it["id"]))
                         kw = ({"worktree": True} if wt else {}) | _of_command(a)
-                        live[ex.submit(_one, it, root, caller, p, cfg, None, got, **kw)] = (it, got, wt)
+                        live[ex.submit(copy_context().run, _one, it, root, caller, p, cfg, None, got, **kw)] = (it, got, wt)
             first = False
             if not live:
                 if held and stop is None and not a.once:   # only another folder's run holds them: look again later

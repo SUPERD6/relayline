@@ -344,11 +344,14 @@ def test_review_fix_reuses_original_snapshot_for_passing_sensitivity_piece(tmp_p
         seen.append(start)
         return {"status": "Fail", "seconds": 0.25, "check": {"exit": 1, "failed_cases": ["t::requirement"]}}
     monkeypatch.setattr(check_baseline, "run_baseline", before)
+    kept = {}
+    monkeypatch.setattr("ccx.ledger.write_record", lambda d, r: kept.update({d.name: r.get("checks_of")}))
     out = merge.finish(fixed, [req("a", check="acceptance")], [{}], config.Paths(tmp_path),
                        {"defaults": {}, "check": {"baseline": "off", "sensitivity": mode}})
     assert seen == [original]
     assert out["results"][0]["check"]["sensitivity"] == "sensitive"
     assert not fake.started and len(fixed["check_baselines"]) == 1
+    assert kept == {"fixed": None, "first": "fixed"}                # whose checks they are: happened.py tells them once
 
 
 def test_a_review_turning_down_the_whole_diff_holds_for_every_piece(monkeypatch):

@@ -136,6 +136,7 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
 
 def _request(run_dir, host: str) -> None:
     atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host, **lead.behind()})
+    happened.keep(run_dir, ledger.look_record(run_dir / "run.json")[0])        # now: the next one to ask writes over it
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:
@@ -292,10 +293,12 @@ def _abandon(p: Paths, run_id: str) -> dict:
     why = "Abandoned without stopping the process. It may still be running."
     rec = ledger.load_run(p, run_id)
     if rec.get("state") == "running":
-        happened.note(p.runs / run_id, rec, "stop", {"abandoned": True}, lead.behind())
-        rec = (recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
-                                  claim_guard=record_guard(p.runs / run_id, required=True))
-               or ledger.load_run(p, run_id))
+        asked, behind = time.time(), lead.behind()
+        closed = recover.close_dead(p, run_id, "abandoned", "abandoned", why, "ccx abandon",
+                                    claim_guard=record_guard(p.runs / run_id, required=True))
+        if closed:
+            happened.note(p.runs / run_id, closed, "stop", {"abandoned": True, "ts": asked}, behind)
+        rec = closed or ledger.load_run(p, run_id)
     out = {"run_id": run_id, "stopped": False, "killed": False, "state": rec.get("state"), "kind": rec.get("kind")}
     if rec.get("state") == "abandoned":
         out.update(status="abandoned", why=why)

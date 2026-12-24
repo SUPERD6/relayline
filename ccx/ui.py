@@ -2203,7 +2203,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     log.parent.mkdir(parents=True, exist_ok=True)
     status_file = p.state / "ui-actions" / f"chat-{ident}.json"
     status_file.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
+    env = {**os.environ, lead.BEHIND: "page", "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
     env.pop("CCX_RUN_ID", None)
     if rid:
         env["CCX_RUN_ID"] = rid

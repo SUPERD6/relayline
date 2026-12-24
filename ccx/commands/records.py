@@ -206,9 +206,15 @@ def _doing(p, rec, rid) -> dict:
 
 def _happened(p, rec: dict) -> list[str]:
     """What happened in the whole job of this run, from its first run on (ccx/happened.py)."""
-    found = jobcost.runs(p, rec)[0]
+    try:
+        found, before = jobcost.runs(p, rec)
+    except (AttributeError, TypeError, KeyError, ValueError):               # an odd old record somewhere: this run at least
+        found, before = {rec["run_id"]: rec}, {}
     out = ["what happened:"]
-    for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], x[1].get("ts") or 0)):
+    for gone in sorted({x for x in before.values() if x}):
+        out += [f"  {gone}", "    its record is gone or cannot be read: what came before it is not known",
+                *(f"    {when}  {what}" for when, what in happened.lines(p.runs / Path(gone).name, None))]
+    for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], happened.number(x[1].get("ts")))):
         rows = happened.lines(p.runs / rid, one)
         out += [f"  {rid}", *(f"    {when}  {what}" for when, what in rows or [("", "nothing was written down (a run of an older ccx)")])]
     return out
@@ -258,11 +264,9 @@ def cmd_show(a) -> int:
     try:
         rec = ledger.load_run(p, run_id)
     except (OSError, ValueError, RecursionError) as e:
-        if isinstance(e, FileNotFoundError) or not (told := happened.lines(p.runs / run_id, None)):
-            raise
-        print(f"ccx: {ledger.cannot_read(run_id)}: {type(e).__name__}. What happened in it:\n")
-        print("\n".join(f"  {when}  {what}" for when, what in told))
-        return 1
+        if not isinstance(e, FileNotFoundError):
+            e.what_happened = [f"{when}  {what}" for when, what in happened.lines(p.runs / run_id, None)]
+        raise
     rec, rid = follow_chain(p, rec)
     if a.full:
         _out(leadview.with_headline(rec))

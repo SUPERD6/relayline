@@ -2977,7 +2977,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     busy_run = undo_blocked_by(p, run_id)
     if busy_run and apply:
         return undo_refused(run_id, busy_run)
-    declared = None
+    declared, behind = None, lead.behind()
     if piece is not None:
         if wrong:
             raise ValueError("--wrong records a verdict on the whole run; with --piece only files are put back")
@@ -3520,14 +3520,14 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict
             ledger.append_event(p, {"type": "undo", "run_id": run_id, "piece": piece, "reason": "undone",
                                     "wrong": False, "ts": time.time()})
-            happened.note(p.runs / run_id, whole, "undo", {"piece": piece}, lead.behind())
+            happened.note(p.runs / run_id, whole, "undo", {"piece": piece}, behind)
             return out
         # #969: only recorded, no file decision hangs on it. `new_left`: files the run made (untracked at its end, not
         # before it) that are left because they differ from the end tree now: added to git since. Without a usable end
         # record nothing is told apart, so nothing is left for that reason and the list is empty
         made = {n for e in ends or [] for n in _names_of(e["untracked"])} - before_untracked
         new_left = [x for x in late_tracked if x in made and x not in carried]
-        done = {"ts": time.time(), "wrong": wrong, **(behind := lead.behind())}
+        done = {"ts": time.time(), "wrong": wrong, **behind}
         # `left_untracked` (#896): taken out of the index only, left on disk, maybe with the run's change still in them
         done.update({k: v for k, v in (("not_undone", carried), ("not_moved", not_moved),
                                        ("not_restored", not_restored), ("new_left", new_left),

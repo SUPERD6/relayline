@@ -6,7 +6,7 @@ import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-BEHIND = "CCX_CAUSED_BY"             # `page` for a command that a button of the page started; in the detached half of a command, what the first half told
+BEHIND = "CCX_CAUSED_BY"             # who had this command started, told by the ccx that starts it: hand_on, `page` for a button, `ai:NAME` from the MCP server
 _handed_on = os.environ.pop(BEHIND, None)              # taken out: what this command starts was not asked for by anybody
 _for: ContextVar[dict | None] = ContextVar("ccx_for", default=None)
 
@@ -77,15 +77,21 @@ def caused_by() -> str:
     """Whoever is behind this command, in the words of events.jsonl (events.WHO). A note for later, never a permission."""
     if _handed_on == "page":
         return "page"
-    if lead_identity() != "user":
+    if (_handed_on or "").startswith("ai:") or lead_identity() != "user":
         return "ai"
     return "line" if a_person() or _handed_on == "line" else "unknown"
 
 
 def behind() -> dict:
     """caused_by for a record: `who`, which AI (`by`), and the approval of the person's it went by (`grant`)."""
-    who = caused_by()
-    return {"who": who, **({"by": lead_identity()} if who == "ai" else {}), **(_for.get() or {})}
+    said = {"who": caused_by(), **(_for.get() or {})}
+    return {**said, "by": (_handed_on or "").partition(":")[2] or lead_identity()} if said["who"] == "ai" else said
+
+
+def hand_on() -> str:
+    """For BEHIND in the environment of a ccx command that this one starts to go on with the same thing."""
+    said = behind()
+    return f"ai:{said['by']}" if said["who"] == "ai" else said["who"]
 
 
 @contextmanager

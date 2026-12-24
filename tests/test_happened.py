@@ -1,7 +1,9 @@
 """Who did what and when in one job, in events.jsonl and in `ccx show RUN --full` (ccx/happened.py). Whole runs with a fake
 sub-agent, and records written by hand for what is hard to bring about."""
+import contextlib
 import copy
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -11,7 +13,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import events, happened, lead, ledger, oslock, stop, verdicts, workbench_actions  # noqa: E402
+from ccx import events, happened, lead, ledger, oslock, recover, stop, ui, verdicts, workbench_actions  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 
@@ -132,7 +134,7 @@ def test_a_busy_file_costs_no_time(run, rec):
     try:
         t = time.monotonic()
         ledger.write_record(run, rec)
-        assert time.monotonic() - t < 2                             # the caller may hold the lock of the queue
+        assert time.monotonic() - t < 1.2 and happened.WAIT < 0.5   # the caller may hold the lock of the queue
     finally:
         oslock.let_go(held)
     assert json.loads((run / "run.json").read_text(encoding="utf-8"))["state"] == "finished" and not rows(run, "end")
@@ -177,6 +179,9 @@ def test_who_asked_for_the_stop(run, rec, monkeypatch):
     stop._request(run, "here")
     ledger.write_record(run, rec)
     assert told(run, "stop") == [("stop", "line", {})]
+    monkeypatch.setattr(lead, "caused_by", lambda: "page")
+    stop._request(run, "here")                                      # the run wrote nothing in between
+    assert told(run, "stop") == [("stop", "line", {}), ("stop", "page", {})]
     (run / "stop.request").write_text("", encoding="utf-8")         # of an older ccx, or cut short
     ledger.write_record(run, rec)
     assert told(run, "stop")[-1] == ("stop", "unknown", {})
@@ -189,7 +194,22 @@ def test_given_up(run, rec, tmp_path, monkeypatch):
     d.mkdir(parents=True)
     ledger.write_record(d, rec)
     assert stop._abandon(p, run.name)["status"] == "abandoned"
-    assert told(d, "stop", "end") == [("stop", "line", {"abandoned": True}), ("end", "ccx", {"state": "abandoned", "ok": False, "kind": "abandoned"})]
+    assert told(d, "stop", "end") == [("end", "ccx", {"state": "abandoned", "ok": False, "kind": "abandoned"}), ("stop", "line", {"abandoned": True})]
+
+
+@pytest.mark.parametrize("how", ["busy", "closed by itself"])
+def test_not_given_up_after_all(run, rec, tmp_path, monkeypatch, how):
+    def close_dead(*a, **kw):
+        if how == "busy":
+            raise RuntimeError("Cannot abandon")
+    p = Paths(tmp_path)
+    d = p.runs / run.name
+    d.mkdir(parents=True)
+    ledger.write_record(d, rec)
+    monkeypatch.setattr(recover, "close_dead", close_dead)
+    with contextlib.suppress(RuntimeError):
+        stop._abandon(p, run.name)
+    assert not rows(d, "stop")
 
 
 def test_who_is_behind_it(monkeypatch):
@@ -204,8 +224,45 @@ def test_who_is_behind_it(monkeypatch):
         assert lead.behind() == {"who": "page", "grant": "g1"}
     monkeypatch.setattr(lead, "lead_identity", lambda env=None: "codex")
     assert lead.behind() == {"who": "ai", "by": "codex"}            # an AI is around it all the same
+    with lead.acting_for(who="page"):
+        assert lead.behind() == {"who": "page"}                     # judged on a page that an AI's terminal opened
+    monkeypatch.setattr(lead, "_handed_on", "ai:claude")            # the MCP server knows whose it is
+    assert lead.behind() == {"who": "ai", "by": "claude"} and lead.hand_on() == "ai:claude"
     monkeypatch.setattr(lead, "_handed_on", "page")                 # a page opened from an AI's terminal: the click was a person's
-    assert lead.behind() == {"who": "page"}
+    assert lead.behind() == {"who": "page"} and lead.hand_on() == "page"
+    monkeypatch.setattr(lead, "lead_identity", lambda env=None: "user")
+    monkeypatch.setattr(lead, "_handed_on", "ai:codex")             # nothing around it shows Codex
+    assert lead.behind() == {"who": "ai", "by": "codex"} and not lead.a_person()
+
+
+@pytest.mark.parametrize("argv", [["ccx", "run", "look"], ["ccx", "discuss", "what"]])
+def test_what_is_typed_into_the_page_is_the_persons(monkeypatch, tmp_path, argv):
+    seen = []
+
+    def popen(*a, env, **kw):
+        seen.append(env)
+        raise OSError("not in a test")
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    ui.execute_chat(Paths(tmp_path), argv, tmp_path)
+    assert [e[lead.BEHIND] for e in seen] == ["page"]
+
+
+def test_no_text_of_others_can_look_like_a_line_of_its_own(run, rec):
+    rec["started_by"] = {"who": "ai", "by": "x\n  2026-01-01 00:00:00  judged right by you, at the command line\x1b[2J"}
+    ledger.write_record(run, rec)
+    said = happened.lines(run, rec)
+    assert len(said) == 2 and not any(c in what for _, what in said for c in "\n\r\x1b"), said
+
+
+def test_lines_come_in_the_order_it_happened(run, rec):
+    rec.update(state="finished", verdict={"ok": True, "ts": 5.0, "who": "line"})
+    ledger.write_record(run, rec)
+    events.append(run, "undo", "line", {"ts": 3.0}, job=run.name)
+    said = [what for _, what in happened.lines(run, rec)]
+    assert said[:3] == ["started by you, at the command line", "taken back by you, at the command line", "judged right by you, at the command line"]
+    with (run / events.NAME).open("a", encoding="utf-8", newline="") as f:
+        f.write(json.dumps({**rows(run)[0], "who": ["x"], "data": {"n": ["y"], "ts": {}}}) + "\n")
+    happened.lines(run, rec)                                        # `ccx show` has more to say than this
 
 
 def test_what_the_page_writes(monkeypatch, tmp_path):
@@ -266,7 +323,17 @@ def test_a_record_that_cannot_be_read(proj):  # noqa: F811
     run = proj.give("open('a.txt','w').write('two')", "change a")["run_id"]
     (proj.runs / run / "run.json").write_text("{", encoding="utf-8")
     r = proj.ccx("show", run)
-    assert r.returncode == 1 and "cannot be read" in r.stdout and "attempt 1 by codex" in r.stdout, r.stdout + r.stderr
+    out = json.loads(r.stdout)
+    assert (r.returncode, out["ok"]) == (3, False) and "attempt 1 by codex" in str(out["what_happened"]), r.stdout + r.stderr
+
+
+def test_one_of_the_job_whose_record_cannot_be_read(proj):  # noqa: F811
+    one = proj.give("open('a.txt','w').write('two')", "change a", "--force")["run_id"]
+    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    (proj.runs / one / "run.json").write_text("{", encoding="utf-8")
+    said = story(proj, two)
+    assert said[0].startswith(one) and "cannot be read" in proj.ccx("show", two, "--full").stdout
+    assert sum(x.startswith("attempt 1 by codex") for x in said) == 2, said
 
 
 def test_a_fix_round_and_its_review_are_not_said_to_be_the_persons(ai):

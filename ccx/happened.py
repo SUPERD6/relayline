@@ -1,7 +1,7 @@
 """Who did what, and when, in one job: the lines of a run's events.jsonl (ccx/events.py) that follow from its records.
 ledger.write_record is the one place where a run's record is written, and it hands each version to `keep`: what the record
 says and the file does not yet is added. So the two cannot tell different stories, and a line that could not be written is
-made up for the next time. Who it was stands in the records themselves, written by whoever did it (lead.behind)."""
+made up for by the next version that still says it. Who it was stands in the records themselves, written by whoever did it (lead.behind)."""
 from __future__ import annotations
 
 import math
@@ -11,8 +11,11 @@ from pathlib import Path
 
 from . import events, hookbudget
 from .jsonfile import read_json
+from .printed import one_line
 
 WAIT = 0.3                      # for another ccx that writes there: the caller may hold a lock others wait for
+# what undone.json says was not taken back
+UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")
 _APART = ("dismissed", "left_out", "piece", "abandoned")        # each of these beside others of its kind, not in their place
 _said: set[str] = set()
 
@@ -25,7 +28,7 @@ def _rows(v) -> list[dict]:
     return [_dict(x) for x in v] if isinstance(v, list) else []
 
 
-def _num(v) -> float:
+def number(v) -> float:
     return v if isinstance(v, (int, float)) else 0
 
 
@@ -89,10 +92,9 @@ def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
     if done or why:
         done = done or {}
         who, more = _by(done)
-        out_of = [x for k in ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")
-                  if isinstance(done.get(k), list) for x in done[k]]
+        out_of = [x for k in UNDO_LISTS if isinstance(done.get(k), list) for x in done[k]]
         later.append(("undo", who, _data(ts=done.get("ts"), **more, **{"with": done.get("undone_with")}, left=len(out_of) or None)))
-    return out + sorted(later, key=lambda r: _num(r[2].get("ts")))
+    return out + sorted(later, key=lambda r: number(r[2].get("ts")))
 
 
 def _which(kind: str, data: dict) -> tuple:
@@ -136,24 +138,25 @@ def _never_fails(run_dir: Path, do) -> None:
         if str(run_dir) not in _said:
             _said.add(str(run_dir))
             print(f"ccx: what happened in {run_dir.name} could not be written down ({type(e).__name__}: {e}); "
-                  "tried again when its record is written next", file=sys.stderr)
+                  "what its record still says when it is written next is added then", file=sys.stderr)
 
 
 # ---- as `ccx show RUN --full` prints it ----
 
 def lines(run_dir: Path, rec: dict | None) -> list[tuple[str, str]]:
-    """[(when, what)] of one run, in the order it happened, with what the record says and the file has not got."""
+    """[(when, what)] of one run, in the order it happened, with what the record says and the file has not got. Never
+    raises: `ccx show` has more to say than this."""
+    out, told = [], []
     try:
         rows, bad = events.read(run_dir)
-    except OSError as e:
-        rows, bad = [], 0
-        out = [("", f"{events.NAME} cannot be read: {type(e).__name__}")]
-    else:
-        out = [("", f"{bad} damaged line(s) in {events.NAME}")] if bad else []
-    told = [(_when(r), _words(r["kind"], r.get("who"), _dict(r.get("data")))) for r in rows]
-    lost = [(_when({"data": data}), _words(kind, who, data) + " (from its record: it was not written down when it happened)")
-            for kind, who, data in missing(rows, facts(run_dir, rec or {}))] if rec else []
-    return out + told + lost
+        if bad:
+            out.append(("", f"{bad} damaged line(s) in {events.NAME}"))
+        told = [(_when(r), _words(r["kind"], r.get("who"), _dict(r.get("data")))) for r in rows]
+        told += [(_when({"data": data}), _words(kind, who, data) + " (from its record: it was not written down when it happened)")
+                 for kind, who, data in missing(rows, facts(run_dir, rec or {}))]
+    except Exception as e:  # noqa: BLE001
+        out.append(("", f"the rest cannot be told: {type(e).__name__}"))
+    return out + [(when, one_line(what, 600)) for when, what in sorted(told, key=lambda x: (not x[0], x[0]))]
 
 
 def _when(row: dict) -> str:
@@ -170,7 +173,7 @@ _WHO = {"line": "you, at the command line", "page": "you, on the page", "ccx": "
 
 
 def _words(kind: str, who, d: dict) -> str:
-    by = _WHO.get(who) or f"an AI ({d.get('by') or '?'})"
+    by = _WHO.get(str(who)) or f"an AI ({d.get('by') or '?'})"
     if d.get("grant"):
         by += f", with your approval {d['grant']}"
     took = f", {d['seconds']:.0f} s" if isinstance(d.get("seconds"), (int, float)) else ""

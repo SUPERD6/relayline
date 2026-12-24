@@ -289,7 +289,7 @@ def _stop_reviews(p: Paths, run_id: str, scan: int = 50) -> None:
             rec = ledger.read_record(d / "run.json") or {}
         except (OSError, ValueError):
             continue
-        if rec.get("label") == f"review:{run_id}" and rec.get("state") == "running":
+        if rec.get("label") == f"review:{run_id}" and rec.get("state") == "running" and not (d / "stop.request").exists():
             try:
                 atomic_json(d / "stop.request", {"ts": time.time(), "who": "ccx", "why": "the check failed, this review is not needed"})
             except OSError:

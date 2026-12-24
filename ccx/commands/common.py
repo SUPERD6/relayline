@@ -59,7 +59,7 @@ def detach(args: list[str], log: Path, env: dict):
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as lf:
         return subprocess.Popen([*ccx_argv(), *[x for x in args if x != "--bg"]], stdout=lf,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.caused_by(), **env},
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, lead.BEHIND: lead.hand_on(), **env},
                                 cwd=os.getcwd(), **kw)
 
 

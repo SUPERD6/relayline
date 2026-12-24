@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from . import agents, board, printed, projects, sessions
 from .assessment import task_program
 from .gitpaths import _group, worktree_repo
-from .notin import UNDO_LISTS
+from .happened import UNDO_LISTS
 from .project import _HEAD, _order
 from .runroot import project_root
 from .usage import _ts

@@ -8,9 +8,7 @@ from pathlib import Path
 
 from . import events, ledger
 from .gitpaths import worktree_repo
-
-# what undone.json says was not taken back
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")
+from .happened import UNDO_LISTS
 
 
 def project_of(rec: dict) -> Path | None:

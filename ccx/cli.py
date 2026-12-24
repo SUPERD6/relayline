@@ -252,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}
+        if told := getattr(e, "what_happened", None):            # `ccx show` of a run whose record cannot be read
+            out["what_happened"] = told
         if isinstance(e, PermissionError):
             # seen on a real headless Codex lead: its workspace-write sandbox may not write outside the project
             out["hint"] = ("ccx could not write there. If a sandboxed agent (e.g. Codex in workspace-write) ran this, "
