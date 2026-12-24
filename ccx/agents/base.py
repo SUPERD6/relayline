@@ -80,7 +80,7 @@ class Adapter:
     repo_files_off: bool = False      # ccx starts its read runs without them; False = there ccx asks a person first
     label: str = ""                   # the name people read ("" = name); its first word where a short one fits
     services: tuple = ()              # addresses its model is reached at, asked whether anybody is there when an attempt
-                                      # lost its connection (ccx/netlook.py); "$NAME" = the address in that variable
+                                      # lost its connection (ccx/netlook.py)
     login_files: tuple = ()           # files under home() whose presence means logged in (stat only, never read);
                                       # () = the login state is Unknown unless login_env or doctor says otherwise
     login_env: tuple = ()             # read only when login_files is (): a variable set here means logged in

@@ -1049,17 +1049,16 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
 
         def _limits():
             step = min(STEP, quiet_limit / 4) if quiet_limit else STEP
-            while not done_ev.wait(max(0.01, min(step, timeout - awake.now()))):
-                now = awake.now()
-                if now >= timeout:
-                    _kill()
-                    return
+            while not done_ev.wait(step if fired else max(0.01, min(step, timeout - awake.now()))):
+                now = awake.now()                # asked until the end, also after a stop: `slept` must stay true
                 quiet = now - last_event[0]
-                if quiet_limit and quiet >= quiet_limit and not stopped and not (stop_file and stop_file.exists()):
+                if now >= timeout:
+                    if not fired:
+                        _kill()
+                elif quiet_limit and quiet >= quiet_limit and not stopped and not (stop_file and stop_file.exists()):
                     stopped.append(("stalled", f"stalled: no event from {agent} for {quiet:.0f}s "
                                                f"(run.stall_minutes = {quiet_limit / 60:g})"))
                     _stop()
-                    return
         threading.Thread(target=_limits, daemon=True).start()
         for raw in proc.stdout:
             last_event[0] = awake.now()

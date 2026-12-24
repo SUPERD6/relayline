@@ -76,21 +76,25 @@ rate of false stops. Do not turn it on by default before such a measurement.
 
 ## The computer sleeps, has no network, or has almost no disk left (experimental)
 
-**Sleep.** The time limit of a sub-agent and of a check, and stall detection, count only while the computer is awake: a
+**Sleep.** The time limit of a sub-agent and of a `--check`, and stall detection, count only while the computer is awake: a
 night with the lid closed neither uses them up nor makes a run look stalled. How long it slept is in the attempt's (or the
-check's) record as `slept`, in seconds, and not in its `seconds`. ccx knows a sleep by its own look at the clock coming
+check's) record as `slept`, a part of its `seconds`. ccx knows a sleep by its own look at the clock coming
 more than 30 seconds late, so a computer that stood still that long for another reason counts the same way.
 
 **No network.** When an attempt lost its connection, ccx opens a connection to each AI tool's service, directly and through
-the proxy that is set, sends nothing and closes it (7 seconds at most). If none can be reached, the run stops with kind
+the http proxy of this computer, and closes it; only the services' host names are sent, no login and nothing of the task.
+If none answers, it looks once more after 5 seconds (19 seconds together at most), and then the run stops with kind
 `env`: no other tool or tier is tried, because it would fail the same way, and nothing is learned about the model. The files
 stay as they are; `ccx resume <run_id> --env-fixed` goes on once the network is back. If only one service is down, all is as
 before. Codex does not give up by itself without a network: it waits, goes on when the network is back, and otherwise ends
-at the time limit; the receipt then says `offline`. With a SOCKS proxy ccx cannot look and never says "no network".
+at the time limit; the receipt then says `offline`. A queue and `ccx batch` start nothing more after either. ccx never says
+"no network" when it cannot tell: with a SOCKS proxy, or when the attempt went to an address of your own (a provider, a
+gateway, a model on this computer). It can be wrong where a firewall lets the AI tool out but not Python, or where the
+tool has a proxy only in its own settings; then switch it off.
 Off: `ccx config set run.offline_stop false`.
 
 **Disk.** No run starts while less than `run.min_free_mb` (100) MB is free on the disk of ccx's folder, the project or the
-temp folder. The refusal says how much more is needed; nothing was sent or spent. 0 = do not look. 100 is an estimate,
+temp folder. The refusal says how much more is needed; nothing was sent or spent, and a one-time yes is not used up. 0 = do not look. 100 is an estimate,
 not measured.
 
 Evidence: **engineering check**. Sleep: a clock made to jump by 8 hours, no computer was really put to sleep. No network:
