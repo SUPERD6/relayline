@@ -407,15 +407,8 @@ def cmd_run(a) -> int:
 
 
 def max_usd(a, cfg: dict) -> float | None:
-    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None). A negative or an infinite one is an error."""
-    v = a.max_usd if getattr(a, "max_usd", None) is not None else (cfg.get("run") or {}).get("max_usd")
-    try:
-        v = float(v) if v is not None else None
-    except (TypeError, ValueError):
-        v = None
-    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
-        raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
-    return v if v else None
+    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
+    return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
 
 
 def caps(a, cfg: dict) -> dict:

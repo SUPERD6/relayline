@@ -464,7 +464,7 @@ class TestConnection(Day):
         from ccx import mcp_jobs
         jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
         (self.work / "tasks").mkdir()
-        jobs.where, jobs.checks, jobs.max_usd, jobs.program, jobs.actor = (self.work,), {}, 2.0, False, "x"
+        jobs.where, jobs.checks, jobs._max_usd, jobs.program, jobs.actor = (self.work,), {}, 2.0, False, "x"
         for cap, there in ((2.0, True), (0.5, False)):        # the lower one was named by the person, on the command line
             with mock.patch.object(jobs, "_cap_for", return_value=cap), mock.patch.object(jobs, "_place", return_value=[]):
                 self.assertEqual("--usual-cap" in jobs._argv({"task": "t", "to": "claude"}, "read", None), there)

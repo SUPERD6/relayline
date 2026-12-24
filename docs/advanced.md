@@ -244,7 +244,8 @@ say why.
 | `defaults.timeout_reminder` (`false`) | tell the worker the limit and ask for a partial result near it | Experimental |
 | `run.stall_minutes` (0) | stop an attempt that printed no event for this long, marked `stalled` | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
-| `run.max_usd` (0) | default `--max-usd`; 0 = no limit | Shipped |
+| `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |
+| `run.paid_daily_usd` (0) | real money: what all agents billed per token may cost together per day, beside each account's `daily_usd`; 0 = no total | Experimental (fake CLIs only) |
 | `run.max_tokens` (0) | default `--max-tokens`; 0 = no limit | Experimental (fake CLIs only) |
 | `sessions.archive` (`after_run`), `sessions.auto_archive_hours` (2) | when finished sub-sessions are archived (`after_run`, `hours`, `off`); env `CCX_NO_AUTO_ARCHIVE=1`, `CCX_NO_START_ARCHIVE=1` | Shipped |
 | `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |

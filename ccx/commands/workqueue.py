@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, ledger, livecap, own_files, plan_check, printed, \
     queue as wq, resources, verdicts
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
@@ -125,6 +125,7 @@ def cmd_q(a) -> int:
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
         from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
         p = paths()
+        jobcost.usd(a.max_usd), jobcost.from_settings(load_config(p))          # a bad amount fails here, not every piece
         if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
             return 0
         from .delegation import dispatch_grant, dispatch_op, plain_l0
@@ -328,6 +329,22 @@ def _settle(rec: dict, stopped: bool = False) -> tuple[str, str | None]:
     return status, why
 
 
+def _stopped(p, rec: dict) -> bool:
+    """Ended by the person, or at its spending cap: a fresh start by itself would hand it the same money once more."""
+    return asked(p, rec) or bool(rec.get("max_usd"))
+
+
+def _capped(rec: dict) -> dict:
+    hit = rec.get("max_usd")
+    return {"cap_hit": _cap_hit(hit)} if isinstance(hit, dict) else {}
+
+
+def _cap_hit(hit: dict) -> dict:
+    return {"said": livecap.said(hit) if hit.get("day") else
+            f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})",
+            "day": bool(hit.get("day"))}
+
+
 def _no_result(rec: dict) -> bool:
     """Its check does not count: ccx's own files changed meanwhile."""
     return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
@@ -434,6 +451,11 @@ def _go_on(it: dict) -> str:
     """The ways on for a piece that is only part done or was stopped."""
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
+    if hit := it.get("cap_hit"):
+        return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}`"
+                + (f" {livecap.GO_ON}" if hit.get("day") else
+                   " --max-usd N goes on with it; N counts the whole piece, what is spent included (0 = no limit)")
+                + f". If you finished it by hand, `ccx q done {it['id']} --ok 1`")
     if left_of(it) == 0:
         return (f"stopped by `ccx stop`, and its own budget is used up: finish it by hand, then `ccx q done {it['id']} "
                 "--ok 1`, or add it again with a larger --budget")
@@ -608,10 +630,11 @@ def _none_here(a, p, root: Path) -> str | None:
 
 
 def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
-         worktree: bool = False, user_force: bool = False) -> dict:
+         worktree: bool = False, user_force: bool = False, max_usd: float | None = None) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
-    worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`)."""
+    worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
+    max_usd: `ccx q run --max-usd`; the piece keeps it."""
     rec, live = None, None
     published = finished = False
     earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
@@ -628,6 +651,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
+        named = it.get("max_usd") if max_usd is None else max_usd
+        cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
+        if cap and spent >= cap:            # every run of the piece counts, also those that failed
+            stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
+            wq.update(root, it["id"], **stop)
+            return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
         m = _mode(it)                                      # before SPLIT_HINT is added (see _mode)
         spec = {"brief": it["brief"] + ("\n\n" + wq.SPLIT_HINT if it.get("depth", 0) < wq.MAX_DEPTH else ""),
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
@@ -664,7 +693,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if (it.get("failures") or "_retry_reason" in it) and not (resume and wq.is_stopped(it)):   # else it goes on there
             note.update(wq.preserve_branch(it))
         if it.get("why") in ("stale_receipt", wq.STOPPED):
-            note["why"] = None
+            note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
+        if max_usd is not None:
+            note["max_usd"] = max_usd
         if not resume and it.get("run"):
             note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
         batch = (got or {}).get("batch")
@@ -701,7 +732,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
                           resume_run=resume or warm, continued=bool(warm and not resume),
-                          budget_usd=left, worktree=worktree, **kw), p)
+                          budget_usd=left, worktree=worktree, max_usd=cap, chain_usd=spent,
+                          chain_unknown=int(bool(it.get("cost_unknown"))),
+                          caps_given=() if named is None else ("max_usd",), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -739,7 +772,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             fields["cost_unknown"] = True
         where, sha = _tree_fields(rec)
         fields.update(where)
-        stopped = asked(p, rec)
+        stopped = _stopped(p, rec)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
             kids = _until_in_reach(lambda: wq.add_split(
@@ -756,7 +789,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         attempt, why = _settle(rec, stopped)
         fields.update(wq.outcome(it, attempt, cfg))
         if why:
-            fields.update(why=why, resume=_same_session(why, rec))
+            fields.update(why=why, resume=_same_session(why, rec), **(_capped(rec) if why == wq.STOPPED else {}))
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
@@ -1027,6 +1060,12 @@ def _queue_stop(a) -> dict | None:
     return None
 
 
+def _of_command(a) -> dict:
+    """What this `ccx q run` says about every piece it starts."""
+    said = {"user_force": getattr(a, "_user_force", False) or None, "max_usd": getattr(a, "max_usd", None)}
+    return {k: v for k, v in said.items() if v is not None}
+
+
 def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
            shared: list | None = None, report=None) -> dict | None:
     """Warm lanes: ready items for the same agent and mode share at most n sessions, one after another. An item is
@@ -1096,8 +1135,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
                         "problem"}, None
             got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None), "batch": approved}
             kw = {"worktree": True} if tree.get(it["id"]) else {}
-            if getattr(a, "_user_force", False):
-                kw["user_force"] = True
+            kw |= _of_command(a)
             res = _one(it, root, caller, p, cfg, warm=warm, got=got, **kw)
             if got.get("stop"):
                 hit.setdefault("stop", got["stop"])
@@ -1185,9 +1223,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None),
                                      "batch": approved}
                         wt = bool(tree.get(it["id"]))
-                        kw = {"worktree": True} if wt else {}
-                        if getattr(a, "_user_force", False):
-                            kw["user_force"] = True
+                        kw = ({"worktree": True} if wt else {}) | _of_command(a)
                         live[ex.submit(_one, it, root, caller, p, cfg, None, got, **kw)] = (it, got, wt)
             first = False
             if not live:
@@ -1503,7 +1539,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
                 unk = {"cost_unknown": True} if any(_cost_unknown(p, r) for r in runs) else {}
                 last = runs[-1] if runs else {}
-                stopped = asked(p, last or {"run_id": it.get("live")})
+                stopped = _stopped(p, last or {"run_id": it.get("live")})
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and _no_result(last)):
@@ -1516,13 +1552,13 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        agent=last.get("to"), cost_usd=cost, live=None,
                                        resume=_same_session(why, last),
                                        summary=str((last.get("result") or {}).get("summary") or last.get("error") or "")[:300],
-                                       **({"why": why} if why else {}), **where, **unk):
+                                       **({"why": why} if why else {}), **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
                            "restored": "decide" if why or _no_result(last) else "finished", **unk, "assessment": assess(last),
                            **_retry_hint(fields, cfg), **_look_first({**it, **where}, last)}
                     if why:
-                        row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **where}),
+                        row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **(_capped(last) if why == wq.STOPPED else {}), **where}),
                                    **(_stop_words(last) if why == wq.STOPPED else {}))
                     if where["worktree"]:
                         row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}))
@@ -1625,6 +1661,8 @@ def register(sub) -> None:
             r.add_argument("--reason", help="one line explaining the retry, recorded on the item")
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
+        r.add_argument("--max-usd", type=float, metavar="USD", help="spending cap of each piece it starts, all its runs "
+                       "together, in $ at API prices (default: [run] max_usd; 0 = no limit)")
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "

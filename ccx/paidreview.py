@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from . import daymoney
-from .config import daily_cap, provider_env, provider_of
+from .config import provider_env, provider_of
 from .receipt import _spent
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     subscription."""
     from .plan import _within_budget
     try:
-        if per_token(cfg, agent) and daily_cap(cfg, agent) is None:
+        if per_token(cfg, agent) and not daymoney.limits(cfg, agent):
             return (f"{agent}: billed per token and no daily_usd is set, so nothing would limit what its reviews cost; "
                     f"set daily_usd for it in your tiers.toml")
         if provider_of(cfg, agent):
@@ -42,7 +42,7 @@ def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: di
     review used while it works (ccx/recover.py so_far), so that it can be stopped at the cap."""
     if why := not_payable(cfg, agent, model, p):
         return {}, why
-    if daily_cap(cfg, agent) is None:
+    if not daymoney.limits(cfg, agent):
         return {}, ""
     left = [daymoney.left(p, cfg, agent, record)]
     if req.max_usd is not None:

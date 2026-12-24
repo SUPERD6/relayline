@@ -1296,6 +1296,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
     carried = ((req.route or {}).get("carried_on") or {}).get("session")
+    jobcost.usual(req, cfg)
     if not told and not cont:
         jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either

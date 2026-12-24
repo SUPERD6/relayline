@@ -449,11 +449,15 @@ slim = false
 # write 保留它（"add() 返回什么？"也可能被读成改动）。实验性：没在真实子智能体上测过。false = 恢复原来的文字。
 slim = true
 [run]
-# 一次派活（含升级重试、审查、修复轮）累计花到这么多（API 等价美元）就停，收据写"budget cap reached"；0 = 不限（默认）。
-# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。两步之间检查，
+# 一件活（升级重试、审查、修复轮、换家接着做都算进来）用掉的 token 按官方 API 价折算到这么多美元就停下问你；0 = 不限（默认）。包月订阅不会因此另外扣钱。
+# 不管从哪条路派都守它：run、resume、batch、q run、way、task resume、discuss；经 MCP 派的，连接里没写 --max-usd 时也用它。单次用 --max-usd 覆盖；
+# ccx way --preset 管整条流水线，每段开始前看。两步之间检查，
 # 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
 # 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
+# 真花钱的：所有按量付费的（dsh、[providers.*]）合起来每天最多花这么多美元，到了就停，改过的文件留着；0 = 不设总数（默认）。
+# 各家自己的 daily_usd 照样管，先到的先停。包月订阅不算在里面。
+paid_daily_usd = 0
 # 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
 # 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
 max_tokens = 0

@@ -455,7 +455,9 @@ def cmd_agents(a) -> int:
         return 0
     def day(name):
         others = [x for x in daymoney.account(cfg, name) if x != name]
-        return {"daily_usd": daily_cap(cfg, name), **({"daily_usd_shared_with": others} if others else {})}
+        total = (cfg.get("run") or {}).get("paid_daily_usd")
+        return {"daily_usd": daily_cap(cfg, name), **({"daily_usd_shared_with": others} if others else {}),
+                **({"paid_daily_usd": total} if total else {})}
 
     rows = [{"agent": ad.name, "vendor": ad.vendor, "support": ad.support, "tested_version": ad.tested_version,
              "installed": bool(find_bin(ad.name)), **ad.capabilities(), "context_file": ad.context_file,

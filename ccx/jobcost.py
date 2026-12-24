@@ -22,6 +22,29 @@ class JobSpent(ValueError):
         self.used, self.flag = used, flag
 
 
+def usual(req, cfg: dict) -> None:
+    """The one place where a job nobody gave a cap gets `[run] max_usd`, whichever command or connection started it. A
+    review is held by the run it belongs to."""
+    if "max_usd" not in req.caps_given and req.max_usd is None and req.caller not in ("ccx-review", "ccx-test-review"):
+        req.max_usd = from_settings(cfg)
+
+
+def from_settings(cfg: dict) -> float | None:
+    """`[run] max_usd`; None: no limit."""
+    return usd((cfg.get("run") or {}).get("max_usd"))
+
+
+def usd(v) -> float | None:
+    """A cap as typed or set: 0 = no limit (None). A negative or an infinite one is an error."""
+    try:
+        v = float(v) if v is not None else None
+    except (TypeError, ValueError):
+        v = None
+    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
+        raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
+    return v or None
+
+
 def _up(rec: dict) -> str | None:
     """The run this one goes on from as the same job (`continued`: a new task in an old session)."""
     before = None if rec.get("continued") else rec.get("resumed_from") or rec.get("review_of")

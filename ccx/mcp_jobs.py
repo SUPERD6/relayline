@@ -169,13 +169,16 @@ def _cap(d: dict) -> str | None:
         "it leaves out what has no known price" if free else ""))) or None
 
 
+USD = 2.0          # of a job, where neither the entry nor `[run] max_usd` says
+
+
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
-                 max_usd: float = 2.0, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
+                 max_usd: float | None = None, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
         if actor in OURS:
             raise Rejected("this name stands for the person or ccx in the records; give the program a name of its own")
         self.where = (state.resolve(), room, actor, True)
-        self.actor, self.checks, self.max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
+        self.actor, self.checks, self._max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
         self.wait_limit = wait_limit
         self.program = actor not in config.DELEGATE_AGENTS         # not an AI tool of ccx but a program of the person's
         self.p, self.closing = config.paths(), threading.Event()        # closing: the client is gone, wait no longer
@@ -790,6 +793,12 @@ class Jobs:
         cap = self._cap_for(last)
         return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(cap),
                 *(["--usual-cap"] if cap == self.max_usd else []), "--brief-file", str(brief)]
+
+    @property
+    def max_usd(self) -> float:
+        """The cap of a job: the entry's own, else the one every way of giving work has. An AI's jobs always have one."""
+        from . import jobcost
+        return self._max_usd if self._max_usd is not None else jobcost.from_settings(config.load_config(self.p)) or USD
 
     def _cap_for(self, last: dict | None) -> float:
         """The cap of the whole job: this connection's, or the lower one last given to it outside of here."""

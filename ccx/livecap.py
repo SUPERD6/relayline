@@ -136,10 +136,10 @@ def said(hit: dict) -> str:
     day = hit["day"]
     return day.get("why") or (
             f"its part of today's money for {', '.join(day['with'])} is used up: about {amount(hit, 'spent', '.4f')} of "
-            f"{amount(hit, 'cap', '.4f')} (daily_usd = {day['daily_usd']:g})")
+            f"{amount(hit, 'cap', '.4f')} ({day.get('setting') or 'daily_usd'} = {day['daily_usd']:g})")
 
 
-GO_ON = "takes a new part of what is left today (when nothing is: wait until tomorrow, or raise daily_usd in your tiers.toml)"
+GO_ON = "takes a new part of what is left today (when nothing is: wait until tomorrow, or raise daily_usd, or run.paid_daily_usd, in your tiers.toml)"
 
 
 class Cap:
