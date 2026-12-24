@@ -119,6 +119,14 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertIn("resume", c["argv"])
         self.assertEqual(_off(c["argv"]), [])
 
+    def test_a_later_attempt_without_them_takes_the_line_away(self):
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x",
+                     env={"FAKE_STATUS_CODEX": "quota"})                 # Codex out of quota: Claude takes it on
+        self.assertEqual(len(_off(self.calls()[0]["argv"])), 2)           # the Codex attempt went without them
+        self.assertNotEqual(out.get("agent"), "codex")
+        self.assertNotIn("mcp_off", out)
+        self.assertNotIn("started without MCP servers", self.ccx("show", out["run_id"]).stdout)
+
     def test_a_child_with_another_home_gets_no_override(self):
         home = self.hub / "user"                     # ccx would read <home>/.codex, the child <agent home>/.codex
         (home / ".codex").mkdir(parents=True)
