@@ -1,0 +1,1 @@
+- File names in a review brief are written on one line, without backticks and not endless.
