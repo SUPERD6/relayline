@@ -77,7 +77,7 @@ def _group(row, item):
     return None  # decided, undone, superseded, or a conversation with no open question
 
 
-def _work(entries):
+def _work(entries, reader=None):
     # A retry reuses the tag but binds a new run. Count unbound attempts even if
     # the queue item is now closed. Linked checkouts have independent queues.
     earlier = {(e.root, "q:" + e.row["queue_id"]): 0 for e in entries.values() if e.row["source"] == "queue"}
@@ -109,6 +109,8 @@ def _work(entries):
             out["blocked_by"] = blocked
         if hint := next_step or item.get("why") or rec.get("error"):
             out["next"] = viewdata._short(str(hint))
+        if group == "running" and reader and row.get("run_id"):
+            out["doing"] = viewdata.doing(reader, reader.p.runs / row["run_id"], rec, 60)
         yield dict(out, group=group)
 
 
@@ -174,7 +176,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None,
     index, entries = workbench.collect(reader, root, days=None)
     for row in reader.ledger_rows():
         reader._exclude(row)
-    items = list(_work(entries))
+    items = list(_work(entries, reader))
     project = viewdata.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
@@ -253,6 +255,8 @@ def _line(row):
         parts.append(", ".join(f"{k} {_short(facts[k], 24)}" for k in fields) + ", version unknown")
         if count := facts.get("earlier_attempts"):
             parts.append(f"{count} earlier attempt{'s' if count != 1 else ''}")
+    if row.get("doing"):
+        parts.append(row["doing"])
     if row.get("next"):
         parts.append("next: " + _short(row["next"]))
     if n := row.get("later"):

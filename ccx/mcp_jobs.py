@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, gitconfig, holds, ledger, nested, runners
+from . import config, gitconfig, handdown, holds, ledger, nested, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -1163,18 +1163,10 @@ class Jobs:
         return said + self._last_seen(rec)
 
     def _last_seen(self, rec: dict) -> str:
-        from .transcript import redact
-        from .ui import Reader, _activity_ts, run_activity
-        n, t0 = rec["current"].get("n") or 0, rec["current"].get("t0") or 0
-        try:
-            events = run_activity(Reader(self.p, keep_last=False), self.p.runs / rec["run_id"], rec)["events"]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return ""                                      # another tool's output: only shown when it is understood
-        words = {"command": "ran", "read": "read", "change": "changed"}
-        last = next((e for e in reversed(events) if e.get("kind") in words and e.get("text")
-                     # its own log, or later than its start: not what the AI before it did
-                     and (not n or e.get("source") == f"events.{n}.log" or (_activity_ts(e.get("ts")) or 0) > t0)), None)
-        return f"; last seen: {words[last['kind']]} {_cut(redact(last['text']), 80)}" if last else ""
+        from .viewdata import doing
+        from .viewreader import Reader
+        seen = doing(Reader(self.p, keep_last=False), self.p.runs / rec["run_id"], rec)
+        return f"; last seen: {seen}" if seen else ""
 
     @staticmethod
     def _state(rec: dict, running: bool) -> str:
@@ -1188,6 +1180,7 @@ class Jobs:
         if rec.get("kind") in NOTHING_RAN and not (rec.get("review_round") or rec.get("fixed_after_review_of")):
             return "not started"
         if state := {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
+                     "check_baseline_failed": "check failed",
                      "review_issues": "review found problems", "review_failed": "review found problems",
                      "gone": "failed"}.get(rec.get("kind")):
             return state
@@ -1225,7 +1218,7 @@ class Jobs:
             return {"id": rid, "state": state, "problem": rec["error"]}
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
-        files, source = self._files(rec)
+        files, source = handdown.files_of(self.p, rec, self.project)
         moved = _moved(res)
         took = rec.get("takeover") or {}
         stayed = took.get("then") or took
@@ -1250,29 +1243,6 @@ class Jobs:
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cost_cap": _cap(res), "views": self._views(rec)})
-
-    def _files(self, rec: dict) -> tuple[list[str], str | None]:
-        """(the files the job changed, a word on where the list is from unless git recorded it when the job ended)."""
-        from .relaypack import changed
-        from .workspace import _git_z, _names_of, git_base, run_snapshot, untracked_by_run, worktree_repo
-        said = [str(x) for x in (rec.get("result") or {}).get("files_changed") or []]
-        cwd = Path(rec.get("cwd") or self.project)
-        try:
-            snap = run_snapshot(self.p, rec) or {}
-            if after := snap.get("after"):                 # between the two trees: right also after later edits
-                repo = cwd if cwd.is_dir() else worktree_repo(cwd) or cwd
-                rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", git_base(snap), str(after["tree"]))
-                now, before = _names_of(after["untracked"]), _names_of(snap.get("untracked") or [])
-                if rc == 0 and now is not None and before is not None:
-                    ours = {*names, *(now - before), *untracked_by_run(snap)}
-                    return sorted(n for n in ours if not n.startswith(".ccx/")), None
-            elif snap:
-                names, source = changed(self.p, rec, cwd)
-                if source == "job":
-                    return names, "git now, later edits included" if names else None
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
-            pass
-        return said, "the job's own list, not checked" if said else None
 
     def _later_edits(self, rec: dict) -> str:
         """What to say above a diff made now: is the folder still as the job left it?"""

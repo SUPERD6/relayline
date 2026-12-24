@@ -1,6 +1,7 @@
 """One `ccx run` of a task at a time (#1588): a second one of the same task, while the first is still going, is told
 which run has it instead of doing the work twice. An OS lock (ccx/oslock.py) held by the process that runs the task, so
-it ends with that process however it ends. Once it has ended the task may be given again."""
+it ends with that process however it ends. Once it has ended the task may be given again: whoever does so soon after is
+told which run did it (`last`, #1836), and is not held back for it."""
 import hashlib
 import json
 import os
@@ -55,10 +56,27 @@ def hold(p, name: str):
         yield note
     finally:
         try:
-            who.unlink()
+            if who.stat().st_size:
+                os.utime(who)                   # when it ended
+                os.replace(who, who.with_suffix(".last"))
+            else:
+                who.unlink()
         except OSError:
             pass
         oslock.let_go(f)                        # the lock file stays: another process may be waiting on this very file
+
+
+def last(p, name: str) -> tuple[str, float | None] | None:
+    """(the run that had this task last, when it let go of it: None when it did not, or has not yet). Asked before `hold`,
+    which forgets the name of one that did not. What became of the run is for its record to say."""
+    who = p.state / "task-locks" / f"{name}.run"
+    for f, kept in ((who, False), (who.with_suffix(".last"), True)):
+        try:
+            if rid := f.read_text(encoding="utf-8").strip():
+                return rid, f.stat().st_mtime if kept else None
+        except (OSError, ValueError):
+            pass
+    return None
 
 
 def _noted(who: Path) -> str | None:

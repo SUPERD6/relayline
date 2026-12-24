@@ -15,9 +15,11 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
+from . import shelltext
 from . import takeover as tk
 
 FIND_S = 60.0                   # a person waits for it, and it looks through every session file once
@@ -84,27 +86,44 @@ def _whole(rd: tk.Reader, f: Path) -> dict:
                     yield line.decode("utf-8", "replace")
         return rd.state(lines()), None
     with open(f, "rb") as fh:                           # `blank`: the glance at the end alone settles nothing
-        return tk.last_turn(fh, f.stat().st_size, float("inf"), lambda _: tk.blank(), upto)
+        return tk.last_turn(fh, f.stat().st_size, float("inf"), lambda _: tk.blank(), upto,
+                            settle=rd.settle and (lambda st: rd.settle(f, st, float("inf"))))
 
 
-def _tree(rd: tk.Reader, f: Path, st: dict, folders: list[Path]) -> Path | None:
-    """The one tree everything it did was in; None or `_Unknown` when there is no such one."""
+def likely(tool: str, f: Path, cwd: Path, st: dict | None, n: int = 2) -> list[Path]:
+    """For when `stands` cannot tell: the trees most of what it did was in, as far as that can be seen, the one of
+    `cwd` first when it is among them. The person picks; nothing is started on this."""
+    rd, folders, score = dict(tk.readers(tool, own=True)).get(tool), tk.scope(cwd) or [Path(cwd).resolve()], {}
+    try:
+        _tree(rd, f, st, folders, score)
+    except Exception:  # noqa: BLE001 - what was seen until then
+        pass
+    return sorted(reversed(score), key=lambda x: (not tk._same(x, folders[-1]), -score[x]))[:n]
+
+
+def _tree(rd: tk.Reader, f: Path, st: dict, folders: list[Path], score: dict | None = None) -> Path | None:
+    """The one tree everything it did was in; `_Unknown` when there is no such one. With `score` nothing is given and
+    nothing stops it: each tree it seems to have been at work in is counted there."""
     here, turns = folders[-1], [*st["past"], st]
-    # how the readers write a place: from the folder the turn began in, else from the one the session was opened in
-    opened = None if any(not t["base"] and any(not s for s, _, _ in t["ran"]) for t in turns) else tk._folder(st["cwd"])
-    opened = opened or next((tk._folder(o) for g, _, _, _, o in rd.find(
-        folders, time.monotonic() + FIND_S, frozenset(), tk.above(folders), every=True) if tk._same(Path(g), f)), None)
+    if "opened" not in st:
+        # how the readers write a place: from the folder the turn began in, else from the one the session was opened in
+        opened = None if any(not t["base"] and any(not s for s, _, _ in t["ran"]) for t in turns) else tk._folder(st["cwd"])
+        st["opened"] = opened or next((tk._folder(o) for g, _, _, _, o in rd.find(
+            folders, time.monotonic() + FIND_S, frozenset(), tk.above(folders), every=True) if tk._same(Path(g), f)), None)
+    opened = st["opened"]
     if not opened:
-        return None
+        raise _Unknown("not said where it was opened")
+
+    def fail(why: str) -> None:
+        if score is None:
+            raise _Unknown(why)
 
     def top(d: Path | None, command: bool = True) -> Path | None:
         """The tree a folder is in; None for one that says nothing: the temp folder, a tool's own (`_scratch`)."""
         if not d:
-            raise _Unknown
+            return fail("a folder only the shell knows")
         if not d.is_dir():                  # gone, or not what was meant. A note's folder in the temp folder is no loss
-            if command or not tk._scratch(d, opened):
-                raise _Unknown
-            return None
+            return fail("a folder that is not there") if command or not tk._scratch(d, opened) else None
         x = _top(d)
         if tk._repo(x):
             return x                        # also in the temp folder: a worktree or a copy may well be there
@@ -115,41 +134,55 @@ def _tree(rd: tk.Reader, f: Path, st: dict, folders: list[Path]) -> Path | None:
 
     def trees(said: str, first: Path | None, shell: bool) -> list[Path | None]:
         if _SETS.search(said):
-            raise _Unknown                  # `TMP=$(mktemp -d); cd "$TMP"`: not the folder it usually is
+            fail("a home or temp folder of its own")    # `TMP=$(mktemp -d); cd "$TMP"`: not the folder it usually is
+            return []
         said = said.replace('\\"', '"')
-        stood = _stood(said, first) if shell else [first]
+        stood = _stood(said, first, fail) if shell else [first]
         out = [top(x) for x in stood]
-        other = [x for x in _named(said, stood, shell) if not any(tk._same(x, y) for y in out if y)]
-        if not all(_tools_own(x, here) for x in other):
-            raise _Unknown                  # it names another repository: worked on, or only read, not told
-        return out
+        other = [x for x in _named(said, stood, shell, fail) if not any(tk._same(x, y) for y in out if y)]
+        other = [x for x in other if not _tools_own(x, here)]
+        if other:
+            fail("it names another repository")         # worked on, or only read, not told
+        return [*out, *other]
+
+    def was_in(found: list[Path | None], weight: int = 1) -> None:
+        was.extend(x for x in found if x)
+        for x in {os.path.normcase(x): x for x in found if x}.values() if score is not None else ():
+            score[x] = score.pop(x, 0) + weight         # the last one named stands last
 
     was, did, looked = [], False, []
     for t in turns:
         if t["gap"]:
-            raise _Unknown
+            fail("more files than are noted")
         base = tk._folder(t["base"] or ".", str(opened)) or opened
-        was += [top(tk._folder(os.path.dirname(x) or ".", str(base)), False) for x in t["files"]]
+        for x in t["files"]:
+            was_in([top(tk._folder(os.path.dirname(x) or ".", str(base)), False)], 3)
         did |= bool(t["files"])
         for start, said, shell in dict.fromkeys(t["ran"]):
             if said is None:
-                raise _Unknown
+                fail("a tool that does not say where")
+                continue
             first = tk._folder(start or ".", str(base))
-            said = _PWD.sub(".", _TOP.sub(lambda _: str(_top(first)) if first else ".", _plain(said)))  # noqa: B023
+            said = shelltext.filled(_plain(said)) if shell else _plain(said)
+            said = _PWD.sub(".", _TOP.sub(lambda _: str(_top(first)) if first else ".", said))  # noqa: B023
             if shell and said.strip() and _only_looks(said):
                 looked.append((said, first))
                 continue
             did = True
-            was += trees(said, first, shell)
+            was_in(trees(said, first, shell))
     if not did:                             # it changed nothing: where it looked. No sign at all is no answer
         if st["work"] and not looked:       # work a reader saw without seeing where
-            raise _Unknown
-        was = [x for said, first in looked for x in trees(said, first, True)]
+            fail("work that does not say where")
+        for said, first in looked:
+            was_in(trees(said, first, True))
         for t in turns:
             base = tk._folder(t["base"] or ".", str(opened)) or opened
-            was += [top(tk._folder(x or ".", str(base))) for x in dict.fromkeys(t["dirs"])]
-    was = [x for x in was if x]
-    return was[0] if was and all(tk._same(x, was[0]) for x in was) else None
+            was_in([top(tk._folder(x or ".", str(base))) for x in dict.fromkeys(t["dirs"])])
+    if not was:
+        fail("nothing says where")
+    if not all(tk._same(x, was[0]) for x in was):
+        fail("several folders")
+    return was[0] if was else None
 
 
 @lru_cache(maxsize=None)
@@ -181,10 +214,10 @@ def _path(word: str, base: Path) -> Path | None:
     return None if re.search(r"[$%*?`]|^~|^-", word) else tk._folder(word, str(base))
 
 
-def _stood(said: str, first: Path | None) -> list[Path | None]:
+def _stood(said: str, first: Path | None, fail: Callable[[str], None]) -> list[Path | None]:
     """The folders a command stood in, one after the other. One that begins with `cd` did nothing where it began."""
     if _BACK.search(said):
-        raise _Unknown
+        fail("popd")
     out, at = [first], first
     for i, m in enumerate(_CD.finditer(said)):
         at = _path(m[1], at) if at and m[1] else None
@@ -192,8 +225,8 @@ def _stood(said: str, first: Path | None) -> list[Path | None]:
     return out
 
 
-def _named(said: str, stood: list[Path | None], shell: bool = True) -> list[Path]:
-    """The repositories a command (or, not `shell`, what a sub-agent was told) names something in by a path; `_Unknown`
+def _named(said: str, stood: list[Path | None], shell: bool, fail: Callable[[str], None]) -> list[Path]:
+    """The repositories a command (or, not `shell`, what a sub-agent was told) names something in by a path; `fail`
     when it names a place only the shell knows."""
     going = [m[1] for m in _IN.finditer(said)]
     words = [m[0] for m in re.finditer(_WORD, said)] + [a or b for a, b in _QUOTED.findall(said)] + _BARE.findall(said)
@@ -204,18 +237,19 @@ def _named(said: str, stood: list[Path | None], shell: bool = True) -> list[Path
         if _OWN.match(bare) and w not in going:
             continue
         if os.name == "nt" and re.match(r"\\\\\w", bare):         # \\server\share
-            raise _Unknown
+            fail("another computer")
+            continue
         for base in dict.fromkeys(x for x in stood if x):
             d = _path(w, base)
             if w in going and not (d and d.is_dir()):
-                raise _Unknown
+                fail("a folder that is not there" if d else "a folder only the shell knows")
             if d is None:                               # `../wt/*.py`, `$DIR/a.py`: as far as it can be told
                 known = re.split(r"[^\\/\s]*[$%*?`]", _spelt(bare), maxsplit=1)[0]
-                if not known.strip() and re.match(r"\$(?:\{?\w+\}?|env:\w+)[\\/]", bare):
-                    raise _Unknown
+                if not known.strip() and re.match(r"\$(?:\{?\w+\}?|\{\w+[%#][^}]*\}|env:\w+)[\\/]", bare):
+                    fail("a variable")
                 d = _path(known, base) if known.strip() else None
                 if d and re.match(r"\.\.(?![^\\/])", bare) and not tk._within(d, _top(base)):
-                    raise _Unknown                      # `../*/a.py`
+                    fail("a pattern")                   # `../*/a.py`
             if not d or not d.name:
                 continue
             at = _path(os.path.dirname(bare), base) if os.path.dirname(bare) else None      # a link in here, wherever it

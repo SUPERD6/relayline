@@ -9,6 +9,7 @@ import functools
 import hashlib
 import json
 import re
+import shlex
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -293,6 +294,46 @@ def run_activity(rd: Reader, d: Path, rec: dict, after: int = 0, source: str = "
     reset = source != key or after < 0 or after > len(events)
     return {"events": events[0 if reset else after:], "cursor": len(events), "source": key, "reset": reset,
             "limit": RUN_EVENTS_MAX}
+
+
+def _bare(command: str) -> str:
+    """The command without the shell that Codex names in front of it, whose path alone can fill the line."""
+    try:
+        parts = shlex.split(command)
+    except ValueError:                                     # an open quote
+        return command
+    shell = re.split(r"[\\/]", parts[0])[-1].lower().removesuffix(".exe") if len(parts) > 2 else ""
+    named = shell in ("sh", "bash", "zsh", "pwsh", "powershell") and all(x[:1] == "-" for x in parts[1:-1])
+    if named and parts[-1] and command.rstrip().endswith(("'", '"', parts[-1])):       # else shlex dropped a bare \ of a path
+        return parts[-1] if parts[-2].lower() in ("-c", "-lc", "-command") else command
+    return command
+
+
+def doing(rd: Reader, d: Path, rec: dict, size: int = 80) -> str:
+    """What the AI of a running job is at, in one short line: "running <command>" while a command has no end, else the
+    last thing it "ran", "read" or "changed". "" between two attempts, during ccx's own check or a review, and when the
+    log says nothing ccx understands. Read from what its program prints, not from the session it keeps: Codex starts
+    commands from scripts, and only there says that one began (codex-cli 0.180.0, 2026-12-24)."""
+    from .transcript import COMMAND_SECRETS, redact
+    now, tried = rec.get("current"), rec.get("attempts") or []
+    if rec.get("state") != "running" or not isinstance(now, dict) or not now.get("agent") or not isinstance(tried, list):
+        return ""
+    n = now.get("n", len(tried))
+    if type(n) is not int or n < len(tried):               # `current` stays until the job ends
+        return ""
+    try:
+        events = rd.lines(d / f"events.{n}.log", _activity_lines, {"events": [], "tools": {}, "count": 0})["events"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""                                          # not there yet, or another tool's output
+    words = {"command": "ran", "read": "read", "change": "changed"}
+    seen = [e for e in events if e.get("kind") in words and e.get("text")]
+    if not seen:
+        return ""
+    ended = {str(e.get("call_id")) for e in events if e.get("phase") == "completed"}
+    runs = [e for e in seen if e["kind"] == "command" and e.get("phase") in ("started", "updated") and str(e.get("call_id")) not in ended]
+    last, word = (runs[-1], "running") if runs else (seen[-1], words[seen[-1]["kind"]])      # several at once: the newest
+    text = _bare(str(last["text"])) if last["kind"] == "command" else str(last["text"])
+    return f"{word} {printed.one_line(redact(text, *COMMAND_SECRETS), size)}"
 
 
 def check_view(c: dict | None) -> dict | None:

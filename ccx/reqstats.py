@@ -58,7 +58,8 @@ def activity_event(event: dict, tools: dict | None = None) -> list[dict]:
         low = str(name).lower()
         kind = "command" if any(x in low for x in ("bash", "exec_command", "shell")) else (
             "read" if any(x in low for x in ("read", "glob", "grep", "search", "view")) else (
-                "change" if any(x in low for x in ("edit", "write", "patch")) else "tool"))
+                "change" if any(x in low for x in ("edit", "write", "patch"))
+                and low != "todowrite" else "tool"))                # a list of things to do is no file
         text = (args.get("command") or args.get("cmd") or args.get("file_path") or args.get("path")
                 or args.get("input") or json.dumps(args, ensure_ascii=False))
         tools[ident] = {"kind": kind, "text": str(text), "tool": name}

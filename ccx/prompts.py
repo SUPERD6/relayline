@@ -167,9 +167,16 @@ def review_permission(cli: str) -> str:
 # right there with an empty answer (agy 1.6.1, 2026-12-22, one real run: told "your shell tool works" and "run the
 # relevant tests", it ran `Get-ChildItem; git status; python -m unittest`, was denied, and returned response "" with
 # status SUCCESS). So it is told to use its file tools and run nothing. The permissions stay as they are.
+# Those tools only open files: since agy 1.2.7 (its changelog) grep_search, find_by_name and list_dir are not among the
+# tools it starts with, and the requests of a real 1.6.2 list none of them. Told it could search, it read large files
+# from top to bottom until the run was stopped for what it used (three reviews, 2026-12-23).
 READ_ANTIGRAVITY = ("run no command at all, git and tests included, even where the task asks for one: here any command "
-                    "is refused and ends your run with no answer. Read with your file tools (view a file, list a "
-                    "folder, find files, search text), and say in verification what you could not check that way")
+                    "is refused and ends your run with no answer. Read with your file tools. Unless one of them says it "
+                    "searches text or lists a folder, you cannot do either here: go by the paths and line numbers in the "
+                    "task, the diff and the files you open (with none, start from README.md or AGENTS.md). Open only the "
+                    "range of lines you need, not a large file from top to bottom. A name you did not see in those lines "
+                    "may still be defined elsewhere: look at the file's imports and the likely file first, and say in "
+                    "your answer what you could not find or check, rather than calling it missing")
 SELFCHECK_READ_ANTIGRAVITY = (ANSWER + "Before you finish, re-read your answer against the task. Leave commands_run empty "
                               "and say in verification what you read and what you could not check without a command; put "
                               "anything you are unsure of, or that the lead must decide, in open_questions.")

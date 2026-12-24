@@ -54,7 +54,30 @@ class TestClean(unittest.TestCase):
         for c in cases:
             obj, one = leadview.render(c, {})
             self.assertFalse(one, c)
-            self.assertIs(obj, c)
+            self.assertEqual(obj, {k: v for k, v in c.items() if v not in ("", [])})
+
+    def test_the_whole_result_leaves_out_only_what_says_nothing(self):
+        quiet = {"rung_why": {"agent": "a", "model": "m", "effort": "e"}, "tier": "rung", "requested_agent": "codex",
+                 "requested_model": "gpt", "planned_first_rung": "codex:gpt:low", "actual_first_rung": "codex:gpt:low",
+                 "edited_tests": [], "escalations": [], "extra": {"a": {}, "b": ""},
+                 "git_pending": {"status": "known", "steps": [], "auto_stage": {"enabled": False}}}
+        base = {**{k: v for k, v in PASSED.items() if k != "tier" and v not in ("", [])}, "agent": "codex", "model": "gpt/low", "ok": False}
+        self.assertEqual(leadview.pruned({**base, **quiet}), base)
+        self.assertEqual(leadview.render({**base, **quiet}, {"output": {"lead": "full"}})[0], {**base, **quiet})
+
+        says = {"rung_why": {"changes": ["claude: left out"]}, "tier": "T2", "requested_agent": "claude",
+                "requested_model": "opus", "planned_first_rung": "claude:opus:high", "actual_first_rung": "codex:gpt:low",
+                "kind": "check_failed", "error": "e", "tokens": None, "ledger_row_missing": "x", "diffstat_dropped": 0,
+                "git_pending": {"status": "Unknown"}, "review": {"verdict": "not-run", "reason": "r"},
+                "check": {"cmd": "pytest", "passed": False, "exit": 1, "tail": "1 failed", "stdout_path": "o",
+                          "stderr_path": "e", "stdout_truncated": True}}
+        self.assertEqual(leadview.pruned({**base, **says}), {**base, **says})
+        self.assertEqual(leadview.pruned({"files_changed": [], "open_questions": []}), {"files_changed": []})
+        for status in ({"passed": None, "status": "unchanged tree"}, {"passed": False, "stderr_path": "e"}):
+            self.assertEqual(leadview.pruned({"check": {**status, "stderr_truncated": False}}), {"check": status})
+        self.assertEqual(leadview.pruned({"check": {"passed": True, "stdout_path": "o", "stdout_truncated": False,
+                                                    "stderr_path": "e", "stderr_truncated": True}}),
+                         {"check": {"passed": True, "stderr_path": "e", "stderr_truncated": True}})
 
     def test_no_review_ran_is_still_one_line(self):
         self.assertTrue(leadview.render({k: v for k, v in PASSED.items() if k != "review"}, {})[1])

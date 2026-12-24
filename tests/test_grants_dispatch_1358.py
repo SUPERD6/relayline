@@ -115,6 +115,13 @@ class TestBatch(DispatchEnv):
         with self.assertRaisesRegex(ValueError, "q budget"):
             self.issue(argv)
 
+    def test_no_draft_when_what_is_left_covers_none_of_them(self):
+        wq.update(self.work, self.add("alpha"), status="done", cost_usd=8)
+        self.add("beta")
+        with self.assertRaisesRegex(ValueError, "does not cover what a piece usually costs"):
+            self.issue(self.batch())
+        self.issue(self.batch(budget=20))
+
     def test_no_draft_for_impossible_retry(self):
         i = self.add("alpha")
         for name, item, fields, hint in (
@@ -351,7 +358,8 @@ class TestWhileItRuns(DispatchEnv):
                 n = len(lanes)
                 self.add(f"first{n}")
                 second = self.add(f"second{n}")
-                limit = wq.spent(wq.load(self.work)) + 0.000001            # below what one fake call costs
+                q = wq.load(self.work)                       # no more than one fake call costs: enough for the first alone
+                limit = wq.spent(q) + max([it.get("cost_usd") or 0 for it in q["items"].values()] + [0.000001])
                 argv = self.batch(*lanes, budget=limit)
                 out = self.meanwhile(argv, self.issue(argv), lambda: wq.set_budget(self.work, 1000))
                 self.assertEqual((out["stopped"], self.asked(f"second{n}")), ("budget reached", 0), out)

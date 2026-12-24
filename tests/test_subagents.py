@@ -23,6 +23,17 @@ class TestPlan(unittest.TestCase):
         given = subagents.plan("codex", "gpt-6-luna", "4", {"codex": 2.27}, LADDER)
         self.assertEqual((given["threads"], given["model"]), (4, None))           # already the cheapest rung
 
+    def test_with_a_list_the_model_is_a_listed_one_or_the_runs_own(self):
+        def model(main, *listed, share=2.27):
+            return subagents.plan("codex", main, "auto", {"codex": share}, LADDER,
+                                  lambda agent, m: agent == "codex" and m in listed)["model"]
+        self.assertEqual(model("gpt-6-astra", "gpt-6-astra", "gpt-6-luna"), "gpt-6-luna")     # the next one is passed over
+        self.assertEqual(model("gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-sol"), "gpt-6.1-sol")   # never one up
+        self.assertEqual(model("gpt-6-luna", "gpt-6-luna"), "gpt-6-luna")                     # nothing below it
+        self.assertEqual(model("not-in-the-table", "not-in-the-table", "gpt-6-luna"), "not-in-the-table")
+        for share in (None, 0.2, 0.85):                                                       # not tight: its own
+            self.assertEqual(model("gpt-6.1-sol", "gpt-6.1-sol", "gpt-6-luna", share=share), "gpt-6.1-sol")
+
     def test_spec_and_cap(self):
         self.assertEqual(subagents.parse_spec("OFF"), "off")
         with self.assertRaises(ValueError):

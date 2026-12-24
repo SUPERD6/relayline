@@ -48,7 +48,7 @@ def test_serializing_again_recomputes_a_stale_headline():
 
 
 class TestReceiptCommand(Env):
-    def test_p4_failed_check_is_first_despite_ok_true_outside_repository(self):
+    def test_p4_failed_check_is_first_and_not_ok_outside_repository(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/eval/p4_receipt.py'), 'run', '--from', 'user',
              '--to', 'codex', '--model', 'gpt-6-luna', '--effort', 'low', '--mode', 'read',
@@ -59,13 +59,13 @@ class TestReceiptCommand(Env):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(result.stdout.startswith('{"headline":"CHECK_FAILED"'), result.stdout)
         out = json.loads(result.stdout)
-        self.assertTrue(out['ok'])
+        self.assertIs(out['ok'], False)
         self.assertEqual(out['status'], 'partial')
         self.assertFalse(out['check']['passed'])
         self.assertEqual(len(result.stdout.splitlines()), 1)
         whole = json.loads(self.ccx('show', out['run_id']).stdout)
         self.assertEqual(whole['kind'], 'check_failed')
-        self.assertTrue(whole['ok'])
+        self.assertIs(whole['ok'], False)                 # `ccx show` says the same
 
     def test_native_compact_output_starts_with_done(self):
         result = self.ccx('run', '--from', 'user', '--to', 'codex', '--model', 'gpt-6-luna',

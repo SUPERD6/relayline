@@ -171,7 +171,7 @@ def _way_back(first: str, me: str | None) -> str:
     may have no ccx skill that says so."""
     return "" if me in (None, "any", first) else (
         f"\n\n## To hand it back\nOnly when the person asks for the work to go back to {first}: finish the piece in hand, run "
-        f"`ccx handoff --by {me} --to {first} \"what is done; what is next; what not to do again\"`, and leave the rest "
+        f"`ccx handoff --by {me} --to {first} \"what is done; what is next; what not to do again\"` (on one line), and leave the rest "
         f"to it. A new {first} conversation in this folder is shown it where ccx's start hook is on.")
 
 

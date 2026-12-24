@@ -4,8 +4,10 @@ another tool's own stopped conversation."""
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from .plan import NOT_KNOWN, who
+from .printed import SINGLE_MARKS, one_line, word
 
 PROMPT = "prompt-takeover.md"
 MOVED = "it has already moved to another vendor once"
@@ -49,6 +51,73 @@ def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) 
         if not left or time.monotonic() >= end:
             return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
         time.sleep(0.25)
+
+
+def _arg(s: str) -> str | None:
+    """`s` as one word that bash and PowerShell read alike and the receipt's JSON shows as it is; None when there is no such
+    way, or when it holds a secret."""
+    from .transcript import COMMAND_SECRETS, redact
+    if not s or s != one_line(s, len(s)) or redact(s, *COMMAND_SECRETS) != s:
+        return None
+    if (bare := word(s) or '"')[0] != '"':
+        return bare if "\\" not in bare else None
+    return None if any(c in "'\"\\" + SINGLE_MARKS or 0x201C <= ord(c) <= 0x201E for c in s) else f"'{s}'"
+
+
+def everyone(cfg: dict) -> dict:
+    """The settings with every agent among those that may go on: for a person who is told who could, not for ccx to do."""
+    return {**cfg, "defaults": {**(cfg.get("defaults") or {}), "crash_fallback": True}}
+
+
+def _given(req) -> tuple[list[tuple[str, str]], list[str], list[str]]:
+    """What was asked for with this job: options that go into the next command, those that have to be given again, and those
+    `--carry-on` does not take."""
+    keep = {"--check": req.check, "--max-usd": req.max_usd, "--max-tokens": req.max_tokens, "--reviewer": req.reviewer,
+            "--review": req.review if req.review in ("on", "off") else None, "--label": req.label or None}
+    route = req.route or {}
+    left = {"--user-words-file": req.user_words_file, "--task": req.task}
+    without = {"--role": route.get("role"), "--worktree": req.worktree}
+    return ([(k, str(v)) for k, v in keep.items() if v is not None], [k for k, v in left.items() if v],
+            [k for k, v in without.items() if v])
+
+
+def by_hand(req, record: dict, oc, session: str | None, to, ended: tuple = (None, None)) -> dict:
+    """The agent's program ended without a result and nobody went on: the whole command that lets `to()` do so, for the
+    receipt, or `why` there is none."""
+    from . import takeover
+    out = {"agent": record["attempts"][-1]["agent"], "exit": oc.exit_code}
+
+    def none(why: str) -> dict:
+        return {**out, "why": why}
+    if req.side_message:
+        return none("a message answered in an open session stays in that session")
+    if str(req.label).startswith("q:"):
+        return none("`ccx q run` starts this piece again")
+    if not req.fallback:
+        return none(req.stays or "it was started to stay with this agent (--no-fallback, or a step of ccx that keeps its agent)")
+    if not session:
+        return none("it ended before its conversation had an id")
+    if not any(name == out["agent"] and rd.state for name, rd in takeover.readers("", own=True)):
+        return none(f"ccx cannot read {out['agent']}'s conversations")
+    cwd = _arg(Path(record["cwd"]).as_posix()) if record.get("cwd") else None
+    if not cwd:
+        return none("its folder cannot be written into a command: `ccx run --carry-on` there")
+    to = to()
+    if not to:
+        return none("no other agent can take it now")
+    out["to"], (keep, left, without) = to, _given(req)
+    more = {k: _arg(v) for k, v in keep if k != "--reviewer" or v.split(":", 1)[0] != to}
+    out["command"] = " ".join([f"ccx run --carry-on {out['agent']}:{session} --old-stopped --cwd {cwd} --to {to} --mode {record['mode']}",
+                               *(f"{k} {v}" for k, v in more.items() if v)])
+    if req.reviewer and "--reviewer" not in more:
+        left.append(f"--reviewer (another than {to})")
+    if left := [*(k for k, v in more.items() if not v), *left]:
+        out["left_out"] = ", ".join(left)
+    if without:
+        out["without"] = ", ".join(without)
+    if still := still_running(*ended, wait=0):
+        out["running"] = still
+    return out
 
 
 def keep_prompt(run_dir, text: str) -> str | None:

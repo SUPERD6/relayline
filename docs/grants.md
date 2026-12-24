@@ -66,9 +66,10 @@ only refuses a changed target and leaves the grant as it was. Another batch at w
 a change.
 The receipt confirms admission only. Check the run for its result.
 
-Set a total limit with `ccx q budget USD` first. An empty batch or exhausted budget blocks a draft.
+Set a total limit with `ccx q budget USD` first. An empty batch or exhausted budget blocks a draft, and so does a budget
+with too little left for any ready piece, by what such a piece usually costs in this queue.
 One grant covers the ordered batch, including waiting pieces and, for `q resume`, interrupted work.
-`--retry` covers only the named failed piece and requires it to be ready to retry. After taking the runner
+`--retry` covers only the named failed or stopped piece and requires it to be ready to start again. After taking the runner
 lock, ccx checks the full items, total spent and limit under the queue lock before spending the grant.
 It rechecks each piece under the same lock when marking it started. New pieces, including split children,
 and changed work, including new answers, need fresh approval. The result lists ready pieces held back

@@ -59,6 +59,18 @@ def edited_before(record: dict) -> list[str]:
     return [f for f in on if isinstance(f, str)] if isinstance(on, list) else []
 
 
+def files_before(record: dict) -> dict | None:
+    """What was changed here before this run took over (`ccx run --carry-on` of a ccx run's conversation, or a resume that
+    counts from its own start): {"run", "files", "more"}. None of it is in this run's own change, so its review and its
+    undo do not have it."""
+    on = record.get("files_before")             # a resume looked itself: {} when nothing is left
+    if not isinstance(on, dict):
+        on = record.get("route")
+        for key in ("carried_on", "before"):
+            on = on.get(key) if isinstance(on, dict) else None
+    return on if isinstance(on, dict) and isinstance(on.get("files"), list) and on["files"] else None
+
+
 def _files(diff: str) -> list[tuple[str | None, str | None, list[str]]]:
     """(old name, new name, lines) of each file of a diff; the name is None on the side where it is not there."""
     out: list[tuple[str | None, str | None, list[str]]] = []

@@ -18,7 +18,7 @@ from .. import folderhold, takeover, whereabouts
 from ..changed import is_test_file
 from ..config import paths
 from ..testrules import edited_before, is_test_settings
-from ..transcript import VALUE, redact, redacted
+from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
 NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree")
@@ -26,19 +26,6 @@ ENV = "CCX_CARRY_ON_SESSION"        # the detached half of `--bg` goes on with t
 PAGE = 20_000                       # characters of the page about where it stood: more than it has, so nothing is cut
 WORDS, ONE = 24_000, 8_000          # characters of the person's own words given on, and of one message
 RAN, LINE = 20, 400                 # of its last commands, and characters of one
-_VALUE = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
-# secrets as a command line has them, besides those `transcript.redact` knows by their looks
-_SECRETS = tuple(re.compile(x, re.I) for x in (
-    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
-    + _VALUE,
-    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+""" + _VALUE,
-    r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _VALUE,
-    # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
-    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
-    # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
-    *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
-      for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _VALUE, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
-    r"(?<=://)[^\s/@]+(?=@)"))
 BY_HAND = ("read it with `ccx handoff --from-transcript {tool} --session {session} --to any --print` and give the task "
            "to `ccx run` in your own words")
 
@@ -83,8 +70,8 @@ def check(a) -> None:
 
 def begin(p, a, held) -> dict | None:
     """Take the folder (`held` keeps it until the run has ended), find the conversation and make it the task (a.brief).
-    Gives {"from", "session", "words": what was asked for besides, "tests": the test files changed there}; None without
-    --carry-on."""
+    Gives {"from", "session", "words": what was asked for besides, "before": what an earlier run of ccx's in it left
+    changed here, "tests": the test files changed there}; None without --carry-on."""
     found = os.environ.pop(ENV, "")             # taken away: it is not for what this run starts
     if not getattr(a, "carry_on", None):
         return None
@@ -103,7 +90,7 @@ def begin(p, a, held) -> dict | None:
         _stopped(tool, session, st)
     sure = here is None and bool(a.cwd and a.carry_on.partition(":")[2])        # both named: the person knows it is here
     if not sure:
-        _of_here(tool, session, here, place, cwd)
+        _of_here(a, tool, session, here, place, cwd, [] if here or place else whereabouts.likely(tool, f, cwd, st))
     if not a.again:
         _not_yet(p, tool, session, takeover.stopped_at(st, f))
     if a.bg:
@@ -112,7 +99,64 @@ def begin(p, a, held) -> dict | None:
     _mode(p, a, tool, session, st, cwd)
     a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words,
+            "before": _before(p, session, cwd) if a.mode == "write" else None,
             "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else []}
+
+
+def _before(p, session: str, cwd: Path) -> dict | None:
+    """{"run", "files", "more": how many are left out}: what was changed here since the first run of ccx's in this
+    conversation began (`run`; or in those it went on from, or that went on with it) and was not committed. This run is
+    compared with what it finds, so nothing else would name these. When git cannot tell since when, all that is not
+    committed now."""
+    from ..timeouts import left_here
+    top, repo = folderhold.tree(cwd)
+    ran = [(r["run_id"], snap) for r in _chain(p, session) if r.get("mode") == "write"
+           for snap in (_snapshot(p, r),) if _same_tree(r.get("cwd"), snap, top)]
+    try:
+        return left_here(str(top), ran) if repo else None
+    except Exception:  # noqa: BLE001 — git cannot tell: it keeps nothing from starting
+        return None
+
+
+def _chain(p, session: str) -> list[dict]:
+    """The runs of ccx's in this conversation and in those it went on from, oldest first: back through the ones each run
+    carried on, the ones it worked in itself (another agent may have taken over in it) and the run it resumed."""
+    every, found, seen, todo = _every_run(p, True), {}, set(), [session]
+    while todo:
+        if (one := todo.pop()) in seen:
+            continue
+        seen.add(one)
+        new = [r for r in _worked_in(every.values(), one, True) if r["run_id"] not in found]
+        while new:
+            r = new.pop()
+            found[r["run_id"]] = r
+            todo += [x for x in _conversations(r, True) if isinstance(x, str) and x]
+            before = None if r.get("continued") else r.get("resumed_from")      # continued: another task
+            if isinstance(before, str) and before in every and before not in found:
+                new.append(every[before])
+    # two of the same second have ids that do not tell which was first; the start of the id is its local time
+    return sorted(found.values(), key=lambda r: (str(r["run_id"])[:15], r["ts"] if isinstance(r.get("ts"), float) else 0.0,
+                                                 str(r["run_id"])))
+
+
+def _snapshot(p, run: dict) -> dict | None:
+    from ..workspace import run_snapshot
+    try:
+        snap = run_snapshot(p, run)
+    except Exception:  # noqa: BLE001 — a damaged record keeps nothing from starting
+        return None
+    return snap if isinstance(snap, dict) else None
+
+
+def _same_tree(cwd, snap: dict | None, top: Path) -> bool:
+    """Whether a run worked in this folder's tree. Its snapshot has the top of the one it worked in; the run's own folder
+    may be gone since. Without one, a folder that is gone (a worktree inside the project) is not in it."""
+    try:
+        if isinstance(repo := (snap or {}).get("repo"), str):
+            return os.path.normcase(os.path.realpath(repo)) == os.path.normcase(str(top))
+        return isinstance(cwd, str) and os.path.isdir(cwd) and folderhold.tree(Path(cwd))[0] == top
+    except (OSError, ValueError):               # a record with an odd folder
+        return False
 
 
 def _tests(p, session: str, files: list[str], cwd: Path, st: dict | None = None,
@@ -163,16 +207,28 @@ def _mode(p, a, tool: str, session: str, st: dict | None, cwd: Path) -> None:
 def _runs_with(p, session: str, went_on: bool = False) -> list[dict]:
     """The runs of ccx's that worked in this conversation. `went_on`: also those that carried it on in one of their
     own, whenever that was, and each as its whole record where there is one."""
+    return _worked_in(_every_run(p, went_on).values(), session, went_on)
+
+
+def _every_run(p, whole: bool) -> dict[str, dict]:
     from .. import ledger, nested
     runs = {r["run_id"]: r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")}
     # a run's own record says more than its row in the ledger, and one whose ccx was killed has no row yet
-    runs.update(_records(p, 86400.0 if went_on else time.time() - nested.DAYS * 86400))
+    runs.update(_records(p, 86400.0 if whole else time.time() - nested.DAYS * 86400))
+    return runs
 
-    def carried(r: dict):
-        on = (r.get("route") or {}).get("carried_on") if isinstance(r.get("route"), dict) else None
-        return on.get("session") if went_on and isinstance(on, dict) else None
-    return [r for r in runs.values() if session in (r.get("session_id"), *(r.get("sessions") or ()), carried(r),
-                                                    *(x.get("session_id") for x in ledger.attempts_of(r)))]
+
+def _worked_in(runs, session: str, went_on: bool) -> list[dict]:
+    return [r for r in runs if session in _conversations(r, went_on)]
+
+
+def _conversations(r: dict, went_on: bool) -> tuple:
+    from .. import ledger
+    on = (r.get("route") or {}).get("carried_on") if isinstance(r.get("route"), dict) else None
+    own = r.get("sessions")
+    return (r.get("session_id"), *(own if isinstance(own, list) else ()),
+            *(x.get("session_id") for x in ledger.attempts_of(r)),
+            on.get("session") if went_on and isinstance(on, dict) else None)
 
 
 def _records(p, since: float):
@@ -268,8 +324,16 @@ def _read(p, tool: str, session: str, cwd: Path) -> tuple[Path, str, dict]:
 
 
 def _stopped(tool: str, session: str, st: dict | None) -> None:
-    """Its last turn ended, on a limit, an error, by the person or finished. One without an end may still be running,
-    and one that waits for an answer goes on when it gets it."""
+    """Its last turn ended, on a limit, an error, by the person or finished, and so did all it had started. A turn
+    without an end may still be running, one that waits for an answer goes on when it gets it, and what runs on in the
+    background changes files or, when it ends, wakes the one that started it. That is asked of the whole conversation,
+    not of its last turn alone: a needless question costs a word, two at once cost work."""
+    if st and st["going"]:
+        kinds = [x["kind"] for x in st["going"].values()]
+        what = ", ".join(f"{n} {k}{'s' if n > 1 else ''}" for k in dict.fromkeys(kinds) for n in (kinds.count(k),))
+        raise ValueError(f"{tool}'s conversation {session} started something that was not seen to end ({what}): it may "
+                         "still be running, and may go on by itself when that ends. Two at once would undo each other's "
+                         "edits, so nothing was started: make sure it is stopped, that too, then add --old-stopped")
     turn = st["turn"] if st else None
     if turn in ("stopped", "done", "interrupted"):
         return
@@ -279,16 +343,62 @@ def _stopped(tool: str, session: str, st: dict | None) -> None:
                      "edits, so nothing was started: make sure it is stopped, then add --old-stopped")
 
 
-def _of_here(tool: str, session: str, here: bool | None, place: Path | None, cwd: Path) -> None:
+def _of_here(a, tool: str, session: str, here: bool | None, place: Path | None, cwd: Path, maybe: list[Path]) -> None:
     if here:
         return
     tree = folderhold.tree(cwd)[0]
+    lines = "\n".join(f"  {_line(a, tool, session, x)}" for x in ([place] if place else maybe or [tree]))
+    # the answer is JSON, where a quote and a backslash are written differently: here they can be copied
+    print("ccx: nothing was started. " + (f"It was at work in {place}; to go on there:" if place else
+          "To go on in the folder you know it was in:") + f"\n{lines}", file=sys.stderr, flush=True)
     if place:
-        raise ValueError(f"{tool}'s conversation {session} was at work in {place}, not in {tree}. Nothing was started: "
-                         f"--carry-on {tool}:{session} --cwd \"{place}\" goes on with it there")
+        raise ValueError(f"{tool}'s conversation {session} was at work in {place}, not in {tree}. Nothing was started. "
+                         f"This goes on with it there:\n{lines}")
+    here = [os.path.normcase(x) == os.path.normcase(tree) for x in maybe]
+    seems = ("Most of what it did seems to have been in one of these" + (", the first being this folder" if here[0] else "")
+             + ": when you know which it was, run its line" if len(maybe) > 1 else
+             f"What can be told points to {'this folder' if here[0] else maybe[0]}: when you know it was there, run" if maybe else
+             "When you know it was in this folder, run")
     raise ValueError(f"ccx cannot tell in which one folder {tool}'s conversation {session} was at work. Nothing was "
-                     f"started. When you know it was this one, say so: --carry-on {tool}:{session} --cwd \"{tree}\". Else "
-                     + BY_HAND.format(tool=tool, session=session))
+                     f"started. {seems}\n{lines}\nElse {BY_HAND.format(tool=tool, session=session)}")
+
+
+def _line(a, tool: str, session: str, folder: Path) -> str:
+    """The command as it was typed, with the conversation and the folder named, to be pasted into bash or PowerShell."""
+    named = f'--carry-on {tool}:{session} --cwd {_quoted(str(folder), True) or chr(34) + str(folder) + chr(34)}'
+    more = f" --mode {a.mode}" if a.mode else ""
+    if a.autonomy:
+        more += f" --autonomy {a.autonomy}"
+    elif getattr(a, "_level", None):        # for the --project that is left out below
+        named += f" --autonomy {a._level(folder)}"
+    out, left, words = [], [], iter(getattr(a, "_typed", None) or ["run", "--carry-on", tool, "--to", a.to])
+    for word in words:
+        name, given, _ = word.partition("=")
+        if word == "--":
+            out += [word, *map(_quoted, words)]
+            break
+        if name.startswith("--") and name not in ("--carry-on", "--cwd", "--project", "--to", "--mode", "--autonomy"):
+            left.append(name)
+        if name in ("--carry-on", "--cwd", "--project"):      # a project is another way to name a folder
+            if not given:
+                next(words)
+            out += [named] if name == "--carry-on" else []
+        else:
+            out.append(_quoted(word))
+    line = "ccx " + " ".join(x or "" for x in out)
+    if None in out or len(line) > 600 or redact(line, *_SECRETS) != line:
+        left = ", ".join([*dict.fromkeys(left), *(["your own words"] if a.brief else [])])
+        return f"ccx run {named} --to {a.to}{more}    (and give again: {left})"
+    return line
+
+
+def _quoted(word: str, always: bool = False) -> str | None:
+    """`word` as bash and PowerShell both read it and hand it on; None when there is no such way, or for `-` (stdin)."""
+    if not always and re.fullmatch(r"[\w./:=+-]+", word):
+        return word if word != "-" else None
+    if re.search("[\"'\n\u2018-\u201f]|\\s.*\\\\$", word):     # PowerShell takes the curly ones for quotes too
+        return None
+    return f"'{word}'" if re.search(r"[$`!]|\\$|\\\\", word) else f'"{word}"'
 
 
 def _not_yet(p, tool: str, session: str, since: float) -> None:

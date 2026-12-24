@@ -8,7 +8,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import __version__, commands, hooktimeout
+from . import __version__, cmdline, commands, hooktimeout
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -133,6 +133,8 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
+    if getattr(a, "carry_on", None):
+        a._typed = normalized                          # to be given back with the folder named (commands/carry_on.py)
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True
@@ -231,7 +233,13 @@ def main(argv: list[str] | None = None) -> int:
             s.reconfigure(encoding="utf-8")
         except Exception:
             pass
-    argv = sys.argv[1:] if argv is None else argv
+    if argv is None:
+        try:
+            argv = sys.argv[1:] = cmdline.given(sys.argv[1:])       # sys.argv too: a run in the background is started from it
+        except ValueError as e:
+            from .commands.common import _out
+            _out({"ok": False, "error": str(e)})
+            return 3
     a = parse(argv)
     if a.cmd in ("ui", "demo"):
         a.parse = parse        # the page checks what a button would run with this same parser

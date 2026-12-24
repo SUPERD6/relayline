@@ -6,14 +6,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap
-from .assessment import assess, exit_ok, review_word
+from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words
 from .stop import stop_check_state, stopped_hint
-from .testrules import edited_before
+from .testrules import edited_before, files_before
 from .workspace import worktree_repo
 
 if TYPE_CHECKING:
@@ -22,6 +22,14 @@ if TYPE_CHECKING:
 
 # attempts that did no work and were replaced by another rung: capacity, quota, a model this account lacks
 _REPLACED = ("capacity", "quota", "model")
+
+
+def _files(said, by_git) -> dict:
+    """The files the agent named, as it gave them, and those only git told of (timeouts.not_said)."""
+    if not isinstance(by_git, dict) or not isinstance(by_git.get("files"), list):
+        return {"files_changed": said}
+    return {"files_changed": [*(said if isinstance(said, list) else []), *by_git["files"]],
+            **({"files_changed_more": by_git["more"]} if by_git.get("more") else {})}
 
 
 def actual_first_rung(attempts: list[dict]) -> str | None:
@@ -169,12 +177,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         "tier": record["tier"],
         "model": f"{model}/{effort}",
         "effort": effort,
-        # a sub-agent that answered blocked/failed did not do the task: never ok, whatever its CLI exited with
-        # (2026-10-29 walkthrough: status=blocked with ok:true)
-        "ok": exit_ok(record) and r.get("status") not in ("blocked", "failed") and record.get("kind") != "env",
+        "ok": receipt_ok(record),
         "status": r.get("status") or ("running" if record.get("state") == "running" else "error"),
         "summary": r.get("summary") or record.get("error"),
-        "files_changed": r.get("files_changed", []),
+        **_files(r.get("files_changed", []), record.get("files_by_git")),
         "verification": r.get("verification", "not-run"),
         "open_questions": r.get("open_questions", []),
         "next_step": r.get("next_step", ""),
@@ -307,6 +313,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             ra = last.get("retry_after")
             if ra:
                 out["retry_after"] = ra
+        if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
+            out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
     if record.get("review"):
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
@@ -386,6 +394,14 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["edited_tests"] = record["edited_tests"]
     if before := edited_before(record):
         out["edited_tests_before"] = before
+    if record.get("files_before_error"):
+        out["files_before_error"] = ("ccx could not tell what the runs before this one left changed here, nor so its "
+                                     f"review: look at `git status` yourself ({record['files_before_error']})")
+    if before := files_before(record):
+        since = ("not committed when this run took over (ccx cannot tell which of it that run changed)"
+                 if before.get("unknown_since") else "changed since that run, or the ones it went on from, began and before this one took over")
+        out["files_before"] = {**{k: before[k] for k in ("run", "files", "more") if k in before},
+                               "note": f"{since}. That part is not in this one's diffstat, review or undo: look at it yourself"}
     if worktree_repo(record["cwd"]) is not None:
         out["worktree"] = record["cwd"]
         cs = record.get("commit_state")
@@ -449,7 +465,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
     if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
         out["for_the_person"] = words          # to pass on as it is
-    if not out["ok"] and record.get("state") != "running":
+    if not out["ok"] and record.get("state") != "running" and record.get("kind") not in ("check_failed", BASELINE_FAILED):
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):
             try:
@@ -468,6 +484,21 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["reported_status"], out["status"] = out["status"], status
     out["assessment"] = assess(record)          # #1134: read from the record now, never stored back
     return out
+
+
+def _midway(rid: str, m: dict, edited: bool) -> dict:
+    """The hint for an agent whose program ended without a result, and in `next` the command that lets another go on."""
+    who = m.get("agent")
+    said = (f"{who}'s program ended without a result (exit {m.get('exit')}) and nobody went on"
+            + ("; what it changed is still in the folder" if edited else ""))
+    again = f"`ccx resume {rid} \"go on\"` lets {who} try once more"
+    if not m.get("command"):
+        return {"hint": f"{said}. No command for another agent: {m.get('why')}" + ("" if "ccx q run" in str(m.get("why")) else f"; {again}")}
+    first = (f"once {', '.join(m['running'])} has ended (it still ran)" if m.get("running") else
+             "when nothing it started is still at work (ccx saw nothing)")
+    more = f"; not in the command, give again: {m['left_out']}" if m.get("left_out") else ""
+    more += f"; it works in the same folder, without {m['without']}" if m.get("without") else ""
+    return {"hint": f"{said}. `next` lets {m.get('to')} go on from there, {first}{more}; or {again}", "next": m["command"]}
 
 
 def commit_note(wt: str, cs: dict) -> dict:
@@ -572,7 +603,7 @@ def human_summary(record: dict, res: dict) -> list[str]:
     said = said if len(said) <= 160 else said[:157] + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
         head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
-    elif not res.get("ok"):
+    elif not res.get("ok") and res.get("kind") not in ("check_failed", BASELINE_FAILED):
         head = f"not done (status {status}" + (f", {res['kind']}" if res.get("kind") else "") + ")"
     elif status in ("stopped", "partial") or res.get("kind") in ("check_failed", "check_broken", BASELINE_FAILED):
         head = f"{status} ({outcome})"

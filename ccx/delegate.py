@@ -17,6 +17,7 @@ Token rules baked in here:
 from __future__ import annotations
 
 import contextlib
+import copy
 import functools
 import os
 import re
@@ -53,7 +54,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
-from .assessment import positive_self_report, review_status
+from .assessment import assess, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP
 from .relaypack import _task_text
 from .request import Request
@@ -123,6 +124,7 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
     queue lanes, ...) do not ask. For everyone: another process's hold on the session (#1216, take_session) and a
     sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session)."""
     from . import sessionguard
+    from .stop import asked, way_on
     sid = prev.get("session_id")
     # the hold and the claim are read before the records: a run that writes its record in between is then still seen
     held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
@@ -141,7 +143,7 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
             f"run {busy}'s ccx process is gone, but the sub-agent it started (process {pid}) is still running in that "
             "session and folder: starting another one now would put two agents to work on the same files. End it with "
             f"`ccx stop {busy}` (that process and the ones it started, nothing else), or wait until it ends, then "
-            f"`ccx resume {mine}`. What it changes meanwhile stays in the folder (`git status`).")
+            f"`{way_on(prev) if asked(p, prev) else 'ccx resume ' + str(mine)}`. What it changes meanwhile stays in the folder (`git status`).")
     if found:
         from .recover import may_be_left
         busy, left = found
@@ -954,6 +956,43 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
     return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
 
 
+def _settled(run: dict) -> bool:
+    """The lead accepted it, or it was `DONE` and not rejected: what it changed has been looked at."""
+    from .leadview import record_headline
+    decision = assess(run)["decision"]
+    return decision == "accepted" or decision != "rejected" and record_headline(run) == "DONE"
+
+
+def _left_by_the_ones_before(p: Paths, prev: dict, snap: dict) -> dict | None:
+    """For a resume (or a fix round, or a message answered in the session): the files the runs before it left changed
+    that its own review and undo do not have (testrules.files_before). One that joins their snapshot has what its chain
+    changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
+    between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
+    earlier one wrote down may have been committed or accepted since, or be missing."""
+    from .testrules import files_before
+    from .timeouts import changed_by, left_as_found, left_by, told
+    top, left, run, seen = str(snap["repo"]), [], prev, set()
+    joined = bool(snap.get("chain_from"))           # in a chain that is in `snap`, or in `left` by its last run
+    while run and run.get("run_id") not in seen and not (run.get("mode") == "write" and _settled(run)):
+        seen.add(run["run_id"])
+        if run.get("mode") == "write":
+            own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
+            if own or run.get("attempts"):          # neither: it ended before it began to work
+                if not joined:
+                    left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
+                joined = bool(own and own.get("chain_from"))
+        before = None if run.get("continued") else run.get("resumed_from")
+        try:
+            older = ledger.load_run(p, before) if before else None
+        except (OSError, ValueError):
+            older = None
+        if older is None and (found := files_before(run)):      # it took over (`--carry-on`), or that record is gone
+            first = str(found.get("run"))
+            left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
+        run = older
+    return told(left)
+
+
 def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     """#1215: the newest run that already started `rid` anew in a new session (its record has fresh_session and
     resumed_from rid), else None."""
@@ -1468,6 +1507,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # followed back past a run that ended before it had an undo.json
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
             keep_snapshot(run_dir, snap)
+            if prev and not cont:
+                try:
+                    record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
+                except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
+                    record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                try:
+                    _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
+                except OSError:                         # Windows may refuse one write; a later one has it too
+                    pass
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and (not snap or not (cont or req.side_message)):
             try:
@@ -1516,6 +1564,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
+    ended = (None, None)                 # the last agent's process: (pid, its start)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
@@ -1695,10 +1744,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                      "--disable", "plugins"]
         elif cli == "codex":
             # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
-            # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24).
+            # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and
+            # names the model whenever security.allowed_models limits Codex.
             # Their tokens are added to this attempt and watched against the cap either way.
             from .tiermodels import ladder
-            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg))
+            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg),
+                                allowlist.predicate(cfg) if to in allowlist.limits(cfg) else None)
             if req.pinned:
                 # its own sub-agents are given the pinned model too, said out loud: without the key Codex picks their
                 # model itself, and ccx would not know which (#917, #1205 review item 1)
@@ -2459,6 +2510,20 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         break
 
+    if (takeover.stopped_midway(oc) and not moving and not req.ephemeral and not stop_file.exists() and not record.get("git_held")
+            and not (run_dir / "final.lock").exists()):
+        def could() -> str | None:
+            # nothing is started: what the search notes down is not news for the record
+            tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
+            asked = _copy_request(req, route=copy.deepcopy(req.route), allowlist_note=copy.deepcopy(req.allowlist_note))
+            for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
+                if fb := _fallback_plan(asked, p, takeover.everyone(cfg), spec, exclude=exclude, takeover="crash"):
+                    return fb["agent"]
+            return None
+        try:
+            record["stopped_midway"] = takeover.by_hand(req, record, oc, session, could, ended)
+        except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
+            print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
     if moving:                           # decided, but a stop, the spending cap or the model list came first
         record["takeover"] = {**moving, "to": None,
@@ -2620,6 +2685,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             ds = None
         if ds:
             record["diffstat"] = ds
+            from .timeouts import FILES, not_said
+            if ds != "no changes" and (more := not_said(record, snap, prev)):
+                record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
         try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
             cs = commit_state(cwd, snap)
         except Exception:  # noqa: BLE001 — a missing git never fails the run
