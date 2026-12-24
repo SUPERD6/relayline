@@ -50,7 +50,7 @@ class Files:
     def places(self, ids: list[str], folder: str | None) -> list[tuple[Path, bytes]]:
         got = [self.kept.get(i) for i in dict.fromkeys(ids)]
         if None in got:
-            raise Trouble("not_found", "gone")
+            raise Trouble("files_gone", "gone")
         return [(Path(folder or "") / ".ccx" / "attached" / name, data) for name, data in got]
 
     @staticmethod

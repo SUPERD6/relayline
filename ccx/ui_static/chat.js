@@ -117,12 +117,12 @@
     if (out.ok) f.id = out.data.id; else if (out.error?.code === "secret") f.secret = true; else { drop(k, f); return toast(out.error?.say || t("file_bad", {n: f.name})); }
     changed(k);
   }
-  /* ccx no longer has one of them (it keeps the newest 100 MB): all of these go there once more, and only once: it may be
-     something else that was not found. */
-  const resend = (e, k, asked) => { if (e.code === "not_found" && asked.attached) for (const f of bag(k).filter(f => !f.again)) { f.again = true; f.id = null; upload(k, f, true); } };
+  /* ccx no longer has one of them (it keeps the newest 100 MB): those that were sent along go there once more. Each is looked
+     through for a key again, unless the person said of this very file that it holds none. */
+  const resend = (e, k, asked) => { if (e.code === "files_gone") for (const f of bag(k).filter(f => asked.attached.includes(f.id))) { f.id = null; upload(k, f, f.sure); } };
   function drop(k, f) { bags[k] = bag(k).filter(x => x !== f); changed(k); }
   const filesView = k => bag(k).length > 0 && h("ul.bag", bag(k).map((f, i) => h("li", {class: f.secret ? "warm" : f.id ? "" : "wait"}, f.view && h("img", {src: f.view, alt: ""}),
-    h("span", f.id ? f.name : t(f.secret ? "file_secret" : "file_wait", {n: f.name})), f.secret && h("button.link", {"data-f": "sure" + i, onclick: () => upload(k, f, true)}, t("not_secret")),
+    h("span", f.id ? f.name : t(f.secret ? "file_secret" : "file_wait", {n: f.name})), f.secret && h("button.link", {"data-f": "sure" + i, onclick: () => { f.sure = true; upload(k, f, true); }}, t("not_secret")),
     h("button.quiet", {"data-f": "drop" + i, "aria-label": t("file_remove", {n: f.name}), onclick: () => drop(k, f)}, "×"))));
   const fileSign = k => bag(k).map(f => [f.name, f.id, f.secret, !!f.view]);
   function pickFiles(k) { const from = $("file"); from.onchange = () => { add(k, [...from.files]); from.value = ""; }; from.click(); }
@@ -239,6 +239,7 @@
       if (mine !== seq) return toast(t("e_start", {why: why(e)}));             // the text has changed since: it is still said
       busy = false;
       if (e.code === "changed") { toast(t("e_replan")); return replan(p.wish); }
+      resend(e, "box", sent);
       later = [];                              // perhaps it did start: what was clicked meanwhile makes no second one, and the lists tell
       oops(e);
       idle();
@@ -348,7 +349,7 @@
     if (jobId) { $("job").scrollTop = 0; $("job").focus({preventScroll: true}); if (innerWidth <= 1000) scrollTo(0, 0); }
   }
   function hide() { const was = jobId; asked++; jobId = job = form = null; draw(); [...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was)?.focus(); }
-  async function act(name, body) {
+  async function act(name, body, files) {
     if (busy) return false;
     busy = acting = true; draw();
     let ok = false;
@@ -356,7 +357,7 @@
       const out = await write(name, body);
       ok = true;
       if (name === "stop") { ok = !out.failed.length; const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
-    } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } oops(e); if (form) resend(e, formKey(form), body); await load(); }
+    } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } oops(e); resend(e, files, body); await load(); }
     acting = false; idle();
     return ok;
   }
@@ -371,11 +372,13 @@
     if (waiting(k)) return;
     try {
       const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
-      const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear});
+      const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}, k) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear}, k);
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
-      bags[k] = bag(k).filter(x => !used.includes(x));           // what was added or written meanwhile stays
-      if (drafts[k]?.startsWith(say)) drafts[k] = drafts[k].slice(say.length);
-      if (bags[k].length || drafts[k]) toast(t("left_over"));
+      // what was added or written meanwhile stays, for "say more": the question it was typed under is answered
+      const on = formKey({...f, kind: "go_on"}), more = bag(k).filter(x => !used.includes(x)), words = drafts[k]?.startsWith(say) ? drafts[k].slice(say.length) : drafts[k];
+      bags[k] = []; drafts[k] = "";
+      bags[on] = [...bag(on), ...more]; drafts[on] = (drafts[on] || "") + (words || "");
+      if (more.length || words) toast(t("left_over"));
       if (form === f) { form = null; draw(); $("job").focus({preventScroll: true}); }
     } catch { f.secret = true; draw(); $("words").focus(); }
   }

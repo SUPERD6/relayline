@@ -78,7 +78,7 @@ def test_the_made_up_page_shows_it_and_writes_nothing(tmp_path, monkeypatch):
     assert plan["data"]["wish"]["task"] == "fix the button"
     done = page.call("start", {"trial": True, "plan": plan["data"]["plan"]["id"], "request_id": "1"})["data"]["done"]
     assert ".ccx" in page.call("job", {"trial": True, "id": done["job"]["id"]})["data"]["asked"] and not (tmp_path / ".ccx").exists()
-    for bad, code in (("x", "bad_request"), ([1], "bad_request"), (["gone"], "not_found")):
+    for bad, code in (("x", "bad_request"), ([1], "bad_request"), (["gone"], "files_gone")):
         assert page.call("plan", {"trial": True, "text": "fix", "project": "p-shop", "attached": bad})["error"]["code"] == code
 
 
@@ -140,6 +140,55 @@ def test_a_plan_made_with_other_files_does_not_start(served, tmp_path):  # noqa:
         b.evaluate("document.querySelector('[data-f=start]').click();give('late.txt')")                # not part of what starts: it stays in the box
         b.wait_for("!document.getElementById('job').hidden && sent.length===11 && document.querySelectorAll('#files li').length===1")
         assert "late.txt" in b.evaluate("document.getElementById('files').innerText")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_files_sent_once_more_are_only_those_and_a_key_is_still_asked_about(served, tmp_path):  # noqa: F811
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+    kept = served.api.files.kept
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
+        b.evaluate("""window.real=fetch;window.hold=0;window.ups=[];window.fetch=async(u,o)=>{if(u.startsWith('/api/attach'))ups.push(u.includes('not_secret'));if(hold&&/plan|answer/.test(u))await new Promise(d=>setTimeout(d,hold));return real(u,o)};
+            window.give=(n,x,to)=>{const d=new DataTransfer();d.items.add(new File([x||'text '+n],n));(to||document.body).dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))};
+            document.getElementById('say').value='fix the button';give('a.txt')""")
+        free = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+        ready = "!!document.querySelector('[data-f=start]') && !document.querySelector('#files .wait') && " + free
+        b.wait_for("document.querySelectorAll('#files li').length===1 && !document.querySelector('#files .wait')")
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(ready)
+        # "tell me first" asks for a plan too
+        kept.clear()
+        b.evaluate("document.querySelector('[data-f=first]').click()")
+        b.wait_for("ups.length===2 && " + ready)
+        assert len(kept) == 1
+        # a file with a key comes while the answer is on its way that says ccx no longer has the first one: it is still asked about
+        kept.clear()
+        b.evaluate("hold=600;document.getElementById('box').requestSubmit();give('env.txt'," + json.dumps(KEY) + ")")
+        b.wait_for("!!document.querySelector('#files [data-f=sure1]')")
+        b.wait_for("ups.length===4 && " + free)
+        assert b.evaluate("ups.includes(true)") is False and [n.partition("-")[2] for n, _ in kept.values()] == ["a.txt"]
+        assert b.evaluate("!!document.querySelector('#files [data-f=sure1]')")
+        # once the person said it holds none, that counts when it is sent once more
+        b.evaluate("hold=0;document.querySelector('#files [data-f=sure1]').click()")
+        b.wait_for("ups.length===5 && !document.querySelector('#files .warm') && " + ready)
+        kept.clear()
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for("ups.length===7 && " + ready)
+        assert b.evaluate("ups.slice(5).sort().join()") == "false,true" and len(kept) == 2
+        # what comes too late for an answer is kept under "say more": the question is gone
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=own]')")
+        b.evaluate("document.querySelector('#job [data-f=own]').click();hold=300;(()=>{const w=document.getElementById('words');w.value='the left one';w.dispatchEvent(new Event('input'));"
+                   "document.querySelector('#job [data-f=sendform]').click();w.value+=', and bigger';w.dispatchEvent(new Event('input'));give('late.txt','',w)})()")
+        b.wait_for("!document.getElementById('words') && " + free)
+        assert "kept" in b.evaluate("document.getElementById('toast').innerText") or "留在" in b.evaluate("document.getElementById('toast').innerText")
+        b.evaluate("document.querySelector('#job [data-f=stop]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("document.querySelector('#job [data-f=more]').click()")
+        assert b.evaluate("document.getElementById('words').value") == ", and bigger" and "late.txt" in b.evaluate("document.getElementById('formFiles').innerText")
     finally:
         b.close()
 
