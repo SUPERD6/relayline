@@ -2038,6 +2038,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
+        # ccx itself says which of the person's MCP servers this attempt went without (the sub-agent may not)
+        if inv.mcp_off:
+            record["mcp_off"] = inv.mcp_off
+        else:
+            record.pop("mcp_off", None)
         if cli == "claude" and req.mode == "read":
             from . import readmcp          # #778: judged on the final argv (lean runs add --strict-mcp-config late)
             record["read_mcp_tools"], mcp_warn = readmcp.state(inv.argv, cfg)

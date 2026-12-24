@@ -302,7 +302,7 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
         argv = [*bin_argv("codex"), "exec", *common, "-C", str(cwd), "-"]
         if os.name == "nt":
             prompt = WINDOWS_SHELL + prompt
-    return Invocation(argv, prompt, cwd, last)
+    return Invocation(argv, prompt, cwd, last, mcp_off=off or None)
 
 
 # Codex's exec_command returns {output, exit_code?, session_id?}; a command still running when the yield ends
