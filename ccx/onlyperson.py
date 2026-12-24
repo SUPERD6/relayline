@@ -132,13 +132,13 @@ def through(a, argv: list[str], run) -> int:
         return 2
     if tell:                                                # off unless the person has switched it on
         from . import personcheck
-        answer, why = personcheck.check(what, row["said"], row["folder"])
+        answer, why = personcheck.check(what, argv, row["folder"])
         if answer not in ("off", "ok"):
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (
                                   "they did not" if answer == "no" else "they could not be asked, or nobody answered")
                               + f" ({why})", "next": "an AI does not try another way and tells the person. The person: type it again and "
-                              "agree in that window; `python -m ccx.personcheck check` says what is missing; the switch is "
+                              "agree in that window; `ccx doctor --person-check check` says what is missing; the switch is "
                               "`hello_verifier` under [security] in " + (str(p.user_tiers) if p else "the hub's tiers.toml")},
                              ensure_ascii=False, indent=2))
             return 2

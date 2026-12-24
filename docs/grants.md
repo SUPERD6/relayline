@@ -25,15 +25,18 @@ window whether it is you:
 
 - **In a terminal,** before a command that [the next start would tell you of](threat-model.md#what-only-you-decide): changing what may
   be spent, changing what AIs may do or a safety setting, or landing work in a protected branch. It is the same whether you or
-  an AI at your terminal typed it. The window shows what the command would do, the command and the folder.
-- **On the dashboard,** for the protected buttons [below](#dashboard-experimental).
+  an AI at your terminal typed it. The window shows what the command would do, the whole command and the folder (a long one
+  without its beginning). A command that does not fit is refused. With `--all-ready` it shows that word, not the pieces: a
+  piece that gets ready while the window is open lands too.
+- **On the dashboard,** in desktop agent mode, for the protected buttons [below](#dashboard-experimental). In the ordinary mode
+  its buttons do not ask, except one that raises a queue's limit: that is a command as above.
 
 No answer is no yes. If you cancel, nobody answers within a minute, the machine cannot ask, or ccx cannot read the switch,
 nothing is done (exit 2, `refused: person check`). Everyday settings and landing work in an ordinary branch do not ask.
 `ccx q confirm` does not ask either: whether more can be spent is known only afterwards, and the next start says so.
 
-1. `python -m ccx.personcheck check` says whether it is switched on and whether this machine can ask. It opens no window.
-2. `python -m ccx.personcheck try` asks once and allows nothing.
+1. `ccx doctor --person-check check` says whether it is switched on and whether this machine can ask. It opens no window.
+2. `ccx doctor --person-check try` asks once and allows nothing.
 3. If that worked, add this to `ccx/tiers.toml` in your hub. To switch it off, take it out again.
 
 ```toml
@@ -48,7 +51,7 @@ look for it in the taskbar.
 It shows that you are there, not that you meant it: an AI on your desktop can bring the window up, and a glance is enough for
 your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.
 
-The PowerShell script is fixed and gets the text as data. A text with hidden or control characters, or over 512 characters,
+The PowerShell script is fixed and gets the text as data. A text with hidden characters, or over 512 characters,
 is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or late
 reply does not.
 

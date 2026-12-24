@@ -50,7 +50,7 @@ def typed(capsys, *argv):
 
 def test_off_as_shipped_and_then_nothing_is_asked(project, ps, capsys):
     assert load_config(paths())["security"]["hello_verifier"] is False
-    assert personcheck.check("cap", "ccx q budget 5", str(project)) == ("off", "")
+    assert personcheck.check("cap", ["q", "budget", "5"], str(project)) == ("off", "")
     assert personcheck.status() == {"available": False, "why": "off"} and personcheck.verifier() is None
     assert typed(capsys, "config", "set", "run.max_usd", "5")[0] == 0
     assert ps() == []
@@ -66,7 +66,7 @@ def test_only_verified_goes_on(project, ps, monkeypatch, capsys, word, answer):
     ran = []
     argv = ["config", "set", "run.max_usd", "5"]
     code = onlyperson.through(cli.parse(argv), argv, lambda a: ran.append(1) or 0)
-    assert personcheck.check("cap", "x", "y")[0] == answer
+    assert personcheck.check("cap", ["x"], "y")[0] == answer
     assert (code, ran) == ((0, [1]) if answer == "ok" else (2, []))
     if answer != "ok":
         out = json.loads(capsys.readouterr().out)
@@ -78,7 +78,7 @@ def test_only_verified_goes_on(project, ps, monkeypatch, capsys, word, answer):
 def test_an_odd_reply_is_no_yes(ps, monkeypatch, how):
     switch()
     monkeypatch.setenv("FAKE_PS_HOW", how)
-    assert personcheck.check("merge", "x", "y")[0] == "unavailable"
+    assert personcheck.check("merge", ["x"], "y")[0] == "unavailable"
 
 
 def test_a_machine_that_cannot_ask_refuses(project, ps, monkeypatch, capsys):
@@ -91,18 +91,20 @@ def test_a_machine_that_cannot_ask_refuses(project, ps, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("text", ['[security]\nhello_verifier = "true"\n', "[security]\nhello_verifier = 1\n",
-                                  "[security]\nhello_verifier = true\n[broken\n"])
+                                  "[security]\nhello_verifier = true\n[broken\n",
+                                  "[[security]]\nhello_verifier = true\n",
+                                  "[security]\nhello_verifier = true\n".encode("utf-16")])
 def test_a_switch_nobody_can_read_is_not_off(ps, text):
     switch()
-    paths().user_tiers.write_text(text, encoding="utf-8")
-    assert personcheck.check("cap", "x", "y")[0] == "unavailable"
+    paths().user_tiers.write_bytes(text if isinstance(text, bytes) else text.encode())
+    assert personcheck.check("cap", ["x"], "y")[0] == "unavailable"
     assert personcheck.status() == {"available": False, "why": "setting"} and ps() == []
 
 
 def test_settings_that_do_not_name_it_and_cannot_be_read_are_off(ps):
     switch()
     paths().user_tiers.write_text("[broken\n", encoding="utf-8")
-    assert personcheck.check("settings", "ccx init --force", "y") == ("off", "")
+    assert personcheck.check("settings", ["init", "--force"], "y") == ("off", "")
 
 
 def test_the_window_says_what_and_where(project, ps, capsys):
@@ -114,17 +116,29 @@ def test_the_window_says_what_and_where(project, ps, capsys):
         assert x in asked["message"]
 
 
-def test_the_longest_and_oddest_line_fits_the_window(ps):
+def test_the_window_never_shows_a_part_of_the_command(ps):
+    switch()
+    for argv in (["q", "budget", "0" * 500 + "9"], ["q", "accept", "q1", "--check", "x " * 260, "--into-protected"]):
+        answer, why = personcheck.check("cap", argv, "y")
+        assert answer == "unavailable" and "too long" in why
+    assert ps() == []
+
+
+def test_no_word_of_a_command_passes_for_another_part_of_the_text(ps):
     assert set(personcheck.SAYS) == set(onlyperson.WORDS)
     switch()
     for what in personcheck.SAYS:
-        assert personcheck.check(what, "ccx " + "x\u202e\n" * 900, "D:/" + "很长" * 400 + "/last")[0] == "ok"
-    assert all(len(x["message"]) <= hello.MAX_SUMMARY and x["message"].endswith("/last") for x in ps())
+        argv = ["q", "accept", "活1", "--check", 'a" · D:/work --x\nb']
+        assert personcheck.check(what, argv, "D:/" + "很长" * 400 + "/a · b")[0] == "ok"
+    for x in ps():
+        assert x["message"].count(" · ") == 2 and '活1 --check "a\\" \\u00b7 D:/work --x\\nb"' in x["message"]
 
 
 def test_a_line_the_window_cannot_show_is_refused(ps):
     switch()
-    assert personcheck.check("merge", "ccx q accept a\u200bb", "y") == ("unavailable", "error:summary") and ps() == []
+    for odd in "\u200b\u202e":
+        assert personcheck.check("merge", ["q", "accept", f"a{odd}b"], "y") == ("unavailable", "error:summary")
+    assert ps() == []
 
 
 def test_everyday_commands_do_not_ask(project, ps, capsys):
@@ -197,9 +211,14 @@ def test_a_grant_is_approved_by_that_window_and_no_other_way(ps, monkeypatch, wo
 
 def test_by_hand_check_never_asks_and_try_asks_once(ps, monkeypatch, capsys):
     monkeypatch.setenv("FAKE_PS_ANSWER", "Available")
-    assert personcheck.main(["check"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"switch": False, "available": True, "why": "Available"}
-    assert personcheck.main(["try"]) == 1                   # "Available" is no yes to the question
+    code, out = typed(capsys, "doctor", "--person-check", "check")
+    assert (code, out) == (0, {"switch": False, "available": True, "why": "Available"})
+    code, out = typed(capsys, "doctor", "--person-check", "try")
+    assert code == 3 and "only a person" in out["error"]
+    monkeypatch.setattr(personcheck, "a_person", lambda: True)
+    code, out = typed(capsys, "doctor", "--person-check", "try")
+    assert (code, out["answer"]) == (1, "hello:Available")  # "Available" is no yes to the question
     assert [x["mode"] for x in ps()] == ["check", "check", "verify"]
     monkeypatch.setattr(personcheck, "_too_old", lambda *a: "old_windows")
-    assert personcheck.main(["try"]) == 1 and len(ps()) == 3
+    code, out = typed(capsys, "doctor", "--person-check", "try")
+    assert code == 1 and "answer" not in out and len(ps()) == 3

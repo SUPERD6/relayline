@@ -35,7 +35,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 命令 | 做什么 | 标签 |
 |---|---|---|
 | `setup` | 引导首次运行：check、hub、init、sync（先问）、doctor、selftest。`--yes`、`--hub` | 普通功能 |
-| `doctor` | 检查安装、登录和接线。`--verbose`、`--codex-lead`、`--backfill-kinds`（一次性，见下） | 普通功能 |
+| `doctor` | 检查安装、登录和接线。`--verbose`、`--codex-lead`、`--person-check`（[Windows Hello](grants.zh.md#本人验证windows-hello)，实验功能）、`--backfill-kinds`（一次性，见下） | 普通功能 |
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
 | `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
