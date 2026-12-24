@@ -493,7 +493,8 @@ def test_the_page_names_what_stays(home):
     assert page["restore"] == ["a.py"] and ".env" in page["cannot_undo"], page
 
 
-@pytest.mark.parametrize("rows", [3, [1], [{"path": 1}], [{"why": "secret_name"}]])
+@pytest.mark.parametrize("rows", [3, [1], [{"path": 1}], [{"why": "secret_name"}],
+                                  [{"path": "a", "why": [], "size": 1, "mtime_ns": 1}]])
 def test_an_undo_with_an_odd_note_of_what_was_left_out(home, rows):
     rec, _ = home.run_it(EDITS)
     f = home.runs / rec["run_id"] / "events.jsonl"
