@@ -7,8 +7,9 @@ the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/auto
 `.ccx/autonomy.toml`, which may only lower it (a sub-agent can write into the project, so it can't raise it) ->
 `ccx run --autonomy L?` for one run. Merging may only be switched on per project, in the hub. A setting that is there
 but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
-for that project. A level belongs to a folder: `ccx autonomy set` writes it down, and the project's name is only a label. A level
-without one (set by an older ccx) goes by the name in the catalog, and without the catalog it counts for every folder.
+for that project. A level belongs to a folder: `ccx autonomy set` writes it down. One without a folder (set by an older
+ccx) goes by the name in the catalog, and without the catalog it counts for every folder. An entry on another name than
+the project's may only make the level stricter.
 A folder that a readable catalog does not have goes by the default while autonomy.json itself cannot be read.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
@@ -141,11 +142,20 @@ def _folder(own) -> str | None:
     return at if isinstance(at, str) and os.path.isabs(at) and os.path.isdir(at) else None
 
 
-def _rows_of(rows: dict, name: str | None, places: list[str]) -> list[str]:
-    """The entries about one project: those for its folders, and the one of its name when that says no folder (or when
-    there is only the name to go by)."""
-    at = {n: _folder(own) for n, own in rows.items()}
-    return [n for n in rows if at[n] and _place(at[n]) in places or n == name and not (places and at[n])]
+def _rows_of(rows: dict, name: str | None, places: list[str]) -> tuple[list[str], list[str]]:
+    """The entries about one project: (its own, the others for a folder of its). Its own is the one of its name, unless
+    that says another folder; and one that is for exactly this folder and has no other project's name: the folder is its
+    label, or the project has no name. The others may only make the level stricter: the project was called differently
+    then, or the folder is a link by now, which whoever may write there can make."""
+    own, others = [], []
+    for n, row in rows.items():
+        at = _folder(row)
+        here, exact = at and _place(at) in places, at and os.path.normcase(at) in places
+        if n == name and (here or not at or not places) or exact and (n == at or not name):
+            own.append(n)
+        elif here:
+            others.append(n)
+    return own, others
 
 
 HOW = ("`ccx projects scan` lists them again; if it says there are no roots, set them first: `ccx config set projects.roots "
@@ -174,8 +184,12 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
     if wrong:
         maybe = name or places and projects.read(p)[1]                     # it is a project, or nothing says it is none
         return {"level": "L0", "source": UNREADABLE, "problem": _mend(p, wrong)} if maybe else {}
-    if mine := _rows_of(rows, name, places):
-        return _strictest(p, rows, mine)
+    own, others = _rows_of(rows, name, places)
+    got, less = _strictest(p, rows, own), _strictest(p, rows, others)
+    if less.get("level") and not (got.get("level") and got["level"] <= less["level"]):
+        return {**less, "lowers": True}
+    if own:
+        return got
     named, known = name in rows, {n: _folder(own) for n, own in rows.items()}
     if not places or not (named or None in known.values()):
         return {}
@@ -248,7 +262,7 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     name = e["name"] if e else (project if isinstance(project, str) else None)
     if name and not e and os.path.isabs(name):
         e = in_folder(None, name)
-    own = hub_level(p, e, name)
+    own = hub_level(p, e, e["name"] if e else name)
     if own.get("level") and not (own.get("lowers") and LEVELS.index(own["level"]) >= LEVELS.index(level)):
         level, source = own["level"], own["source"]
     for at in (e["path"], e.get("worktree_of")) if e and e.get("path") else ():     # a linked worktree: its repository's too
@@ -306,31 +320,32 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     else:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them. Where several "
                          "have one name, give the folder")
-    name = e["name"] if e else project         # without an entry: the label that is there stays
+    name = e["name"] if e else project
+    label = name if e or project in held else None                         # without an entry the one that is there stays
     places = [_place(x) for x in (home, (e or {}).get("path"), *(w["path"] for w in (e or {}).get("worktrees") or [])) if x]
     with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
         data, wrong = hub_levels(p)
         if wrong:                              # writing now would drop what it holds for the other projects
             raise ValueError(f"nothing was set. {_mend(p, wrong)}")
         rows = data.setdefault("projects", {})
-        mine = _rows_of(rows, name, places)
-        had = _strictest(p, rows, mine) if mine else hub_level(p, e or in_folder(None, home), name)
+        own, others = _rows_of(rows, label, places)
+        had = hub_level(p, e or (in_folder(None, home) if home else None), label)
         if had.get("lowers") and not level:
             raise ValueError(f"nothing was set. The level set for {shown(had['project'] or 'a project')} may be meant for "
                              f'this folder: give the level too, `ccx autonomy set LEVEL --project "{name}" --auto-merge '
                              "on|off` (请把级别一起写上)")
         if had.get("problem") and not level:   # dropping it would loosen the level
             raise ValueError(f"nothing was set. {had['problem']}")
-        row = dict(rows[mine[0]]) if mine and isinstance(rows[mine[0]], dict) else {}
-        for n in mine:                         # one project has one entry
+        row = dict(rows[own[0]]) if own and isinstance(rows[own[0]], dict) else {}
+        for n in own + others:                 # one project has one entry
             del rows[n]
         if level or had.get("level"):
             row["level"] = _norm(level or had["level"])
-        if auto_merge is not None or row.get("auto_merge") and not had["auto_merge"]:
+        if auto_merge is not None or row.get("auto_merge") and (had.get("lowers") or not had["auto_merge"]):
             row["auto_merge"] = bool(auto_merge)
         if home:
             row["folder"] = home
-        key = name if e or not mine else mine[0]
+        key = name if e or not own else own[0]
         rows[home if key in rows else key] = row                           # the name may be on another folder's level
         atomic_json(store(p), data)
     return {"project": name, **{k: v for k, v in row.items() if k != "folder"}}

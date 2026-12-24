@@ -37,7 +37,7 @@ def cmd_autonomy(a) -> int:
         # the working tree it is merged into can set a lower level itself, also when the entry is another one's
         both = [autonomy.level_for(e, p, cfg),
                 *([autonomy.level_for(autonomy.in_folder(mine or e, repo), p, cfg)] if e and repo else [])]
-        info = {**min(both, key=lambda x: autonomy.LEVELS.index(x["level"])),
+        info = {**min(both, key=lambda x: (autonomy.LEVELS.index(x["level"]), x["auto_merge"])),
                 "auto_merge": all(x["auto_merge"] for x in both)}
         out = automerge.merge(p, a.run_id, info, cfg, rules=projects.approval_rules(e) if e else None,
                              apply=a.apply)
