@@ -43,6 +43,14 @@ class Hooks(_Held):
         f.chmod(0o755)
         return f
 
+    def links(self):
+        try:
+            (self.top / "try").symlink_to("x")
+        except OSError:
+            return False
+        (self.top / "try").unlink()
+        return True
+
     @contextlib.contextmanager
     def seen(self, *names, at=None):
         """What happens inside is named and holds the repository; nothing named: it holds nothing."""
@@ -108,6 +116,111 @@ class TestWhatCounts(Hooks):
                 if os.name != "nt":
                     (tree / "nul").touch()
         self.assertIn(self.top.resolve() / "wt" / "nul", nul)
+
+    @pytest.mark.skipif(os.name != "nt", reason="only Windows has names that are devices everywhere")
+    def test_a_folder_that_has_the_name_of_a_device_is_a_folder(self):
+        folder = f"\\\\?\\{self.work.resolve()}\\nul"
+        os.mkdir(folder)
+        self.addCleanup(shutil.rmtree, folder, True)
+        with open(f"{folder}\\pre-commit", "w", encoding="utf-8", newline="") as f:
+            f.write("#!/bin/sh\n")
+        # its hooks, or that they cannot be read
+        self.assertNotEqual(gitconfig._hook_files(self.work.resolve() / "nul"), {})
+
+    def test_one_that_cannot_be_looked_at_counts_and_hides_no_other(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        for name, to in (("into-a-file", self.work / "a.py" / "x"), ("nowhere", self.top / "none"),
+                         ("round", self.hooks / "round"), ("too-long", self.top / ("x" * 300))):
+            with self.subTest(name):
+                with self.seen(f"hooks/{name}"):
+                    (self.hooks / name).symlink_to(to)
+                with self.seen("hooks/pre-commit"):
+                    self.hook(self.hooks, text=name)
+                with self.seen(f"hooks/{name}"):
+                    (self.hooks / name).unlink()
+                    (self.hooks / name).symlink_to(f"{to}2")
+                with self.seen():                                       # it was there before: no finding every time
+                    pass
+                (self.hooks / name).unlink()
+
+    def test_a_link_to_a_folder_is_no_hook(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        (self.top / "lib").mkdir()
+        with self.seen():
+            (self.hooks / "lib").symlink_to(self.top / "lib", target_is_directory=True)
+
+    def test_a_new_working_tree_with_the_link_to_what_is_not_installed_there(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        self.hook(self.work / "node_modules", "lint")
+        (self.work / ".githooks").mkdir()
+        (self.work / ".githooks" / "pre-commit").symlink_to(Path("..", "node_modules", "lint"))
+        (self.work / "node_modules" / "lib").mkdir()
+        (self.work / ".githooks" / "lib").symlink_to(Path("..", "node_modules", "lib"), target_is_directory=True)
+        for name, to, *found in (("one", "lint"), ("two", "other", "hooks/pre-commit")):
+            with self.subTest(name), self.seen(*found):
+                git(self.work, "worktree", "add", "-q", str(self.top / name))
+                (self.top / name / ".githooks").mkdir()
+                (self.top / name / ".githooks" / "pre-commit").symlink_to(Path("..", "node_modules", to))
+                (self.top / name / ".githooks" / "lib").symlink_to(Path("..", "node_modules", "lib"), target_is_directory=True)
+        with self.seen("hooks/pre-commit"):                             # known as broken: once it works, it counts
+            self.hook(self.top / "one" / "node_modules", "lint", "exit 1")
+
+    def test_a_hook_that_worked_and_leads_nowhere_now_is_taken_out(self):
+        """Also when another working tree had the same link, broken there all along."""
+        if not self.links():
+            self.skipTest("no right to make links")
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        wt = self.top / "wt"
+        git(self.work, "worktree", "add", "-q", str(wt))
+        for tree in (self.work, wt):                                    # first alone, then with the broken one of the other
+            (tree / ".githooks").mkdir()
+            (tree / ".githooks" / "pre-commit").symlink_to(Path("..", "node_modules", "lint"))
+            lint = self.hook(tree / "node_modules", "lint")
+            with self.subTest(tree.name):
+                with self.seen():                                       # installed again, just as it was
+                    lint.unlink()
+                    self.hook(tree / "node_modules", "lint")
+                with self.seen("hooks/pre-commit"):
+                    lint.unlink()
+
+    def test_two_that_cannot_be_looked_at_are_not_the_same_one(self):
+        git(self.work, "config", "core.hooksPath", ".githooks")
+        self.hook(self.work / ".githooks")
+        real = gitconfig._hook_files
+
+        def closed(folder):                                             # one can list what is there, no more
+            return {name: gitconfig.CLOSED for name in real(folder) or ()}
+        with mock.patch.object(gitconfig, "_hook_files", closed), self.seen("hooks/pre-commit"):
+            git(self.work, "worktree", "add", "-q", str(self.top / "wt"))
+            self.hook(self.top / "wt" / ".githooks", text="exit 1")
+
+    def test_the_path_for_a_folder_that_has_the_name_of_a_device(self):
+        for folder, path in (("P:\\", r"\\?\P:\nul"), (r"C:\a b\c", r"\\?\C:\a b\c\nul"),
+                             (r"\\pc\share\c", r"\\?\UNC\pc\share\c\nul"), (r"\\?\C:\c", r"\\?\C:\c\nul")):
+            self.assertEqual(gitconfig._as_written(folder, "nul"), path)
+
+    def test_a_hook_that_leads_nowhere_until_later_counts_then(self):
+        if not self.links():
+            self.skipTest("no right to make links")
+        (self.hooks / "pre-commit").symlink_to(self.top / "later")
+        with self.seen("hooks/pre-commit"):
+            self.hook(self.top, "later")
+
+    def test_a_hook_taken_out_while_it_is_looked_at_is_gone(self):
+        self.hook(self.hooks), self.hook(self.hooks, "pre-push")
+        real = os.scandir
+
+        class Gone:
+            def __init__(self, x):
+                self.name, self.path, self.stat, self.is_file = x.name, x.path, x.stat, x.is_file
+                if x.name == "pre-push":
+                    self.stat = mock.Mock(side_effect=FileNotFoundError)
+        with mock.patch.object(gitconfig.os, "scandir", lambda at: contextlib.nullcontext([Gone(x) for x in real(at)])):
+            self.assertEqual(list(gitconfig._hook_files(self.hooks)), ["pre-commit"])
 
     def test_a_name_that_is_not_plain_is_not_shown(self):
         with self.seen("hooks/…"):

@@ -19,6 +19,7 @@ said so (`holds.py`, `ccx held --kind git --ok`). ccx never puts the file back.
 from __future__ import annotations
 
 import hashlib
+import ntpath
 import os
 import re
 import stat
@@ -73,6 +74,7 @@ class Cut(KeyboardInterrupt):
 
 
 Hooks = dict[str, str]          # file name -> what identifies its content
+CLOSED = "cannot be looked at: "    # ... or this, and where it leads: a broken link, say. Git starts no such hook
 Dirs = tuple[Path, Path]        # (the git folder the worktrees share, this working tree's own one)
 
 
@@ -84,6 +86,7 @@ class State(dict):
     ids: Set[str] = frozenset()     # of `taken`: a run can rename the folder around it
     leads: dict[Path, Dirs | None] = {}     # the other working trees of that repository (holds.leads)
     hooks: dict[Path, Hooks | None] = {}    # hooks folder -> what is in it; None when it cannot be read
+    links: Set[tuple[Path, str, str]] = frozenset()     # (folder, name, what it is in `hooks` when broken): links there
     hooks_at: Path | None = None    # the folder git takes (core.hooksPath)
     hooks_of: dict[Path, Path] = {} # a folder core.hooksPath names, in any working tree -> the shared git folder there
     hooks_all: str = ""             # core.hooksPath for every repository: the person's own config, the system's
@@ -236,26 +239,55 @@ def _own_places(modules: dict[Path, bytes | None]) -> list[Path]:
 
 
 def _hook_files(folder: Path) -> Hooks | None:
-    """What git could start in a hooks folder: all but the samples it comes with, those a hook may call included."""
+    """What git could start in a hooks folder: all but the samples it comes with, those a hook may call included. One
+    that cannot be looked at (a link that leads nowhere, say) is known by where it leads, and hides no other."""
     out = {}
     try:
         with os.scandir(folder) as found:
-            for x in found:
-                if not x.name.endswith(".sample") and x.is_file():
-                    st = x.stat()
-                    # by size and date too when it is closed to ccx: that hides no other hook
-                    what = (_bytes(Path(x.path)) if st.st_size <= HOOK_BYTES else None) or (
-                        f"{st.st_size} {st.st_mtime_ns}".encode() if st.st_size else b"")
-                    # being executable counts: git passes over one that is not (Windows cannot say)
-                    out[x.name] = f"{bool(st.st_mode & 0o111)} {hashlib.sha256(what).hexdigest()}"
-    except (FileNotFoundError, NotADirectoryError):
-        return {}
-    except OSError:
+            entries = [x for x in found if not x.name.endswith(".sample")]
+    except OSError as e:
+        if os.name == "nt" and os.path.isdir(_as_written(os.path.abspath(folder.parent), folder.name)):
+            return None                                  # a folder that has the name of a device
         with suppress(OSError):                          # `nul`, for no hooks: Python 3.13 has another error for it
-            if not stat.S_ISDIR(os.stat(folder).st_mode):
-                return {}
-        return None
+            return None if stat.S_ISDIR(os.stat(folder).st_mode) else {}
+        return {} if isinstance(e, (FileNotFoundError, NotADirectoryError)) else None
+    for x in entries:
+        try:
+            if x.is_file():
+                st = x.stat()
+                # by size and date too when it is closed to ccx: that hides no other hook
+                what = (_bytes(Path(x.path)) if st.st_size <= HOOK_BYTES else None) or (
+                    f"{st.st_size} {st.st_mtime_ns}".encode() if st.st_size else b"")
+                # being executable counts: git passes over one that is not (Windows cannot say)
+                out[x.name] = f"{bool(st.st_mode & 0o111)} {hashlib.sha256(what).hexdigest()}"
+            elif x.is_symlink() and not x.is_dir():
+                out[x.name] = CLOSED + _led_to(x.path)
+        except FileNotFoundError:                        # taken out just now
+            continue
+        except OSError:
+            out[x.name] = CLOSED + _led_to(x.path)
     return out
+
+
+def _as_written(folder: str, name: str) -> str:
+    """For Windows: `name` in `folder` (a whole path) as a name like any other, also when it is that of a device."""
+    if not folder.startswith("\\\\?\\"):
+        folder = "\\\\?\\" + ("UNC" + folder[1:] if folder.startswith("\\\\") else folder)
+    return ntpath.join(folder, name)
+
+
+def _names(folder: Path) -> list[str]:
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
+def _led_to(path: str | Path) -> str:
+    try:
+        return os.readlink(path)
+    except (OSError, ValueError):
+        return ""
 
 
 def _hooks(all_of_them: list[Dirs], modules: list[Path], named: Iterable[Path]) -> dict[Path, Hooks | None]:
@@ -399,6 +431,7 @@ def state(cwd: Path) -> State | None:
     mine = Path(os.path.realpath(cwd), out.hooks_all) if out.hooks_all and not taken else None
     out.hooks = _hooks(all_of_them, subs, [*filter(None, (out.hooks_at, mine)), *out.hooks_of])
     _again(out.hooks, _hook_files)
+    out.links = {(f, name, CLOSED + to) for f in out.hooks for name in _names(f) if (to := _led_to(f / name))}
     return out
 
 
@@ -539,9 +572,11 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                 look_at.append((folder, place))
             continue
         for name in sorted({*old, *new}):
-            # the very same one was in another of them before this run: it is installed in this one, too
-            if old.get(name) != new.get(name) and not (left and name not in new) and not (common and name in new and any(
-                    (before.hooks.get(f) or {}).get(name) == new[name]
+            # the very same one was in another of them before this run: it is installed in this one, too. So is a link to
+            # what is not in this one (yet), node_modules say. But one that worked here and does not any more is gone
+            if old.get(name) != new.get(name) and not (left and name not in new) and not (common and name in new and (
+                    name not in old and new[name] != CLOSED or not new[name].startswith(CLOSED)) and any(
+                    (before.hooks.get(f) or {}).get(name) == new[name] or (f, name, new[name]) in before.links
                     for f, c in before.hooks_of.items() if c == common)):
                 risky.add(f"hooks/{name if PLAIN.fullmatch(name) else '…'}")
                 look_at.append((folder / name, place))
