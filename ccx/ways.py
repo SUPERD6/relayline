@@ -18,7 +18,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import gitconfig, jobcost, own_files
+from . import diskroom, gitconfig, jobcost, own_files
+from .plan import DayUsedUp
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -530,6 +531,10 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                 _save_record(p, build)
                 out.update(state="failed", error=f"the plan's builder has used up its cap, so what the planner found is not fixed: {e.used}",
                            next=f"ccx resume {build['run_id']} {' '.join(jobcost.raised(build)) or e.flag + ' N'} --brief-file FILE")
+                break
+            except (diskroom.DiskFull, DayUsedUp) as e:           # the same: no space, or no money left today
+                out.update(state="failed", error=f"what the planner found is not fixed: {e}",
+                           next=f"ccx resume {build['run_id']} --brief-file FILE")
                 break
             build = step("fix", fixed)
             build["review_of"], build["first_review"] = first["run_id"], first["review"]

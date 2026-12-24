@@ -209,6 +209,17 @@ class TestQueueDay(Day):
         self.q("run", "--from", "claude")
         self.assertEqual(self.item(two)["status"], "done")
 
+    def test_a_batch_still_gives_the_receipts_of_the_others(self):
+        self.total("0.0001")
+        self.add("one")
+        self.q("run", "--from", "claude", **HANG)                                         # the day's money is gone
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"brief": f"look at {to}.py", "mode": "read", "minutes": 5, "to": to, "review": "off"}
+                                              for to in ("codex", "deepseek", "codex")]}), encoding="utf-8")
+        rows = self.go("batch", str(plan), "--from", "claude")["results"]
+        self.assertEqual([x["ok"] for x in rows], [True, False, True], rows)
+        self.assertIn("run.paid_daily_usd = 0.0001", rows[1]["skipped"])
+
     def test_a_cap_for_every_piece_leaves_room_for_the_next(self):
         self.total("2")
         both = [self.add("one"), self.add("two")]
