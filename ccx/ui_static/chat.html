@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>relayline</title>
+  <link rel="stylesheet" href="/chat.css">
+  <script defer src="/chat.js"></script>
+</head>
+<body>
+  <header>
+    <span class="brand">relayline</span>
+    <span id="demo" class="tag" hidden></span>
+    <span id="offline" class="tag bad" role="status" hidden></span>
+    <span class="gap"></span>
+    <button id="lang" class="quiet"></button>
+    <button id="theme" class="quiet"></button>
+  </header>
+  <main id="main">
+    <section id="top">
+      <div id="agents"></div>
+      <h1 id="hello"></h1>
+      <form id="box">
+        <label id="sayLabel" for="say" class="unseen"></label>
+        <textarea id="say" rows="2" maxlength="8000"></textarea>
+        <div class="row">
+          <label><span id="inWord"></span> <select id="project"></select></label>
+          <button type="button" id="who" aria-expanded="false" aria-controls="pick"></button>
+          <button id="send" class="primary"></button>
+        </div>
+        <div id="pick" hidden></div>
+      </form>
+      <div id="reply" aria-live="polite"></div>
+    </section>
+    <section id="jobs"></section>
+    <section id="job" tabindex="-1" hidden></section>
+  </main>
+  <div id="toast" role="status" hidden></div>
+  <noscript>Enable JavaScript to use this page. 请启用 JavaScript。</noscript>
+</body>
+</html>

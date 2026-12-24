@@ -241,6 +241,9 @@ views = [
 # command line, web page, MCP, hooks and set-up; no earlier layer should import these
 shells = [
     "__main__",
+    "chatdesk",
+    "chatdesk_hear",
+    "chatdesk_sample",
     "cli",
     "commands",
     "commands.ability",

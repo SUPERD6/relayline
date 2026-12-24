@@ -2344,13 +2344,14 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, parse=None):
+                 *, workbench: bool = False, chat=None, parse=None):
         self.p, self.project, self.days = p, project, days
         self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
         # boards (observe_runs).
         self.workbench = workbench
+        self.chat = chat          # `ccx ui --chat` (experimental): a chatdesk.Page, which then answers everything but the heartbeat
         if workbench:
             from .workbench import Desk
             from .workbench_actions import Clerk
@@ -2380,7 +2381,7 @@ class UI:
         self.demo = is_demo(p)                    # U6: a `ccx demo` hub: commands that start an agent are not run
         if self.demo:
             seed_run_visibility(p)
-        self.run_seen = {} if workbench else {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
+        self.run_seen = {} if workbench or chat else {f.parent.name: "finished" for f in p.runs.glob("*/run.json")
                                               if (self.reader.json_file(f) or {}).get("state") != "running"}
         ui = self
 
@@ -2419,6 +2420,8 @@ class UI:
                 if not self._host_ok():
                     return self._deny("host")
                 path = urlsplit(self.path).path
+                if ui.chat:
+                    return self._chat_page(path)
                 if ui.workbench:
                     name = {"/": "workbench.html", "/workbench": "workbench.html"}.get(path, path.lstrip("/"))
                     if name in WORKBENCH_TYPES:
@@ -2562,6 +2565,8 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
+                if ui.chat:
+                    return self._chat_page(urlsplit(self.path).path, write=True)
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
                     if urlsplit(self.path).path == "/api/workbench/seen":
                         return self._seen()
@@ -2579,6 +2584,35 @@ class UI:
                 if urlsplit(self.path).path in ("/api/chat/prepare", "/api/chat/run"):
                     return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], chat=True)
                 return self._send(404, b'{"error":"not found"}')
+
+            def _chat_page(self, path: str, write: bool = False):
+                """`ccx ui --chat`: its files, its reads and its few writes, behind the same checks as the other pages."""
+                from .chatdesk import FILES, Bad
+                name = "chat.html" if path == "/" else path.lstrip("/")
+                if not write and name in FILES:
+                    return self._send(200, _static(name), FILES[name])
+                if not self._token_ok():
+                    return self._deny("token")
+                try:
+                    if not write:
+                        out = ui.chat.get(path)
+                    elif not self._same_origin():
+                        return self._deny("origin")
+                    elif not self.headers.get("Content-Type", "").startswith("application/json"):
+                        return self._send(415, b'{"error":"json only"}')
+                    else:
+                        out = ui.chat.post(path, self._body(SAY_BODY_MAX))
+                    code = 200
+                except Bad as e:
+                    code, out = e.status, {"error": e.code}
+                except LookupError:
+                    code, out = 404, {"error": "not_found"}
+                except (ValueError, TypeError):
+                    code, out = 400, {"error": "bad_request"}
+                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+                    _log_failure(path)
+                    code, out = 500, {"error": "server"}
+                return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
 
             def _drain(self):
                 """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
@@ -3469,7 +3503,7 @@ class UI:
         while not self._done.wait(1.0):
             with self.lock:
                 self._drop_expired(time.time())
-            if not self.workbench and time.time() - observed >= 5:
+            if not self.workbench and not self.chat and time.time() - observed >= 5:
                 try:
                     self.observe_runs()
                 except (OSError, ValueError):          # run.json may be replaced while a process finishes
