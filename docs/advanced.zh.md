@@ -1,6 +1,6 @@
 # 高级：所有命令和开关集中一页
 
-[English](advanced.md) · 中文 · 回到 [README](../README.zh.md)
+[English](advanced.md) · 中文 · 回到 [README](../README.zh.md) · 只看日常用的：[settings](settings.zh.md)
 
 README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx show`、`ccx verify`。其余都在这一页。**一个都没删**：
 下面每个命令、选项和配置项都照常能用，只是不放在默认路径里。本页内容以 `python ccx.py -h`、各命令的 `-h` 和
@@ -138,13 +138,13 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 分组 | 选项 | 标签 |
 |---|---|---|
-| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这三个实验性（只有假 CLI） |
+| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--after 编号`（同一件活的下一段，换一家或换读写方式）、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这四个实验性（只有假 CLI） |
 | 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
-| 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback`（只拦转别家，这次运行以后每次 `ccx resume` 也算，不拦换型号；`ask --no-fallback` 两样都拦） | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；`--role` 实验性（角色：只有假 CLI）；`--provider` 用于 Kimi、GLM、Qwen、OpenRouter 时实验性（已适配，没真跑过；只有 DeepSeek 真跑过）；额度用完时默认切换到另一个智能体（`--no-fallback` 可关，该选项本身仍是普通功能）实验性（只有假 CLI，没见过真实额度用完）；其余普通功能 |
+| 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback`（只拦转别家，这次运行以后每次 `ccx resume` 也算，不拦换型号；`ask --no-fallback` 两样都拦） | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；`--role` 实验性（角色：只有假 CLI）；`--provider` 用于 Kimi、GLM、Qwen、OpenRouter 时实验性（已适配，没真跑过；只有 DeepSeek 真跑过）；额度用完时默认切换到另一个智能体（`--no-fallback` 可关，该选项本身仍是普通功能）实验性（真的额度用完时换过一次，Antigravity 换到 Claude，当时还没写任何文件；其余只有假 CLI）；其余普通功能 |
 | 路由评分表 | `--files`、`--independent-parts`、`--coupling`、`--clarity`、`--risk`、`--novelty`、`--b`、`--minutes`、`--kind` | 普通功能 |
-| 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--max-tokens 数量`（同上，按 token 算）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能；`--budget`、`--allow-subagents`、`--subagents`（它自己的子智能体上限）实验性（没实际跑过，F11 没触发）；`--max-tokens` 实验性（只用假 CLI 测过） |
+| 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整件活，接着做的也算）、`--max-tokens 数量`（同上，按 token 算）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能；`--budget`、`--allow-subagents`、`--subagents`（它自己的子智能体上限）实验性（没实际跑过，F11 没触发）；`--max-tokens` 实验性（只用假 CLI 测过） |
 | 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 实测，按设计是最好情形（任务专门要用到主会话上下文；一次 A/B，42 对；[共享上下文 A/B](research/2026-10-25-shared-context-ab.md)，见[实测](measured.zh.md)）；`--user-words-file` 实验性 |
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份；和 `--carry-on` 一起用时，那段对话已经有运行接过也再接一次）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
@@ -237,7 +237,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `handoff.auto_wake`（`false`） | `ccx handoff` 投递时写入目标端下一轮定向唤醒提示（默认关闭；拒绝广播 `--to any`、自唤醒与回执循环；#1499） | 实验性（仅自动化测试，真实两端会话实测待补） |
-| `tidy.auto`（`false`）、`tidy.keep_handoffs`（50）、`tidy.keep_days`（30）、`tidy.max_output_mb`（500） | 打开 AI 开工后，后台一天一次，把旧交接、旧报告和打印的东西收进能取回的压缩包（[收拾旧文件](tidy.zh.md)）；环境变量 `CCX_NO_START_ARCHIVE=1` 也会停掉它 | 实验性（只跑过测试，没在真实电脑上跑） |
+| `tidy.auto`（`false`） | 打开 AI 开工后，后台一天一次，把旧交接、旧报告和打印的东西收进能取回的压缩包（[收拾旧文件](tidy.zh.md)）；环境变量 `CCX_NO_START_ARCHIVE=1` 也会停掉它 | 实验性（只跑过测试，没在真实电脑上跑） |
 | `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果 | 普通功能 |
 | `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 | `hooks.antigravity_start`（`false`） | `ccx sync` 往 Antigravity 的 `~/.gemini/config/hooks.json` 里加 ccx 自己的开工钩子组，新开的 Antigravity 对话会被告知哪里的活停在半路（设回 `false` 再同步或 `ccx uninstall` 就拿掉；#610） | 实验性（没在真的 Antigravity 上跑过） |
@@ -260,7 +260,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 键（默认） | 作用 | 标签 |
 |---|---|---|
-| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅，独立审查也一样：额度紧的（超过 `avoid_above`，或照这速度撑不到重置）排到别家后面，`[review] by` 写明的除外，`quota.routing` 设为 `off` 时也不排；额度用完或没登录的排最后；回执的 `review.passed_over` 写明是谁、为什么（`review.tests_model` 点名的照点名的审）；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（额度排序与重分配：只有假 CLI 和重放样本，没证明过真实重分配） |
+| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅，独立审查也一样：额度紧的（超过 `avoid_above`，或照这速度撑不到重置）排到别家后面，`[review] by` 写明的除外，`quota.routing` 设为 `off` 时也不排；额度用完或没登录的排最后；回执的 `review.passed_over` 写明是谁、为什么（`review.tests_model` 点名的照点名的审）；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（真的换过一次，2026-12-23：Antigravity 的活换给 Claude，当时还没写任何文件；额度排序和其他情况只有假 CLI 和重放样本） |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
 | `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |

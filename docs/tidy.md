@@ -32,7 +32,7 @@ brings it back.
 at most once a day per project; the start does not wait for it. It is more careful than the command, since nobody looks at the list
 first: files that are in git stay, the newest handoff between each two tools stays, handoffs go only when 20 or more can,
 and worktrees are not touched (nor does a session that starts in a worktree with its own `.ccx/context.md` set it off). `ccx project prune` shows under `auto` whether it is on and what it last did. The limits are
-`tidy.keep_handoffs`, `tidy.keep_days` and `tidy.max_output_mb`.
+those of the command (50 handoffs, 30 days, 500 MB of printed output).
 
 **A project that is over**
 

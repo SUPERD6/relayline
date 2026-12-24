@@ -277,9 +277,9 @@ def test_workbench_health_endpoint_reports_readonly_guardrails_receipts_and_corr
 
         # Out-of-repo / unsafe symlink path degrades to error="unsafe_path".
         from ccx import gitpaths
-        orig_stays = gitpaths._path_stays_inside
+        orig_stays = gitpaths.path_stays_inside
         monkeypatch.setattr(
-            gitpaths, "_path_stays_inside",
+            gitpaths, "path_stays_inside",
             lambda candidate, base: False if candidate.name == "handoff.receipts.json" else orig_stays(candidate, base),
         )
         code_unsafe, health_unsafe = _get_json(srv, f"/api/workbench/health/{proj_key}")

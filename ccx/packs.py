@@ -108,7 +108,7 @@ def pack(root: Path, names: list[str], dest: Path, *, about: dict | None = None)
             with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED) as z:
                 for name in names:
                     src = root / name
-                    if not packable(name) or not gitpaths._path_stays_inside(src, root) or not src.is_file():
+                    if not packable(name) or not gitpaths.path_stays_inside(src, root) or not src.is_file():
                         raise ValueError(f"not a plain file under {root}: {name!r}")
                     with src.open("rb") as f, z.open(_entry(name), "w", force_zip64=True) as out:
                         st = os.fstat(f.fileno())
@@ -213,7 +213,7 @@ def check(path: Path) -> dict:
 
 
 def _same(path: Path, row: dict) -> bool:
-    if gitpaths._is_link_or_reparse(path) or not path.is_file() or path.stat().st_size != row["size"]:
+    if gitpaths.is_link_or_reparse(path) or not path.is_file() or path.stat().st_size != row["size"]:
         return False
     with path.open("rb") as f:
         return _copy(f, limit=row["size"]) == (row["size"], row["sha256"])
@@ -231,7 +231,7 @@ def drop_packed(root: Path, path: Path, only: Callable[[str], bool] | None = Non
                 why = "gone"
             elif only is not None and not only(r["name"]):
                 why = "changed"
-            elif not gitpaths._path_stays_inside(f, root) or not _same(f, r):
+            elif not gitpaths.path_stays_inside(f, root) or not _same(f, r):
                 why = "changed"
             else:
                 f.unlink()
@@ -257,7 +257,7 @@ def restore(path: Path, root: Path, names: list[str] | None = None, *, keep_time
         for r in rows:
             name, f = r["name"], root / PurePosixPath(r["name"])
             try:
-                if not gitpaths._path_stays_inside(f, root):
+                if not gitpaths.path_stays_inside(f, root):
                     out["kept"].append({"name": name, "why": "unsafe"})
                 elif _write_back(z, r, f, keep_times):
                     out["restored"].append(name)
@@ -299,7 +299,7 @@ def sweep(folder: Path, older_s: float = 86400.0) -> int:
         return 0
     for f in entries:
         try:
-            if _TMP.fullmatch(f.name) and not gitpaths._is_link_or_reparse(f) and f.is_file() \
+            if _TMP.fullmatch(f.name) and not gitpaths.is_link_or_reparse(f) and f.is_file() \
                     and time.time() - f.stat().st_mtime > older_s:
                 f.unlink()
                 n += 1

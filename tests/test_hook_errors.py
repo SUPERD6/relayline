@@ -175,7 +175,7 @@ class TestWhatIsRecorded(Hooks):
         for step, target, name, kind in (
                 ("memory suggestions", memsuggest, "ranked", "RuntimeError"),
                 ("work queue", queue, "unfinished_line", "RuntimeError"),
-                ("waiting items", needsyou, "waiting", "RuntimeError"),
+                ("waiting items", needsyou, "waiting_runs", "RuntimeError"),
                 ("project catalog", projects, "load", "RuntimeError"),
                 ("unfinished tasks", cmd_memory, "data_dir", "SystemExit"),
                 ("implicit verdicts", delegate, "soft_verdicts", "RuntimeError"),

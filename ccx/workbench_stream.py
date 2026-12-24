@@ -177,7 +177,7 @@ def _read_parts(parts: list[tuple[Path, object]], *, after: int, limit: int, is_
 def _stream_parts(p: Paths, run_dir: Path, is_running: bool) -> tuple[str, list[tuple[Path, object]]]:
     """Which files the stream of a run is made of, and what to call them."""
     def inside(path: Path) -> bool:
-        return gitpaths._path_stays_inside(path, p.runs) and path.is_file()
+        return gitpaths.path_stays_inside(path, p.runs) and path.is_file()
 
     bg = [(f, None) for f in (run_dir / "bg.log",) if inside(f)]
     # What each attempt's sub-agent printed, written as it comes (delegate.py). An earlier attempt no longer changes.
@@ -201,12 +201,12 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
     limit_n = max(1, min(MAX_LIMIT, int(limit)))
 
     run_dir = p.runs / run_id
-    if not p.runs.is_dir() or not gitpaths._path_stays_inside(run_dir, p.runs) or not run_dir.is_dir():
+    if not p.runs.is_dir() or not gitpaths.path_stays_inside(run_dir, p.runs) or not run_dir.is_dir():
         raise FileNotFoundError("not found")
 
     rec: dict = {}
     rf = run_dir / "run.json"
-    if gitpaths._path_stays_inside(rf, p.runs) and rf.is_file():
+    if gitpaths.path_stays_inside(rf, p.runs) and rf.is_file():
         try:
             loaded = ledger.read_record(rf)
             if isinstance(loaded, dict):
@@ -282,7 +282,7 @@ def _read_receipts_summary(root: Path) -> dict:
     """Read-only summary of `.ccx/handoff.receipts.json` (gracefully empty/unreadable without raising)."""
     counts = {"delivered": 0, "read": 0, "accepted": 0, "blocked": 0}
     store = root / ".ccx" / "handoff.receipts.json"
-    if not gitpaths._path_stays_inside(store, root):
+    if not gitpaths.path_stays_inside(store, root):
         return {"present": False, "error": "unsafe_path", "counts": counts, "recent": []}
     if not store.is_file():
         return {"present": False, "counts": counts, "recent": []}
