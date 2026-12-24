@@ -1169,7 +1169,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         roots.setdefault(root_of(r), {})
     catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and wq.journal(root).exists():
+        if root not in roots and wq.journal(root, p).exists():
             roots[root] = {}
     tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
 
@@ -1184,7 +1184,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
     for root in roots:
-        q = wq.from_events(root, rd.records(wq.journal(root), wq.read_event))
+        q = wq.from_events(root, rd.records(wq.journal(root, p), wq.read_event))
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -1346,7 +1346,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         except Exception:  # noqa: BLE001 — the page still shows the rest
             continue
     from . import holds, memsuggest, waiting as asked
-    asks, unread = asked.asks(p, proj, scratch)               # jobs, stops and questions that are no run or piece
+    asks, unread = asked.asks(p, proj, scratch, rd.shut & rd.skipped.keys())               # jobs, stops and questions that are no run or piece
     at_run = {pc.get("run_id") for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
               if str((pc.get("act") or {}).get("what")).startswith("a_git_held") and not pc.get("test")}
     asks = [{"project": holds.plain(top_of(root).name) if (root := x.pop("root")) else "", **x}

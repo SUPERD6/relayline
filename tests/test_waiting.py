@@ -10,11 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from ccx import handoff_store, holds, needsyou, now, now_hook, putoff, ui, viewreader, waitcount, waiting, workbench
+from ccx import handoff_store, holds, needsyou, now, now_hook, onlyperson, putoff, ui, viewreader, waitcount, waiting, workbench
 from ccx.config import paths
 
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
-NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_unwritten", "issue"}
+NEEDS = {"job_level", "job_rules", "job_held", "job_again", "job_other", "held", "held_unwritten", "issue",
+         "queue_lines", "queue_moved", "queue_other", *(f"big_{x}" for x in (*onlyperson.WORDS, "other"))}
 
 
 @pytest.fixture
@@ -356,7 +357,7 @@ def test_reading_starts_no_program_and_writes_nothing(repo, state, monkeypatch):
 def test_every_case_has_its_words_on_both_pages_in_both_languages():
     strings = json.loads((STATIC / "strings.json").read_text(encoding="utf-8"))
     for lang in ("zh", "en"):
-        assert {f"ask_{n}" for n in NEEDS} | {f"ask_t_{k}" for k in ("job", "held", "issue")} <= set(strings[lang])
+        assert {f"ask_{n}" for n in NEEDS} | {f"ask_t_{k}" for k in ("job", "big", "held", "issue", "queue")} <= set(strings[lang])
     script = (STATIC / "workbench.js").read_text(encoding="utf-8")
     assert all(f"{n}:t(" in script for n in NEEDS - {"job_other", "held_unwritten"})     # those two in ccx's own words
 
@@ -379,6 +380,8 @@ def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang
     put_off(state, repo, title="<b>Add</b> a parser")
     hold(repo)
     issue()
+    onlyperson._keep(paths(), {"id": "0123456789ab", "what": "cap", "line": "ccx q budget 50", "said": "ccx q budget 50",
+                               "folder": str(repo), "at": time.time()}, "")
     other = tmp_path / "other"                                   # a stop that a run in the list tells already
     subprocess.run(["git", "init", "-q", str(other)], check=True)
     put_run(paths().hub, "r9", other, ok=False, kind="env", git_held=["core.pager"])
@@ -395,15 +398,16 @@ def test_both_pages_draw_and_count_them(repo, state, tmp_path, monkeypatch, lang
             if not page:
                 browser.wait_for("!!document.querySelector('a[href=\"#/all\"]')")
                 browser.evaluate("location.hash = '#/all'")
-            browser.wait_for(f"document.querySelectorAll('{row}').length === 3")
+            browser.wait_for(f"document.querySelectorAll('{row}').length === 4")
             text = browser.evaluate(f"[...document.querySelectorAll('{row}')].map(x => x.innerText).join('\\n')")
             assert "<b>Add</b> a parser" in text and 'ccx autonomy set L2 --project "example"' in text
             assert "--kind git --ok" in text and "Which format?" in text and words["ask_job_level"] in text
+            assert all(words[k] in text for k in ("ask_t_big", "ask_big_cap", "ask_leave")) and "ccx q budget 50" in text
             count = "#filters button:nth-child(2) strong" if page else "#nav .badge"
-            assert browser.evaluate(f"document.querySelector('{count}').textContent") == "4"
+            assert browser.evaluate(f"document.querySelector('{count}').textContent") == "5"
             if page:                                             # the project list says that something waits there
                 sides = browser.evaluate("[...document.querySelectorAll('.projectInfo')].map(x => x.innerText).join('|')")
-                assert ("2 待处理" if lang == "zh" else "2 waiting") in sides, sides
+                assert ("3 待处理" if lang == "zh" else "3 waiting") in sides, sides
         finally:
             browser.close()
             srv.stop()

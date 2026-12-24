@@ -5,8 +5,8 @@ from pathlib import Path
 
 from .. import ledger, walk
 from ..config import paths
+from ..lead import a_person
 from .common import _out
-from .held import a_person
 
 
 EXAMPLE = '--start "npm run dev -- --port {port}" --url "http://localhost:{port}/"'

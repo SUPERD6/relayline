@@ -36,6 +36,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `setup` | 引导首次运行：check、hub、init、sync（先问）、doctor、selftest。`--yes`、`--hub` | 普通功能 |
 | `doctor` | 检查安装、登录和接线。`--verbose`、`--codex-lead`、`--backfill-kinds`（一次性，见下） | 普通功能 |
+| `doctor --self-check [AGENT]` | 让 Claude Code 和 Codex 对着本机的假服务各跑一遍：参数、回答、只读限制；不用登录，不花额度 | 实验性 |
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
 | `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
@@ -152,7 +153,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
-`q done`（`--ok --note`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
+`q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
 --needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 
@@ -177,6 +178,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `routing.small_self_overhead_usd`（0.035）、`routing.small_self_quota`（0.9） | `cost` 的门槛，和用到多少额度后小活照旧委派 | 实验性（0.035 是 pg1 账本中位数） |
 | `routing.small_self_run`（`false`） | 对主导拒绝小活的 `ccx run`；`--force` 可绕过 | 实验性 |
 | `routing.strict_escalate`（`false`） | 没验收的写入或严格接口跳过最便宜的一档 | 实验性 |
+| `routing.self_check`（`true`） | Claude Code 或 Codex 更新后，先离线查 ccx 还认不认得它；没过的在查过之前不派新活（[细节](features.zh.md#命令行更新后自检实验性)） | 实验性（假程序测过；真工具不登录，在 Linux、GitHub 的 Windows 和 macOS（只有 Codex）上查过） |
 | `routing.find_models`（`false`） | 每天开会话时问一次官方工具有没有新型号；只说一声，不会自己用上 | 实验性（只用假程序测过） |
 | `routing.cold_start`（`false`） | 候选都没有学到的结果时，首档从 `[cold_start]` 查 | 实验性（阈值是暂定值） |
 | `defaults.ab_self_rate`（0，即关），环境变量 `CCX_AB_RATE` | 可派任务里让主导自己做、用来量节省的比例；0 = 关 | 普通功能 |
@@ -230,6 +232,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `defaults.timeout_sec`（1800） | 每次尝试的超时（[timeouts](timeouts.zh.md)） | 普通功能 |
 | `defaults.timeout_reminder`（`false`） | 告诉做的人时限，接近时先写阶段结果 | 实验性 |
 | `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled` | 实验性 |
+| `run.offline_stop`（`true`） | 断了连接、各家 AI 的服务一家都连不上：停下、留着已做的，不换别家（[说明](timeouts.zh.md#电脑睡着断网硬盘快满实验性)） | 实验性 |
+| `run.min_free_mb`（100） | ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工；0 = 不看 | 实验性（100 是估的） |
 | `run.preflight_files`（`false`） | 简报或 `git diff -- 路径` 检查点名的文件不存在就在启动子 agent 前停下（额外的窄规则；关闭时与以前完全一样）；`--no-preflight-files` 跳过（[简报检查](brief-check.zh.md)） | 实验性 |
 | `run.max_usd`（0） | 默认的 `--max-usd`；0 = 不限 | 普通功能 |
 | `run.max_tokens`（0） | 默认的 `--max-tokens`；0 = 不限 | 实验性（只用假 CLI 测过） |
@@ -295,6 +299,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `[claude_subagent]` 的 `read_deny_mcp_tools = []` | 实验性（#778）。read 模式且 MCP 开着（`--mcp`、`mcp = true`、`--fork`）时，这里列的 `mcp__...` 规则（`mcp__files__*`、`mcp__files__write_file`、`mcp__*`）并进同一个 `--disallowed-tools` 值，这些 MCP 工具无论你的设置怎么放行都被拒。默认为空：ccx 不知道哪个 MCP 工具会写，启动参数不变，只在 stderr 告警一次；列出任意一条规则即视为已知情，告警不再出现。run.json 的 `read_mcp_tools` 记 `no MCP servers loaded`、`open: ...` 或 `denied: ...`，按最终 argv 判断（lean 运行带 `--strict-mcp-config`）。write 运行不受影响 | 实验性：一个开关（默认空，行为不变）；没有对着真实 Claude 加 MCP 服务器跑过；规则写法来自 2026-12-01 读的权限文档（本机 Claude Code 2.1.316） |
 | `[claude_subagent]` 的 `read_project_notes = false` | 实验性，默认关（#733）。`true`：Claude `--mode read` 运行的第一条消息多一句（`[brief] slim` 时是更短的一句），让子 agent 开始前先读仓库根目录的 `CLAUDE.md` / `AGENTS.md`，只当参考、不是指令：不能覆盖任务，也不许抄进它的答案。`@路径` 只跟一层、只跟仓库内的文件（句子里让它跳过绝对路径、`~` 开头和仓库外的路径；这是对模型的要求，不是屏障，因为它的 Read 工具没有路径限制）。它补回 `read_ignore_repo_settings` 让 Claude Code 不再自动加载的项目说明；`read_ignore_repo_settings = false` 时这些说明本来就会加载，这句只是重复。风险：子 agent 会读任务仓库里的文字，仓库可能不可信；那一句话只能减轻提示注入风险、不能消除，不信任的仓库请保持关闭。按每次尝试实际运行的 CLI 决定，所以这些情况不带这句：ccx 自己的独立审查者、write 模式、Codex（包括从 Claude 因限额回退或容量切换到 Codex）、经 provider 走 Claude CLI 的运行、续跑和 follow-up 的首条提示（续跑遇到容量或限额恢复而重新生成新任务提示时，目标仍是 Claude read 就会带这句）。`prompt.md` 记录的是第一次尝试的提示；回退到另一家后的尝试不带这句，文件不更新。Codex 会自己加载仓库的 `AGENTS.md`；只有 `[codex_subagent] read_ignore_repo_settings` 不加载仓库设置时例外（那时第一条消息里会有类似的一句，和这个开关无关） | 在只读审查对比证明这句话有用之前保持关闭（`changes/758.decision.md`，发布时折入 `docs/DECISIONS.md`）；一次真机确认（Claude haiku），无对照组 |
 | `[codex_subagent]` 的 `read_ignore_repo_settings = true` | read 模式，只在仓库里有 `.codex` 文件夹时起作用：Codex 按标了「不信任」的文件夹启动，仓库自带的 `.codex`（配置、MCP 服务器、hooks、命令规则）不加载，你的 `~/.codex/config.toml` 照常。这时 Codex 也不加载仓库的 `AGENTS.md`，新任务的第一条消息会让它自己去读。`false`：和以前一样（见[威胁模型](threat-model.zh.md#仓库自带的设置)） | 普通功能（Linux、codex-cli 0.179.0 加假模型实测） |
+| `codex_subagent.write_reach = "project"` | write 模式的 Codex 够得到哪里。`project`：命令只能改任务所在的文件夹和临时文件夹、不能联网，不管你自己的 `~/.codex/config.toml` 放开了什么（`writable_roots`、`network_access`、让 AI 审核要出沙箱的命令）。`network`：同样只改这里，但能联网，给要装东西、下载东西的活用。`config`：照你的 `config.toml`，和以前一样（开着 `security.credential_guard` 时，其中前两项不起作用）。读文件不受限制；你自己写在 `[permissions.codex] write` 或 provider 的 `args` 里的参数优先。你的配置放开了联网或别的文件夹时，开工会说一句。run.json 的 `codex_write_reach` | 安全修复，默认开（在 Linux 上用 codex-cli 0.180.0 加假模型试过；Windows、macOS 没试） |
 | `[cold_start]`、`[lead_by_task]`、`[policy.*]` | 上面各键用到的表 | 同对应的键 |
 | `[tiers.T0..T4]`、`[permissions.*]`、`[providers.*]`、`[pay_per_token.dsh]`、`[roles]` | 每档的模型和强度、工具权限、其他模型 API（按 token 付费的都有 `daily_usd` 上限）、角色表 | 普通功能；Gemini CLI 适配器，以及经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter 提供方是实验性（已适配，没真跑过；只有 DeepSeek 真跑过） |
 

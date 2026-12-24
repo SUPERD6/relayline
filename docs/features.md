@@ -185,8 +185,8 @@ provides the same data for UI work; this change adds no page or frontend control
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
 asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
-looked (`ccx held`); and questions put on a GitHub issue (`ccx intake`; shown in every project). The last three are one
-list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
+looked (`ccx held`); questions put on a GitHub issue (`ccx intake`; shown in every project); and what ccx did not write in the
+work queue (`ccx q confirm`). The last four are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -317,7 +317,7 @@ judged. Every page below stays where it was: the overview with every to-do and b
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
 `ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
-jobs, stops and issues that belong to no run, each with what to do or type, since the page cannot answer those),
+jobs, stops, issues and queue entries that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
 hint and `ccx doctor` instead of "Try again"; an empty hub says what to run first). It is also the manager's board: every project in the `ccx projects`
@@ -936,7 +936,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
-| work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
+| work queue | `<project>/.ccx/queue/`; what counts is ccx's own copy in `<hub>/ccx/queues/` ([threat model](threat-model.md)) | `ccx q tree`; open work is shown at session start |
 
 **Which memory for what.** A standing rule the user states ("always commit each change") belongs in the user's
 shared instructions file, added only once the user agrees. A fact about a project goes into `ccx mem add --project`
@@ -1473,7 +1473,7 @@ same-vendor, different-model fallback. Its `why` says `reviewer vendor claude: n
 (with the corresponding vendor). A role's model from the old vendor (e.g. `other:haiku:auto` falling back to Codex)
 is replaced by a model from the fallback vendor's tier table, with the actual model and tier explained in `why`.
 Explicit CLI/model choices remain explicit.
-Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`) and `why`, without
+Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`, `broken`) and `why`, without
 cache timestamps, file paths or probe metadata. Existing quota fields and decisions retain main's live
 projections and expiry checks; unchanged evidence does not imply identical quota values at different times.
 Readiness checks only file existence: `CODEX_HOME/auth.json`, `CLAUDE_CONFIG_DIR/.credentials.json`,
@@ -1893,6 +1893,41 @@ not delegations: they create no run directory or ledger row, and do not enter le
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
 
+### Self-check after an update (experimental)
+
+An update of Claude Code or Codex can drop an option ccx uses, print its answers in another form, or change what
+read-only means. `ccx doctor --self-check` finds that out before real work does: it runs each of the two twice (once
+allowed to write, once read-only), started by `ccx run` with your permission settings, but with a folder and a home of
+their own, a made-up key and a pretend service on this computer. No login is read and no quota is used; the service is
+also set as the proxy, and refuses whatever the tool tries to reach through it. About 2 to 3 seconds per tool on
+Linux, 7 to 15 on Windows. Looked at with the real Claude Code 2.1.358, Codex 0.164.0 and 0.180.0, none of them logged
+in, on Linux, on GitHub's Windows machines and, Codex only, on its macOS ones; not on a person's own Windows machine.
+
+- It happens by itself (`routing.self_check`, on as shipped; `ccx config set routing.self_check off`): at session start
+  and at `ccx run`, ccx looks at the program files (nobody waits) and, when one changed or was last looked at a day ago,
+  checks it in the background (a day later, the same version that passed is only asked for its version;
+  the whole check runs again when its version could not be read, now or last time, or its read-only limit could have been looked
+  at and was not). `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
+- A tool that clearly failed, twice in a row (a file written in read-only work counts at once), gets no new work: `--to auto`, a takeover and the choice of a reviewer go to
+  the others, and the receipt, `ccx agents --now` and the next session start say why. One you name (`--to codex`) still
+  runs, with a warning; only when its read-only limit did not hold is read-only work refused, named or not. When all
+  that could take the work failed, it is handed out as before. (With `routing.require_ready` off, only that refusal stays.)
+- That refusal does not depend on the switch: a check you ran by hand counts too. It holds for a resume, a takeover, a later
+  step of the same run, a question, a discussion and a named reviewer as well. When nothing starts, the error says it; when
+  a run went on without that tool, the receipt does, in `not_read_only` or, when nobody took over, `quota_no_switch`.
+- It ends by itself: another version of the program counts as not checked, and a failed one is looked at again each day or
+  with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason, a
+  full disk or another problem of this computer, or a pretend service the tool does not understand is "not checked" and
+  changes nothing: it does not clear what an earlier check of the same version
+  found, and only a check that saw the read-only limit hold clears that it did not.
+- An option the tool calls deprecated is noted in `ccx doctor`; the work goes on.
+- It looks at one way of starting each tool: the model of your highest tier, without MCP servers and sub-agents. What
+  changed only elsewhere (the lean start of Codex's lowest tier, say) it does not see.
+- Not checked: Gemini CLI, Antigravity and dsh (no pretend service), Claude Code on macOS (it may look into the keychain),
+  and on Windows Codex's read-only limit (setting up its sandbox may ask for an administrator). It cannot see whether the
+  real service, your login or your quota works.
+- What it found is kept in `<hub>/ccx/cli-check.json`.
+
 ### Which AI can take work now (`ccx agents --now`)
 
 One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
@@ -2002,7 +2037,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 ## Safety
 
 - Sub-agents **may edit files** by default:
-  - Codex: `workspace-write` sandbox.
+  - Codex: `workspace-write` sandbox, for the task's folder (and the temporary folder) without network, whatever your
+    own `~/.codex/config.toml` opens. For a task that installs or downloads something:
+    `ccx config set codex_subagent.write_reach network` ([more](threat-model.md)).
   - Claude: `acceptEdits` plus a tool allow-list; only git/python/pytest/npm/node commands are allowed.
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its

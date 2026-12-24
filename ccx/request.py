@@ -78,6 +78,7 @@ class Request:
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
+    not_read_only: str | None = None          # set by first_plan: why later rungs were left out of read-only work
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume

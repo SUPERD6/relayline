@@ -1,6 +1,7 @@
 """Codex credential guard (#289): a permission profile with filesystem deny entries. Temporary homes and fakes only."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -13,7 +14,7 @@ from ccx.agents.codex import codex_invocation
 from ccx.credential_guard import note_denials, observed_denials, protect, record_guard
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILE = "permissions.ccx-credential-guard="
+PROFILE = re.compile(r"permissions\.(ccx-credential-guard-[0-9a-f]{32})=")
 
 
 @pytest.fixture
@@ -43,8 +44,20 @@ def codex(tmp_path, monkeypatch):
 
 
 def profile_of(argv):
-    raw = next(x for x in argv if x.startswith(PROFILE))[len(PROFILE):]
+    raw, name = next((x[m.end():], m[1]) for x in argv if (m := PROFILE.match(x)))
+    assert f'default_permissions="{name}"' in argv
     return tomllib.loads(f"v = {raw}")["v"]
+
+
+def test_the_profile_has_a_new_name_in_every_run(codex):
+    build, _, work = codex
+    names = set()
+    for _ in range(2):
+        inv, cfg, env = build("write")
+        protect("codex", inv, cfg, work, env)
+        profile_of(inv.argv)
+        names |= {x for x in inv.argv if x.startswith("default_permissions=")}
+    assert len(names) == 2
 
 
 @pytest.mark.parametrize("mode, base", [("read", ":read-only"), ("write", ":workspace")])
@@ -60,7 +73,6 @@ def test_profile_replaces_sandbox_mode_with_deny_entries(codex, mode, base, monk
                      "execpolicy_rules": "ignored", "windows_sandbox": "elevated"}
     assert inv.argv.count("--ignore-rules") == 1          # allow rules would run commands outside the sandbox
     assert not any(x.startswith("sandbox_mode=") for x in inv.argv)
-    assert 'default_permissions="ccx-credential-guard"' in inv.argv
     prof = profile_of(inv.argv)                      # the value Codex parses is valid TOML
     assert prof["extends"] == base
     fs = prof["filesystem"]
@@ -387,3 +399,20 @@ def test_existing_ignore_rules_is_not_repeated(codex):
 def test_observed_denials_skip_items_that_are_not_objects():
     line = json.dumps({"type": "item.completed", "item": "command_execution"})
     assert observed_denials("codex", line, None) == {"access_denied_commands": 0}
+
+
+@pytest.mark.parametrize("reach, network", [("project", False), ("network", True)])
+def test_the_arguments_of_write_reach_make_room_for_the_profile(codex, reach, network):
+    from ccx.agents.codex import reach_args
+    build, _, work = codex
+    inv, cfg, env = build("write")
+    inv.argv[inv.argv.index("--json") + 1:inv.argv.index("--json") + 1] = reach_args(reach)
+    protect("codex", inv, cfg, work, env)
+    prof = profile_of(inv.argv)
+    assert prof["extends"] == ":workspace" and prof["network"] == {"enabled": network}
+    assert 'approval_policy="never"' in inv.argv and not any(x.startswith("sandbox_workspace_write") for x in inv.argv)
+    # one written by hand is still refused
+    inv, cfg, env = build("write")
+    inv.argv[-1:-1] = [*reach_args(reach), "-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
+    with pytest.raises(ValueError, match="existing Codex permission"):
+        protect("codex", inv, cfg, work, env)

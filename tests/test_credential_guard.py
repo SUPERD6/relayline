@@ -154,6 +154,6 @@ def test_run_command_from_outside_repo_applies_guard(tmp_path, monkeypatch, cli)
         assert any(rule.startswith("Bash(*") for rule in rules)
     else:
         assert 'sandbox_mode="read-only"' not in argv
-        assert 'default_permissions="ccx-credential-guard"' in argv
-        profile = next(x for x in argv if x.startswith("permissions.ccx-credential-guard="))
+        profile = next(x for x in argv if x.startswith("permissions.ccx-credential-guard-"))
+        assert f'default_permissions="{profile.partition("=")[0].partition(".")[2]}"' in argv
         assert "eval-codex-home" in profile and '"deny"' in profile

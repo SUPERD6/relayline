@@ -8,7 +8,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from . import __version__, cmdline, commands, diskroom, hooktimeout
+from . import __version__, cmdline, commands, diskroom, hooktimeout, onlyperson
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
         _say_left_outside(a)
-        return a.fn(a)
+        return onlyperson.through(a, argv, a.fn)
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}
