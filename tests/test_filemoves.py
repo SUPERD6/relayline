@@ -1,0 +1,237 @@
+"""Files that come into the project folder from a job's copy (ccx/filemoves.py), without any AI: what is there already is never
+lost, whatever goes wrong half-way."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from ccx import filemoves, workspace
+from ccx.config import Paths
+
+LINES = "".join(f"line {i}\n" for i in range(30))
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd, check=True, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace").stdout
+
+
+class Copy:
+    """A project, a copy of it, and the job that worked there."""
+
+    def __init__(self, tmp, job, setup=None):
+        self.p = Paths(tmp / "hub")
+        self.p.runs.mkdir(parents=True)
+        self.work = tmp / "work"
+        self.work.mkdir()
+        git(self.work, "init", "-q")
+        (self.work / "a.txt").write_text(LINES, encoding="utf-8", newline="")
+        if setup:
+            setup(self.work)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", "start")
+        (self.work / ".git/info").mkdir(exist_ok=True)
+        (self.work / ".git/info/exclude").write_text(".ccx/\n", encoding="utf-8")
+        self.copy = self.work / ".ccx/worktrees/r1"
+        git(self.work, "worktree", "add", "-q", "--detach", str(self.copy))
+        self.runs = []
+        self.round(job)
+
+    def round(self, job):
+        rec = {"run_id": f"20261224-00000{len(self.runs)}-aaaa", "cwd": str(self.copy), "mode": "write", "state": "done"}
+        d = self.p.runs / rec["run_id"]
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        workspace.keep_snapshot(d, workspace.undo_snapshot(self.copy))
+        job(self.copy)
+        workspace.mark_run_end(d, self.copy)
+        self.runs.append(rec)
+
+    def take(self):
+        return filemoves.take(self.p, self.runs)
+
+    def move(self, into):
+        return filemoves.move_taken(self.p, self.runs[-1], into)
+
+    def files(self):
+        return {f.relative_to(self.work).as_posix(): f.read_bytes() for f in sorted(self.work.rglob("*"))
+                if f.is_file() and f.relative_to(self.work).parts[0] not in (".git", ".ccx")}
+
+
+def several(c):
+    for i in range(6):
+        (c / f"n{i}.txt").write_text(f"{i}\n", encoding="utf-8")
+    (c / "a.txt").write_text(LINES.replace("line 3\n", "LINE 3\n"), encoding="utf-8", newline="")
+
+
+def mine(x):
+    """An edit of the person's that is saved nowhere else, in a file that the job changed too."""
+    with (x.work / "a.txt").open("a", encoding="utf-8", newline="") as f:
+        f.write("MINE\n")
+    return x.files()
+
+
+def breaks(at, exc, again=False):
+    """`_place` that fails at the n-th file (again: and at each one after it)."""
+    real, count = filemoves._place, []
+
+    def place(src, target):
+        count.append(1)
+        if len(count) == at or again and len(count) > at:
+            raise exc
+        real(src, target)
+    return mock.patch.object(filemoves, "_place", place)
+
+
+@pytest.mark.parametrize("exc", [OSError(28, "No space left on device"), KeyboardInterrupt()], ids=["full disk", "ctrl-c"])
+def test_what_fails_half_way_is_put_back(tmp_path, exc):
+    x = Copy(tmp_path, several)
+    before = mine(x)
+    with breaks(4, exc), pytest.raises(filemoves.Cannot if isinstance(exc, OSError) else KeyboardInterrupt):
+        x.take()
+    assert x.files() == before
+    assert x.take() == 7
+    text = x.files()["a.txt"].decode()
+    assert "LINE 3\n" in text and "MINE\n" in text
+    with breaks(1, exc), pytest.raises(filemoves.Cannot if isinstance(exc, OSError) else KeyboardInterrupt):
+        x.move(False)
+    assert len(x.files()) == 7
+    assert (x.move(False), x.files()) == (7, before)
+
+
+def test_what_cannot_be_put_back_is_named(tmp_path):
+    x = Copy(tmp_path, several)
+    before = mine(x)
+    with (breaks(4, OSError(28, "No space left on device")), mock.patch.object(filemoves, "_remove", side_effect=OSError(13, "no")),
+          pytest.raises(filemoves.Halfway, match="n0.txt")):
+        x.take()
+    assert filemoves.taken(x.p, x.runs[-1])["to"] is True
+    assert (x.take(), x.move(False), x.files()) == (7, 7, before)
+
+
+KILLED = """
+import json, os, signal, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ccx import filemoves
+from ccx.config import Paths
+real, count = filemoves._place, []
+def place(src, target):
+    count.append(1)
+    if len(count) == 4:
+        os.kill(os.getpid(), signal.SIGTERM)
+        os._exit(9)
+    real(src, target)
+filemoves._place = place
+filemoves.take(Paths(Path(sys.argv[2])), json.loads(sys.argv[3]))
+"""
+
+
+def test_a_kill_half_way_can_be_finished_or_undone(tmp_path):
+    x = Copy(tmp_path, several)
+    before = mine(x)
+    subprocess.run([sys.executable, "-c", KILLED, str(Path(filemoves.__file__).parents[1]), str(x.p.hub), json.dumps(x.runs)], capture_output=True)
+    assert 1 < len(x.files()) < 7
+    assert (x.move(False), x.files()) == (7, before)
+    assert (x.move(True), len(x.files())) == (7, 7)
+
+
+def test_a_file_becomes_a_folder_and_back(tmp_path):
+    def job(c):
+        (c / "x").unlink()
+        (c / "x").mkdir()
+        (c / "x/__init__.py").write_text("1\n", encoding="utf-8")
+        shutil.rmtree(c / "d")
+        (c / "d").write_text("now a file\n", encoding="utf-8")
+
+    def setup(w):
+        (w / "x").write_text("f\n", encoding="utf-8")
+        (w / "d").mkdir()
+        (w / "d/a").write_text("a\n", encoding="utf-8")
+    x = Copy(tmp_path, job, setup)
+    before = x.files()
+    x.take()
+    assert set(x.files()) == {"a.txt", "d", "x/__init__.py"}
+    x.move(False)
+    assert x.files() == before
+    (x.work / "d/mine").write_text("mine\n", encoding="utf-8")          # the folder is not the job's alone any more
+    before = x.files()
+    with pytest.raises(filemoves.Cannot, match="d"):
+        x.move(True)
+    assert x.files() == before
+
+
+def test_rounds_of_two_ais_come_in_together(tmp_path):
+    x = Copy(tmp_path, lambda c: (c / "b.txt").write_text("b\n", encoding="utf-8"))
+    x.round(lambda c: (c / "c.txt").write_text("c\n", encoding="utf-8"))
+    assert (x.take(), sorted(x.files())) == (2, ["a.txt", "b.txt", "c.txt"])
+    x.round(lambda c: (c / "b.txt").write_text("b2\n", encoding="utf-8"))
+    assert (x.take(), x.files()["b.txt"].split()) == (1, [b"b2"])
+
+
+def test_the_copy_is_as_the_job_left_it(tmp_path):
+    x = Copy(tmp_path, lambda c: ((c / "b.txt").write_text("b\n", encoding="utf-8"), (c / "a.txt").unlink()))
+    before = x.files()
+    (x.copy / "left-by-a-test.txt").write_text("x", encoding="utf-8")
+    for name, text in (("b.txt", "edited"), ("b.txt", None), ("a.txt", "back")):
+        old = (x.copy / name).read_text(encoding="utf-8") if (x.copy / name).exists() else None
+        if text is None:
+            (x.copy / name).unlink()
+        else:
+            (x.copy / name).write_text(text, encoding="utf-8")
+        with pytest.raises(filemoves.Cannot, match=name):
+            x.take()
+        assert x.files() == before
+        if old is None:
+            (x.copy / name).unlink()
+        else:
+            (x.copy / name).write_text(old, encoding="utf-8")
+    assert (x.take(), sorted(x.files())) == (2, ["b.txt"])            # what somebody left there since is not the job's
+
+
+def test_line_ends_and_modes_stay(tmp_path):
+    def setup(w):
+        (w / ".gitattributes").write_text("*.txt text eol=crlf\n", encoding="utf-8", newline="")
+        (w / "t.txt").write_bytes(b"one\r\ntwo\r\n")
+        (w / "s.sh").write_bytes(b"1\n")
+
+    def job(c):
+        (c / "t.txt").write_bytes(b"one\r\nTWO\r\n")
+        (c / "s.sh").write_bytes(b"2\n")
+        (c / "s.sh").chmod(0o755)
+    x = Copy(tmp_path, job, setup)
+    (x.work / "s.sh").chmod(0o600)
+    x.take()
+    assert x.files()["t.txt"] == b"one\r\nTWO\r\n"
+    if os.name != "nt":
+        assert (x.work / "s.sh").stat().st_mode & 0o777 == 0o700
+    x.move(False)
+    assert x.files()["t.txt"] == b"one\r\ntwo\r\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs rights there")
+def test_nothing_is_written_through_a_link(tmp_path):
+    x = Copy(tmp_path, lambda c: (c / "d/new.txt").write_text("n\n", encoding="utf-8"),
+             lambda w: ((w / "d").mkdir(), (w / "d/f").write_text("1\n", encoding="utf-8")))
+    (tmp_path / "outside").mkdir()
+    shutil.rmtree(x.work / "d")
+    (x.work / "d").symlink_to(tmp_path / "outside")
+    with pytest.raises(filemoves.Cannot, match="d/new.txt"):
+        x.take()
+    assert not list((tmp_path / "outside").iterdir())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems have no such names")
+def test_a_name_that_is_no_text(tmp_path):
+    x = Copy(tmp_path, lambda c: Path(os.fsdecode(bytes(c) + b"/\xff.txt")).write_text("n\n", encoding="utf-8"))
+    try:
+        n = x.take()
+    except filemoves.Cannot:
+        assert len(x.files()) == 1                         # said, not passed over as "nothing changed"
+    else:
+        assert (n, len(x.files())) == (1, 2)

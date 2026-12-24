@@ -172,6 +172,16 @@ class TestStart(Calls):
             self.assertIn("claude", self.no("changed", "start", plan=plan["id"], request_id="3"))
         self.assertEqual(self.runs(), [])
 
+    def test_the_review_was_switched_off_meanwhile(self):
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "codex"}, "mode": "write"}
+        plan = self.ask("plan", wish=wish)["plan"]
+        self.assertIn("reviewer", plan)
+        self.p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+        with self.p.user_tiers.open("a", encoding="utf-8") as f:
+            f.write('\n[review]\nmode = "off"\n')
+        self.no("changed", "start", plan=plan["id"], request_id="1")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["why_review"], "told_not_to")
+
     def test_the_click_is_the_yes_a_careful_project_asks_for(self):
         cat = projects.load(self.p)
         (self.work / "AGENTS.md").write_text("Every change needs approval by the owner.\n", encoding="utf-8")

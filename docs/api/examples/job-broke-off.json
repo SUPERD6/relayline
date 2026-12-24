@@ -44,8 +44,7 @@
    "problem": "The computer was restarted while it worked.",
    "files": [
     {
-     "path": "2024/beach.jpg",
-     "change": "renamed"
+     "path": "2024/beach.jpg"
     }
    ],
    "files_from": "now",

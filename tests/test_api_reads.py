@@ -204,12 +204,28 @@ class TestReads(AdapterEnv):
         self.no("unreadable", "job", {"id": bad})
 
     def test_strange_values_in_a_record_give_no_invalid_answer(self):
-        for more in ({"attempts": "x"}, {"ts": float("inf")}, {"review": "x"}, {"check": 3}, {"result": []}, {"max_usd_cap": float("nan")},
-                     {"first_rung": 7, "label": None}, {"takeover": {"to": "claude"}}, {"verdict": "yes"}, {"session_id": 5}):
-            with self.subTest(more=more):
-                rid = self.record(**more)
-                self.ask("look")
-                self.api.call("job", {"id": rid}, ME)
+        rid = self.record(check={"cmd": "t", "exit": 0, "passed": True, "tail": "x"}, takeover={"from": "codex", "to": "claude"}, error="e",
+                          review={"verdict": "pass", "by": "claude:sonnet:medium", "issues": ["x"]}, verdict={"ok": True, "ts": 1.0, "note": "n"},
+                          attempts=[{"agent": "codex", "rung": "codex:g:low", "ae_usd": 0.1}], max_usd={"cap": 1}, session_id="s", max_usd_cap=1)
+        whole = self.rec(rid)
+
+        def places(at, before=()):
+            for k, v in at.items() if isinstance(at, dict) else enumerate(at):
+                yield (*before, k)
+                yield from places(v, (*before, k)) if isinstance(v, (dict, list)) else ()
+        for *way, last in places(whole):
+            for odd in (5, [], {"a": [1]}, None, float("nan")):
+                if [*way, last] == ["run_id"]:
+                    continue
+                rec = at = json.loads(json.dumps(whole))
+                for k in way:
+                    at = at[k]
+                at[last] = odd
+                ledger.write_record(self.p.runs / rid, rec)
+                for name, args in (("look", {"only": ["jobs"]}), ("job", {"id": rid})):
+                    answer = self.api.call(name, args, ME)
+                    self.assertEqual(apispec.answer_faults(SPEC, name, answer), [], (way, last, odd))
+                    self.assertNotIn("Error", json.dumps(answer.get("error")), (way, last, odd))
 
     # ---- who is at it, and what waits ----
 
@@ -237,8 +253,6 @@ class TestReads(AdapterEnv):
         asks = self.record(result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]})
         cap = self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False, ts=time.time() - 50)
         self.record(result={"status": "blocked", "summary": "x", "open_questions": ["old"]}, ts=time.time() - 30 * 86400)
-        queue.add(self.work, "piece one", "q1")
-        queue.hold_question(self.work, "q1", "Blue or red?") if hasattr(queue, "hold_question") else None
         look = self.ask("look")
         needs = {n.get("job"): n for n in look["needs"]}
         self.assertEqual((needs[asks]["kind"], needs[asks]["ask"], needs[cap]["kind"]), ("question", "Which zone?", "cap"))
@@ -288,7 +302,110 @@ class TestReads(AdapterEnv):
         told = [self.ask("look"), self.ask("job", {"id": rid}), *(self.ask("text", {"id": rid, "what": w}) for w in ("answer", "check", "review"))]
         self.assertNotIn(key, json.dumps(told))
 
+    def test_what_was_seen_by_one_is_still_news_to_the_other(self):
+        """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
+        rids = [self.record() for _ in range(3)]
+        apis = [self.api, Api(self.p)]
+        upto = [self.ask("look", api=a)["upto"] for a in apis]
+        told, wrong = [{}, {}], []
+
+        def follow(n, api, since):
+            try:
+                until = time.monotonic() + 60
+                while len(told[n]) < 3 and time.monotonic() < until:
+                    got = self.ask("changes", {"since": since, "wait": 1}, api=api)
+                    since = got["upto"]
+                    told[n] |= {j["id"]: 1 for j in got["jobs"] if j.get("taken")}
+            except Exception as exc:  # noqa: BLE001 — shown below, in the test's own thread
+                wrong.append(exc)
+        both = [threading.Thread(target=follow, args=(n, api, upto[n])) for n, api in enumerate(apis)]
+        for t in both:
+            t.start()
+        for rid in rids:
+            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "verdict": {"ok": True, "note": "", "ts": time.time()}})
+            time.sleep(0.3)
+        for t in both:
+            t.join()
+        self.assertEqual((wrong, [set(x) for x in told]), ([], [set(rids)] * 2))
+
+    def test_calls_at_once(self):
+        """One of them waits for news: the others neither wait for it nor read its half-made answer."""
+        rids = {self.record() for _ in range(4)}
+        upto, wrong, n = self.ask("look")["upto"], [], []
+
+        def ask(k):
+            try:
+                for _ in range(5):
+                    got = self.ask("look", lang=("en", "zh")[k % 2])
+                    n.append({j["id"] for j in got["jobs"]} == rids and "unread" not in got)
+            except Exception as exc:  # noqa: BLE001
+                wrong.append(exc)
+        waits = threading.Thread(target=lambda: self.ask("changes", {"since": upto, "wait": 8}))
+        waits.start()
+        began = time.monotonic()
+        many = [threading.Thread(target=ask, args=(k,)) for k in range(6)]
+        for t in many:
+            t.start()
+        for t in many:
+            t.join()
+        took = time.monotonic() - began
+        self.assertEqual((wrong, n), ([], [True] * 30))
+        self.assertTrue(waits.is_alive() or took > 8)
+        waits.join()
+        self.assertLessEqual(len(self.api.free), 4)
+
+    def test_what_cannot_be_read_hides_only_itself(self):
+        rid = self.record()
+        whole = self.ask("look")
+        self.assertNotIn("unread", whole)
+        for file, text, part in ((self.p.state / "tiers.toml", "[tiers\n", "agents"), (self.p.state / "api.db", "no database", "jobs"),
+                                 (self.p.ledger, '[1]\n"x"\n{"ts": 5, "ae_by_agent": [1], "ae_unknown": "x"}\n{"ts": %f, "ae_by_agent": 3}\n' % time.time(), "spend")):
+            with self.subTest(file=file.name):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                before = file.read_bytes() if file.exists() else None
+                file.write_text(text, encoding="utf-8")
+                got = self.ask("look", api=Api(self.p))
+                self.assertEqual(([j["id"] for j in got["jobs"]], part in got["unread"]), ([rid], True))
+                self.assertNotIn("unread", self.ask("look", api=Api(self.p), only=["projects"]))
+                file.unlink() if before is None else file.write_bytes(before)
+        self.assertEqual(self.ask("look", api=Api(self.p))["jobs"], whole["jobs"])
+
+    def test_an_ai_in_a_folder_of_its_project(self):
+        rid = self.record()
+        (self.work / "a" / "b").mkdir(parents=True)
+        self.assertEqual([j["id"] for j in self.ask("look", caller=Caller("ai", "claude", self.work / "a" / "b"))["jobs"]], [rid])
+
+    def test_an_ai_may_stop_what_it_asked_for(self):
+        live = {"state": "running", "ok": False, "result": None, "ccx_pid": os.getpid()}
+        claude = Caller("ai", "claude", self.work)
+        mine = self.record(**live)
+        persons = self.record(**live, caller="user", asked_by="user")
+        first = self.record()
+        took_over = self.record(resumed_from=first, resume_chain=1, caller="user", asked_by="user", **live)      # the person went on with it
+        self.assertEqual([self.row(x, claude)["can"] for x in (mine, persons, took_over)], [["stop"], [], []])
+
     # ---- what is new ----
+
+    def test_news_of_others_is_passed_over(self):
+        """Much that changed elsewhere, then one thing here: an AI hears of it with one question."""
+        other = self.work.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        mine, ai = self.record(), Caller("ai", "claude", self.work)
+        upto = self.ask("look", caller=ai)["upto"]
+        for _ in range(5):
+            self.record(cwd=str(other))
+            self.ask("look")
+        ledger.write_record(self.p.runs / mine, {**self.rec(mine), "verdict": {"ok": True, "note": "", "ts": time.time()}})
+        self.ask("look")
+        with mock.patch.object(apiread, "NEWS", 1):
+            seen = []
+            for _ in range(20):
+                got = self.ask("changes", {"since": upto}, ai)
+                upto = got["upto"]
+                seen += [j["id"] for j in got["jobs"]]
+                if got["jobs"] or not got["more"]:
+                    break
+        self.assertEqual(seen, [mine])
 
     def test_nothing_new_is_nothing(self):
         self.record()
@@ -368,13 +485,10 @@ class TestReads(AdapterEnv):
                            ("changes", {"since": "x", "wait": 51}), ("text", {"id": "a", "what": "secret"}), ("text", {"id": "a", "what": "diff", "from": "12"})):
             self.no("bad_request", name, args)
         self.no("not_found", "job", {"id": "../../etc"})
-        with mock.patch.dict(self.api.calls):
-            del self.api.calls["stop"]
-            self.no("not_built", "stop", {"all": True, "request_id": "r"})
         self.no("not_allowed", "undo", {"job": "a", "seen": "r", "request_id": "r"}, ai)
 
     def test_what_goes_wrong_inside_is_still_an_answer(self):
-        with mock.patch.dict(self.api.calls, {"look": mock.Mock(side_effect=RuntimeError("C:/secret/path"))}):
+        with mock.patch.dict(self.api.free[0].calls, {"look": mock.Mock(side_effect=RuntimeError("C:/secret/path"))}):
             self.assertNotIn("secret", self.no("unreadable", "look", {}))
 
 

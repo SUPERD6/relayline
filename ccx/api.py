@@ -17,6 +17,7 @@ from .lang import LANGS, current, say
 
 __all__ = ["Api", "At", "Caller"]
 
+DESKS = 4                   # kept with what they have read; more calls at once get one for the moment
 LOOKS = ("look", "changes", "job", "text", "plan")          # change nothing
 
 
@@ -37,14 +38,43 @@ class At:
         return self.api.not_you(name, args)
 
 
-class Api:
-    def __init__(self, p, checks: dict | None = None):
-        """checks: {name: command}, the checks a caller of this connection may name."""
-        self.p, self.spec = p, apispec.load()
+def broke(name: str, exc: Exception, p=None, lang: str | None = None) -> dict:
+    """The answer when ccx itself failed. Its words may hold a path or a key: where it was goes to stderr, not to the caller."""
+    spec = apispec.load()
+    rule, at = spec["calls"].get(name), (traceback.extract_tb(exc.__traceback__) or [None])[-1]
+    with contextlib.suppress(OSError, ValueError, AttributeError):           # no stderr: the answer still goes out
+        print(f"ccx api {name}: {type(exc).__name__}" + (f" at {Path(at.filename).name}:{at.lineno}" if at else ""), file=sys.stderr)
+    return {"version": spec["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False,
+            "error": {"code": "unreadable", "say": say("api_broke", p, lang=lang, what=type(exc).__name__)}}
+
+
+class Desk:
+    """What answers one call at a time: it remembers the files it has read, so two calls at once need one each."""
+
+    def __init__(self, p, checks: dict | None):
         self.reads = Reads(p, does=("start", "go_on", "stop", "accept", "undo"))
         self.does = Does(self.reads, checks)
         self.calls = {"look": self.reads.look, "changes": self.reads.changes, "text": self.reads.text, "plan": self.does.plans.plan,
                       **{name: getattr(self.does, name) for name in ("job", "start", "go_on", "stop", "accept", "undo", "answer", "confirm")}}
+
+
+class Api:
+    def __init__(self, p, checks: dict | None = None):
+        """checks: {name: command}, the checks a caller of this connection may name."""
+        self.p, self.checks, self.spec = p, checks, apispec.load()
+        self.free = [Desk(p, checks)]
+
+    @contextlib.contextmanager
+    def _desk(self):
+        try:
+            desk = self.free.pop()                         # one step, so that no two threads get the same one
+        except IndexError:
+            desk = Desk(self.p, self.checks)
+        try:
+            yield desk
+        finally:
+            if len(self.free) < DESKS:
+                self.free.append(desk)
 
     def at(self, caller: Caller) -> At:
         return At(self, caller)
@@ -60,11 +90,8 @@ class Api:
             answer |= {"ok": True, "data": self._data(name, rule, args, caller, lang)}
         except Refused as exc:
             answer["error"] = {"code": exc.code, "say": str(exc), **({"next": exc.then} if exc.then else {})}
-        except Exception as exc:  # noqa: BLE001 — a page or an AI gets an answer, not a broken connection; the words may hold a path or a key
-            at = traceback.extract_tb(exc.__traceback__)[-1]
-            with contextlib.suppress(OSError, ValueError, AttributeError):           # no stderr: the answer still goes out
-                print(f"ccx api {name}: {type(exc).__name__} at {Path(at.filename).name}:{at.lineno}", file=sys.stderr)
-            answer["error"] = {"code": "unreadable", "say": say("api_broke", self.p, lang=lang, what=type(exc).__name__)}
+        except Exception as exc:  # noqa: BLE001 — a page or an AI gets an answer, not a broken connection
+            answer |= broke(name, exc, self.p, lang)
         return answer
 
     def not_you(self, name: str, args) -> dict:
@@ -84,8 +111,7 @@ class Api:
             raise Refused("bad_request", say("api_on_trial", self.p, lang=lang, call=name))
         if rule["who"] == "person" and caller.kind == "ai":
             raise Refused("not_allowed", say("api_not_yours", self.p, lang=lang))
-        if name not in self.calls:
-            raise Refused("not_built", say("api_not_built", self.p, lang=lang))
         if name not in LOOKS and viewdata.is_demo(self.p):
             raise Refused("cannot", say("api_only_made_up", self.p, lang=lang))
-        return self.calls[name]({**args, "lang": lang or current(self.p)}, caller)          # looked up once, not for each sentence
+        with self._desk() as desk:
+            return desk.calls[name]({**args, "lang": lang or current(self.p)}, caller)      # looked up once, not for each sentence

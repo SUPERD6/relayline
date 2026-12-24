@@ -236,10 +236,7 @@
      "spent": {},
      "changed_at": 1798088700,
      "need": "n-40",
-     "can": [
-      "answer",
-      "stop"
-     ]
+     "can": []
     },
     {
      "id": "20261224-053000-a1f0",
@@ -316,8 +313,8 @@
      "rev": "r770",
      "project": "p-77c0de",
      "title": "Rewrite the first install page",
-     "state": "not_reviewed_yet",
-     "lane": "reviewing",
+     "state": "said_done",
+     "lane": "ended",
      "proof": "not_reviewed",
      "proof_why": "claude finished it; codex and antigravity could not review it yet",
      "by": {
@@ -328,7 +325,7 @@
      "asked_by": "user",
      "mode": "write",
      "check": "missing",
-     "review": "owed",
+     "review": "not_run",
      "spent": {
       "usd": 0.22
      },
@@ -349,14 +346,6 @@
       "named": true,
       "at": 1798086000,
       "why": "antigravity has no quota left until 08:55"
-     },
-     "owed": {
-      "since": 1798086600,
-      "waiting_for": [
-       "antigravity",
-       "codex"
-      ],
-      "until": 1798102500
      },
      "files": 1,
      "in_folder": "no",
@@ -448,30 +437,17 @@
      "since": 1798088000,
      "ask": "Sign in to DeepSeek if you want to use it.",
      "options": [],
-     "yourself": "Run `ccx agents --now` on that computer: it shows the line to type.",
-     "meanwhile": "The other AIs do the work."
+     "yourself": "Run `ccx agents --now` on that computer: it shows the line to type."
     },
     {
      "id": "n-40",
-     "kind": "start",
+     "kind": "look",
      "project": "p-77c0de",
      "job": "20261224-050500-b8c5",
      "since": 1798088700,
-     "ask": "May claude start \"Translate the guide\", divided like this?",
-     "options": [
-      {
-       "key": "yes",
-       "say": "Yes, start"
-      },
-      {
-       "key": "whole",
-       "say": "Yes, but one AI does all of it"
-      },
-      {
-       "key": "no",
-       "say": "No"
-      }
-     ]
+     "ask": "Look at what the job has changed in the settings of this project before others work there.",
+     "options": [],
+     "yourself": "ccx git-config"
     },
     {
      "id": "n-41",
@@ -484,17 +460,13 @@
      "options": [
       {
        "key": "shop",
-       "say": "The shop's local time",
-       "means": "codes end at midnight where the shop is",
-       "recommended": true
+       "say": "The shop's local time"
       },
       {
        "key": "utc",
-       "say": "UTC everywhere",
-       "means": "codes end at the same moment for everybody"
+       "say": "UTC everywhere"
       }
-     ],
-     "meanwhile": "The job stands still; its files stay as they are."
+     ]
     }
    ],
    "upto": "812"

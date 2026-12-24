@@ -124,8 +124,10 @@ def breaks(old: dict, new: dict) -> list[str]:
         if f"word:{name}" in sent | taken:
             now = new["words"].get(name, {"words": {}})
             out += [f"word {name}: {w!r} is gone" for w in was["words"] if w not in now["words"]]
-            if was.get("closed"):
+            if was.get("closed") and f"word:{name}" in sent:             # what ccx only takes may grow
                 out += [f"word {name}: {w!r} is new, and the list was closed" for w in now["words"] if w not in was["words"]]
+                if not now.get("closed"):
+                    out.append(f"word {name}: the list was closed, and is not any more")
     for name, was in old["objects"].items():
         now = new["objects"].get(name, {"fields": {}})
         found = (_sent(was["fields"], now["fields"], name) if name in sent else []) + (

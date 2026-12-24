@@ -161,12 +161,13 @@ BREAKS = {
     "one more argument asked for": lambda s: s["calls"]["look"]["in"].update(sort=MUST),
     "an argument asked for now": lambda s: s["calls"]["look"]["in"]["limit"].pop("optional"),
     "more asked for inside an argument": lambda s: s["objects"]["wish"]["fields"].update(sort=MUST),
-    "an object gone": lambda s: s["objects"].pop("owed"),
+    "an object gone": lambda s: s["objects"].pop("handover"),
     "the envelope": lambda s: s["objects"]["envelope"]["fields"].pop("at"),
     "a call gone": lambda s: s["calls"].pop("text"),
     "on trial again": lambda s: s["calls"]["stop"].update(stage="trial"),
     "one more yes": lambda s: s["calls"]["stop"]["confirm"].append("tap"),
     "a word in a closed list": lambda s: s["words"]["lane"]["words"].update(asleep={"en": "x", "zh": "x"}),
+    "a closed list opened": lambda s: s["words"]["lane"].pop("closed"),
     "only the person may now": lambda s: s["calls"]["stop"].update(who="person"),
 }
 UNTIL = {"1": {"until": "99.0.0"}}

@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from pathlib import Path
 from unittest import mock
@@ -24,9 +25,9 @@ TERMINAL = {"CCX_LEAD": "user"}
 class TestTheCommandLine(Calls):
     def line(self, name, args="{}", *, stdin=None, code=0, trial=True, **env):
         r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "api", "v1", name, *([args] if args is not None else []), *["--trial"] * trial],
-                           cwd=self.work, env={**self.env, **TERMINAL, **env}, capture_output=True, text=True, encoding="utf-8", input=stdin)
+                           cwd=self.work, env={**self.env, **TERMINAL, **env}, capture_output=True, input=stdin if stdin is None else stdin.encode("utf-8", "surrogatepass"))
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
-        out = json.loads(r.stdout)
+        out = json.loads(r.stdout.decode("utf-8"))
         if name in SPEC["calls"]:
             self.assertEqual(apispec.answer_faults(SPEC, name, out), [])
         return out.get("data") or out["error"]
@@ -39,7 +40,7 @@ class TestTheCommandLine(Calls):
         self.assertEqual([r["id"] for r in self.line("look", None)["jobs"]], [jid])
         self.assertIn("a.py", json.dumps(self.line("job", "-", stdin=json.dumps({"id": jid}))))
         asked = json.dumps({"job": jid, "seen": row["rev"], "request_id": "2"})
-        waits = self.line("undo", asked, code=3)["done"]
+        waits = self.line("undo", asked, code=4)["done"]
         self.assertTrue((self.work / "a.py").exists())
         done = self.line("confirm", json.dumps({"token": waits["confirm"]["token"]}))["done"]
         self.assertEqual((waits["did"], done["did"], (self.work / "a.py").exists()), (False, True, False))
@@ -54,6 +55,16 @@ class TestTheCommandLine(Calls):
             self.assertEqual(self.line("look", *([args] if len(args) < 9999 else ["-"]), stdin=stdin or args, code=1)["code"], "bad_request")
         self.assertEqual(self.line("nothing", code=1)["code"], "bad_request")
         self.assertIn("--trial", self.line("look", code=1, trial=False)["say"])
+
+    def test_what_comes_from_standard_input(self):
+        """Always UTF-8, whatever this computer writes itself in; with the mark Windows puts first."""
+        env = {"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        args = {"wish": {"task": "把标题改成「早」", "to": {"agent": "codex"}, "mode": "write"}, "project": self.pid}
+        self.assertEqual(self.line("plan", "-", stdin="\ufeff" + json.dumps(args, ensure_ascii=False), **env)["wish"]["task"], args["wish"]["task"])
+        said = self.line("look", "-", stdin='{"lang": ', code=1, **env)
+        self.assertEqual((said["code"], "not JSON" in said["say"]), ("bad_request", True))
+        for odd in ('{"lang": "\ud800"}', '{"project": "\\ud800"}', "\ud800"):
+            self.assertIn(self.line("look", "-", stdin=odd, code=1, **env)["code"], ("bad_request", "not_found"))
 
     def test_an_ai_that_types_is_an_ai(self):
         for env in ({"CCX_LEAD": "claude"}, {"CCX_ROLE": "subagent"}, {"CCX_DEPTH": "1"}):
@@ -89,6 +100,20 @@ class TestTheWebPage(Calls):
         row = self.ended(jid)
         self.assertEqual(self.post("accept", {"job": jid, "seen": row["rev"], "ok": True, "request_id": "2"})["data"]["done"]["job"]["taken"], "yes")
         self.assertEqual(self.post("nothing", {})["error"]["code"], "bad_request")
+
+    def test_a_page_that_asks_is_open(self):
+        with mock.patch.object(self.srv, "beat", wraps=self.srv.beat) as beat:
+            self.post("look", {})
+        self.assertTrue(beat.called)
+
+    def test_a_page_that_waits_holds_up_no_other(self):
+        upto = self.post("look", {})["data"]["upto"]
+        waits = threading.Thread(target=self.post, args=("changes", {"since": upto, "wait": 6}))
+        waits.start()
+        began = time.monotonic()
+        self.post("look", {})
+        self.assertTrue(waits.is_alive() or time.monotonic() - began > 6)
+        waits.join()
 
     def test_only_from_the_page_itself(self):
         self.post("look", {}, 403, **{"X-CCX-Token": "x"})
@@ -142,12 +167,30 @@ def test_there_is_one_way_in():
     for me, also in rule["front"].items():
         past = {x for x in imports[me] if x in imports and x not in ("", "commands")} - {"api", *also}
         assert "api" in imports[me] and not past, f"{me} goes past ccx/api.py: {past}"
+    known = {"api", *rule["behind"], *rule["front"], *rule["hands_over"]}
+    assert {me for me, found in imports.items() if "api" in found} <= known, "a new module that uses the interface goes into `front`"
+    offered = {"Api", "At", "Caller", "broke"}
+    for me in (*rule["front"], *rule["hands_over"]):
+        used = {x.partition(".")[2] for x in imports[me] if x.startswith("api.")}
+        assert used <= offered, f"{me} takes from ccx/api.py what it does not offer: {used - offered}"
     for me, why in rule["not_yet"].items():
         assert me in imports and "api" not in imports[me] and why, f"{me} uses the interface by now: move it to `front`"
 
 
 def test_a_page_asks_nothing_else():
     rule = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))["one_way"]
+    there = {f.relative_to(ROOT / "ccx" / "ui_static").as_posix() for f in (ROOT / "ccx" / "ui_static").rglob("*") if f.is_file()}
+    there = {f for f in there if not f.startswith("panels/")}
+    assert there == {*rule["pages"], *rule["old_pages"]}, "a new page goes into `pages`; `old_pages` only gets shorter"
     for name in rule["pages"]:
-        text = (ROOT / "ccx" / "ui_static" / name).read_text(encoding="utf-8")
-        assert set(re.findall(r"""["'`]/api/([a-z0-9]+)""", text)) <= {"v1", "alive"}, name
+        assert not past((ROOT / "ccx" / "ui_static" / name).read_text(encoding="utf-8")), name
+
+
+def past(text):
+    """What a page asks of its server beside the interface."""
+    return set(re.findall(r"/api/([a-z0-9_-]*)", text)) - {"v1", "alive"}
+
+
+def test_the_guard_sees_a_page_that_goes_past():
+    assert past('fetch("/api/v1/look"); fetch(`/api/alive?hidden=1`)') == set()
+    assert past('fetch("/api/overview"); get(base + "/api/" + name)') == {"overview", ""}

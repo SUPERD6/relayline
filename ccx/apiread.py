@@ -1,6 +1,6 @@
 """What the one interface answers when it is only asked (docs/api.md): `look`, `changes`, `job` and `text`. No model is asked,
-and no record of a job is written. The one thing kept is which version of each row was last seen (state/api.db), so that
-`changes` can say what is new whoever asks."""
+and nothing is written to a job's record, but that a job whose ccx process died is closed first, as everywhere (recover.sweep).
+The one thing kept is which version of each row was last seen (state/api.db), so that `changes` can say what is new whoever asks."""
 from __future__ import annotations
 
 import hashlib
@@ -24,6 +24,7 @@ from .viewreader import Reader
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
 LIMIT, MOST, NEWS = 30, 200, 100
 TEXT = 20000
+DAMAGED = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error)
 NEED_DAYS = 7                   # an older job waits for nobody any more, as in `ccx ui`
 POLL = 1.5
 MINUTES = {name: n for n, name in available.WINDOWS.items()}
@@ -58,25 +59,37 @@ class Seen:
         db.execute("CREATE TABLE IF NOT EXISTS seen (kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(kind, key))")
         return db
 
-    def note(self, kind: str, rows: dict[str, tuple[str | None, object]], whole: bool = False) -> dict[str, float]:
-        """Note {key: (project, value)}; when each last changed. whole: what is not named here is gone."""
+    def note(self, parts: list[tuple[str, dict[str, tuple[str | None, object]], bool]], since: str | None = None) -> tuple[dict, str, list | None]:
+        """Note [(kind, {key: (project, value)}, whole)]; whole: what is not named here is gone. Returns when each row last
+        changed, {(kind, key): when}, the number they stand at, and what changed after `since`, [(kind, key, number)] oldest first
+        (None when `since` is not from here). All of it is read and written in one step: another process that saw something newer
+        meanwhile gets a number of its own, which is never given to a caller who was not told of it."""
+        new = {(kind, k): (pid, hashlib.sha256(json.dumps(v, sort_keys=True, default=str).encode()).hexdigest())
+               for kind, rows, _ in parts for k, (pid, v) in rows.items()}
+        whole = {kind for kind, _, all_ in parts if all_}
         with closing(self._db()) as db:
-            old = {k: (d, at) for k, d, at in db.execute("SELECT key, digest, at FROM seen WHERE kind=?", (kind,))}
-            new = {k: (pid, hashlib.sha256(json.dumps(v, sort_keys=True, default=str).encode()).hexdigest()) for k, (pid, v) in rows.items()}
-            changed = [k for k in new if old.get(k, ("",))[0] != new[k][1]]
-            gone = [k for k in old if whole and k not in new and old[k][0]]
+            for begin in ("BEGIN", "BEGIN IMMEDIATE"):     # most often nothing changed, and then nobody is kept waiting
+                db.execute(begin)
+                old = {(kind, k): (d, at) for kind, k, d, at in db.execute("SELECT kind, key, digest, at FROM seen")}
+                changed = [x for x in new if old.get(x, ("",))[0] != new[x][1]]
+                gone = [x for x in old if x[0] in whole and x not in new and old[x][0]]
+                if not changed and not gone or begin != "BEGIN":
+                    break
+                db.execute("ROLLBACK")
             now = time.time()
-            if changed or gone:
-                db.execute("BEGIN IMMEDIATE")              # another caller may be at it: numbers are given out under the lock
-                if not db.execute("SELECT id FROM store").fetchone():
-                    db.execute("INSERT INTO store VALUES (?)", (uuid.uuid4().hex[:8],))
-                for k in (*changed, *gone):
-                    pid, digest = new.get(k, (None, ""))
-                    db.execute("INSERT INTO seen SELECT ?,?,?,?,coalesce(max(n),0)+1,? FROM seen WHERE true ON CONFLICT(kind, key) DO "
-                               "UPDATE SET project=excluded.project, digest=excluded.digest, n=excluded.n, at=excluded.at "
-                               "WHERE digest<>excluded.digest", (kind, k, pid, digest, now))
-                db.execute("COMMIT")
-            return {k: now if k in changed else old[k][1] for k in new}
+            if (changed or gone) and not db.execute("SELECT id FROM store").fetchone():
+                db.execute("INSERT INTO store VALUES (?)", (uuid.uuid4().hex[:8],))
+            for x in (*changed, *gone):
+                db.execute("INSERT OR REPLACE INTO seen SELECT ?,?,?,?,coalesce(max(n),0)+1,? FROM seen", (*x, *new.get(x, (None, "")), now))
+            store = (db.execute("SELECT id FROM store").fetchone() or ("0",))[0]
+            last = db.execute("SELECT coalesce(max(n),0) FROM seen").fetchone()[0]
+            news = None
+            if since is not None:
+                of, _, n = str(since).partition(".")
+                if n.isdecimal() and len(n) <= 15 and of == store and int(n) <= last:
+                    news = db.execute("SELECT kind, key, n FROM seen WHERE n>? ORDER BY n", (int(n),)).fetchall()
+            db.execute("COMMIT")
+            return {x: now if x in changed else old[x][1] for x in new}, f"{store}.{last}", news
 
     def came(self) -> dict[str, dict[str, list]]:
         """{job: {call: [(when, where from)]}}: what was asked for through this interface."""
@@ -98,21 +111,6 @@ class Seen:
         with closing(self._db()) as db:
             db.execute("INSERT INTO came VALUES (?,?,?,?)", (job, call, time.time(), who))
 
-    def upto(self) -> str:
-        with closing(self._db()) as db:
-            store = db.execute("SELECT id FROM store").fetchone()
-            return f"{store[0] if store else '0'}.{db.execute('SELECT coalesce(max(n),0) FROM seen').fetchone()[0]}"
-
-    def since(self, upto: str) -> list[tuple[str, str, int]] | None:
-        """[(kind, key, number)] of what changed after it, oldest first; None when `upto` is not from here."""
-        store, _, n = str(upto).partition(".")
-        with closing(self._db()) as db:
-            here = db.execute("SELECT id FROM store").fetchone()
-            last = db.execute("SELECT coalesce(max(n),0) FROM seen").fetchone()[0]
-            if not n.isdecimal() or len(n) > 15 or store != (here[0] if here else "0") or int(n) > last:
-                return None
-            return db.execute("SELECT kind, key, n FROM seen WHERE n>? ORDER BY n", (int(n),)).fetchall()
-
 
 class Caller:
     """Who asks, told from the connection and never from an argument. kind: `person` (at the page of this computer), `line`
@@ -122,14 +120,14 @@ class Caller:
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
         self.kind, self.name, self.far = kind, name, far
-        self.project = viewdata._pid(viewdata.shown_project(project)) if project else None
+        self.project = viewdata._pid(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
-    def scope(self, asked: str | None) -> str | None:
+    def scope(self, asked: str | None, lang: str | None = None) -> str | None:
         """The one project an answer is about; None: all."""
         if self.kind != "ai":
             return asked
         if asked and asked != self.project:
-            raise Refused("not_allowed", say("api_other_project"))
+            raise Refused("not_allowed", say("api_other_project", lang=lang))
         return self.project
 
 
@@ -137,23 +135,36 @@ class Reads:
     """One of these answers many calls: files that did not change are not read again."""
 
     def __init__(self, p, *, does=()):
+        self.unread: set[str] = set()                      # the parts of the last answer that hold something ccx could not read
         self.p, self.rd, self.seen = p, Reader(p), Seen(p)
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
         self.ended = {}                                    # how many jobs had ended when the AIs were last looked at
-        self.does = set(does)                              # does: the calls that do something and are built; no other button is named
+        self.does = set(does)                              # does: the calls whose buttons are named
 
     # ---- everything as it is now ----
+
+    def _try(self, part: str, make, instead):
+        """One damaged file hides that one thing, not everything beside it."""
+        try:
+            return make()
+        except DAMAGED:
+            self.unread.add(part)
+            return instead
+
+    def cfg(self) -> dict:
+        return self._try("agents", self.rd.cfg, {})        # a mistake in tiers.toml: which AIs there are cannot be told
 
     def _facts(self, lang) -> tuple[dict, dict]:
         """({id: Facts}, {id: Job that cannot be read})"""
         from . import recover
-        self.rd.every("api-sweep", 10, lambda: recover.sweep(self.p) or True)          # a job whose ccx process died is closed
-        cfg, jobs = self.rd.cfg(), collect(self.rd, self.seen.went_on())
-        verdicts = ledger.last_verdicts(self.rd.ledger_rows())
+        self._try("jobs", lambda: self.rd.every("api-sweep", 10, lambda: recover.sweep(self.p) or True), None)          # a job whose ccx process died is closed
+        cfg, jobs = self.cfg(), collect(self.rd, self._try("jobs", self.seen.went_on, {}))
+        self.booked = self._try("spend", lambda: [r for r in self.rd.ledger_rows() if isinstance(r, dict)], [])
+        verdicts = self._try("jobs", lambda: ledger.last_verdicts(self.booked), {})
         review_on = review_tests.trigger(cfg.get("review") or {}) != "off"
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
-        came = self.seen.came()
+        came = self._try("jobs", self.seen.came, {})
         good, bad = {}, {}
         for job in jobs.values():
             try:
@@ -166,20 +177,23 @@ class Reads:
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
-        for root in {*viewdata._catalog(self.rd), *(j.root for j in jobs.values() if j.root)}:
+        for root in {*self._try("projects", lambda: viewdata._catalog(self.rd), {}), *(j.root for j in jobs.values() if j.root)}:
             try:
                 q = queue.from_events(root, self.rd.records(queue.journal(root), queue.read_event))
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            except DAMAGED:
+                self.unread.add("needs")
                 continue
             if q["items"]:
                 out[root] = q
         return out
 
-    def _now(self, lang, *, fresh: bool = False) -> dict:
-        """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)}."""
+    def _now(self, lang, *, fresh: bool = False, since: str | None = None) -> dict:
+        """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)} and `news`, what changed after
+        `since`."""
+        self.unread = set()
         good, bad = self._facts(lang)
-        ais = self._agents(good, lang, fresh)
-        needs = self._needs(good, ais, lang)
+        ais = self._try("agents", lambda: self._agents(good, lang, fresh), [])
+        needs = self._try("needs", lambda: self._needs(good, ais, lang), [])
         of = {n["job"]: n["id"] for n in needs if n.get("job")}
         rows = {}
         for jid, f in good.items():
@@ -188,17 +202,21 @@ class Reads:
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 rows[jid] = f.job.project, unreadable(f.job, lang, self.p)
         rows.update({jid: (None, unreadable(job, lang, self.p)) for jid, job in bad.items()})
-        everything = {"facts": good, "rows": rows, "agents": ais, "needs": needs, "spend": self._spend(good),
-                      "projects": self._projects(good, rows)}
-        at = self.seen.note("jobs", {jid: (pid, self._neutral(good.get(jid), row)) for jid, (pid, row) in rows.items()}, whole=True)
-        for jid, (_, row) in rows.items():
-            row["changed_at"] = round(at[jid])
-        said = ("why", "fix", "ask", "title")              # sentences in the caller's language are no news
-        for part in ("agents", "needs", "spend", "projects"):
-            value = everything[part]
-            self.seen.note("part", {part: (None, value if part == "spend" else [
-                {k: v for k, v in x.items() if k not in said} for x in value])})
-        everything["upto"] = self.seen.upto()
+        everything = {"facts": good, "rows": rows, "agents": ais, "needs": needs,
+                      "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}, "by_agent": []}),
+                      "projects": self._try("projects", lambda: self._projects(good, rows), [])}
+        said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
+        parts = {part: (None, value if part == "spend" else [{k: v for k, v in x.items() if k not in said} for x in value])
+                 for part, value in everything.items() if part in PARTS}
+        everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
+        try:
+            at, everything["upto"], everything["news"] = self.seen.note(
+                [("jobs", {jid: (pid, self._neutral(good.get(jid), row)) for jid, (pid, row) in rows.items()}, True), ("part", parts, False)], since)
+            for jid, (_, row) in rows.items():
+                row["changed_at"] = round(at["jobs", jid])
+        except sqlite3.Error:
+            pass
+        everything["unread"] = [part for part in PARTS if part in self.unread]
         return everything
 
     @staticmethod
@@ -227,10 +245,10 @@ class Reads:
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
 
     def _agents(self, good, lang, fresh: bool) -> list[dict]:
-        cfg = self.rd.cfg()
+        cfg = self.cfg()
         cfg = {**cfg, "ui": {**(cfg.get("ui") or {}), "lang": lang}} if lang else cfg
         key = f"api-agents-{lang}"
-        ended = len(self.rd.ledger_rows())                 # a job that just ended may have found an AI signed out or out of quota
+        ended = len(self.booked)                 # a job that just ended may have found an AI signed out or out of quota
         if fresh or self.ended.get(key) != ended:          # their own commands, never a request to a model
             self.rd._timed.pop(key, None)
         self.ended[key] = ended
@@ -265,15 +283,19 @@ class Reads:
         """Since midnight on this computer: what is booked, and what running jobs have used so far."""
         day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         usd, unknown, priced = {}, {}, set()
-        for r in self.rd.ledger_rows():
+        for r in self.booked:
             if r.get("type") or (when(r.get("ts")) or 0) < day.timestamp():
                 continue
-            for name, x in (r.get("ae_by_agent") or {}).items():
+            by, n = r.get("ae_by_agent") or {}, r.get("ae_unknown") or 0
+            if not isinstance(by, dict) or type(n) is not int:         # a damaged line: something was spent
+                self.unread.add("spend")
+                by, n = {}, 1
+            for name, x in by.items():
                 if ledger._is_finite_num(x):
                     usd[name] = usd.get(name, 0) + x
                     priced.add(name)
-            if n := r.get("ae_unknown"):
-                who = str(r.get("to") or "?") if len(r.get("ae_by_agent") or {}) < 2 else "?"
+            if n:
+                who = str(r.get("to") or "?") if len(by) < 2 else "?"
                 unknown[who] = unknown.get(who, 0) + n
         for f in good.values():
             for rec in f.job.runs:
@@ -290,7 +312,7 @@ class Reads:
             some, n = [x for x in names if x in priced], sum(unknown.get(x, 0) for x in names)
             return {**({"usd": round(sum(usd[x] for x in some), 4)} if some or not n else {}), **({"unpriced": n} if n else {})}
         names = sorted({*usd, *unknown}, key=lambda x: (-usd.get(x, 0), x))
-        cap = (self.rd.cfg().get("run") or {}).get("max_usd")
+        cap = (self.cfg().get("run") or {}).get("max_usd")
         return kept({"day": day.strftime("%Y-%m-%d"), "spent": money(names),
                      "job_cap": cap if ledger._is_finite_num(cap) and cap > 0 else None,
                      "by_agent": [{"agent": x, "spent": money([x])} for x in names]})
@@ -339,9 +361,9 @@ class Reads:
 
     @staticmethod
     def own(caller: Caller, f: Facts) -> bool:
-        """Did this AI ask for the job?"""
-        first = f.job.runs[0]
-        return caller.name in (first.get("asked_by"), first.get("caller"))
+        """Did this AI ask for what is or was last at work there? A round that ccx began by itself belongs to the one before."""
+        last = next((r for r in reversed(f.job.runs) if not r.get("review_round")), f.job.runs[0])
+        return caller.name in (last.get("asked_by"), last.get("caller"))
 
     def _row(self, caller: Caller, f: Facts | None, row: dict) -> dict:
         can = [x for x in row["can"] if ("undo" if x == "bring_back" else x) in self.does]
@@ -354,20 +376,20 @@ class Reads:
                 if scope is None or pid == scope]
         return sorted(rows, key=lambda r: (LANES.index(r["lane"]), -r.get("started_at", 0), r["id"]))
 
-    def _known(self, everything: dict, scope: str | None) -> None:
+    def _known(self, everything: dict, scope: str | None, lang: str | None) -> None:
         if scope and scope not in {x["id"] for x in everything["projects"]}:
-            raise Refused("not_found", say("api_no_project"))
+            raise Refused("not_found", say("api_no_project", self.p, lang=lang))
 
     def look(self, a: dict, caller: Caller) -> dict:
         only, lang = a.get("only") or PARTS, a.get("lang")
         limit = a.get("limit", LIMIT)
         if not 1 <= limit <= MOST or limit != int(limit):
             raise Refused("bad_request", f"limit: 1 to {MOST}")
-        scope = caller.scope(a.get("project"))
+        scope = caller.scope(a.get("project"), lang)
         everything = self._now(lang, fresh=bool(a.get("fresh")))
         if a.get("project"):
-            self._known(everything, scope)
-        out: dict = {"upto": everything["upto"]}
+            self._known(everything, scope, lang)
+        out: dict = {"upto": everything["upto"], **({"unread": bad} if (bad := [x for x in everything["unread"] if x in only]) else {})}
         if "projects" in only:
             out["projects"] = [{k: v for k, v in x.items() if k != "folder" or not caller.far} for x in everything["projects"]
                                if caller.kind != "ai" or x["id"] == scope]
@@ -393,7 +415,9 @@ class Reads:
 
     @staticmethod
     def _agent(x: dict, caller: Caller, everything: dict) -> dict:
-        """An AI is not told the titles of other projects' jobs."""
+        """An AI is not told the titles of other projects' jobs, and `fix` names a file of this computer."""
+        if caller.far:
+            x = {k: v for k, v in x.items() if k != "fix"}
         if caller.kind != "ai":
             return x
         mine = {jid for jid, (pid, _) in everything["rows"].items() if pid == caller.project}
@@ -406,26 +430,31 @@ class Reads:
         wait = a.get("wait", 0)
         if not 0 <= wait <= 50:
             raise Refused("bad_request", "wait: 0 to 50")
-        scope, until = caller.scope(a.get("project")), time.monotonic() + wait
+        scope, until, since = caller.scope(a.get("project"), a.get("lang")), time.monotonic() + wait, a["since"]
         while True:
-            everything = self._now(a.get("lang"))
+            everything = self._now(a.get("lang"), since=since)
             if a.get("project"):
-                self._known(everything, scope)
-            news = self.seen.since(a["since"])
+                self._known(everything, scope, a.get("lang"))
+            news, rows = everything["news"], everything["rows"]
             if news is None:
-                return {"jobs": [], "again": list(PARTS), "upto": self.seen.upto(), "more": False}
+                if everything["upto"] == since == "0.0" and until > time.monotonic():         # nothing can be kept, and the caller has it all: slowly
+                    (stop.wait if stop else time.sleep)(min(POLL, max(0, until - time.monotonic())))
+                    if until > time.monotonic() and not (stop and stop.is_set()):
+                        continue
+                return {"jobs": [], "again": list(PARTS), "upto": everything["upto"], "more": False}
             page, more = news[:NEWS], len(news) > NEWS
-            rows = everything["rows"]
             jobs = [self._row(caller, everything["facts"].get(k), rows[k][1]) for kind, k, _ in page
                     if kind == "jobs" and k in rows and (scope is None or rows[k][0] == scope)]
             again = [part for part in PARTS if any(kind == "part" and k == part for kind, k, _ in page)]
             if any(kind == "jobs" and k not in rows for kind, k, _ in page):           # one is gone: the list has to say so
                 again.append("jobs")
             left = until - time.monotonic()
+            if page:
+                since = f"{since.partition('.')[0]}.{page[-1][2]}"
             if jobs or again or left <= 0 or (stop and stop.is_set()):
-                store = a["since"].partition(".")[0] if page else None
-                return {"jobs": jobs, "again": again, "more": more,
-                        "upto": f"{store}.{page[-1][2]}" if page else a["since"]}
+                return {"jobs": jobs, "again": again, "more": more, "upto": since}
+            if more:                                       # none of these were for this caller: the next ones may be
+                continue
             (stop.wait if stop else time.sleep)(min(POLL, left))
 
     def _one(self, jid: str, caller: Caller, lang) -> tuple[Facts, dict]:

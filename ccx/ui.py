@@ -2612,11 +2612,13 @@ class UI:
                     asked = self._body(API_BODY_MAX)
                 except (ValueError, TypeError, RecursionError):
                     return self._send(400, b'{"error":"bad_request"}')
+                ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
                 try:
                     ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
                     out = ui.api.call(name, asked)
                 except _PersonCheckRefused:
                     out = ui.api.not_you(name, asked)
+                ui.beat(hidden=ui.hidden)                  # `changes` may have waited for most of a minute
                 return self._send(200, json.dumps(out).encode())
 
             def _act(self, step: str, say: bool = False, chat: bool = False):

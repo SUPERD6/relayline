@@ -16,13 +16,14 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def atomic_json(path: Path, value: dict, until: float | None = None) -> None:
+def atomic_json(path: Path, value: dict, until: float | None = None, *, ascii: bool = False) -> None:
     """Write `value` to `path` in one step. `until` (a time.monotonic() deadline, hooks) bounds how long a replace that
-    Windows refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies."""
+    Windows refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies.
+    `ascii`: other characters as \\uXXXX, for file names that are not UTF-8."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     with tmp.open("w", encoding="utf-8", newline="") as f:
-        json.dump(value, f, ensure_ascii=False, indent=2)
+        json.dump(value, f, ensure_ascii=ascii, indent=2)
         f.write("\n")
         f.flush()
         os.fsync(f.fileno())

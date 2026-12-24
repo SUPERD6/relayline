@@ -130,7 +130,7 @@ class Plans:
         if caller.kind == "ai" and wish.get("no_review"):
             raise Refused("not_allowed", say("api_ai_no_review", self.p, lang=lang))
         self.fits({k: named(wish[k]) for k in ("to", "reviewer") if wish.get(k)} | {"task": wish.get("task", ""), "check": wish.get("check")}, a)
-        project = caller.scope(project)
+        project = caller.scope(project, lang)
         if project and project not in rows:
             raise Refused("not_found", say("api_no_project", self.p, lang=lang))
         out = {"wish": wish}
@@ -225,6 +225,7 @@ class Plans:
             a["to"] = named({**by, "effort": wish["to"]["effort"]})
             out = jobs.dry(a)
             by = worker(out["first_rung"])
+        bare = {**a, "flags": list(a["flags"])}
         reviewer, why_review = self._reviewer(a, out, wish, barred, cfg)
         row = next((x for x in agents if x["agent"] == by["agent"]), {})
         usd = (out.get("route") or {}).get("expected_usd")
@@ -247,7 +248,7 @@ class Plans:
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(
-                {"rung": out["first_rung"], "reviewer": out.get("reviewer")})))
+                {"rung": out["first_rung"], "review": [reviewer, why_review], "asked": [bare, wish, barred]})))
         return plan
 
     def _reviewer(self, a: dict, out: dict, wish: dict, barred: list, cfg: dict) -> tuple[dict | None, str]:
@@ -290,8 +291,12 @@ class Plans:
             if time.time() > at + VALID:
                 raise Refused("changed", say("api_plan_old", self.p, lang=lang))
             now = jobs.dry(args)
-            if now["first_rung"] != shown["rung"] or now.get("reviewer") != shown["reviewer"]:
+            if now["first_rung"] != shown["rung"]:
                 raise Refused("changed", say("api_plan_changed", self.p, lang=lang, who=now["first_rung"]))
+            bare, wish, barred = shown["asked"]
+            self.reads.rd._timed.pop("cfg", None)          # as the settings are now, not as they were read a moment ago
+            if list(self._reviewer(bare, dict(now), wish, barred, self.reads.rd.cfg())) != shown["review"]:       # switched off, or it is another now
+                raise Refused("changed", say("api_review_changed", self.p, lang=lang))
         return self.begin(jobs, args | {"request_id": request(a)}, still)
 
     @staticmethod

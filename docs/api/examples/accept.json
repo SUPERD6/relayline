@@ -22,8 +22,8 @@
      "rev": "r815",
      "project": "p-77c0de",
      "title": "Rewrite the first install page",
-     "state": "not_reviewed_yet",
-     "lane": "reviewing",
+     "state": "said_done",
+     "lane": "ended",
      "proof": "not_reviewed",
      "proof_why": "claude finished it; codex and antigravity could not review it yet",
      "by": {
@@ -34,7 +34,7 @@
      "asked_by": "user",
      "mode": "write",
      "check": "missing",
-     "review": "owed",
+     "review": "not_run",
      "spent": {
       "usd": 0.22
      },
@@ -55,14 +55,6 @@
       "named": true,
       "at": 1798086000,
       "why": "antigravity has no quota left until 08:55"
-     },
-     "owed": {
-      "since": 1798086600,
-      "waiting_for": [
-       "antigravity",
-       "codex"
-      ],
-      "until": 1798102500
      },
      "files": 1,
      "in_folder": "yes",

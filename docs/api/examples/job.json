@@ -53,16 +53,10 @@
    "why_review": "big",
    "files": [
     {
-     "path": "app/orders.py",
-     "change": "changed",
-     "added": 14,
-     "removed": 2
+     "path": "app/orders.py"
     },
     {
-     "path": "tests/test_orders.py",
-     "change": "changed",
-     "added": 21,
-     "removed": 0
+     "path": "tests/test_orders.py"
     }
    ],
    "files_from": "record",

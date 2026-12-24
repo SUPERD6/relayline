@@ -33,8 +33,8 @@ FILES = 200
 
 
 def clean(value) -> str:
-    """Whole text for an answer, keys blacked out."""
-    return redact(str(value or ""), *COMMAND_SECRETS).strip()
+    """Whole text for an answer, keys blacked out. A file name that is not UTF-8 can still be sent."""
+    return redact(str(value or "").encode("utf-8", "replace").decode("utf-8"), *COMMAND_SECRETS).strip()
 
 
 def line(value, size: int) -> str:
@@ -151,20 +151,25 @@ class Facts:
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         rec = self.rec = job.last
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
-        self.apart = bool(rec.get("cwd") and worktree_repo(rec["cwd"]))          # it worked in a copy of its own
-        self.copy = filemoves.taken(self.p, rec) if self.apart else {}
-        self.landed = rec["run_id"] in landed or bool(self.copy.get("in"))
+        wrote = [r for r in job.runs if r.get("mode") == "write"]
+        self.work = wrote[-1] if wrote else rec            # the files are this round's, also when a later one only read
+        on = {r.get("resumed_from") for r in wrote}
+        self.parts = [r for r in wrote if r["run_id"] not in on]        # rounds whose record of files holds no earlier one's
+        self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
+        self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
+        self.landed = self.work["run_id"] in landed or bool(self.copy.get("in"))
         self.running = self._running()
         self.state = "blocked" if self._asks() and not self.running else word(Jobs._state(rec, self.running))
         self.check = self._check()
         self.review = self._review(review_on)
         self.verdict = next((v for v in (rec.get("verdict"), verdicts.get(rec["run_id"]))
                              if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")), None)
-        self.can_undo, self.undo = viewdata._undo_state(rd, rec)
+        self.can_undo, self.undo = viewdata._undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
-            out = self.copy and not self.copy["in"]
-            self.can_undo, self.undo = bool(self.copy) and not self.copy["again"], {"undone": self.copy["moved"]} if out else {}
-        if self.state == "done" and self.proof not in ("checked", "mutual"):
+            out = self.copy.get("moved") and not self.copy["in"]
+            self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"]
+            self.undo = {"undone": self.copy["moved"]} if out else {}
+        if self.state == "done" and self.proof != "checked":
             self.state = "said_done"
 
     def say(self, key: str, **params) -> str:
@@ -179,6 +184,11 @@ class Facts:
         rec = self.rec
         return (rec.get("state") == "running" or fix_round_due(self.p, rec)
                 or bool(rec.get("review_round")) and len(self.job.runs) > 1 and fix_round_finishing(self.p, rec))
+
+    def goes_on_by_itself(self, run: str) -> bool:
+        """Is what is at work now still that round, or a fix round ccx began by itself after it?"""
+        ids = [r["run_id"] for r in self.job.runs]
+        return run in ids and all(r.get("review_round") for r in self.job.runs[ids.index(run) + 1:])
 
     def _asks(self) -> list[str]:
         """What the AI at work asks: it has stopped until somebody answers."""
@@ -248,32 +258,47 @@ class Facts:
         return "yes" if self.proof != "not_reviewed" else "unreviewed"
 
     @property
-    def undone(self) -> bool:
+    def taken_out(self) -> bool:
+        """An undo of its last round went through as a whole."""
         return "undone" in self.undo and "undo_left" not in self.undo
 
+    @property
+    def stays(self) -> bool:
+        """Do changes of earlier rounds, of another AI for one, stay in the folder when the last round is undone?"""
+        return not self.apart and any(r.get("diffstat") != "no changes" and not (self.p.runs / r["run_id"] / filemoves.UNDONE).exists()
+                                      for r in self.parts[:-1])
+
+    @property
+    def undone(self) -> bool:
+        return self.taken_out and not self.stays
+
+    @property
+    def waits(self) -> bool:
+        """Is there work in its copy that is not in the project folder?"""
+        return self.apart and self.work.get("mode") == "write" and not self.landed and not self.taken_out
+
     def in_folder(self) -> str | None:
-        rec = self.rec
-        if rec.get("mode") != "write" or self.state in NOT_BEGUN:
+        if self.work.get("mode") != "write" or self.state in NOT_BEGUN:
             return None
-        if self.undone:
-            return "no"
-        if self.undo.get("undo_unreadable"):
+        if "to" in self.copy or self.undo.get("undo_unreadable"):        # cut off while the files were moved
             return "unknown"
+        if self.taken_out:
+            return "yes" if self.stays else "no"
         return "yes" if self.landed or not self.apart else "no"
 
     def files(self) -> int | None:
-        """How many files it changed, by git's own count when it ended."""
-        if self.rec.get("mode") == "read":
+        """How many files it changed, by git's own count when it ended; None too when several rounds counted for themselves."""
+        if self.work.get("mode") == "read":
             return 0 if not self.running else None
-        said = str(self.rec.get("diffstat") or "")
-        if said == "no changes":
+        said = [s for r in self.parts if (s := str(r.get("diffstat") or "")) != "no changes"]
+        if not said:
             return 0
-        counts = re.findall(r"(\d+) (?:new untracked |changed )?files?\b", said)          # workspace.diffstat's words
-        return sum(map(int, counts)) if counts else None
+        counts = re.findall(r"(\d+) (?:new untracked |changed )?files?\b", said[0])          # workspace.diffstat's words
+        return sum(map(int, counts)) if counts and len(said) == 1 else None
 
     def rev(self) -> str:
         rec = self.rec
-        what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo]
+        what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo, self.landed, self.copy.get("to")]
         return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
     def by(self) -> dict | None:
@@ -293,7 +318,7 @@ class Facts:
 
                 def who(name, last):
                     of = [a for a in tried if a.get("agent") == name]
-                    return worker(of[-1 if last else 0].get("rung")) if of else {"agent": str(name)}
+                    return of and worker(of[-1 if last else 0].get("rung")) or {"agent": str(name)}
                 new = next((a for a in tried if a.get("agent") == move["to"]), {})
                 return kept({"from": who(move.get("from") or "?", True), "to": who(move["to"], False), "at": when(new.get("started_at")),
                              "named": True if rec.get("model_named") or rec.get("pinned") else None,
@@ -355,18 +380,19 @@ class Facts:
             return ["stop"]
         out = []
         if self.state not in NOT_BEGUN:
-            if self.rec.get("mode") == "write" and not self.verdict and not self.undone and self.state not in ("interrupted", "stopped"):
-                out.append("accept")
+            if self.waits or self.rec.get("mode") == "write" and not self.verdict and not self.taken_out:
+                if self.state not in ("interrupted", "stopped") and self.taken != "no":
+                    out.append("accept")
             out.append("go_on")
             if self.can_undo and not self.undo:
                 out.append("undo")
-            elif self.undone and (self.copy or (self.p.runs / self.rec["run_id"] / "back.json").exists()):
+            elif self.taken_out and (self.copy or (self.p.runs / self.work["run_id"] / "back.json").exists()):
                 out.append("bring_back")
         return out
 
     def lane(self, need: str | None) -> str:
         return ("needs_you" if need else "reviewing" if self.running and self.job.reviewer else "doing" if self.running
-                else "reviewing" if self.review == "owed" else "ended")
+                else "ended")
 
     def row(self, need: str | None = None) -> dict:
         rec, first = self.rec, self.job.runs[0]
@@ -423,7 +449,7 @@ class Facts:
                 said = clean(text)
                 mark, _, rest = said.partition("]")
                 marked = mark.lower() in ("[must", "[should")
-                out.append(kept({"say": rest.strip() if marked else said, "found_by": worker(review.get("by")),
+                out.append(kept({"say": (rest.strip() if marked else said) or "?", "found_by": worker(review.get("by")),
                                  "must": mark.lower() == "[must" if marked else None, "fixed": fixed}))
         if self.check == "failed":
             out.append({"say": self.say("why_check_failed"), "must": True, "fixed": "no"})
@@ -448,8 +474,7 @@ class Facts:
                 add("checked", "ccx", self.say("ev_check_" + ("passed" if got in ("passed", "self_checked", "weak") else "failed" if got == "failed" else "unclear")),
                     ok=True if got == "passed" else False if got == "failed" else None)
             review, got = _dict(rec.get("review")), word(review_status(rec))
-            if review.get("by") and got not in ("missing", "skipped", "not_run"):
-                who = worker(review["by"])
+            if (who := worker(review.get("by"))) and got not in ("missing", "skipped", "not_run"):
                 add("reviewed", "ai", self.say("ev_review_" + {"passed": "passed", "issues": "issues"}.get(got, "unclear"), who=who["agent"]),
                     at=when(review.get("ended_at")), by=who, ok=True if got == "passed" else False if got == "issues" else None)
             if rec.get("state") != "running" and rec.get("kind") in ("user_stopped", "interrupted") or rec.get("max_usd"):
@@ -466,7 +491,8 @@ class Facts:
         return out
 
     def changed_files(self) -> tuple[list[dict] | None, str | None]:
-        names, source = handdown.files_of(self.p, self.rec, self.job.root)
+        lists = [handdown.files_of(self.p, r, self.job.root) for r in self.parts or [self.work]]
+        names, source = sorted({n for part, _ in lists for n in part}), next((s for _, s in lists if s), None)
         if not names and source is None and self.files() is None:
             return None, None                              # nothing recorded: not known, not none
         return ([{"path": line(n, 400)} for n in names[:FILES]],
@@ -488,13 +514,13 @@ class Facts:
 
     def detail(self) -> dict:
         rec, res = self.rec, _dict(self.rec.get("result"))
-        files, source = self.changed_files() if rec.get("mode") == "write" and not self.running else (None, None)
+        files, source = self.changed_files() if self.work.get("mode") == "write" and not self.running else (None, None)
         problem = None if self.running or self.state in ("done", "said_done") else clean(rec.get("error"))
         return kept({
             "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "why_review": self.why_review(), "files": files,
             "files_from": source, "check_ran": clean(_dict(rec.get("check")).get("cmd")), "findings": self.findings(),
             "reviewer_said": clean(_dict(rec.get("review")).get("summary")), "views": self.views() or None, "steps": self.steps() or None,
-            "folder": rec["cwd"] if self.apart else None, "sessions": self.sessions() or None})
+            "folder": self.work["cwd"] if self.apart else None, "sessions": self.sessions() or None})
 
     def text(self, what: str) -> str:
         """One long text in full, keys blacked out."""
@@ -510,13 +536,14 @@ class Facts:
         from . import holds
         from .review import changes
         from .workspace import run_snapshot
-        cwd = Path(rec["cwd"])
+        cwd = Path(self.work["cwd"])
+        first = next((r for r in self.parts if r.get("cwd") == self.work["cwd"]), self.work)          # all rounds that worked there
         if not cwd.is_dir():
             raise LookupError(self.say("no_folder"))
         if hold := holds.held(cwd, "git"):
             raise LookupError(holds.said(hold, "git"))
         try:
-            return clean(changes(cwd, run_snapshot(self.p, rec))[1])
+            return clean(changes(cwd, run_snapshot(self.p, first))[1])
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             raise LookupError(self.say("no_diff")) from exc
 

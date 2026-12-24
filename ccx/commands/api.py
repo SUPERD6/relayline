@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..config import paths
 
+WAITS = 4                    # the exit code when it waits for a yes; 2 and 3 are ccx's for what is wrong with a command
 LIMIT = 256 * 1024           # characters of the arguments, as one line of the MCP protocol
 
 
@@ -21,25 +22,41 @@ def _who(p):
     return Caller("ai", "subagent" if name == "user" else name, Path.cwd())
 
 
-def cmd_api(a) -> int:
-    from ..api import Api
-    text = a.json
-    if text == "-":                                       # a shell that eats quotes, or a long text
-        text = sys.stdin.read(LIMIT + 1)
+def _given(text: str) -> object:
+    """The arguments; a text that says what is wrong when they are no JSON, which the interface turns down."""
     try:
+        if text == "-":                                   # a shell that eats quotes, or a long text; as bytes: on Windows stdin has another encoding
+            raw = getattr(sys.stdin, "buffer", None)
+            text = raw.read(4 * LIMIT + 1).decode("utf-8-sig") if raw else sys.stdin.read(LIMIT + 1)
         if len(text) > LIMIT:
             raise ValueError(f"longer than {LIMIT} characters")
-        args = json.loads(text)
-        if a.trial and isinstance(args, dict):
-            args.setdefault("trial", True)
+        return json.loads(text)
     except (ValueError, RecursionError) as exc:
-        args = f"not JSON: {exc}"                         # the interface turns down what is no object, in its own words
-    p = paths()
-    out = Api(p).call(a.name, args, _who(p))
-    print(json.dumps(out, ensure_ascii=not (sys.stdout.encoding or "").lower().startswith("utf"), indent=1))
+        return f"not JSON: {exc or type(exc).__name__}"
+
+
+def cmd_api(a) -> int:
+    from .. import api
+    args = _given(a.json)
+    if a.trial and isinstance(args, dict):
+        args.setdefault("trial", True)
+    try:
+        p = paths()
+        it = api.Api(p)
+        out = it.call(a.name, args, _who(p))
+    except Exception as exc:  # noqa: BLE001 — whoever asks reads one answer, whatever is wrong here
+        out = api.broke(a.name, exc)
+    if isinstance(args, str) and "error" in out:
+        out["error"]["say"] += f" ({args[:200]})"
+    text = json.dumps(out, ensure_ascii=False, indent=1)
+    try:
+        text.encode(sys.stdout.encoding or "ascii")
+    except (UnicodeError, LookupError):
+        text = json.dumps(out, indent=1)
+    print(text)
     if not out["ok"]:
         return 1
-    return 3 if (out["data"].get("done") or {}).get("did") is False else 0
+    return WAITS if (out["data"].get("done") or {}).get("did") is False else 0
 
 
 def register(sub) -> None:

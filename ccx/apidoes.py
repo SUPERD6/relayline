@@ -2,6 +2,7 @@
 so that the same request sent again does nothing twice and answers how it stands now."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 
-from . import agents, decisions, filemoves, handoff_store, ledger, stop, workspace
+from . import agents, decisions, filemoves, handoff_store, ledger, oslock, stop, workspace
 from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
 from .apistart import Plans, named, place, request, source
@@ -22,7 +23,7 @@ GO_ON = {"en": "Go on where you stopped, and finish the task.", "zh": "从断的
 YES_FOR = 600                # seconds a yes can be given after it was asked for
 STOP_WAIT = 3                # seconds a stop waits for each job to end
 CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|package\.json|makefile|\.gitlab-ci\.yml|"
-                    r"\.pre-commit-config\.yaml|\.gitattributes)$|(^|/)(git)?hooks/", re.I)
+                    r"\.pre-commit-config\.yaml|\.gitattributes|noxfile\.py|\.mcp\.json|\.envrc|\.cursorrules|claude\.local\.md)$|(^|/)(git)?hooks/", re.I)
 UNDO_LISTS = ("restore", "move_aside", "unstage", "aliases", "also_undone")
 
 
@@ -159,32 +160,41 @@ class Does:
             raise Refused("bad_request", "give exactly one of job, project, all")
         if caller.kind == "ai" and a.get("all"):
             raise Refused("not_allowed", self._say("not_yours", a))
-        _, meant = self._before("stop", a, caller)
+        _, before = self._before("stop", a, caller)
         out: dict = {"stopped": [], "stopping": [], "failed": []}
         everything = self.reads._now(a.get("lang"))
         good = everything["facts"]
-        if meant is None:
-            if a.get("job"):
-                f, _ = self.reads._one(a["job"], caller, a.get("lang"))
-                if caller.kind == "ai" and not self.reads.own(caller, f):
-                    raise Refused("not_allowed", self._say("not_your_job", a))
-                if not f.running:
-                    return {**out, "failed": [{"job": f.job.id, "why": self._say("was_over", a)}]}
-                meant = [f.job.id]
-            else:
-                scope = caller.scope(a.get("project"))
-                self.reads._known(everything, scope)
-                meant = [jid for jid, f in good.items() if f.running and (scope is None or f.job.project == scope)
-                         and (caller.kind != "ai" or self.reads.own(caller, f))]
-            self._note(a, caller, kept=meant)
-        now = [good[jid] for jid in meant if jid in good and good[jid].running]
+        if before:
+            meant = before["jobs"]                         # {job: the round that was at work}
+        elif a.get("job"):
+            f, _ = self.reads._one(a["job"], caller, a.get("lang"))
+            if caller.kind == "ai" and not self.reads.own(caller, f):
+                raise Refused("not_allowed", self._say("not_your_job", a))
+            meant = {f.job.id: f.rec["run_id"] if f.running else None}
+        else:
+            scope = caller.scope(a.get("project"), a.get("lang"))
+            self.reads._known(everything, scope, a.get("lang"))
+            meant = {jid: f.rec["run_id"] for jid, f in good.items() if f.running and (scope is None or f.job.project == scope)
+                     and (caller.kind != "ai" or self.reads.own(caller, f))}
+        first, before = not before, before or {"jobs": meant, **({"paused": stop.dispatch_mark(self.p).exists()} if a.get("all") else {})}
+        if first:
+            self._note(a, caller, kept=before)
+        now = [f for jid, rid in meant.items() if (f := good.get(jid)) and f.running and f.goes_on_by_itself(rid)]
         for f in now:
             self.reads.seen.note_came(f.job.id, "stop", source(caller))
-        said = self._stop_all() if a.get("all") else self._stop_each(now, whole=bool(a.get("project")))
+        try:
+            said = self._stop_all() if first and a.get("all") else self._stop_each(now, whole=bool(a.get("project") or a.get("all")))
+        finally:
+            if "paused" in before:                         # `ccx stop --all` keeps new jobs out; asked for here, only while it works
+                if not before["paused"]:
+                    stop.dispatch_mark(self.p).unlink(missing_ok=True)
+                self._note(a, caller, kept={"jobs": meant})
         after = self.reads._now(a.get("lang"))["facts"]
-        for jid in meant:
+        for jid, rid in meant.items():
             f = after.get(jid)
-            if f and not f.running:
+            if rid is None:
+                out["failed"].append({"job": jid, "why": self._say("was_over", a)})
+            elif f and (not f.running or not f.goes_on_by_itself(rid)):
                 out["stopped"].append(jid)
             elif f and said.get(f.rec["run_id"], {}).get("status") != "stop_unknown" and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
                 out["stopping"].append(jid)
@@ -195,14 +205,7 @@ class Does:
         return out
 
     def _stop_all(self) -> dict:
-        """As `ccx stop --all`, but new jobs are only kept out while it works: whoever stops everything at the page can
-        start something there again."""
-        kept_out = stop.dispatch_mark(self.p).exists()
-        try:
-            got = stop.stop_all(self.p, STOP_WAIT)
-        finally:
-            if not kept_out:
-                stop.dispatch_mark(self.p).unlink(missing_ok=True)
+        got = stop.stop_all(self.p, STOP_WAIT)
         return {r["run_id"]: r for r in (*got["stopped"], *got["stop_unknown"])}
 
     def _stop_each(self, jobs: list[Facts], whole: bool) -> dict:
@@ -226,35 +229,44 @@ class Does:
         ok = a["ok"]
         if not ok and not str(a.get("say") or "").strip():
             raise Refused("bad_request", self._say("say_why", a))
-        known, begun = self._before("accept", a, caller)
         self.plans.no_secret((a.get("say"),), {}, caller, a.get("lang"))
         if caller.kind == "ai":
-            return self._view(known, a, caller)
-        if known:
-            f, _ = self.reads._one(known, caller, a.get("lang"))
-            return self._done(known, caller, a, "taken_before" if ok else "turned_down")
-        if begun:                                          # cut off half-way: every step of it may be done again
-            f, _ = self.reads._one(a["job"], caller, a.get("lang"))
-        else:
-            f = self._seen(a, caller)
-        self._over(f, a)
-        rec, key, words = f.rec, "turned_down", {}
-        if ok and f.undone:
-            raise Refused("cannot", self._say("is_undone", a))
-        self._note(a, caller, kept=True)
-        if ok:
-            key, words = "taken_read" if rec.get("mode") == "read" else "taken_here", {}
-            if rec.get("mode") == "write" and f.apart:
-                key, words = "taken_in", {"n": self._bring_in(f, a, caller), "where": f.job.root.name}
-        self.reads.seen.note_came(f.job.id, "accept", source(caller))
-        got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *(["--note", a["say"]] if a.get("say") else []))
-        if got.get("error"):
-            raise Refused("cannot", clean(got["error"]))
-        self._note(a, caller, job=f.job.id)
+            return self._view(self._before("accept", a, caller)[0], a, caller)
+        lock = hashlib.sha256(a["job"].encode()).hexdigest()[:16]
+        try:                                               # two words on one job at the same moment: the second one hears `changed`
+            with oslock.hold(self.p.state / f"api-accept-{lock}.lock", 2, "this job"):
+                known, begun = self._before("accept", a, caller)
+                if known:
+                    return self._done(known, caller, a, "taken_before" if ok else "turned_down")
+                f, key, words = self._decide(a, caller, begun)
+        except oslock.Busy:
+            raise Refused("busy", self._say("yes_acting", a)) from None
         out = self._done(f.job.id, caller, a, key, **words)
         if ok and f.proof == "not_reviewed":
             out["done"]["say"] += self._say("taken_unreviewed", a)
         return out
+
+    def _decide(self, a: dict, caller: Caller, begun: dict | None) -> tuple[Facts, str, dict]:
+        """begun: what an earlier try of the same request that did not come to its end was about."""
+        ok = a["ok"]
+        f = self.reads._one(a["job"], caller, a.get("lang"))[0] if begun else self._seen(a, caller)
+        if begun and f.rec["run_id"] != begun["run"]:
+            raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
+        self._over(f, a)
+        rec, key, words = f.rec, "turned_down", {}
+        if ok and f.taken_out:
+            raise Refused("cannot", self._say("is_undone", a))
+        if ok:
+            self._note(a, caller, kept={"run": rec["run_id"]})
+            key = "taken_read" if f.work.get("mode") != "write" else "taken_here"
+            if f.waits or "to" in f.copy or begun and f.apart:
+                key, words = "taken_in", {"n": self._bring_in(f, a, caller), "where": f.job.root.name}
+        self.reads.seen.note_came(f.job.id, "accept", source(caller))
+        got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
+        if got.get("error"):
+            raise Refused("cannot", clean(got["error"]))
+        self._note(a, caller, job=f.job.id)
+        return f, key, words
 
     def _view(self, known: str | None, a: dict, caller: Caller) -> dict:
         """An AI's word on a result is written down for the person and changes nothing."""
@@ -285,10 +297,20 @@ class Does:
                             why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
                             raise Refused("cannot", clean(why))
                     return f.files() or 0
+        with self._moving(a, "not_taken"):
+            return filemoves.take(self.p, f.job.runs[:f.job.runs.index(f.work) + 1])
+
+    @contextlib.contextmanager
+    def _moving(self, a: dict, key: str | None = None):
+        """What moving files may come to, in the words of the interface."""
         try:
-            return filemoves.take(self.p, f.job.runs)
+            yield
+        except filemoves.Busy as exc:
+            raise Refused("busy", clean(exc)) from None
         except filemoves.Cannot as exc:
-            raise Refused("cannot", self._say("not_taken", a, why=clean(exc))) from None
+            raise Refused("cannot", self._say(key, a, why=clean(exc)) if key else clean(exc)) from None
+        except filemoves.Halfway as exc:
+            raise Refused("unsure", clean(exc)) from None
 
     # ---- undo, and the yes it asks for ----
 
@@ -298,14 +320,16 @@ class Does:
             return self._bring_back(known, a, caller)
         with closing(self._db()) as db:
             row = db.execute("SELECT token FROM yes WHERE caller=? AND request_id=?", (place(caller), a["request_id"])).fetchone()
-        if known or row:
+        if row:
             return self._stands(row[0], a, caller)
+        if known:                                          # its question is long forgotten; it was done
+            return self._done(known, caller, a, "undone_before")
         f = self._seen(a, caller)
         self._over(f, a)
         shown = self._undo_shown(f, a)
         names = [*shown["restore"], *shown["move_aside"]] if not f.copy else [str(x) for x in f.copy["names"]]
         n = f.copy["files"] if f.copy else len(names)
-        text = self._say("undo_ask", a, n=n, files=line(", ".join(names[:5]) + ("…" if n > 5 else ""), 400))
+        text = self._say("undo_last" if f.stays else "undo_ask", a, n=n, files=line(", ".join(names[:5]) + ("…" if n > 5 else ""), 400))
         if rules := touchy(names):
             text += self._say("undo_rules", a, files=line(", ".join(rules[:5]) + ("…" if len(rules) > 5 else ""), 400))
         text += self._say("undo_named", a, title=f.title())                # an AI may have written it: last, and as a quote
@@ -313,12 +337,12 @@ class Does:
         with closing(self._db()) as db:
             db.execute("DELETE FROM yes WHERE until<?", (time.time() - 86400,))
             db.execute("INSERT INTO yes VALUES (?,?,?,?,?,?,?,?)", (token, place(caller), a["request_id"], time.time() + YES_FOR, f.job.id, text,
-                                                                    json.dumps({"run": f.rec["run_id"], "plan": shown}), "yours"))
+                                                                    json.dumps({"run": f.work["run_id"], "rev": f.rev(), "plan": shown}), "yours"))
         return self._stands(token, a, caller)
 
     def _undo_shown(self, f: Facts, a: dict) -> dict:
         """What an undo would do now; Refused when it is not to be had here."""
-        if f.undone:
+        if f.taken_out:
             raise Refused("cannot", self._say("is_undone", a))
         if not f.can_undo:
             raise Refused("cannot", self._say("no_undo", a))
@@ -326,7 +350,7 @@ class Does:
             return dict.fromkeys(UNDO_LISTS, [])
         from .ui import undo_preview
         try:
-            got = undo_preview(self.p, f.rec["run_id"], full=True)
+            got = undo_preview(self.p, f.work["run_id"], full=True)
         except LookupError as exc:
             raise Refused("cannot", clean(exc.args[0])) from None
         return {k: got.get(k) or [] for k in UNDO_LISTS}
@@ -356,7 +380,7 @@ class Does:
             return self._stands(token, a, caller)
         jid, shown = row[0], json.loads(row[1])
         f, _ = self.reads._one(jid, caller, a.get("lang"))
-        done = f.rec["run_id"] == shown["run"] and "undone" in f.undo
+        done = f.work["run_id"] == shown["run"] and "undone" in f.undo
         if not mine and not done:                          # another call is at it, or was cut off before anything was undone
             raise Refused("unsure", self._say("yes_acting", a))
         try:
@@ -372,7 +396,7 @@ class Does:
         if left := f.undo.get("undo_left"):
             names = [n for v in left.values() if isinstance(v, list) for n in v]
             return self._done(jid, caller, a, "undone_part", files=line(", ".join(names), 400))
-        return self._done(jid, caller, a, "undone")
+        return self._done(jid, caller, a, "undone_last" if f.stays else "undone")
 
     def _yes(self, token: str, state: str) -> None:
         with closing(self._db()) as db:
@@ -382,21 +406,20 @@ class Does:
         def same(plan):
             if {k: plan.get(k) or [] for k in UNDO_LISTS} != shown["plan"]:
                 raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
-        if f.rec["run_id"] != shown["run"] or f.running:
-            same({})
+        if f.rev() != shown["rev"] or f.running:           # it was taken, or went on, since the question
+            raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         same(self._undo_shown(f, a))
+        if f.copy:
+            with self._moving(a):
+                filemoves.move_taken(self.p, f.work, False)
+            return
+        rid = f.work["run_id"]
         try:
-            if f.copy:
-                filemoves.move_taken(self.p, f.rec, False)
-                return
-            rid = f.rec["run_id"]
             repo = Path(json.loads((self.p.runs / rid / "undo.json").read_text(encoding="utf-8"))["repo"])
             out = workspace.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
             if not out.get("applied"):
                 raise Refused("cannot", clean(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error")) or "nothing was undone")
             filemoves.note_undo(self.p, rid, out, repo)
-        except filemoves.Cannot as exc:
-            raise Refused("cannot", clean(exc)) from None
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
             raise Refused("unsure", clean(exc)) from None
 
@@ -404,14 +427,15 @@ class Does:
         if known:
             return self._done(known, caller, a, "back_before")
         f, row = self.reads._one(a["job"], caller, a.get("lang"))
-        if f.undone and row["rev"] != a["seen"]:
-            raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
-        if "undone" not in f.undo and not (f.copy.get("moved") or (self.p.runs / f.rec["run_id"] / "undone-before.json").exists()):
+        if "undone" not in f.undo:
             raise Refused("cannot", self._say("not_undone", a))
+        if row["rev"] != a["seen"]:
+            raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         try:                                               # asked again after it was cut off: it does what is left
-            n = filemoves.move_taken(self.p, f.rec, True) if f.copy else filemoves.bring_back(self.p, f.rec["run_id"])
-        except (filemoves.Cannot, OSError) as exc:
-            raise Refused("cannot", clean(exc)) from None
+            with self._moving(a):
+                n = filemoves.move_taken(self.p, f.work, True) if f.copy else filemoves.bring_back(self.p, f.work["run_id"])
+        except OSError as exc:
+            raise Refused("cannot", clean(exc.strerror or exc)) from None
         self._note(a, caller, job=f.job.id)
         return self._done(f.job.id, caller, a, "brought_back", n=n)
 

@@ -307,6 +307,11 @@ extras = []
 behind = ["apidoes", "apijobs", "apiread", "apistart", "filemoves"]
 # files in ccx/ui_static/ that ask ccx/api.py alone. A new page goes here
 pages = []
+# the files there that were before it, and ask the older server. Nothing may be added
+old_pages = ["agent-strings.json", "agent.css", "agent.html", "agent.js", "app.css", "app.js", "index.html", "stream_surface.js",
+             "strings.json", "workbench.css", "workbench.html", "workbench.js"]
+# makes the connection of the page's server and hands it over
+hands_over = ["commands.ui"]
 
 # modules through which somebody calls it, and what else of ccx each may use. A new page's module goes here
 [one_way.front]
@@ -315,4 +320,5 @@ pages = []
 # These still find their answers themselves. Nothing may be added; one that uses the interface moves to `front`
 [one_way.not_yet]
 mcp_jobs = "the MCP tools: start, stop and going on are the same code already (apistart uses it), what they tell is not"
+ui = "the older pages; it passes on what the interface answers (/api/v1/...)"
 workbench_actions = "the older workbench page"
