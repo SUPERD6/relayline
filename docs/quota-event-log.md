@@ -2,7 +2,7 @@
 
 [中文](quota-event-log.zh.md) · related: [quota relay](relay.md)
 
-Evidence: **engineering template** only. No real quota event has been recorded yet, so whether a real usage limit fires
+Evidence: **engineering template** only. No real quota event of a lead's own conversation has been recorded yet, so whether a real usage limit fires
 the relay `StopFailure` hook is **Unknown** (only the simulated event of 2026-11-10 exists, see [relay.md](relay.md)).
 This page gives one place to store the evidence when a real event happens. It adds no code and changes no default.
 
