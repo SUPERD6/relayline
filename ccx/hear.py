@@ -14,7 +14,7 @@ import re
 # what people call them; a model word names its company too
 _CLAUDES = r"(?:opus|sonnet|haiku|fable)(?:[- ]?\d[\d.-]*)?"
 _GPT = r"(?:chat)?gpt[- ]?\d[A-Za-z0-9.-]*"
-_NUMBER = r"[\s-]?(?P<claude3>\d[\d.-]*(?:[\s-]*(?:opus|sonnet|haiku|fable))?)(?!\s*(?:[个天次条项件张分秒点号字行步页]|小时))"
+_NUMBER = r"[\s-]?(?P<claude3>\d[\d.-]*(?:[\s-]*(?:opus|sonnet|haiku|fable))?)(?!\.?\d|\s*(?:[个天次条项件张秒点号字行步页]|分钟|小时))"
 _WITH = r"[\s-]{0,3}(?:的|用|with\b|using\b)?\s{0,3}"
 NAMES = {
     "claude": rf"claude(?:[\s-]*code)?(?:{_WITH}(?P<claude>{_CLAUDES})|{_NUMBER})?|(?P<claude2>{_CLAUDES})|克劳德|anthropic|cc",
@@ -24,9 +24,9 @@ NAMES = {
 OTHERS = r"kimi|qwen|千问|通义|copilot|grok|deep\s?seek|豆包|智谱|glm(?:-?[\d.]+)?|minimax|mistral|llama|混元|文心|元宝|cursor"
 _NAME = re.compile(r"(?<![A-Za-z0-9_./\\-])(?:" + "|".join(f"(?P<is_{a}>{p})" for a, p in {"other": OTHERS, **NAMES}.items()) + r")(?![A-Za-z0-9_/\\-]|\.[A-Za-z])", re.I)
 _ANY = re.sub(r"\(\?P<\w+>", "(?:", "|".join([*NAMES.values(), OTHERS]))
-_BEFORE_SLASH, _BEHIND_SLASH = re.compile(rf"(?<![\w./\\-])(?:{_ANY})$", re.I), re.compile(rf"(?:{_ANY})(?![\w\\-]|\.[A-Za-z])", re.I)
+_BEFORE_SLASH, _BEHIND_SLASH = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{_ANY})$", re.I), re.compile(rf"(?:{_ANY})(?![A-Za-z0-9_\\-]|\.[A-Za-z])", re.I)
 # the bare words, wherever they stand ("codex_log.py", "Codex-only")
-_TRACE = re.compile(r"(?<![A-Za-z])(?:claude|codex|gemini|antigravity|opus|sonnet|haiku|fable|(?:chat)?gpt|open\s?ai|anthropic|kimi|qwen|copilot|grok|deep\s?seek|glm|minimax|mistral|llama)(?![A-Za-z])|"
+_TRACE = re.compile(r"(?<![A-Za-z])(?:claude|codex|gemini|antigravity|(?:chat)?gpt|open\s?ai|anthropic|copilot|deep\s?seek|minimax|mistral|(?:opus|sonnet|haiku|fable|kimi|qwen|grok|glm|llama)(?![A-Za-z]))|"
                     r"克劳德|反重力|千问|通义|豆包|智谱|混元|文心|元宝", re.I)
 _A_WORD = re.compile(r"cursor|cc|o\d.*|astra", re.I)                          # mostly something else: names somebody only where one is meant
 _POEM = re.compile(r"haiku|sonnet|fable", re.I)
@@ -67,9 +67,9 @@ _TOPIC = _rx(rf"\s*(?:的\s*{_THING}|['’]s (?:\w+ )?(?:adapter|plugin|log|doc|
 _VERB = r"(?:use|using|with|let|have|get|ask|not|no|without|by|prefer|pick|choose|try|want|avoid|avoiding)"
 _MEANT = re.compile(rf"(?:[用让叫请由找换选别要](?:成|个|一个)?|\b{_VERB}(?: (?:the|my|our|an?))?)\s*$", re.I)
 # somebody is named, and later nobody: "算了别用它了"
-_CHANGED = re.compile(r"算了|(?:别|不|不要|别再)(?:用|让|找|叫)它|换(?:一?个)?(?:人|ai|别人)|换一?家|换别|换(?:一?个)?(?:吧|\s*$)|\b(?:actually|never ?mind|scratch that|on second thought|(?:don['’]?t|not) (?:use|let|have) (?:it|him|them)|someone else|another one)\b", re.I)
+_CHANGED = re.compile(r"算了|(?:别|不|不要|别再)(?:用|让|找|叫)它|换(?:一?个)?\s*(?:人(?!物)|ai|模型|别人|别的\s*(?:ai|模型|吧|$)|来)|换一?家|换一?个(?:吧|\s*$)|(?:one|ai|model) instead|different (?:one|ai|model)|\b(?:actually|never ?mind|scratch that|on second thought|(?:don['’]?t|not) (?:use|let|have) (?:it|him|them)|someone else|another one)\b", re.I)
 _THEIRS = _rx(rf"\0\s*(?:的|这个|模型|model|cli|\s){{1,4}}{_HELP}(?:{_DOES}|{_CHECK}){_E}")             # "Claude 模型写"
-_READS = _rx(r"审|查|看|把.{0,4}关|过[一几]?[遍下]|过目|验收", r"\b(?:review|check|find|look at|investigate)")         # perhaps the review that is wanted
+_READS = _rx(r"审(?!批)|复核|核[对查实]|核一|查(?!询|找)|看(?!板)|把.{0,4}关|过[一几]?[遍下眼]|过目|验收", r"(?<![A-Za-z])(?:review|check|find|look at|investigate|cr(?![A-Za-z]))")         # perhaps the review that is wanted
 _PAIR = re.compile(r"\0\s*(?:和|或者?|与|跟|还是|、|/|&|and\b|or\b)\s*(?=\0)", re.I)
 
 # -- the orders that name nobody
@@ -118,7 +118,7 @@ class _Heard:
             if m and _ENDS.search(m[0]):
                 self.tasks, self.later, self.listing = 0, False, False
             at = end
-        if self.reads and (self.rest > 1 or self.cuts):                              # "have Claude check the result, fix the footer": that may be the review
+        if self.reads and (self.rest > 1 or self.cuts or re.search(r"[一-鿿] [一-鿿]", self.plain)):                              # "have Claude check the result, fix the footer": that may be the review
             self.does.remove(self.reads[:2])
             self.unclear([self.reads])
         if self.changed and (roles := [*self.does, *self.reviews]):
@@ -386,7 +386,7 @@ def choices(wish: dict, ask: dict, agents) -> list[str]:
             "no_review": lambda: ["no_review", "as_said"],
             "reviewer": lambda: review(named) or [*review(others), "no_review"],
             "same": lambda: [*review(others), "no_review"],
-            "who": lambda: do(others),
+            "who": lambda: do(others) or do([a for a in agents if a not in named]),
             "unknown": lambda: [*review(others), "any" if reviewer else "no_review"] if ask.get("part") == "review" else [*do(others), "any"],
             "both": lambda: [*do(named), *review(named), *no]}.get(about, list)()
     return [f"{ask['n']}/{k}" for k in keys]

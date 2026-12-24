@@ -120,7 +120,8 @@ def test_a_model_that_was_named_is_kept():
 
 
 def test_the_reviewer_is_not_made_the_doer():
-    for text in ("让 Claude 把代码审一遍，改首页标题", "让 Claude 把好关，改首页标题", "Codex 写，让 Claude 把代码审一遍，修登录", "Have Claude review the result. Fix the footer."):
+    for text in ("让 Claude 把代码审一遍，改首页标题", "让 Claude 把好关，改首页标题", "Codex 写，让 Claude 把代码审一遍，修登录", "让 Claude 把代码review一下，改首页标题",
+                 "Codex 写，让 Claude 把代码review一遍，修登录", "让 Claude 给代码做个review，改首页标题", "让 Claude 把代码复核一遍，改首页标题", "让 Claude 把代码审一遍 改首页标题", "Have Claude review the result. Fix the footer."):
         got = understand(text)
         assert got["wish"].get("to") != {"agent": "claude"} and "0/review:claude" in choices(got["wish"], got["ask"], AGENTS), text
     assert _said("让 Claude 把代码审一遍") == {"to": "claude"}                                 # nothing else to do: that is the job
@@ -129,7 +130,8 @@ def test_the_reviewer_is_not_made_the_doer():
 def test_a_change_of_mind_can_be_followed():
     for text in ("修登录，Codex 写，Claude 审，让它支持手机号", "让 Codex 把首页标题改短，换个颜色"):       # "it" is the page
         assert not hear(text)["asks"], text
-    for text in ("让 Codex 把登录页改了，算了别用它了", "Have Codex fix the footer. Actually use another one."):
+    for text in ("让 Codex 把登录页改了，算了别用它了", "Have Codex fix the footer. Actually use another one.", "让 Codex 把登录页改了，还是换个 AI 吧", "让 Codex 把登录页改了，换个模型吧",
+                 "Have Codex fix the footer. Use a different one instead."):
         got = understand(text)
         assert got["ask"]["about"] == "changed" and choices(got["wish"], got["ask"], AGENTS) == ["0/not:codex", "0/as_said"], text
     assert _said("Claude 审，改首页标题，不用审了") == {"reviewer": "claude", "ask": ["no_review"]}
@@ -182,9 +184,16 @@ def test_whoever_is_named_is_heard_or_asked_about(called):
         assert got.get("in_task") or _mentions(got, agent, model), (text, got)
 
 
+def test_a_named_reviewer_is_no_poem():
+    assert [a["agents"] for a in hear("改首页标题 Codex 写 Sonnet 审")["asks"]] == [["codex"], ["claude"]]
+    assert hear("让 Claude 4.5 分析登录")["asks"][0]["models"] == {"claude": ["4.5"]}
+
+
 def test_two_that_are_ruled_out_at_once():
-    for text in ("别用 Claude 和 Codex，改首页标题", "别用 Claude/Codex，改首页标题", "别用 Claude Code/GPT，改首页标题", "别用 CC/Codex，改首页标题", "Don't use Claude or Codex, fix the footer"):
+    for text in ("别用 Claude 和 Codex，改首页标题", "别用 Claude/Codex，改首页标题", "别用 Claude Code/GPT，改首页标题", "别用 CC/Codex，改首页标题", "别用Claude/Codex，改首页标题", "Don't use Claude or Codex, fix the footer"):
         assert hear(text)["wish"]["not_these"] == ["claude", "codex"] and not hear(text)["asks"]
+    assert hear("Codex/Claude/Gemini 都行，改标题")["asks"][0]["agents"] == AGENTS[1::-1] + AGENTS[2:]
+    assert hear("Codex写，Claude/Gemini审，修登录")["wish"]["to"] == {"agent": "codex"}
     got = understand("Claude 和 Codex 都别碰，改首页标题")
     assert "0/not:claude,codex" in choices(got["wish"], got["ask"], AGENTS)
     assert understand("Claude 和 Codex 都别碰，改首页标题", got["wish"], "0/not:claude,codex")["wish"]["not_these"] == ["claude", "codex"]
