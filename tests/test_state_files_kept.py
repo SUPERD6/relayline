@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
+from _own_sleep import own_sleep
 
 from ccx import context, hooktimeout, learn, memory, oslock, project, tailread
 from ccx.config import Paths
@@ -168,7 +169,7 @@ def test_a_file_in_use_for_a_moment_is_waited_for(place, monkeypatch, call):
     f.write_text(BAD, encoding="utf-8")
     waited = []
     with monkeypatch.context() as m:
-        m.setattr(time, "sleep", waited.append)
+        m.setattr(time, "sleep", own_sleep(waited.append))
         m.setattr(module.os, call, refuse(2, getattr(os, call)))
         use()
     assert json.loads(f.read_text(encoding="utf-8")) and len(aside(f)) == 1 and not leftovers(f)
