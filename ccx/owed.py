@@ -252,10 +252,6 @@ def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) 
     from .workspace import full_tree
     rid = record["run_id"]
     try:
-        # the folder the work was given out in: a worktree is of the whole repository and does not say it, nor does a run
-        # that goes on in one
-        if (asked := (prev or {}).get("asked_in") or str(req.cwd.resolve() if req else cwd)) != str(cwd):
-            record["asked_in"] = asked
         end = full_tree(cwd, timeout=60)
         if end:
             # somebody changed them while it was reviewed (`written_end` is from before): whose that is, is not known

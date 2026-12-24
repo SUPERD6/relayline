@@ -979,6 +979,17 @@ def not_installed(cfg: dict, agent: str) -> str | None:
     return agents.missing(cli) if cli in agents.NAMES else None
 
 
+def _given_out_in(p: Paths, req: Request, cwd: Path, prev: dict | None) -> dict:
+    """The folder this work was given out in, for the run's record. `asked_in`: where that is not `cwd`; a worktree is of
+    the whole repository and does not say it, nor does a run that goes on in one (a piece of a merge on its own too)."""
+    here = str(req.cwd.resolve())
+    if req.merge_of and not prev:
+        prev = ledger.look_record(p.runs / req.merge_of / "run.json")[0]
+    asked = (prev or {}).get("asked_in") or here
+    return {**({"source_cwd": here} if (req.route or {}).get("role") else {}),
+            **({"asked_in": asked} if asked != str(cwd) else {})}
+
+
 def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
              before_budget: list[dict] | None = None) -> dict:
     """The planned first rung (routing's pick, before the strict floor, cheap-first, a model swap or the budget), the
@@ -1707,7 +1718,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg else None,
-        **({"source_cwd": str(req.cwd.resolve())} if (req.route or {}).get("role") else {}),
+        **_given_out_in(p, req, cwd, prev),
         "resumed_from": req.resume_run, "attempts": [], "result": None, "ok": False,
         **({"branch": branch} if branch else {}),
         **({"branch_note": BRANCH_NOTE.format(was=prev["branch"], now=branch)}

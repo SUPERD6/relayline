@@ -768,12 +768,17 @@ class TestOneCompanyWroteIt(Late):
         for resumed in (False, True):
             with self.subTest(resumed=resumed):
                 (at / "autonomy.json").unlink(missing_ok=True)
+                (at / "tiers.toml").write_text("[review]\n" + "late = true\n" * (not resumed), encoding="utf-8")
                 self.quota("codex", 1.0)
                 self.steps("codex", {"quota": True})
                 self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, *[{"files": {"two.py": TWO + "# more\n"}}] * resumed,
                            {"files": {"two.py": "fixed = 1\n"}})
                 rec = self.write("--worktree", "--cwd", str(part))[1]         # the worktree is of the whole repository
-                if resumed:
+                self.assertEqual(rec["asked_in"], str(part.resolve()))
+                piece = Request(to="claude", brief="x", cwd=Path(rec["cwd"]), merge_of=rec["run_id"])         # of a merge
+                self.assertEqual(delegate._given_out_in(self.p, piece, piece.cwd, None), {"asked_in": rec["asked_in"]})
+                if resumed:                                  # `late` was switched on only now
+                    (at / "tiers.toml").write_text("[review]\nlate = true\n", encoding="utf-8")
                     rec = self.rec(self.j("resume", rec["run_id"], "one more line")["run_id"])
                 self.assertTrue(owed.is_owed(rec), rec["review"])
                 (at / "autonomy.json").write_text('{"projects": {"part": {"level": "L0"}}}', encoding="utf-8")
