@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from ccx import filemoves, ledger
+from ccx import filemoves, handoff_store, ledger
 from ccx.api import Api
 from test_api_starts import LINE, ME, Caller, Calls
 
@@ -90,7 +90,7 @@ class TestGoOn(Writes):
         with writes(**HANGS):
             jid = self.begin()
         row = self.ask("job", id=jid)["job"]
-        self.no("cannot", "go_on", job=jid, seen=row["rev"], say="more", request_id="1")
+        self.assertIn("not passed on", self.no("cannot", "go_on", job=jid, seen=row["rev"], say="more", request_id="1"))
         self.no("not_allowed", "stop", Caller("ai", "claude", self.work), job=jid, request_id="1")
         self.ask("stop", job=jid, request_id="2")
         row = self.ended(jid)
@@ -224,14 +224,69 @@ class TestAccept(Writes):
 
     def test_cut_off_after_the_files_were_in(self):
         row = self.copied("b.py=y = 2")
-        real = filemoves.atomic_json
-        with (mock.patch.object(filemoves, "atomic_json", side_effect=lambda f, x, **k: real(f, x, **k) if "to" in x else exec("raise KeyboardInterrupt")),
-              self.assertRaises(KeyboardInterrupt)):
+        with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.api.call("accept", {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "1"}, ME)
         self.assertTrue((self.work / "b.py").exists())
-        self.assertEqual(self.ask("job", id=row["id"])["job"]["in_folder"], "unknown")
+        half = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((half["in_folder"], half["can"]), ("unknown", ["accept", "undo"]))
+        for name, more in (("accept", {"ok": False, "say": "no"}), ("go_on", {"say": "more"})):              # they would build on half of it
+            self.assertIn("half-way", self.no("cannot", name, job=row["id"], seen=half["rev"], request_id=name, **more))
         got = self.ask("accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")["done"]["job"]
         self.assertEqual((got["in_folder"], (self.work / "b.py").read_text()), ("yes", "y = 2"))
+        # cut off on the way out, then on the way back in: the same request finishes it
+        token = self.ask("undo", job=row["id"], seen=got["rev"], request_id="2")["done"]["confirm"]["token"]
+        with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.api.call("confirm", {"token": token}, ME)
+        self.assertEqual(self.ask("undo", job=row["id"], seen=got["rev"], request_id="2")["done"]["confirm"]["token"], token)
+        out = self.ask("confirm", token=token)["done"]["job"]
+        self.assertEqual((out["in_folder"], (self.work / "b.py").exists(), "bring_back" in out["can"]), ("no", False, True))
+        with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.api.call("undo", {"job": row["id"], "seen": out["rev"], "back": True, "request_id": "3"}, ME)
+        got = self.ask("undo", job=row["id"], seen=out["rev"], back=True, request_id="3")["done"]["job"]
+        self.assertEqual((got["in_folder"], (self.work / "b.py").exists()), ("yes", True))
+
+    @staticmethod
+    def last_note(exc):
+        """It stops when the files are in place and that is to be written down."""
+        real = filemoves.atomic_json
+
+        def note(f, x, **more):
+            if f.name == filemoves.TAKEN and "to" not in x:
+                raise exc
+            real(f, x, **more)
+        return mock.patch.object(filemoves, "atomic_json", note)
+
+    def test_undone_after_it_was_cut_off(self):
+        row = self.copied("b.py=y = 2")
+        with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.api.call("accept", {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "1"}, ME)
+        half = self.ask("job", id=row["id"])["job"]
+        token = self.ask("undo", job=row["id"], seen=half["rev"], request_id="2")["done"]["confirm"]["token"]
+        out = self.ask("confirm", token=token)["done"]["job"]
+        self.assertEqual((out["in_folder"], (self.work / "b.py").exists()), ("no", False))
+        self.no("changed", "accept", job=row["id"], seen=row["rev"], ok=True, request_id="1")
+
+    def test_what_is_in_but_not_on_record_is_unsure(self):
+        row = self.copied("b.py=y = 2")
+        full = OSError(28, "No space left on device")
+        asked = {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "1"}
+        with self.last_note(full):
+            self.no("unsure", "accept", **asked)
+        self.assertTrue((self.work / "b.py").exists())
+        with mock.patch.object(self.api.free[0].does, "_ccx", return_value={"error": "locked"}):
+            self.assertIn("locked", self.no("unsure", "accept", **asked))
+        got = self.ask("accept", **asked)["done"]["job"]
+        self.assertEqual((got["taken"], got["in_folder"]), ("unreviewed" if got["proof"] == "not_reviewed" else "yes", "yes"))
+
+    def test_an_old_yes_is_no_answer_to_a_newer_no(self):
+        row = self.copied("b.py=y = 2")
+        (self.work / "b.py").write_text("mine", encoding="utf-8")
+        asked = {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "1"}
+        self.no("cannot", "accept", **asked)
+        self.ask("accept", job=row["id"], seen=row["rev"], ok=False, say="no", request_id="2")
+        (self.work / "b.py").unlink()
+        self.no("changed", "accept", **asked)
+        self.assertFalse((self.work / "b.py").exists())
 
     def goes_on(self, row, what, rid, **more):
         with writes(what):
@@ -315,6 +370,28 @@ class TestUndo(Writes):
         self.assertEqual(self.undone(back["job"], "u2")[1]()["did"], True)                   # and once more
         self.assertEqual((self.work / "a.py").read_text(), "x = 0\n")
 
+    def test_only_its_own_undo_is_taken_back(self):
+        """`ccx undo` keeps its own copies: what an earlier undo from here kept is older than what the person had last."""
+        row = self.made("new.py=n = 1")
+        done = self.undone(row)[1]()
+        back = self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")["done"]["job"]
+        self.assertTrue((self.work / "new.py").exists())
+        r = self.ccx("undo", back["id"], "--apply")
+        self.assertEqual((r.returncode, (self.work / "new.py").exists()), (0, False), r.stdout + r.stderr)
+        now = self.ask("job", id=row["id"])["job"]
+        self.assertEqual((now["undone"], "bring_back" in now["can"]), (True, False))
+        self.no("cannot", "undo", job=row["id"], seen=now["rev"], back=True, request_id="b2")
+        self.assertFalse((self.work / "new.py").exists())
+
+    def test_killed_between_the_undo_and_its_note(self):
+        row = self.made("a.py=x = 1")
+        ask, yes = self.undone(row)
+        with mock.patch.object(filemoves, "note_undo", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.api.call("confirm", {"token": ask["confirm"]["token"]}, ME)
+        done = yes()
+        self.assertEqual((done["did"], (self.work / "a.py").read_text(), "bring_back" in done["job"]["can"], "brought back" in done["say"]),
+                         (True, "x = 0\n", False, False))
+
     def test_new_and_deleted_files(self):
         with writes("new.py=n = 1", FAKE_DELETE="keep.txt"):
             row = self.ended(self.begin())
@@ -384,6 +461,19 @@ class TestAnswer(Writes):
         self.ended(rid)
         self.assertEqual((len(self.rounds()), (self.work / "a.py").read_text()), (2, "x = 9"))
         self.no("changed", "answer", need=need["id"], say="again", request_id="3")
+
+    def test_an_old_answer_does_not_start_what_a_newer_one_ended(self):
+        rid = self.made()["id"]
+        ledger.write_record(self.p.runs / rid, {**ledger.load_run(self.p, rid), "ok": False,
+                                                "result": {"status": "blocked", "summary": "", "open_questions": ["Which zone?"]}})
+        need, = self.ask("look")["needs"]
+        with mock.patch("ccx.apistart.Starts.run", side_effect=handoff_store.Rejected("not now")):
+            self.no("cannot", "answer", need=need["id"], say="A", request_id="1")
+        with writes("a.py=x = 9"):
+            self.ask("answer", need=need["id"], say="B", request_id="2")
+            self.ended(rid)
+            self.no("changed", "answer", need=need["id"], say="A", request_id="1")
+        self.assertEqual(len(self.rounds()), 2)
         self.no("not_found", "answer", need="nothing", say="again", request_id="4")
 
     def test_a_question_of_the_queue(self):

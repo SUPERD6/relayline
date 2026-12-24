@@ -157,7 +157,7 @@
     "out_of_quota": {"en": "nobody who could go on has quota left", "zh": "没有一家有额度能接"},
     "sign_in": {"en": "an AI needs you to sign in or set it up", "zh": "有一家要你登录或设好"},
     "cap": {"en": "a job reached its spending cap", "zh": "到了花费上限"},
-    "unclear": {"en": "only in an answer of `plan`: it is not clear what you mean", "zh": "只出现在 plan 的回答里：没听懂你的意思"}
+    "unclear": {"en": "only in an answer of `plan`: it cannot be done as you want it, or the project is not clear", "zh": "只出现在 plan 的回答里：照原样办不了，或认不准哪个项目"}
    }
   },
   "action": {
@@ -465,10 +465,10 @@
    }
   },
   "wish": {
-   "en": "What you want, as far as you said it",
-   "zh": "你说了的要求",
+   "en": "What you want",
+   "zh": "你要的",
    "fields": {
-    "task": {"type": "text", "optional": true, "en": "The job itself, without the wishes around it. With it a wish is whole: `plan` takes it as it stands and does not listen to the text again", "zh": "活本身，去掉「让谁做」这些话。带了它就是整份：plan 照它办，不再听 text"},
+    "task": {"type": "text", "en": "The job itself, without who is to do it", "zh": "活本身，不带「让谁做」这些话"},
     "to": {"type": "worker", "optional": true, "en": "Who does it", "zh": "谁做"},
     "reviewer": {"type": "worker", "optional": true, "en": "Who reviews. The same company as `to`: `plan` asks, it does not just go without a review", "zh": "谁审。和做的是同一家时 plan 会反问，不会悄悄不审"},
     "no_review": {"type": "flag", "optional": true, "en": "No review by another AI; not taken from an AI", "zh": "不另请人审；AI 这么要求不算"},
@@ -706,23 +706,22 @@
    "stage": "trial",
    "kind": "read",
    "who": "anyone",
-   "en": "From a sentence of yours to what would happen. Nothing starts",
-   "zh": "一句话变成开工前那一行，不会开工",
+   "en": "From what you want to what would happen. Nothing starts",
+   "zh": "把你要的变成开工前那一行，不会开工",
    "confirm": [],
    "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "secret", "cannot"],
    "in": {
-    "text": {"type": "text", "en": "What you said. Not needed with a `wish` that holds the task", "zh": "你说的话。wish 里已经有 task 就不用", "optional": true},
-    "wish": {"type": "wish", "optional": true, "en": "What you picked by hand; it goes before what is heard in the text. To change one thing, send the last answer's `wish` back with that thing changed or left out", "zh": "手点的要求，比话里听出来的优先。改主意时，把上次回来的 wish 改一项或删一项，整份送回来"},
-    "project": {"type": "id", "optional": true, "en": "Picked by hand, or from the last answer: goes before the text", "zh": "亲手选的，或上次回来的，比话里的优先"},
-    "open": {"type": "id", "optional": true, "en": "The project the page has open: counts only when the text names none", "zh": "页面上开着的项目，话里没提项目时才用它"},
+    "wish": {"type": "wish", "en": "What you want. ccx takes it as it stands and does not listen to sentences: a page that lets you just say it makes a `wish` of that first. To change one thing, send the last answer's `wish` back with that thing changed or left out", "zh": "你要什么。ccx 照它办，不听大白话：能让你随口说的页面，先自己把话变成 wish。改主意时，把上次回来的 wish 改一项或删一项，整份送回来"},
+    "project": {"type": "id", "optional": true, "en": "Which project; goes before what the task says", "zh": "哪个项目，比活里提到的优先"},
+    "open": {"type": "id", "optional": true, "en": "The project the page has open: counts only when the task names none", "zh": "页面上开着的项目，活里没提项目时才用它"},
     "picked": {"type": "text", "optional": true, "en": "The key you picked from `ask`, sent with the `wish` and `project` of that answer", "zh": "ask 的选项里你选了哪个，连同那次回来的 wish、project 一起送"},
     "not_secret": {"type": "flag", "optional": true, "en": "You looked: what was taken for a key is none. Not taken from an AI", "zh": "你看过了，被当成密钥的那段不是密钥。AI 说的不算"}
    },
    "out": {
-    "wish": {"type": "wish", "en": "What was understood, whole", "zh": "听成了什么，整份"},
+    "wish": {"type": "wish", "en": "The wish, with what you picked", "zh": "你的要求，选过的已经改进去"},
     "project": {"type": "id", "optional": true, "en": "Which project, when that is clear", "zh": "哪个项目，认准了才有"},
     "plan": {"type": "plan", "optional": true, "en": "The line to show; missing: `ask` has to be answered first", "zh": "要显示的那一行；没有就要先回答 ask"},
-    "ask": {"type": "need", "optional": true, "en": "It is not clear: pick one and send `plan` again with `picked`. It is in no list and nothing waits for it", "zh": "没听懂或认不准：选一个，带 picked 再调一次 plan。它不进清单，也没有活在等它"}
+    "ask": {"type": "need", "optional": true, "en": "It cannot be done as it stands (somebody or a model that is not here, one reviewing its own work), or the project is not clear: pick one and send `plan` again with `picked`. It is in no list and nothing waits for it", "zh": "照原样办不了（点的那家或型号这里没有、自己审自己），或认不准哪个项目：选一个，带 picked 再调一次 plan。它不进清单，也没有活在等它"}
    }
   },
   "start": {
@@ -745,8 +744,8 @@
    "stage": "trial",
    "kind": "write",
    "who": "anyone",
-   "en": "Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`",
-   "zh": "再改改、再说一句、换一家接着做。编号不变，后面几轮的编号也认得出是这件。换成会改文件、换人做、换人审、换检查，都照 start 的规矩",
+   "en": "Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through",
+   "zh": "再改改、再说一句、换一家接着做。编号不变，后面几轮的编号也认得出是这件。换成会改文件、换人做、换人审、换检查，都照 start 的规矩。活正在干的时候回 `cannot`：话现在送不到它那里，不会假装送到了；先停下，再带着这句话接着做。以后的版本可能变成办得成",
    "confirm": ["person"],
    "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "secret", "cannot", "busy", "unsure"],
    "in": {

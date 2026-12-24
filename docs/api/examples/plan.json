@@ -1,12 +1,25 @@
 {
  "call": "plan",
  "asked": {
-  "text": "Split this up, not Antigravity: refactor sign-in and payment, Codex writes, Claude reviews",
-  "open": "p-3f9a12",
   "wish": {
+   "task": "refactor sign-in and payment",
+   "to": {
+    "agent": "codex"
+   },
+   "reviewer": {
+    "agent": "claude"
+   },
+   "no_review": false,
+   "not_these": [
+    "antigravity"
+   ],
+   "split": true,
    "pace": "best",
-   "check": "shop-tests"
+   "mode": "write",
+   "check": "shop-tests",
+   "tell_first": false
   },
+  "open": "p-3f9a12",
   "not_secret": false,
   "trial": true
  },

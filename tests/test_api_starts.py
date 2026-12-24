@@ -64,8 +64,8 @@ class Calls(AdapterEnv):
 
 
 class TestPlan(Calls):
-    def test_a_sentence_becomes_the_line_and_starts_nothing(self):
-        got = self.ask("plan", text="让 Codex 修一下翻页少一条的毛病，Claude 审", lang="zh")
+    def test_a_wish_becomes_the_line_and_starts_nothing(self):
+        got = self.ask("plan", wish={"task": "修一下翻页少一条的毛病", "to": {"agent": "codex"}, "reviewer": {"agent": "claude"}}, lang="zh")
         plan = got["plan"]
         self.assertEqual((plan["by"]["agent"], plan["reviewer"]["agent"], plan["why"], plan["why_review"], plan["mode"], plan["project"]["id"]),
                          ("codex", "claude", "named", "named", "write", self.pid))
@@ -75,7 +75,7 @@ class TestPlan(Calls):
         self.assertEqual(self.runs(), [])
 
     def test_nobody_named(self):
-        plan = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]          # no text needed
+        plan = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]
         self.assertEqual(plan["why_review"], "if_big")
         self.assertNotEqual(plan["reviewer"]["agent"], plan["by"]["agent"])
         self.assertTrue(plan["others"])
@@ -103,42 +103,65 @@ class TestPlan(Calls):
         self.assertLessEqual({"not_split", "says_first"}, set(plan["notes"]))
 
     def test_it_asks_back_and_takes_the_answer(self):
-        got = self.ask("plan", text="让 Codex 做，让 Claude 做，修一下翻页", lang="zh")
-        self.assertNotIn("plan", got)
-        keys = [o["key"] for o in got["ask"]["options"]]
-        self.assertEqual(keys, ["0/do:codex", "0/do:claude", "0/any"])
-        self.assertTrue(all(o["say"] and "{" not in o["say"] for o in got["ask"]["options"]))
-        after = self.ask("plan", text="让 Codex 做，让 Claude 做，修一下翻页", wish=got["wish"], picked="0/do:claude")
-        self.assertEqual(after["plan"]["by"]["agent"], "claude")
-        self.no("bad_request", "plan", text="x", wish=got["wish"], picked="0/do:nobody")
+        task, ai = "fix the pager in list.py", Caller("ai", "claude", self.work)
+
+        def keys(wish, caller=ME, **more):
+            got = self.ask("plan", caller, wish={"task": task, **wish}, **more)
+            self.assertNotIn("plan", got)
+            self.assertTrue(all(o["say"] and "{" not in o["say"] for o in got["ask"]["options"]) and "{" not in got["ask"]["ask"])
+            return [o["key"] for o in got["ask"]["options"]]
+
+        def then(wish, picked):
+            got = self.ask("plan", wish={"task": task, **wish}, picked=picked)
+            return got["wish"], got.get("plan")
+        gone = {"to": {"agent": "nobody"}}
+        self.assertEqual((set(keys(gone)) >= {"do:codex", "do:claude", "any"}, keys(gone)[-1]), (True, "any"))
+        self.assertEqual(then(gone, "do:claude")[1]["by"]["agent"], "claude")
+        self.assertNotIn("to", then(gone, "any")[0])
+        self.no("bad_request", "plan", wish={"task": task, **gone}, picked="do:nobody")
+        self.no("bad_request", "plan", wish={"task": task}, picked="any")
+
+        same = {"to": {"agent": "codex"}, "reviewer": {"agent": "codex"}}
+        self.assertEqual((keys(same)[-1], "review:claude" in keys(same), "review:codex" in keys(same)), ("no_review", True, False))
+        self.assertEqual(then(same, "review:claude")[1]["reviewer"]["agent"], "claude")
+        self.assertEqual(then(same, "no_review")[1]["why_review"], "told_not_to")
+        self.assertNotIn("no_review", keys(same, ai))                  # not an AI's to say
+        self.no("bad_request", "plan", ai, wish={"task": task, **same}, picked="no_review")
+        self.assertIn("plan", self.ask("plan", wish={"task": "what is this?", "mode": "read", **same}))
+
+        model = {"to": {"agent": "claude", "model": "opuss"}}
+        self.assertEqual((keys(model)[-1], "do:claude:opus" in keys(model)), ("as_typed", True))
+        self.assertEqual(then(model, "do:claude:opus")[1]["by"]["model"], "opus")
+        self.assertEqual(then(model, "as_typed")[1]["by"]["model"], "opuss")
+        self.no("bad_request", "plan", wish={"task": task, "to": {"agent": "codex"}, "not_these": ["codex"]})
 
     def test_which_project(self):
         other = Path(self.tmp.name) / "other"
         other.mkdir()
         pid = self.known(other, "Harbour")
-        self.assertEqual(self.ask("plan", text="fix the pager in Harbour", open=self.pid)["project"], pid)
-        self.assertEqual(self.ask("plan", text="fix the pager", open=self.pid)["project"], self.pid)
-        self.assertEqual(self.ask("plan", text="fix the pager in Harbour", project=self.pid)["project"], self.pid)
-        got = self.ask("plan", text="fix the pager")
+        self.assertEqual(self.ask("plan", wish={"task": "fix the pager in Harbour"}, open=self.pid)["project"], pid)
+        self.assertEqual(self.ask("plan", wish={"task": "fix the pager"}, open=self.pid)["project"], self.pid)
+        self.assertEqual(self.ask("plan", wish={"task": "fix the pager in Harbour"}, project=self.pid)["project"], self.pid)
+        got = self.ask("plan", wish={"task": "fix the pager"})
         self.assertEqual({o["key"] for o in got["ask"]["options"]}, {pid, self.pid})
-        got = self.ask("plan", text="fix the pager", wish=got["wish"], picked=pid)
+        got = self.ask("plan", wish=got["wish"], picked=pid)
         self.assertEqual((got["project"], got["plan"]["can_undo"]), (pid, "no"))            # it is no git repository
         self.assertIn("no_undo", got["plan"]["notes"])
-        self.no("not_found", "plan", text="fix the pager", project="p-000000")
+        self.no("not_found", "plan", wish={"task": "fix the pager"}, project="p-000000")
 
     def test_a_key_is_not_kept(self):
         key = "sk-ant-" + "a1B2" * 12
-        self.no("secret", "plan", text=f"use {key} to call it")
+        self.no("secret", "plan", wish={"task": f"use {key} to call it"})
         self.assertNotIn(key.encode(), b"".join(f.read_bytes() for f in self.p.state.rglob("*") if f.is_file()))
-        self.assertIn("plan", self.ask("plan", text=f"use {key} to call it", not_secret=True))
+        self.assertIn("plan", self.ask("plan", wish={"task": f"use {key} to call it"}, not_secret=True))
         ai = Caller("ai", "claude", self.work)
-        self.no("secret", "plan", ai, text=f"use {key} to call it", not_secret=True)
+        self.no("secret", "plan", ai, wish={"task": f"use {key} to call it"}, not_secret=True)
         self.no("not_allowed", "plan", ai, wish={"task": "fix x", "no_review": True})
 
     def test_bad_wishes(self):
-        for wish in ({"task": "x", "to": {"agent": "a b"}}, {"task": "x" * 30000}, {"task": "x", "check": "rm -rf ."}):
+        for wish in ({"task": "x", "to": {"agent": "a b"}}, {"task": "x" * 30000}, {"task": "x", "check": "rm -rf ."}, {"task": " "}, {}):
             self.no("bad_request", "plan", wish=wish)
-        self.no("cannot", "plan", wish={"task": "fix x", "to": {"agent": "nobody"}})
+        self.no("bad_request", "plan", text="fix x")       # sentences are for who asks to make sense of
 
 
 class TestStart(Calls):

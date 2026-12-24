@@ -157,6 +157,7 @@ class Facts:
         self.parts = [r for r in wrote if r["run_id"] not in on]        # rounds whose record of files holds no earlier one's
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
+        self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
         self.landed = self.work["run_id"] in landed or bool(self.copy.get("in"))
         self.running = self._running()
         self.state = "blocked" if self._asks() and not self.running else word(Jobs._state(rec, self.running))
@@ -166,8 +167,8 @@ class Facts:
                              if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")), None)
         self.can_undo, self.undo = viewdata._undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
-            out = self.copy.get("moved") and not self.copy["in"]
-            self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"]
+            out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
+            self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"] or self.cut_off
             self.undo = {"undone": self.copy["moved"]} if out else {}
         if self.state == "done" and self.proof != "checked":
             self.state = "said_done"
@@ -263,6 +264,10 @@ class Facts:
         return "undone" in self.undo and "undo_left" not in self.undo
 
     @property
+    def can_back(self) -> bool:
+        return self.taken_out and bool(self.copy or filemoves.can_bring_back(self.p, self.work["run_id"]))
+
+    @property
     def stays(self) -> bool:
         """Do changes of earlier rounds, of another AI for one, stay in the folder when the last round is undone?"""
         return not self.apart and any(r.get("diffstat") != "no changes" and not (self.p.runs / r["run_id"] / filemoves.UNDONE).exists()
@@ -280,7 +285,7 @@ class Facts:
     def in_folder(self) -> str | None:
         if self.work.get("mode") != "write" or self.state in NOT_BEGUN:
             return None
-        if "to" in self.copy or self.undo.get("undo_unreadable"):        # cut off while the files were moved
+        if self.cut_off or self.undo.get("undo_unreadable"):
             return "unknown"
         if self.taken_out:
             return "yes" if self.stays else "no"
@@ -378,6 +383,8 @@ class Facts:
         """What the person may do; `for_ai` takes away what an AI may not."""
         if self.running:
             return ["stop"]
+        if self.cut_off:
+            return ["accept", "undo"]
         out = []
         if self.state not in NOT_BEGUN:
             if self.waits or self.rec.get("mode") == "write" and not self.verdict and not self.taken_out:
@@ -386,7 +393,7 @@ class Facts:
             out.append("go_on")
             if self.can_undo and not self.undo:
                 out.append("undo")
-            elif self.taken_out and (self.copy or (self.p.runs / self.work["run_id"] / "back.json").exists()):
+            elif self.can_back:
                 out.append("bring_back")
         return out
 

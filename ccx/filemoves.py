@@ -120,11 +120,15 @@ def _remove(top: Path, f: Path) -> None:
             break
 
 
+def _beside(target: Path) -> Path:
+    return target.with_name(".ccx-" + hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16])
+
+
 def _place(src: Path, target: Path) -> None:
     if target.is_dir() and not target.is_symlink():        # only empty folders are left in it: `_swap` looked
         for folder, _, _ in os.walk(target, topdown=False):
             os.rmdir(folder)
-    new = target.with_name(".ccx-" + hashlib.sha256(os.fsencode(target.name)).hexdigest()[:16])
+    new = _beside(target)
     try:
         _copy(src, new)
         replace(new, target)
@@ -154,9 +158,14 @@ def _swap(top: Path, moves: list[tuple]) -> None:
     todo = [m for m in moves if now[m[0]] != m[3]]
     if lost := [n for n, was, old, to, new in todo if was and _print(old) != was or to and _print(new) != to]:
         raise Cannot(f"the copy of {lost[0]} is not there any more")
+    for name in now:                                       # one that was killed while it wrote a file left this
+        with contextlib.suppress(OSError):
+            _beside(top / name).unlink()
     begun = []
     try:
         for name, _, _, to, new in sorted(todo, key=lambda m: m[3] is not None):       # what goes away first
+            if (_print(top / name) or None) != now[name]:                              # saved while the others were moved
+                raise Cannot("changed since: " + name)
             begun.append(name)
             if to:
                 _place(new, top / name)
@@ -173,10 +182,15 @@ def _swap(top: Path, moves: list[tuple]) -> None:
 
 
 def _put_back(top: Path, moves: list[tuple]) -> list[str]:
+    """What it was again, where nobody has saved something else since; the names of the others."""
     left = []
-    for name, was, old, _, _ in sorted(moves, key=lambda m: m[1] is not None):
+    for name, was, old, to, _ in sorted(moves, key=lambda m: m[1] is not None):
         try:
-            if _print(top / name) != was:
+            if (there := _print(top / name) or None) == was:
+                continue
+            if there != to:
+                left.append(name)
+            else:
                 _place(old, top / name) if was else _remove(top, top / name)
         except OSError:
             left.append(name)
@@ -201,13 +215,24 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool) -> None:
     try:
         _swap(top, moves)
     except Cannot:
-        if before:
-            atomic_json(d / TAKEN, state, ascii=True)
-        else:
-            (d / TAKEN).unlink()
+        with contextlib.suppress(OSError):
+            if before:
+                atomic_json(d / TAKEN, state, ascii=True)
+            else:
+                (d / TAKEN).unlink()
         raise
-    atomic_json(d / TAKEN, {**{k: v for k, v in state.items() if k != "to"}, "in": into,
-                            **({"moved": time.time()} if "moved" in state or not into else {})}, ascii=True)
+    with _afterwards():
+        atomic_json(d / TAKEN, {**{k: v for k, v in state.items() if k != "to"}, "in": into,
+                                **({"moved": time.time()} if "moved" in state or not into else {})}, ascii=True)
+
+
+@contextlib.contextmanager
+def _afterwards():
+    """What is written down once the files are in place."""
+    try:
+        yield
+    except OSError as exc:
+        raise Halfway(f"the files are in place, but ccx could not write that down ({exc.strerror or type(exc).__name__}); ask for it again") from exc
 
 
 def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
@@ -221,12 +246,13 @@ def _as_left(copy: Path, base: str, tree: str, snap: dict) -> list[str]:
     there = {n: c for n, c in diff.items() if n in new and c[0] == "000000"}
     texts = {_unquote(n): blob for n, blob in texts.items()}
     edited = [n for n, c in diff.items() if n not in there and c[0] != "000000"
-              and not (c[1] == "000000" and any(x.startswith(n + "/") for x in new))]      # git's own note missed that it became a folder
+              and not (c[1] == "000000" and (any(x.startswith(n + "/") for x in new)       # git's own note missed that it became a folder,
+                                             or any(up.as_posix() in new for up in Path(n).parents)))]                # or its folder a link
     edited += [n for n in new if not n.startswith(".ccx/") and (n not in there or texts.get(n, there[n][3]) != there[n][3])]
     late = [n for n in diff if n not in there and n not in edited]
     if late:                                               # one that the job had deleted is there again
         edited += [n for n, c in _changes(copy, base, after["tree"]).items() if c[1] == "000000" and n in late]
-    if inner := [n for n in edited if "160000" in diff.get(n, ())[:2]]:
+    if inner := [n for n in edited if "160000" in diff.get(n.rstrip("/"), ())[:2]]:
         raise Cannot(INNER + _few(inner))
     if edited:
         raise Cannot(f"changed in its copy after it ended: {_few(sorted(edited))}")
@@ -248,6 +274,8 @@ def _made(p, copy: Path, runs: list[dict]) -> tuple[str, str, str, bool]:
     snaps, tree = [run_snapshot(p, r) or {} for r in rounds], full_tree(copy)
     if not snaps or not tree or not isinstance(snaps[-1].get("after"), dict) or not snaps[-1]["after"].get("tree"):
         raise Cannot("ccx cannot tell what it changed; its files are in its copy")
+    if subprocess.run([git_exe(copy), "cat-file", "-e", snaps[-1]["after"]["tree"]], cwd=copy, env=real_objects(None), capture_output=True, stdin=subprocess.DEVNULL).returncode:
+        raise Cannot("git has cleaned up what was kept to tell what it changed; its files are still in its copy")
     base = taken(p, known[i])["tree"] if i >= 0 else git_base(snaps[0])
     drop = _as_left(copy, base, tree, snaps[-1])
     if i < 0:
@@ -282,6 +310,9 @@ def take(p, runs: list[dict]) -> int:
         state = taken(p, rec)
         if "to" not in state and not state.get("in"):
             here = [r for r in runs if r.get("mode") == "write" and r.get("cwd") and Path(r["cwd"]).resolve().is_relative_to(copy)]
+            for r in here[:-1]:                            # an earlier round's files were cut off on their way: those first
+                if "to" in (cut := taken(p, r)):
+                    _move(p, r, top, cut, cut["to"])
             base, made, tree, again = _made(p, copy, here)
             items = _stage(d, top, copy, base, made)
             state = {"ts": time.time(), "files": len(items), "names": [n for n, _, _ in items[:NAMES]], "tree": tree, "in": False,
@@ -298,8 +329,6 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
     if inner := [n for n, c in changes.items() if "160000" in c[:2]]:
         raise Cannot(INNER + _few(inner))
     names, work = sorted(changes), d / "taken-work"
-    if linked := _behind_link(top, [n for n in names if not any(up.as_posix() in changes for up in Path(n).parents)]):
-        raise Cannot(f"there is a link or a file where a folder has to be: {_few(sorted(linked))}")
     for folder in (d / WAS, d / NOW, work):
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
@@ -316,11 +345,10 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
             if rules.as_posix() not in changes and (top / rules).is_file() and not (work / folder).is_file():
                 _copy(top / rules, work / rules)
         store = os.fsdecode(_git(top, "rev-parse", "--absolute-git-dir").rstrip(b"\r\n"))
-        for part in ("D", "d"):                            # a file may go where a folder was, and the other way round
-            patch = _git(copy, "diff", "--binary", "-U3", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
-                         "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", f"--diff-filter={part}", base, made, "--")
-            if patch:
-                _git(work, f"--git-dir={store}", f"--work-tree={work}", "apply", "--binary", "--whitespace=nowarn", "-", data=patch)
+        patch = _git(copy, "diff", "--binary", "-U3", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                     "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/", base, made, "--")
+        if patch:
+            _git(work, f"--git-dir={store}", f"--work-tree={work}", "apply", "--binary", "--whitespace=nowarn", "-", data=patch)
         items = []
         for i, name in enumerate(names):
             if now := _print(work / name) or None:
@@ -330,8 +358,6 @@ def _stage(d: Path, top: Path, copy: Path, base: str, made: str) -> list[list]:
                     os.chmod(d / NOW / str(i), mode | ((mode & 0o444) >> 2 if now.endswith("+x") else 0))
             items.append([name, was[i], now])
         return items
-    except OSError as exc:
-        raise Cannot(f"{exc.strerror or type(exc).__name__}: {Path(os.fsdecode(exc.filename or '?')).name}") from exc
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -352,14 +378,26 @@ def note_undo(p, run_id: str, out: dict, repo: Path) -> None:
     """Keep what `bring_back` has to know, right after `ccx undo --apply` answered `out`."""
     kept, left = set(out.get("backed_up") or []), set(out.get("not_restored") or [])
     atomic_json(p.runs / run_id / "back.json", {
+        "of": _json(p.runs / run_id / UNDONE).get("ts"),
         "repo": str(repo), "copies": out.get("moved_to"), "moved": out["move_aside"], "with": out.get("also_undone") or [],
         "put_back": {n: [n in kept, _print(repo / n)] for n in out["restore"] if n not in left}}, ascii=True)
+
+
+def _undo_note(p, run_id: str) -> dict:
+    """What `note_undo` kept, when the last undo was that one."""
+    d = p.runs / run_id
+    note = _json(d / "back.json")
+    return note if note.get("of") and _json(d / UNDONE).get("ts") in (None, note["of"]) else {}
+
+
+def can_bring_back(p, run_id: str) -> bool:
+    return bool(_undo_note(p, run_id)) and (p.runs / run_id / UNDONE).exists()
 
 
 def bring_back(p, run_id: str) -> int:
     """Take an undo back: the files are again as the job left them; how many."""
     d = p.runs / run_id
-    if not (note := _json(d / "back.json")):
+    if not (note := _undo_note(p, run_id)):
         raise Cannot("this undo was not made here, so ccx does not know enough to take it back; the copies are under .ccx/undo in the project")
     repo, copies = Path(note["repo"]), Path(note["copies"] or "")
     with _alone(p, repo, f"taking the undo of {run_id} back"):
@@ -378,8 +416,9 @@ def bring_back(p, run_id: str) -> int:
             else:
                 raise Cannot(f"the copy of {name} is not there any more")
         _swap(repo, moves)
-        for rid in (*note["with"], run_id):
-            with contextlib.suppress(FileNotFoundError):
-                os.replace(p.runs / rid / UNDONE, p.runs / rid / "undone-before.json")
-            ledger.append_event(p, {"type": "undo_back", "run_id": rid, "ts": time.time()})
+        with _afterwards():
+            for rid in (*note["with"], run_id):
+                with contextlib.suppress(FileNotFoundError):
+                    os.replace(p.runs / rid / UNDONE, p.runs / rid / "undone-before.json")
+                ledger.append_event(p, {"type": "undo_back", "run_id": rid, "ts": time.time()})
     return len(moves)

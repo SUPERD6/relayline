@@ -24,7 +24,6 @@ base = [
     "fence",
     "gitpaths",
     "gitstate",
-    "hear",
     "holds",
     "hookbudget",
     "hooktimeout",

@@ -101,9 +101,9 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
 | [`changes`](#changes) | asks | anyone | trial | What is new since then. After one `look`, this is enough to keep a page right |
 | [`job`](#job) | asks | anyone | trial | One job in full |
 | [`text`](#text) | asks | anyone | trial | A long text of a job, a part at a time |
-| [`plan`](#plan) | asks | anyone | trial | From a sentence of yours to what would happen. Nothing starts |
+| [`plan`](#plan) | asks | anyone | trial | From what you want to what would happen. Nothing starts |
 | [`start`](#start) | does | anyone | trial | Start exactly what the plan showed. If that is not possible any more, or its time is over, the answer is `changed` and nothing starts. When the rules want your yes, your own call gets `confirm`; an AI's call gets a job that waits, with a `need` |
-| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start` |
+| [`go_on`](#go_on) | does | anyone | trial | Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through |
 | [`stop`](#stop) | does | anyone | trial | Stop a job, a project's jobs, or all; those that wait for another job too. Never asks for a check of the person. Every job meant is in exactly one of the three lists |
 | [`accept`](#accept) | does | anyone | trial | Take a result, or turn it down. What was done in a copy comes into your project folder; nothing is ever pushed. From an AI it is only a view (`views`): nothing is taken or moved |
 | [`undo`](#undo) | does | only you | trial | Take a job's changes back. They are kept aside first; `back` brings them back |
@@ -229,16 +229,15 @@ It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_bui
 
 ### plan
 
-From a sentence of yours to what would happen. Nothing starts.
+From what you want to what would happen. Nothing starts.
 
 you send:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `text` | `text`, may be missing | What you said. Not needed with a `wish` that holds the task |
-| `wish` | `wish`, may be missing | What you picked by hand; it goes before what is heard in the text. To change one thing, send the last answer's `wish` back with that thing changed or left out |
-| `project` | `id`, may be missing | Picked by hand, or from the last answer: goes before the text |
-| `open` | `id`, may be missing | The project the page has open: counts only when the text names none |
+| `wish` | `wish` | What you want. ccx takes it as it stands and does not listen to sentences: a page that lets you just say it makes a `wish` of that first. To change one thing, send the last answer's `wish` back with that thing changed or left out |
+| `project` | `id`, may be missing | Which project; goes before what the task says |
+| `open` | `id`, may be missing | The project the page has open: counts only when the task names none |
 | `picked` | `text`, may be missing | The key you picked from `ask`, sent with the `wish` and `project` of that answer |
 | `not_secret` | `flag`, may be missing | You looked: what was taken for a key is none. Not taken from an AI |
 
@@ -246,10 +245,10 @@ you get:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `wish` | `wish` | What was understood, whole |
+| `wish` | `wish` | The wish, with what you picked |
 | `project` | `id`, may be missing | Which project, when that is clear |
 | `plan` | `plan`, may be missing | The line to show; missing: `ask` has to be answered first |
-| `ask` | `need`, may be missing | It is not clear: pick one and send `plan` again with `picked`. It is in no list and nothing waits for it |
+| `ask` | `need`, may be missing | It cannot be done as it stands (somebody or a model that is not here, one reviewing its own work), or the project is not clear: pick one and send `plan` again with `picked`. It is in no list and nothing waits for it |
 
 It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `secret`, `cannot`.
 
@@ -278,7 +277,7 @@ It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_bui
 
 ### go_on
 
-Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`.
+Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through.
 
 you send:
 
@@ -605,11 +604,11 @@ One answer you can pick.
 
 ### `wish`
 
-What you want, as far as you said it.
+What you want.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `task` | `text`, may be missing | The job itself, without the wishes around it. With it a wish is whole: `plan` takes it as it stands and does not listen to the text again |
+| `task` | `text` | The job itself, without who is to do it |
 | `to` | `worker`, may be missing | Who does it |
 | `reviewer` | `worker`, may be missing | Who reviews. The same company as `to`: `plan` asks, it does not just go without a review |
 | `no_review` | `flag`, may be missing | No review by another AI; not taken from an AI |
@@ -925,7 +924,7 @@ What waits for you. Words may be added.
 | `out_of_quota` | nobody who could go on has quota left |
 | `sign_in` | an AI needs you to sign in or set it up |
 | `cap` | a job reached its spending cap |
-| `unclear` | only in an answer of `plan`: it is not clear what you mean |
+| `unclear` | only in an answer of `plan`: it cannot be done as you want it, or the project is not clear |
 
 ### `word:action`
 

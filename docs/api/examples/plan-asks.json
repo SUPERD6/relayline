@@ -1,7 +1,9 @@
 {
  "call": "plan",
  "asked": {
-  "text": "fix the typo on the first page",
+  "wish": {
+   "task": "fix the typo on the first page"
+  },
   "trial": true
  },
  "answer": {

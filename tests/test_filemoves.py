@@ -226,12 +226,107 @@ def test_nothing_is_written_through_a_link(tmp_path):
     assert not list((tmp_path / "outside").iterdir())
 
 
+def saves(x, name, at, fails=False):
+    """While the files come in, the person saves one of them just before the n-th is placed (fails: which then goes wrong)."""
+    real, count = filemoves._place, []
+
+    def place(src, target):
+        count.append(1)
+        if len(count) == at:
+            (x.work / name).write_text("SAVED\n", encoding="utf-8")
+            if fails:
+                raise OSError(28, "No space left on device")
+        real(src, target)
+    return mock.patch.object(filemoves, "_place", place)
+
+
+def test_what_is_saved_meanwhile_stays(tmp_path):
+    x = Copy(tmp_path, several)
+    with saves(x, "n5.txt", 1), pytest.raises(filemoves.Cannot, match="n5.txt"):              # one that is still to come
+        x.take()
+    assert set(x.files()) == {"a.txt", "n5.txt"} and x.files()["n5.txt"].split() == [b"SAVED"]
+    (x.work / "n5.txt").unlink()
+    with saves(x, "a.txt", 4, fails=True), pytest.raises(filemoves.Halfway, match="a.txt"):   # one that was placed already
+        x.take()
+    assert x.files() == {"a.txt": (x.work / "a.txt").read_bytes()} and x.files()["a.txt"].split() == [b"SAVED"]
+
+
+def test_a_kill_leaves_nothing_of_its_own(tmp_path):
+    x = Copy(tmp_path, several)
+    before = x.files()
+    code = KILLED.replace("filemoves._place, []", "filemoves.replace, []").replace("filemoves._place = place", "filemoves.replace = place")
+    subprocess.run([sys.executable, "-c", code, str(Path(filemoves.__file__).parents[1]), str(x.p.hub), json.dumps(x.runs)], capture_output=True)
+    assert any(n.startswith(".ccx-") for n in x.files())
+    x.move(False)
+    assert x.files() == before
+
+
+def test_the_earlier_round_was_cut_off(tmp_path):
+    x = Copy(tmp_path, lambda c: (c / "b.txt").write_text("b\n", encoding="utf-8"))
+    real = filemoves.atomic_json
+    with (mock.patch.object(filemoves, "atomic_json", lambda f, s, **k: real(f, s, **k) if "to" in s else breaks_now()), pytest.raises(filemoves.Halfway)):
+        x.take()
+    x.round(lambda c: (c / "c.txt").write_text("c\n", encoding="utf-8"))
+    assert (x.take(), sorted(x.files())) == (1, ["a.txt", "b.txt", "c.txt"])
+
+
+def breaks_now():
+    raise OSError(28, "No space left on device")
+
+
+def test_a_repository_inside_is_named(tmp_path):
+    def job(c):
+        (c / "in").mkdir()
+        git(c / "in", "init", "-q")
+        git(c / "in", "commit", "-q", "--allow-empty", "-m", "x")
+    x = Copy(tmp_path, job)
+    with pytest.raises(filemoves.Cannot, match="a repository inside"):
+        x.take()
+
+
+def test_the_copies_are_gone(tmp_path):
+    x = Copy(tmp_path, several)
+    x.take()
+    there = x.files()
+    shutil.rmtree(x.p.runs / x.runs[0]["run_id"] / filemoves.WAS)
+    with pytest.raises(filemoves.Cannot, match="is not there any more"):
+        x.move(False)
+    assert x.files() == there
+
+
+def test_what_git_kept_is_gone(tmp_path):
+    x = Copy(tmp_path, several)
+    git(x.work, "gc", "-q", "--prune=now")
+    with pytest.raises(filemoves.Cannot, match="still in its copy"):
+        x.take()
+
+
+def test_folders_go_with_their_last_file(tmp_path):
+    def job(c):
+        (c / "new/deep").mkdir(parents=True)
+        (c / "new/deep/f").write_text("1\n", encoding="utf-8")
+    x = Copy(tmp_path, job)
+    x.take()
+    x.move(False)
+    assert not (x.work / "new").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a link needs rights there")
+def test_a_folder_becomes_a_link(tmp_path):
+    def job(c):
+        shutil.rmtree(c / "d")
+        (c / "d").symlink_to("a.txt")
+    x = Copy(tmp_path, job, lambda w: ((w / "d").mkdir(), (w / "d/f").write_text("1\n", encoding="utf-8")))
+    before = x.files()
+    x.take()
+    assert os.readlink(x.work / "d") == "a.txt"
+    x.move(False)
+    assert x.files() == before
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="other systems have no such names")
 def test_a_name_that_is_no_text(tmp_path):
     x = Copy(tmp_path, lambda c: Path(os.fsdecode(bytes(c) + b"/\xff.txt")).write_text("n\n", encoding="utf-8"))
-    try:
-        n = x.take()
-    except filemoves.Cannot:
-        assert len(x.files()) == 1                         # said, not passed over as "nothing changed"
-    else:
-        assert (n, len(x.files())) == (1, 2)
+    with pytest.raises(filemoves.Cannot, match="cannot read the names"):          # said, not passed over as "nothing changed"
+        x.take()
+    assert len(x.files()) == 1

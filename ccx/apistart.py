@@ -1,4 +1,4 @@
-"""`plan` and `start` of the one interface (docs/api.md): from a sentence to the line that says what would happen, and from
+"""`plan` and `start` of the one interface (docs/api.md): from a wish to the line that says what would happen, and from
 that line to the job. No model is asked. Who does it, with what and why is what `ccx run --dry-run` says; the job starts
 through mcp_jobs.Jobs, which holds the rules of a second call, a second writer in the folder and a crash in between."""
 from __future__ import annotations
@@ -13,7 +13,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from . import handoff_store, hear, holds, projects, review_tests, viewdata
+from . import handoff_store, holds, projects, review_tests, viewdata
 from .agents import NAMES, find_bin
 from .apijobs import kept, line, worker
 from .apiread import Caller, Reads, Refused
@@ -112,34 +112,31 @@ class Plans:
     # ---- plan ----
 
     def plan(self, a: dict, caller: Caller) -> dict:
-        lang, text, wish = a.get("lang"), a.get("text") or "", dict(a.get("wish") or {})
-        self.no_secret((text, wish.get("task")), a, caller, lang)
+        lang, wish = a.get("lang"), dict(a["wish"])
+        task = wish["task"]
+        if not task.strip():
+            raise Refused("bad_request", "wish.task: empty")
+        self.no_secret((task,), a, caller, lang)
+        self.fits({k: named(wish[k]) for k in ("to", "reviewer") if wish.get(k)} | {"task": task, "check": wish.get("check")}, a)
         everything = self.reads._now(lang)
         rows = {x["id"]: x for x in everything["projects"]}
-        project, picked = a.get("project"), a.get("picked")
-        if picked in rows:
-            project = picked
-        try:
-            got = hear.understand(text, wish, picked if project != picked else None)
-        except (ValueError, IndexError):
-            raise Refused("bad_request", "picked: not one of the options") from None
-        wish, ask = got["wish"], got["ask"]
-        if not ask and not wish.get("to") and (only := (wish.get("reviewer") or {}).get("agent")):
-            if self._can(everything["agents"], wish) == [only]:        # the only one who could do it is to review it
-                wish, ask = {k: v for k, v in wish.items() if k != "reviewer"}, {"about": "same", "agents": [only], "n": "same"}
-        if caller.kind == "ai" and wish.get("no_review"):
-            raise Refused("not_allowed", say("api_ai_no_review", self.p, lang=lang))
-        self.fits({k: named(wish[k]) for k in ("to", "reviewer") if wish.get(k)} | {"task": wish.get("task", ""), "check": wish.get("check")}, a)
-        project = caller.scope(project, lang)
+        picked = a.get("picked")
+        project = caller.scope(picked if picked in rows else a.get("project"), lang)
         if project and project not in rows:
             raise Refused("not_found", say("api_no_project", self.p, lang=lang))
-        out = {"wish": wish}
-        if ask:
-            return {**out, **kept({"project": project}), "ask": self._ask(ask, wish, everything["agents"], lang)}
-        project = project or self._which(text or wish["task"], a.get("open"), rows)
-        if not project:
-            return {**out, "ask": self._ask_project(text or wish["task"], rows, lang)}
-        return {**out, "project": project, "plan": self._line(wish, rows[project], everything["agents"], caller, lang)}
+        project = project or self._which(task, a.get("open"), rows)
+        if not project:                                    # first, so that every later answer goes back with it
+            return {"wish": wish, "ask": self._ask_project(task, rows, lang)}
+        ask = self._unclear(wish, everything["agents"], caller, lang)
+        if picked not in (None, *rows):
+            if not ask or picked not in [o["key"] for o in ask["options"]]:
+                raise Refused("bad_request", "picked: not one of the options")
+            wish = self._picked(wish, picked)
+            ask = self._unclear(wish, everything["agents"], caller, lang, as_typed=picked == "as_typed")
+        if caller.kind == "ai" and wish.get("no_review"):
+            raise Refused("not_allowed", say("api_ai_no_review", self.p, lang=lang))
+        return {"wish": wish, "project": project,
+                **({"ask": ask} if ask else {"plan": self._line(wish, rows[project], everything["agents"], caller, lang)})}
 
     def fits(self, args: dict, a: dict) -> None:
         """What the table of jobs would take: task, to, reviewer, check."""
@@ -161,20 +158,40 @@ class Plans:
         return {"id": "ask-" + hashlib.sha256(json.dumps([about, options]).encode()).hexdigest()[:8], "kind": "unclear",
                 "ask": say("api_ask_" + key, self.p, lang=lang, **words), "options": options}
 
-    @staticmethod
-    def _can(agents: list[dict], wish: dict) -> list[str]:
-        barred = wish.get("not_these") or []
-        return [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] in hear.NAMES and x["agent"] not in barred]
+    def _unclear(self, wish: dict, agents: list[dict], caller: Caller, lang, *, as_typed: bool = False) -> dict | None:
+        """What cannot be done as it was wished, as a question: nobody is swapped, and no review left out, without a word.
+        The keys of its options say what `_picked` does with the wish."""
+        barred, rows = wish.get("not_these") or [], {x["agent"]: x for x in agents if x["installed"] and x["signed_in"] != "no"}
+        free = [x for x in rows if rows[x]["usable"] != "no" and x in NAMES and x not in barred]
+        does, reviews = wish.get("to") or {}, wish.get("reviewer") or {}
+        unreviewed = [] if caller.kind == "ai" else ["no_review"]          # that is the person's to say
 
-    def _ask(self, ask: dict, wish: dict, agents: list[dict], lang) -> dict:
-        options = []
-        for key in hear.choices(wish, ask, self._can(agents, wish)):
-            what, _, who = key.partition("/")[2].partition(":")
-            options.append({"key": key, "say": say("api_pick_" + what, self.p, lang=lang, who=who)})
-        return self._need(ask["about"], "other_reviewer" if ask.get("part") and ask["about"] == "unclear" else ask["about"], options, lang, names=", ".join(map(str, ask["agents"])))
+        def ask(key, options, **words):
+            said = [{"key": k, "say": say("api_pick_" + k.partition(":")[0], self.p, lang=lang, who=k.partition(":")[2])} for k in options]
+            return self._need(key, key, said, lang, **words)
+        if does and does["agent"] in barred:
+            raise Refused("bad_request", "wish: `to` is one of `not_these`")
+        for part, who in (("do", does), ("review", reviews)):
+            other = [f"{part}:{x}" for x in free if x != (reviews if part == "do" else does).get("agent")]
+            if who and who["agent"] not in rows:
+                return ask("gone", [*other, *(["any"] if part == "do" else unreviewed)], names=who["agent"])
+            listed = [m for m in rows[who["agent"]]["models"] if m != who["model"]] if who.get("model") and not as_typed else []
+            if listed and who["model"] not in rows[who["agent"]]["models"]:
+                return ask("model", [*(f"{part}:{who['agent']}:{m}" for m in listed[:ASKED]), "as_typed"], who=who["agent"], model=who["model"])
+        if reviews and wish.get("mode") != "read" and reviews["agent"] in ([does["agent"]] if does else free if len(free) == 1 else []):
+            return ask("same", [*(f"review:{x}" for x in free if x != reviews["agent"]), *unreviewed], names=reviews["agent"])
+        return None
+
+    @staticmethod
+    def _picked(wish: dict, key: str) -> dict:
+        what, _, who = key.partition(":")
+        agent, _, model = who.partition(":")
+        part = {"do": "to", "any": "to", "review": "reviewer", "no_review": "reviewer"}.get(what)
+        return {**{k: v for k, v in wish.items() if k != part}, **({part: kept({"agent": agent, "model": model or None})} if who else {}),
+                **({"no_review": True} if what == "no_review" else {})}
 
     def _which(self, text: str, open_: str | None, rows: dict) -> str | None:
-        """The project the text names, else the one the page has open, else the one the text is clearly about."""
+        """The project the task names, else the one the page has open, else the one the text is clearly about."""
         catalog = {viewdata._pid(viewdata.shown_project(f)): e for f, e in viewdata._catalog(self.reads.rd).items()}
         spots = [(i, j, pid) for pid, x in rows.items() for name in {x["name"], *((catalog.get(pid) or {}).get("aliases") or [])}
                  for i, j in projects._said_at(str(name), text)]
