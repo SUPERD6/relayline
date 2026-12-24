@@ -1625,6 +1625,14 @@ def test_what_waits_is_in_the_one_list_with_the_line_to_type(begun, capsys):
     assert asks() == [] and waitcount.recount(paths())[0] == before
 
 
+def test_a_queue_nobody_can_read_is_counted_once(begun):
+    f = queuecopy.file_for(paths(), begun)
+    f.rename(f.with_name("kept"))
+    f.mkdir()
+    assert waiting.asks(paths()) == waiting.asks(paths(), begun) == ([], 1)
+    assert waiting.asks(paths(), None, (), {f}) == waiting.asks(paths(), begun, (), {f}) == ([], 0)
+
+
 def test_a_queue_that_may_be_of_a_moved_folder_is_told_there(begun, tmp_path):
     away = tmp_path / "renamed"
     os.chdir(tmp_path)
