@@ -993,6 +993,25 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual((look()[0], look()[2]["next"]), ("done", "now"))
 
+    def ask_a_runner_to_stop(self, root):
+        """It has not ended by then, nor noted it. The command waits for no lock of the list."""
+        self.busy = stop.queue_runner(self.p, "q-" + "a" * 32, root)
+        self.busy.__enter__()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.queue._lock", side_effect=AssertionError):
+            self.assertEqual(stop.stop_for_cli(self.p, "q-" + "a" * 32, 0.1)["status"], "stop_unknown")
+
+    def test_a_stop_is_not_lost_with_a_runner_that_was_killed(self):
+        self.steps("claude", {"files": {"one.py": ONE}})
+        i = self.j("q", "--cwd", str(self.repo), "add", "one", "--brief", "write one.py", "--mode", "write", "--to", "claude")["id"]
+        self.j("q", "--cwd", str(self.repo), "nod")
+        self.ask_a_runner_to_stop(self.repo)                             # and never comes to note it
+        status = lambda: wq.load(self.repo)["items"][i]["status"]
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        self.assertEqual((status(), nod.due(self.p, self.repo, load_config(self.p))["why"]), ("todo", "look"))
+        self.j("q", "--cwd", str(self.repo), "nod")                      # the old request does not stop the new yes
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        self.assertNotEqual(status(), "todo")
+
     def test_no_fix_where_the_person_said_no_more(self):
         """Its list was stopped, or a budget is used up: the problems go to the person."""
         def stopped(root):
@@ -1001,8 +1020,7 @@ class TestOneCompanyWroteIt(Late):
             nod.stopped(root)
         def asked(root):
             """A list without a yes, and its runner is still busy when the late review comes."""
-            with mock.patch.dict(os.environ, self.env, clear=True), stop.queue_runner(self.p, "q-" + "a" * 32, root):
-                self.assertEqual(stop.stop_for_cli(self.p, "q-" + "a" * 32, 0.1)["status"], "stop_unknown")
+            self.ask_a_runner_to_stop(root)
 
         def lost(root):
             with mock.patch.dict(os.environ, self.env, clear=True):
@@ -1039,6 +1057,10 @@ class TestOneCompanyWroteIt(Late):
         self.ccx("q", "--cwd", str(self.repo), "run")
         self.assertTrue(is_stopped())                                    # its yes was stopped: that waits for a new one
         self.j("q", "--cwd", str(self.repo), "nod", "--off")
+        self.ccx("stop", "--all")
+        self.ccx("q", "--cwd", str(self.repo), "run")
+        self.assertTrue(is_stopped())                                    # nothing may start: it was not given out
+        self.ccx("stop", "--lift", "--yes")
         self.ccx("q", "--cwd", str(self.repo), "run")
         self.assertFalse(is_stopped())
 

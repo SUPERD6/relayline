@@ -23,7 +23,7 @@ from ..plan import DayUsedUp
 from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
-from ..stop import DispatchStopped, asked, queue_runner, stop_check_state, stopped_hint
+from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import check_not_counted, receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve, user_file
@@ -140,6 +140,7 @@ def cmd_q(a) -> int:
         return code
     elif a.q_cmd in ("run", "resume"):
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
+        nod.note_stop(root)
         # a yes for this call is asked first; without one, the yes to the whole list, if there is one
         yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root), left_alone(root))
         return _with_nod(a, root, yes) if yes else _start(a, root)
@@ -1755,12 +1756,13 @@ def _run(a, root: Path) -> int:
         return 2
     crash: BaseException | None = None
     try:
-        nod.given_out(root)                 # before a stop can be asked for
         with queue_runner(paths(), a.queue_run, root) as a.stop_request:
             if getattr(a, "admission", None):
                 a.approved_batch = a.admission.batch(root)
             elif getattr(a, "nod", None):
                 a.approved_batch = a.nod
+            if getattr(a, "retry", None) is None and not dispatch_mark(paths()).exists():       # one piece by name is not the list
+                nod.given_out(root)
             out, code = _locked_run(a, root)
             if a.stop_request.exists():                 # the last piece can end without anybody looking for it
                 nod.stopped(root)
