@@ -35,7 +35,8 @@ No answer is no yes. If you cancel, nobody answers within a minute, the machine 
 nothing is done (exit 2, `refused: person check`). Two files that are UTF-8 but not valid TOML do not count as that: one
 of the settings files that does not name `hello_verifier`, and the per-user file that says where your hub is, without which
 ccx goes by the default hub. Everyday settings and landing work in an ordinary branch do not ask.
-`ccx q confirm` does not ask either: whether more can be spent is known only afterwards, and the next start says so.
+`ccx q confirm` and a higher cap for a job that goes on do not ask either: whether more can be spent is known only
+afterwards, and the next start says so.
 
 A yes counts for one minute. After that ccx no longer waits, but the Windows window may stay open, and nothing outside can
 close it. A PIN typed into it then does nothing: press Cancel in it.

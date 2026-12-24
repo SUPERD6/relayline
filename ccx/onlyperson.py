@@ -164,7 +164,7 @@ def through(a, argv: list[str], run) -> int:
         return 2
     if tell:                                                # off unless the person has switched it on
         from . import personcheck
-        answer, why = personcheck.check(what, argv, row["folder"])
+        answer, why = ("ok", "") if again and personcheck.handed_on(p, argv) else personcheck.check(what, argv, row["folder"])
         if answer not in ("off", "ok"):
             print(json.dumps({"ok": False, "refused": "person check", "answer": answer, "why": f"nothing was done: to {WORDS[what]}, "
                               "the person has to agree in the Windows Hello window, and " + (

@@ -2,6 +2,7 @@
 A fake powershell answers (tests/fakes/fake_powershell.py); no case shows a real prompt."""
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ def ps(tmp_path, monkeypatch):
     log = tmp_path / "ps.log"
     monkeypatch.setenv("FAKE_PS_LOG", str(log))
     monkeypatch.setattr(personcheck, "_seen", {})
+    monkeypatch.setattr(personcheck, "_agreed", [])
     monkeypatch.setattr(personcheck, "_too_old", lambda *a: "")
     real = hello.run_script
     monkeypatch.setattr(hello, "run_script", lambda mode, message, argv=None, timeout=60.0: real(
@@ -258,3 +260,36 @@ def test_by_hand_check_never_asks_and_try_asks_once(ps, monkeypatch, capsys):
     monkeypatch.setattr(personcheck, "_too_old", lambda *a: "old_windows")
     code, out = typed(capsys, "doctor", "--person-check", "try")
     assert code == 1 and "answer" not in out and len(ps()) == 3
+
+
+# ---- the detached half of `ccx q run --bg` ----
+
+def test_the_detached_half_of_a_batch_asks_no_second_time(project, ps, monkeypatch, capsys):
+    queue.add(project, "one", "one")
+    queue.update(project, "q1", max_usd=2)
+    switch()
+    line = ["q", "run", "--max-usd", "50", "--bg"]
+    child, ran = line[:-1], []
+    seen = []
+    monkeypatch.setattr("ccx.commands.common.detach", lambda args, log, env: seen.append((args, env["CCX_QUEUE_BG"])))
+    monkeypatch.setattr(sys, "argv", ["ccx", *line])
+    assert typed(capsys, *line)[1]["state"] == "started"
+    (args, word), = seen
+    assert args == line and len(ps()) == 1
+
+    def half(argv, with_word):
+        monkeypatch.setenv("CCX_QUEUE_BG", with_word)
+        return onlyperson.through(cli.parse(argv), argv, lambda a: ran.append(argv) or 0)
+    monkeypatch.setenv("FAKE_PS_ANSWER", "Canceled")
+    assert half(["q", "run", "--max-usd", "90"], "1") == 2 and len(ps()) == 2       # the variable alone says nothing
+    assert half(child, "0" * 32) == 2 and half(child, "../x") == 2 and len(ps()) == 4
+    assert half(child, word) == 0 and ran == [child] and len(ps()) == 4
+    assert half(child, word) == 2 and len(ps()) == 5                                # once
+    for change in ({"line": child, "at": 0}, {"line": ["q", "run"], "at": time.time()}, [], {"at": time.time()}):
+        personcheck._handed(paths(), word).write_text(json.dumps(change), encoding="utf-8")
+        assert half(child, word) == 2
+
+
+def test_nobody_was_asked_and_nothing_is_handed_on(project, ps):
+    assert personcheck.hand_on(paths(), ["q", "run", "--bg"]) == "1"
+    assert not (paths().state / "only-person").exists()

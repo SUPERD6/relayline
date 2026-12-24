@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import sys
 import threading
 import time
@@ -14,8 +15,10 @@ import time
 from . import hello, printed
 from .config import load_config, paths, user_config_file
 from .lead import a_person
+from .tailread import write_json
 
 FRESH_S = 30                # how long `status` goes by what Windows said: a page asks at every click
+HANDED_S = 120              # a slow machine starts the detached half of a command in less
 # what onlyperson.WORDS names, as the dialog says it
 SAYS = {"merge": ("把活放进受保护的分支", "land work in a protected branch"),       # asked only for `--into-protected`
         "cap": ("改最多能花多少", "change what may be spent"),
@@ -25,6 +28,7 @@ SAYS = {"merge": ("把活放进受保护的分支", "land work in a protected br
         "publish": ("把东西发到 GitHub", "put something of yours on GitHub")}
 _seen: dict = {}
 _asking = threading.Lock()
+_agreed: list = []          # the command lines the person agreed to in this process
 
 
 def _on(repair: bool = False) -> bool:
@@ -123,10 +127,41 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
           "Windows 正在核对是不是你本人，窗口可能被挡在后面。", file=sys.stderr, flush=True)
     word = hello.HelloVerifier()(text)
     if word == hello.VERIFIED:
+        _agreed.append(_line(argv))
         return "ok", ""
     if word == "error:timeout":
         word += ": no yes within a minute. A window that is still open does nothing any more: press Cancel in it"
     return "no" if word in ("hello:Canceled", "hello:RetriesExhausted") else "unavailable", word
+
+
+def _line(argv: list[str]) -> list[str]:
+    return [x for x in argv if x != "--bg"]                 # as commands/common.py `detach` types it again
+
+
+def hand_on(p, argv: list[str]) -> str:
+    """For the detached half of a command, which is the same line again: a word that saves it from asking twice, once."""
+    if _line(argv) not in _agreed:
+        return "1"
+    word = secrets.token_hex(16)
+    write_json(_handed(p, word), {"line": _line(argv), "at": time.time()})
+    return word
+
+
+def handed_on(p, argv: list[str]) -> bool:
+    """Did the person agree to this very line a moment ago, in the process that started this one?"""
+    word = os.environ.get("CCX_QUEUE_BG", "")
+    if not p or not re.fullmatch("[0-9a-f]{32}", word):
+        return False
+    try:
+        row = json.loads(_handed(p, word).read_text(encoding="utf-8"))
+        _handed(p, word).unlink()                           # before the yes: what cannot be used up is none
+        return row["line"] == _line(argv) and 0 <= time.time() - row["at"] < HANDED_S
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
+def _handed(p, word: str):
+    return p.state / "only-person" / f"{word}.agreed"
 
 
 def by_hand(mode: str) -> int:
