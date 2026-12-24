@@ -65,7 +65,7 @@ threading.Thread(target=read, daemon=True).start()
 try:
     until("READY>", 20)
     n = len("".join(screen))
-    t.write(f'"{sys.executable}" "{HERE / "smoke.py"}"\r')
+    t.write(f'"{sys.executable}" "{HERE / "smoke.py"}" {env.get("ARGS", "")}\r')
     print("asked:", until("密钥（不会显示）", 60))
     time.sleep(1)
     t.write(env.get("PASTE", "").replace("n", "\r") + KEY + "\r")

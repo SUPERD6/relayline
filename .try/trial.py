@@ -1,13 +1,14 @@
 """DeepSeek 试跑：一件小的派活，一次埋了 3 个错的审查。会花真钱，上限写死。
 
   python 试跑.py            问一次密钥，然后真跑
+  python 试跑.py --review   补考：只跑审查那一件，审查者看不到任何提示；合计上限 0.10 美元
   python 试跑.py --check    只检查准备好没有，不问密钥，不花钱
 
 密钥：输入时不显示，只放在这次运行的环境里，跑完就没了；不写进文件，也不写进 Windows 的设置。跑完会在试跑的文件夹和
 Claude Code 为它存的对话里找一遍，万一有就抹掉并告诉你。
 花费上限：每件 --max-usd 0.30；整个试跑共用一个临时的 ccx 文件夹，里面 daily_usd = 0.80，到了就不再开始新的。
 到上限是在那次请求之后停，所以最多会超出一两次请求的钱。用旁边 src 文件夹里的 ccx，不动你平时用的 ccx 和它的设置。
-第 2 件里负责照抄草稿的是 Claude（haiku，走订阅额度，量很小），审查的是 DeepSeek。"""
+第 2 件里「写代码的」是一小段脚本，只把草稿加进去、说一句加了什么，不是 AI；审查的是 DeepSeek。它看到的任务里也不提草稿有错。"""
 import getpass
 import json
 import os
@@ -23,7 +24,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-EACH, ALL = 0.30, 0.80
+EACH, ALL, GUESS = 0.30, 0.80, "0.05 到 0.15"
 CCX = [sys.executable, str(Path(__file__).resolve().parent / "src" / "ccx.py")]
 KEY = ""                          # only in memory; ccx() puts it in the environment of the program it starts
 MODEL = "deepseek-flash"
@@ -77,11 +78,36 @@ def add_item(item, basket=[]):
     basket.append(item)
     return basket
 '''
-JOB2 = ("money.py gets three functions. pages(count, size): how many pages count items take at size per page, 0 for no "
+JOB2 = ("In money.py add three functions. pages(count, size): how many pages count items take at size per page, 0 for no "
         "items. read_prices(path): {name: cents} from a file of `name,cents` lines; a missing file or a bad line must "
         "raise, never be skipped. add_item(item, basket=None): the basket with the item added; without a basket a new "
-        "empty one. The code is already in draft.txt: append its text to the end of money.py exactly as it is and do "
-        "nothing else. The draft may be wrong against the above; do not fix it, the reviewer reports that next.")
+        "empty one.")
+# Stands in for the agent that wrote the change (ccx starts it as `codex`): it adds DRAFT and says so in one line, so
+# neither the task nor its report tells the reviewer that something is wrong. In the first trial a real AI wrote it, and
+# its report named all three mistakes.
+WRITER = '''import json, sys
+args = sys.argv[1:]
+if args[:1] == ["--version"]:
+    print("codex-cli 0.179.0")
+elif args[:2] == ["login", "status"]:
+    print("Logged in using ChatGPT")
+elif args[:1] == ["exec"]:
+    sys.stdin.buffer.read()
+    with open("money.py", "a", encoding="utf-8", newline="\\n") as f:
+        f.write(DRAFT)
+    said = json.dumps({"status": "done", "summary": "Added pages, read_prices and add_item to money.py.",
+                       "files_changed": ["money.py"], "open_questions": [], "commands_run": [],
+                       "verification": "not-run", "next_step": ""})
+    if "-o" in args:
+        with open(args[args.index("-o") + 1], "w", encoding="utf-8") as f:
+            f.write(said)
+    for e in ({"type": "thread.started", "thread_id": "00000000-0000-4000-8000-000000000001"}, {"type": "turn.started"},
+              {"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": said}},
+              {"type": "turn.completed", "usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}}):
+        print(json.dumps(e), flush=True)
+else:
+    sys.exit(1)
+'''.replace("DRAFT", repr(DRAFT))
 PLANTED = {
     "整除时多算一页（pages）": r"pages|count\s*//\s*size|off.by.one",
     "读坏了悄悄吞掉（read_prices）": r"read_prices|except|swallow|silent",
@@ -123,7 +149,7 @@ def ask_key() -> str:
     if not sys.stdin.isatty():
         print("要在你自己的终端窗口里跑，才能输入密钥。")
         return ""
-    print(f"会花真钱：合计最多约 {ALL} 美元，预计 0.05 到 0.15。粘贴密钥（终端里点右键），回车就开始；直接回车是不跑。")
+    print(f"会花真钱：合计最多约 {ALL:.2f} 美元，预计 {GUESS}。粘贴密钥（终端里点右键），回车就开始；直接回车是不跑。")
     try:
         key = "".join(c for c in getpass.getpass("密钥（不会显示）：") if c.isprintable()).strip()
     except (KeyboardInterrupt, EOFError):
@@ -250,9 +276,9 @@ def stopped(p: subprocess.Popen, env: dict) -> bool:
     return sure or run(*CCX, "stop", "--all")                     # not sure while ccx was still going: ask again
 
 
-def ccx(hub: Path, cwd: Path, *args: str) -> tuple[dict, float]:
+def ccx(hub: Path, cwd: Path, *args: str, **more: str) -> tuple[dict, float]:
     t = time.monotonic()
-    env = {**os.environ, "CCX_HUB": str(hub), "DEEPSEEK_API_KEY": KEY}
+    env = {**os.environ, "CCX_HUB": str(hub), "DEEPSEEK_API_KEY": KEY, **more}
     p = subprocess.Popen([*CCX, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                          errors="replace", env=env)
     try:
@@ -264,7 +290,7 @@ def ccx(hub: Path, cwd: Path, *args: str) -> tuple[dict, float]:
             say("  没停干净：可能还有这次试跑留下的 claude 或 python 在跑、在花钱。最稳的办法是重启电脑。")
         raise
     out, err = (x.replace(KEY, "[密钥]") for x in (out, err))
-    told = "\n    ".join(x for x in err.splitlines() if x.strip() and not x.startswith("ccx: tip"))
+    told = "\n    ".join(x for x in err.splitlines() if x.strip() and not x.startswith("ccx: tip") and "codex:script" not in x)
     if told:
         say("  ccx 说：", told[-600:])
     try:
@@ -286,7 +312,7 @@ def spent(hub: Path) -> float:
 
 
 def main() -> int:
-    global KEY
+    global KEY, EACH, ALL, GUESS
     for s in (sys.stdout, sys.stderr):            # Windows 上输出被接走时用系统编码，遇到生僻字会报错
         s.reconfigure(encoding="utf-8", errors="replace")
     if missing := ready():
@@ -295,6 +321,10 @@ def main() -> int:
     if "--check" in sys.argv:
         print("都准备好了。")
         return 0
+    again = "--review" in sys.argv
+    if again:
+        EACH = ALL = 0.10
+        GUESS = "不到 0.02"
     KEY = ask_key()
     if not KEY:
         return 1
@@ -310,7 +340,7 @@ def main() -> int:
     (hub / "ccx" / "tiers.toml").write_text(f"[providers.deepseek]\ndaily_usd = {ALL}\n\n[review]\nfix_rounds = 0\n\n[defaults]\ntimeout_sec = 600\n", encoding="utf-8", newline="\n")
     print("文件都在", root)
     try:
-        code = trial(root, hub)
+        code = trial(root, hub, again)
         now, why = balance()
         say(f"账户余额，跑之前：{had}；现在：{now or why}（DeepSeek 记账可能晚几分钟）")
         return code
@@ -322,8 +352,7 @@ def main() -> int:
         wipe(root)
 
 
-def trial(root: Path, hub: Path) -> int:
-
+def writes(root: Path, hub: Path) -> bool:
     say("第 1 件：让 DeepSeek 写一个小函数")
     d = project(root, "job1", {"money.py": MONEY, "check_split.py": CHECK})
     r, sec = ccx(hub, d, "run", "--from", "user", "--to", "deepseek", "--model", MODEL, "--mode", "write", "--no-fallback",
@@ -334,24 +363,47 @@ def trial(root: Path, hub: Path) -> int:
     except subprocess.TimeoutExpired:
         one = False
     say(f"  {'做成了' if one else '没做成'}（脚本自己又验了一遍）；{sec:.0f} 秒；花了 {spent(hub):.4f} 美元")
+    return one
 
-    say("第 2 件：让 DeepSeek 审一份埋了 3 个错的改动")
+
+def told_by_writer(hub: Path) -> str:
+    """The writer's report as the reviewer was sent it: proof that nothing was given away."""
+    for f in (hub / "ccx" / "runs").glob("*/prompt.md"):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if text.count("## What it says it did"):
+            return text.split("## What it says it did", 1)[1].split("\n## ", 1)[0].strip()
+    return "没找到审查的材料，别把这次算数"
+
+
+def reviews(root: Path, hub: Path) -> bool:
+    say("第 2 件：让 DeepSeek 审一份埋了 3 个错的改动，不给提示")
     before = spent(hub)
-    d = project(root, "job2", {"money.py": MONEY, "draft.txt": DRAFT})
-    r, sec = ccx(hub, d, "run", "--from", "user", "--to", "claude", "--model", "haiku", "--effort", "low", "--mode", "write",
-                 "--no-fallback", "--no-escalate", "--reviewer", f"{MODEL.split('-')[0]}:{MODEL}:high", "--max-usd", str(EACH), "--brief-file", brief(root, JOB2))
+    d = project(root, "job2", {"money.py": MONEY})
+    writer, home = hub / "writer.py", root / "codex-home"         # its own home: ccx must not look at a real Codex
+    writer.write_text(WRITER, encoding="utf-8", newline="\n")
+    home.mkdir()
+    r, sec = ccx(hub, d, "run", "--from", "user", "--to", "codex", "--model", "script", "--effort", "low", "--mode", "write",
+                 "--no-fallback", "--no-escalate", "--reviewer", f"{MODEL.split('-')[0]}:{MODEL}:high", "--max-usd", str(EACH),
+                 "--brief-file", brief(root, JOB2), CCX_CODEX_BIN=str(writer), CODEX_HOME=str(home), CODEX_SQLITE_HOME=str(home))
     review = r.get("review") or {}
     said = json.dumps(review, ensure_ascii=False)
     (root / "review.json").write_text(json.dumps(r, ensure_ascii=False, indent=1).replace(KEY, "[key]"), encoding="utf-8", newline="\n")
     say(f"  审查者 {review.get('by')}；结论 {review.get('verdict')}；{sec:.0f} 秒；审查花了 {spent(hub) - before:.4f} 美元")
     for x in [*(review.get("issues") or []), *(review.get("notes") or [])]:
         say("    ", x)
+    say("  审查者看到的写手说明：", told_by_writer(hub))
     hit = {k: bool(re.search(v, said, re.I)) for k, v in PLANTED.items()}
     for k, v in hit.items():
         say(f"  {'提到了' if v else '没提到'}：{k}")
     say("  「提到了」只是按关键词找的，算不算真抓到要看原话：", root / "review.json")
+    return all(hit.values())
+
+
+def trial(root: Path, hub: Path, again: bool) -> int:
+    one = again or writes(root, hub)
+    ok = reviews(root, hub) and one
     say(f"合计 {spent(hub):.4f} 美元")
-    return 0 if one and all(hit.values()) else 2
+    return 0 if ok else 2
 
 
 if __name__ == "__main__":
