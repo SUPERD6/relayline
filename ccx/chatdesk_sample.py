@@ -35,8 +35,7 @@ def _by(agent: str, model: str) -> dict:
 
 def _question() -> dict:
     return {"id": "n-41", "kind": "question", "ask": _w("折扣码过期按哪个时区算？", "Which time zone decides when a code expires?"),
-            "options": [{"key": "shop", "say": _w("店铺当地时间", "The shop's local time")},
-                        {"key": "utc", "say": _w("统一用 UTC", "UTC everywhere")}]}
+            "options": [], "in_words": True, "yourself": "Type `ccx resume s1` and your answer after it, in quotes."}
 
 
 def _seed(now: float) -> list[dict]:
@@ -219,11 +218,11 @@ class Sample:
             else "doing" if j["state"] == "running" else "ended"
 
     def _row(self, j: dict) -> dict:
-        can = ["answer", "stop"] if j["need"] else ["stop"] if j["state"] == "running" else ["go_on"] if j["state"] == "stopped" else \
+        can = ["stop"] if j["state"] == "running" else ["go_on"] if j["state"] == "stopped" else \
             ["go_on", "bring_back"] if j["undone"] else [*([] if j["taken"] else ["accept"]), "go_on", *(["undo"] if j["undoable"] else [])]
         row = {"id": j["id"], "rev": self._rev(j), "project": j["project"], "title": j["title"], "state": j["state"], "lane": self._lane(j), "proof": j["proof"],
                "by": j["by"], "asked_by": "user", "mode": j["mode"], "check": j["check"], "review": self._review(j), "spent": {} if j["usd"] is None else {"usd": j["usd"]},
-               "changed_at": j["at"], "started_at": j["started"], "can": can}
+               "changed_at": j["at"], "started_at": j["started"], "can": ["answer", *can] if j["need"] else can}
         for k in ("reviewer", "step", "proof_why", "taken", "undone", "moved"):
             if j.get(k):
                 row[k] = j[k]
@@ -435,7 +434,7 @@ class Sample:
 
     def _accept(self, asked: dict) -> dict:
         j = self._allowed(asked, "accept")
-        self._touch(j, taken="no" if not asked["ok"] else "unreviewed" if j["proof"] == "not_reviewed" else "yes")
+        self._touch(j, need=None, taken="no" if not asked["ok"] else "unreviewed" if j["proof"] == "not_reviewed" else "yes")
         return self._did(_w("收下了。", "Accepted.") if j["taken"] != "no" else _w("记下了：这个不要。", "Noted: not taken."), j)
 
     def _go_on(self, asked: dict) -> dict:
@@ -488,7 +487,7 @@ class Sample:
         j = next((j for j in self.jobs if j["need"] and j["need"]["id"] == asked.get("need")), None)
         if not j:
             raise LATE
-        if asked.get("option") not in ([o["key"] for o in j["need"]["options"]] if not asked.get("say") else [None]):
+        if asked.get("option") or not asked.get("say"):
             raise BAD
         return self._did(_w("它接着做了。", "It goes on."), self._run(j))
 

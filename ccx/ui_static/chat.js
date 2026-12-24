@@ -76,7 +76,7 @@
   let data = null, busy = false, acting = false;
   const TEXT_MAX = 8000, open = {quota: false, pick: false, talk: false, steps: false, raw: false};
   let answer = null, sent = null, pick = {}, own = false, seq = 0, cleared = null, limit = 30;     // what came back, what was sent for it, what was clicked before it, whether the project was picked by hand
-  let jobId = null, job = null, asked = 0, form = null, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
+  let jobId = null, job = null, asked = 0, form = null, sending = null, confirm = null, halted = null;        // halted: stopped to say something, asked as soon as it stands still
   const drafts = {};
 
   const name = a => a ? a[0].toUpperCase() + a.slice(1) : t("unsure");
@@ -96,6 +96,7 @@
     if (busy) later.push(() => changed(k)); else if (answer && !answer.secret) again();
   }
   function add(k, files) {
+    if (locked(k)) return toast(t("sending"));
     for (const file of files) {
       if (file.size > FILE_MAX) { toast(t("file_big", {n: file.name})); continue; }
       if (bag(k).reduce((n, f) => n + f.file.size, file.size) > 5 * FILE_MAX) { toast(t("files_big")); break; }
@@ -317,8 +318,10 @@
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
       h("span.side", [j.by && name(j.by.agent), place(j.project), j.changed_at && ago(j.changed_at)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }
-  const asks = n => [h("p.line", n.ask), n.why && h("p.small", n.why), n.kind === "only_you" && h("p.small", t("only_you")), n.yourself && h("p.small", n.yourself)];
-  const loose = n => h("li.card.ask", asks(n), h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key})))));
+  /* What can be answered here is, with one of its options or in words; for the rest `yourself` says what to do, a line to type in backticks. */
+  const asks = (n, can = n.in_words || n.options?.length) => [h("p.line", n.ask), n.why && h("p.small", n.why), !can && n.yourself && h("p.small", n.yourself.split("`").map((x, i) => i % 2 ? h("code", x) : x))];
+  const replies = (n, write) => h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key}))), n.in_words && h("button.primary", {"data-f": "own" + n.id, onclick: write}, t("answer_own")));
+  const loose = n => h("li.card.ask", asks(n), replies(n, () => { asked++; jobId = job = null; form = {job: n.id, kind: "answer", need: n.id, loose: n}; draw(); $("words").focus(); }));
   function list() {
     const running = data.jobs.filter(j => j.state === "running"), places = [...new Set(running.map(j => j.project))], alone = data.needs.filter(n => !data.jobs.some(j => j.need === n.id));
     const odd = data.unread?.length > 0 && h("p.note", t("unread"));
@@ -363,15 +366,23 @@
     acting = false; idle();
     return ok;
   }
+  function closeForm() {
+    const was = form?.loose && "own" + form.need;
+    form = null; draw();
+    if (!was) $("job").focus({preventScroll: true}); else ([...$("jobs").querySelectorAll("[data-f]")].find(n => n.dataset.f === was) || $("say")).focus({preventScroll: true});
+  }
   /* What is being written stays in a part of its own that nothing redraws, and is kept when the form is closed. */
   const formKey = f => f.job + " " + f.kind;
+  /* An answer that is on its way: a question without a job has no "say more" to keep what comes meanwhile, so nothing does. */
+  const locked = k => k === sending && !!form?.loose && formKey(form) === k;
   function openForm(j, kind, quiet) { form = {job: j.job.id, kind, need: j.job.need, seen: j.job.rev, by: j.job.by?.agent, half: j.job.state === "stopped"}; draw(); if (!quiet) $("words").focus(); }
   async function sendForm(sure) {
     const f = form, box = $("words"), say = box.value;
     const bare = !say.trim() && (bag(formKey(f)).length > 0 || !f.to && !f.half);            // to go on as before needs no words
-    if (bare || say.length > TEXT_MAX) { toast(t(bare ? "e_empty" : "e_too_long")); return box.focus(); }
-    const k = formKey(f), used = [...bag(k)];
+    if (bare || say.length > TEXT_MAX) { toast(t(!bare ? "e_too_long" : f.kind === "answer" ? "e_no_answer" : "e_empty")); return box.focus(); }
+    const k = formKey(f), used = [...bag(k)], still = () => form && formKey(form) === k;        // it may have been closed and opened again
     if (waiting(k)) return;
+    sending = k; box.readOnly = locked(k);
     try {
       const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
       const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}, k) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear}, k);
@@ -381,17 +392,20 @@
       bags[k] = []; drafts[k] = "";
       bags[on] = [...bag(on), ...more]; drafts[on] = (drafts[on] || "") + (words || "");
       if (more.length || words) toast(t("left_over"));
-      if (form === f) { form = null; draw(); $("job").focus({preventScroll: true}); }
-    } catch { f.secret = true; draw(); $("words").focus(); }
+      if (still()) closeForm();
+    } catch { if (still()) { form.secret = true; draw(); $("words").focus(); } else toast(t("e_secret")); }
+    finally { sending = null; if (form) { draw(); $("words").readOnly = false; } }
   }
+  /* The question that is being answered was answered elsewhere meanwhile, or asks something else by now. */
+  const settled = () => form?.kind === "answer" && sending !== formKey(form) && !data.needs.some(n => n.id === form.need);
   function formView() {
     delete drawn.formFiles;
     const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; }});
-    box.value = drafts[formKey(f)] || "";
+    box.value = drafts[formKey(f)] || ""; box.readOnly = locked(formKey(f));
     const next = f.kind === "go_on" && h("label.next", t("next_who"), " ", h("select", {id: "next", "data-f": "next", onchange: e => { f.to = e.target.value; }}, h("option", {value: ""}, t("next_same", {who: name(f.by)})),
       here().filter(a => a.agent !== f.by).map(a => h("option", {value: a.agent, selected: a.agent === f.to}, name(a.agent)))));
-    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, h("div", {id: "formFiles"}), next, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
-      h("div.acts", h("button.primary", {"data-f": "sendform", "data-busy": "", onclick: () => sendForm()}, t(f.kind === "answer" ? "answer_send" : "more_send")), h("button.quiet", {"data-f": "clip", onclick: () => pickFiles(formKey(f))}, t("attach")), h("button.quiet", {"data-f": "closeform", onclick: () => { form = null; draw(); $("job").focus({preventScroll: true}); }}, t("cancel"))));
+    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, h("div", {id: "formFiles"}), settled() && h("p.note", t("answered")), next, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
+      h("div.acts", !settled() && h("button.primary", {"data-f": "sendform", "data-busy": "", onclick: () => sendForm()}, t(f.kind === "answer" ? "answer_send" : "more_send")), h("button.quiet", {"data-f": "clip", onclick: () => pickFiles(formKey(f))}, t("attach")), h("button.quiet", {"data-f": "closeform", onclick: closeForm}, t("cancel"))));
   }
   function way(j) {
     const read = j.mode === "read", steps = [t(read ? "w_look" : "w_do", {who: name(j.by?.agent)}), j.reviewer && t("w_review", {who: name(j.reviewer.agent)}), t("w_done")].filter(Boolean), here = inReview(j) ? 1 : 0;
@@ -416,13 +430,14 @@
       j.undone ? h("p", t("undone_line"), j.can.includes("bring_back") && (zh() ? "" : " ") + t("undone_back")) : j.can.includes("bring_back") ? h("p", t("undone_part")) : j.taken ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
   }
   function needCard(n, j) {
-    return h("section.card.ask", asks(n),
-      j.can.includes("answer") && !form && h("div.opts", (n.options || []).map((o, i) => option(o, i, () => act("answer", {need: n.id, option: o.key}))), h("button.quiet", {"data-f": "own", onclick: () => openForm(job, "answer")}, t("answer_own"))),
+    return h("section.card.ask", asks(n, j.can.includes("answer")),
+      j.can.includes("answer") && !form && replies(n, () => openForm(job, "answer")),
       n.meanwhile && h("p.small", t("meanwhile", {t: n.meanwhile})));
   }
+  const jobHead = (title, close) => h("div.jobhead", h("h2", title), h("button.quiet", {"data-f": "close", onclick: close}, t(innerWidth <= 1000 ? "back" : "close")));
   function jobTop() {
     const j = job.job, need = j.need && data.needs.find(n => n.id === j.need), over = !j.need && !["running", "stopped", "needs_the_person"].includes(j.state), acts = buttons(j);
-    return [h("div.jobhead", h("h2", j.title), h("button.quiet", {"data-f": "close", onclick: hide}, t(innerWidth <= 1000 ? "back" : "close"))),
+    return [jobHead(j.title, hide),
       h("p.small", [j.by && [name(j.by.agent), j.by.model].filter(Boolean).join(" "), place(j.project), j.changed_at && ago(j.changed_at)].filter(Boolean).join(" · "), j.moved && [h("br"), moved(j)]),
       job.asked && job.asked !== j.title && h("div.mine", job.asked),
       need && needCard(need, j), j.state === "running" && h("div", h("h3", t("so_far")), way(j)), j.state === "stopped" && h("p", t("stopped_line")), over && result(job),
@@ -473,9 +488,9 @@
     put("files", fileSign("box"), () => [filesView("box")]);
     put("reply", [answer, stray && confirm], () => [stray && confirmCard(confirm), answer && (answer.secret ? secretCard() : answer.plan ? planCard(answer) : askCard(answer.ask))]);
     put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
-    $("main").classList.toggle("open", !!job); $("job").hidden = !job;
-    put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : []);
-    put("jobForm", form && [formKey(form), !!form.secret], () => form ? formView() : []);
+    $("main").classList.toggle("open", !!(job || form)); $("job").hidden = !job && !form;
+    put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : form ? [jobHead(form.loose.ask, closeForm), form.loose.why && h("p.small", form.loose.why)] : []);
+    put("jobForm", form && [formKey(form), !!form.secret, settled()], () => form ? formView() : []);
     if (form) put("formFiles", fileSign(formKey(form)), () => [filesView(formKey(form))]);
     put("jobFoot", job && [job.job.spent, job.job.lane, job.job.state, job.job.rev, job.sessions, job.steps, raw], () => job ? jobFoot() : []);
     for (const n of document.querySelectorAll("[data-busy]")) n.setAttribute("aria-disabled", String(busy));
@@ -521,7 +536,7 @@
   $("theme").addEventListener("click", () => { root.dataset.theme = dark() ? "light" : "dark"; store(localStorage, "ccx-chat-theme", root.dataset.theme); draw(); });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
-    if (open.pick) { openPick(false); $("who").focus(); } else if (form) { form = null; draw(); $("job").focus({preventScroll: true}); } else if (jobId) hide();
+    if (open.pick) { openPick(false); $("who").focus(); } else if (form) closeForm(); else if (jobId) hide();
   });
   root.dataset.theme = store(localStorage, "ccx-chat-theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light");
 

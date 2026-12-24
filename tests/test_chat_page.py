@@ -526,7 +526,7 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 def test_what_waits_for_the_person_without_a_job_is_shown_and_counted_once(served, tmp_path, monkeypatch):
     look, more = chatdesk_sample.Sample._look, [
-        {"id": "n-own", "kind": "only_you", "ask": "Codex wants a higher cap", "options": [], "yourself": "ccx config set run.max_usd 5"},
+        {"id": "n-own", "kind": "only_you", "ask": "Codex wants a higher cap", "options": [], "yourself": "If you agree, type in a terminal: `ccx config set run.max_usd 5` If not, leave it."},
         {"id": "n-new", "kind": "never_heard_of", "ask": "Something new", "options": [], "yourself": "ccx held"}]
 
     def with_more(self, asked):
@@ -544,8 +544,67 @@ def test_what_waits_for_the_person_without_a_job_is_shown_and_counted_once(serve
         text = b.evaluate("document.querySelector('.needs').innerText")
         shown = b.evaluate("document.querySelectorAll('.needs .jobs > li').length")
         assert str(shown) == b.evaluate("document.querySelector('.needs .count').innerText") and shown >= 3, text
-        assert "Only you can decide this" in text and "ccx config set run.max_usd 5" in text and "ccx held" in text
-        assert text.count("Only you can decide") == 1
+        assert "If you agree, type in a terminal: ccx config set run.max_usd 5 If not, leave it." in text and "ccx held" in text
+        assert b.evaluate("[...document.querySelectorAll('.needs code')].map(c=>c.innerText).join()") == "ccx config set run.max_usd 5"
+        # words only where they would be taken: the one of the job that is not in the list
+        assert b.evaluate("[...document.querySelectorAll('.needs [data-f^=own]')].map(n=>n.dataset.f).join()") == "ownn-41"
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_an_answer_to_a_question_without_a_job_is_never_lost_in_silence(served, tmp_path, monkeypatch):
+    look = chatdesk_sample.Sample._look
+
+    def without_its_job(self, asked):
+        out = look(self, asked)
+        return {**out, "jobs": [j for j in out["jobs"] if not j.get("need")]}
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", without_its_job)
+    b, own = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser")), "document.querySelector('.needs [data-f=ownn-41]')"
+    words = "(v=>{const w=document.getElementById('words');w.value=v;w.dispatchEvent(new Event('input'))})(%s)"
+    locked, send = "document.getElementById('words')?.readOnly", "document.querySelector('[data-f=sendform]').click()"
+    try:
+        b.call("Emulation.setDeviceMetricsOverride", {"width": 1300, "height": 800, "deviceScaleFactor": 1, "mobile": False})
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for(f"!!{own}")
+        b.evaluate("document.documentElement.lang === 'en' || document.getElementById('lang').click()")
+        b.evaluate(f"{own}.click();{send}")
+        assert "Write your answer first" in b.evaluate("document.getElementById('toast').innerText")
+        # refused: the words stay and can be changed
+        b.evaluate("window.real=window.fetch;window.hold=null;window.fetch=async(u,o)=>{if(u.endsWith('/answer')){await new Promise(d=>window.go=d);if(hold)throw new Error('cut')}return real(u,o)};hold=1")
+        b.evaluate(words % "'the shop'" + ";" + send)
+        b.wait_for("!!window.go && " + locked)
+        # on its way: no file is taken that nothing would keep, and closing, another language or a second click make no new box to type in
+        b.evaluate("(()=>{const d=new DataTransfer();d.items.add(new File(['x'],'late.txt'));document.getElementById('words').dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true}))})()")
+        assert b.evaluate("document.getElementById('formFiles').innerText") == ""
+        for again in ("document.getElementById('lang').click()", f"document.querySelector('[data-f=closeform]').click();{own}.click()", f"{own}.click()"):
+            b.evaluate(again)
+            assert b.evaluate(locked), again
+        b.evaluate("go()")
+        b.wait_for(f"!({locked})")
+        assert b.evaluate("document.getElementById('words').value") == "the shop"
+        # sent, and closed and opened while it is on its way: it closes when it is done
+        b.evaluate("hold=null;window.go=null;" + send)
+        b.wait_for("!!window.go")
+        b.evaluate(f"document.querySelector('[data-f=closeform]').click();{own}.click();go()")
+        b.wait_for(f"!document.getElementById('words') && document.getElementById('job').hidden && !{own}")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_question_answered_elsewhere_while_an_answer_is_written_says_so(served, tmp_path):
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("!!document.querySelector('[data-f=s1]')")
+        b.evaluate("document.documentElement.lang === 'en' || document.getElementById('lang').click()")
+        b.evaluate("document.querySelector('[data-f=s1]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f^=own]')")
+        b.evaluate("(()=>{document.querySelector('#job [data-f^=own]').click();const w=document.getElementById('words');w.value='the shop';w.dispatchEvent(new Event('input'))})()")
+        assert post(served, API + "answer", {"need": "n-41", "say": "UTC", "request_id": "x"})[1]["ok"]
+        b.wait_for("document.getElementById('jobForm').innerText.includes('no longer waits')")
+        assert b.evaluate("document.getElementById('words').value") == "the shop" and not b.evaluate("!!document.querySelector('[data-f=sendform]')")
     finally:
         b.close()
 

@@ -39,6 +39,9 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
   (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
 - **Its plan first:** the AI only says what it would do and touches no file; one click lets it go on and change things.
+- **When one of them asks you something** it comes first. Click an option, or *Answer it* and write a line, and it goes on; for a piece in the
+  queue the answer is kept until the queue runs on. What cannot be answered on this page (signing in, a higher cap, what only you may
+  decide) shows what to do yourself.
 - **Stop** one piece, one project or everything. *Stop and say something* stops it and asks what should be different; there, and in *Ask for
   changes*, another AI can be picked to go on. A sentence cannot reach an AI while it works: it has to be stopped first.
 - English and Chinese, light and dark, and phone width.
@@ -56,9 +59,9 @@ out or say that it is none. Only the usual shapes are known: a password that loo
   `ccx ui` pages; keep its link to yourself. The page itself names no address, so it can be served another way later.
 - **It does not check who you are yet.** The page shows where such a check stands (yours to click, being asked, refused); on
   the made-up data it only pretends. The check itself belongs to the computer, never to the page. While
-  `ui.agent_friendly` is on (an AI may be clicking here), Start, Accept and Undo are refused: use the command line.
-  A page that an AI ccx started has opened counts as that AI, not as you: it shows that AI's project only, and Start, Undo and
-  answering are refused.
+  `ui.agent_friendly` is on (an AI may be clicking here), starting, going on, answering, accepting and undoing are refused: use the command line.
+  A page that an AI ccx started has opened counts as that AI, not as you: it shows that AI's project only, and starting,
+  going on, answering and undoing are refused.
 
 ## Behind it
 

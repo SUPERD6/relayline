@@ -180,8 +180,8 @@ def test_files_sent_once_more_are_only_those_and_a_key_is_still_asked_about(serv
         assert b.evaluate("ups.slice(5).sort().join()") == "false,true" and len(kept) == 2
         # what comes too late for an answer is kept under "say more": the question is gone
         b.evaluate("document.querySelector('[data-f=s1]').click()")
-        b.wait_for("!!document.querySelector('#job [data-f=own]')")
-        b.evaluate("document.querySelector('#job [data-f=own]').click();hold=300;(()=>{const w=document.getElementById('words');w.value='the left one';w.dispatchEvent(new Event('input'));"
+        b.wait_for("!!document.querySelector('#job [data-f^=own]')")
+        b.evaluate("document.querySelector('#job [data-f^=own]').click();hold=300;(()=>{const w=document.getElementById('words');w.value='the left one';w.dispatchEvent(new Event('input'));"
                    "document.querySelector('#job [data-f=sendform]').click();w.value+=', and bigger';w.dispatchEvent(new Event('input'));give('late.txt','',w)})()")
         b.wait_for("!document.getElementById('words') && " + free)
         said = b.evaluate("document.getElementById('toast').innerText")

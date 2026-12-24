@@ -168,11 +168,12 @@ class TestFromASentenceToAResult(Writes):
         b = self.page()
         b.wait_for("!!document.querySelector('.needs .item')")
         b.evaluate("document.querySelector('.needs .item').click()")
-        b.wait_for("!!document.querySelector('#job [data-f=own]')")
+        b.wait_for("!!document.querySelector('#job [data-f^=own]')")
         self.shot(b, "asks")
-        self.assertIn("Which zone?", b.evaluate("document.getElementById('job').innerText"))
+        text = b.evaluate("document.getElementById('job').innerText")
+        self.assertTrue("Which zone?" in text and "ccx resume" not in text, text)                          # no line to type for what is answered here
         self.assertFalse(b.evaluate("!!document.querySelector('#job .primary[data-f=accept]')"))         # its question comes first
-        b.evaluate("document.querySelector('#job [data-f=own]').click()")
+        b.evaluate("document.querySelector('#job [data-f^=own]').click()")
         b.wait_for("document.activeElement.id==='words'")
         with writes("a.py=x = 9"):
             b.evaluate("(()=>{const w=document.getElementById('words');w.value='the shop';w.dispatchEvent(new Event('input'))})()")
@@ -181,14 +182,42 @@ class TestFromASentenceToAResult(Writes):
             b.wait_for("!document.querySelector('.needs') && !!document.querySelector('#job .primary[data-f=accept]')")
         self.assertEqual((len(self.rounds()), (self.work / "a.py").read_text()), (2, "x = 9"))
         # out of quota: nothing said here would be an answer
-        rec = self.rounds()[-1]
+        rec = max((ledger.load_run(self.p, x) for x in self.rounds()), key=lambda x: x["ts"])
         ledger.write_record(self.p.runs / rec["run_id"], {**rec, "kind": "quota", "ok": False})
         b.evaluate("window.before=1")
         b.call("Page.reload", {})
         b.wait_for("!window.before && !!document.querySelector('.needs .item')")
         b.evaluate("document.querySelector('.needs .item').click()")
         b.wait_for("!!document.querySelector('#job .card.ask')")
-        self.assertFalse(b.evaluate("!!document.querySelector('#job [data-f=own]')"))
+        self.assertFalse(b.evaluate("!!document.querySelector('#job [data-f^=own]')"))
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_a_question_of_the_queue_is_answered_on_the_page(self):
+        """One without a job: with a click where there are options, else in words that nothing redraws while they are written."""
+        for i, (name, question, *options) in enumerate((("pager", "Which one?", "--options", "old,new"), ("bell", "How loud?")), 1):
+            self.ccx("q", "add", name, "--brief", f"fix the {name}")
+            r = self.ccx("q", "hold", f"q{i}", "--question", question, *options)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        b = self.page()
+        b.wait_for("document.querySelectorAll('.needs .card').length===2")
+        self.assertEqual(b.evaluate("document.querySelectorAll('.needs [data-f^=own]').length"), 1)
+        b.evaluate("document.querySelector('.needs [data-f^=own]').click()")
+        b.wait_for("document.activeElement.id==='words'")
+        self.assertIn("How loud?", b.evaluate("document.getElementById('job').innerText"))
+        b.evaluate("(()=>{const w=document.getElementById('words');window.box=w;w.value='not at';w.dispatchEvent(new Event('input'))})()")
+        b.evaluate("[...document.querySelectorAll('.needs .opts button')].find(n=>n.innerText==='new').click()")
+        b.wait_for("document.querySelectorAll('.needs .card').length===1 && " + FREE)
+        self.assertTrue(b.evaluate("document.getElementById('words')===window.box && document.activeElement===window.box && box.value==='not at'"))
+        self.shot(b, "in-words")
+        # closed and opened again it is still there
+        b.evaluate("document.querySelector('[data-f=closeform]').click()")
+        self.assertTrue(b.evaluate("document.getElementById('job').hidden && document.activeElement.dataset.f.startsWith('own')"))
+        b.evaluate("document.activeElement.click()")
+        b.evaluate("(()=>{const w=document.getElementById('words');w.value+=' all';w.dispatchEvent(new Event('input'))})()")
+        b.evaluate("document.querySelector('[data-f=sendform]').click()")
+        b.wait_for("!document.querySelector('.needs') && document.getElementById('job').hidden")
+        self.assertIn("not at all", self.ccx("q", "ls", "--long").stdout)
+        self.assertEqual(self.ask("look")["needs"], [])
 
     @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
     def test_what_was_undone_and_what_can_be_brought_back_is_said_as_it_is(self):
@@ -206,7 +235,7 @@ class TestFromASentenceToAResult(Writes):
             return self.ask("confirm", token=token)["done"]["job"]
         b, row = self.page(), self.made("new.py=n = 1")
         done = undo(row, "u1")
-        self.assertIn("找回来", said(row))
+        self.assertIn("点错了还能找回来", said(row))
         back = self.ask("undo", job=row["id"], seen=done["rev"], back=True, request_id="b")["done"]["job"]
         self.assertEqual(self.ccx("undo", back["id"], "--apply").returncode, 0)                 # that keeps nothing the page can bring back
         text = said(row)
