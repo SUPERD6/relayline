@@ -17,13 +17,15 @@ TEXT = ("Go on with this task: you were stopped in the middle of it ({why}). See
 WHY = {"quota": "a usage limit", "restart": "the computer went down"}
 
 
-def _start(p, cfg: dict, one: dict):
+def _start(p, one: dict):
     """`ccx resume` as `--bg` starts it, so the conversation that gave the work hears of the end (wake.after_bg). (id of the
     new run, its process), or None: it is not to start any more."""
     import json
 
     from ccx import ledger, standby
     from ccx.commands.common import detach
+    from ccx.config import load_config
+    cfg = load_config(p)                                    # as it is now, after the wait for the network
     rec, rid = one["rec"], ledger.new_run_id(p)
     before = rec["went_on"].get("n") if isinstance(rec.get("went_on"), dict) else 0
     came = {"at": time.time(), "why": one["why"], "n": (before or 0) + 1}
@@ -95,7 +97,7 @@ def go(p) -> None:
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
                           or any(folderhold.shared(here, tree) for tree, *_ in works.values()) or _not_now(p, rec)):
                         later.append(one)
-                    elif started := _start(p, cfg, one):
+                    elif started := _start(p, one):
                         works[rid] = here, *started
                     else:
                         looked = 0.0                        # `due` says why not

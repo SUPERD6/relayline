@@ -293,7 +293,8 @@ class GoesOn(Env):
     def test_what_happens_after_the_alarm_rang_counts_too(self):
         for does in (lambda: self.ccx("stop", rid), lambda: self.ccx("verify", rid, "--ok", "1"),
                      lambda: self.ccx("config", "set", "run.go_on", "false") and None,
-                     lambda: (self.work / "b.py").write_text("mine", encoding="utf-8") and None):
+                     lambda: (self.work / "b.py").write_text("mine", encoding="utf-8") and None,
+                     lambda: self.ccx("config", "set", "autonomy.level", "L0") and None):
             self.ccx("config", "set", "run.go_on", "true")
             rid, _ = self.stopped()
             with self.subTest():
@@ -314,7 +315,7 @@ class GoesOn(Env):
 
     def test_stopped_or_judged_while_the_files_are_compared(self):
         real = standby._changed
-        for argv in (("stop",), ("verify", "--ok", "1")):
+        for argv, busy in ((("stop",), False), (("verify", "--ok", "1"), False), (("verify", "--ok", "1"), True)):
             rid, _ = self.stopped()
             said, n = [], []
 
@@ -323,7 +324,8 @@ class GoesOn(Env):
                 if len(n) == 2:                                 # right before the start
                     said.append(self.ccx(argv[0], rid, *argv[1:]))
                 return real(*a)
-            with self.subTest(argv), mock.patch.object(standby, "_changed", slow):
+            with self.subTest(argv, busy=busy), mock.patch.object(standby, "_changed", slow), \
+                    mock.patch.object(waitlist, "settled", (lambda *a, **k: None) if busy else waitlist.settled):
                 self.rings()
                 self.assertEqual((said[0][0], self.resumed, self.waits(), self.windows.none()), (0, [], {}, True))
 
@@ -353,6 +355,70 @@ class GoesOn(Env):
                 self.assertTrue(self.windows.none())
                 self.assertIn("ccx failed at it", self.rec(bad)["go_on"]["why"])
             (self.p.state / "go-on-error.txt").unlink()
+
+    def test_ccx_failing_leaves_what_is_at_work_and_what_is_not_due_alone(self):
+        waits, _ = self.stopped()
+        at = self.waits()[waits]["at"]
+        works, _ = self.stopped()
+        ledger.write_record(self.p.runs / works, {**self.rec(works), "state": "running"})
+        self.wait_for(works, None)
+        with mock.patch.object(go_on, "go", mock.Mock(side_effect=RuntimeError("broken"))):
+            for _ in range(3):
+                go_on.main(str(self.hub))
+        self.assertEqual((self.waits()[waits]["at"], self.waits()[works]), (at, {"at": None, "idle": 0}))
+        self.assertEqual((self.windows.entry["at"], self.windows.waker["at"]), (None, at))
+        for n in (1, 2, 3):                                     # its record cannot be read for a moment
+            standby.stumbled(self.p, time.time() + go_on.AGAIN_S, [waits])
+            if n < 3:
+                self.assertEqual((self.waits()[waits]["at"], self.waits()[waits]["quiet"], self.windows.waker["at"]), (at, False, at))
+        self.assertNotIn(waits, self.waits())
+
+    def test_a_stop_while_the_run_is_being_closed_holds(self):
+        """It has ended, and ccx has not yet written down that it goes on."""
+        real = standby.Watch._settle
+        for argv in (("stop",), ("verify", "--ok", "1")):
+            said = []
+
+            def settle(watch, rec, cfg):
+                said.append(self.ccx(argv[0], rec["run_id"], *argv[1:]))
+                real(watch, rec, cfg)
+            with self.subTest(argv), mock.patch.object(standby.Watch, "_settle", settle):
+                rid, got = self.stopped()
+                self.assertEqual((said[0][0], self.waits(), self.windows.none()), (0, {}, True))
+                self.assertIn("called off", got["go_on"])
+
+    def test_stopped_while_the_limit_hit_does_not_wait(self):
+        real = standby.Watch._settle
+
+        def settle(watch, rec, cfg):
+            (self.p.runs / rec["run_id"] / "stop.request").write_text("{}", encoding="utf-8")
+            real(watch, rec, cfg)
+        with mock.patch.object(standby.Watch, "_settle", settle):
+            _, got = self.stopped()
+        self.assertIn("it was stopped", got["go_on"])
+        self.assertTrue(self.windows.none())
+
+    def test_called_off_before_its_record_says_when(self):
+        rid, _ = self.stopped()
+        waitlist.clear(self.p, rid)
+        said = {"at": time.time() + HOUR}
+        waitlist.put(self.p, rid, said)
+        self.assertEqual((said["at"], self.rec(rid)["go_on"]["why"]), (None, "it was called off"))
+
+    def test_a_list_that_cannot_be_read_is_not_taken_for_an_empty_one(self):
+        rid, _ = self.stopped()
+        with mock.patch.object(waitlist.time, "sleep"), \
+                mock.patch.object(waitlist.json, "loads", mock.Mock(side_effect=PermissionError("in use"))):
+            self.assertRaises(PermissionError, waitlist.read, self.p)
+        self.assertIn(rid, self.waits())
+
+    def test_a_start_that_fails_is_not_taken_for_a_run(self):
+        rid, _ = self.stopped()
+        with mock.patch.object(common, "detach", mock.Mock(side_effect=OSError("no"))):
+            self.wait_for(rid, time.time() - 60)
+            go_on.main(str(self.hub))
+        self.assertEqual(self.waits()[rid]["errors"], 1)
+        self.assertEqual(self.ccx("stop", rid)[1]["stopped"], True)
 
     def test_two_folders_of_one_repository_go_on_one_after_the_other(self):
         at_work, most = [], []
