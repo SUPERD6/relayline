@@ -277,6 +277,9 @@ def _archived_ids(state, after_run=True):
             and all((agent, sid) in available for agent, sid, _ in e["sessions"])}
 
 
+NO_TRANSCRIPT = "no transcript (not saved)"
+
+
 def finished_runs(p: Paths, older_than_h: float = 0, done=None) -> list[str]:
     done = archived_ids(p) if done is None else done
     cutoff = time.time() - older_than_h * 3600
@@ -878,7 +881,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
                     action = (("failed: " if apply else "") + problem if problem else
                               f"already at {_archive_path(left[0])}, not recorded until now")
                 elif not src:
-                    action = ("failed: " if apply else "") + "no transcript (not saved)"
+                    action = ("failed: " if apply else "") + NO_TRANSCRIPT
                 else:
                     dst = _archive_path(src)
                     action = f"move {src} -> {dst}"

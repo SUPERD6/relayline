@@ -331,6 +331,8 @@ SETTINGS = {
                                  "next turn's hook (default true; false: a held or expired line still arrives)"),
     "handoff.auto_wake": (_bool, "true | false: opt-in directed next-turn hook wake on `ccx handoff` "
                                  "(default false; never wakes broadcast `--to any`, sender's own session, or receipts)"),
+    "tidy.auto": (_bool, "true | false: once a day, in the background after a session start, put old handoffs, reports and "
+                         "printed output of the project into packs (default false; nothing is deleted, docs/tidy.md)"),
     "output.lead": Setting(str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check "
                                 "passed, the review passed or none ran, and nothing needs a look: one JSON line (default) "
                                 "or the whole result as before (`ccx show <id>` always gives the whole one)",

@@ -73,6 +73,7 @@ TABLE = {
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
     ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
+    ("project", "close"): (lambda a: a.apply and "delete", False),
     ("archive", None): (lambda a: a.apply and "delete", False),
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
