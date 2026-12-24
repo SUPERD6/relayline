@@ -162,7 +162,7 @@ A = "abcd1234efgh"
     ({"env": {"GOOGLE_APPLICATION_CREDENTIALS": "/home/me/gcp.json", "SSH_KEY": "~/.ssh/id_rsa", "KEY_FILE": "C:\\keys\\a.pem"}}, False),
     ({"headers": {"Authorization": "Bearer ${MY_TOKEN}"}, "args": ["--api-key", "$MY_KEY", "--max-tokens", "4096"]}, False),
     ({"url": "https://host/task-tracker-frontend-app/mcp", "command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}, False),
-    ({"env": {"API_KEY": "MY_API_KEY", "LOG_LEVEL": "debug", "HOME": "/home/Some1/projects/Abc"}}, False)])
+    ({"env": {"API_KEY": "MY_API_KEY", "LOG_LEVEL": "debug", "HOME": "/home/me/Projects1/Abc"}}, False)])
 def test_what_a_registry_says_as_a_key(hub, entry, one):
     hub.mcp_registry.write_text(json.dumps({"servers": {"a": entry}}), encoding="utf-8")
     assert [x["name"] for x in backup._names(hub)[1]] == ["mcp/servers.json"] * one

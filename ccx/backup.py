@@ -44,7 +44,7 @@ _NAMED = re.compile(rf"(?:^|[_\W])(?:api|access|auth|private|client)?(?:key|pat|
 _ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env)$", re.I)       # `credential_dirs`, `KEY_FILE`
 _PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|(?<!by)(?<!com)(?:{_PASS})\d*$", re.I)      # digits count there
 _SCHEME = re.compile(r"(?:bearer|basic|token|oauth)\s+", re.I)
-# "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "C:\\keys\\x.json": where the key is, not the key
+# "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "%APPDATA%\\x.json": where the key is, not the key
 _POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]|(?:~|\.\.?|[A-Za-z]:)[\\/]|/(?:[\w.@ -]+/)+[\w.@ -]*$"
                      r"|[\w-]+\.(?:json|pem|key|txt|toml|ya?ml)$|https?://[^@\s]*$|(?i:true|false|none|null)$")
 _RUN = re.compile(r"(?=[^A-Z]*[A-Z])(?=[^a-z]*[a-z])(?=\D*\d)[A-Za-z0-9+=]{14,}")     # not `Qwen3-Coder-480B-A35B-Instruct`
