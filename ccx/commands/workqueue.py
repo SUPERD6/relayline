@@ -1635,7 +1635,7 @@ def _run(a, root: Path) -> int:
         return 2
     crash: BaseException | None = None
     try:
-        with queue_runner(paths(), a.queue_run) as a.stop_request:
+        with queue_runner(paths(), a.queue_run, root) as a.stop_request:
             if getattr(a, "admission", None):
                 a.approved_batch = a.admission.batch(root)
             elif getattr(a, "nod", None):

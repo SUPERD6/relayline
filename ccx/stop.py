@@ -27,7 +27,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, oslock, recover, runners
+from . import ledger, nod, oslock, recover, runners
 from .assessment import review_word, task_program
 from .config import Paths
 from .jsonfile import atomic_json
@@ -89,12 +89,12 @@ def queue_request(p: Paths, qid: str) -> Path:
 
 
 @contextmanager
-def queue_runner(p: Paths, qid: str):
+def queue_runner(p: Paths, qid: str, root: Path):
     """A queue has a local project lock. Publish its identity in the hub too, even between pieces."""
     request = queue_request(p, qid)
     path = request.with_suffix(".json")
     atomic_json(path, {"run_id": qid, "pid": os.getpid(), "pid_start": runners.proc_start(os.getpid()),
-                       "host": socket.gethostname(), "parent_run": os.environ.get("CCX_PARENT_RUN")})
+                       "host": socket.gethostname(), "parent_run": os.environ.get("CCX_PARENT_RUN"), "root": str(root)})
     try:
         yield request
     finally:
@@ -319,6 +319,8 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
     deadline = time.monotonic() + wait
     while True:
         if (_exited(pid, rec.get("pid_start")) if local else not queue_request(p, rid).with_suffix(".json").exists()):
+            if local and rec.get("root") and Path(rec["root"]).is_dir():
+                nod.stopped(Path(rec["root"]))              # a runner that was killed could not note it itself
             return {"run_id": rid, "stopped": True, "pid": pid, "host": rec["host"],
                     "closed_by": "queue runner exited" if local else "remote queue runner released the queue"}
         if not time.monotonic() < deadline:

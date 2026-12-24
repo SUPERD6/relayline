@@ -615,8 +615,9 @@ def from_events(root: Path, events) -> dict:
             if isinstance(said, dict) and said.get("ok") and isinstance(nod, dict):
                 # lines that ccx did not write came in: the yes to the list (ccx/nod.py) was not to these pieces, and to
                 # nothing any more when it is about the budget
-                ids = said.get("ids") or [None]
-                meta["nod"] = {**nod, **({"not": [*nod.get("not", []), *ids]} if items.keys() >= {*ids} else {"pieces": {}})}
+                ids, out = said.get("ids"), nod.get("not")          # the page reads a file that ccx has no copy of too
+                known = isinstance(ids, list) and all(isinstance(i, str) and i in items for i in ids)
+                meta["nod"] = {**nod, "not": [*(out if isinstance(out, list) else ()), *ids]} if known else {**nod, "pieces": {}}
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
 

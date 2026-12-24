@@ -249,6 +249,8 @@ class TestWhatTheYesCovers(NodEnv):
         rows = [{"ev": "add", **it}, {"ev": "meta", "budget_usd": 9, "nod": {"at": 1, "pieces": {"q1": nod._hash(it)}}}]
         file.write_text("".join(json.dumps({**r, "ts": 1.0}) + "\n" for r in rows), encoding="utf-8", newline="")
         self.assertEqual(self.due(), {"next": "no", "why": "no nod"})
+        odd = [*rows, {"ev": "meta", "nod": {"not": 5}}, {"ev": "meta", "confirmed": {"ok": True, "ids": [[1]]}}]
+        self.assertEqual(list(wq.from_events(self.work, [{**r, "ts": 1.0} for r in odd])["items"]), ["q1"])      # as the page does
         self.q("add", "two")
         self.assertEqual((self.due()["why"], list(wq.load(self.work)["items"])), ("no nod", ["q1", "q2"]))
         with file.open("a", encoding="utf-8", newline="") as f:
@@ -283,7 +285,7 @@ class TestWhatTheYesCovers(NodEnv):
 
     def test_a_stop_holds_for_all_of_it_however_it_was_started(self):
         self.answers(slow=[{**DONE, "hang": 30}], two=[DONE])
-        for args in (["--once", "--max", "1"], ["--max", "1", "--approved"]):
+        for args, killed in ((["--once", "--max", "1"], False), (["--max", "1", "--approved"], False), (["--max", "1"], True)):
             slow, two = self.add("slow"), self.add("two")
             self.q("nod")
             before = len(self.asked("slow"))
@@ -291,13 +293,17 @@ class TestWhatTheYesCovers(NodEnv):
                                    env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
             try:
                 self.assertTrue(wait_for(lambda: len(self.asked("slow")) > before, 60))
-                self.assertEqual(self.ccx("stop", wq_runner(self.work)["run_id"]).returncode, 0)
+                batch = wq_runner(self.work)["run_id"]
+                if killed:
+                    run.kill()
+                    run.wait()
+                self.assertEqual(self.ccx("stop", batch).returncode, 0)
                 run.wait(60)
             finally:
                 if run.poll() is None:
                     run.kill()
                     run.wait()
-            self.assertEqual((self.due()["why"], self.run_list()["needs_approval"], self.asked("two")), ("look", [two], []), args)
+            self.assertEqual((self.due()["why"], self.run_list()["needs_approval"], self.asked("two")), ("look", [slow, two] if killed else [two], []), args)
             for i in (slow, two):
                 wq.update(self.work, i, status="done")
 
