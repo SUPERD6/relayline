@@ -96,7 +96,7 @@ def _big(p):
 def _only(r):
     cmd, leave = r["line"], f"if not, leave it: it is gone from this list after {onlyperson.DAYS} days"
     do = f"if you agree, type `{cmd}` in a terminal; {leave}" if cmd else (
-        f"if you agree, do it yourself in {holds.plain(r['folder'])}: it holds characters that no one line keeps in every terminal; {leave}")
+        f"if you agree, do it yourself in {holds.plain(r['folder'])}: it cannot be shown as one line that is safe to copy; {leave}")
     return (_row("big", r["id"], r["said"], f"only you may {onlyperson.WORDS[r['what']]}", do,
                  f"big_{r['what']}" if cmd else "big_other", r["at"], cmd=cmd, who=r["who"] or None), r["folder"], None)
 

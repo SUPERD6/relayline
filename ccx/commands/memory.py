@@ -790,7 +790,8 @@ def _done_for_the_person(p, a, parts: list, hints) -> None:
     from ..lang import say
     try:
         if rows := onlyperson.to_tell(p):
-            shown = [f"`{x['line']}` ({x['who']})" for x in rows[-PRESETS_SHOWN:]]
+            part = say("hint_only_person_part", p)
+            shown = [f"`{x['line']}` ({x['who']}{'' if x['ok'] else part})" for x in rows[-PRESETS_SHOWN:]]
             more = say("hint_presets_more", p, n=len(rows) - PRESETS_SHOWN) if len(rows) > PRESETS_SHOWN else ""
             parts.append(say("hint_only_person", p, what=", ".join(shown) + more))
             hints(parts, a.as_)

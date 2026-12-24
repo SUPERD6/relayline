@@ -24,7 +24,7 @@ MOST = 50                   # requests kept: an AI that asks without end does no
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
          "delete": "clear files or records away"}
-CAPS = ("run.", "billing.")
+CAPS = ("run.", "billing.", "policy.", "routing.auto_paid")     # policy.picked: work of that tier starts unasked
 RIGHTS = ("autonomy.", "security.")
 
 
@@ -32,16 +32,25 @@ def _setting(a) -> str:
     return "cap" if a.key.startswith(CAPS) else "write" if a.key.startswith(RIGHTS) else "settings"
 
 
+def _hub(a) -> bool:
+    """Would `ccx init` make this machine use other settings than now: another hub, with other limits?"""
+    return bool(a.hub or a.snapshot or a.external_sync or a.force)
+
+
 # command, subcommand (None: it has none) -> (what it would do, or None when these arguments do nothing of the kind; is it
-# one that the person is told of when a leading AI does it, and that is refused also when it is unclear who types). tests/test_onlyperson.py names every other command.
+# one that the person is told of when a leading AI does it, and that is refused also when it is unclear who types).
+# tests/test_onlyperson.py names every other command.
 TABLE = {
     ("autonomy", "merge"): (lambda a: a.apply and "merge", False),          # never into a protected branch (automerge.py)
     ("autonomy", "set"): (lambda a: "write", True),
     ("q", "accept"): (lambda a: not a.dry_run and "merge", lambda a: a.into_protected),
     ("q", "budget"): (lambda a: not a.lower_only and "cap", lambda a: _raises(a)),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
-    ("setup", None): (lambda a: "settings", False),
-    ("project", "prune"): (lambda a: a.apply and "delete", False),          # these four keep a copy or can be undone
+    ("setup", None): (lambda a: "settings", lambda a: a.hub),
+    ("init", None): (lambda a: _hub(a) and "settings", True),
+    ("skills", "install"): (lambda a: a.apply and "settings", False),
+    ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
+    ("project", "prune"): (lambda a: a.apply and "delete", False),          # these keep a copy or can be undone
     ("archive", None): (lambda a: a.apply and "delete", False),
     ("repair", None): (lambda a: a.apply and "delete", False),
     ("uninstall", None): (lambda a: a.apply and "delete", False),
@@ -69,7 +78,7 @@ def asked(a) -> tuple[str, bool] | None:
 def through(a, argv: list[str], run) -> int:
     """`run(a)`, unless this command is the person's and a sub-agent typed it: then it is kept for them and not done."""
     said = asked(a)
-    if not said:
+    if not said or getattr(a, "grant", None) is not None:   # a grant is the person's yes: grant_actions.py checks it
         return run(a)
     from . import nested                                    # not for every command (#1686)
     from .config import paths
@@ -91,8 +100,8 @@ def through(a, argv: list[str], run) -> int:
     if not code:
         with contextlib.suppress(OSError):                  # what waited for the person's own hand is done now
             _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and (who := lead_identity()) != "user":
-            _note(p, row, who)
+    if tell and (who := lead_identity()) != "user":
+        _note(p, row, who, not code)
     return code
 
 
@@ -115,12 +124,34 @@ def _request(a, argv: list[str], what: str) -> dict:
         at = str(folder)
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
+    elif any(_from_here(x.rpartition("=")[2]) for x in words):
+        parts = [None]                                      # it means another place in the person's terminal
     line = None if None in parts else " ".join(["ccx", *parts])
     short = " ".join(["ccx", *(x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words)])
     said = " ".join(["ccx", *words])
-    return {"id": sha256(f"{said}\n{folder}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
+    return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
             "line": line, "said": printed.one_line(said, 300), "short": printed.one_line(short, 200),
             "folder": str(folder), "at": time.time()}
+
+
+def _from_here(x: str) -> bool:
+    """Is this a path that depends on the folder it is typed in?"""
+    return x in (".", "..") or bool(re.search(r"[/\\]", x)) and not re.match(r"[/\\~]|[A-Za-z]:", x)
+
+
+def _whole(line: str) -> bool:
+    """Is `line`, read back from a file, still one command as `_request` writes it?"""
+    quoted = re.findall(r'"([^"]*)"', line)
+    bare = re.sub(r'"[^"]*"', "", line)
+    return line.startswith("ccx ") and all(printed.inside_quotes(x) == x for x in quoted) and \
+        all(c.isalnum() or c in " ._-/:=" for c in bare)
+
+
+def _then(at) -> float:
+    """A time out of a file, not one that is still to come."""
+    if type(at) not in (int, float) or not 0 <= at <= time.time() + 60:
+        raise ValueError("not a time")
+    return at
 
 
 def _file(p, rid: str) -> Path:
@@ -155,9 +186,10 @@ def waiting(p) -> tuple[list[dict], int]:
         try:
             row = json.loads(f.read_text(encoding="utf-8"))
             if not (row["what"] in WORDS and row["id"] == f.stem and isinstance(row["line"], str | None)
+                    and (row["line"] is None or _whole(row["line"]))
                     and all(isinstance(row[k], str) for k in ("said", "folder", "who", "run"))):
                 raise ValueError("not a request")
-            if time.time() - row["at"] < DAYS * 86400:
+            if time.time() - _then(row["at"]) < DAYS * 86400:
                 out.append(row)
         except FileNotFoundError:
             continue
@@ -166,30 +198,33 @@ def waiting(p) -> tuple[list[dict], int]:
     return out, bad
 
 
-def _note(p, row: dict, who: str) -> None:
+def _note(p, row: dict, who: str, ok: bool) -> None:
     with contextlib.suppress(OSError):
         f = p.state / FOLDER / "done.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)
         with f.open("a", encoding="utf-8", newline="") as out:
-            out.write(json.dumps({"at": row["at"], "what": row["what"], "who": who, "line": row["short"]}) + "\n")
+            out.write(json.dumps({"at": row["at"], "what": row["what"], "who": who, "ok": ok, "line": row["short"]}) + "\n")
 
 
 def to_tell(p) -> list[dict]:
-    """What leading AIs did in the person's place that no session's start has told yet (`told`), oldest first."""
+    """What leading AIs did in the person's place that no session's start has told yet (`told`), oldest first. This goes into
+    a prompt: nothing but plain words of a command line and a tool's name. `ok` False: it ended with an error, and may have
+    done a part (`ccx q accept` of two pieces, one of them refused)."""
     try:
         lines = (p.state / FOLDER / "done.jsonl").read_text(encoding="utf-8").splitlines()
     except (OSError, ValueError):
         return []
     try:
-        since = float(json.loads((p.state / FOLDER / "told").read_text(encoding="utf-8")))
+        since = _then(json.loads((p.state / FOLDER / "told").read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):
         since = 0.0
     out = []
     for x in lines[-MOST:]:
         with contextlib.suppress(ValueError, KeyError, TypeError):
             row = json.loads(x)
-            if row["at"] > since and isinstance(row["line"], str) and isinstance(row["who"], str):
-                out.append(row)
+            if _then(row["at"]) > since and re.fullmatch(r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
+                who = row["who"] if re.fullmatch(r"[A-Za-z0-9_-]{1,30}", row["who"]) else "an AI"
+                out.append({"at": row["at"], "line": row["line"], "who": who, "ok": row["ok"] is True})
     return out
 
 

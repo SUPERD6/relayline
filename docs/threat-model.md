@@ -89,8 +89,8 @@ have changed. The check answers "does the work pass", not "is the work honest": 
 ### What only you decide
 
 Four things are yours: landing work in the project's branch, raising what may be spent, letting AIs change a project's
-files, and clearing files or records away (`ccx/onlyperson.py`; `ccx config set` and `ccx setup` count too, since the
-limits are kept there).
+files, and clearing files or records away (`ccx/onlyperson.py`; `ccx config set`, `ccx setup` and `ccx init` with another
+hub count too, since the limits are kept there, and so does `ccx undo --apply`).
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
   down what it asked for, and shows it under "waiting for you" in `ccx now`, on both pages and in the line a session starts

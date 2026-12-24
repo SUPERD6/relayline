@@ -416,13 +416,13 @@
       big_write:t("它想改 AI 在项目里能做什么。同意的话，在终端输入：","It wants to change what AIs may do in a project. If you agree, type in a terminal:"),
       big_settings:t("它想改 ccx 的设置。同意的话，在终端输入：","It wants to change ccx's settings. If you agree, type in a terminal:"),
       big_delete:t("它想把文件或记录清走。同意的话，在终端输入：","It wants to clear files or records away. If you agree, type in a terminal:"),
-      big_other:t("这条命令里有终端会弄错的字符，不能照抄。同意的话，你自己在 "+a.path+" 里办。",
-        "This command holds characters a terminal would get wrong, so it cannot be copied. If you agree, do it yourself in "+a.path+"."),
+      big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
+        "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
       issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
-      big:t("派出去的 AI 想做一件只有你能定的事","An AI ccx started wants something only you may decide"),
+      big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
     box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
