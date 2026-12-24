@@ -30,6 +30,7 @@ class Copy:
         self.work = tmp / "work"
         self.work.mkdir()
         git(self.work, "init", "-q")
+        git(self.work, "config", "core.autocrlf", "false")       # as here on every machine; Windows' git often has it on
         (self.work / "a.txt").write_text(LINES, encoding="utf-8", newline="")
         if setup:
             setup(self.work)
@@ -101,6 +102,16 @@ def test_what_fails_half_way_is_put_back(tmp_path, exc):
     with breaks(1, exc), pytest.raises(filemoves.Cannot if isinstance(exc, OSError) else KeyboardInterrupt):
         x.move(False)
     assert len(x.files()) == 7
+    assert (x.move(False), x.files()) == (7, before)
+
+
+def test_line_ends_are_as_the_persons_git_makes_them(tmp_path):
+    """With autocrlf git writes CRLF when it touches a file; what moves back is the file as it was, byte for byte."""
+    x = Copy(tmp_path, several, lambda work: git(work, "config", "core.autocrlf", "true"))
+    before = mine(x)
+    assert x.take() == 7
+    assert x.files()["a.txt"].replace(b"\r\n", b"\n") == before["a.txt"].replace(b"\r\n", b"\n").replace(b"line 3\n", b"LINE 3\n")
+    assert b"\r\n" in x.files()["a.txt"]
     assert (x.move(False), x.files()) == (7, before)
 
 

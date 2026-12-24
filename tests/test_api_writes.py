@@ -168,7 +168,8 @@ class TestStop(Writes):
         while not (doing := [r for r in self.ask("look")["jobs"] if r["lane"] == "doing"]) and time.time() < until:
             time.sleep(0.2)
         got = self.ask("stop", project=self.pid, request_id="q")
-        self.assertEqual((sorted(got["stopped"] + got["stopping"]), got["failed"]), (sorted(r["id"] for r in doing), []))
+        self.assertEqual(got["failed"], [])                 # the second piece may have started after that look
+        self.assertLessEqual({r["id"] for r in doing}, {*got["stopped"], *got["stopping"]})
         going.wait(40)
         time.sleep(0.5)
         self.assertEqual([r for r in self.ask("look")["jobs"] if r["lane"] == "doing"], [])
@@ -368,6 +369,11 @@ class TestAccept(Writes):
             self.assertEqual((row["review"], row.get("reviewer")), ("missing", None), more)
         row = self.goes_on(row, "c.py=z = 4", "3", reviewer={"agent": "codex"})              # asked for now
         self.assertEqual(row["reviewer"]["agent"], "codex")
+
+    def test_no_review_holds_after_it_said_what_it_means_to_do(self):
+        row = self.ended(self.begin(no_review=True, tell_first=True))
+        self.assertEqual(self.goes_on(row, "c.py=z = 3", "1", mode="write")["review"], "missing")
+        self.assertEqual([json.loads(f.read_text(encoding="utf-8"))["review_mode"] for f in ledger.record_files(self.p)], ["off"] * 2)
 
     def test_no_review_holds_when_another_takes_over_a_stopped_job(self):
         with writes(**HANGS):

@@ -35,6 +35,7 @@
    "words": {
     "quota_low": {"en": "the one you want has little quota left", "zh": "你要的那家额度不多了"},
     "quota_out": {"en": "the one you want has none left", "zh": "你要的那家没额度了"},
+    "signed_out": {"en": "nobody is signed in, on this computer, to the one that would do it", "zh": "要干活的那家在这台电脑上没登录"},
     "no_undo": {"en": "it cannot be taken back afterwards", "zh": "做完撤不回"},
     "cost_unknown": {"en": "its cost cannot be told", "zh": "说不准要花多少"},
     "not_split": {"en": "you asked to divide it: ccx cannot do that yet, one AI does all of it", "zh": "你要拆开做：ccx 还不会拆，由一家全做"},

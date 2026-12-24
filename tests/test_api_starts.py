@@ -1,15 +1,16 @@
 """`plan` and `start` of the one interface (ccx/apistart.py, ccx/apidoes.py) with fake AIs: nothing starts before `start`, what
 starts is what was shown, and a request sent twice starts one job."""
+import json
 import os
 import subprocess
 import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import apispec, ledger, projects
+from ccx import apispec, ledger, projects, quota
 from ccx.api import Caller
 from ccx.config import Paths
-from test_adapters import AdapterEnv
+from test_adapters import FAKES, AdapterEnv
 from test_api_reads import Api
 
 SPEC = apispec.load()
@@ -80,6 +81,62 @@ class TestPlan(Calls):
         self.assertNotEqual(plan["reviewer"]["agent"], plan["by"]["agent"])
         read = self.ask("plan", wish={"task": "what does list.py do?"})["plan"]
         self.assertEqual((read["mode"], read["why"], read["why_review"], "reviewer" in read), ("read", "read", "read", False))
+
+    def settings(self, text=""):
+        self.p.user_tiers.write_text(text, encoding="utf-8")
+        self.api = Api(self.p)
+
+    def with_antigravity(self):
+        bin_ = mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")})
+        bin_.start()
+        self.addCleanup(bin_.stop)
+
+    def test_out_of_quota_is_only_said_of_the_quota(self):
+        self.with_antigravity()
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "antigravity"}}
+        for more in ("", '[tiers.T4]\nantigravity = { model = "m4", effort = "default" }\n'):        # none, or not for every tier
+            self.settings(more)
+            plan = self.ask("plan", wish=wish)["plan"]
+            self.assertEqual((plan["by"]["agent"], "quota_out" in plan["notes"]), ("antigravity", False))
+        self.settings()
+        quota.log_stop(self.p, "r", {"agent": "antigravity", "model": "default", "retry_after": time.time() + 3600}, {})
+        self.assertIn("quota_out", self.ask("plan", wish=wish)["plan"]["notes"])
+        row = next(x for x in self.ask("look")["agents"] if x["agent"] == "antigravity")
+        self.assertEqual((row["usable"], "fix" in row), ("no", False))         # a model would not help
+
+    def test_nobody_signed_in_is_said(self):
+        with self.p.ledger.open("a", encoding="utf-8") as f:
+            for who in ("codex", "claude"):
+                f.write(json.dumps({"run_id": "r-" + who, "ts": time.time() - 1, "ok": False, "kind": "auth", "to": who,
+                                    "rungs": [f"{who}:m:medium"], "ae_by_agent": {}}) + "\n")
+        notes = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]["notes"]
+        self.assertEqual({"signed_out", "quota_out"} & set(notes), {"signed_out"})
+
+    def test_a_reviewer_without_a_model(self):
+        self.with_antigravity()
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "codex"}, "reviewer": {"agent": "antigravity"}}
+        for more in ("", '[tiers.T4]\nantigravity = { model = "m4", effort = "default" }\n'):        # it reviews with the one of T1
+            self.settings(more)
+            self.assertRegex(self.no("cannot", "plan", wish=wish, lang="zh"), "antigravity 没有审查用的型号：在 .*tiers.toml 的 T1 里")
+            self.no("cannot", "plan", wish={**wish, "reviewer": {"agent": "antigravity", "effort": "high"}})
+        self.p.user_tiers.write_text('[tiers.T1]\nantigravity = { model = "m1", effort = "default" }\n', encoding="utf-8")
+        self.assertEqual(self.ask("plan", wish=wish)["plan"]["reviewer"]["model"], "m1")             # at once, as it was told
+        self.settings()
+        for more in ({"mode": "read"}, {"tell_first": True}, {"no_review": True}):                      # nobody reviews
+            self.assertIn("plan", self.ask("plan", wish={**wish, **more}), more)
+        got = self.ask("plan", wish={**wish, "to": {"agent": "antigravity"}})                          # asked first
+        self.assertIn("ask", got)
+        self.settings('[review]\nalso = ["antigravity:mm:high"]\n[security]\nallowed_models = ["codex:other", "antigravity:mm"]\n')
+        self.assertNotIn("antigravity", self.no("cannot", "plan", wish=wish))      # it has one; the refusal is about codex
+
+    def test_a_reviewer_with_an_effort_and_no_model(self):
+        wish = {"task": "fix the pager in list.py", "to": {"agent": "codex"}}
+        plain = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude"}})["plan"]["reviewer"]
+        got = self.ask("plan", wish={**wish, "reviewer": {"agent": "claude", "effort": "low"}})["plan"]["reviewer"]
+        self.assertEqual(got, {**plain, "effort": "low"})
+        self.settings('[security]\nallowed_models = ["claude:none", "codex:*"]\n')
+        said = [self.no("cannot", "plan", wish={**wish, "reviewer": {"agent": "claude", **more}}) for more in ({}, {"effort": "low"})]
+        self.assertEqual(said[0], said[1])                  # the reason, not how to write it
 
     def test_who_is_left_out_takes_no_part(self):
         first = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]

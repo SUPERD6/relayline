@@ -43,12 +43,9 @@ class Does:
     # ---- the same request again ----
 
     def _db(self):
-        db = self.reads.seen._db()
-        db.execute("CREATE TABLE IF NOT EXISTS asked (caller TEXT, request_id TEXT, call TEXT, digest TEXT, at REAL, job TEXT, kept TEXT, "
-                   "PRIMARY KEY(caller, request_id))")
-        db.execute("CREATE TABLE IF NOT EXISTS yes (token TEXT PRIMARY KEY, caller TEXT, request_id TEXT, until REAL, job TEXT, say TEXT, "
-                   "shown TEXT, state TEXT)")
-        return db
+        return self.reads.seen._db(
+            "asked (caller TEXT, request_id TEXT, call TEXT, digest TEXT, at REAL, job TEXT, kept TEXT, PRIMARY KEY(caller, request_id))",
+            "yes (token TEXT PRIMARY KEY, caller TEXT, request_id TEXT, until REAL, job TEXT, say TEXT, shown TEXT, state TEXT)")
 
     def _before(self, call: str, a: dict, caller: Caller) -> tuple[str | None, object]:
         """What this request came to when it was sent before: (its job once it was done, what was kept for doing it). The
@@ -160,6 +157,8 @@ class Does:
             if rec.get("review_mode") == "off" and args["mode"] == "write" and not a.get("reviewer") and caller.kind != "ai":
                 args["flags"] = ["--review", "off"]        # the person said so of this job; an AI's own going on is looked at
             self.plans.fits(args, a)
+            if a.get("reviewer") and args["mode"] == "write":
+                args["reviewer"] = self.plans.reviewer(a["reviewer"], lang)
 
         def first():
             if row["rev"] != a.get("seen", row["rev"]):

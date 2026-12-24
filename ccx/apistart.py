@@ -21,7 +21,7 @@ from .lang import current, say
 from .mcp_jobs import TASK, WHO, Jobs, Unsure, _held
 from .modes import infer_mode
 from .plan import reasons_text
-from .review import at_full_effort, reviewers, same_vendor_reviewers, with_room_first
+from .review import NoModel, at_full_effort, named_reviewer, reviewers, same_vendor_reviewers, with_room_first
 from .transcript import COMMAND_SECRETS, redact
 
 VALID = 900                  # seconds a plan can be started
@@ -95,9 +95,7 @@ class Plans:
         self.reads, self.p, self.checks, self.starts = reads, reads.p, dict(checks or {}), {}
 
     def _db(self):
-        db = self.reads.seen._db()
-        db.execute("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, at REAL, caller TEXT, root TEXT, args TEXT, shown TEXT)")
-        return db
+        return self.reads.seen._db("plans (id TEXT PRIMARY KEY, at REAL, caller TEXT, root TEXT, args TEXT, shown TEXT)")
 
     def jobs(self, root: Path, caller: Caller) -> Starts:
         if caller.kind == "ai":                            # an AI's jobs come from its own connection (ccx/mcp_jobs.py)
@@ -146,6 +144,19 @@ class Plans:
             raise Refused("bad_request", "to, reviewer: agent, model, effort")
         if args.get("check") and args["check"] not in self.checks:
             raise Refused("bad_request", say("api_no_check", self.p, lang=a.get("lang")))
+
+    def reviewer(self, who: dict, lang) -> str:
+        """The reviewer the caller named, as ccx takes it: an effort counts only beside a model, so that is filled in."""
+        if who.get("model"):
+            return named(who)
+        self.reads.rd._timed.pop("cfg", None)              # the person may just have chosen one
+        try:
+            model = named_reviewer(self.reads.rd.cfg(), who["agent"], find_bin)[1]
+            return named({**who, "model": model}) if who.get("effort") else who["agent"]
+        except NoModel:
+            raise Refused("cannot", say("api_reviewer_model", self.p, lang=lang, agent=who["agent"], file=str(self.p.user_tiers))) from None
+        except ValueError:                                 # what else is wrong with it ccx says when the job is to start
+            return who["agent"]
 
     def no_secret(self, words, a: dict, caller: Caller, lang) -> None:
         """Refused, not blacked out: the person should know. Only a person can say that it is none."""
@@ -227,10 +238,10 @@ class Plans:
             a["flags"] += {"fast": ["--tradeoff", "fast"], "cheap": ["--tradeoff", "cheapest"], "best": ["--tier", "T4"]}.get(wish.get("pace"), [])
         if wish.get("check") and mode == "write":
             a["check"] = wish["check"]
-        if mode == "write" and wish.get("no_review"):
+        if wish.get("no_review"):                          # also when it only says what it means to do: going on keeps it
             a["flags"] += ["--review", "off"]
         elif mode == "write" and wish.get("reviewer"):
-            a["reviewer"] = named(wish["reviewer"])
+            a["reviewer"] = self.reviewer(wish["reviewer"], lang)
         if barred:
             a["flags"].append("--no-fallback")             # else one of them could take over
         free = [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] not in barred and x["agent"] in NAMES]
@@ -253,7 +264,8 @@ class Plans:
         usd = (out.get("route") or {}).get("expected_usd")
         cost = {"usd": round(usd, 4)} if isinstance(usd, (int, float)) and 0 <= usd < float("inf") else {}
         undo = "yes" if mode == "read" or project.get("git") else "no"
-        for name, applies in (("not_split", wish.get("split")), ("says_first", first), ("quota_out", row.get("usable") == "no"),
+        for name, applies in (("not_split", wish.get("split")), ("says_first", first), ("quota_out", self.reads.used_up(by["agent"])),
+                              ("signed_out", row.get("signed_in") == "no"),
                               ("quota_low", row.get("usable") != "no" and row.get("last")), ("no_undo", undo == "no"), ("cost_unknown", not cost)):
             if applies:
                 notes.append(name)

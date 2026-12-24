@@ -529,6 +529,20 @@ class TestReads(AdapterEnv):
         self.assertEqual(self.ask("stop", {"all": True, "request_id": "1"})["failed"], [])
         self.assertIn("state/api.db", self.no("unreadable", "start", {"plan": "x", "request_id": "2"}))
 
+    def test_a_file_it_cannot_use_is_not_held_open(self):
+        """Windows lets nobody move or delete a file that is open."""
+        seen, opened, real = self.api.free[0].reads.seen, [], sqlite3.connect
+        seen.file.parent.mkdir(parents=True, exist_ok=True)
+        seen.file.write_text("no database", encoding="utf-8")
+
+        def connect(*a, **k):
+            opened.append(real(*a, **k))
+            return opened[-1]
+        with mock.patch.object(apiread.sqlite3, "connect", connect), self.assertRaises(sqlite3.DatabaseError):
+            seen._db()
+        with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed"):
+            opened[0].execute("SELECT 1")
+
     def test_a_file_in_use_is_not_called_damaged(self):
         self.record()
         self.ask("look")
