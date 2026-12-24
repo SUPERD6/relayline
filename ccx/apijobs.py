@@ -428,7 +428,8 @@ class Facts:
         return ("needs_you" if need else "reviewing" if self.running and self.job.reviewer else "doing" if self.running
                 else "ended")
 
-    def row(self, need: str | None = None) -> dict:
+    def row(self, need: str | None = None, in_words: bool = False) -> dict:
+        """in_words: whether the call `answer` can answer that need."""
         rec, first = self.rec, self.job.runs[0]
         cap = rec.get("max_usd_cap")
         by = first.get("asked_by") or first.get("caller")
@@ -440,7 +441,7 @@ class Facts:
             "started_at": when(first.get("ts")), "ended_at": self.ended_at(), "step": self.step(),
             "stopping": True if self.running and (self.p.runs / rec["run_id"] / "stop.request").exists() else None,
             "moved": self.moved(), "need": need, "files": self.files(), "in_folder": self.in_folder(), "taken": self.taken,
-            "undone": True if self.undone else None, "can": [*(["answer"] if need else []), *self.can()]})
+            "undone": True if self.undone else None, "can": [*(["answer"] if in_words else []), *self.can()]})
 
     def title(self) -> str:
         first = self.job.runs[0]

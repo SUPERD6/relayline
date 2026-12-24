@@ -53,7 +53,7 @@ class Desk:
     """What answers one call at a time: it remembers the files it has read, so two calls at once need one each."""
 
     def __init__(self, p, checks: dict | None, shared: Shared):
-        self.reads = Reads(p, does=("start", "go_on", "stop", "accept", "undo"), shared=shared)
+        self.reads = Reads(p, does=("start", "go_on", "stop", "accept", "undo", "answer"), shared=shared)
         self.does = Does(self.reads, checks)
         self.calls = {"look": self.reads.look, "changes": self.reads.changes, "text": self.reads.text, "plan": self.does.plans.plan,
                       **{name: getattr(self.does, name) for name in ("job", "start", "go_on", "stop", "accept", "undo", "answer", "confirm")}}

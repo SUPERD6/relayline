@@ -250,11 +250,11 @@ class Reads:
         good, bad = self._facts(lang)
         ais = self._try("agents", lambda: self._agents(good, lang), [])
         needs = self._try("needs", lambda: self._needs(good, ais, lang), [])
-        of = {n["job"]: n["id"] for n in needs if n.get("job")}
+        of = {n["job"]: (n["id"], bool(n.get("in_words"))) for n in needs if n.get("job")}
         rows = {}
         for jid, f in good.items():
             try:
-                rows[jid] = f.job.project, f.row(of.get(jid))
+                rows[jid] = f.job.project, f.row(*of.get(jid, ()))
             except DAMAGED:
                 rows[jid] = f.job.project, unreadable(f.job, lang, self.p)
         rows.update({jid: (None, unreadable(job, lang, self.p)) for jid, job in bad.items()})
@@ -391,7 +391,7 @@ class Reads:
             self.about[nid] = to
             out.append(kept({"id": nid, "kind": kind,
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
-                             "options": [], **more}))
+                             "options": [], "in_words": True if to else None, **more}))
         for a in ais:
             if a["installed"] and a["signed_in"] == "no":
                 need("sign_in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, yourself=a["why"])
@@ -424,10 +424,17 @@ class Reads:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
                 need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
                      project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
-                     job=job if job and not good[job].running else None, yourself=clean(x["cmd"] or x["do"]))
+                     job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
+
+    def _to_do(self, x: dict, lang) -> str:
+        """All that the person does about a row of `waiting.asks`, in the words of the page, with the line to type."""
+        words = {"w": x["who"] or "AI", "look": x["look_at"] or "", "do": x["do"], "path": x["path"] or ""}
+        after = "ask_leave" if x["kind"] == "big" else "ask_again" if x["kind"] == "job" and x["need"] not in ("job_other", "job_again") else None
+        return clean(" ".join(filter(None, (say("ask_" + x["need"], self.p, lang=lang, **words), x["cmd"] and f"`{x['cmd']}`", x["url"],
+                                            after and say(after, self.p, lang=lang, **words)))))
 
     # ---- for one caller ----
 

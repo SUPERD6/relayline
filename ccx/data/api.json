@@ -158,7 +158,7 @@
     "out_of_quota": {"en": "nobody who could go on has quota left", "zh": "没有一家有额度能接"},
     "sign_in": {"en": "an AI needs you to sign in or set it up", "zh": "有一家要你登录或设好"},
     "cap": {"en": "a job reached its spending cap", "zh": "到了花费上限"},
-    "only_you": {"en": "an AI asked for something only you may do. `yourself` is what to type in a terminal if you agree", "zh": "有 AI 想做只有你能定的事。同意的话，照 yourself 在终端里输入"},
+    "only_you": {"en": "an AI asked for something only you may do. `yourself` says what to do if you agree", "zh": "有 AI 想做只有你能定的事。同意的话，照 yourself 做"},
     "unclear": {"en": "only in an answer of `plan`: it cannot be done as you want it, or the project is not clear", "zh": "只出现在 plan 的回答里：照原样办不了，或认不准哪个项目"}
    }
   },
@@ -437,7 +437,8 @@
     "id": {"type": "id", "en": "Its number", "zh": "编号"},
     "kind": {"type": "word:need", "en": "What kind", "zh": "哪种"},
     "ask": {"type": "text", "en": "The question, one sentence", "zh": "问你什么，一句话"},
-    "options": {"type": "list:option", "en": "What you can pick; empty: answer in words, or see `yourself`", "zh": "能选的答案；空的就用话回答，或看 yourself"},
+    "options": {"type": "list:option", "en": "What you can pick; empty: see `in_words`", "zh": "能选的答案；空的就看 in_words"},
+    "in_words": {"type": "flag", "optional": true, "en": "The call `answer` takes your answer to it, also in your own words. Missing: only you can settle it, see `yourself`", "zh": "可以用 answer 回答，也能自己写一句。没有这一项：只能你自己去办，看 yourself"},
     "project": {"type": "id", "optional": true, "en": "Its project", "zh": "哪个项目"},
     "job": {"type": "id", "optional": true, "en": "Its job", "zh": "哪件活"},
     "since": {"type": "time", "optional": true, "en": "Since when", "zh": "从什么时候起"},

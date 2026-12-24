@@ -585,7 +585,8 @@ class TestAnswer(Writes):
         rec = ledger.load_run(self.p, rid)
         ledger.write_record(self.p.runs / rid, {**rec, "result": {"status": "blocked", "summary": "", "open_questions": ["Which zone?"]}, "ok": False})
         need, = self.ask("look")["needs"]
-        self.assertEqual((need["kind"], need["ask"], need["job"]), ("question", "Which zone?", rid))
+        self.assertEqual((need["kind"], need["ask"], need["job"], need["in_words"]), ("question", "Which zone?", rid, True))
+        self.assertIn("answer", self.ask("job", id=rid)["job"]["can"])
         self.no("bad_request", "answer", need=need["id"], request_id="0")
         self.no("bad_request", "answer", need=need["id"], option="x", request_id="1")
         with writes("a.py=x = 9"):
@@ -615,7 +616,7 @@ class TestAnswer(Writes):
         r = self.ccx("q", "hold", "q1", "--question", "Which one?", "--options", "old,new")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         need, = self.ask("look")["needs"]
-        self.assertEqual([o["key"] for o in need["options"]], ["old", "new"])
+        self.assertEqual(([o["key"] for o in need["options"]], need["in_words"]), (["old", "new"], True))
         self.no("bad_request", "answer", need=need["id"], option="none", request_id="1")
         for _ in range(2):
             self.assertTrue(self.ask("answer", need=need["id"], option="new", request_id="2")["done"]["did"])

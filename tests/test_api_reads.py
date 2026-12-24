@@ -261,6 +261,9 @@ class TestReads(AdapterEnv):
         self.assertEqual((needs[asks]["kind"], needs[asks]["ask"], needs[cap]["kind"]), ("question", "Which zone?", "cap"))
         rows = {j["id"]: j for j in look["jobs"]}
         self.assertEqual((rows[asks]["lane"], rows[asks]["need"], rows[asks]["state"]), ("needs_you", needs[asks]["id"], "blocked"))
+        self.assertEqual([("answer" in rows[x]["can"], needs[x].get("in_words")) for x in (asks, cap)], [(True, True), (False, None)])
+        self.no("cannot", "answer", {"need": needs[cap]["id"], "say": "go on", "request_id": "1"})
+        self.assertNotIn("answer", self.row(asks, Caller("ai", "claude", self.work))["can"])
         self.assertEqual(look["counts"]["needs_you"], 2)
         self.assertEqual(self.ask("look")["needs"], look["needs"])      # the ids stay
         self.ccx("verify", asks, "--ok", "0", "--reason", "other")
@@ -275,9 +278,22 @@ class TestReads(AdapterEnv):
         needs = self.ask("look")["needs"]
         self.assertEqual(sorted(n["kind"] for n in needs), ["look", "only_you"], needs)
         by = {n["kind"]: n for n in needs}
+        self.assertEqual([n.get("in_words") for n in needs], [None, None])
         self.assertIn("config set", by["only_you"]["yourself"])
+        self.assertIn("If not, leave it", by["only_you"]["yourself"])
+        self.assertIn("不同意就不用管它", self.ask("look", lang="zh")["needs"][[n["kind"] for n in needs].index("only_you")]["yourself"])
         self.assertIn("ccx q confirm", by["look"]["yourself"])
         self.assertEqual(self.no("cannot", "answer", {"need": by["only_you"]["id"], "say": "yes", "request_id": "a"}) != "", True)
+
+    def test_a_job_that_was_put_off_says_all_there_is_to_do(self):
+        """After the line is typed the job does not begin by itself."""
+        line = 'ccx autonomy set L2 --project "example"'
+        with mock.patch.object(apiread.waiting, "asks", return_value=([{
+                "kind": "job", "id": "r", "title": "Tidy", "why": "", "do": f"if you have not yet, run: {line}, then tell codex to send the job again",
+                "need": "job_level", "cmd": line, "look_at": None, "of": None, "url": None, "who": "codex", "at": 1.0,
+                "path": str(self.work), "root": self.work, "test": False}], 0)):
+            need, = self.ask("look")["needs"]
+        self.assertEqual(need["yourself"], f"If you agree, type in a terminal: `{line}` Then, or if you already did, have codex send the same job again: that starts it.")
 
     def test_a_stop_for_git_settings_is_told_once_with_its_job(self):
         config = self.work / ".git" / "config"
