@@ -32,7 +32,7 @@ LOG = "what came into its branch while it was at work is not known"
 MERGING = "a merge was still open when it ended: the change may be the other branch's"
 BETWEEN = "no copy of the file from right before it was kept: somebody can have changed it since the run before"
 LATE = "it was cut off, and the files were looked at only later"
-WORD = "only the agent says so: the copies of the files from then are gone"
+WORD = "only the agent says so: ccx has no copy of the file from then"
 
 
 def _git(top: Path, *args: str, data: bytes = b"") -> tuple[int, bytes]:
@@ -54,9 +54,16 @@ def _place(file: Path) -> tuple[Path, str, Path, bool]:
     if rc != 0:
         if any((x / ".git").exists() for x in (canonical(folder), *canonical(folder).parents)):
             raise ValueError(f"git cannot read the project {file} is in: try `git status` there (git 读不了这个项目)")
+        full = full.with_name(_listed(full))
         return canonical(folder), full.relative_to(canonical(folder)).as_posix(), full, False
     top = canonical(out.decode("utf-8", "surrogateescape").rstrip("\r\n"))
     return top, full.relative_to(top).as_posix(), full, True
+
+
+def _listed(full: Path) -> str:
+    """Its name as the folder has it: on some disks `A.py` finds `a.py`."""
+    names = os.listdir(full.parent) if os.path.lexists(full) else []
+    return full.name if full.name in names else next((x for x in names if x.casefold() == full.name.casefold()), full.name)
 
 
 def _spelled(top: Path, rel: str) -> str:
@@ -66,6 +73,11 @@ def _spelled(top: Path, rel: str) -> str:
     names = _git(top, "ls-files", "-z", "--full-name", "--cached", "--others", "--", f":(top,icase,literal){rel}")[1].split(b"\0")
     names = {x.decode("utf-8", "surrogateescape") for x in names if x}
     return rel if rel in names or len(names) != 1 else names.pop()
+
+
+def _top_of(cwd: Path) -> Path:
+    """The top of the project a run worked in, when only its folder is known."""
+    return worktree_repo(cwd) or next((x for x in (cwd, *cwd.parents) if (x / ".git").exists()), cwd)
 
 
 def _home(repo: object) -> str:
@@ -115,7 +127,8 @@ class _Run:
 
     def __init__(self, folder: Path, rec: dict, snap: dict):
         self.id, self.folder, self.rec, self.snap = folder.name, folder, rec, snap
-        self.repo = Path(str(snap.get("repo") or rec.get("cwd") or ""))
+        self.repo = Path(str(snap.get("repo") or _top_of(Path(str(rec.get("cwd") or "")))))
+        self.outside = False                                # in another project, or in none, whose folder the file is under
         self.goes_on = bool(snap.get("chain_from"))         # its undo.json then counts from the first run of the chain
         self.first = self.last = self.after = {}
 
@@ -201,50 +214,53 @@ class _Run:
                                               for name in said)
 
 
-def _top_of(cwd: Path) -> Path:
-    """The top of the project a run worked in, when only its folder is known."""
-    return worktree_repo(cwd) or next((x for x in (cwd, *cwd.parents) if (x / ".git").exists()), cwd)
+def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[_Run], list[str], list[str], int]:
+    """(the write runs that ended in this project or in another folder the file is under; those of folders that are gone,
+    which may have been worktrees of it; the ids of those still at work; of those whose record cannot be read; how many runs
+    have no record that says even the project)."""
+    found, strays, going, unread, lost, homes, home = [], [], [], [], 0, {}, _home(top)
+    path = Path(os.path.normcase(full))
 
-
-def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[str], list[str], int]:
-    """(the write runs that ended in this project or, without git, in a folder the file is under; the ids of those still at
-    work; of those whose record cannot be read; how many runs have no record that says even the project)."""
-    found, going, unread, lost, homes, home = [], [], [], 0, {}, _home(top)
-
-    def ours(folder: object) -> bool:
+    def where(folder: object) -> str:
+        """"ours", "around" (another project or none, and the file is in there), "gone" or ""."""
         if (name := str(folder)) not in homes:       # many runs, few folders
-            homes[name] = _home(name) == home if in_git else full.is_relative_to(canonical(name))
+            its = _home(name)
+            homes[name] = ("ours" if in_git and its == home else "" if not path.is_relative_to(its) else "around" if in_git
+                           else "ours") or ("gone" if in_git and not os.path.lexists(name) and not worktree_repo(name) else "")
         return homes[name]
     try:
         folders = [d for d in p.runs.iterdir() if (d / "run.json").is_file()]
     except OSError:
-        return [], [], [], 0
+        return [], [], [], [], 0
     for d in folders:
         snap = notin.snapshot(d)
-        if snap.get("repo") and not ours(snap["repo"]):
+        if snap.get("repo") and not where(snap["repo"]):
             continue
         rec = ledger.look_record(d / "run.json", 0)[0]
         if not isinstance(rec, dict):
-            unread += [d.name] if snap.get("repo") else []
+            unread += [d.name] if snap.get("repo") and where(snap["repo"]) != "gone" else []
             lost += not snap.get("repo")
-        elif rec.get("mode") == "write" and (snap.get("repo") or rec.get("cwd") and ours(_top_of(Path(str(rec["cwd"]))))):
-            if rec.get("state") == "running":
+        elif rec.get("mode") == "write" and (snap.get("repo") or rec.get("cwd")):
+            run = _Run(d, rec, snap)
+            if (place := where(run.repo)) == "gone":
+                strays.append(run)
+            elif place and rec.get("state") == "running":
                 going.append(d.name)
-            else:
-                found.append(_Run(d, rec, snap))
-    return found, going, unread, lost
+            elif place:
+                run.outside = place == "around"
+                found.append(run)
+    return found, strays, going, unread, lost
 
 
 def _task(p, run: _Run, recs: dict) -> str:
     """The first line of what the job was asked. A run that goes on from another one has only what was said to it then."""
     from .transcript import COMMAND_SECRETS, redact
-    for i in (run.id, *sorted(notin.earlier(recs, run.id), reverse=True)):
-        try:
-            with open(p.runs / i / "brief.md", encoding="utf-8", errors="replace") as f:
-                text = next((x for x in f.read(4000).splitlines() if x.strip()), "")
-        except OSError:
-            continue
-        return one_line(redact(text, *COMMAND_SECRETS), 120)
+    with contextlib.suppress(*BAD):                 # no more than the title of the job
+        for i in (run.id, *sorted(notin.earlier(recs, run.id), reverse=True)):
+            if (f := p.runs / i / "brief.md").is_file():
+                with f.open(encoding="utf-8", errors="replace") as text:
+                    first = next((x for x in text.read(4000).splitlines() if x.strip()), "")
+                return one_line(redact(first, *COMMAND_SECRETS), 120)
     return ""
 
 
@@ -287,7 +303,7 @@ def _job(p, runs: list[tuple[_Run, list[str]]], recs: dict) -> dict:
 
 def _ts(run: _Run) -> float:
     ts = run.rec.get("ts")
-    return ts if isinstance(ts, (int, float)) else 0
+    return ts if isinstance(ts, (int, float)) and 0 < ts < 1e11 else 0
 
 
 def is_file(p, word: str) -> bool:
@@ -305,44 +321,48 @@ def history(p, file: str) -> dict:
     top, rel, full, in_git = _place(path)
     if in_git:
         rel = _spelled(top, rel)
-    runs, going, unknown, lost = _runs(p, top, full, in_git)
+    runs, strays, going, unknown, lost = _runs(p, top, full, in_git)
     if not in_git and runs:                         # each run by its own folder; the answer names the innermost
         top = max((canonical(r.repo) for r in runs), key=lambda x: len(x.parts))
         rel = full.relative_to(top).as_posix()
-    by_id, found, readable = {r.id: r for r in runs}, [], []
-    for r in runs:
+    found, readable, sure = [], [], {r.id for r in runs}
+    for r in (*runs, *strays):
         try:
             readable.append(r.read())
         except BAD:
-            unknown.append(r.id)
+            unknown += [r.id] if r.id in sure else []
     asked = _Asked(rel)
     asked.want(*(x for r in readable if not r.snap.get("store") for x in r.trees()))
     if in_git:
         asked.ask(top)
+    # a folder that is gone was a worktree of this project when the commit its run began with is here
+    readable = [r for r in readable if r.id in sure or asked(r.snap.get("head")) is not None]
+    by_id = {r.id: r for r in (*runs, *readable)}
     unseen = _unseen(top, rel, in_git, readable)
     for r in readable:
         before = by_id.get(str(r.rec.get("resumed_from")))
         try:
-            its = asked if in_git and not r.snap.get("store") else _in_copies(p, r, before, full)
-            seen = not unseen or not _ccx_own(rel) and its.has_both(r)
+            its = asked if in_git and not r.snap.get("store") else _in_copies(
+                p, r, before, rel if in_git else full.relative_to(canonical(r.repo)).as_posix())
+            seen = not r.outside and (not unseen or not _ccx_own(rel) and its.has_both(r))
             did, why = r.changed(its, its.rel, before) if seen else (None, [])
             why = why + r.doubts(its, its.rel, before) if did else why
         except BAD:
             did, why = None, []
         if did is None and not unseen:
-            did, why = r.named(full if not in_git else r.repo / rel), [WORD]
+            did, why = r.named(r.repo / rel if in_git and not r.outside else full), [WORD]
             unknown += [] if did else [r.id]
         if did:
             found.append((r, why))
-    if not (found or unknown or going or lost or os.path.lexists(path)):
+    if not (found or unknown or going or lost or unseen and runs or os.path.lexists(path)):
         raise FileNotFoundError(f"no ccx run {file!r}, and no file of that name now or in what ccx knows of its runs here "
                                 "(没有这个运行编号，也没有这个文件)")
     return _answer(p, top, rel, in_git, found, unknown, going, lost, unseen, {i: {**r.rec, "run_id": i} for i, r in by_id.items()})
 
 
-def _in_copies(p, run: _Run, before: _Run | None, full: Path) -> _Asked:
+def _in_copies(p, run: _Run, before: _Run | None, rel: str) -> _Asked:
     """A folder without git: each run has its own copy in the hub, or none."""
-    asked = _Asked(full.relative_to(canonical(run.repo)).as_posix())
+    asked = _Asked(rel)
     if not run.snap.get("store"):
         return asked
     with keptgit.kept(run.snap, index=False):
@@ -382,16 +402,14 @@ def _answer(p, top: Path, rel: str, in_git: bool, found: list, unknown: list[str
         out["more_jobs"] = len(jobs) - JOBS_MAX
     if unknown:
         out["not_checked"] = {**_few(sorted(unknown, reverse=True)),
-                              "why": "how the file was before or after them is not known any more (看不出这几次动没动它)"}
+                              "why": "how the file was before or after them is not known (看不出这几次动没动它)"}
     if going:
         out["still_running"] = _few(sorted(going, reverse=True))
     notes = [unseen] if unseen else [] if jobs else ["no job that ccx ran here is known to have changed it (没查到哪件活改过它)"]
     if not jobs and not os.path.lexists(top / rel):
-        notes.append("there is no such file now (现在没有这个文件)")
+        notes.append("there is no such file now, nor a run of that id (现在没有这个文件，也没有这个运行编号)")
     if lost:
         notes.append(f"{lost} runs have no readable record: which project they were in is not known (有 {lost} 次运行的记录读不出来)")
-    if not worktree_repo(top) and any((x / ".git").exists() for x in top.parents):
-        notes.append("this project is inside another one: runs that worked from there are not looked at (从外层项目派的活没看)")
     notes.append("only jobs run through ccx (只看经 ccx 派的活)" + (
         "; changes made by hand or in an app's own conversation: `git log --follow -- FILE`" if in_git else ""))
     return {**out, "note": "; ".join(notes)}

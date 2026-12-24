@@ -230,7 +230,7 @@ def cmd_show(a) -> int:
         snapshots.sweep(p)
         out = whochanged.history(p, run_id)
         _out(out)
-        return 0 if out["jobs"] or os.path.lexists(run_id) else 1        # a name that is nothing here, and what may explain it
+        return 0 if out["jobs"] or os.path.lexists(os.path.expanduser(run_id)) else 1        # a name that is nothing here, and what may explain it
     if a.wait is not None:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)

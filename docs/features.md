@@ -2390,8 +2390,8 @@ with fake CLIs on Linux only.
   with it off such a run is a maybe. A text that a run fetched from another branch without committing it or a plain merge
   (`git checkout other -- file`, a squash, a cherry-pick that is not committed) counts as its own change: ccx does not see
   where it came from.
-- Runs of which it cannot be told any more (cut off, or from before ccx kept copies and cleaned up by git) are named under
-  `not_checked`, those still at work under `still_running`.
+- Runs of which it cannot be told any more (cut off, from before ccx kept copies and cleaned up by git, or given in a folder around
+  the project) are named under `not_checked`, those still at work under `still_running`.
 - Only jobs that ran through ccx. Your own edits and an app's own conversations are in `git log --follow -- src/app.py`.
 - Whole files, not lines. A renamed file has two names: ask for the old one too. A change of its mode alone does not count.
   Of files that git ignores and of ccx's own `.ccx/` it cannot tell, and says so.

@@ -178,6 +178,46 @@ def test_what_ccx_does_not_see(proj, both):
         assert not out["jobs"] and "not_checked" not in out and ("ignores" if name == ".env" else "its own folder") in out["note"], out
 
 
+def test_a_file_git_ignores_that_is_gone(proj):
+    proj.commit({".gitignore": ".env\n"})
+    (proj.work / ".env").write_text("K=not-a-real-one\n")
+    proj.run_it("import os; os.remove('.env')", *HERE, "clear up")
+    assert "ignores this file" in show(proj, ".env", code=1)["note"]
+
+
+def test_runs_from_a_folder_around_the_project(proj):
+    around = proj.work.parent / "all"
+    inner = around / "A"
+    inner.mkdir(parents=True)
+    proj.git("init", "-q", "-b", "work", cwd=inner)
+    proj.commit({"a.txt": "1\n", "a.py": "1\n"}, cwd=inner)
+    home_, proj.work = proj.work, around
+    run = proj.run_it("open('A/a.txt','w').write('2')", *HERE, "change it")[0]["run_id"]
+    proj.work = home_
+    assert show(proj, "a.txt", cwd=inner)["not_checked"]["runs"] == [run]
+
+
+def test_a_worktree_of_the_persons_own_that_is_gone(proj):
+    wt = proj.work.parent / "wt"
+    proj.git("worktree", "add", "-q", str(wt))
+    home_, proj.work = proj.work, wt
+    run = proj.run_it(put("a.txt", "2\n"), *HERE, "change it")[0]["run_id"]
+    proj.work = home_
+    assert runs(show(proj, "a.txt")) == [([run], False)]
+    proj.git("worktree", "remove", "--force", str(wt))
+    assert runs(show(proj, "a.txt")) == [([run], False)] and not show(proj, ".gitignore")["jobs"]
+
+
+def test_a_folder_that_was_put_in_git_later(home):
+    one = home.run_it("open('a.py','w').write('x')")[0]["run_id"]
+    for args in (("init", "-q"), ("add", "a.py"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "1")):
+        subprocess.run(["git", *args], cwd=home.work, check=True)
+    settings(home, '[worktree]\nlocation = "inside"\n')
+    rec = home.run_it("open('a.py','w').write('y')", *HERE, "--worktree", "again")[0]
+    for cwd in (home.work, rec["worktree"]):
+        assert runs(show(home, "a.py", cwd=cwd)) == [([rec["run_id"]], True), ([one], False)]
+
+
 def test_one_damaged_record_hides_nothing_else(proj):
     good = proj.give(put("a.txt", "good\n"), "change a")["run_id"]
     bad = [proj.give(put("a.txt", f"{i}\n"), f"change a, {i}")["run_id"] for i in range(3)]
@@ -189,6 +229,9 @@ def test_one_damaged_record_hides_nothing_else(proj):
     assert ([good], True) in runs(out)
     told = {r for ids, _ in runs(out) for r in ids} | set(out["not_checked"]["runs"])
     assert told == {good, *bad}, out
+    f = proj.runs / good / "run.json"
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "ts": 1e300, "resumed_from": [1]}), encoding="utf-8")
+    assert ([good], True) in runs(show(proj, "a.txt")), "its time and title are not worth an answer"
     (proj.runs / bad[0] / "run.json").write_text("{")
     (proj.runs / bad[0] / "undo.json").write_text("{")
     assert "1 runs have no readable record" in show(proj, "a.txt")["note"]
