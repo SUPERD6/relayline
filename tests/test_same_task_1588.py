@@ -104,6 +104,16 @@ class TestSameTask(Busy):
             os.utime(name, (time.time() - 3700,) * 2)
         self.assertNotIn("already ran", self.ccx(*RUN, "look at a.py").stderr)
 
+    def test_one_that_is_then_refused_is_not_said_to_have_started(self):
+        self.go_file.touch()
+        self.said("look at a.py")
+        self.assertEqual(self.ccx("config", "set", "security.allowed_models", "codex:gpt-none").returncode, 0)
+        r = self.ccx(*RUN, "look at a.py")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(len(self.runs()), 1)
+        self.assertIn("already ran", r.stderr)
+        self.assertNotIn("started", r.stderr)
+
     def test_the_end_of_a_fix_round_is_its_end(self):
         """What is there now is the last round's, and that is the run to look at."""
         self.go_file.touch()

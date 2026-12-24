@@ -1,7 +1,7 @@
 """One `ccx run` of a task at a time (#1588): a second one of the same task, while the first is still going, is told
 which run has it instead of doing the work twice. An OS lock (ccx/oslock.py) held by the process that runs the task, so
 it ends with that process however it ends. Once it has ended the task may be given again: whoever does so soon after is
-told which run did it (`last`, #1836), and it runs."""
+told which run did it (`last`, #1836), and is not held back for it."""
 import hashlib
 import json
 import os

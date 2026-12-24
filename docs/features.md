@@ -186,9 +186,9 @@ Run `ccx now` inside a project for a short, read-only card. It puts questions fo
 running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
-one per tool whose session list could not be read in full. A running job's line ends with the last thing its AI was
-seen to do (`running pytest -q`, `read a.py`; secrets masked), as `ccx show <id>` says in `doing`: read from its log each
-time, and left out where the log does not show it and while ccx checks or reviews the work (#1835). A checkpoint task whose last progress entry
+one per tool whose session list could not be read in full. A running job's line ends with the command its AI
+still runs, else the last thing it was seen to do (`running pytest -q`, `read a.py`; secrets masked), as `ccx show <id>` says in `doing`: read from what its program
+prints, and left out where that does not show it and while ccx checks or reviews the work (#1835). A checkpoint task whose last progress entry
 (`progress.jsonl`, else the plan's save time) is more than ten minutes older than runs or PRs updated since says
 "N runs or PRs updated since its last entry: may be out of date" (JSON: `later`). They need not be about the same
 task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
@@ -841,7 +841,7 @@ with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`)
 `"delegated": false`, `same_task` and `why` say that it was not given out again (#1588). `--again` runs it all the
 same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
 again without it; within an hour of that end a line on stderr says that this task already ran, as which run and how it
-ended (#1836; of one that was cut off, the `ccx resume` that goes on with it; of one whose AI still runs without its ccx, that), and it runs once more all the same. The first is known by a file lock that ends with
+ended (#1836; of one that was cut off, the `ccx resume` that goes on with it; of one whose AI still runs without its ccx, that); it is not held back for that. The first is known by a file lock that ends with
 its ccx process; where the file system cannot lock, both run as before.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
@@ -1043,7 +1043,11 @@ It is a run like any other (check, review, `--bg`, undo). What the check is mark
 review and the undo count from the moment it took over: what the conversation before it had changed is not in them. Test
 files and test settings that one had changed or written are named in the result (`edited_tests_before`, so no `DONE`),
 count as edited tests when ccx decides on a review, and are named to a reviewer who reads the change (not with `[review]
-mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When that conversation could only read (a read run of ccx's,
+mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When runs of
+ccx's worked in it here, whatever changed since the first of them began and was not committed is named in
+`files_before` (that run, and the files; your own edits in between are among them; all that is not committed when git
+cannot tell since when): look at those yourself. A reviewer who reads the change is told their names, and with them there a passed review alone does not make it `DONE`, only a passed check does
+(#1860). When that conversation could only read (a read run of ccx's,
 Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
 change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
 when:
@@ -1831,7 +1835,7 @@ other agent with its own reason. The rules:
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
-  says in `hint` what to make sure of first. The check, caps and reviewer asked for are in it, except one that no shell
+  says in `hint` what to make sure of first. What it left changed is in `files_changed`, as git sees it (#1860). The check, caps and reviewer asked for are in it, except one that no shell
   reads alike or that holds a secret (`hint` names it); the caps count anew. Without a command, `hint` says why: nobody
   can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
   agent (#1853; tried with fake CLIs only).

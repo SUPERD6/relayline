@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -1008,6 +1009,197 @@ class TestTheReceiptOfOneThatDied(Case):
             subprocess.run(["git", *args], cwd=self.cwd, check=True)
         self.then = "open('made.py', 'w').write('x = 1')"
         self.assertIn("what it changed is still in the folder", self.died()["hint"])
+
+    def repo(self, *more):
+        Path(self.cwd, "b.py").write_text("y = 1\n", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "b.py", *more], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]):
+            subprocess.run(["git", *args], cwd=self.cwd, check=True)
+
+    def goes_on(self, out, *more, **env):
+        r = self.ccx(*shlex.split(out["next"])[1:], *more, "--from", "user", env={"FAKE_WRITE": "a.py", "FAKE_CLAUDE_CHANGED": "a.py", **env})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        done = json.loads(r.stdout)
+        return done, json.loads((self.hub / "ccx" / "runs" / done["run_id"] / "run.json").read_text(encoding="utf-8"))
+
+    def test_the_files_it_changed_are_listed(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2'); open('made.py', 'w').write('x = 1')"
+        out = self.died()
+        self.assertEqual(out["files_changed"], ["b.py", "made.py"])
+        self.assertEqual(json.loads(self.ccx("show", out["run_id"]).stdout)["files_changed"], ["b.py", "made.py"])
+
+    def test_what_it_left_is_named_by_the_one_that_goes_on(self):
+        """Half of the work is not in the diff, the review and the undo of the run that finished it: that is said."""
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2'); open('made.py', 'w').write('x = 1')"
+        died = self.died()
+        Path(self.cwd, "c.py").write_text("mine = 1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "c.py"], cwd=self.cwd, check=True)
+        subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "c"], cwd=self.cwd, check=True)
+        done, rec = self.goes_on(died, "--review", "on", FAKE_REVIEW_BY="codex")
+        self.assertEqual({k: done["files_before"][k] for k in ("run", "files")},
+                         {"run": died["run_id"], "files": ["b.py", "made.py"]})       # not the committed c.py
+        self.assertEqual((done["files_changed"], done["review"]["verdict"], done["headline"]),
+                         (["a.py"], "pass", "UNVERIFIED"), done)
+        self.assertEqual(leadview.record_headline(rec), "UNVERIFIED")
+        rec["route"]["carried_on"].pop("before")
+        self.assertEqual(leadview.record_headline(rec), "DONE")
+        asked = [x["prompt"] for x in self.calls() if "[ccx review" in x["prompt"]][-1]
+        self.assertIn("these files were changed already, by the work it goes on with or by others: `b.py`, `made.py`.", asked)
+        self.assertNotIn("+y = 2", asked)
+        shown = json.loads(self.ccx("show", done["run_id"]).stdout)
+        self.assertEqual((shown["files_before"], shown["headline"]), (done["files_before"], "UNVERIFIED"))
+        self.assertNotIn("b.py", json.loads(self.ccx("undo", done["run_id"]).stdout)["restore"])
+        last = json.loads(self.ccx("resume", done["run_id"], "go on", "--from", "user").stdout)
+        self.assertEqual(last["files_before"], done["files_before"], last)
+
+    def test_with_a_check_that_passes_it_is_done_and_they_are_named(self):
+        Path(self.cwd, "test_b.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_b(self):\n        import b\n        assert b.y == 2\n", encoding="utf-8")
+        self.repo("test_b.py")
+        self.then = "open('b.py', 'w').write('y = 2')"
+        done, _ = self.goes_on(self.died(), "--check", f'"{sys.executable}" -m unittest test_b')
+        self.assertEqual((done["headline"], done["files_before"]["files"]), ("DONE", ["b.py"]), done["check"])
+
+    def test_nothing_is_named_when_it_was_taken_back(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        subprocess.run(["git", "checkout", "-q", "b.py"], cwd=self.cwd, check=True)
+        self.assertNotIn("files_before", self.goes_on(died)[0])
+
+    def test_many_are_counted(self):
+        self.repo()
+        self.then = "[open(f'f{i:02}.py', 'w').close() for i in range(33)]"
+        died = self.died()
+        self.assertEqual((len(died["files_changed"]), died["files_changed_more"]), (30, 3))
+        done, _ = self.goes_on(died)
+        self.assertEqual((len(done["files_before"]["files"]), done["files_before"]["more"]), (30, 3))
+
+    def test_a_second_one_that_dies_does_not_hide_what_the_first_left(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        first = None
+        for half, left in ({}, ["b.py"]), ({"FAKE_HANG_WRITE": "half.py=z = 1"}, ["b.py", "half.py"]):
+            died = self.died("--again")
+            r = self.ccx(*shlex.split(died["next"])[1:], "--from", "user", env={"FAKE_STATUS_CLAUDE": "vanish", **half})
+            again = json.loads(r.stdout)
+            self.assertEqual((again["ok"], again["files_before"]["files"]), (False, ["b.py"]), again)
+            rec = json.loads((self.hub / "ccx" / "runs" / again["run_id"] / "run.json").read_text(encoding="utf-8"))
+            self.claude(claude_lines(*TOOL), sid=rec["attempts"][-1]["session_id"], age=5)
+            r = self.ccx(*shlex.split(again["next"])[1:], "--review", "on", "--from", "user",
+                         env={"FAKE_WRITE": "c.py=x", "FAKE_FILES_CHANGED": "c.py"})
+            last = json.loads(r.stdout)
+            self.assertEqual((last["files_changed"], last["files_before"]["files"], last["headline"]),
+                             (["c.py"], left, "UNVERIFIED"), last)
+            first = first or died["run_id"]
+            self.assertEqual(last["files_before"]["run"], first)
+            subprocess.run(["git", "checkout", "-q", "b.py"], cwd=self.cwd, check=True)
+            Path(self.cwd, "c.py").unlink()
+
+    def test_one_that_only_looked_in_between_does_not_hide_it(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        run = ("run", "--old-stopped", "--cwd", self.cwd, "--again", "--from", "user")
+        looked = json.loads(self.ccx(*run, "--carry-on", f"codex:{SID}", "--to", "claude", "--mode", "read").stdout)
+        self.assertNotIn("files_before", looked)
+        rec = json.loads((self.hub / "ccx" / "runs" / looked["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.claude(claude_lines(*TOOL), sid=rec["session_id"], age=5)
+        r = self.ccx(*run, "--carry-on", f"claude:{rec['session_id']}", "--to", "codex", "--mode", "write",
+                     env={"FAKE_WRITE": "c.py=x", "FAKE_FILES_CHANGED": "c.py"})
+        out = json.loads(r.stdout)
+        self.assertEqual((out["files_before"]["run"], out["files_before"]["files"]), (died["run_id"], ["b.py"]), out)
+
+    def test_what_it_took_away_from_the_person_is_named(self):
+        self.repo()
+        Path(self.cwd, "b.py").write_text("y = 1\nmine\n", encoding="utf-8")
+        Path(self.cwd, "notes.txt").write_text("mine", encoding="utf-8")
+        self.then = "import subprocess; subprocess.run(['git', 'checkout', '-q', 'b.py']); os.remove('notes.txt')"
+        died = self.died()
+        self.assertEqual(self.goes_on(died)[0]["files_before"]["files"], ["b.py", "notes.txt"])
+
+    def test_without_its_snapshot_all_that_is_not_committed_is_named(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        for bad in ("{", "[" * 100000):
+            (self.hub / "ccx" / "runs" / died["run_id"] / "undo.json").write_text(bad, encoding="utf-8")
+            left = carry_on._before(Paths(self.hub), SID, Path(self.cwd))
+            self.assertEqual((left["files"], left["unknown_since"]), (["b.py"], True))
+        left = self.goes_on(died)[0]["files_before"]
+        self.assertEqual((left["files"], left["note"][:43]), (["b.py"], "not committed when this run took over (ccx c"[:43]))
+
+    def test_one_that_worked_in_another_folder_left_nothing_here(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        out = self.died()
+        p = Paths(self.hub)
+        self.assertEqual(carry_on._before(p, SID, Path(self.cwd))["run"], out["run_id"])
+        with tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q"], cwd=other, check=True)
+            self.assertIsNone(carry_on._before(p, SID, Path(other)))
+        f = self.hub / "ccx" / "runs" / out["run_id"] / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        undo = f.with_name("undo.json")
+        snap = json.loads(undo.read_text(encoding="utf-8"))
+        gone = str(Path(self.cwd, "gone"))
+        f.write_text(json.dumps({**rec, "cwd": gone}), encoding="utf-8")       # a subfolder it renamed
+        self.assertEqual(carry_on._before(p, SID, Path(self.cwd)), {"run": out["run_id"], "files": ["b.py"]})
+        undo.write_text(json.dumps({**snap, "repo": gone}), encoding="utf-8")  # a worktree in the project, removed since
+        self.assertIsNone(carry_on._before(p, SID, Path(self.cwd)))
+        undo.unlink()
+        for odd in ("/x\0y", gone, 5, None):
+            f.write_text(json.dumps({**rec, "cwd": odd, "sessions": odd}), encoding="utf-8")
+            self.assertIsNone(carry_on._before(p, SID, Path(self.cwd)), odd)
+        undo.write_text(json.dumps(snap), encoding="utf-8")
+        f.write_text(json.dumps({**rec, "mode": "read"}), encoding="utf-8")
+        self.assertIsNone(carry_on._before(p, SID, Path(self.cwd)))
+
+    def test_a_resume_that_another_one_took_over_does_not_hide_it(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        Path(self.cwd, "notes.md").write_text("mine", encoding="utf-8")        # so the resume counts from here
+        r = self.ccx("resume", died["run_id"], "go on", "--from", "user",
+                     env={"FAKE_STATUS_CODEX": "quota", "FAKE_STATUS_CLAUDE": "vanish"})
+        out = json.loads(r.stdout)
+        rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual([x["agent"] for x in rec["attempts"]][-1], "claude", out)
+        last = rec["attempts"][-1]["session_id"]
+        self.assertNotEqual(last, SID)
+        left = carry_on._before(Paths(self.hub), last, Path(self.cwd))
+        self.assertEqual(left, {"run": died["run_id"], "files": ["b.py", "notes.md"]})
+
+    def test_the_chain_goes_back_through_a_resume_and_not_to_another_task(self):
+        def rec(run, session, **more):
+            return {"run_id": run, "session_id": session, "sessions": 5, "attempts": [None, 3], **more}
+        runs = {r["run_id"]: r for r in (rec("1", "a", resumed_from="2"), rec("2", "b", resumed_from="1"),
+                                         rec("3", "b", resumed_from="0", continued=True), rec("0", "z"), rec("4", "y"))}
+        with mock.patch.object(carry_on, "_every_run", return_value=runs):
+            self.assertEqual([r["run_id"] for r in carry_on._chain(None, "b")], ["1", "2", "3"])
+
+    def test_two_of_the_same_second_are_in_the_order_they_began(self):
+        runs = {k: {"run_id": k, "session_id": "a", "ts": ts} for k, ts in (
+            ("20261224-013733-feac", 5.25), ("20261224-013733-a791", 5.5), ("20261224-013732-ffff", None))}
+        with mock.patch.object(carry_on, "_every_run", return_value=runs):
+            self.assertEqual([r["run_id"][-4:] for r in carry_on._chain(None, "a")], ["ffff", "feac", "a791"])
+
+    def test_what_the_last_one_undid_is_named_too(self):
+        self.repo()
+        died = self.died()
+        Path(self.cwd, "b.py").write_text("y = 1\nmine\n", encoding="utf-8")
+        self.then = "import subprocess; subprocess.run(['git', 'checkout', '-q', 'b.py'])"
+        self.died("--again")
+        left = carry_on._before(Paths(self.hub), SID, Path(self.cwd))
+        self.assertEqual(left, {"run": died["run_id"], "files": ["b.py"]})
+
+    def test_the_same_agent_that_tries_again_does_not_hide_them(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        r = self.ccx("resume", died["run_id"], "go on", "--from", "user", env={"FAKE_WRITE": "a.py"})
+        self.assertEqual(json.loads(r.stdout)["files_changed"], ["a.py", "b.py"], r.stdout + r.stderr)
 
     def test_the_word_and_the_task_file_of_the_person_are_named(self):
         words = Path(self.tmp.name) / "words.md"

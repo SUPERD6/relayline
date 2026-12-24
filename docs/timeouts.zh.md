@@ -14,6 +14,7 @@ ccx config get defaults.timeout_sec
 超时时，超时的那次 attempt 新增 `timeout_context`。只有运行最终 kind 为 `timeout`，运行记录和
 `run`、`resume`、`show` 展示的收据才在顶层附上它。升级重试成功后，早先的超时证据留在原 attempt 内，顶层不带超时字段。
 现有 status、kind、退出码、`result` 和 `files_changed` 含义都不变；原 `files_changed` 仍来自子智能体的结构化回报。
+（因别的原因失败、没给出回报的运行，或中途换另一家做完的，`files_changed` 里还会加上 git 看到改了、回报里没提的文件，最多 30 个名字，其余只在 `files_changed_more` 里记个数；超时的运行不加，看这里，#1860。）
 
 | `timeout_context` 内的新增字段 | 含义 |
 |---|---|

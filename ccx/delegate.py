@@ -2632,6 +2632,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             ds = None
         if ds:
             record["diffstat"] = ds
+            from .timeouts import FILES, not_said
+            if ds != "no changes" and (more := not_said(record, snap, prev)):
+                record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
         try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
             cs = commit_state(cwd, snap)
         except Exception:  # noqa: BLE001 — a missing git never fails the run

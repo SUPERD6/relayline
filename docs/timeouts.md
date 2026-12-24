@@ -15,7 +15,9 @@ On a timeout, the receipt adds `timeout_context` to that attempt. Only when the 
 also appear at the top level of the run record and the result shown by `run`, `resume` and `show`. A successful retry
 keeps the earlier timeout evidence inside its original attempt, without a top-level timeout field.
 Existing status, kind, exit codes, `result` and `files_changed` meanings stay unchanged.
-In particular, the existing `files_changed` still contains the worker's structured report, when available.
+In particular, the existing `files_changed` still contains the worker's structured report, when available. (A run that
+failed otherwise and gave no report, or that another agent finished, also has there what git sees changed and the report
+does not name, up to 30 names and then `files_changed_more`; a timed-out one has it here instead, #1860.)
 
 | New field inside `timeout_context` | Meaning |
 |---|---|

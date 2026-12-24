@@ -59,7 +59,7 @@ def activity_event(event: dict, tools: dict | None = None) -> list[dict]:
         kind = "command" if any(x in low for x in ("bash", "exec_command", "shell")) else (
             "read" if any(x in low for x in ("read", "glob", "grep", "search", "view")) else (
                 "change" if any(x in low for x in ("edit", "write", "patch"))
-                and low not in ("write_stdin", "todowrite") else "tool"))         # neither of these two changes a file
+                and low != "todowrite" else "tool"))                # a list of things to do is no file
         text = (args.get("command") or args.get("cmd") or args.get("file_path") or args.get("path")
                 or args.get("input") or json.dumps(args, ensure_ascii=False))
         tools[ident] = {"kind": kind, "text": str(text), "tool": name}
@@ -115,22 +115,7 @@ def activity_event(event: dict, tools: dict | None = None) -> list[dict]:
                     result(block.get("tool_use_id"), block.get("content"), block.get("is_error"))
                 elif typ == "assistant" and block.get("type") == "text":
                     add("message", block.get("text"))
-    if isinstance(event.get("payload"), dict):
-        _still_at_it(event, tools, out, add)
     return out
-
-
-def _still_at_it(event: dict, tools: dict, out: list, add) -> None:
-    """A command can go on after its call was answered: that answer is no end of it, a later line is."""
-    from .agents.codex_log import runs_on
-    here, going = event["payload"].get("call_id"), tools.setdefault(("going on",), {})
-    for ident, runs in runs_on(event, tools.setdefault(("asked about",), {})).items():
-        if runs and out and isinstance(here, str) and (tools.get(here) or {}).get("kind") == "command":
-            going[ident] = here
-            out[-1]["phase"] = "updated"
-        elif not runs and (call := going.pop(ident, None)):
-            add("command", tools[call]["text"], tool=tools[call]["tool"], phase="completed", call_id=call,
-                exit_code=out[-1].get("exit_code") if out else None)
 
 
 def claude_inputs(lines) -> list[int]:

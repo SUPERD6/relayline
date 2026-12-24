@@ -693,7 +693,8 @@ def _done_before(p, before: tuple[str, float | None] | None) -> None:
         how = f"was cut off, as run {rid} (`ccx resume {rid}` goes on with it; {look})"
     else:
         how = f"already ran and ended {max(0, int((time.time() - at) // 60))} min ago as run {rid} ({said}; {look})"
-    print(f"ccx: note: this same task {how}. It is started once more now; if that was not meant, use that run",
+    # said before the grant, the caps and the rest are looked at: it must not claim that this one starts
+    print(f"ccx: note: this same task {how}. ccx does not hold this one back for that; if it was not meant, use that run",
           file=sys.stderr, flush=True)
 
 
@@ -899,7 +900,7 @@ def _run_task(a, admission, held) -> int:
         raise
     route["mode"] = mode
     if carried:
-        route["carried_on"] = {k: carried[k] for k in ("from", "session", "tests") if carried[k]}
+        route["carried_on"] = {k: carried[k] for k in ("from", "session", "before", "tests") if carried[k]}
     # Validate the command before admission consumes a one-use grant.
     fork = None
     if kw is not None:
