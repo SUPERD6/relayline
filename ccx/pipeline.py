@@ -897,8 +897,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    allow_subagents=False, label=label, pipeline={"id": wid, "stage": name}, user_task=task, **kw)
         if prior:
             req["resume_run"] = prior                       # the same run's session, model and effort go on
+        req["caps_given"] = ("max_usd",)                    # none is the pipeline's to say, too, not a stage's to look up
         if max_usd:
-            req.update(max_usd=max_usd, caps_given=("max_usd",), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
+            req.update(max_usd=max_usd, usual_cap=not str(rs.get("max_usd_from")).startswith("--max-usd"), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
         if s.mode == "write":
             # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a
@@ -1095,8 +1096,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                     say_nothing(name)
             return end("stopped", name, "stopped by `ccx stop`" + git_said)
         if rec.get("max_usd") or rec.get("kind") == "max_usd":    # the cap was reached inside this stage
-            out["max_usd_reached"] = True
             m = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
+            if m.get("day"):                     # not the pipeline's cap: it goes on as it is
+                return end("stopped", name, f"{livecap.said(m)}; its {m.get('stopped_before', 'next step')} did not run" + git_said)
+            out["max_usd_reached"] = True
             cap = max_usd or (m["cap"] if isinstance(m.get("cap"), (int, float)) else 0)   # its own, when none now
             return end("stopped", name, f"budget cap: max_usd ${cap:g} was reached during this stage "
                                         f"(${m.get('spent', spent['usd']):.4f} spent; "

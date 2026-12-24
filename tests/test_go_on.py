@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_ccx import Env  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, folderhold, ledger, needsyou, netlook, oslock, standby, stop, sync, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, folderhold, ledger, needsyou, netlook, oslock, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -178,7 +178,7 @@ class GoesOn(Env):
         """The computer went down before it had a conversation: only then would it be given the lead's work to read."""
         held = {"subagents": "2", "share_context": "off"}
         self.cut(session_id=None, held_to=held)
-        with self.boots():
+        with self.boots(), mock.patch("ccx.context_share.for_run", return_value=("what the lead did", {})):
             go_on.main(str(self.hub))
         new = self.last()
         self.assertEqual((new["held_to"], new["went_on"]["n"]), (held, 1))
@@ -745,7 +745,9 @@ class GoesOn(Env):
     # ------------------------------------------------------------ the computer went down
     def cut(self, **more):
         """A run the power cut ended two hours ago; the computer is up again since one."""
-        rid, _ = self.stopped(status="done")
+        return self.went_down(self.stopped(status="done")[0], **more)
+
+    def went_down(self, rid, **more):
         rec = {**self.rec(rid), "state": "finished", "kind": "interrupted", "ok": False, "result": None, **more}
         rec.pop("verdict", None)
         ledger.write_record(self.p.runs / rid, rec)
@@ -868,9 +870,9 @@ def test_the_entry_says_what_windows_has_to_do():
 
 def test_nothing_of_it_reaches_what_a_run_starts(monkeypatch):
     from ccx.runners import without_launcher_vars
-    monkeypatch.setenv(standby.WENT_ON, json.dumps({"at": 1, "why": "quota", "n": 1}))
-    assert standby.WENT_ON not in without_launcher_vars(os.environ)
-    assert standby.came() == {"went_on": {"at": 1, "why": "quota", "n": 1}} and standby.came() == {}
+    monkeypatch.setenv(unattended.WENT_ON, json.dumps({"at": 1, "why": "quota", "n": 1}))
+    assert unattended.WENT_ON not in without_launcher_vars(os.environ)
+    assert unattended.came() == {"went_on": {"at": 1, "why": "quota", "n": 1}} and unattended.came() == {}
 
 
 def test_kept_awake_while_it_works(monkeypatch):

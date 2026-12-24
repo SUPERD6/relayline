@@ -183,8 +183,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `routing.cold_start`（`false`） | 候选都没有学到的结果时，首档从 `[cold_start]` 查 | 实验性（阈值是暂定值） |
 | `defaults.ab_self_rate`（0，即关），环境变量 `CCX_AB_RATE` | 可派任务里让主导自己做、用来量节省的比例；0 = 关 | 普通功能 |
 | `defaults.max_escalations`（1） | 验证失败后最多再升几档 | 普通功能 |
-| `defaults.crash_fallback`（`["claude", "antigravity"]`） | 程序没给结果就断掉时，换另一家接着做一次，返修那一轮也算，只在写了名字的几家之间换（`true` 都换，`false` 不换）；额度用完时，除了 Claude、Codex，也问这几家。Antigravity 要先在 `tiers.toml` 里填上型号（和这件活同一档或更高）才接得了 | 实验性（Claude 和 Antigravity 真跑过，人为切断，每个方向三件小活；其余只用假 CLI 测过） |
-| `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，最多换两次 | 实验性（模型忙时切换：只用假 CLI 测过） |
+| `defaults.crash_fallback`（`["claude", "antigravity"]`） | 程序没给结果就断掉时，换另一家接着做，一件活连返修在内每家只轮一次，只在写了名字的几家之间换（`true` 都换，`false` 不换）；额度用完时，除了 Claude、Codex，也问这几家。Antigravity 要先在 `tiers.toml` 里填上型号（和这件活同一档或更高）才接得了 | 实验性（Claude 和 Antigravity 真跑过，人为切断，每个方向三件小活；其余只用假 CLI 测过） |
+| `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，自家最多换两次，再换别家 | 实验性（模型忙时切换：只用假 CLI 测过） |
 | `defaults.focused_retry`（`false`） | `--check` 没过后的重试续同一会话，带上失败输出 | 实验性（r6a 里这类重试很慢；等实测一轮） |
 | `defaults.max_parallel`（3） | `ccx batch` 的并行子智能体数 | 普通功能 |
 | `defaults.queue_failure_limit`（3） | 队列条目成功前累计失败次数。结果有 `retry` 时，下次 `ccx q run` 自动重试。手动接手前，先等队列停止，再用 `ccx q done ID --ok 0` 停掉自动重试（也会把已有运行记为做错）。停掉后不能用 `--retry` 放回队列，手动完成后用 `ccx q done <id> --ok 1`。未手动停止的条目达到上限后保持 `failed`，要再试一次用 `ccx q run --retry ID --force --reason "一行原因"`。用 `ccx stop` 停下的条目不算失败：保持 `blocked`（`why: stopped`），等它的条目也继续等，`q run` 和 `q resume` 都不会再启动它；要接着做就点名：`ccx q run --retry ID`（不用别的选项），在停下时的那个会话里接着做。这里的 `--force` 还会绕过 `routing.mode=off` 和 `self_first`。 | 实验性（只用假 CLI 测过） |
@@ -221,7 +221,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 `must_needs_repro`（结论未定）、`cache_ttl`（没做 A/B 实测）；它们的依据是 `config/tiers.toml` 里的注释，不在功能详解的表里。
 `by` 和 `also` 写 `agent:model:effort`，agent 要能审查：`codex`、`claude`、`gemini`、`dsh`、`antigravity`，或者 `[providers.*]` 里的名字，如 `deepseek:deepseek-flash:high`（实验性：用假程序、真 Claude Code 接本机假接口测过，另外花钱真审过两次，只有一次算数：头一次写手的总结先点出了错处。算数的那次是 2026-12-24 在 Windows 上用 DeepSeek 的 `deepseek-flash`、经 Claude Code 跑的：一份 24 行的 Python 改动，埋了 3 个错，3 个都报出来了，没有误报，按 ccx 记的账 0.0027 美元，9 秒；其中一个错，ccx 给每个审查者的说明里本来就有提示。只考了这一份小改动，说明不了它平时审得准不准；别的语言、大改动、跨文件的错、没有错的改动都没试过）。
 按量付费的（`dsh` 和每个 provider）只在你写了它、或用 `--reviewer` 点名时才审：写在 `by` 里（给哪一家写的都算）排最前；写在 `also` 里排在所有还能审的订阅后面，前两个都没审成时也会再问它。
-一次审查最多花到它当天 `daily_usd` 和这件活 `--max-usd` 剩下的数：到了就在那次请求之后停下，一点不剩就不启动（两个同时跑的各按剩下的数算）。改动内容会发到那家的服务器。
+一次审查最多花它那个账号当天 `daily_usd` 剩下的一半，也不超过这件活 `--max-usd` 剩下的数：到了就在那次请求之后停下，一点不剩就不启动（[当天的钱怎么分](features.zh.md)）。改动内容会发到那家的服务器。
 经 Claude Code 跑的 provider 只能读：没有命令行，用 ccx 自己的搜索（`ccx/readsearch.py`）；`mode = "tests"` 时不叫 provider。
 你写的那个叫不来（名字写错、没装、和干活的同一家、没放密钥、没写 `daily_usd`、当天的钱花完）不会卡住：换下一个审，原因写在 `review.passed_over` 和 stderr 的一行提醒里。
 
@@ -237,7 +237,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `run.go_on`（`false`） | Windows：额度用完、重启、断电停下的活自己接着做，插着电源时会叫醒电脑（[说明](go-on.zh.md)） | 实验性 |
 | `run.keep_awake`（`false`） | 有活在跑、又插着电源时，不让电脑自己睡（Windows、macOS；[说明](go-on.zh.md)） | 实验性 |
 | `run.preflight_files`（`false`） | 简报或 `git diff -- 路径` 检查点名的文件不存在就在启动子 agent 前停下（额外的窄规则；关闭时与以前完全一样）；`--no-preflight-files` 跳过（[简报检查](brief-check.zh.md)） | 实验性 |
-| `run.max_usd`（0） | 默认的 `--max-usd`；0 = 不限 | 普通功能 |
+| `run.max_usd`（0） | 每件活的上限，不管从哪条命令或连接派的；按官方 API 价折算成美元，包月订阅不会因此另外扣钱；写了 `--max-usd` 以它为准；0 = 不限 | 普通功能 |
+| `run.paid_daily_usd`（0） | 真花的钱：所有按 token 付费的合起来每天最多花多少，各账号自己的 `daily_usd` 照样管；0 = 不设总数 | 实验性（只用假 CLI 测过） |
 | `run.max_tokens`（0） | 默认的 `--max-tokens`；0 = 不限 | 实验性（只用假 CLI 测过） |
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
 | `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |

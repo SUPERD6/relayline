@@ -131,14 +131,27 @@ def amount(cap: dict, key: str = "cap", digits: str = "g") -> str:
     return f"{cap[key]:,} tokens" if cap.get("unit") == "tokens" else f"${cap[key]:{digits}}"
 
 
+def said(hit: dict) -> str:
+    """A stop at the run's part of the day's money (ccx/daymoney.py), in words."""
+    day = hit["day"]
+    return day.get("why") or (
+            f"its part of today's money for {', '.join(day['with'])} is used up: about {amount(hit, 'spent', '.4f')} of "
+            f"{amount(hit, 'cap', '.4f')} ({day.get('setting') or 'daily_usd'} = {day['daily_usd']:g})")
+
+
+GO_ON = "takes a new part of what is left today (when nothing is: wait until tomorrow, or raise daily_usd, or run.paid_daily_usd, in your tiers.toml)"
+
+
 class Cap:
     """The caps of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
     its USD; `tokens`: (the cap in tokens or None, those used before it). `cap` is None when only the other one can hold.
+    `day`: {"cap", "spent", "day"} of its part of the day's money, as `hit` has it (daymoney.take), a third cap.
     `unread(text)`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
     thread than add()."""
 
     def __init__(self, cap: float | None, spent: float, price, usage, unread=None,
-                 tokens: tuple[int | None, int] = (None, 0)):
+                 tokens: tuple[int | None, int] = (None, 0), day: dict | None = None):
+        self.day = day
         self.cap, self.spent, self.price, self.usage, self.tokens, self.unread = cap, spent, price, usage, tokens, unread
         self.lines: list[str] = []
         self.hit = None              # the cap that was reached and what the delegation had come to by then
@@ -149,16 +162,19 @@ class Cap:
     def watch(self):
         text = "".join(self.lines)
         parts = self.usage(text)
-        usd = [x for x in map(self.price, parts) if x is not None] if self.cap is not None else []
+        usd = [x for x in map(self.price, parts) if x is not None] if self.cap is not None or self.day else []
         most, before = self.tokens
         used = tokens([x[1] for x in parts])["tokens"] if most is not None else 0
         if not usd and not used and self.unread and self.unread(text):
             self.unread = None         # said once; what can be read later still counts
-            print(BLIND_NOTE.format(flag=flags(self.cap, most)), file=sys.stderr, flush=True)
-        if usd and self.spent + sum(usd) >= self.cap:
+            print(BLIND_NOTE.format(flag=flags(self.cap, most) or "daily_usd"), file=sys.stderr, flush=True)
+        if usd and self.cap is not None and self.spent + sum(usd) >= self.cap:
             self.hit = {"cap": self.cap, "spent": round(self.spent + sum(usd), 4)}
         elif used and before + used >= most:
             self.hit = {"cap": most, "spent": before + used, "unit": "tokens"}
+        elif usd and self.day and self.day["spent"] + sum(usd) >= self.day["cap"]:
+            self.hit = {**self.day, "spent": round(self.day["spent"] + sum(usd), 4)}
+            return "max_usd", f"{said(self.hit)}; what it changed is kept"
         else:
             return None
         return "max_usd", (f"budget cap reached while it worked: about {amount(self.hit, 'spent', '.4f')} of "
@@ -177,14 +193,14 @@ def pricer(p, agent: str, model: str, since: float | None):
 
 
 def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None,
-                unread=None, tokens: tuple[int | None, int] = (None, 0)) -> Cap | None:
+                unread=None, tokens: tuple[int | None, int] = (None, 0), day: dict | None = None) -> Cap | None:
     """None: no cap, a CLI that reports only at its end, or a model without a price and no cap in tokens (the receipt says
     both)."""
-    if cap is not None and learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
-        cap = None
-    if (cap is None and tokens[0] is None) or not readable(cli):
+    if (cap is not None or day) and learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
+        cap = day = None
+    if (cap is None and tokens[0] is None and not day) or not readable(cli):
         return None
-    return Cap(cap, spent, pricer(p, agent, model, since), usage, unread, tokens)
+    return Cap(cap, spent, pricer(p, agent, model, since), usage, unread, tokens, day)
 
 
 def together(cap: Cap | None, other, every: float):
@@ -231,3 +247,16 @@ def unpriced(p, cap: float | None, plan: list[dict], minutes: float, tokens: int
             "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
                      f"their cost may be unknown and the cap may not fully hold; {en} / "
                      f"走到这些型号时费用可能未知，上限可能只按已知部分计算；{zh}")}
+
+
+def say_on_the_way(p, req, record: dict, spec: dict, cli: str, minutes: float) -> None:
+    """`late` and `unpriced` for the attempt that starts now, when the run moved to an agent or a model it did not say it of
+    at the start."""
+    now = late(req.max_usd, [spec], {spec["agent"]: cli}, minutes, req.max_tokens)
+    if now and spec["agent"] not in (record.get("max_usd_late") or {}).get("agents", ()):
+        print(f"ccx: {now['note']}", file=sys.stderr, flush=True)
+        record["max_usd_late"] = now
+    none, said_of = unpriced(p, req.max_usd, [spec], minutes, req.max_tokens), set(record.get("max_usd_no_price") or ())
+    if none and not said_of.issuperset(none["unpriced"]):
+        print(f"ccx: {none['note']}", file=sys.stderr, flush=True)
+        record["max_usd_no_price"] = sorted(said_of | set(none["unpriced"]))

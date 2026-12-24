@@ -87,7 +87,7 @@ It costs real money (a few tenths of a cent per small piece) instead of subscrip
   no CLAUDE.md, no MCP).
 - **Effort and failure.** With `routing.auto_paid` on, routing picks flash at low, high or max by difficulty; on failure low → high → max → Claude,
   each checked; Claude starts a fresh session on the user's own login. v4-pro is not used (weaker and pricier).
-- **Limits.** `daily_usd` in `[providers.deepseek]` (default $1) stops it for the day; `ccx report` shows its spend on
+- **Limits.** `daily_usd` in `[providers.deepseek]` (default $1) stops it for the day, together with `deepseek-codex` and `dsh` (the same key); a run without its own `--max-usd` gets half of what is left; `ccx report` shows its spend on
   its own line. Off-peak hours (outside UTC 01–04 and 06–10 on weekdays) are half price.
 - **Key.** Only from the environment variable `DEEPSEEK_API_KEY`, and only that key is sent to DeepSeek's server.
 

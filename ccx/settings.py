@@ -251,12 +251,12 @@ SETTINGS = {
                                         "tasks are delegated as before"),
     "defaults.ab_self_rate": (float, "share of routed tasks the lead does itself to measure savings (0 = off)"),
     "defaults.max_escalations": (int, "stronger rungs to try after a verified failure"),
-    "defaults.capacity_fallback": (_bool, "true | false: skip models at capacity, at most two switches (default true)"),
+    "defaults.capacity_fallback": (_bool, "true | false: skip models at capacity: at most two switches of its own, then another vendor (default true)"),
     "defaults.crash_fallback": (_takeover, "true | false | agents separated by ';': when an agent's program ends without a "
                                            "result and it has no rung of its own left, another vendor's agent goes on from its "
-                                           "files, once; also when a review's fix round stops, on its quota too. With names, only "
-                                           "from and to those after a sudden stop, and a fix round moves only when its writer is "
-                                           "named; after a quota stop those named are asked as well as claude and codex (default "
+                                           "files, each of them once a job; also when a review's fix round stops, on its quota too. With "
+                                           "names, only from and to those after a sudden stop; after a quota stop those named are "
+                                           "asked as well as claude and codex (default "
                                            "claude;antigravity). An agent needs a model in tiers.toml to go on"),
     "defaults.focused_retry": (_bool, "true | false: when ccx's --check fails after the sub-agent said done, the next "
                                       "attempt on the same agent continues its session with the failing command and "
@@ -314,11 +314,15 @@ SETTINGS = {
                          "ccx has Windows wake the computer for it. false removes ccx's alarm at once (default false)"),
     "run.keep_awake": (_bool, "true | false: experimental: while a run is at work and the computer is plugged in, it does not "
                               "go to sleep by itself (Windows, macOS; default false)"),
-    "run.max_usd": Setting(float, "default --max-usd of ccx run / resume / way --preset: stop the delegation (its attempts, review "
-                                  "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
-                                  "the default; `ccx way --preset` reads it as the whole pipeline's cap, which its own --max-usd "
-                                  "overrides; batch, q run, way without --preset and task resume do not read it)",
+    "run.max_usd": Setting(float, "default --max-usd of every job, whichever command starts it: stop the job (its attempts, review and fix "
+                                  "rounds, whoever goes on with it) once its tokens come to this many $ at API prices, which a "
+                                  "subscription does not charge (0 = no limit, the default; for `ccx way --preset` the whole "
+                                  "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
+    "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh) may cost together "
+                                         "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
+                                         "each account's own daily_usd holds as well)",
+                                  before=partial(_not_negative, float, "0 (no total) or a positive amount")),
     "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "
                                    "writes, cache reads and output), so it also holds for a model without a price (0 = no "
                                    "limit, the default; ccx way, batch, q run and task resume do not read it)",

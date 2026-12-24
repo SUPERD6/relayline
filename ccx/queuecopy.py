@@ -122,8 +122,10 @@ class Blocked(ValueError):
 def own_folder(root: Path) -> None:
     """Blocked when the queue file of `root` cannot be written as a file of this project: <project>/.ccx/queue leads out
     of it (a link to a folder), or a folder has the file's name."""
-    real, f = os.path.realpath(root), in_project(root)
-    if os.path.normcase(os.path.realpath(f.parent)) != os.path.normcase(os.path.join(real, ".ccx", "queue")):
+    f = in_project(root)
+    # up to three looks: on Windows realpath writes the same place another way (\\?\C:...) while someone else makes the folder
+    if all(os.path.normcase(os.path.realpath(f.parent)) !=
+           os.path.normcase(os.path.join(os.path.realpath(root), ".ccx", "queue")) for _ in range(3)):
         raise Blocked(f"{f.parent} is a link to another folder, so ccx writes no queue there. Nothing was written: make it "
                       "a folder of the project again")
     if f.is_dir() and not f.is_symlink():

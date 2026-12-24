@@ -185,8 +185,8 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0: off), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |
 | `defaults.max_escalations` (1) | stronger rungs to try after a verified failure | Shipped |
-| `defaults.crash_fallback` (`["claude", "antigravity"]`) | an agent whose program ends without a result: another vendor goes on once, a review's fix round included, between the agents named (`true`: all, `false`: none); a quota stop then asks these as well as Claude and Codex. Antigravity goes on only with a model for it in `tiers.toml`, at the job's tier or above | Experimental (Claude and Antigravity ran for real, three small jobs each way, cut off on purpose; the rest fake CLIs only) |
-| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Experimental (model-busy switching: fake CLIs only) |
+| `defaults.crash_fallback` (`["claude", "antigravity"]`) | an agent whose program ends without a result: another vendor goes on, each of them once a job, a review's fix round included, between the agents named (`true`: all, `false`: none); a quota stop then asks these as well as Claude and Codex. Antigravity goes on only with a model for it in `tiers.toml`, at the job's tier or above | Experimental (Claude and Antigravity ran for real, three small jobs each way, cut off on purpose; the rest fake CLIs only) |
+| `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches of its own, then another vendor | Experimental (model-busy switching: fake CLIs only) |
 | `defaults.focused_retry` (`false`) | a retry after a failed `--check` resumes the session with the failing output | Experimental (the r6a retries were slow; waits for a measured round) |
 | `defaults.max_parallel` (3) | parallel sub-agents in `ccx batch` | Shipped |
 | `defaults.queue_failure_limit` (3) | Failures count until the item succeeds. A result with `retry` means the next `ccx q run` retries it. Before taking over manually, wait for the runner to stop and use `ccx q done ID --ok 0` (also judges the run wrong). A parked item cannot rejoin with `--retry`. Finish it manually, then run `ccx q done ID --ok 1`. An unparked item at the limit stays `failed`. For one more attempt use `ccx q run --retry ID --force --reason "one line"`. A piece ended with `ccx stop` is no failure: it stays `blocked` (`why: stopped`) and what waits on it waits, neither `q run` nor `q resume` starts it again, and `ccx q run --retry ID` alone goes on with it, in the session it was stopped in. Here `--force` also bypasses `routing.mode=off` and `self_first`. | Experimental (fake CLIs only) |
@@ -231,9 +231,9 @@ hint at one of the three. One small change does not show how well it reviews: ot
 across files and a change with nothing wrong were not tried). One billed per token (`dsh`, every provider) reviews only
 where you wrote it, or
 named it with `--reviewer`: written in `by`, for any writer, it goes first; in `also` it comes after every subscription
-that can still review, and is asked too when two of those could not. One review may cost at most what is left of its
-`daily_usd` that day and of the run's `--max-usd`: it is stopped after the request that reaches that, and not started with
-nothing left (two at the same moment each count what is left). The diff goes to that company's servers. A provider that
+that can still review, and is asked too when two of those could not. One review may cost at most half of what is
+left of its account's `daily_usd` that day, and what is left of the run's `--max-usd`: it is stopped after the request that
+reaches that, and not started with nothing left ([how the day's money is shared](features.md)). The diff goes to that company's servers. A provider that
 runs through Claude Code only reads: it has no shell, but a search of ccx's own (`ccx/readsearch.py`); with
 `mode = "tests"` no provider is asked. One you wrote that cannot be asked (misspelt, not installed, of the company that did
 the work, no key, no `daily_usd`, today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr
@@ -251,7 +251,8 @@ say why.
 | `run.go_on` (`false`) | Windows: work a usage limit, a restart or a power cut stopped goes on by itself, waking the computer when it is plugged in ([details](go-on.md)) | Experimental |
 | `run.keep_awake` (`false`) | while a run is at work and the computer is plugged in, it does not go to sleep by itself (Windows, macOS; [details](go-on.md)) | Experimental |
 | `run.preflight_files` (`false`) | stop before any agent starts when a file the brief or a `git diff -- PATH` check names is missing (extra, narrow rules; off = exactly as before); `--no-preflight-files` skips ([brief checks](brief-check.md)) | Experimental |
-| `run.max_usd` (0) | default `--max-usd`; 0 = no limit | Shipped |
+| `run.max_usd` (0) | cap of every job, whichever command or connection starts it, in $ at API prices (a subscription does not charge them); `--max-usd` wins; 0 = no limit | Shipped |
+| `run.paid_daily_usd` (0) | real money: what all agents billed per token may cost together per day, beside each account's `daily_usd`; 0 = no total | Experimental (fake CLIs only) |
 | `run.max_tokens` (0) | default `--max-tokens`; 0 = no limit | Experimental (fake CLIs only) |
 | `sessions.archive` (`after_run`), `sessions.auto_archive_hours` (2) | when finished sub-sessions are archived (`after_run`, `hours`, `off`); env `CCX_NO_AUTO_ARCHIVE=1`, `CCX_NO_START_ARCHIVE=1` | Shipped |
 | `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |
