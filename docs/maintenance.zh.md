@@ -133,7 +133,7 @@ python scripts/eval/r5.py summary --taskset holdout
 1. `python scripts/collect_changes.py` 预览由 `changes/<PR>.md` 生成的 CHANGELOG 条目，以及由 `changes/<PR>.decision.md`
    折入 `docs/DECISIONS.md` 的决策行；加 `--version X.Y.Z --title "..." --apply` 写入两份文档并删掉已折入的小文件。
 2. 在 `ccx/__init__.py`、`pyproject.toml`、`.claude-plugin/plugin.json`、`.codex-plugin/plugin.json` 里改版本号；更新
-   [STATUS](STATUS.zh.md)（一页，中英两份）。
+   [STATUS](STATUS.zh.md)（一页，中英两份）；把这一版新增的命令和选项补进 `tests/data/cli_surface.json`。
 3. 打 `vX.Y.Z` 标签；标签会触发完整的 CI 矩阵。发不发布（GitHub Release、PyPI）由维护者决定。
    网站也要查：`.github/workflows/pages.yml` 在 main 上 `site/`、`docs/assets/`、`scripts/build_site.py`、`ccx/` 或 `tests/fakes/`（后两者生成 `/demo/` 示例看板）有改动时
    会自动重新部署。对外宣布前确认最近一次 `website` 运行成功（`gh run list --workflow pages.yml -L 1`），
