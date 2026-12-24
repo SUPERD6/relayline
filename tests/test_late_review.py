@@ -12,7 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import archive, assessment, automerge, guardrails, latereview, ledger, owed, paidreview, quota, review, stop, ui, workbench
+from ccx import (archive, assessment, automerge, delegate, guardrails, latereview, ledger, owed, paidreview, quota, review, stop, ui,
+                 workbench)
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
@@ -885,7 +886,7 @@ class TestTwoCompaniesWroteIt(Late):
                 self.steps("claude", {"files": {"one.py": ONE}}, {})
                 first = last = self.write("--new", to="claude")[1]
                 self.assertEqual(first["review"]["verdict"], "pass")
-                self.assertNotIn("written", first)
+                self.assertEqual([x["agent"] for x in first["written"]], ["claude"])
                 if between:                                              # one that only looked has no part in it
                     last = self.rec(self.j("run", "--after", first["run_id"], "--to", "claude", "--mode", "read", "look")["run_id"])
                 self.steps("codex", {"files": {"two.py": TWO}})
@@ -909,38 +910,77 @@ class TestTwoCompaniesWroteIt(Late):
         run(c, b)
         self.assertEqual(latereview._went_on(self.p, a, whole=True)["run_id"], c)
 
-    def test_who_wrote_what_is_not_guessed_after_a_run_that_was_cut_off(self):
+    def on_top_of(self, cut_off=False, edit=True):
+        """What Codex's run goes on from: Claude's, reviewed at once; then somebody else edits its new file."""
+        for f in ("one.py", "two.py"):
+            (self.repo / f).unlink(missing_ok=True)
         self.quota("codex", 0.1)
+        self.quota("claude", 0.1)
         self.says("codex", "pass")
         self.steps("claude", {"files": {"one.py": ONE}})
         first = self.write("--new", to="claude")[1]
-        undo = self.p.runs / first["run_id"] / "undo.json"
-        snap = json.loads(undo.read_text(encoding="utf-8"))
-        self.assertTrue(snap.pop("after"))
-        undo.write_text(json.dumps(snap), encoding="utf-8")              # as `recover` closes a run whose process is gone
-        (self.repo / "one.py").write_text(ONE + "# somebody else's\n", encoding="utf-8")
+        if cut_off:                                                      # as `recover` closes a run whose process is gone
+            run = self.p.runs / first["run_id"]
+            for name, keys in (("undo.json", ("after",)), ("run.json", ("written", "written_end"))):
+                kept = json.loads((run / name).read_text(encoding="utf-8"))
+                (run / name).write_text(json.dumps({k: v for k, v in kept.items() if k not in keys}), encoding="utf-8")
+        if edit:
+            (self.repo / "one.py").write_text(ONE + "# somebody else's\n", encoding="utf-8")
         self.steps("codex", {"files": {"two.py": TWO}})
         self.quota("claude", 1.0)
         second = self.rec(self.j("run", "--after", first["run_id"], "--to", "codex", "--review", "on", "write two.py")["run_id"])
         self.assertTrue(json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))["chain_from"])
-        self.assertEqual((owed.is_owed(second), second["written"]), (True, None))
+        self.assertTrue(owed.is_owed(second), second["review"])
+        return second["written"]
+
+    def test_who_wrote_what_is_not_guessed_when_somebody_edited_in_between(self):
+        self.assertEqual(len(self.on_top_of(edit=False)), 2)
+        self.assertIsNone(self.on_top_of())                              # a new file: undo.json has its name only
+        self.assertIsNone(self.on_top_of(cut_off=True))
+        self.assertIsNone(self.on_top_of(cut_off=True, edit=False))
+
+    def test_nor_when_the_same_company_goes_on_after_the_edit(self):
+        _, rec = self.two_vendors()
+        self.assertEqual(len(rec["written"]), 2)
+        (self.repo / "two.py").write_text(TWO + "# somebody else's\n", encoding="utf-8")
+        self.steps("claude", {"files": {"three.py": "three = 3\n"}})
+        later = self.rec(self.j("resume", rec["run_id"], "--review", "on", "write three.py too")["run_id"])
+        self.assertEqual((owed.is_owed(later), later["written"]), (True, None))
+
+    def test_nor_when_somebody_edits_while_it_is_reviewed(self):
+        rec = {"run_id": "a", "written_end": "as the agent left it", "attempts": [{"agent": "codex", "vendor": "openai", "ok": True}]}
+        for seen in ("as the agent left it", "edited", None):
+            now = {**rec}
+            with mock.patch("ccx.workspace.full_tree", return_value=seen):
+                owed.keep(self.p, now, self.repo)
+            self.assertEqual(bool(now.get("written")), seen == rec["written_end"], seen)
 
     def test_a_record_that_is_gone_is_no_part_of_the_next_one(self):
-        rec = {"run_id": "b", "prior_writers": ["claude"], "prior_writer_vendors": {"claude": ["anthropic"]},
+        rec = {"run_id": "b", "prior_writers": ["claude"], "prior_writer_vendors": {"claude": ["anthropic"]}, "began_tree": "t",
                "attempts": [{"agent": "codex", "vendor": "openai", "ok": True, "handover_tree": "t"}]}
         self.assertIsNone(owed.parts(self.p, rec, None, "end"))
-        with mock.patch.object(owed, "_untouched", return_value=True), mock.patch.object(owed, "_before", return_value=[
-                {"agent": "codex", "vendor": "openai", "from": None, "to": None}]):
-            self.assertIsNone(owed.parts(self.p, rec, {}, "end"))        # the writer it knows of is in no part
+        with mock.patch("ccx.workspace.run_snapshot", return_value={"chain_from": "a"}):
+            for who, known in (("anthropic", True), ("openai", False)):  # the writer it knows of is in no part
+                before = {"run_id": "a", "mode": "write", "written_end": "t",
+                          "written": [{"agent": "x", "vendor": who, "from": None, "to": "t"}]}
+                self.assertEqual(bool(owed.parts(self.p, rec, before, "end")), known)
+
+    def test_what_a_review_found_is_told_apart_from_the_task(self):
+        for rid, more in (("a", {"review_round": 1, "resumed_from": "0"}), ("b", {"resumed_from": "a"})):
+            (self.p.runs / rid).mkdir(parents=True)
+            (self.p.runs / rid / "follow-up.md").write_text(f"words of {rid}", encoding="utf-8")
+            ledger.write_record(self.p.runs / rid, {"run_id": rid, "mode": "write", **more})
+        said = delegate._since_then(self.p, self.rec("b"))
+        self.assertIn(delegate.FOUND + "\nwords of a", said)
+        self.assertIn("Asked after that:\nwords of b", said)
 
     def test_a_third_one_that_waits_for_its_quota_is_named(self):
         third = [{"who": "gemini", "why": "gemini: used up"}]
-        with self.assertRaises(latereview.NotNow) as no:
-            latereview._each_other(self.p, {}, {"run_id": "x"}, None, [], [{}], third)
-        self.assertEqual((no.exception.waiting, no.exception.by_hand), (third, ""))
-        with self.assertRaises(latereview.NotNow) as no:
-            latereview._each_other(self.p, {}, {"run_id": "x"}, None, [], [{}], [])
-        self.assertIn("nobody here can review it", no.exception.by_hand)
+        for waiting, by_hand in ((third, ""), ([], latereview.NOBODY)):
+            with self.assertRaises(latereview.NotNow) as no:
+                latereview._each_other(self.p, {}, {"run_id": "x"}, None, [], [{}],
+                                       latereview.NotNow("one part is left", waiting, latereview.NOBODY))
+            self.assertEqual((no.exception.waiting, no.exception.by_hand), (waiting, by_hand))
 
     def test_nobody_here_can_ever_review_it_and_it_says_so(self):
         _, rec = self.two_vendors()
@@ -951,6 +991,14 @@ class TestTwoCompaniesWroteIt(Late):
         rec = self.rec(rec["run_id"])
         self.assertIn("nobody here can review it", owed.left_to_you(rec))
         self.assertNotIn("ccx reviews it by itself", compact(rec)["needs_lead"])
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as t:     # each names the other: nobody comes back
+            t.write('[review.by]\ncodex = "claude:sonnet:high"\nclaude = "codex:gpt-5.4:high"\n')
+        self.pay()
+        self.assertIn("nobody here can review it", owed.left_to_you(self.rec(rec["run_id"])))
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as t:     # one that lacks its key just here may
+            t.write('gemini = "deepseek:deepseek-chat:high"\n')
+        self.pay()
+        self.assertEqual(owed.left_to_you(self.rec(rec["run_id"])), "")
 
     def test_two_only_each_reviews_what_the_other_wrote(self):
         _, rec = self.two_vendors()

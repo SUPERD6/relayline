@@ -1013,6 +1013,9 @@ class NothingToResume(ValueError):
     or another run already did that). Refused before anything is prepared; the text says what to do instead."""
 
 
+FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
+
+
 def _since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
     asked (follow-up.md; `fixes`: also what a review found, given to a fix round) and (`report`) what the last run
@@ -1023,7 +1026,7 @@ def _since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) -
         try:
             f = p.runs / str(rec["run_id"]) / "follow-up.md"
             if fixes or not rec.get("review_round"):
-                asked.append((f.read_text(encoding="utf-8").strip(), f))
+                asked.append((f.read_text(encoding="utf-8").strip(), f, rec.get("review_round")))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
         if rec.get("went_on_from"):
@@ -1034,10 +1037,10 @@ def _since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) -
             break
     said = str((prev.get("result") or {}).get("summary") or "").strip() if report else ""
     parts, room = [], 12000                 # the newest first; what does not fit is named, never dropped in silence
-    for x, where in asked:
+    for x, where, found in asked:
         take = min(room, 4000)
         room -= min(len(x), take)
-        parts.append(f"\n\nAsked after that:\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
+        parts.append(f"\n\n{FOUND if found else 'Asked after that:'}\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
     return ("".join(reversed(parts))
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
@@ -1688,6 +1691,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
+        if prev and snap and snap.get("chain_from") and owed.on(cfg):
+            record["began_tree"] = _seen_tree(cwd, timeout=60)   # is it what the one before left? (owed.parts)
         if prev and (not snap or not (cont or req.side_message)):
             try:
                 inherit_writers(p, record, prev, snap)
@@ -2811,6 +2816,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         oc, check_passed = _mark_stopped(oc, record), None
     if record.get("git_held") and oc.ok:          # the check did it
         oc, check_passed = _git_stop(oc, record), None
+    if req.mode == "write" and owed.on(cfg):
+        record["written_end"] = _seen_tree(cwd, timeout=60)      # before a review, during which somebody may edit
     no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped", "env")
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
@@ -2945,7 +2952,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     record["kind"] = SELF_CHECKED
             if ed:
                 record["edited_tests"] = ed
-        if owed.is_owed(record) or (owed.on(cfg) and record.get("kind") == "review_issues"):
+        if owed.is_owed(record) or owed.on(cfg):
             owed.keep(p, record, cwd, prev, req)
     record.pop("current", None)
     beat.decided = True

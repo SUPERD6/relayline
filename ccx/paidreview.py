@@ -51,6 +51,20 @@ def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple
     return list(out.values())
 
 
+def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> bool:
+    """Is one of `unusable` barred only by its key or its money, which may be there in another terminal or tomorrow?"""
+    from .rungs import split_rung
+    from .writers import writer_vendor
+    for rung in unusable:
+        try:
+            agent, model, _ = split_rung(rung)
+            if writer_vendor(agent, writers, cfg) is False and not_payable(cfg, agent, model, p):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: dict, usd: float) -> tuple[dict, str]:
     """(the Request fields that keep one review by `agent` within what is left, why there is nothing left for it). Left:
     of its daily_usd after what it spent today and in this run, and of the run's --max-usd after the run's attempts and

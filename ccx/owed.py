@@ -146,33 +146,29 @@ def drop(p: Paths, run_id: str) -> None:
         file_of(p, run_id).unlink(missing_ok=True)
 
 
-def _untouched(p: Paths, run: dict, prev: dict | None) -> bool:
-    """Did `run` begin with the files just as `prev` left them? Not known after a run that was cut off: nobody wrote down
-    how it left them, and only its commit is compared (workspace.chain_snapshot)."""
-    from .workspace import run_snapshot
-    return bool(prev and (run_snapshot(p, run) or {}).get("chain_from") and (run_snapshot(p, prev) or {}).get("after"))
+def _wrote_last(p: Paths, run: dict | None) -> dict | None:
+    """`run`, or, when it only read, the one before it that wrote."""
+    for _ in range(50):
+        if not run or run.get("mode") == "write":
+            return run
+        run = None if run.get("continued") or not run.get("resumed_from") else (
+            ledger.look_record(p.runs / run["resumed_from"] / "run.json")[0])
+    return None
 
 
-def _before(p: Paths, run: dict) -> list[dict] | None:
-    """`parts` of the change as `run` left it: as it kept them, or, for one that owed no review, from its record and those
-    of the runs it went on from. The last `to` may be None there: the tree the next one began with."""
-    if isinstance(run.get("written"), list):
-        return [dict(x) for x in run["written"]]
-    up = None if run.get("continued") or not run.get("resumed_from") else (
-        ledger.look_record(p.runs / run["resumed_from"] / "run.json")[0])
-    if run.get("mode") != "write":                        # it changed nothing: as the one before it left them
-        return _before(p, up) if up else None
-    return parts(p, run, up, None)
-
-
-def parts(p: Paths, record: dict, prev: dict | None, end: str | None) -> list[dict] | None:
+def parts(p: Paths, record: dict, prev: dict | None, end: str) -> list[dict] | None:
     """Who wrote which stretch of the change, in order: [{agent, vendor, from, to}], `from` None = where the change
     begins, from / to = git trees. None when a border between two companies is not known, which is never guessed.
-    `prev`: the run this one goes on from. `end`: the files as this run left them, None = not kept (then the last `to` is
-    None)."""
+    `prev`: the run this one goes on from. `end`: the files as this run left them."""
+    from .workspace import run_snapshot
     out: list[dict] = []
     if record.get("prior_writers") or record.get("writer_history_incomplete"):
-        out = (_before(p, prev) if _untouched(p, record, prev) else None) or []
+        # only when this run began with the very files that one left: undo.json compares new files by name alone, and a
+        # run that was cut off never said how it left them
+        last = _wrote_last(p, prev) or {}
+        if ((run_snapshot(p, record) or {}).get("chain_from") and last.get("written_end")
+                and last["written_end"] == record.get("began_tree")):
+            out = [dict(x) for x in last.get("written") or []]
         if not out:
             return None
     if record.get("writer_history_incomplete"):
@@ -192,20 +188,21 @@ def parts(p: Paths, record: dict, prev: dict | None, end: str | None) -> list[di
         return None
     if out[-1]["to"] is None:
         out[-1]["to"] = end
-    return out if end is None or out[-1]["to"] == end else None
+    return out if out[-1]["to"] == end else None
 
 
 def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) -> None:
-    """Called when a run ends, before its record is written: keep the files as they are now for a review that comes
-    later. Never raises: without the files the run still says that it was not reviewed."""
+    """Called when a run ends, before its record is written: keep who wrote what, for a run that goes on from here, and
+    when it owes a review the files as they are now. Never raises: without the files the run still says that it was not reviewed."""
     from .holds import repo_dirs
     from .workspace import full_tree
     rid = record["run_id"]
     try:
         end = full_tree(cwd, timeout=60)
         if end:
+            # somebody changed them while it was reviewed (`written_end` is from before): whose that is, is not known
+            record["written"] = parts(p, record, prev, end) if record.get("written_end", end) == end else None
             record["written_end"] = end
-            record["written"] = parts(p, record, prev, end)
         if not is_owed(record):
             return
         if not end:
@@ -214,7 +211,8 @@ def keep(p: Paths, record: dict, cwd: Path, prev: dict | None = None, req=None) 
         write(p, rid, {"run_id": rid, "cwd": str(cwd), "tree": end, "git": str(dirs[1]) if dirs else None,
                        "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None})
     except Exception as e:  # noqa: BLE001 — the mark in the record stands without it
-        record.setdefault("review", {})["not_kept"] = f"{type(e).__name__}: {e}"[:200]
+        if is_owed(record):
+            record["review"]["not_kept"] = f"{type(e).__name__}: {e}"[:200]
 
 
 def owing(p: Paths) -> list[tuple[dict, dict]]:
