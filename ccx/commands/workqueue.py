@@ -1099,7 +1099,8 @@ def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | Non
     stop = _backpressure(kind, rec)
     if not standing or rec.get("git_held"):
         return stop
-    standing.limited(it, stop, rec.get("kind") in PRESSURE_KINDS)
+    met = [x for x in rec.get("attempts") or [] if x.get("kind") in PRESSURE_KINDS]
+    standing.limited(it, stop, rec.get("kind") in PRESSURE_KINDS, all(type(x.get("retry_after")) in (int, float) for x in met))
     return None
 
 
@@ -1279,7 +1280,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         if hit:
             return hit["stop"]
         if a.once:
-            return _too_dear(holds, approved)
+            return standing and standing.stop() or _too_dear(holds, approved)
 
 
 def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
@@ -1629,7 +1630,7 @@ def _run(a, root: Path) -> int:
             if getattr(a, "nod", None):
                 if out.get("stopped") == "ccx stop":
                     nod.end(root, "ccx stop")
-                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out)
+                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, dated=a.nod.dated)
                 a.ended = True
     except grants.Refused as exc:
         out, code = _grant_refusal(paths(), a, exc), 0

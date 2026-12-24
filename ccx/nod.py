@@ -49,7 +49,7 @@ class Nod:
 
     def __init__(self, q: dict):
         self.at, self.gate, self.pieces = None, False, {}
-        self.shut, self.stops = set(), []   # the tools at their limit, by what a piece says it goes to
+        self.shut, self.stops, self.dated = set(), [], True     # tools at a limit; do all of them say until when?
         self._take(q["meta"]["nod"])
         for i in q["order"]:                # a parent comes before its parts
             self.allows(q["items"][i])
@@ -64,12 +64,13 @@ class Nod:
             self.pieces[i] = _hash(it)
         return self.pieces.get(i) == _hash(it)
 
-    def limited(self, it: dict, stop: dict, itself: bool) -> None:
-        """A run met a usage limit or a missing login: that holds up the pieces for the same tool, not the whole list.
-        `itself`: no other tool did the piece."""
+    def limited(self, it: dict, stop: dict, itself: bool, dated: bool) -> None:
+        """A run met a usage limit or a missing login: that holds up the pieces for the same tool, not the whole list. One
+        that names no tool is tried, each may go to another. `itself`: no other tool did the piece."""
         self.stops.append(stop)
-        if itself:
-            self.shut.add(it.get("to"))
+        self.dated &= dated
+        if itself and it.get("to"):
+            self.shut.add(it["to"])
 
     def closed(self, it: dict) -> bool:
         return it.get("to") in self.shut
@@ -297,9 +298,10 @@ def begins(p, root: Path, cfg: dict, gate: bool) -> str:
     return _stands(_view(p, wq.load(root), cfg))
 
 
-def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None) -> dict:
+def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None, dated: bool = True) -> dict:
     """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
-    waits: longer each time and not before a usage limit is over, and in the end for a person."""
+    waits: longer each time, not before a usage limit is over, and in the end for a person. `dated`: every tool that is
+    at a limit named its end; else another may be back sooner."""
     now = due(p, root, cfg, mine=True)
     stands = _stands(_view(p, wq.load(root), cfg))
     if now["next"] != "now" or stands != before:
@@ -313,7 +315,11 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
         last = rec.get("wait") or {}
         n = last.get("n", 0) + 1 if last.get("seen") == stands else 1
         named = stop.get("resets_at") if stop.get("kind") == "quota" else None
-        until = max(time.time() + WAIT_S * 2 ** (n - 1), named or 0) if n <= IN_VAIN else None
+        later = time.time() + WAIT_S * 2 ** (min(n, IN_VAIN) - 1)
+        if n <= IN_VAIN:
+            until = max(later, named or 0) if dated else later
+        else:
+            until = named if named and named > later else None
         return {**rec, "wait": {"seen": stands, "n": n, "until": until, "why": "limit" if stop.get("kind") == "quota" else "held up",
                                 "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)

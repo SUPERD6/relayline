@@ -177,7 +177,7 @@ class TestWhatTheYesCovers(NodEnv):
 
 
 class TestWhenItGoesOn(NodEnv):
-    def test_a_usage_limit_is_no_try_and_names_the_time(self):
+    def test_a_usage_limit_is_no_try(self):
         self.answers(one=[{"quota": 3600}, DONE])
         self.nobody_else()
         i = self.add("one")
@@ -186,7 +186,8 @@ class TestWhenItGoesOn(NodEnv):
         out = self.run_list(2, "--max", "1")
         self.assertEqual((out["stopped"], out["kind"]), ("backpressure", "quota"))
         self.assertEqual((out["list"]["next"], out["list"]["why"], out["list"]["ids"]), ("at", "limit", [i]))
-        self.assertTrue(before + 3500 < out["list"]["at"] < before + 3700, out["list"])
+        # the fake codex does not say when it is back, so not only when claude is (TestTheNextStart)
+        self.assertAlmostEqual(out["list"]["at"] - before, nod.WAIT_S, delta=60)
         self.assertEqual((self.item(i)["status"], self.item(i)["failures"]), ("todo", 0))
         stopped = self.item(i)["run"]
         self.env.pop("FAKE_STATUS_CODEX")
@@ -361,6 +362,16 @@ class TestItNeverStallsOrSpins(NodEnv):
     def test_a_tool_without_a_login_holds_up_only_its_own_pieces(self):
         self.without_a_login("--max", "1")
 
+    def test_a_piece_that_names_no_tool_holds_up_no_other(self):
+        self.answers(z1=[DONE], z2=[DONE])
+        self.env["FAKE_STATUS_CODEX"] = "auth"
+        for w in ("c1", "z1", "z2"):                    # the first goes to codex, the others to claude
+            self.q("add", w, "--brief", f"look at <{w}>", "--mode", "read", *(["--minutes", "5"] if w != "c1" else []))
+        self.q("nod")
+        for args in (["--max", "1", "--once"], ["--max", "1", "--lanes", "1"]):
+            self.ccx("q", "run", "--from", "claude", *args)
+        self.assertEqual((len(self.asked("z1")), len(self.asked("z2"))), (1, 1))
+
     def test_the_same_in_lanes(self):
         self.without_a_login("--max", "2", "--lanes", "2")
 
@@ -393,6 +404,26 @@ class TestItNeverStallsOrSpins(NodEnv):
         self.run_list()
         self.assertEqual((len(self.item(asks)["questions"]), len(self.asked("asks"))), (1, 1))
         self.assertEqual([t["why"] for t in self.item(bad)["tries"]], ["no such table"])
+
+
+class TestTheNextStart(NodEnv):
+    def test_a_far_reset_of_one_tool_does_not_hide_that_another_may_be_back(self):
+        self.answers(one=[DONE])
+        self.add("one")
+        self.q("nod")
+        cfg, far = load_config(paths()), time.time() + 3 * 86400
+        stop = {"stopped": "backpressure", "kind": "quota", "resets_at": far}
+
+        def end(**k):
+            before = nod.begins(paths(), self.work, cfg, False)
+            return nod.ends(paths(), self.work, cfg, before, stop, **k)
+        for n in range(nod.IN_VAIN):
+            got = end(dated=False)
+            self.assertEqual(round((got["at"] - time.time()) / nod.WAIT_S), 2 ** n)
+        self.assertEqual(end(dated=False)["at"], far)               # and the known end is not forgotten
+        self.assertEqual(end(dated=True)["at"], far)
+        stop["resets_at"] = time.time() + 5
+        self.assertEqual(end(dated=True)["why"], "look")
 
 
 class TestWhatATryLeaves(unittest.TestCase):
