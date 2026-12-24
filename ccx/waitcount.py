@@ -75,11 +75,12 @@ def recount(p: Paths, write=None) -> tuple[int, float]:
 
 def waiting_count(p: Paths, ttl: float = WAITING_TTL_S, share: float | None = None) -> tuple[int, float]:
     """(n, when it was counted): `needsyou.waiting_runs` and `waiting.asks` for the session-start line, from a small
-    cache in the hub when it is younger than `ttl`. Counting reads every run record of the last 7 days; several sessions starting at once on a
-    cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when
-    anything `book` looks at changed (the ledger: a run ended, a verdict or a dismissal was recorded; a job put off, a
-    hold, the issues). Other changes show up at most `ttl` late: a put-off job started or withdrawn since, a run folder deleted or edited by hand, a project root removed, a run passing
-    7 days, a resume just started (its run.json is written at once, the ledger line only when it ends). The start
+    cache in the hub when it is younger than `ttl`. Counting reads every run record of the last 7 days; several
+    sessions starting at once on a cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again
+    when it is older, or when anything `book` looks at changed (the ledger: a run ended, a verdict or a dismissal
+    was recorded; a job put off, a hold, the issues). Other changes show up at most `ttl` late: a put-off job
+    started or withdrawn since, a run folder deleted or edited by hand, a project root removed, a run passing 7
+    days, a resume just started (its run.json is written at once, the ledger line only when it ends). The start
     summary's process (#1689) counts again after every start, so the cache is usually a few seconds old.
     `share` (in a hook): counting on the spot may take this long; past it, the last count and its time, whatever its
     age, and the start summary's process writes a new one (#1746). With no count at all yet it counts in full."""
