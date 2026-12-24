@@ -8,7 +8,8 @@
   amount; all its runs count. `ccx q run --retry ID --max-usd N` goes on with it. The parts of a split piece share what is left of a
   cap named for it.
 - **Changed:** a queue piece that cannot start because today's money is used up stays as it was and is tried by a later `ccx q run`;
-  that no longer counts as a failure of the piece.
+  that no longer counts as a failure of the piece. In a batch, a merged batch and the fix of a planned way the same (or a full disk)
+  keeps the receipts of what is done.
 - **Changed:** what is waiting for the person (page and `ccx q`) says how much a job at its cap has used and which amount goes on.
 - **Changed:** an MCP entry without `--max-usd` uses `[run] max_usd`, or $2 while that is 0; `config` no longer writes the 2 into the
   entry. Entries that have a number keep it.

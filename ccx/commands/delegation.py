@@ -32,7 +32,7 @@ from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
-from ..plan import routing_mode
+from ..plan import DayUsedUp, routing_mode
 from ..subagents import parse_spec as subagents_spec
 
 
@@ -1903,8 +1903,8 @@ def cmd_batch(a) -> int:
             if rec.get("offline"):
                 no_net.append(rec["run_id"])
             return rec
-        except (holds.Held, diskroom.DiskFull) as e:      # #1656: an earlier piece's doing, or no space (#1876); the
-            # others' receipts are still given
+        except (holds.Held, diskroom.DiskFull, DayUsedUp) as e:      # #1656: an earlier piece's doing, no space (#1876),
+            # no money left today: the others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources

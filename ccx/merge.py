@@ -35,6 +35,7 @@ from pathlib import Path
 from . import diskroom, gitconfig, jobcost, plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
+from .plan import DayUsedUp
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
 # a piece line as models write it: "- [p1] done: ...", "**[p1]** — DONE", "1. `[p1]`: 完成", several on one line
@@ -310,7 +311,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         nonlocal no_net, no_more
         try:
             got = run(req, p)
-        except diskroom.DiskFull as e:
+        except (diskroom.DiskFull, DayUsedUp) as e:
             no_more = str(e)
             return None
         if got.get("offline"):
