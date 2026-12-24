@@ -33,12 +33,12 @@ def blobs(repo: Path, raw: list[str]) -> dict[str, str]:
     are; without those that are links or behind one, not there, too many or too long, and those after one that git
     cannot read."""
     left, names, real = MARK_HASH_TOTAL, [], [_unquote(x) for x in raw[:MARKS_MAX] if _readable(x)]
-    outside = _behind_link(repo, real)
+    outside = behind_link(repo, real)
     for n in real:
         if n in outside or n.startswith('"') or "\n" in n or "\r" in n:      # git takes one name a line, "..." as quoted
             continue
         try:
-            st = os.lstat(_undo_path(repo / n))
+            st = os.lstat(undo_path(repo / n))
         except (OSError, ValueError):
             continue
         if stat.S_ISREG(st.st_mode) and st.st_size <= left:
@@ -51,7 +51,7 @@ def blobs(repo: Path, raw: list[str]) -> dict[str, str]:
     return dict(zip(names, r.stdout.decode("ascii", "replace").split()))
 
 
-def _undo_path(path: Path) -> Path:
+def undo_path(path: Path) -> Path:
     """#1467: use extended Windows names only for filesystem calls, never in Git or the undo result.
     Prefix the absolute spelling as-is: resolving it first would follow the very links we need to check."""
     if os.name != "nt" or not path.is_absolute():
@@ -73,7 +73,7 @@ def _real_folder(st: os.stat_result) -> bool:
     return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0) & name_surrogate
 
 
-def _blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> list[str]:
+def blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> list[str]:
     """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
     symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
     copy, or write through the link, outside the repository. Every level from the repository down, with lstat, so no
@@ -84,7 +84,7 @@ def _blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> li
         for i in range(1, len(parts)):
             above = "/".join(parts[:i])
             try:
-                st = os.lstat(_undo_path(repo / above))
+                st = os.lstat(undo_path(repo / above))
             except OSError as exc:
                 if strict and not isinstance(exc, FileNotFoundError):
                     raise
@@ -98,7 +98,7 @@ def _blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> li
 def _mark(f: Path, hashed: bool) -> str | list[int] | None:
     """What tells whether a file is still the same: a hash of its bytes (of a link: where it points), or its size and
     write time. None for a folder (a nested repository) and the like. OSError when it is gone."""
-    f = _undo_path(f)
+    f = undo_path(f)
     st = os.lstat(f)
     if stat.S_ISLNK(st.st_mode):
         return "link " + hashlib.sha256(os.fsencode(os.readlink(f))).hexdigest()
@@ -112,11 +112,11 @@ def _mark(f: Path, hashed: bool) -> str | list[int] | None:
     return [st.st_size, st.st_mtime_ns]
 
 
-def _behind_link(repo: Path, names: list[str]) -> set[str]:
+def behind_link(repo: Path, names: list[str]) -> set[str]:
     """Those of these paths that lie below a folder that is a link (or a file) now: what is there is not the
     repository's, and is never read."""
     folders = {n.rstrip("/").rpartition("/")[0] for n in names} - {""}
-    blocked = tuple(b + "/" for b in _blocked_parents(repo, [d + "/." for d in folders]))
+    blocked = tuple(b + "/" for b in blocked_parents(repo, [d + "/." for d in folders]))
     return {n for n in names if blocked and n.startswith(blocked)}
 
 
@@ -126,7 +126,7 @@ BEHIND = "behind a link"
 def _mark_behind(f: Path) -> list | None:
     """#1654: the mark of a file that git lists behind a folder that is a link (a Windows junction): its size and write
     time, never its text."""
-    st = os.lstat(_undo_path(f))
+    st = os.lstat(undo_path(f))
     return [BEHIND, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
 
 
@@ -134,11 +134,11 @@ def _was_behind(mark) -> bool:
     return isinstance(mark, list) and mark[:1] == [BEHIND]
 
 
-def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
+def untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
     (past MARKS_MAX) is told by its write time alone."""
     left, real = MARK_HASH_TOTAL, {n: _unquote(n) for n in names if _readable(n)}
-    outside = _behind_link(repo, list(real.values()))
+    outside = behind_link(repo, list(real.values()))
     out = {n: None for n, r in real.items() if r in outside}
     for n in names[:MARKS_MAX]:
         if n not in real or real[n].startswith(".ccx/"):
@@ -149,7 +149,7 @@ def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | Non
             if real[n] in outside:
                 out[n] = _mark_behind(f)
                 continue
-            size = os.lstat(_undo_path(f)).st_size
+            size = os.lstat(undo_path(f)).st_size
             out[n] = _mark(f, size <= left)
         except (OSError, ValueError):
             continue
@@ -168,10 +168,10 @@ def changed_commit(repo: Path, head: str) -> tuple[int, str, dict[str, list[int]
                 return subprocess.run([git_exe(repo), *args], cwd=repo, capture_output=True, input=data, check=True,
                                       env=real_objects({**os.environ, **env})).stdout
             names = dict.fromkeys(x for x in git("ls-files", "-z", "--modified").split(b"\0") if x)
-            linked = {os.fsencode(n) for n in _behind_link(repo, [os.fsdecode(x) for x in names])}
+            linked = {os.fsencode(n) for n in behind_link(repo, [os.fsdecode(x) for x in names])}
             for raw in names.keys() - linked:
                 try:
-                    st = os.lstat(_undo_path(repo / os.fsdecode(raw)))
+                    st = os.lstat(undo_path(repo / os.fsdecode(raw)))
                 except (OSError, ValueError):       # deleted
                     continue
                 if st.st_size > keptgit.BIG_BYTES and stat.S_ISREG(st.st_mode):
@@ -192,7 +192,7 @@ def changed_commit(repo: Path, head: str) -> tuple[int, str, dict[str, list[int]
 def _marks_now(repo: Path, marks: dict) -> dict[str, str | list]:
     """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
     out = {}
-    outside = _behind_link(repo, [_unquote(n) for n in marks])
+    outside = behind_link(repo, [_unquote(n) for n in marks])
     for n, was in marks.items():
         try:
             if was is not None and _unquote(n) not in outside:
@@ -225,7 +225,7 @@ def untracked_changed(snap: dict) -> dict[str, str]:
     ended = snap.get("end_marks")
     left_alone = {n for n, m in marks.items() if m is not None and isinstance(ended, dict) and ended.get(n) == m}
     names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw) and raw not in left_alone}
-    outside = _behind_link(repo, list(names.values()))
+    outside = behind_link(repo, list(names.values()))
     for raw, n in names.items():
         if n.startswith(".ccx/"):
             continue
@@ -240,7 +240,7 @@ def untracked_changed(snap: dict) -> dict[str, str]:
                 if _mark_behind(repo / n) != was:
                     out[n] = "changed"
             elif was is None:
-                st = os.lstat(_undo_path(repo / n))
+                st = os.lstat(undo_path(repo / n))
                 if stat.S_ISREG(st.st_mode) and st.st_mtime > taken:
                     out[n] = "changed"
             elif _mark(repo / n, isinstance(was, str)) != was:

@@ -86,7 +86,7 @@ def _undo_now(p, rid, root):
         now = workspace.tree_state(root)
         if not now or not now["tree"]:
             raise ValueError(f"cannot read the files at {root}")
-        return {"tree": grants.content_hash(now, untracked._untracked_marks(root, now["untracked"]))}
+        return {"tree": grants.content_hash(now, untracked.untracked_marks(root, now["untracked"]))}
 
 
 def _prepare(p, op, queue=None):

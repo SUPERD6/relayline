@@ -1214,6 +1214,28 @@ def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
 
 @quota.reading_scope()
 @_with_beat
+def _what_changed(p: Paths, record: dict, prev: dict | None, cwd: Path) -> dict | None:
+    """Put into the record what a write run changed; the snapshot it began from."""
+    snap = None
+    try:                               # what changed, so the lead needs no `git diff --stat` of its own
+        snap = run_snapshot(p, record)
+        ds = diffstat(snap)
+    except Exception:  # noqa: BLE001 — a missing git never fails the run
+        ds = None
+    if ds:
+        record["diffstat"] = ds
+        from .timeouts import FILES, not_said
+        if ds != "no changes" and (more := not_said(record, snap, prev)):
+            record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
+    try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
+        cs = commit_state(cwd, snap)
+    except Exception:  # noqa: BLE001 — a missing git never fails the run
+        cs = None
+    if cs and (cs["uncommitted"] or cs["committed"]):
+        record["commit_state"] = cs
+    return snap
+
+
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, dispatch_guard
     cfg = load_config(p)
@@ -2871,23 +2893,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if look_at_git_config() and oc.ok:             # during the review, or by something the sub-agent left running
         oc = _git_stop(oc, record)
     if req.mode == "write":
-        snap = None
-        try:                               # what changed, so the lead needs no `git diff --stat` of its own
-            snap = run_snapshot(p, record)
-            ds = diffstat(snap)
-        except Exception:  # noqa: BLE001 — a missing git never fails the run
-            ds = None
-        if ds:
-            record["diffstat"] = ds
-            from .timeouts import FILES, not_said
-            if ds != "no changes" and (more := not_said(record, snap, prev)):
-                record["files_by_git"] = {"files": more[:FILES], "more": len(more) - FILES if len(more) > FILES else 0}
-        try:                               # #334: a worktree run's work is left uncommitted for the lead to commit
-            cs = commit_state(cwd, snap)
-        except Exception:  # noqa: BLE001 — a missing git never fails the run
-            cs = None
-        if cs and (cs["uncommitted"] or cs["committed"]):
-            record["commit_state"] = cs
+        snap = _what_changed(p, record, prev, cwd)
         look_at_repo_settings()              # once more: the check and what it started may have written there
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
         record["copies"] = folders.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied)

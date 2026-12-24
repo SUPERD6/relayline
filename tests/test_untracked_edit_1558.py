@@ -355,7 +355,7 @@ def test_what_was_behind_a_link_all_along_is_left_out(repo, tmp_path_factory, mo
     linked_out(repo, tmp_path_factory)
     monkeypatch.setattr(untracked, "MARKS_MAX", most)
     names = ["a.py", "notes/n.py"]
-    snap = {"repo": str(repo), "untracked": names, "untracked_marks": workspace._untracked_marks(repo, names),
+    snap = {"repo": str(repo), "untracked": names, "untracked_marks": workspace.untracked_marks(repo, names),
             "taken": 1e12}
     assert workspace.untracked_changed(snap) == {}
 

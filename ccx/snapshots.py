@@ -35,8 +35,8 @@ from .jsonfile import atomic_json
 from .keptgit import BIG_BYTES
 from .keyfiles import is_key
 from .runners import git_exe, group_flags, kill_tree, real_objects
-from .untracked import _undo_path
-from .workspace import _record_name
+from .untracked import undo_path
+from .workspace import record_name
 
 KEEP = "ccx-snapshot 1 "             # how a .keep of ours begins; other tools leave .keep files too
 HASH_BYTES = 200 << 20               # read for the fingerprints of the big ones, all together; then size and time only
@@ -137,7 +137,7 @@ def _stamp(f: Path, st: os.stat_result, budget: list[int] | None = None) -> dict
     out = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
     if budget and st.st_size <= budget[0]:
         budget[0] -= st.st_size
-        with suppress(OSError), _undo_path(f).open("rb") as h:
+        with suppress(OSError), undo_path(f).open("rb") as h:
             out["sha256"] = hashlib.file_digest(h, "sha256").hexdigest()
     return out
 
@@ -150,7 +150,7 @@ def _inner(folder: Path, left: list[int]) -> str | None:
     def bad(e: OSError):
         raise e
     try:
-        for top, dirs, files in os.walk(_undo_path(folder), onerror=bad):
+        for top, dirs, files in os.walk(undo_path(folder), onerror=bad):
             if ".git" in dirs:
                 dirs.remove(".git")
                 files += [os.path.join(".git", x) for x in ("HEAD", os.path.join("logs", "HEAD"))
@@ -171,12 +171,12 @@ def sort_out(top: Path, loose: list[bytes]) -> tuple[list[bytes], list[tuple[byt
     """(those to copy, [(name, its row in the record)] of the others, bytes to copy) of the files git does not have."""
     take, skip, total, budget, inner = [], [], 0, [HASH_BYTES], [INNER_MAX]
     for raw in loose:
-        name, row = os.fsdecode(raw), {"path": _record_name(raw)}
+        name, row = os.fsdecode(raw), {"path": record_name(raw)}
         if name.endswith("/"):
             skip.append((raw, {**row, "why": "own_repo", "state": _inner(top / name, inner)}))
             continue
         try:
-            st = os.lstat(_undo_path(top / name))
+            st = os.lstat(undo_path(top / name))
         except (OSError, ValueError):
             skip.append((raw, {**row, "why": "locked"}))
             continue
@@ -238,7 +238,7 @@ def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]])
         g.get("update-index", "--force-remove", "-z", "--stdin", data=b"\0".join(keys) + b"\0")
     rows = g.names("ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard")
     loose = [r[2:] for r in rows if r.startswith(b"? ") and not (r.startswith(b"? .ccx/") or b"/.ccx/" in r)]
-    loose += [n for n in keys if n not in loose and os.path.lexists(_undo_path(top / os.fsdecode(n)))]    # or an ignored one
+    loose += [n for n in keys if n not in loose and os.path.lexists(undo_path(top / os.fsdecode(n)))]    # or an ignored one
     take, left_out, total = sort_out(top, loose)
     skip += left_out
     for raw in g.names("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"):
@@ -246,8 +246,8 @@ def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]])
         name = os.fsdecode(raw)
         if not name.endswith("/") and is_key(name) and raw not in keys:
             with suppress(OSError, ValueError):
-                skip.append((b"", {"path": _record_name(raw), "why": "secret_name", "ignored": True,
-                                   **_stamp(top / name, os.lstat(_undo_path(top / name)))}))
+                skip.append((b"", {"path": record_name(raw), "why": "secret_name", "ignored": True,
+                                   **_stamp(top / name, os.lstat(undo_path(top / name)))}))
 
     held = sum(not r.startswith(b"? ") for r in rows)
     if held + len(take) > FILES_MAX:
@@ -268,9 +268,9 @@ def _folder(g: Git, tmp: Path, head: str | None, skip: list[tuple[bytes, dict]])
         if not missed:
             return dict(tree=None, no_tree=f"git add failed: {err or 'exit 1'}")
         for raw in missed:
-            row = {"path": _record_name(raw), "why": "locked"}
+            row = {"path": record_name(raw), "why": "locked"}
             with suppress(OSError, ValueError):
-                row.update(_stamp(top, os.lstat(_undo_path(top / os.fsdecode(raw)))))
+                row.update(_stamp(top, os.lstat(undo_path(top / os.fsdecode(raw)))))
             skip.append((raw, row))
         gone = set(missed)
         take = [n for n in take if n not in gone]
@@ -352,7 +352,7 @@ def _allowed(g: Git, head: str | None, ids: list[str]) -> tuple[list[str], list[
             found += _new_keys(g, head, staged.decode("ascii").strip())
         keys.update(found)
         ok += [] if found else [x]
-    return ok, sorted(_record_name(n) for n in keys)
+    return ok, sorted(record_name(n) for n in keys)
 
 
 def _keep(store: Store, ids: list[str], note: str) -> list[str]:
@@ -504,7 +504,7 @@ def end(run_dir: Path, cwd: Path, *, late: bool = False, first: dict | None = No
     try:                                            # the copy is there, whatever comes of these
         g = Git(store, COPY_S) if "error" not in rec else None
         if g and first.get("tree") and rec["tree"]:
-            rec["files_changed"] = [_record_name(n) for n in g.names(
+            rec["files_changed"] = [record_name(n) for n in g.names(
                 "diff-tree", "-r", "-z", "--no-renames", "--name-only", first["tree"], rec["tree"])]
         if g:
             rec.update(_commits(g, first.get("commit"), rec["commit"], first.get("head_log")))
@@ -566,7 +566,7 @@ def _commits(g: Git, was: str | None, now: str | None, had: int | None) -> dict:
     names = g.names("diff-tree", "--stdin", "-r", "-c", "--root", "-z", "--no-renames", "--no-commit-id", "--name-only",
                     data="".join(f"{x}\n" for x in came).encode()) if came else []
     return {"own_commits": [x for x in new if x in own],
-            **({"merged_in": came, "merged_files": sorted({_record_name(n) for n in names})} if came else {})}
+            **({"merged_in": came, "merged_files": sorted({record_name(n) for n in names})} if came else {})}
 
 
 def touched(first: dict) -> tuple[list[dict], list[str]]:
@@ -577,7 +577,7 @@ def touched(first: dict) -> tuple[list[dict], list[str]]:
         f = Path(first["folder"]) / row["path"]
         if row["why"] == "own_repo" and not row["path"].startswith('"'):
             now = _inner(f, inner) if row.get("state") else None
-            if now is None and (not row.get("state") or os.path.lexists(_undo_path(f))):
+            if now is None and (not row.get("state") or os.path.lexists(undo_path(f))):
                 unknown.append(row["path"])
             elif now != row["state"]:
                 out.append(row)
@@ -586,7 +586,7 @@ def touched(first: dict) -> tuple[list[dict], list[str]]:
             unknown.append(row["path"])
             continue
         try:
-            st = os.lstat(_undo_path(f))
+            st = os.lstat(undo_path(f))
             if (st.st_size, st.st_mtime_ns) == (row["size"], row["mtime_ns"]):
                 continue
         except (OSError, ValueError):
@@ -604,7 +604,7 @@ def _loose_changed(run_dir: Path, first: dict) -> list[str]:
     g = Git(Store(Path(first["folder"])), COPY_S, {"GIT_INDEX_FILE": os.path.abspath(run_dir / INDEX)})
     g.run("update-index", "-q", "--refresh")        # exit 1: some have changed, which is what is asked next
     there = set(snap.get("untracked") or [])        # a new one of an earlier run of the chain is moved aside
-    return [x for x in map(_record_name, g.names("diff-files", "-z", "--name-only", "--no-renames")) if x in there]
+    return [x for x in map(record_name, g.names("diff-files", "-z", "--name-only", "--no-renames")) if x in there]
 
 
 def _earlier(p: Paths, run_dir: Path) -> dict:

@@ -123,7 +123,7 @@ def _store(p: Paths, top: Path) -> Path:
 def _readable(f: Path) -> bool:
     try:
         if f.is_file() and not f.is_symlink():
-            with workspace._undo_path(f).open("rb"):
+            with workspace.undo_path(f).open("rb"):
                 pass
         return True
     except OSError:
@@ -143,8 +143,8 @@ def _new_files(g: snapshots.Git, store: Path, top: Path) -> tuple[list[bytes], l
     if top in shut:
         raise Failed("it cannot be read")
     # below a junction (Windows): the files of another folder
-    behind = untracked._behind_link(top, [os.fsdecode(n) for n in names if not n.endswith(b"/")])
-    rows += [{"path": f"{d}/", "why": "behind_link"} for d in untracked._blocked_parents(top, sorted(behind))]
+    behind = untracked.behind_link(top, [os.fsdecode(n) for n in names if not n.endswith(b"/")])
+    rows += [{"path": f"{d}/", "why": "behind_link"} for d in untracked.blocked_parents(top, sorted(behind))]
     return [n for n in names if os.fsdecode(n) not in behind], rows
 
 
@@ -153,14 +153,14 @@ def _whole(g: snapshots.Git, store: Path, top: Path) -> tuple[str, list[dict]]:
     new, rows = _new_files(g, store, top)
     gone = set(g.names("ls-files", "-z", "--deleted"))
     other = [n for n in dict.fromkeys(g.names("ls-files", "-z", "--modified")) if n not in gone]
-    linked = untracked._behind_link(top, [os.fsdecode(n) for n in other])
+    linked = untracked.behind_link(top, [os.fsdecode(n) for n in other])
     for n in [n for n in other if os.fsdecode(n) in linked or (top / os.fsdecode(n)).is_dir()]:
         other.remove(n)                             # its folder is a link now, or a folder is there in its place
         gone.add(n)
     take, skip, total = snapshots.sort_out(top, [*new, *other])
     for raw in [n for n in take if not _readable(top / os.fsdecode(n))]:
         take.remove(raw)
-        skip.append((raw, {"path": workspace._record_name(raw), "why": "locked"}))
+        skip.append((raw, {"path": workspace.record_name(raw), "why": "locked"}))
     held = len(g.names("ls-files", "-z", "--cached")) - len(gone) + len(set(take) - set(other))
     if held > snapshots.FILES_MAX:
         raise Failed(f"it has {held} files, over {snapshots.FILES_MAX}")

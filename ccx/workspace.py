@@ -29,8 +29,8 @@ from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
 from .logfile import replace
-from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
-                        _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed, changed_commit)   # (moved there, #1589)
+from .untracked import (blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
+                        undo_path, untracked_marks, blobs, untracked_by_run, untracked_changed, changed_commit)   # (moved there, #1589)
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -1272,7 +1272,7 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
         from .check_programs import programs_in         # #774
         snap["programs"] = programs_in(cwd)
     if marks and untracked:
-        snap["untracked_marks"], snap["taken"] = _untracked_marks(Path(top), untracked), time.time()
+        snap["untracked_marks"], snap["taken"] = untracked_marks(Path(top), untracked), time.time()
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
     # one of the tracked files as they are now, so that what the run changes can still be told (changed.diff_base);
     # undo and a resume read it for the base when there is no commit (git_base)
@@ -1312,7 +1312,7 @@ def _cquote(raw: bytes) -> str:
     return '"' + "".join(out) + '"'
 
 
-def _record_name(raw: bytes) -> str:
+def record_name(raw: bytes) -> str:
     """How a file name is written into an undo record (#980): the real name, so that `_unquote` gives back exactly
     what is on disk. C-quoted (the form older records hold, which `_unquote` reads too) only for the two names whose
     real form `_unquote` would misread: one that starts and ends with a double quote, and one that is not UTF-8. The
@@ -1325,14 +1325,14 @@ def _record_name(raw: bytes) -> str:
 
 
 def _untracked_record(repo: Path, timeout: float | None = None) -> tuple[int, list[str]]:
-    """(git's exit code, the untracked files that are not ignored, as `_record_name` writes them). Read with `-z`
+    """(git's exit code, the untracked files that are not ignored, as `record_name` writes them). Read with `-z`
     as bytes: no whitespace trimmed off the first name, no name cut at a character `splitlines` takes for a line end
     (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
     form of every non-ASCII name; compare through `_known`, which reads both."""
     run = subprocess.run if timeout is None else _run_tree
     r = run([git_exe(repo), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
             capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
-    return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
+    return r.returncode, [record_name(x) for x in r.stdout.split(b"\0") if x]
 
 
 def tree_state(cwd: Path) -> dict | None:
@@ -1643,7 +1643,7 @@ def _local_submodule(repo: Path, name: str) -> bool:
     parts = name.split("/")
     if "\\" in name or ":" in name or any(p in ("", ".", "..") for p in parts):
         return False
-    if _blocked_parents(repo, [name + "/.git"]):  # includes the module itself, even a Windows junction
+    if blocked_parents(repo, [name + "/.git"]):  # includes the module itself, even a Windows junction
         return False
     marker = repo / name / ".git"
     st = marker.lstat()
@@ -1655,7 +1655,7 @@ def _local_submodule(repo: Path, name: str) -> bool:
         expected = ("gitdir: " + "../" * len(parts) + storage).encode()
         if st.st_size > len(expected) + 2 or marker.read_bytes().rstrip(b"\r\n") != expected:
             return False
-        if _blocked_parents(repo, [storage + "/HEAD"]):
+        if blocked_parents(repo, [storage + "/HEAD"]):
             return False
         marker = repo / storage
     elif not stat.S_ISDIR(st.st_mode):
@@ -2078,10 +2078,10 @@ def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
     kind: dict[str, str] = {}
     for rel in rels:
         try:
-            if _blocked_parents(repo, [rel], strict=True):
+            if blocked_parents(repo, [rel], strict=True):
                 kind[rel] = "blocked"
                 continue
-            mode = os.lstat(_undo_path(repo / rel)).st_mode
+            mode = os.lstat(undo_path(repo / rel)).st_mode
             kind[rel] = "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
         except FileNotFoundError:
             kind[rel] = "gone"
@@ -2134,9 +2134,9 @@ def _check_backup_bytes(fd: int, src: Path | None, index_data: bytes | None) -> 
 
     if src is None and index_data is None:
         raise OSError("missing backup source")
-    if src is not None and not stat.S_ISREG(os.lstat(_undo_path(src)).st_mode):
+    if src is not None and not stat.S_ISREG(os.lstat(undo_path(src)).st_mode):
         raise OSError("backup source changed type")
-    with (io.BytesIO(index_data) if src is None else _undo_path(src).open("rb")) as original:
+    with (io.BytesIO(index_data) if src is None else undo_path(src).open("rb")) as original:
         while True:
             data = original.read(1024 * 1024)
             if os.read(fd, len(data) or 1) != data:
@@ -2182,13 +2182,13 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                 raise NotADirectoryError(str(path))
             return handle
 
-        hold(_undo_path(repo))
+        hold(undo_path(repo))
         for leaf, create in ((src, False), (dst, True)):
             if leaf is None:
                 continue
             parent = repo
             for part in leaf.parent.relative_to(repo).parts:
-                parent = _undo_path(parent / part)
+                parent = undo_path(parent / part)
                 if create:
                     try:
                         parent.mkdir()
@@ -2196,13 +2196,13 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                         pass
                 hold(parent)
         if backup_leftovers is None:             # a move needs no temporary copy
-            yield _undo_path(dst)
+            yield undo_path(dst)
             return
 
         # A fresh folder gives copy2 a free name even for a symlink. A sibling named <file>.ccx-tmp
         # may itself be a recovery copy. Never remove a folder by name after releasing its handle.
         folder = dst.with_name(".ccx-" + secrets.token_hex(12))
-        scratch = _undo_path(folder)
+        scratch = undo_path(folder)
         scratch.mkdir()
 
         try:
@@ -2216,14 +2216,14 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                 backup_leftovers.append(str(folder))
 
         handles.callback(remove_empty)
-        tmp = _undo_path(scratch / "copy")
+        tmp = undo_path(scratch / "copy")
         if os.path.lexists(tmp):
             raise FileExistsError(str(tmp))
         # copy2 creates a link itself. For ordinary data, reserve the name exclusively and pin that file
         # through the write. Release it for rename, which never replaces a Windows destination.
-        link = src is not None and stat.S_ISLNK(os.lstat(_undo_path(src)).st_mode)
-        link_text = os.readlink(_undo_path(src)) if link else None
-        target = _undo_path(dst)
+        link = src is not None and stat.S_ISLNK(os.lstat(undo_path(src)).st_mode)
+        link_text = os.readlink(undo_path(src)) if link else None
+        target = undo_path(dst)
         created = None
         try:
             with (nullcontext() if link else tmp.open("xb")) as owned:
@@ -2319,9 +2319,9 @@ def _copy_new(src: Path, dst: Path) -> None:
 def _make_parents(repo: Path, dst: Path) -> None:
     """The folders for a copy, none of them a link that leads elsewhere."""
     rel = dst.relative_to(repo).as_posix()
-    if not _blocked_parents(repo, [rel], strict=True):
+    if not blocked_parents(repo, [rel], strict=True):
         dst.parent.mkdir(parents=True, exist_ok=True)
-    if _blocked_parents(repo, [rel], strict=True):
+    if blocked_parents(repo, [rel], strict=True):
         raise NotADirectoryError(str(dst.parent))
 
 
@@ -2329,7 +2329,7 @@ def _move_new(repo: Path, src: Path, dst: Path) -> None:
     """Fails if another copy has appeared at the destination."""
     if os.name == "nt":
         with _windows_undo_target(repo, src, dst) as target:
-            os.rename(_undo_path(src), target)
+            os.rename(undo_path(src), target)
         return
     _make_parents(repo, dst)
     _rename_new(src, dst)
@@ -2345,7 +2345,7 @@ def _aside_blocked(repo: Path, new_files: list[str], named: list[str]) -> list[s
     """#900: what is in the way above the new files to move aside, except what is `named` already (for the files to put
     back). git lists a nested repository, or a link to one, as `dir/`: that entry is what gets moved, not a folder
     above it, so the trailing slash is dropped."""
-    return [b for b in _blocked_parents(repo, [n.rstrip("/") for n in new_files]) if b not in named]
+    return [b for b in blocked_parents(repo, [n.rstrip("/") for n in new_files]) if b not in named]
 
 
 def _in_the_way(blocked: list[str], aside: list[str]) -> str:
@@ -2384,7 +2384,7 @@ def _one_file(repo: Path, a: str, b: str, uncertain: set[str] | None = None) -> 
     for x, y in zip(a.split("/"), b.split("/")):
         if x != y:
             try:
-                listed = set(os.listdir(_undo_path(above)))
+                listed = set(os.listdir(undo_path(above)))
             except OSError:
                 uncertain.update((a, b))
                 return True
@@ -2416,12 +2416,12 @@ def _same_files(repo: Path, restore: list[str], new_files: list[str],
 
 def _copyable(repo: Path, rels: list[str], kind: dict[str, str]) -> list[str]:
     """Only regular files and links (the link itself) can be copied before checkout."""
-    return [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(_undo_path(repo / r)))]
+    return [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(undo_path(repo / r)))]
 
 
 def _stamp_of(f: Path) -> list[int] | None:
     try:
-        st = os.lstat(_undo_path(f))
+        st = os.lstat(undo_path(f))
         return [st.st_size, st.st_mtime_ns]
     except OSError:
         return None
@@ -2569,7 +2569,7 @@ def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -
         return None
     try:
         _pin_undo_file(handles, repo, dst)
-        path = _undo_path(dst)
+        path = undo_path(dst)
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or _reparse(info):
             return False
@@ -2631,8 +2631,8 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
     is already there is ever overwritten. Taken also when something above a path there is not a real folder (#902: a
     link an earlier apply moved in, which the file would go through)."""
     root, n = trash, 1
-    while ((root != trash and os.path.lexists(_undo_path(root))) or _blocked_parents(root, rels)
-           or any(os.path.lexists(_undo_path(root / r)) for r in rels)):
+    while ((root != trash and os.path.lexists(undo_path(root))) or blocked_parents(root, rels)
+           or any(os.path.lexists(undo_path(root / r)) for r in rels)):
         n += 1
         root = trash / f"apply-{n}"
     return root
@@ -2671,7 +2671,7 @@ def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
     """Keep verified files readable and their parent folders in place through the last comparison. macOS and Linux have
     no such hold: there the comparison alone counts, made as late as it can be."""
     if os.name != "nt":
-        if _blocked_parents(repo, [path.relative_to(repo).as_posix()], strict=True):
+        if blocked_parents(repo, [path.relative_to(repo).as_posix()], strict=True):
             raise NotADirectoryError(str(path.parent))
         return
     import ctypes
@@ -2682,11 +2682,11 @@ def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
     def pin(path: Path, directory: bool) -> None:
         # Share edits to children, but no rename of the directory, and no writes to either file.
         access, share = (1, 3) if directory else (0x80000000, 1)
-        handle = api.CreateFileW(str(_undo_path(path)), access, share, None, 3, 0x02200000, None)
+        handle = api.CreateFileW(str(undo_path(path)), access, share, None, 3, 0x02200000, None)
         if handle == w.HANDLE(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
         handles.callback(api.CloseHandle, handle)
-        if directory and not _real_folder(os.lstat(_undo_path(path))):
+        if directory and not _real_folder(os.lstat(undo_path(path))):
             raise NotADirectoryError(str(path))
 
     pin(repo, True)
@@ -2700,7 +2700,7 @@ def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
 def _stamp(path: Path) -> tuple[int, ...] | None:
     """Changes with every write to the file, and when another one takes its name."""
     try:
-        st = os.lstat(_undo_path(path))
+        st = os.lstat(undo_path(path))
         return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
     except OSError:
         return None
@@ -2776,7 +2776,7 @@ def _working_version(handles: ExitStack, repo: Path, rel: str) -> bytes | str | 
     try:
         src = repo / rel
         _pin_undo_file(handles, repo, src)
-        path = _undo_path(src)
+        path = undo_path(src)
         info = os.lstat(path)
         if stat.S_ISLNK(info.st_mode):
             return os.readlink(path)
@@ -2804,7 +2804,7 @@ def _still_saved(src: Path, dst: Path) -> bool:
     import stat
 
     try:
-        a, b = _undo_path(src), _undo_path(dst)
+        a, b = undo_path(src), undo_path(dst)
         left, right = os.lstat(a), os.lstat(b)
         if stat.S_ISLNK(left.st_mode):
             return stat.S_ISLNK(right.st_mode) and os.readlink(a) == os.readlink(b)
@@ -2822,7 +2822,7 @@ def _still_saved(src: Path, dst: Path) -> bool:
 def _copy_aside(src: Path, target: AbstractContextManager[Path]) -> None:
     """Keep a link as a link. The text it points with is what would be lost."""
     with target as tmp:
-        shutil.copy2(_undo_path(src), tmp, follow_symlinks=False)
+        shutil.copy2(undo_path(src), tmp, follow_symlinks=False)
 
 
 def _json_or_none(f: Path):
@@ -3132,7 +3132,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
                 "; the runs undone with it are recorded as undone, not as wrong")
     foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, kind, tuple(sorted(joined)))
                if not git_failed else None)
-    blocked = _blocked_parents(repo, restore)
+    blocked = blocked_parents(repo, restore)
     aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
     if foreign and (blocked or conflicts):        # don't promise to restore paths we already know we'll skip
         foreign["deleted"] = [r for r in foreign["deleted"] if not _inside(r, blocked) and r not in conflicts]
@@ -3258,7 +3258,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
     # _free_root checks paths *inside* the recovery folder. Check the path to it for copies and moves alike.
     needs_recovery = new_files or gone or (foreign and foreign["copyable"])
     check_recovery = bool(needs_recovery) and (apply or grant_preview)
-    if check_recovery and (obstacles := _blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
+    if check_recovery and (obstacles := blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
         why.append(f"the recovery path goes through a file or link: {_names(obstacles)}. {_way_out(again)}")
     if (apply or grant_preview) and why:
         out["refused"] = "not applied, nothing was changed: " + ". Also: ".join(why)
@@ -3300,10 +3300,10 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
         # was copied: a blocker that made a copy fail refuses the whole apply too. #900: the new files as well.
         # Only copies exist so far. #902: and the folder the files are moved into
-        late = _blocked_parents(repo, restore)
+        late = blocked_parents(repo, restore)
         late_aside = _aside_blocked(repo, new_files, late)
-        late_root = _blocked_parents(repo, [trash.relative_to(repo).as_posix() + "/"]) if check_recovery else []
-        late_trash = late_root or _blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
+        late_root = blocked_parents(repo, [trash.relative_to(repo).as_posix() + "/"]) if check_recovery else []
+        late_trash = late_root or blocked_parents(trash, [n.rstrip("/") for n in [*copyable, *new_files, *gone]])
         if late or late_aside or late_trash:
             said = [f"{_in_the_way(late, late_aside)}. {_way_out(again)}"] if late or late_aside else []
             if late_root:
