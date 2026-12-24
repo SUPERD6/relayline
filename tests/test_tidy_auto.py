@@ -14,7 +14,12 @@ from ccx.config import Paths, load_config
 from test_guardrails_1500 import _write_handoff
 from test_tidy import DAY, REPO, printed, proj, report, text  # noqa: F401 (proj is a fixture)
 
-ON = {"tidy": {"auto": True, "keep_handoffs": 2, "keep_days": 30, "max_output_mb": 500}}
+ON = {"tidy": {"auto": True}}
+
+
+@pytest.fixture(autouse=True)
+def two_handoffs_stay(monkeypatch):
+    monkeypatch.setitem(guardrails.prune_project.__kwdefaults__, "keep_handoffs", 2)
 
 
 def handoffs(root, n: int, by="codex", to="claude", start=0) -> list:
@@ -62,13 +67,12 @@ def test_few_handoffs_wait_until_there_are_more(proj):  # noqa: F811
     assert guardrails.tidy_now(p, root, ON)["handoffs"] == 20 and more[0].exists()
 
 
-@pytest.mark.parametrize("limits, gone", [({"keep_days": 10}, (False, False)), ({"keep_days": 8}, (True, True)),
-                                          ({"keep_days": 10, "max_output_mb": 0}, (False, True))])
-def test_the_limits_come_from_the_settings(proj, limits, gone):  # noqa: F811
+@pytest.mark.parametrize("days, gone", [(29, False), (31, True)])
+def test_the_limits_are_those_of_the_command(proj, days, gone):  # noqa: F811
     root, p = proj
-    a, d = report(root, "a.log", days=9), printed(p, root, "r-1", days=9)
-    guardrails.tidy_now(p, root, {"tidy": {**ON["tidy"], **limits}})
-    assert (not a.exists(), not (d / "events.0.log").exists()) == gone
+    a, d = report(root, "a.log", days=days), printed(p, root, "r-1", days=days)
+    guardrails.tidy_now(p, root, ON)
+    assert (not a.exists(), not (d / "events.0.log").exists()) == (gone, gone)
 
 
 def test_one_cut_off_is_not_begun_again_at_each_start(proj):  # noqa: F811
@@ -183,9 +187,6 @@ def test_a_failure_is_noted_and_not_tried_again_at_each_start(proj):  # noqa: F8
         assert out["error"] == "disk full" and tidy.auto_last(root) == out
         assert guardrails.tidy_now(p, root, ON) is None
         assert run.call_count == 1
-    bad = {"tidy": {**ON["tidy"], "keep_days": "soon"}}
-    (tidy.folder(root) / "auto.json").unlink()
-    assert guardrails.tidy_now(p, root, bad)["state"] == "failed"
 
 
 def test_not_in_a_folder_that_is_no_project(tmp_path):

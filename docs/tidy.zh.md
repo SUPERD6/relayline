@@ -28,7 +28,7 @@ ccx project prune --restore <运行编号>          # 取回那次运行打印�
 
 `ccx config set tidy.auto true`（默认关）以后，打开 AI 开工时，后台会做同样的事（也收打印的东西），每个项目一天最多一次，开工不等它。
 因为没人先看清单，它比手动更小心：进了 git 的不收，每两家之间最新的那份交接不收，能收的交接攒够 20 份才收，工作文件夹不碰（在自带 `.ccx/context.md` 的工作文件夹里开工，也不会触发）。
-`ccx project prune` 的 `auto` 里写着开没开、上次收了什么。界限用 `tidy.keep_handoffs`、`tidy.keep_days`、`tidy.max_output_mb` 改。
+`ccx project prune` 的 `auto` 里写着开没开、上次收了什么。界限和手动收一样（50 份交接、30 天、打印的东西 500 MB）。
 
 **怎么保证不丢**
 

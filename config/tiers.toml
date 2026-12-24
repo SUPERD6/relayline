@@ -480,11 +480,8 @@ auto_wake = false
 
 [tidy]
 # 自动收旧文件（docs/tidy.zh.md）：true = 打开 AI 开工后，后台每个项目一天最多一次，把旧交接、旧报告和旧运行打印的东西收进压缩包。
-# 只收不删，`ccx project prune` 看清单，`--restore` 取回。默认关。
+# 界限和手动收一样：最新 50 份交接、30 天内的报告和打印的东西不收。只收不删，`ccx project prune` 看清单，`--restore` 取回。默认关。
 auto = false
-keep_handoffs = 50      # 最新 N 份交接不收
-keep_days = 30          # 报告和打印的东西，N 天内的不收
-max_output_mb = 500     # 一个项目打印的东西超过 N MB 时，从最旧的先收（最近 2 天的不收）
 
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的

@@ -869,19 +869,15 @@ def tidy_now(p: Paths, cwd: Path, cfg: dict) -> dict | None:
         return None
     try:
         with tidy.auto_lock(root):
-            return _tidy_now(p, root, cfg["tidy"]) if tidy.auto_due(root) else None
+            return _tidy_now(p, root) if tidy.auto_due(root) else None
     except oslock.Busy:
         return None
 
 
-def _tidy_now(p: Paths, root: Path, opts: dict) -> dict:
+def _tidy_now(p: Paths, root: Path) -> dict:
     tidy.note_auto(root, {"state": "started"})          # before the work: one cut off is not begun again at each start
     try:
-        got = prune_project(root, p, apply=True, prune_worktrees=False, run_output=True, auto=True,
-                            keep_handoffs=opts.get("keep_handoffs", DEFAULT_KEEP_HANDOFFS),
-                            keep_reports_days=opts.get("keep_days", DEFAULT_KEEP_REPORTS_DAYS),
-                            keep_output_days=opts.get("keep_days", DEFAULT_KEEP_OUTPUT_DAYS),
-                            max_output_mb=opts.get("max_output_mb", DEFAULT_MAX_OUTPUT_MB))
+        got = prune_project(root, p, apply=True, prune_worktrees=False, run_output=True, auto=True)
     except Exception as e:  # noqa: BLE001 — in the background: said in the list `ccx project prune` shows
         return tidy.note_auto(root, {"state": "failed", "error": str(e) or type(e).__name__})
     errors = [*got["handoffs"]["errors"], *got["reports"]["errors"], *got["run_output"]["errors"]]
