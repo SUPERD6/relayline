@@ -32,6 +32,10 @@ def cmd_owed(a) -> int:
             else {"next": "[review] late is off, so nothing happens by itself: `ccx owed --run`"}
         _out({"not_reviewed_yet": rows, **said})
         return 0
+    if latereview.agent_around():        # its run would be refused, and count as a try that failed
+        if a.due:
+            return 0
+        raise ValueError("a sub-agent does not start the reviews that are waiting: the lead or the person does")
     if a.id and not owed.is_owed(ledger.load_run(p, a.id)):
         raise ValueError(f"no review of {a.id} is waiting (`ccx owed` lists them)")
     if a.due and not owed.on(cfg):

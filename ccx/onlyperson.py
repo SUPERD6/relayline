@@ -24,9 +24,9 @@ MOST = 50                   # requests kept: an AI that asks without end does no
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
          "delete": "clear files or records away", "publish": "put something of yours on GitHub"}
-# Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked: work of that tier starts
-# unasked. avoid_above: how full a window may get before other tools are asked.
-CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
+# Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked, review.late: work
+# starts unasked. avoid_above: how full a window may get before other tools are asked.
+CAPS = ("run.", "billing.", "policy.", "review.late", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
         "defaults.max_escalations", "board.max_machine_turns")
 # What an AI may do or start, and what leaves this machine for GitHub.
 RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe",

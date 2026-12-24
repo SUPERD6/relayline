@@ -73,7 +73,7 @@ class Stopped(Exception):
         super().__init__("its review was stopped (`ccx stop`); `ccx owed --run` makes it")
 
 
-def _agent_around() -> bool:
+def agent_around() -> bool:
     return os.environ.get("CCX_ROLE") == "subagent" or int(os.environ.get("CCX_DEPTH") or 0) > 0
 
 
@@ -85,7 +85,7 @@ def kick(p: Paths) -> bool:
     """Start the background look when something is owed and the last look is not just now. Never raises."""
     try:
         have = owed.ids(p)
-        if not have or os.environ.get(OFF) or _agent_around():
+        if not have or os.environ.get(OFF) or agent_around():
             return False
         try:
             last = _looked(p).stat().st_mtime
