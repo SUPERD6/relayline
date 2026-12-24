@@ -268,7 +268,7 @@ say why.
 
 | Key (default) | What it does | Label |
 |---|---|---|
-| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room, also for an independent review: a reviewer close to a limit (`avoid_above`, or on course to run out) is asked after the others unless `[review] by` names it or `quota.routing` is `off`, one out of quota or logged out last, and the receipt's `review.passed_over` says so (a named `review.tests_model` is asked as it is); env `CCX_NO_QUOTA_PROBE=1` | Experimental (quota ordering and reassignment: fake CLIs and replayed samples only; no live reassignment proved) |
+| `quota.routing` (`on`), `quota.avoid_above` (0.8), `quota.auto_refresh_min` (60), `quota.probe_timeout` (15) | prefer subscriptions with room, also for an independent review: a reviewer close to a limit (`avoid_above`, or on course to run out) is asked after the others unless `[review] by` names it or `quota.routing` is `off`, one out of quota or logged out last, and the receipt's `review.passed_over` says so (a named `review.tests_model` is asked as it is); env `CCX_NO_QUOTA_PROBE=1` | Experimental (one live reassignment, 2026-12-23: a job of Antigravity's went to Claude before any file was written; quota ordering and every other case: fake CLIs and replayed samples only) |
 | `billing.mode` (`api`) | `subscription` shows quota units first; routing and USD caps unchanged | Shipped |
 | `report.publish_dir` (empty) | local clone of your private repository for `ccx report --publish` | Shipped |
 | `ui.lang` (unset) | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | Shipped |

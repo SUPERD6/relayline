@@ -307,7 +307,7 @@ def run(yes: bool = False, hub: str | None = None, advanced: bool = False) -> in
     from .sync import sync_all
     w = Wizard(yes, sys.stdin.isatty())
     w.say("ccx setup — every change is shown first and only made after you say yes.")
-    w.say("  Keep working when quota runs out (experimental; one real switch so far, of a job given out, not of your own conversation).")
+    w.say("  Keep working when quota runs out (experimental; one real case so far: a handed-off job that had not written any file yet).")
     w.say("  Share memory and context between Claude Code and Codex.")
     w.say("  Keep one ledger across tools (API-equivalent costs; subscriptions use quota).")
 
