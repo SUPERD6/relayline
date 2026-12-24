@@ -1,5 +1,6 @@
 """What only the person decides (ccx/onlyperson.py): not done for a sub-agent, kept for the person; a leading AI's is told."""
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -370,6 +371,31 @@ def test_a_queue_that_cannot_be_read_can_be_begun_anew_and_that_is_told(repo, mo
     monkeypatch.setattr(queue, "settle", lambda root: {})
     assert ask(capsys, *out["next"].split()[1:])[0] == 0
     assert [x["line"] for x in onlyperson.to_tell(paths())] == ["ccx q confirm deleted --ok 1"]
+
+
+def test_a_limit_that_is_no_amount_is_refused_and_one_written_before_an_error_is_told(repo, monkeypatch, capsys):
+    from ccx import queuecopy
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+
+    def take(usd):
+        with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+            out.write('{"ev": "meta", "budget_usd": %d, "ts": 1}\n' % usd)
+        out = json.loads(ask(capsys, "q", "confirm", "budget")[1])
+        return ask(capsys, *out["next"].split()[1:])
+    code, said = take(10 ** 400)
+    assert code == 3 and "it is not an amount" in said and onlyperson.to_tell(paths()) == []
+    assert ask(capsys, "q", "confirm", "budget", "--ok", "0")[0] == 0 and queue.load(repo)["budget_usd"] == 10
+    real = queuecopy.settle_strays
+
+    def settle(*a, **k):
+        real(*a, **k)
+        raise OSError("held")
+    monkeypatch.setattr(queuecopy, "settle_strays", settle)
+    with contextlib.suppress(OSError):
+        take(50)
+    assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [("ccx q confirm --ok 1", False)]
 
 
 def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys):

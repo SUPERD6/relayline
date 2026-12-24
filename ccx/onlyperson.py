@@ -145,12 +145,12 @@ def through(a, argv: list[str], run) -> int:
     return code
 
 
-def did(line: str, what: str = "cap") -> None:
-    """For a command that knows only afterwards that it did what the person is told of when a leading AI does it."""
+def did(line: str, ok: bool = True) -> None:
+    """For a command that knows only afterwards that more can be spent now. `ok` False: it ended with an error."""
     from .config import paths
     from .lead import lead_identity
     if (who := lead_identity()) != "user":
-        _note(paths(), {"what": what, "short": line}, who, True)
+        _note(paths(), {"what": "cap", "short": line}, who, ok)
 
 
 def _request(a, argv: list[str], what: str) -> dict:

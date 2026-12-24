@@ -205,7 +205,7 @@ def _money(root: Path) -> tuple[float, float] | None:
     try:
         q = wq.load(root)
         return math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         return None
 
 
@@ -224,7 +224,12 @@ def _confirm(a, root: Path) -> int:
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
     was = _money(root)
-    out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    try:
+        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    except Exception:                                       # it can have been written already
+        if was and _more(was, _money(root)):
+            onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
+        raise
     if "to_confirm" not in out:
         rows = out.get("confirmed") or out.get("set_aside")
         if rows[0]["what"] == "moved" or _more(was, _money(root)):
