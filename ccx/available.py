@@ -296,6 +296,25 @@ def _run(argv):
     return run_text(argv, timeout=10)
 
 
+def ran_version(p, agent: str, stdout: str) -> dict:
+    """{"cli_version": the version of the tool that just ran}, for the record of its attempt; {} when nothing says it.
+    What it said itself, else the answer to its --version, asked once for a program (another time or size of the file:
+    asked again)."""
+    try:
+        said = agents.get(agent).used_version
+        if said and (number := version_number(str(said(stdout) or ""))):
+            return {"cli_version": number}
+        kept = agents.cached_version(p, agent, _binary(agent))
+        if kept is None:
+            rc, out = _run([*agents.bin_argv(agent), "--version"])
+            if number := version_number(out.split("\n")[0]) if rc == 0 else None:
+                agents.cache_version(p, agent, number, _binary(agent))
+            return {"cli_version": number} if number else {}
+        return {"cli_version": kept["version"]}
+    except Exception:  # noqa: BLE001 - a label on the record, never a reason to fail the run
+        return {}
+
+
 # ---------------------------------------------------------------- what ccx already has on record
 def _last_runs(p) -> dict[str, dict]:
     """agent -> {"ok": when its last run that worked ended, "failed": when the service last did not serve it, "auth": when

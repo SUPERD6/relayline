@@ -1359,6 +1359,24 @@ each check in `check_timing` and copies `review_timing`. `scripts/eval/handover_
 startup and check/review wall time; rows written before have none and stay `Unknown`. Receipts (the one line and the
 whole result) are unchanged, and no default changes.
 
+### Which versions did it, and records from a newer ccx
+
+A run's `run.json` begins with `fmt` (the number of the record's format) and `ccx` (the version that ran it, with the
+commit when ccx was installed from git: `0.8.2+g1a2b3c4d5`). Each attempt that started has `cli_version`, the version of
+the tool that did the work: what the tool says in its own output (Claude Code), else the answer to its `--version`, asked
+once until the program file changes. An attempt without it: nothing said. The ledger row copies them as `ccx` and
+`cli_versions` (one for each of `rungs`), so results of different versions can be told apart.
+
+`fmt` goes up only when an older ccx would misread or spoil the record; a new field does not raise it. When two versions
+of ccx share a hub, the older one shows a record of a newer format as far as it can read it (`newer_format` in `ccx show`
+says so) and never writes to it: `ccx verify`, `undo --apply` and `resume` refuse before they change anything, the sweep
+and `ccx repair` leave the run alone. `ccx stop` still ends the sub-agent; closing the record is left to the newer ccx.
+`ccx init` leaves a hub whose format is newer than its own as it is, instead of putting the number back. All of them say
+to upgrade. A ccx from before this (0.8.2 and earlier) does not look at `fmt`.
+
+A ledger row that lacks something (written by another version, or damaged) counts under `unknown`, and its tokens as not
+read; it no longer stops `ccx stats`.
+
 ### A read-only run after which files are different
 
 A read-only run (`--mode read`) is held to that by its CLI's own settings, and not every CLI's are a guarantee. So ccx

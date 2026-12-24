@@ -27,7 +27,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, oslock, recover, runners
+from . import ledger, oslock, recordfmt, recover, runners
 from .assessment import review_word, task_program
 from .config import Paths
 from .gitpaths import worktree_repo
@@ -633,7 +633,9 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
         if not closed:
             out = {"run_id": run_id, "stopped": rec.get("state") != "running", "state": rec.get("state"),
                    "kind": rec.get("kind"), "killed": killed, "closed_by": "its own ccx process"}
-            if recover.closing_stuck(p, run_id):       # #1132: nobody will close it; closed_by keeps its meaning
+            if isinstance(failed, recordfmt.NewerRecord):
+                out["closing_failed"] = str(failed)
+            elif recover.closing_stuck(p, run_id):       # #1132: nobody will close it; closed_by keeps its meaning
                 out["closing_failed"] = recover.STUCK_NOTE.format(n=ledger.TAKEOVER_MAX, dir=run_dir)   # as `ccx show`
             elif failed and rec.get("state") == "running":
                 out["closing_failed"] = recover.TRY_AGAIN.format(why=why, n=ledger.TAKEOVER_MAX)

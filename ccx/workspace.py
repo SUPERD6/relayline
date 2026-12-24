@@ -2840,6 +2840,7 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
     `refused`: exit 2), nothing changed. The dry run looks without it. A snapshot that cannot be read is _undo's to
     say, as before."""
     if apply:
+        ledger.refuse_newer(ledger.look_record(p.runs / run_id / "run.json")[0])
         try:
             repo = json.loads((p.runs / run_id / "undo.json").read_text(encoding="utf-8"))["repo"]
         except (OSError, ValueError, TypeError, KeyError):

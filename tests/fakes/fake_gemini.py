@@ -9,6 +9,8 @@ import uuid
 from fake_log import locked_append  # noqa: E402  (several fakes may append at once)
 
 argv = sys.argv[1:]
+if argv[:1] in (["--version"], ["-v"]):
+    print("0.65.0"); sys.exit(0)
 stdin = sys.stdin.read() if "-p" in argv else ""
 log = os.environ.get("FAKE_LOG")
 if log:
@@ -16,8 +18,6 @@ if log:
         f.write(json.dumps({"agent": "gemini", "argv": argv, "prompt": stdin, "depth": os.environ.get("CCX_DEPTH"),
                             # names only, of the test's own fake values (#909)
                             "fake_vars": sorted(k for k, v in os.environ.items() if v.startswith("fake-"))}) + "\n")
-if argv[:1] in (["--version"], ["-v"]):
-    print("0.65.0"); sys.exit(0)
 
 mode = os.environ.get("FAKE_STATUS_GEMINI") or os.environ.get("FAKE_STATUS", "done")
 resuming = "--resume" in argv

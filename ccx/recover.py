@@ -20,6 +20,7 @@ from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
 from .osproc import _same_image
+from .recordfmt import newer
 from .cliparts import usage_dict
 from .runners import _start_matches, ccx_alive, pid_alive, same_process
 
@@ -192,6 +193,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     from . import learn
     from .agents.codex import _checked_total, _codex_seen
     run_dir = p.runs / run_id
+    ledger.refuse_newer(ledger.look_record(run_dir / "run.json")[0])        # before it is claimed, for good
     taken_over = False
     # --abandon serializes the claim with live writes. Once final.lock exists the
     # owner skips them, so reading transcripts and writing the ledger need no guard.
@@ -520,7 +522,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
             rec = ledger.read_record(d / "run.json")
         except (OSError, ValueError, RecursionError):
             continue
-        if not isinstance(rec, dict):
+        if not isinstance(rec, dict) or newer(rec):
             continue
         try:
             if rec.get("state") != "running":

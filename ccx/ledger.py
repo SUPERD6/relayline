@@ -23,6 +23,7 @@ from . import hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
+from .recordfmt import refuse as refuse_newer
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
                        attempts_of, billing_config, cost_unknown, quota_units, usage_unread)
 from .rungs import model_of
@@ -494,6 +495,10 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     if record.get("pipeline"):        # #917: which `ccx way --preset` stage the run was
         slim["pipeline"] = record["pipeline"]
     slim["rungs"] = [a.get("rung") for a in atts]
+    if record.get("ccx"):
+        slim["ccx"] = record["ccx"]
+    if any(a.get("cli_version") for a in atts):          # one for each of `rungs`; None: not known
+        slim["cli_versions"] = [a.get("cli_version") for a in atts]
     slim["sessions"] = sorted({a["session_id"] for a in atts if a.get("session_id")})
     slim["b"] = (record.get("route") or {}).get("b")
     for k in ("trial", "bucket", "no_ab", "proposal"):  # H11: which half of a formal comparison; H12: the offer
@@ -956,9 +961,31 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
 def finish_rows(rows_: list[dict]) -> list[dict]:
     """What `rows` adds to the rows as written (changes them in place): the quota units of runs, and `dismissed`."""
     for row in rows_:
+        if not row.get("type"):
+            _whole_run(row)
         if not row.get("type") or row.get("type") == "selfrun":
             row["quota_units"] = row_quota(row)
     return _mark_dismissed(rows_)
+
+
+def _whole_run(row: dict) -> None:
+    """A run row that lacks what every count asks of it (an old one, or another ccx's) says `unknown` there, and its
+    tokens are not read: one such row must not take the whole table with it."""
+    for key in ("to", "start_tier"):
+        if not isinstance(row.get(key), str):
+            row[key] = "unknown"
+    if not isinstance(row.get("run_id"), str):
+        row["run_id"] = ""
+    for key, kind, none in (("sessions", list, []), ("attempts", int, 1), ("seconds", (int, float), 0)):
+        if key in row and not isinstance(row[key], kind):
+            row[key] = none
+    for key in ("usage", "usage4"):
+        if key in row and not isinstance(row[key], dict):
+            del row[key]
+    if "usage" not in row:
+        row["usage"] = sum_usage([{"usage": row["usage4"]}]) if "usage4" in row else {}
+        if "usage4" not in row:
+            row["usage_unread"] = row.get("usage_unread") or 1
 
 
 def _mark_dismissed(rows_: list[dict]) -> list[dict]:
@@ -1088,6 +1115,7 @@ def takeovers_used_up(run_dir: Path) -> bool:
 
 
 def write_record(run_dir: Path, record: dict) -> None:
+    refuse_newer(record)
     record["role"] = record.get("role") or (record.get("route") or {}).get("role")
     tmp = run_dir / "run.json.tmp"
     tmp.write_text(_dumps(record, indent=2), encoding="utf-8")      # a part too deep to write is a note: the run keeps its final record (#1037)
@@ -1097,6 +1125,7 @@ def write_record(run_dir: Path, record: dict) -> None:
 @contextmanager
 def verdict_lock(p: Paths, run_id: str, *, required=False):
     """Serialize verdict changes. A busy writer must never be bypassed after a timeout."""
+    refuse_newer(look_record(p.runs / run_id / "run.json", SHOW_WAIT)[0])      # what follows (a ledger row, something learned) is not undone
     if not (p.runs / run_id).is_dir():
         # Do not create a run folder for a mistyped ID.
         if required:

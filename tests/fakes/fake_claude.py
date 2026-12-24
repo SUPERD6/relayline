@@ -72,7 +72,8 @@ if stream:
     if "--verbose" not in argv:
         print("Error: When using --print, --output-format=stream-json requires --verbose", file=sys.stderr)
         sys.exit(1)
-    print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "fake"}), flush=True)
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "model": "fake",
+                      "claude_code_version": os.environ.get("FAKE_SAID_VERSION") or os.environ.get("FAKE_CLAUDE_VERSION", "2.1.316")}), flush=True)
     if os.environ.get("FAKE_QUOTA_CLAUDE"):
         print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
             "unifiedWindows": json.loads(os.environ["FAKE_QUOTA_CLAUDE"])}}))

@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, holds, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, grants, holds, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, recordfmt, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..tiermodels import tier_spec_safe
@@ -309,7 +309,7 @@ def _bg_not_delegated(p, a, route: dict, caller: str) -> None:
     if not rid or not (p.runs / rid / "bg.log").exists() or (p.runs / rid / "run.json").exists():
         return
     advice = route.get("advice") or "routing advised against delegating this task"
-    rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "not_delegated",
+    rec = {**recordfmt.stamp(), "run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "not_delegated",
            "to": route.get("to") or "-", "tier": route.get("tier") or "-",
            "mode": (route.get("mode") or {}).get("mode"), "caller": caller,
            "cwd": str(Path(a.cwd or os.getcwd()).resolve()), "label": getattr(a, "label", None) or "",
@@ -333,7 +333,7 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
 
 def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = None, to: str | None = None,
                    next_step: str | None = None, **more) -> None:
-    rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
+    rec = {**recordfmt.stamp(), "run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
            "to": to or getattr(a, "to", None) or "-", "tier": getattr(a, "tier", None) or "-", "mode": None,
            "caller": caller, "route": {"proposal": getattr(a, "proposal", None)},
            "cwd": str(Path(cwd or getattr(a, "cwd", None) or os.getcwd()).resolve()),

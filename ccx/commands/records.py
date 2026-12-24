@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report
+from .. import hooktimeout, leadview, ledger, ledger_repair, recordfmt, recover, report
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -187,6 +187,8 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
         auto = roles.effort_receipt(route)
         if auto:
             res["route"]["role_effort_reason"] = auto
+    if said := recordfmt.note(rec):
+        res["newer_format"] = said
     if rid != asked:
         res["chain"] = f"{asked} -> {rid}"          # the review fix round's result is the final one
     res["recap"] = recap(rec, res)

@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, gitconfig, handdown, holds, ledger, nested, runners
+from . import config, gitconfig, handdown, holds, ledger, nested, recordfmt, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -1247,7 +1247,7 @@ class Jobs:
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
-            "cost_cap": _cap(res), "views": self._views(rec)})
+            "newer_format": recordfmt.note(rec), "cost_cap": _cap(res), "views": self._views(rec)})
 
     def _later_edits(self, rec: dict) -> str:
         """What to say above a diff made now: is the folder still as the job left it?"""

@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from . import learn, ledger, oslock
 from .config import Paths, load_config
 from .ledger import Patience, read_record, record_files, recorded_name, unreadable_lines
+from .recordfmt import newer
 from .logfile import replace
 from .metering import _bad_num, _is_finite_num, _is_num, _no_price, billing_config
 
@@ -92,6 +93,9 @@ def repair(p: Paths, apply: bool = False) -> dict:
             continue
         if not isinstance(rec, dict):       # #1082, and damaged for look_record too
             unread.append(f.parent.name)
+            continue
+        if newer(rec):
+            skipped += 1
             continue
         if not _repairable(rec):    # fields the loop below cannot read (#1102): left alone
             continue

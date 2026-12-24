@@ -31,7 +31,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import available, metering, plan_check, quota, readwatch, recordfmt, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -1098,6 +1098,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     stall_sec = stall_seconds(cfg)
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
+    recordfmt.refuse(prev)
     not_held = None
     if prev:
         # #1216: held from here, before anything is prepared, until this call returns (_with_beat lets go)
@@ -1355,7 +1356,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.route["role_effort_reason"] = effort_receipt(req.route)
     why_rung = rung_why(req, plan, requested, cheap_dispatch, before_budget)   # after role_effort_reason
     record = {
-        "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
+        **recordfmt.stamp(), "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
         **({"asked_by": asked_by} if asked_by else {}), **({"shared_notes": "left out"} if private else {}),
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
@@ -2146,7 +2147,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"stalled": True} if oc.stalled else {}),
             # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
             **({"started_at": oc.started_at, "first_event_at": oc.first_event_at,
-                "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
+                "startup_seconds": oc.startup_seconds, **available.ran_version(p, cli, so)} if oc.started_at else {}),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
             "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,

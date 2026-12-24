@@ -171,6 +171,19 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
     return inv
 
 
+def claude_version(stdout: str) -> str | None:
+    """From its first `init` line (Claude Code 2.1.358: `claude_code_version`)."""
+    for line in stdout.split("\n"):
+        if '"init"' in line:
+            try:
+                ev = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(ev, dict) and ev.get("subtype") == "init":
+                return ev.get("claude_code_version")
+    return None
+
+
 def claude_ended(stdout: str) -> bool:
     """Its `result` came, no turn after it (a background command that ends starts one) and no sub-agent of its own still
     at work. Lines that only report (a task's notice, a rate limit) may follow."""
@@ -349,7 +362,7 @@ ADAPTER = Adapter(
     context_file="CLAUDE.md", start_hook="settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
-    live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
+    live_cost=True, usage_live="session", ended=claude_ended, used_version=claude_version, turns_after_result=True,
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS, model_limit=model_limit,
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,

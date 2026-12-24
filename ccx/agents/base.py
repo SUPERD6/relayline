@@ -69,6 +69,7 @@ class Adapter:
                                       # gives it one (agents.has_model); naming it still tries it
     over_acp: bool = False            # may be named in [acp] agents (ccx/agents/acp.py)
     used_model: Callable | None = None  # (stdout) -> the model it says it ran on, or None (ccx/actual_model.py)
+    used_version: Callable | None = None  # (stdout) -> the version it says it is, or None: then its --version is asked
     account_model: bool = False       # named without a model, it runs on the one the person's account uses
                                       # (agents.own_model): the adapter leaves the model out for ACCOUNT_MODEL
     long_wait: dict | None = None     # what its entry for the MCP job tools needs so that one call may wait 11 minutes

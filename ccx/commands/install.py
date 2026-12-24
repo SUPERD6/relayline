@@ -78,9 +78,14 @@ def cmd_sync(a) -> int:
 
 def _migrate_hub(p) -> list[str]:
     """Bring an older hub up to HUB_FORMAT. Each step is idempotent and only adds/renames ccx's own files."""
-    from ..doctor import HUB_FORMAT
+    from ..doctor import HUB_FORMAT, hub_format_note
     vf = p.state / "version.json"
-    cur = json.loads(vf.read_text(encoding="utf-8")).get("hub_format", 1) if vf.exists() else 1
+    try:
+        cur = json.loads(vf.read_text(encoding="utf-8")).get("hub_format", 1) if vf.exists() else 1
+    except (OSError, ValueError, AttributeError):
+        cur = None
+    if type(cur) is not int or cur > HUB_FORMAT:        # not ccx's own older state: putting the number back would hide it
+        return [hub_format_note(cur)]
     done = []
     if cur < 2:
         # format 2 (v0.2): ccx-owned settings.toml + learned skill state live under <hub>/ccx/
