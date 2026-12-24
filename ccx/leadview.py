@@ -36,6 +36,7 @@ ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "read_guard_unchecked",     # its shell commands, when nothing shows that ccx's check looked at them
              "needs_login",              # an agent that had this job looked logged out: only the person can log in
+             "stay_in_folder",           # its file tools were to keep to the repository, and not all of that held
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look
 
@@ -197,6 +198,8 @@ def receipt_notes(res: dict) -> list[str]:
     if res.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked
         notes.append(not_checked(res["read_guard_unchecked"]))
+    if res.get("stay_in_folder"):
+        notes.append("stay_in_folder is " + res["stay_in_folder"])
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))

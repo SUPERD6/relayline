@@ -34,7 +34,7 @@ from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn
 from . import (folders, handover, jobcost, ledger, livecap, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch,
-               recover, repofiles, snapshots, subagents, walk)
+               recover, repofiles, snapshots, stayin, subagents, walk)
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -47,7 +47,7 @@ from .rungs import split_rung
 from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
-from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, named_write_tools, no_shell,
+from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, deny_write_tools, named_write_tools, no_shell,
                                   repo_settings_state, setting_sources_check, settle_read_guard)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, launch_kw  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
@@ -819,6 +819,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     rungs ccx adds itself that it does not allow are left out of the plan, and req.allowlist_note says which. With no
     list set, nothing below the `allow` lines does anything."""
     childenv.check(cfg)
+    stayin.check(cfg)
     allow = allowlist.predicate(cfg)         # a list that cannot be read stops here, before anything starts
     req.allowlist_note = None
     if req.provider:
@@ -928,6 +929,7 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
     require_installed(cfg, req.provider or req.to)
+    stayin.check(cfg)
     if req.mode == "read" and (unsafe := agents.unsafe_to_read(p, cfg, req.provider or req.to)):
         raise NotReadOnly(f"not started, this work is read-only: {unsafe}")
     if not req.before_start and not req.reviewed_by and allowlist.predicate(cfg) is None:
@@ -2204,20 +2206,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         git_env_on = shell_off = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
-                # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
-                # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
-                # rule is set. One flag with one value (a repeated flag is unverified, #650)
-                named_tools = named_write_tools(perm)
-                add_disallowed(perm, READ_DENIED_TOOLS)
+                deny_write_tools(perm, record)
                 if shell_off := "--bare" in perm:
                     no_shell(perm, run_dir, cwd)
-                record["read_deny_write_tools"] = ("on" if not named_tools else
-                                                   f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
-                if named_tools and record.get("read_deny_write_tools_warned") != named_tools:
-                    record["read_deny_write_tools_warned"] = named_tools
-                    print(f"ccx: warning: read mode refuses {', '.join(named_tools)}, which your tools_read or permissions name; "
-                          "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
-                          "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
                 record["read_deny_write_tools"] = "off: [claude_subagent] read_deny_write_tools = false"
             readmcp.deny(perm, cfg)            # #778 (experimental): the user's own MCP deny rules; none, no change
@@ -2245,6 +2236,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 print(f"ccx: warning: read mode {repo_state}; the task repo's .claude/settings.json hooks and env "
                       "run, and the MCP servers in its .mcp.json start when MCP is on, in this read-only run "
                       "(see docs/threat-model.md)", file=sys.stderr, flush=True)
+        kw.update(stayin.begin(record, cfg, to, cli, perm, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
+                               lambda own: _loads_repo_settings(cfg, cli, req.mode, own) or not setting_sources_check()[0]))
         from .timeouts import deadline_prompt
         sent = prompt
         # #733: decided per attempt, on the CLI that really runs: Claude's own CLI (not through a provider), read mode,
