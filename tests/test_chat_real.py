@@ -88,6 +88,13 @@ class TestFromASentenceToAResult(Writes):
             b.wait_for(there % "accept")
         self.assertEqual((self.work / "b.py").read_text(), "y = 2")
         self.shot(b, "list")
+        click("raw-diff")
+        b.wait_for("!!document.querySelector('#job pre')")
+        with writes("b.py=y = 4"):
+            click("more")
+            b.evaluate("(()=>{const w=document.getElementById('words');w.value='make it 4';w.dispatchEvent(new Event('input'))})()")
+            click("sendform")
+            b.wait_for("!document.querySelector('#job pre') && " + there % "accept")            # that was the round before
         # stopped to say something, and somebody else takes it over with that
         b.evaluate("document.querySelector('[data-f=close]').click()")
         b.evaluate(SAY % "Codex 写，不用审。在 c.py 里加上 z")

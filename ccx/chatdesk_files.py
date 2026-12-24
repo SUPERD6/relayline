@@ -14,7 +14,7 @@ FILE_MAX = 20_000_000        # bytes of one file
 KEPT_MAX = 100_000_000       # bytes that wait here; the oldest go first
 SCAN_MAX = 2_000_000         # bytes of a text that are looked through for a key
 HEAD = {"zh": "附上的文件：", "en": "Attached files:"}
-SAID = {"gone": {"zh": "有个附件已经不在这里了，请再贴一次。", "en": "An attached file is no longer here. Please add it again."},
+SAID = {"gone": {"zh": "附件太多，最早加的已经不在这里了。去掉它，再加一次。", "en": "There were too many files, so the first one is no longer here. Take it out and add it again."},
         "secret": {"zh": "这个文件里好像有密码或密钥，先没收。", "en": "That file looks like it holds a password or a key, so it was not taken."},
         "size": {"zh": "单个文件最多 20 MB，空文件也收不了。", "en": "One file can have 20 MB at most, and must not be empty."},
         "write": {"zh": "附件放不进这个项目，没有开工。", "en": "The files could not be put into the project, so nothing was started."}}
@@ -34,14 +34,15 @@ class Files:
         """Its id. A text that looks like it holds a key is refused until the person says it holds none."""
         if not 0 < len(data) <= FILE_MAX:
             raise Trouble("bad_request", "size")
-        if not sure and b"\0" not in data[:8000]:
-            text = data[:SCAN_MAX].decode("utf-8", "replace")
+        wide = data[:2] in (b"\xff\xfe", b"\xfe\xff")                # UTF-16, as Windows PowerShell writes it
+        if not sure and (wide or b"\0" not in data[:8000]):
+            text = data[:SCAN_MAX].decode("utf-16" if wide else "utf-8", "replace")
             if transcript.redact(text, *transcript.COMMAND_SECRETS) != text:
                 raise Trouble("secret", "secret")
         ident = hashlib.sha256(data).hexdigest()[:12]
         stem, dot, ending = re.sub(r"[^\w.-]+", "-", Path(name.replace("\\", "/")).name).strip("-. ").rpartition(".")
         self.kept.pop(ident, None)
-        self.kept[ident] = f"{ident[:6]}-{(stem or ending)[:60]}" + (f".{ending[:12]}" if stem and dot else ""), data
+        self.kept[ident] = f"{ident}-{(stem or ending)[:60]}" + (f".{ending[:12]}" if stem and dot else ""), data
         while sum(len(d) for _, d in list(self.kept.values())) > KEPT_MAX:
             self.kept.pop(next(iter(self.kept)), None)
         return ident
@@ -62,11 +63,14 @@ class Files:
         try:
             for path, data in places:
                 room = path.parent
-                room.mkdir(parents=True, exist_ok=True)
                 if room.resolve() != room.parents[1].resolve() / ".ccx" / "attached":
                     raise OSError("a link leads out of the project")
-                if not (room / ".gitignore").exists():
-                    (room / ".gitignore").write_bytes(b"*\n")
+                room.mkdir(parents=True, exist_ok=True)
+                try:
+                    with open(room / ".gitignore", "xb") as f:
+                        f.write(b"*\n")
+                except FileExistsError:
+                    pass
                 if path.is_symlink() or not path.exists() or path.read_bytes() != data:
                     part = path.with_name(f".{path.name}.{os.getpid()}")
                     part.write_bytes(data)

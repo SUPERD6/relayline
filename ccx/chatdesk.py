@@ -49,6 +49,10 @@ class Page:
                 return self._plan(asked, ids)
             if name == "start":
                 self.files.put(self.waiting.get(str(asked.get("plan")), []))
+                out = self.api.call(name, asked)
+                if out["ok"]:
+                    self.waiting.pop(asked["plan"], None)
+                return out
             elif ids and name in ("go_on", "answer"):
                 asked = self._more(name, asked, ids)
         except Trouble as exc:
@@ -97,7 +101,7 @@ class Page:
             return out
         if ids:                                  # the same once more, with the files named where they will be in its project
             wish, places = out["data"]["wish"], self.files.places(ids, plan["project"].get("folder"))
-            again = self.api.call("plan", {**{k: v for k, v in rest.items() if k != "picked"}, "project": plan["project"]["id"],
+            again = self.api.call("plan", {**{k: v for k, v in rest.items() if k != "picked" or v == "as_typed"}, "project": plan["project"]["id"],
                                            "wish": {**wish, "task": self.files.named(wish["task"], places, _lang(asked)), "mode": plan["mode"]}})
             if not (plan := again.get("data", {}).get("plan")):
                 return {**again, "data": {**again["data"], "wish": wish}} if again.get("data") else again

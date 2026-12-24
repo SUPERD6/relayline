@@ -136,11 +136,13 @@
     const s = data.spend;
     return [h("ul", here().map(a => {
       const known = (a.quota || []).filter(q => q.left_pct != null && !q.old), all = known.filter(q => !q.models), left = all.length ? Math.round(Math.min(...all.map(q => q.left_pct))) : null;
+      const soon = left ? all.map(gone).filter(Boolean) : [];
       const cls = left === 0 ? "out" : left <= 20 && left != null ? "low" : "", bar = h("i");
       bar.style.width = (left || 0) + "%";
       return h("li", h("div.name", h("span", name(a.agent)), h("span", {class: cls}, left == null ? t("left_unsure") : left ? t("left", {n: left}) : t("out"))), h("div.meter", {class: cls, "aria-hidden": "true"}, bar),
         a.doing?.length ? a.doing.map(b => h("p", t(b.part === "reviews" ? "reviewing_x" : "doing_x", {t: b.title}))) : h("p", a.usable === "yes" ? t("idle") : [a.why, a.fix].filter(Boolean).join(" ") || t(left === 0 ? "wait_reset" : a.usable === "no" ? "not_usable" : "unsure")), a.usable !== "yes" && a.back_at && h("p", t("back_at", {at: when(a.back_at)})), a.handed_to && h("p", t("handed", {who: name(a.handed_to.to.agent)})),
-        open.quota && h("dl", known.map(q => [h("dt", t(has("win_" + q.minutes) ? "win_" + q.minutes : "win_other", {n: q.minutes}), q.models && ` (${q.models})`), h("dd", t("win_line", {n: Math.round(q.left_pct), at: q.resets_at ? when(q.resets_at) : t("unsure")}), gone(q) && t("win_gone", {at: when(gone(q))}))])));
+        soon.length > 0 && h("p", t("gone_at", {at: when(Math.min(...soon))})),
+        open.quota && h("dl", known.map(q => [h("dt", t(has("win_" + q.minutes) ? "win_" + q.minutes : "win_other", {n: q.minutes}), q.models && ` (${q.models})`), h("dd", t("win_line", {n: Math.round(q.left_pct), at: q.resets_at ? when(q.resets_at) : t("unsure")}))])));
     })), h("div.under", h("span.small", s?.spent?.usd == null ? t("today_unsure") : t("today", {n: usd(s.spent.usd)}), s?.spent?.unpriced > 0 && " " + t("unpriced", {n: s.spent.unpriced})),
       h("button.quiet.more.small", {"data-f": "quota", "aria-expanded": String(open.quota), onclick: () => { open.quota = !open.quota; draw(); }}, t(open.quota ? "less_quota" : "more_quota")))];
   }
@@ -196,7 +198,6 @@
     } catch (e) {
       if (mine !== seq) return;
       if (e.code === "secret") { answer = {secret: true}; sent = now; } else oops(e);
-      if (e.code === "not_found" && now.attached) bags.box = [];
     }
     idle();
   }
@@ -212,18 +213,22 @@
     const mine = seq;
     let p = answer;
     if (waiting("box")) return;
+    if (attached("box").attached?.join() !== sent.attached?.join()) return again();       // not what was planned with
+    const used = [...bag("box")];
     busy = true; draw();
     try {
       if (first && !p.wish.tell_first) {
         const same = x => JSON.stringify([x.plan?.by, x.project]);
-        const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, ...attached("box"), ...flag(sent.text)});
+        const next = await call("plan", {text: sent.text, project: p.project, wish: {...p.wish, tell_first: true}, attached: sent.attached, ...flag(sent.text)});
         if (mine !== seq) return;
         answer = next;
         if (same(next) !== same(p)) return idle();        // not what was shown: show it first
         p = next;
       }
       const {done} = await write("start", {plan: p.plan.id});
-      if (mine === seq) { reset(); $("say").value = ""; bags.box = []; draw(); }
+      bags.box = bag("box").filter(f => !used.includes(f));
+      if (mine === seq) { reset(); $("say").value = ""; }
+      draw();
       await took(done);
     } catch (e) {
       if (mine !== seq) return toast(t("e_start", {why: why(e)}));             // the text has changed since: it is still said
@@ -345,17 +350,18 @@
     try {
       const out = await write(name, body);
       ok = true;
-      if (name === "stop") { const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
+      if (name === "stop") { ok = !out.failed.length; const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
     } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } oops(e); await load(); }
     acting = false; idle();
     return ok;
   }
   /* What is being written stays in a part of its own that nothing redraws, and is kept when the form is closed. */
   const formKey = f => f.job + " " + f.kind;
-  function openForm(j, kind) { form = {job: j.job.id, kind, need: j.job.need, seen: j.job.rev, by: j.job.by?.agent, half: j.job.state === "stopped"}; draw(); $("words").focus(); }
+  function openForm(j, kind, quiet) { form = {job: j.job.id, kind, need: j.job.need, seen: j.job.rev, by: j.job.by?.agent, half: j.job.state === "stopped"}; draw(); if (!quiet) $("words").focus(); }
   async function sendForm(sure) {
     const f = form, box = $("words"), say = box.value;
-    if (!say.trim() && !f.to && !f.half || say.length > TEXT_MAX) { if (say.trim()) toast(t("e_too_long")); return box.focus(); }
+    const bare = !say.trim() && (bag(formKey(f)).length > 0 || !f.to && !f.half);            // to go on as before needs no words
+    if (bare || say.length > TEXT_MAX) { toast(t(bare ? "e_empty" : "e_too_long")); return box.focus(); }
     if (waiting(formKey(f))) return;
     try {
       const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
@@ -366,11 +372,12 @@
     } catch { f.secret = true; draw(); $("words").focus(); }
   }
   function formView() {
+    delete drawn.formFiles;
     const f = form, box = h("textarea", {id: "words", "data-f": "words", oninput: () => { drafts[formKey(f)] = box.value; }});
     box.value = drafts[formKey(f)] || "";
     const next = f.kind === "go_on" && h("label.next", t("next_who"), " ", h("select", {id: "next", "data-f": "next", onchange: e => { f.to = e.target.value; }}, h("option", {value: ""}, t("next_same", {who: name(f.by)})),
       here().filter(a => a.agent !== f.by).map(a => h("option", {value: a.agent, selected: a.agent === f.to}, name(a.agent)))));
-    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, filesView(formKey(f)), next, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
+    return h("div", h("label", {for: "words"}, h("h3", t(f.kind === "answer" ? "answer_own" : "more_label"))), box, h("div", {id: "formFiles"}), next, f.secret && h("p.note", t("e_secret"), " ", h("button.link", {"data-f": "notsecret", onclick: () => sendForm(true)}, t("not_secret"))),
       h("div.acts", h("button.primary", {"data-f": "sendform", "data-busy": "", onclick: () => sendForm()}, t(f.kind === "answer" ? "answer_send" : "more_send")), h("button.quiet", {"data-f": "clip", onclick: () => pickFiles(formKey(f))}, t("attach")), h("button.quiet", {"data-f": "closeform", onclick: () => { form = null; draw(); $("job").focus({preventScroll: true}); }}, t("cancel"))));
   }
   function way(j) {
@@ -411,15 +418,15 @@
   /* A long text of the job as it is, a part at a time; which there are the interface says when asked. */
   let raw = null;
   async function read(what, from) {
-    const id = jobId, before = from ? raw.text : "";
-    raw = {id, what, text: before}; draw();
+    const id = jobId, rev = job.job.rev, before = from ? raw.text : "";
+    raw = {id, rev, what, text: before}; draw();
     let got;
     try { got = await call("text", {id, what, ...(from && {from})}); } catch (e) { got = {text: before, none: why(e)}; }
     if (raw?.id !== id || raw.what !== what || raw.text !== before) return;
-    raw = {id, what, text: before + (got.none ? "" : got.text), next: got.next, none: got.none || (before + got.text ? null : t("raw_none"))}; draw();
+    raw = {id, rev, what, text: before + (got.none ? "" : got.text), next: got.next, none: got.none || (before + got.text ? null : t("raw_none"))}; draw();
   }
   function rawView() {
-    const mine = raw?.id === jobId ? raw : null, line = l => /^[+-](?![+-]{2} )/.test(l) ? h(l[0] === "+" ? "span.plus" : "span.minus", l + "\n") : l + "\n";
+    const mine = raw?.id === jobId && raw.rev === job.job.rev ? raw : null, line = l => /^[+-](?![+-]{2} )/.test(l) ? h(l[0] === "+" ? "span.plus" : "span.minus", l + "\n") : l + "\n";
     return [h("div.chips", ["diff", "answer", "check", "review"].map(w => h("button", {"data-f": "raw-" + w, "aria-pressed": String(mine?.what === w), onclick: () => read(w)}, t("raw_" + w)))),
       mine?.text && h("pre", {tabindex: "0"}, mine.what === "diff" ? mine.text.split("\n").map(line) : mine.text), mine?.none && h("p.small", mine.none),
       mine?.next && h("button.quiet", {"data-f": "raw-more", onclick: () => read(mine.what, mine.next)}, t("raw_more"))];
@@ -438,7 +445,7 @@
     root.lang = zh() ? "zh-CN" : "en"; document.title = t("title");
     $("lang").textContent = t("lang"); $("lang").title = t("lang_title"); $("theme").textContent = t(dark() ? "theme_light" : "theme_dark");
     if (!data) return;
-    if (halted && halted === job?.job.id && !form && job.job.can.includes("go_on")) { halted = null; return openForm(job, "go_on"); }
+    if (halted && halted === job?.job.id && !form && job.job.can.includes("go_on")) { halted = null; return openForm(job, "go_on", document.activeElement === $("say")); }
     if (halted !== jobId) halted = null;
     $("demo").textContent = t("demo"); $("demo").hidden = !data.made_up;
     $("hello").textContent = t("hello"); $("hello").hidden = data.jobs.length > 0; $("sayLabel").textContent = t("say_label"); $("say").placeholder = t("say_hint"); $("inWord").textContent = t("in"); $("clip").textContent = t("attach");
@@ -455,8 +462,9 @@
     put("jobs", [data.jobs, data.needs, data.unread, jobId, minute], list);
     $("main").classList.toggle("open", !!job); $("job").hidden = !job;
     put("jobTop", [job, data.needs, form && formKey(form), confirm, minute, innerWidth <= 1000], () => job ? jobTop() : []);
-    put("jobForm", form && [formKey(form), !!form.secret, fileSign(formKey(form))], () => form ? formView() : []);
-    put("jobFoot", job && [job.job.spent, job.job.lane, job.job.state, job.sessions, job.steps, raw], () => job ? jobFoot() : []);
+    put("jobForm", form && [formKey(form), !!form.secret], () => form ? formView() : []);
+    if (form) put("formFiles", fileSign(formKey(form)), () => [filesView(formKey(form))]);
+    put("jobFoot", job && [job.job.spent, job.job.lane, job.job.state, job.job.rev, job.sessions, job.steps, raw], () => job ? jobFoot() : []);
     for (const n of document.querySelectorAll("[data-busy]")) n.setAttribute("aria-disabled", String(busy));
   }
   function offline(e) { $("offline").hidden = !e; if (e) $("offline").textContent = t(e.code === "ended" ? "ended" : "offline"); }

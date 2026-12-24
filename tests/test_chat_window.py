@@ -1,7 +1,9 @@
 """The chat page as a window of its own and the icon that opens it (ccx/chatdesk_window.py). No real browser is opened."""
 import os
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -34,8 +36,24 @@ def test_the_icon_runs_this_copy_of_ccx_without_a_terminal(tmp_path):
     made = chatdesk_window.make_icon(folder)
     assert made == chatdesk_window.make_icon(folder) and [p.name for p in folder.iterdir()] == ["relayline.lnk"]
     inside = made.read_bytes()
-    for part in ("ui --chat --window", "chat.ico", "python"):
+    for part in ("ui --chat --window", "chat.ico", "pythonw.exe"):
         assert part.encode("utf-16-le") in inside or part.encode() in inside, part
+
+
+def test_opened_from_the_icon_there_is_nowhere_to_print(tmp_path):
+    hub = tmp_path / "hub"
+    p = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdout = sys.stderr = None; from ccx import cli; cli.main(['ui', '--chat', '--no-open'])"],
+                         cwd=Path(chatdesk_window.__file__).parents[1], env={**os.environ, "CCX_HUB": str(hub)})
+    log = hub / "ccx" / "ui-window.log"
+    try:
+        for _ in range(400):
+            if p.poll() is not None or log.exists() and "http://127.0.0.1:" in log.read_text(encoding="utf-8"):
+                break
+            time.sleep(.05)
+        assert p.poll() is None and "http://127.0.0.1:" in log.read_text(encoding="utf-8")
+    finally:
+        p.kill()
+        p.wait()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="there it is made")

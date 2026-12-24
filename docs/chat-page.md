@@ -29,10 +29,11 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
   Click a name to change it. **Start** takes only the plan that was shown, once.
 - **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each. When the job starts they are put into `.ccx/attached/` of its
   project, which Git does not see, and the task names them there, so an AI that takes over finds them too. Nothing deletes them: that is
-  up to you. A text file that looks like it holds a key is not taken until you say it holds none; pictures are not looked through.
+  up to you. A text file that looks like it holds a key is not taken until you say it holds none. Pictures, PDF and Office files are not looked
+  through, nor is a text after its first 2 MB.
   Whether each real AI can open them there has not been tried.
 - **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
-  of its quota (one click away: when it would be used up at this pace), and what today cost.
+  of its quota, when that would be used up at this pace, and what today cost.
 - **When it is done:** first how sure it is, then what the AI says it did, which files changed, what the reviewer found, and how it was checked. The changed lines, its answer, the check and the review are one click away as they are.
   *Checked* means more than its own word: another company's AI reviewed it, or ccx's own check touched the changed lines.
   *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo

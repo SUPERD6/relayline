@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -14,6 +15,7 @@ from ccx.api import Api, Caller
 from ccx.chatdesk_files import Files, Trouble
 from test_api_writes import Writes, writes
 from test_chat_page import KEY, served  # noqa: F401 - a fixture
+from test_ui_runs import HeadlessBrowser
 
 PNG = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR made up"
 
@@ -32,6 +34,9 @@ def test_a_text_with_a_key_is_taken_only_after_a_yes_and_a_picture_is_not_read()
         files.take("notes.txt", f"token {KEY}".encode())
     assert no.value.code == "secret" and not files.kept
     assert files.take("notes.txt", f"token {KEY}".encode(), sure=True) and files.take("a.png", PNG)
+    for wide in ("utf-16", "utf-16-be"):                                  # as Windows PowerShell writes a file
+        with pytest.raises(Trouble):
+            files.take("env.txt", ("\ufeff" if wide == "utf-16-be" else "").encode(wide) + f"token {KEY}".encode(wide))
     for data in (b"", b"x" * (chatdesk_files.FILE_MAX + 1)):
         with pytest.raises(Trouble):
             files.take("a", data)
@@ -46,6 +51,12 @@ def test_the_oldest_go_first_when_too_much_waits(monkeypatch):
         files.places([first], None)
 
 
+def test_two_of_the_same_name_are_both_there(tmp_path):
+    files = Files()
+    files.put(files.places([files.take("image.png", PNG), files.take("image.png", PNG + b"2")], str(tmp_path)))
+    assert {p.read_bytes() for p in (tmp_path / ".ccx" / "attached").glob("*.png")} == {PNG, PNG + b"2"}
+
+
 def test_a_link_out_of_the_project_is_not_followed(tmp_path):
     files, out = Files(), tmp_path / "out"
     out.mkdir()
@@ -56,7 +67,7 @@ def test_a_link_out_of_the_project_is_not_followed(tmp_path):
         pytest.skip("no links here")
     with pytest.raises(Trouble):
         files.put(files.places([files.take("a", b"x")], str(tmp_path / "p")))
-    assert not [p for p in out.rglob("*") if p.is_file()]
+    assert not list(out.iterdir())
 
 
 def test_the_made_up_page_shows_it_and_writes_nothing(tmp_path, monkeypatch):
@@ -86,6 +97,52 @@ def test_only_the_page_itself_can_hand_one_in(served, monkeypatch):  # noqa: F81
     assert send(served, KEY.encode(), "name=k&not_secret=1")[1]["ok"]
     monkeypatch.setattr(chatdesk_files, "FILE_MAX", 3)
     assert send(served, PNG)[0] == 413 and send(served, b"")[0] == 413
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_a_plan_made_with_other_files_does_not_start(served, tmp_path):  # noqa: F811
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
+        b.evaluate("""window.real=fetch;window.sent=[];window.down=false;window.fetch=(u,o)=>{if(u.startsWith('/api/v1/')&&/plan|start/.test(u)){sent.push([u.slice(8),JSON.parse(o.body).attached?.length||0]);if(down)return Promise.reject(new Error('down'))}return real(u,o)};
+            window.give=n=>{const d=new DataTransfer();d.items.add(new File(['text '+n],n));document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))};
+            document.getElementById('say').value='fix the button';give('a.txt');give('b.txt')""")
+        b.wait_for("document.querySelectorAll('#files li').length===2 && !document.querySelector('#files .wait')")
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        free = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+        b.wait_for("!!document.querySelector('[data-f=start]') && " + free)
+        b.evaluate("down=true;document.querySelector('#files [data-f=drop0]').click()")               # planned again, and no answer comes
+        b.wait_for("sent.length===2 && " + free)
+        b.evaluate("document.querySelector('[data-f=start]').click()")
+        b.wait_for("sent.length===3 && " + free)
+        b.evaluate("down=false;document.querySelector('[data-f=start]').click()")
+        b.wait_for("sent.length===4 && " + free)
+        assert b.evaluate("sent") == [["plan", 2], ["plan", 1], ["plan", 1], ["plan", 1]]
+        b.evaluate("document.querySelector('[data-f=start]').click();give('late.txt')")                # not part of what starts: it stays in the box
+        b.wait_for("!document.getElementById('job').hidden && sent.length===5 && document.querySelectorAll('#files li').length===1")
+        assert "late.txt" in b.evaluate("document.getElementById('files').innerText")
+    finally:
+        b.close()
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_when_a_quota_is_used_up_is_said_only_when_it_will_be(served, tmp_path):  # noqa: F811
+    real, now = served.api.call, time.time()
+
+    def call(name, asked):                                                   # half of five hours has passed
+        out = real(name, asked)
+        for a, left in zip(out.get("data", {}).get("agents", []), (20, 80, 0)):
+            a["quota"] = [{"minutes": 300, "left_pct": left, "resets_at": now + 9000, "old": False}]
+        return out
+    served.api.call = call
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("document.querySelectorAll('#agents li').length===3")
+        assert b.evaluate("[...document.querySelectorAll('#agents li')].map(x=>/At this pace|照这个速度/.test(x.innerText))") == [True, False, False]
+    finally:
+        b.close()
 
 
 class TestTheAIs(Writes):
@@ -126,3 +183,10 @@ class TestTheAIs(Writes):
         self.assertTrue(str(place) in said and str(next(folder.glob("*-note.txt"))) in said, said)
         seen = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.work, capture_output=True, text=True, check=True).stdout
         self.assertNotIn("attached", seen)
+
+    def test_a_model_kept_as_typed_is_asked_about_once(self):
+        ident = self.give("a.png", PNG)
+        ask = dict(text="add x to a.py", project=self.go("look")["projects"][0]["id"], attached=[ident], wish={"to": {"agent": "codex", "model": "of-tomorrow"}})
+        first = self.go("plan", **ask)
+        self.assertIn("as_typed", [o["key"] for o in first["ask"]["options"]])
+        self.assertEqual(self.go("plan", **{**ask, "wish": first["wish"], "picked": "as_typed"})["plan"]["by"]["model"], "of-tomorrow")
