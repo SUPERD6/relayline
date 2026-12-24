@@ -126,7 +126,6 @@ you send:
 | `lane` | `word:lane`, may be missing | Jobs of this lane only |
 | `before` | `text`, may be missing | The `more` of the last answer |
 | `limit` | `number`, may be missing | Jobs at most: 30 when missing, 200 is the most |
-| `fresh` | `flag`, may be missing | Have the tools' own commands say their quota again |
 
 you get:
 
@@ -495,7 +494,6 @@ One quota window of one AI.
 | `models` | `text`, may be missing | Only for this group of models |
 | `left_pct` | `number`, may be missing | 0 to 100; missing: not known, also when it has started again since it was read |
 | `resets_at` | `time`, may be missing | When it starts again |
-| `read_at` | `time` | When this was read |
 | `old` | `flag` | Too old to go by |
 
 ### `agent`
@@ -508,14 +506,12 @@ One AI on that computer.
 | `installed` | `flag` | Installed |
 | `version` | `text`, may be missing | Its version |
 | `signed_in` | `word:yes_no` | `yes` only when it answered itself or a job of it worked since; a login file alone is `unknown` |
-| `checked_at` | `time`, may be missing | When `signed_in` was last seen to be so. A job that ends signed out or out of quota counts at once |
 | `usable` | `word:yes_no` | Can it take work now |
 | `last` | `flag` | Used only when nobody else can: little quota left, or running out too fast |
 | `why` | `text` | Why, in one sentence |
 | `fix` | `text`, may be missing | What you can do about it |
 | `back_at` | `time`, may be missing | When it can work again |
 | `quota` | `list:quota` | Empty: nothing is known, not nothing left |
-| `no_new_work_below` | `number`, may be missing | Percent left under which new work goes elsewhere |
 | `models` | `list:text` | Models ccx would use |
 | `doing` | `list:at_work` | What it is at now, reviews too |
 | `handed_to` | `handover`, may be missing | While it cannot work: the last job that went to another AI |
@@ -636,10 +632,8 @@ What would happen, before anything does.
 | `reviewer` | `worker`, may be missing | Who reviews; missing: nobody, `why_review` says why |
 | `why_review` | `word:why_review` | Why this one, or why nobody |
 | `cost` | `money` | Expected cost |
-| `cost_from` | `word:cost_from` | What the estimate rests on |
 | `can_undo` | `word:yes_no` | Can it be taken back afterwards |
 | `notes` | `list:word:note` | What you should know first |
-| `others` | `list:worker` | Who else could do it now |
 | `until` | `time` | Not valid after this |
 
 ### `spending`
@@ -650,17 +644,6 @@ What today has cost, for all projects on that computer.
 |---|---|---|
 | `day` | `text` | YYYY-MM-DD, on that computer's clock |
 | `spent` | `money` | Everything ccx started today |
-| `job_cap` | `usd`, may be missing | For one job |
-| `by_agent` | `list:share` | By AI |
-
-### `share`
-
-What one AI cost.
-
-| Field | Type | Meaning |
-|---|---|---|
-| `agent` | `text` | Which |
-| `spent` | `money` | How much |
 
 ### `counts`
 
@@ -986,16 +969,6 @@ Which long text. Words may be added.
 | `answer` | the AI's full answer |
 | `check` | what the check printed |
 | `review` | the full review |
-
-### `word:cost_from`
-
-What an estimate rests on. Words may be added.
-
-| Word | Meaning |
-|---|---|
-| `records` | this computer's own records |
-| `defaults` | built-in numbers |
-| `unknown` | there is none |
 
 ### `word:list`
 

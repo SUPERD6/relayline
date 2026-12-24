@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import os
+import math
 import re
 import sqlite3
 import threading
@@ -21,6 +21,7 @@ from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadabl
 from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
+from .metering import cost_unknown
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -237,12 +238,12 @@ class Reads:
                 out[root] = q
         return out
 
-    def _now(self, lang, *, fresh: bool = False, since: str | None = None) -> dict:
+    def _now(self, lang, *, since: str | None = None) -> dict:
         """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)} and `news`, what changed after
         `since`."""
         self.unread, began = set(), time.monotonic()
         good, bad = self._facts(lang)
-        ais = self._try("agents", lambda: self._agents(good, lang, fresh), [])
+        ais = self._try("agents", lambda: self._agents(good, lang), [])
         needs = self._try("needs", lambda: self._needs(good, ais, lang), [])
         of = {n["job"]: n["id"] for n in needs if n.get("job")}
         rows = {}
@@ -253,7 +254,7 @@ class Reads:
                 rows[jid] = f.job.project, unreadable(f.job, lang, self.p)
         rows.update({jid: (None, unreadable(job, lang, self.p)) for jid, job in bad.items()})
         everything = {"facts": good, "rows": rows, "agents": ais, "needs": needs,
-                      "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}, "by_agent": []}),
+                      "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}}),
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
         parts = {part: (None, [part in self.unread, value if part == "spend" else [{k: v for k, v in x.items() if k not in said} for x in value]])
@@ -295,15 +296,15 @@ class Reads:
                              "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0)})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
 
-    def _agents(self, good, lang, fresh: bool) -> list[dict]:
+    def _agents(self, good, lang) -> list[dict]:
         cfg = self.cfg()
         known, now, ended = self.shared.agents, time.monotonic(), len(self.booked)
         # a job that just ended may have found an AI signed out or out of quota
-        if fresh or lang not in known["rows"] or known["ended"] != ended or now - known["at"] >= 30:
-            def look(lang, fresh=False):                   # fresh: asks their own commands, never a model
+        if lang not in known["rows"] or known["ended"] != ended or now - known["at"] >= 30:
+            def look(lang):                                # no model is asked
                 said = {**cfg, "ui": {**(cfg.get("ui") or {}), "lang": lang}} if lang else cfg
-                return available.survey(self.p, said, ask=fresh, refresh=fresh, probe=False)["agents"]
-            first = look(lang, fresh)
+                return available.survey(self.p, said, ask=False, refresh=False, probe=False)["agents"]
+            first = look(lang)
             known = self.shared.agents = {"at": now, "ended": ended, "rows": {**{x: look(x) for x in known["rows"] if x != lang}, lang: first}}
         rows = known["rows"][lang]
         best = [r["agent"] for group in available.by_preference([r for r in rows if r["agent"] in agents.NAMES], cfg) for r in group]
@@ -316,65 +317,57 @@ class Reads:
                         doing.setdefault(who["agent"], []).append({"job": f.job.id, "title": f.title(), "part": part})
             if move := f.moved():
                 moves[move["from"]["agent"]] = {"job": f.job.id, **move}
-        now, limit = time.time(), float((cfg.get("quota") or {}).get("avoid_above", 0.8))
+        now = time.time()
         out = []
         for r in rows:
             quota = [kept({"minutes": MINUTES.get(q["window"]), "models": q.get("group"),
                            "left_pct": round(100 * (1 - q["used"])) if q["used"] is not None and (q["resets_at"] or now) >= now else None,
-                           "resets_at": when(q["resets_at"]), "read_at": when(q["at"]), "old": bool(q.get("old"))}) for q in r["quota"]]
+                           "resets_at": when(q["resets_at"]), "old": bool(q.get("old"))}) for q in r["quota"]]
             fix = r.get("set_model") and r["usable"] == "no" and say("api_fix_model", self.p, lang=lang, file=r["set_model"]["file"])
             back = [q["resets_at"] for q in quota if q.get("left_pct") == 0 and q.get("resets_at")]
             out.append(kept({
-                "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]), "checked_at": when(r["login"]["at"]),
+                "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]),
                 "usable": r["usable"], "last": bool(r.get("tight")), "why": clean(r["why"]), "fix": fix or None,
                 "back_at": max(back) if back and r["usable"] == "no" else None, "quota": quota, "models": [str(m) for m in r["models"]["list"]],
-                "no_new_work_below": round(100 * (1 - limit)) if r["installed"]["ok"] else None,
                 "doing": doing.get(r["agent"], []), "handed_to": moves.get(r["agent"]) if r["usable"] == "no" else None}))
         return out
 
     def _spend(self, good) -> dict:
         """Since midnight on this computer: what is booked, and what running jobs have used so far."""
         day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        usd, unknown, priced = {}, {}, set()
+        usd, unpriced = None, 0
         for r in self.booked:
             if not r.get("type") and not when(r.get("ts")):        # it may be of today
                 self.unread.add("spend")
-                unknown["?"] = unknown.get("?", 0) + 1
+                unpriced += 1
             if r.get("type") or (when(r.get("ts")) or 0) < day.timestamp():
                 continue
-            by, n = r.get("ae_by_agent") or {}, r.get("ae_unknown") or 0
-            if not isinstance(by, dict) or type(n) is not int:         # a damaged line: something was spent
+            by, n = r.get("ae_by_agent"), r.get("ae_unknown") or 0
+            if not isinstance(by, dict) or type(n) is not int or n < 0:         # a damaged line: something was spent
                 self.unread.add("spend")
                 by, n = {}, 1
-            for name, x in by.items():
+            for x in by.values():
                 if ledger._is_finite_num(x) and x >= 0:
-                    usd[name] = usd.get(name, 0) + x
-                    priced.add(name)
+                    usd = (usd or 0) + x
                 else:
                     self.unread.add("spend")
-                    unknown[name] = unknown.get(name, 0) + 1
-            if n:
-                who = str(r.get("to") or "?") if len(by) < 2 else "?"
-                unknown[who] = unknown.get(who, 0) + n
+                    unpriced += 1
+            unpriced += n
         for f in good.values():
             for rec in f.job.runs:
-                if rec.get("state") == "running" and (when(rec.get("ts")) or 0) >= day.timestamp():
+                if rec.get("state") == "running" and (when(rec.get("ts")) or day.timestamp()) >= day.timestamp():
                     for a in ledger.attempts_of(rec):
-                        who = str(a.get("agent") or "?")
-                        if ledger._is_finite_num(a.get("ae_usd")):
-                            usd[who] = usd.get(who, 0) + a["ae_usd"]
-                            priced.add(who)
-                    who = (f.by() or {}).get("agent", "?")
-                    unknown[who] = unknown.get(who, 0) + 1
-
-        def money(names) -> dict:
-            some, n = [x for x in names if x in priced], sum(unknown.get(x, 0) for x in names)
-            return {**({"usd": round(sum(usd[x] for x in some), 4)} if some or not n else {}), **({"unpriced": n} if n else {})}
-        names = sorted({*usd, *unknown}, key=lambda x: (-usd.get(x, 0), x))
-        cap = (self.cfg().get("run") or {}).get("max_usd")
-        return kept({"day": day.strftime("%Y-%m-%d"), "spent": money(names),
-                     "job_cap": cap if ledger._is_finite_num(cap) and cap > 0 else None,
-                     "by_agent": [{"agent": x, "spent": money([x])} for x in names]})
+                        x = a.get("ae_usd")
+                        if ledger._is_finite_num(x) and x >= 0 and not cost_unknown(a):
+                            usd = (usd or 0) + x
+                        elif x is not None or cost_unknown(a):
+                            unpriced += 1
+                    unpriced += 1                          # the step it is at
+        if usd is not None and not math.isfinite(usd):
+            self.unread.add("spend")
+            usd, unpriced = None, unpriced + 1
+        return {"day": day.strftime("%Y-%m-%d"), "spent": kept({"usd": round(usd or 0, 4) if usd is not None or not unpriced else None,
+                                                                "unpriced": unpriced or None})}
 
     def _needs(self, good, ais, lang) -> list[dict]:
         """What waits for the person, oldest first. Its id is made from what it is about, so it stays the same."""
@@ -445,7 +438,7 @@ class Reads:
         if not 1 <= limit <= MOST or limit != int(limit):
             raise Refused("bad_request", f"limit: 1 to {MOST}")
         scope = caller.scope(a.get("project"), lang)
-        everything = self._now(lang, fresh=bool(a.get("fresh")))
+        everything = self._now(lang)
         if a.get("project"):
             self._known(everything, scope, lang)
         lost = scope and any(pid is None for pid, _ in everything["rows"].values())        # a record nobody can tell the project of

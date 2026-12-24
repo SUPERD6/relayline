@@ -21,6 +21,7 @@ base = [
     "apispec",
     "cmdline",
     "config",
+    "diskroom",
     "fence",
     "gitpaths",
     "gitstate",

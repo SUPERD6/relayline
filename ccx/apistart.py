@@ -265,8 +265,7 @@ class Plans:
             "id": "plan-" + uuid.uuid4().hex[:10], "project": project,
             "title": line(next((x for x in wish["task"].splitlines() if x.strip()), ""), 80), "mode": mode, "by": by, "why": why,
             "why_say": line(reasons_text(out.get("rung_why") or {}), 400) if said_in != "zh" else None, "reviewer": reviewer, "why_review": why_review,
-            "cost": cost, "cost_from": "unknown" if not cost else "records" if (out.get("route") or {}).get("p") is not None else "defaults",
-            "can_undo": undo, "notes": notes, "others": [{"agent": x} for x in free if x != by["agent"]], "until": round(now + VALID)})
+            "cost": cost, "can_undo": undo, "notes": notes, "until": round(now + VALID)})
         with closing(self._db()) as db:
             db.execute("DELETE FROM plans WHERE at<?", (now - KEPT,))
             db.execute("INSERT INTO plans VALUES (?,?,?,?,?,?)", (plan["id"], now, place(caller), str(root), json.dumps(a), json.dumps(

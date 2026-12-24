@@ -75,17 +75,9 @@
     "cost": {
      "usd": 0.77
     },
-    "cost_from": "records",
     "can_undo": "yes",
     "notes": [
      "quota_low"
-    ],
-    "others": [
-     {
-      "agent": "claude",
-      "model": "sonnet",
-      "effort": "medium"
-     }
     ],
     "until": 1798092900
    }

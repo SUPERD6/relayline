@@ -70,7 +70,7 @@ class TestPlan(Calls):
         self.assertEqual((plan["by"]["agent"], plan["reviewer"]["agent"], plan["why"], plan["why_review"], plan["mode"], plan["project"]["id"]),
                          ("codex", "claude", "named", "named", "write", self.pid))
         self.assertEqual(plan["title"], "修一下翻页少一条的毛病")
-        self.assertEqual((plan["cost"], plan["cost_from"], plan["can_undo"]), ({}, "unknown", "yes"))
+        self.assertEqual((plan["cost"], plan["can_undo"]), ({}, "yes"))
         self.assertGreater(plan["until"], time.time() + 600)
         self.assertEqual(self.runs(), [])
 
@@ -78,7 +78,6 @@ class TestPlan(Calls):
         plan = self.ask("plan", wish={"task": "fix the pager in list.py"})["plan"]
         self.assertEqual(plan["why_review"], "if_big")
         self.assertNotEqual(plan["reviewer"]["agent"], plan["by"]["agent"])
-        self.assertTrue(plan["others"])
         read = self.ask("plan", wish={"task": "what does list.py do?"})["plan"]
         self.assertEqual((read["mode"], read["why"], read["why_review"], "reviewer" in read), ("read", "read", "read", False))
 
@@ -87,7 +86,7 @@ class TestPlan(Calls):
         for who in (first["by"]["agent"], first["reviewer"]["agent"]):
             with self.subTest(who):
                 plan = self.ask("plan", wish={"task": "fix the pager in list.py", "not_these": [who]})["plan"]
-                self.assertNotIn(who, (plan["by"]["agent"], plan.get("reviewer", {}).get("agent"), *(x["agent"] for x in plan["others"])))
+                self.assertNotIn(who, (plan["by"]["agent"], plan.get("reviewer", {}).get("agent")))
 
     def test_no_review_and_pace(self):
         plan = self.ask("plan", wish={"task": "fix the pager in list.py", "no_review": True, "pace": "best"})["plan"]

@@ -134,7 +134,7 @@ class TestReads(AdapterEnv):
         before = len(self.calls())
         self.ask("look")
         with mock.patch.object(available.quotaprobe, "refresh", side_effect=AssertionError("asks a model")):
-            self.ask("look", fresh=True)
+            self.ask("look", api=Api(self.p))
         self.assertFalse([c for c in self.calls()[before:] if c.get("prompt")])
 
     # ---- how sure ----
@@ -382,6 +382,9 @@ class TestReads(AdapterEnv):
                 (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": NaN}}\n' % now, "spend"),
                 (journal, '{"broken": \n', "needs"), (journal, None, "needs"),
                 (self.p.ledger, '{"ae_by_agent": {"codex": 5}}\n', "spend"), (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": -5}}\n' % now, "spend"),
+                (self.p.ledger, '{"ts": %f, "run_id": "x"}\n' % now, "spend"), (self.p.ledger, '{"ts": %f, "ae_by_agent": []}\n' % now, "spend"),
+                (self.p.ledger, '{"ts": %f, "ae_by_agent": {}, "ae_unknown": -1}\n' % now, "spend"),
+                (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": 1e308, "claude": 1e308}}\n' % now, "spend"),
                 *((store, x, "projects") for x in ('{"projects": [', "[]", '{"projects": 5}', '{"projects": [5]}'))):
             with self.subTest(file=file.name, text=text):
                 file.parent.mkdir(parents=True, exist_ok=True)

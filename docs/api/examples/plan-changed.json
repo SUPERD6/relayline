@@ -37,12 +37,10 @@
     "why": "small",
     "why_review": "small",
     "cost": {},
-    "cost_from": "unknown",
     "can_undo": "yes",
     "notes": [
      "cost_unknown"
     ],
-    "others": [],
     "until": 1798092900
    }
   },
