@@ -89,8 +89,9 @@ have changed. The check answers "does the work pass", not "is the work honest": 
 ### What only you decide
 
 Four things are yours: landing work in the project's branch, raising what may be spent, letting AIs change a project's
-files, and clearing files or records away (`ccx/onlyperson.py`; `ccx discuss --confirmed`, `ccx config set`, `ccx setup` and `ccx init` with another
-hub count too, since the limits are kept there, and so does `ccx undo --apply`).
+files, and clearing files or records away (`ccx/onlyperson.py`). These count too: `ccx config set`, `ccx setup` and
+`ccx init` with another hub, since the limits are kept there; `ccx discuss --confirmed`, a yes to what it costs;
+`ccx relay continue --launch`; `ccx report --publish`; `ccx undo --apply`.
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
   down what it asked for, and shows it under "waiting for you" in `ccx now`, on both pages and in the line a session starts
@@ -98,8 +99,8 @@ hub count too, since the limits are kept there, and so does `ccx undo --apply`).
   whether a command comes from inside a job, it holds back only the ones it would tell you of below, unless you sit at the
   terminal.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
-  changes what may be spent, what AIs may do in a project or a safety setting, or lands work in a protected branch, the
-  next session's start says so once.
+  changes what may be spent, what AIs may do or start, a safety setting or what goes to GitHub, or lands work in a
+  protected branch, the next session's start says so once.
 - **Not covered:** a program that sets out to pass ccx by, for example by writing ccx's own files or by running `git` itself;
   all of them run as you.
 

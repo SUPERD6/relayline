@@ -23,12 +23,13 @@ DAYS = 3                    # an answer that did not come in this time is a no, 
 MOST = 50                   # requests kept: an AI that asks without end does not fill the list
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
-         "delete": "clear files or records away"}
+         "delete": "clear files or records away", "publish": "put something of yours on GitHub"}
 # Settings that are a yes of the person. Money: how much, and whether past the plan. policy.picked: work of that tier starts
 # unasked. avoid_above: how full a window may get before other tools are asked.
-CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above")
+CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
+        "defaults.max_escalations", "board.max_machine_turns")
 # What an AI may do or start, and what leaves this machine for GitHub.
-RIGHTS = ("autonomy.", "security.", "check.plan_commands", "check.no_cwd_exe", "check.skip_new_programs", "acp.agents",
+RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe", "check.skip_new_programs", "acp.agents",
           "wake.trust_socket", "board.github", "intake.github", "report.publish_dir")
 
 
@@ -49,7 +50,9 @@ TABLE = {
     ("autonomy", "set"): (lambda a: "write", True),
     ("q", "accept"): (lambda a: not a.dry_run and "merge", lambda a: a.into_protected),
     ("q", "budget"): (lambda a: not a.lower_only and "cap", lambda a: _raises(a)),
-    ("discuss", None): (lambda a: a.confirmed and not a.dry_run and "cap", False),      # several paid calls, on the person's yes
+    ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
+    ("report", None): (lambda a: a.publish and "publish", False),
+    ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),      # several paid calls, on the person's yes
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
     ("setup", None): (lambda a: "settings", lambda a: a.hub),
     ("init", None): (lambda a: _hub(a) and "settings", True),
@@ -143,6 +146,8 @@ def _request(a, argv: list[str], what: str) -> dict:
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or _from_here(getattr(a, "hub", None) or "/", True):
         parts = [None]                                      # it means another place in the person's terminal
+    if any(_from_here(v, True) for k in ("question_file", "context_file") if (v := getattr(a, k, None))):
+        parts = [None]                                      # `--cwd` does not say where these are
     line = None if None in parts else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words]
     said = " ".join(["ccx", *words])

@@ -20,15 +20,16 @@ MAY = {
         task status | fresh | handoff | mem add | mem verify | mem search | mem stale | mem delta | mem show | mem status
         mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
-        improve list | doctor | sum | agents | lead | show | stats | report | config get | config list | q add
+        improve list | doctor | sum | agents | lead | show | stats | config get | config list | q add
         q hold | q decide | q ls | q tree | q done | verify | ab done | notify | now | ui | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
+    "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "run | task resume | send | resume | batch | route | bench | q run | q resume | way | relay continue | stop",
+        "run | task resume | resume | batch | route | bench | q run | q resume | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "held",
-    "wires ccx into the tools or says who is good at what: neither spends, lands, opens nor deletes anything":
+    "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
 }
 
@@ -74,6 +75,7 @@ def ask(capsys, *argv):
 
 
 BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.avoid_above 0.95"),
+       ("write", "relay continue r1 --to codex --budget-seconds 60 --launch"), ("publish", "report --publish"),
        ("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
        ("merge", "q accept q1"), ("merge", "q accept --all-ready --into-protected"), ("cap", "q budget 50"),
        ("cap", "config set run.max_usd 50"), ("write", "config set autonomy.level L2"),
@@ -335,5 +337,14 @@ def test_which_settings_are_a_yes_of_the_person(key, what):
 
 def test_a_discussion_that_only_says_what_it_would_cost_is_nobodys_yes():
     parse = cli.build_parser(full=True).parse_args
-    assert onlyperson.asked(parse(["discuss", "x", "--dry-run"])) is None
+    for extra in (["--dry-run"], ["--show", "d1"], ["--list"]):
+        assert onlyperson.asked(parse(["discuss", "x", "--confirmed", *extra])) is None
     assert onlyperson.asked(parse(["discuss", "x", "--confirmed"])) == ("cap", False)
+
+
+def test_a_question_in_a_file_is_not_shown_as_a_line_that_means_another_file():
+    parse = cli.build_parser(full=True).parse_args
+    for option in ("--question-file", "--context-file"):
+        for path, shown in (("q.md", False), ("/notes/q.md", True)):
+            argv = ["discuss", "x", "--confirmed", option, path]
+            assert bool(onlyperson._request(parse(argv), argv, "cap")["line"]) is shown

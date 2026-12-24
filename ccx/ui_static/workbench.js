@@ -414,6 +414,7 @@
       big_merge:t("它想把干完的活放进项目的分支。同意的话，在终端输入：","It wants to land finished work in the project's branch. If you agree, type in a terminal:"),
       big_cap:t("它想改能花多少。同意的话，在终端输入：","It wants to change what may be spent. If you agree, type in a terminal:"),
       big_write:t("它想改 AI 在项目里能做什么。同意的话，在终端输入：","It wants to change what AIs may do in a project. If you agree, type in a terminal:"),
+      big_publish:t("它想把你的东西放上 GitHub。同意的话，在终端输入：","It wants to put something of yours on GitHub. If you agree, type in a terminal:"),
       big_settings:t("它想改 ccx 的设置。同意的话，在终端输入：","It wants to change ccx's settings. If you agree, type in a terminal:"),
       big_delete:t("它想把文件或记录清走。同意的话，在终端输入：","It wants to clear files or records away. If you agree, type in a terminal:"),
       big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
