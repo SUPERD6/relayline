@@ -9,7 +9,7 @@ changes: [CHANGELOG](../CHANGELOG.md) + [per-PR notes](../changes/README.md); pl
 
 ## Now
 
-**What you can do today (0.8.2 from PyPI):** let Claude Code, Codex or DeepSeek hand a task to another, with a check you chose that `ccx` runs itself, a receipt, a ledger row, shared context and memory, resumable runs. A manual relay across vendors (default off, experimental): a packet saved by hand carries the goal and an explicit `--check`; a new lead is started by hand (#625). It is **not** a natural quota event: **real quota events recorded so far: 0.** Install is checked on Linux and macOS in CI with fake CLIs only (#624).
+**What you can do today (0.8.2 from PyPI):** let Claude Code, Codex or DeepSeek hand a task to another, with a check you chose that `ccx` runs itself, a receipt, a ledger row, shared context and memory, resumable runs. A manual relay across vendors (default off, experimental): a packet saved by hand carries the goal and an explicit `--check`; a new lead is started by hand (#625). It is **not** a natural quota event. **Real quota limits recorded so far: 1, met by a delegated job; 0 by a lead's own conversation.** The one (2026-12-23, Windows, main, not in 0.8.2): Antigravity's weekly quota was used up, ccx gave the job to Claude Code, and Claude Code finished it. No file had been written yet, and the review was Claude Code reading its own work, so not an independent one. A real limit in the middle of writing is not verified. Install is checked on Linux and macOS in CI with fake CLIs only (#624).
 
 **Merged since the last update** (12-11 UTC, `git log ee868d7d..4eb433c4`, 35 commits; not in 0.8.2; **no real Claude or Codex run for any of it**, apart from the one read-only measurement above); the default changes are under Decisions:
 
