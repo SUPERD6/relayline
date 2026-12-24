@@ -179,6 +179,18 @@ class TestDocsStage(Base):
         self.assertTrue((self.hub / "ccx" / "runs" / row["run_id"] / "check-after-docs.log").exists()
                         or any("check-after-docs" in f.name for f in (self.hub / "ccx" / "runs" / row["run_id"]).iterdir()))
 
+    def test_a_check_after_the_docs_stage_that_changed_ccxs_own_files_names_them(self):
+        script = self.work.parent / "own.py"
+        script.write_text("import os, pathlib\nf = pathlib.Path(os.environ['CCX_HUB']) / 'ccx' / 'settings.toml'\n"
+                          "if os.path.exists('OWN.md'):\n    f.write_text('# x\\n', "
+                          "encoding='utf-8')\n", encoding="utf-8")
+        self.conf(preset('note = "WRITE[OWN.md=x]"'))
+        out = self.go("--check", f'"{sys.executable}" "{script}"', "change x to 2", preset="d", code=1)
+        row = self.docs(out)
+        self.assertEqual((out["stopped_at"], row["check"]), ("docs", "broken"))
+        self.assertTrue("settings.toml" in out["why"] and "could not test anything" not in out["why"], out["why"])
+        self.assertEqual([Path(x).name for x in row["own_files_changed"]], ["settings.toml"])
+
     def test_with_a_check_that_passes_the_pipeline_is_done(self):
         self.conf(preset('note = "WRITE[README.md=x]"'))
         out = self.go("--check", f'"{sys.executable}" -c 0', "change x to 2", preset="d")

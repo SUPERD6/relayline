@@ -1,15 +1,16 @@
 """Which environment variables are whose login, and what a sub-agent's process does not get.
 
-One table for delegate._child_env (provider runs, #907; native sub-agents, #909) and for subscription_env, so
-they cannot drift apart. It works on names, compared ignoring case (Windows does). The only values it reads are
-CODEX_HOME / USERPROFILE / HOME, to find Codex's config.toml; what it passes on (security.env_pass) keeps its value
-unread. From that file only variable names, which provider is selected, and whether it signs in with OpenAI's sign-in
+One table for delegate._child_env (provider runs, #907; native sub-agents, #909), for subscription_env and for the
+acceptance check (for_check), so they cannot drift apart. It works on names, compared ignoring case (Windows does).
+The only values it reads are CODEX_HOME / USERPROFILE / HOME, to find Codex's config.toml; what it passes on
+(security.env_pass) keeps its value unread. From that file only variable names, which provider is selected, and whether it signs in with OpenAI's sign-in
 and at which host (codex_login_note) are taken.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -261,6 +262,46 @@ def _host(url) -> str | None:
     return f"{host}:{port}" if port else host
 
 
+def _secrets(cfg: dict) -> set[str]:
+    """The logins on the list (upper case), without the addresses and switches."""
+    keys = {*CLAUDE_LOGIN, *SHARED_LOGIN, *OPENAI_LOGIN, *GEMINI_LOGIN, *provider_key_names(cfg)}
+    return keys - set(CLAUDE_ROUTE) - set(OPENAI_ROUTE)
+
+
+def for_check(env: dict, cfg: dict) -> tuple[dict, list[str]]:
+    """(the environment ccx runs an acceptance command with, the names taken out): it runs code a sub-agent wrote, so it
+    gets no vendor's login, the sub-agent's own neither. security.env_pass gives one back."""
+    if not scrub_on(cfg):
+        return env, []
+    drop = (_secrets(cfg) | set(INBOX)) - pass_names(cfg)
+    out = {k: v for k, v in env.items() if k.upper() not in drop}
+    return out, sorted(k for k in env.keys() - out.keys() if k.upper() not in INBOX)
+
+
+_NO_LOGIN = re.compile(r"api[ _-]?key|unauthori[sz]ed|authenticat|credential|\b401\b", re.I)
+
+
+def check_hint(names: list[str], output: str, cfg: dict | None, passed: bool = False) -> tuple[str, str]:
+    """What a check says about the logins it did not get: (for its output, which a sub-agent may read again: only when a
+    failed one names a variable; for the receipt, with how to pass one). Both "" unless the output is about one."""
+    said = [n for n in names if re.search(rf"\b{re.escape(n)}\b", output, re.I)]
+    if not names or not said and (passed or not _NO_LOGIN.search(output)):
+        return "", ""
+    took = f"{', '.join(said or names)}: ccx takes AI logins out of an acceptance command's environment"
+    if NEVER_SUGGESTED.intersection(n.upper() for n in said or names):
+        how = ("add its name to security.env_pass (`ccx config set` replaces the whole list: keep what is already there; "
+               "sub-agents get what is on it too)")
+    else:
+        how = _pass_advice(set(said or names), cfg)
+    how = "If you know this check needs one: " + re.sub(r"^if the task needs one[:,] ", "", how)
+    if passed:
+        return "", f"this check passed without {took}, and its output names it: a test may have been skipped. {how}"
+    if not said:
+        return "", f"this check may have failed for want of {took}, so the code need not be at fault. {how}"
+    return f"ccx: this check ran without {took}", (
+        f"this check failed without {took}, so the code need not be at fault. {how}")
+
+
 def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:
     """(names a native Codex run is set up to read, a note): env_key / env_http_headers of every provider in the
     person's config.toml and on the command line, and the Bedrock token when the selected provider is Bedrock.
@@ -278,8 +319,7 @@ def for_native(env: dict, cfg: dict, cli: str, argv: list[str] | None = None,
     """(a native sub-agent's environment, a note): the other vendors' logins removed, addresses and switches left
     alone. `keep`: names ccx set for this run itself. A CLI this table does not know keeps nothing of the list."""
     if cli in NATIVE_OWN:
-        secrets = {*CLAUDE_LOGIN, *SHARED_LOGIN, *OPENAI_LOGIN, *GEMINI_LOGIN, *provider_key_names(cfg)}
-        drop = secrets - set(CLAUDE_ROUTE) - set(OPENAI_ROUTE) - set(NATIVE_OWN[cli])
+        drop = _secrets(cfg) - set(NATIVE_OWN[cli])
     else:
         drop = login_names(cfg)
     drop -= pass_names(cfg) | {str(k).upper() for k in keep}

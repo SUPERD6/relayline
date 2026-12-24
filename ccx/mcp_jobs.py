@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 from . import config, gitconfig, handdown, holds, ledger, nested, putoff, runners
+from .agents.claude_start import not_checked
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -1250,6 +1251,7 @@ class Jobs:
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
+            "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cost_cap": _cap(res), "views": self._views(rec)})
@@ -1305,6 +1307,7 @@ class Jobs:
         elif part == "check":
             check = rec.get("check") or {}
             text = f"passed: {check.get('passed')}\n{check.get('tail') or ''}" if check else ""
+            text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
         text = redact(str(text)).strip()

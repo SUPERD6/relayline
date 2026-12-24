@@ -1,4 +1,4 @@
-"""The session-start line's count of runs that wait for the person, from a small cache in the hub (#1520).
+"""The session-start line's count of what waits for the person, from a small cache in the hub (#1520).
 
 Moved out of ccx/ui.py (#1686) so a session start whose cache is fresh does not import the web UI (http.server,
 email, ssl, the console panels); counting again still goes through `needsyou.waiting_runs`
@@ -74,13 +74,11 @@ def recount(p: Paths, write=None) -> tuple[int, float]:
 
 
 def waiting_count(p: Paths, ttl: float = WAITING_TTL_S, share: float | None = None) -> tuple[int, float]:
-    """(n, when it was counted): `needsyou.waiting_runs` and `waiting.asks` for the session-start
-    line, from a small cache in the hub when it is
-    younger than `ttl`. Counting reads every run record of the last 7 days; several sessions starting at once on a
-    cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the
-    ledger changed (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the
-    ledger show up at most `ttl` late: a put-off job started or withdrawn since
-    (ccx/putoff.py), a run folder deleted or edited by hand, a project root removed, a run passing
+    """(n, when it was counted): `needsyou.waiting_runs` and `waiting.asks` for the session-start line, from a small
+    cache in the hub when it is younger than `ttl`. Counting reads every run record of the last 7 days; several sessions starting at once on a
+    cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when
+    anything `book` looks at changed (the ledger: a run ended, a verdict or a dismissal was recorded; a job put off, a
+    hold, the issues). Other changes show up at most `ttl` late: a put-off job started or withdrawn since, a run folder deleted or edited by hand, a project root removed, a run passing
     7 days, a resume just started (its run.json is written at once, the ledger line only when it ends). The start
     summary's process (#1689) counts again after every start, so the cache is usually a few seconds old.
     `share` (in a hook): counting on the spot may take this long; past it, the last count and its time, whatever its

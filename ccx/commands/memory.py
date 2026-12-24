@@ -11,7 +11,7 @@ from pathlib import Path
 from .. import hooktimeout, leadmodel, learn, memory, runners
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads, start_notices
-from ..handoff_files import FRESH_PROMPT, paste_line
+from ..handoff_files import FRESH_PROMPT, SAY_FIRST, arrival
 from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
@@ -72,7 +72,8 @@ def cmd_handoff(a) -> int:
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
-        print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread) + _way_back(a.from_transcript, a.to))
+        print(f"{SAY_FIRST}\n\n" + _printed(src[1], a.from_transcript, src[0]) + _missed_line(unread)
+              + _way_back(a.from_transcript, a.to))
         return 0
     if not a.to:
         print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
@@ -107,14 +108,13 @@ def cmd_handoff(a) -> int:
     )
     if unread:
         out["codex_compressed_unread"] = len(unread)
-    # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
-    # shows the handoff too; a tool without that hook is told to read the file)
+    # how the incoming lead gets it: its session start shows it, or the one line that makes a tool without that hook read it
     if out.get("handoff"):
-        from .. import gitpaths, workspace
+        from .. import gitpaths, start_notice, workspace
         root_can = workspace.canonical(root)
         hpath = Path(out["handoff"])
         if gitpaths._path_stays_inside(hpath, root_can):
-            out["paste"] = paste_line(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix())
+            out.update(arrival(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix(), start_notice.has_run(p, a.to)))
     if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
         out["suggested_notes"] = _suggest_quietly(a.from_transcript, src[0])
@@ -126,7 +126,7 @@ def cmd_handoff(a) -> int:
             cp.main(["init", "--title", a.title or f"continued by {a.to}", "--agent", a.to,
                      *[x for n in a.next for x in ("--step", n)]])
         out["task"] = buf.getvalue().strip()
-        out["next"] = f"in {a.to}: the session start shows this handoff; continue with ccx task resume {out['task']}"
+        out["next"] = f"in {a.to}: {'paste the line in `paste`' if 'paste' in out else 'the session start shows this handoff'}; continue with ccx task resume {out['task']}"
     if a.to != "any" and not out.get("duplicate"):
         # the handing-off lead (`by`) gave --minutes: its estimating bias adjusts b, as in its own `ccx route`
         lm = leadmodel.for_new_lead(p, cfg, a.to, a, "handoff", {"handoff": out.get("handoff")},

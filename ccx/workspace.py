@@ -20,9 +20,9 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import holds, ledger, printed
+from . import childenv, diskroom, holds, ledger, own_files, printed
 from .check_programs import CMD_INTERNAL
-from .config import Paths, check_no_cwd_exe, check_skip_new_programs, load_config, worktree_location
+from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
 from .recover import _look_for_undo
@@ -831,7 +831,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
               stop_file: Path | None = None, watch_git: bool = True, base=None) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
-    `broken` (status check_broken) = the command could not test anything, which is not a verdict on the work.
+    `broken` (status check_broken) = the command could not test anything or its result does not count, which is not a verdict on the work. Nor is a
+    result when ccx's own settings or approvals changed meanwhile (`own_files_changed`, own_files.py).
     `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000).
     `stop_file` (#828): once it is there the command is ended with its process tree, or not started; the result then
     has no verdict (`passed` None, `stopped` True).
@@ -854,10 +855,19 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     check_env = without_launcher_vars(os.environ if env is None else env)
     from .plan_check import env_for
     check_env = env_for(log_dir, check_env, cmd)   # a plan's file checks: git's path, where changes count from
-    cfg = load_config() if os.name == "nt" else {}
+    unread = False
+    try:
+        cfg = load_config()
+    except (OSError, ValueError):                  # settings that cannot be read: the names that ship with ccx
+        if os.name == "nt":
+            raise
+        cfg, unread = {}, True
+    check_env, withheld = childenv.for_check(check_env, cfg)
     no_cwd_exe = os.name == "nt" and check_no_cwd_exe(cfg)
     if no_cwd_exe:
         check_env = _no_cwd_exe_env(check_env)
+    hub = Paths(hub_dir())
+    own = own_files.look(hub)
     bash_required = os.name == "nt" and needs_bash(ran)
     bash = find_bash(check_env) if bash_required else None
     # Bash must see the original quotes/globs, rather than cmd.exe's rewrites.
@@ -878,6 +888,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
     stopped = None
+    login_hint = ""
     tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
                                     # the Linux /proc look (#959) could not be used; on Linux also what is still
                                     # running after a timeout or stop
@@ -902,7 +913,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                             f".\\{planted.skip[0]} in --check")
                 if hint:
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
+            hint, login_hint = childenv.check_hint(withheld, stdout + stderr, None if unread else cfg, code == 0)
             tail = (stdout + stderr)[-tail_chars:]
+            if hint:                    # above what it printed: whoever keeps only the end keeps the error itself
+                tail = f"{hint}\n{tail}"
+                stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
     except subprocess.TimeoutExpired as e:
         tree_job = getattr(e, "tree_job", None)
         stdout = e.stdout or b""
@@ -931,6 +946,16 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
            "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
     if gitconfig.settle(git_config, cwd, None, out, by="a check command") and watch_git and not stopped:
         out.update(passed=False, tail=(tail + "\n" + gitconfig.said_held(out["git_held"])).strip())
+    own_changed, own_longer = own_files.compare(hub, own)
+    if own_longer:
+        out["own_files_longer"] = own_longer
+    if own_changed:
+        out["own_files_changed"] = own_changed
+        if not stopped:
+            broken = own_files.said(own_changed)
+            out.update(passed=False, tail=f"{broken}\n{out['tail']}")
+    if code == 0 and not out["passed"]:
+        login_hint = ""                 # it says "this check passed"; this one does not count
     if tree_job:
         out["tree_job"] = tree_job
     if stopped:                         # neither passed nor failed, and none of the judgements below apply
@@ -943,10 +968,18 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     if log_dir is not None:
         from .check_baseline import failed_cases, save_logs
         out["failed_cases"] = failed_cases(stdout + "\n" + stderr, code)
-        save_logs(out, stdout, stderr, log_dir, log_name)
+        try:
+            save_logs(out, stdout, stderr, log_dir, log_name)
+        except OSError as e:                        # what was found is said, also with no room left for the logs
+            if not (own_changed and diskroom.is_full(e)):
+                raise
     if check_env.get("CCX_CHECK_ARTIFACTS") and not stopped:
         from .check_artifacts import save
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)
+    if withheld:
+        out["env_withheld"] = withheld      # names only
+    if login_hint:
+        out["login_hint"] = login_hint
     if ran != cmd:
         out["ran"] = ran
     if not broken and not (stopped and not stopped.started):
