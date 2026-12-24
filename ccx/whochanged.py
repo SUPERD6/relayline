@@ -36,8 +36,8 @@ WORD = "only the agent says so: ccx has no copy of the file from then"
 
 
 def _git(top: Path, *args: str, data: bytes = b"") -> tuple[int, bytes]:
-    r = subprocess.run([git_exe(top), "-c", "core.quotepath=off", *args], cwd=top, env=real_objects(), input=data,
-                       capture_output=True)
+    r = subprocess.run([git_exe(top), "-c", "core.quotepath=off", *args], cwd=top, input=data, capture_output=True,
+                       env={**real_objects(), "GIT_NO_LAZY_FETCH": "1"})
     return r.returncode, r.stdout
 
 
@@ -239,7 +239,7 @@ def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[_Run
             at = _main(Path(name))
             homes[name] = ("ours" if its == home and in_git else "around" if in_git else "ours") \
                 if its == home or path.is_relative_to(its) else \
-                "ask" if in_git and (not at.exists() or (at / ".git").is_file()) else ""
+                "ask" if in_git and (not os.path.exists(at) or its == os.path.normcase(at) and os.path.isfile(at / ".git")) else ""
         return homes[name]
     try:
         folders = [d for d in p.runs.iterdir() if (d / "run.json").is_file()]
@@ -251,8 +251,9 @@ def _runs(p, top: Path, full: Path, in_git: bool) -> tuple[list[_Run], list[_Run
             continue
         rec = ledger.look_record(d / "run.json", 0)[0]
         if not isinstance(rec, dict):
-            unread += [d.name] if snap.get("repo") and where(snap["repo"]) != "ask" else []
-            lost += not snap.get("repo")
+            known = snap.get("repo") and where(snap["repo"]) != "ask"
+            unread += [d.name] if known else []
+            lost += not known
         elif rec.get("mode") == "write" and (snap.get("repo") or rec.get("cwd")):
             run = _Run(d, rec, snap)
             if (place := where(run.repo)) == "ask":
@@ -348,8 +349,10 @@ def history(p, file: str) -> dict:
     asked.want(*(x for r in readable if not r.snap.get("store") for x in r.trees()))
     if in_git:
         asked.ask(top)
-    # such a folder was a worktree of this project when the commit its run began with is here
-    readable = [r for r in readable if r.id in sure or asked(r.snap.get("head")) is not None]
+    # such a folder was a worktree of this project when a commit or tree of its run is here
+    readable = [r for r in readable if r.id in sure or any(asked(x) is not None for x in r.trees())]
+    going += [r.id for r in readable if r.rec.get("state") == "running"]
+    readable = [r for r in readable if r.rec.get("state") != "running"]
     by_id = {r.id: r for r in (*runs, *readable)}
     unseen = _unseen(top, rel, in_git, readable)
     for r in readable:

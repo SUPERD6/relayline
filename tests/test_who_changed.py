@@ -379,6 +379,24 @@ def test_what_is_asked_wrong(proj):
         who._place(Path("/no/such/disk.txt"))
 
 
+def test_a_project_nobody_may_enter_is_no_reason_to_stop(proj, monkeypatch):
+    run = proj.give(put("a.txt", "2\n"), "change a")["run_id"]
+    shut = proj.work.parent / "shut"
+    there = proj.runs / "20260101-000000-0000"
+    there.mkdir()
+    (there / "run.json").write_text(json.dumps({"run_id": there.name, "mode": "write", "cwd": str(shut), "state": "finished"}))
+    (there / "undo.json").write_text(json.dumps({"repo": str(shut), "base": "ab" * 20, "head": "ab" * 20}))
+    real = os.stat
+
+    def stat(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and str(path).startswith(str(shut)):
+            raise PermissionError(13, "no", str(path))
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(os, "stat", stat)
+    out = who.history(Paths(proj.hub), str(proj.work / "a.txt"))
+    assert runs(out) == [([run], True)] and "not_checked" not in out
+
+
 def test_another_project_is_not_looked_at(proj, tmp_path):
     proj.give(put("a.txt", "2\n"), "change a")
     other = tmp_path / "other"
