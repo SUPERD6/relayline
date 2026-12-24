@@ -28,6 +28,7 @@ from .walk_drive import local, short
 PASSED, STUCK, NOT_WALKED, NOT_NEEDED = "passed", "stuck", "not_walked", "not_needed"
 STEPS, TEXT, FILE_BYTES = 12, 200, 20_000
 START_S, WALK_S = 60, 180           # to answer at its address; for all steps
+BACKGROUND_S = 5                    # for a page that was put in the background to show itself
 TURN_S = START_S + WALK_S + 60      # for another job's page at the same address to be done
 NAMES = 12                          # how many names no step touched are listed
 PAGE_FILES = (".html", ".htm", ".css", ".scss", ".sass", ".less", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue",
@@ -449,20 +450,22 @@ def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: s
         return _not(why, mine, task)
     if gitconfig.settle(None, plan.cwd, None, {}):
         return _not("held", mine, task)
-    own = own_files.look(p)
+    own: list[dict] = []
     try:
-        out = _through(plan, p, cfg, to, mine, steps, task, stop)
+        out = _through(plan, p, cfg, to, mine, steps, task, stop, lambda: own.append(own_files.look(p)))
     except Exception as e:  # noqa: BLE001 - said; the comparison below is made all the same
         out = _not(f"broke_off: {type(e).__name__}: {e}"[:300], mine, task)
     if earlier and "steps" in out:
         out["earlier"] = True
-    changed, longer = own_files.compare(p, own)
+    changed, longer = own_files.compare(p, own[0]) if own else ([], [])
     out.update({k: v for k, v in zip(own_files.FIELDS, (changed, longer)) if v})
     out["seconds"] = round(time.monotonic() - t0, 1)
     return out
 
 
-def _through(plan: Plan, p: Paths, cfg: dict, to: Path, mine: list[str], steps: list[dict], task: str, stop: Path) -> dict:
+def _through(plan: Plan, p: Paths, cfg: dict, to: Path, mine: list[str], steps: list[dict], task: str, stop: Path,
+             look=lambda: None) -> dict:
+    """`look`: called once it is this job's turn, before anything of the project runs."""
     env, left = _env(cfg), len(steps)
     probe, broke = _drive({"probe": True}, to, env, 60, stop)
     if probe.get("cannot") or broke:
@@ -475,11 +478,13 @@ def _through(plan: Plan, p: Paths, cfg: dict, to: Path, mine: list[str], steps: 
         if "open" in x and urlsplit(urljoin(url, x["open"]))[:2] != urlsplit(url)[:2]:
             return _not(f"its steps cannot be read (step {n} opens another address than the project's page)", mine, task)
     if "{port}" in plan.setup["url"]:
+        look()
         return _at(plan, env, to, mine, steps, left, task, stop, url, start)
     # one address for all: two jobs at once would each take the other's page for their own
     if not (turn := _turn(p.state / f"walk-{urlsplit(url).port}.lock", stop)):
         return _not("stopped" if stop.exists() else f"in_use: {url}", mine, task)
     try:
+        look()
         return _at(plan, env, to, mine, steps, left, task, stop, url, start)
     finally:
         oslock.let_go(turn)
@@ -509,7 +514,10 @@ def _at(plan: Plan, env: dict, to: Path, mine: list[str], steps: list[dict], lef
     finally:
         by_itself = page.ended.is_set()
         page.close()
-    page.left = page.left or by_itself and _taken(url)          # it put the page in the background and returned
+    end = time.monotonic() + BACKGROUND_S
+    while by_itself and not page.left and time.monotonic() < end:      # it may have put the page in the background
+        page.left = _taken(url)
+        time.sleep(0.2)
     done = went["steps"]
     if went.get("cannot") or not done:
         out = _not(went.get("cannot") or broke or "broke_off", mine, task, went.get("said") or "")

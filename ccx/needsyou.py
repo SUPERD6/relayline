@@ -83,6 +83,9 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         if c.get("own_files_changed"):
             ok, *then = own_files.accept_with(rec)
             why = {"files": ", ".join(c["own_files_changed"]), "cmd": c.get("cmd") or "", "ok": ok}
+            if not c.get("cmd"):                     # it was the page of `ccx walk`: there is no check to run again
+                return {"kind": "decide", "what": "a_own_files", "buttons": [show],
+                        "why": ["w_own_files_page", {"files": why["files"], "ok": ", ".join([ok, *then])}]}
             return {"kind": "decide", "what": "a_own_files", "buttons": [show],
                     "why": ["w_own_files_q", {**why, "then": then[0]}] if then else ["w_own_files", why]}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",

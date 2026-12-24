@@ -343,7 +343,7 @@ def test_ccxs_own_files_are_compared_also_when_it_breaks_off(shop, monkeypatch):
         (shop.p.state / "autonomy.json").write_text("{}", encoding="utf-8")
         (shop.p.state / "grants.jsonl").write_text('{"id": 2, "state": "approved"}\n', encoding="utf-8")
         raise RuntimeError("no")
-    monkeypatch.setattr(walk, "_through", broken)
+    monkeypatch.setattr(walk, "_at", broken)
     rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}], check=f'"{sys.executable}" -c "pass"')
     assert rec["kind"] == "check_broken" and "autonomy.json" in rec["check"]["broken"]
     assert rec["own_files_longer"] == ["grants.jsonl"]
@@ -434,8 +434,35 @@ def test_what_a_reviewer_should_look_into_is_not_clean():
 
 
 def test_without_a_check_the_way_on_is_not_to_run_the_page():
-    said = own_files.then({"run_id": "r1", "check": {"cmd": "", "own_files_changed": ["walk.json"]}})
-    assert "look over the change" in said and "``" not in said
+    check = {"cmd": ""}
+    own_files.spoil(check, ["walk.json"])
+    said = own_files.then({"run_id": "r1", "check": check})
+    assert "look over the change: when it is right `ccx verify r1 --ok 1`" in said and "only the check" not in said
+
+
+def test_a_page_put_in_the_background_is_told(shop):
+    shop.playwright(True)
+    port = _free()
+    later = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, http.server as h; time.sleep(1); "
+             f"s = h.HTTPServer((\\'127.0.0.1\\', {port}), h.SimpleHTTPRequestHandler); s.timeout = 15; "
+             "[s.handle_request() for _ in range(3)]'], start_new_session=True, stdout=-3, stderr=-3)")
+    (shop.work / "later.py").write_text(later, encoding="utf-8")
+    git(shop.work, "add", "later.py")
+    git(shop.work, "commit", "-qm", "later")
+    walk.set_for(shop.p, shop.work, f'"{sys.executable}" later.py', f"http://127.0.0.1:{port}/")
+    w = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}])["walk"]
+    assert w["state"] == "not_walked" and w.get("still_runs") and "may still run" in walk.line(w), w
+
+
+def test_what_changed_while_it_waited_for_its_turn_is_not_the_pages_doing(shop, monkeypatch):
+    shop.playwright(True)
+    walk.set_for(shop.p, shop.work, "never-started", f"http://127.0.0.1:{_free()}/")
+
+    def turn(lock, stop):                                   # another job's page is up; the person sets up another project
+        walk.set_for(shop.p, shop.hub, SERVE, URL)
+    monkeypatch.setattr(walk, "_turn", turn)
+    rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}])
+    assert rec["ok"] and "check" not in rec and "already answers" in rec["walk"]["why"]
 
 
 def test_what_counts_as_this_computer():
@@ -602,6 +629,10 @@ const b = document.createElement('button'); b.textContent = 'Save'; b.onclick = 
     assert w["steps"][0]["ok"] and "sent_on" not in w["steps"][0]
     w = page.go(out, [{"open": "/"}])["walk"]
     assert w["state"] == "passed" and w["steps"][0]["errors"], w
+    name = "很长的名字" * 8 + ".html"
+    w = page.go({name: "<h1>x</h1>"}, [{"open": "/" + name}])["walk"]
+    assert "sent_on" not in w["steps"][0] and "not_touched" not in w, w
+    assert walk_drive._same("http://localhost:80/a/") == walk_drive._same("http://localhost/a")
 
 
 @real

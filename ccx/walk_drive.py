@@ -57,6 +57,15 @@ def short(url: str) -> str:
         return "an address that cannot be read"
 
 
+def _same(url: str) -> tuple:
+    """What two ways to write one address have in common: the browser writes %E5 for a letter and leaves out port 80."""
+    try:
+        at = urlsplit(url)
+        return at.scheme, at.hostname, at.port or {"http": 80, "https": 443}.get(at.scheme), unquote(at.path).rstrip("/")
+    except ValueError:
+        return (url,)
+
+
 def _words(text: str):
     """These words, not a part of one: "Delete" is not in "Undelete"."""
     return re.compile(rf"(?<![A-Za-z0-9]){re.escape(text.strip())}(?![A-Za-z0-9])", re.I)
@@ -213,8 +222,7 @@ class Walk:
         to = urljoin(self.job["url"], where)
         r = self.page.goto(to, timeout=20_000, wait_until="load")
         self._settle()                                         # a page may send you on by itself, to a login for example
-        now, asked = (unquote(short(x)).rstrip("/") for x in (self.page.url, to))       # the browser writes %E5 for a letter
-        self.sent = now != asked
+        self.sent = _same(self.page.url) != _same(to)
         if not local(self.page.url):
             return "it went on to an address that is not on this computer", ""
         return (f"the page answered {r.status}" if r is not None and r.status >= 400 else "",
@@ -246,7 +254,7 @@ class Walk:
             out["other"] = True
         if self.sent:
             out["sent_on"] = True
-        out["at"] = short(after["address"])
+        out["at"] = short(unquote(after["address"].partition("?")[0]))
         if self.errors:
             out["errors"], self.errors = self.errors, []
         return out
