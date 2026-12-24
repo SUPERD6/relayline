@@ -2109,7 +2109,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         inv.receipt = {"task_id": task_id, "dispatch_id": record["dispatch_id"]}
         # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
         # the next attempt with what it actually inherited, including new files. Unknown counts as written.
-        before_handoff = None
+        before_handoff, border = None, {}
         vendor = agents.vendor(to, cfg)
         vendor_change = req.mode == "write" and any(
             w.vendor != vendor for w in implementation_writers(req, record, cfg))
@@ -2125,9 +2125,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                         attempt.update(contributed=False, contribution_check=BASE_CONTENT_CHECK)
             else:
                 before_handoff = _handoff_state(cwd)
-        # who wrote which part, for a review of the parts (ccx/owed.py). Ignored files, which leave the question above
-        # open, are in no change that is reviewed
-        handover_tree = _seen_tree(cwd, timeout=60) if vendor_change and owed.on(cfg) else None
+                border = {"handover_tree": before_handoff[1]} if before_handoff else {}
+        elif vendor_change and owed.on(cfg):
+            border = owed.border(cwd, HANDOFF_TIMEOUT)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
         beat.before = record["to"], record.get("session_id"), moving
@@ -2384,8 +2384,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                                                    t0), fresh_session=not resume_id))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
-        if handover_tree and oc.started_at:
-            record["attempts"][-1]["handover_tree"] = handover_tree
+        if oc.started_at and owed.on(cfg):          # who wrote which part, for a review of the parts (ccx/owed.py)
+            record["attempts"][-1].update(border)
         record["session_id"] = session
         record["tier"] = spec.get("tier", "rung")
         record.update(agent=to, model=spec["model"], effort=spec["effort"])

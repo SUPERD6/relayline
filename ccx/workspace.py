@@ -1679,11 +1679,15 @@ def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: boo
         return False
 
 
-def handoff_visible(cwd: Path, timeout: float) -> bool:
+def handoff_visible(cwd: Path, timeout: float, ignored: list[str] | None = None) -> bool:
     """Whether the trees being compared cover the hand-off. They record no ignored file, no `.ccx/` below the top
     one, and nothing uncommitted inside a submodule or another repository. Without a baseline for those, their
-    presence leaves the contribution uncertain."""
+    presence leaves the contribution uncertain. `ignored`: gets the ignored files and folders ("dir/") instead, from the
+    top of the repository, for a caller that looks out for them itself."""
     def seen(entry: bytes) -> bool:
+        if ignored is not None and entry.startswith(b"! "):
+            ignored.append(entry[2:].decode("utf-8", "surrogateescape"))
+            return True
         # v2: ignored entries start with "! ", tracked entries give the submodule state after the XY flags.
         if entry.startswith(b"? "):
             path = entry[2:]

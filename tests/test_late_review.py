@@ -974,14 +974,6 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertIn(delegate.FOUND + "\nwords of a", said)
         self.assertIn("Asked after that:\nwords of b", said)
 
-    def test_a_third_one_that_waits_for_its_quota_is_named(self):
-        third = [{"who": "gemini", "why": "gemini: used up"}]
-        for waiting, by_hand in ((third, ""), ([], latereview.NOBODY)):
-            with self.assertRaises(latereview.NotNow) as no:
-                latereview._each_other(self.p, {}, {"run_id": "x"}, None, [], [{}],
-                                       latereview.NotNow("one part is left", waiting, latereview.NOBODY))
-            self.assertEqual((no.exception.waiting, no.exception.by_hand), (waiting, by_hand))
-
     def test_nobody_here_can_ever_review_it_and_it_says_so(self):
         _, rec = self.two_vendors()
         f = self.p.runs / rec["run_id"] / "run.json"
@@ -1001,13 +993,45 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertEqual(owed.left_to_you(self.rec(rec["run_id"])), "")
 
     def test_ignored_files_do_not_keep_the_two_from_it(self):
-        (self.repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
-        self.git("add", ".gitignore")
-        self.git("commit", "-q", "-m", "ignore")
-        (self.repo / "run.log").write_text("x", encoding="utf-8")
+        self.ignoring("*.log", {"run.log": "x"})
         _, rec = self.two_vendors()
         self.bring_back("codex")
         self.assertEqual(self.pay()[0]["review"], "reviewed by each other", rec["written"])
+
+    def test_the_one_that_wrote_nothing_reviews_what_the_other_wrote(self):
+        self.ignoring("*.log", {"run.log": "x"})                          # so ccx cannot tell that Codex did nothing at all
+        _, rec = self.one_vendor()
+        self.assertEqual(len(rec["written"] or []), 2)
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], "reviewed by each other", self.rec(rec["run_id"])["review"])
+        self.assertEqual([(x["who"], "+def two" in x["prompt"], "another reviewer" in x["prompt"]) for x in self.reviews()],
+                         [("codex", True, False)])
+        self.assertEqual(self.rec(rec["run_id"])["review"]["note"], latereview.ALONE_NOTE)
+
+    def test_a_file_that_was_ignored_at_the_hand_over_is_nobodys_part(self):
+        for rule, name in (("*.dat", "x.dat"), ("Data/", "Data/in/x.txt")):
+            with self.subTest(name):
+                for f in ("one.py", "two.py"):
+                    (self.repo / f).unlink(missing_ok=True)
+                self.quota("codex", 0.1)
+                self.quota("claude", 0.1)
+                self.ignoring(rule, {})
+                (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+                self.steps("codex", {"files": {"one.py": ONE, name: "Codex wrote this"}, "quota": True})
+                self.steps("claude", {"files": {"two.py": TWO, ".gitignore": ""}})
+                _, rec = self.write("--no-worktree")
+                self.assertEqual(len(rec["written"]), 2)
+                self.bring_back("codex")
+                got = self.pay(rec["run_id"])
+                self.assertIn("was ignored by git when one company took over", got[0]["why"])
+                self.assertEqual((self.reviews(), owed.is_owed(self.rec(rec["run_id"]))), ([], True))
+
+    def ignoring(self, rule, files):
+        (self.repo / ".gitignore").write_text(rule + "\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore " + rule)
+        for name, text in files.items():
+            (self.repo / name).write_text(text, encoding="utf-8")
 
     def test_two_only_each_reviews_what_the_other_wrote(self):
         _, rec = self.two_vendors()

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import tempfile
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -146,6 +148,32 @@ def drop(p: Paths, run_id: str) -> None:
         file_of(p, run_id).unlink(missing_ok=True)
 
 
+def border(cwd: Path, timeout: float) -> dict:
+    """The files as one company's agent hands them to the next one, for its attempt's record: `handover_tree`, and as a
+    git blob the names .gitignore kept out of it then (`handover_ignored`): who wrote those is not known, should they be
+    in the change later. {} when something else is hidden there (workspace.handoff_visible) or git cannot tell."""
+    from .runners import git_exe, real_objects
+    from .workspace import _run_tree, full_tree, handoff_content_matches, handoff_visible
+    names: list[str] = []
+    try:
+        if not handoff_visible(cwd, timeout, names):
+            return {}
+        tree = full_tree(cwd, timeout=timeout)
+        if not tree or not handoff_content_matches(cwd, tree, timeout):
+            return {}
+        if not names:
+            return {"handover_tree": tree}
+        with tempfile.TemporaryDirectory(prefix="ccx-border-") as d:
+            f = Path(d) / "ignored"
+            f.write_bytes("\0".join(names).encode("utf-8", "surrogateescape"))
+            r = _run_tree([git_exe(cwd), "hash-object", "-w", "--no-filters", str(f)], cwd=cwd, timeout=timeout,
+                          stdin=subprocess.DEVNULL, env=real_objects())
+        blob = r.stdout.decode().strip()
+        return {"handover_tree": tree, "handover_ignored": blob} if r.returncode == 0 and blob else {}
+    except Exception:  # noqa: BLE001 — not known, so not guessed; the run goes on
+        return {}
+
+
 def _wrote_last(p: Paths, run: dict | None) -> dict | None:
     """`run`, or, when it only read, the one before it that wrote."""
     for _ in range(50):
@@ -157,8 +185,8 @@ def _wrote_last(p: Paths, run: dict | None) -> dict | None:
 
 
 def parts(p: Paths, record: dict, prev: dict | None, end: str) -> list[dict] | None:
-    """Who wrote which stretch of the change, in order: [{agent, vendor, from, to}], `from` None = where the change
-    begins, from / to = git trees. None when a border between two companies is not known, which is never guessed.
+    """Who wrote which stretch of the change, in order: [{agent, vendor, from, to, ignored}], `from` None = where the
+    change begins, from / to = git trees, `ignored`: handover_ignored of `border` at `from`. None when a border between two companies is not known, which is never guessed.
     `prev`: the run this one goes on from. `end`: the files as this run left them."""
     from .workspace import run_snapshot
     out: list[dict] = []
@@ -182,7 +210,8 @@ def parts(p: Paths, record: dict, prev: dict | None, end: str) -> list[dict] | N
             if not border or out[-1]["to"] not in (None, border):
                 return None
             out[-1]["to"] = border
-        out.append({"agent": a["agent"], "vendor": a["vendor"], "from": border if out else None, "to": None})
+        out.append({"agent": a["agent"], "vendor": a["vendor"], "from": border if out else None, "to": None,
+                    **({"ignored": a["handover_ignored"]} if out and a.get("handover_ignored") else {})})
     earlier = {v for names in (record.get("prior_writer_vendors") or {}).values() for v in names}
     if not out or not earlier <= {x["vendor"] for x in out}:
         return None

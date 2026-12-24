@@ -45,6 +45,8 @@ PART_NOTE = ("\nTwo companies' agents wrote this change one after the other. The
 CUT_OFF = "ccx was cut off before the fix could start"
 MUTUAL_NOTE = ("two companies wrote this change and no third one could review it: each reviewed the part the other "
                "wrote. Nobody without a hand in it has seen the whole")
+ALONE_NOTE = ("two companies were at work on this change and no third one could review it. What is left of it is what one of "
+              "them wrote, reviewed by the other")
 
 
 NEVER = "it cannot be reviewed any more: look at the change yourself"
@@ -194,9 +196,13 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
 
 # --- who can review what -------------------------------------------------------------------------------------------
 
-def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, NotNow | None]:
-    """(None, None): somebody without a hand in the change can review all of it. Else (its parts, each with who reviews
-    it, `rung`; what holds when only one company's part is left of them). NotNow when neither can be."""
+WHO = ("which company wrote which part is not known here, so they cannot review each other: it waits for a third one or for "
+       "you")
+
+
+def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict], str]:
+    """(None, [], ""): somebody without a hand in the change can review all of it. Else (its parts, each with who
+    reviews it, `rung`; NotNow's `waiting` and `by_hand`, should they turn out not to be). NotNow when neither can."""
     from .agents import find_bin
     from .review import at_full_effort, named_reviewer, reviewers
     seen = dict(rec)                                     # reading who wrote may add a mark to it
@@ -207,12 +213,12 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, NotNow | N
         except ValueError as e:
             raise NotNow(str(e), done_for_today(p, cfg, {rec["reviewer"]: str(e)}, writers)) from None
         if can:
-            return None, None
+            return None, [], ""
         raise NotNow(waiting[0]["why"], waiting)
     unusable: dict[str, str] = {}
     can, waiting = owed.able(p, cfg, reviewers(cfg, writers[0], find_bin, p, coauthors=writers[1:], unusable=unusable))
     if can:
-        return None, None
+        return None, [], ""
     waiting += done_for_today(p, cfg, unusable, writers)
     third = "; ".join([*(x["why"] for x in waiting)] or [f"{rung}: {no}" for rung, no in unusable.items()]
                       or ["no third company's agent is installed here"])
@@ -221,8 +227,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, NotNow | N
         raise NotNow(third, waiting, nobody)
     parts = rec.get("written")
     if not isinstance(parts, list) or len(parts) < 2 or seen.get("writer_history_incomplete"):
-        raise NotNow(f"{third}; which company wrote which part is not known here, so they cannot review each other: it "
-                     "waits for a third one or for you", waiting, nobody)
+        raise NotNow(f"{third}; {WHO}", waiting, nobody)
     out, short = [], []
     for part in parts:
         cands = reviewers(cfg, Writer(part["agent"], part["vendor"]), find_bin, p, cheapest=True)
@@ -233,8 +238,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, NotNow | N
     if short:
         both = {x["who"]: x for x in [*waiting, *short]}
         raise NotNow("; ".join(x["why"] for x in both.values()), [x for a, x in both.items() if a != "?"])
-    return out, NotNow(f"one company's part changed nothing in the end: it waits for a third company, or for you ({third})",
-                       waiting, nobody)
+    return out, waiting, nobody
 
 
 def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tuple[dict, str | None]:
@@ -243,7 +247,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     if (later := _went_on(p, rec["run_id"], whole=True)) and (said := _said_there(p, later)):
         said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
-    parts, alone = _plan(p, cfg, rec)
+    parts, waiting, nobody = _plan(p, cfg, rec)
     snap = run_snapshot(p, rec)
     if not snap or not note.get("tree"):
         raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself",
@@ -254,10 +258,18 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
             half = list((note.get("parts_done") or {}).values())      # paid for before a third company was back
             review, kind = _ask(p, cfg, rec, at, None, cost, half)
             return review if review.get("owed") else {**review, **_together([review, *half])}, kind
+        out_of_sight: set[str] = set()
         for part in parts:
             part["change"] = at.change(part["from"], part["to"])
+            if part.get("ignored"):
+                out_of_sight.update(at.git("cat-file", "blob", part["ignored"]).casefold().split("\0"))
+            for name in map(str.casefold, part["change"][0]):
+                above = [name[:i + 1] for i, c in enumerate(name) if c == "/"]
+                if out_of_sight.intersection([name, *above]):
+                    raise NotNow(f"{name} was ignored by git when one company took over from the other, and is in the "
+                                 f"change now; {WHO}", waiting, nobody)
         at.show(note["tree"])
-        return _each_other(p, cfg, rec, at, cost, [x for x in parts if x["change"][0]], alone)
+        return _each_other(p, cfg, rec, at, cost, [x for x in parts if x["change"][0]])
 
 
 def _said_there(p: Paths, later: dict) -> dict | None:
@@ -329,7 +341,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
             raise Stopped                                 # nor is the next one asked
         return out
     review_run(req, p, cfg, shadow, at.cwd, p.runs / rec["run_id"], run_agent=reviewer, saved=Saved(
-        at.snap, part and part["change"], part and PART_NOTE.format(writer=part["agent"], where=part["where"]) or ""))
+        at.snap, part and part["change"], part and part["where"] and PART_NOTE.format(writer=part["agent"], where=part["where"]) or ""))
     review = shadow["review"] if "verdict" in shadow["review"] else {"verdict": "not-run", "error": "no review was made"}
     if review["verdict"] == "not-run" and not review.get("owed"):
         raise RuntimeError("the cost cap of the run is reached" if shadow.get("max_usd") else
@@ -339,19 +351,19 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     return review, kind
 
 
-def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict], parts: list[dict],
-                alone: NotNow) -> tuple[dict, str | None]:
+def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict],
+                parts: list[dict]) -> tuple[dict, str | None]:
     """Every part reviewed by a company that did not write it, put together into one review. Finished parts are kept in
     the note while another is still owed, and not made twice."""
     rid, note = rec["run_id"], owed.read(p, rec["run_id"])
     done, kind = dict(note.get("parts_done") or {}), None
-    if len(parts) < 2:                                    # what is left of the change is one company's alone
-        raise alone
+    if not parts:
+        raise NotNow("nothing is left of this change: look at it yourself", by_hand=NEVER)
     for i, part in enumerate(parts):
         key = f"{part['from'] or 'start'}..{part['to']}"
         if key in done:
             continue
-        part["where"] = f"part {i + 1} of {len(parts)}"
+        part["where"] = f"part {i + 1} of {len(parts)}" if len(parts) > 1 else ""
         review, _ = _ask(p, cfg, rec, at, part, cost, list(done.values()))
         if review.get("owed") or review["verdict"] == "not-run":
             return review, None
@@ -365,7 +377,8 @@ def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict], par
     words = {r["verdict"] for r in said}
     verdict = "issues" if "issues" in words else "pass" if words == {"pass"} else next(iter(words - {"pass"}))
     out = {"verdict": verdict, "reason": rec["review"].get("reason"), "by": " + ".join(dict.fromkeys(r["by"] for r in said)),
-           "mutual": True, "independent": False, "note": MUTUAL_NOTE, "run_id": said[-1]["run_id"],
+           "mutual": True, "independent": False, "note": MUTUAL_NOTE if len(said) > 1 else ALONE_NOTE,
+           "run_id": said[-1]["run_id"],
            "issues": [x for r in said for x in r.get("issues") or []],
            "issues_full": [x for r in said for x in r.get("issues_full") or r.get("issues") or []],
            "notes": [x for r in said for x in r.get("notes") or []],

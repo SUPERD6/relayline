@@ -59,7 +59,9 @@ fix after it has begun, the stop goes to the fix: the answer names that run, and
 either, whoever comes back first decides: the third one reviews the whole, or, once both writers can work, each reviews
 the part of the other. ccx keeps the state of the files at the moment of the hand-over for this. If that is missing it
 does not guess who wrote what: the work stays `not reviewed yet` until a third company can look, or you do. The same when
-somebody else edited the files between two runs of the job, or while a review was going on.
+somebody edited a new, uncommitted file of the job between two of its runs, or any file while a run was being reviewed as it
+ended, and when a file that `.gitignore` left out at the hand-over is in the change later. Where only one of the two changed
+something in the end, the other reviews that, and it still counts as reviewed by each other, not as independent.
 
 **Limits**
 
@@ -68,8 +70,8 @@ somebody else edited the files between two runs of the job, or while a review wa
   gc`). A review that comes later than that cannot be made; the work stays marked. Outside git nothing can be kept.
 - `review.mode tests` is not covered.
 - What somebody else edits in the same folder while a run works, or while its check runs, counts as the run's own.
-- While it is on, every run that may write files has git store the new and changed ones two or three times (at most a
-  minute each): noticeable with big files that `.gitignore` does not leave out.
+- While it is on, every run that may write files has git store the new and changed ones at least twice, and once more
+  for each run it goes on from or agent that takes over (at most a minute each): noticeable with big files that `.gitignore` does not leave out.
 - A late review uses quota like any other, without asking again. It counts against the run's own `--max-usd`
   and, for a piece of the queue, in what the piece has cost.
 - Nobody clicks through a user interface as a user would: only the change is read.
