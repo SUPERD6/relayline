@@ -96,7 +96,7 @@
   （写在函数里也算），`tests/test_layers.py` 会报错。
   表里 `known` 是旧的，只减不加：去掉一条导入，就把它那一行一起删掉。
   同一个测试还管五个只许降、不许升的数（`AT_MOST`）：`delegate.run` 的行数、拿别的模块内部名字（`_x`）的处数、
-  外壳自己写出 JSON 文件名的处数、`ccx/queue.py` 之外直接写排队文件的处数、设置项的个数。
+  外壳自己写出 JSON 文件名的处数、`ccx/queue.py` 之外直接写排队文件、或取它路径的处数、设置项的个数。
   `python scripts/layers.py --amounts` 会列出现在是多少。
 - 配置键变化时，同时更新 `ccx/settings.py`、`config/tiers.toml` 和文档。
 - 环境错误和任务失败分开归类。环境错误不升档，不算任务做错；仍保留在全部行记录和成本账目中。

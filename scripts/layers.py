@@ -80,7 +80,8 @@ def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
 
 def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
     """What may only go down (tests/test_layers.py), one "file what" for each place; for `delegate.run`, for each line.
-    A lower bound: a name fetched in another way (getattr, a text put together) is not seen."""
+    An inner name counts once for each import of it and once for each `module._x`. A lower bound: a name fetched in another
+    way (getattr, a text put together), or a write to `queue.journal(...)`, which is for readers, is not seen."""
     out: dict[str, list[str]] = {n: [] for n in ("lines of delegate.run", "inner names of another module",
                                                  "JSON files named in a shell", "queue written from outside", "settings")}
     files = _files(root)
@@ -89,7 +90,7 @@ def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
         at, me, nodes = f.relative_to(root).as_posix(), _short(name), list(_nodes(f))
         called: dict[str, str] = {}                     # what another module goes by in this file -> that module
         taken: dict[str, str] = {}                      # what a name of ccx/queue.py goes by here -> that name
-        used, ends = [], []                             # (module, name taken from it); the pieces a text is put together from
+        brought, used, ends = [], [], []                # (module, name) imported, used as `module.name`; ends of a text
         for n in nodes:
             if isinstance(n, ast.ImportFrom):
                 base = _base(name, f, n)
@@ -97,7 +98,7 @@ def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
                     if (full := f"{base}.{a.name}") in files:
                         called[a.asname or a.name] = full
                     elif base in files:
-                        used.append((base, a.name))
+                        brought.append((base, a.name))
                         if _short(base) == "queue":
                             taken[a.asname or a.name] = a.name
             elif isinstance(n, ast.Import):
@@ -107,14 +108,18 @@ def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
             elif isinstance(n, ast.Assign) and me == "settings" and isinstance(n.value, ast.Dict) \
                     and [ast.unparse(t) for t in n.targets] == ["SETTINGS"]:
                 out["settings"] += [f"{at} {ast.unparse(k) if k else '**'}" for k in n.value.keys]
-            elif isinstance(n, (ast.JoinedStr, ast.BinOp)):
-                ends += n.values if isinstance(n, ast.JoinedStr) else [n.right]
+            elif isinstance(n, ast.JoinedStr):
+                ends += n.values
+            elif isinstance(n, (ast.BinOp, ast.AugAssign)):
+                ends.append(n.right if isinstance(n, ast.BinOp) else n.value)
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "with_suffix":
+                ends += n.args
         used += [(called[n.value.id], n.attr) for n in nodes
                  if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in called]
-        out["inner names of another module"] += [f"{at} {_short(m)}.{what}" for m, what in used
+        out["inner names of another module"] += [f"{at} {_short(m)}.{what}" for m, what in brought + used
                                                  if m != name and what.startswith("_") and not what.startswith("__")]
         if me != "queue":
-            writes = [what for m, what in used if _short(m) == "queue" and what not in taken.values()]
+            writes = [what for m, what in used if _short(m) == "queue"]        # each call, not the import
             writes += [taken[n.id] for n in nodes if isinstance(n, ast.Name) and n.id in taken]
             out["queue written from outside"] += [f"{at} queue.{what}" for what in writes if QUEUE_WRITE.match(what)]
         if me in shells:

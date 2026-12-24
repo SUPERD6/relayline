@@ -1,6 +1,8 @@
-"""No new import from an earlier layer of ccx to a later one (scripts/layers.py, scripts/layers.toml)."""
+"""No new import from an earlier layer of ccx to a later one (scripts/layers.py, scripts/layers.toml), and five amounts
+that may only go down (`AT_MOST`)."""
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import sys
@@ -19,7 +21,8 @@ TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "no
          "known": [], "moving": []}
 # These may only go down: a change that needs more of one takes some away elsewhere, or does it another way (what to do is
 # next to each). After a merge that made one smaller, lower its number here. Not an exact match, so two pull requests that
-# are open at once do not trip over a number.
+# are open at once do not trip over a number. "JSON files" is every place such a name stands alone in the code, so also a
+# text file of the page's own and a hint for people.
 AT_MOST = {
     "lines of delegate.run": (1739, "put the new part in a function of its own that `run` calls"),
     "inner names of another module": (631, "use what that module offers without a `_`, or make the name one of those"),
@@ -88,14 +91,28 @@ class TheAmounts(unittest.TestCase):
                 "wq.add(r)\nwq._file(r)\n")
         self.assertEqual(self.of(what, {**own, "a": text}),
                          ["ccx/a.py queue._append", "ccx/a.py queue._file", "ccx/a.py queue.append_many"])
+        text = "from . import queue as wq\nfrom .queue import _append\nwq._append(r, {})\nwq._append(r, {})\n_append(r, {})\n"
+        self.assertEqual(self.of(what, {**own, "a": text}), ["ccx/a.py queue._append"] * 3)
         text = "from .queue import _append as put, add\nput(1, 2)\nput(3, 4)\nadd(1)\n"     # each call, not the import
         self.assertEqual(self.of(what, {**own, "a": text}), ["ccx/a.py queue._append"] * 2)
 
+    def test_what_writes_the_queue_file_has_a_name_that_is_counted(self):
+        """A function of ccx/queue.py that writes the file itself, under a name the count does not know, would hide its
+        calls from it."""
+        top = ast.parse((ROOT / "ccx" / "queue.py").read_text(encoding="utf-8")).body
+        writes = [f.name for f in top if isinstance(f, ast.FunctionDef) for n in ast.walk(f)
+                  if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(("open", "open_append", "write_text", "write"))
+                  and "_file(root)" in ast.unparse(n)]
+        self.assertEqual(writes, ["_append_many"])
+        for name in (*writes, "_append", "_file"):
+            self.assertTrue(layers.QUEUE_WRITE.match(name), name)
+
     def test_json_files_named_in_a_shell(self):
         text = ('"""Shows run.json"""\nA = r / "run.json"\nB = f"{r}/state/x.jsonl"\nC = r.glob("*.json")\nD = f"{x}.json"\n'
-                'E = x + ".jsonl"\nF = [".json", "see run.json", "x.py"]\n')
+                'E = x + ".jsonl"\nF = [".json", "see run.json", "x.py"]\n'
+                'p.with_suffix(".json")\nx += ".json"\n')
         self.assertEqual(self.of("JSON files named in a shell", {"ui": text, "a": text}),
-                         [f"ccx/ui.py {n}" for n in ("*.json", ".json", ".jsonl", "/state/x.jsonl", "run.json")])
+                         [f"ccx/ui.py {n}" for n in ("*.json", ".json", ".json", ".json", ".jsonl", "/state/x.jsonl", "run.json")])
 
     def test_the_length_of_run_and_the_settings(self):
         text = "def run():\n    def run():\n        pass\n\n    return 1\n"
