@@ -7,7 +7,7 @@
 - In a fix round the vendor that reviewed the job comes last instead of never. When it goes on, its review counts no more
   (`review_void`), and the fix is reviewed by one that wrote nothing of it, or counts as not reviewed. After a quota stop the
   fix round now moves whoever wrote it; after a sudden stop still only between the agents `defaults.crash_fallback` names.
-- Unchanged: `--no-fallback` stays with its agent, agents paid per token never take over, nobody weaker than the model you named goes on.
+- Unchanged: a resume or a fix round does not leave its first agent because a model is at capacity; `--no-fallback` stays with its agent, agents paid per token never take over, nobody weaker than the model you named goes on.
 - **When you upgrade:** without a cap (`--max-usd`, `[run] max_usd`) one job may in the worst case be tried by every tool you have set up,
   each once. `defaults.capacity_fallback` still stops after two switches of an agent's own, but then another vendor is asked.
   Tried with fake CLIs only.

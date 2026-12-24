@@ -604,6 +604,17 @@ def test_who_had_the_job(rec, tried, through):
     assert takeover_run.went_through(rec) == through
 
 
+@pytest.mark.parametrize("kinds,now,move", [
+    (["error", "quota"], "antigravity", ("codex", "antigravity")), (["quota", "capacity"], "antigravity", ("codex", "antigravity")),
+    (["quota", "error"], None, ("claude", "codex")), (["quota"], None, None), (["blocked", "ok"], None, None)])
+def test_the_last_move_is_the_last_in_time(kinds, now, move):
+    """Not the last of one sort: MCP says from it who is at work."""
+    from ccx import mcp_jobs
+    rec = {"state": "running", "attempts": [{"agent": a, "kind": k} for a, k in zip(("claude", "codex"), kinds)],
+           **({"current": {"agent": now}} if now else {})}
+    assert mcp_jobs._moved(rec) == (dict(zip(("from", "to"), move)) if move else {})
+
+
 @pytest.mark.parametrize("wrote,reviewed,says", [
     (["codex", "claude"], ("claude",), "claude went on"), (["codex", "antigravity"], ("claude",), None),
     (["codex"], ("codex",), None), (["codex"], ("unknown",), None), (["codex", "claude"], ("unknown",), "not known"),
@@ -613,6 +624,8 @@ def test_when_the_earlier_review_counts_no_more(wrote, reviewed, says):
     req = Request(to="codex", brief="fix it", fix_writer="codex", reviewed_by=reviewed)
     said = takeover_run.review_void({"attempts": [{"agent": a} for a in wrote]}, req, {})
     assert says in said if says else said is None
+    refused = [{"agent": a, **({"contributed": False} if a != "codex" else {})} for a in wrote]
+    assert takeover_run.review_void({"attempts": refused}, req, {}) is None        # it wrote nothing
 
 
 def test_what_the_one_before_said_is_kept_when_the_next_is_refused_at_once():

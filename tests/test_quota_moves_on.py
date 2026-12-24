@@ -249,7 +249,7 @@ class TestANamedModel(Moves):
         out, rec = self.opus(env={**OUT, "FAKE_CAPACITY_MODELS": "all"})
         self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("claude", "quota"), ("codex", "capacity")])
         self.assertEqual(out["capacity_recovery"][-1]["action"], "stop")
-        self.assertNotIn("claude", [a["agent"] for a in rec["attempts"][1:]])            # it had its turn
+        self.assertRegex(out["capacity_recovery"][-1]["why"], "^claude: out of quota until .*; codex: its model at capacity; ")
 
     def test_every_other_agent_gets_its_own_reason(self):
         self.env["CCX_GEMINI_BIN"] = str(FAKES / "fake_gemini.py")

@@ -25,7 +25,7 @@ from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
-from .takeover_run import went_through
+from .takeover_run import last_move, went_through
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -113,6 +113,8 @@ def _capacity(rec: dict) -> list[dict]:
 
 def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
+    if move := last_move(rec):
+        return move
     for m in reversed(_capacity(rec)):                     # a model at capacity; by rung
         if m.get("to") and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
             return {"from": m["from"].split(":")[0], "to": m["to"].split(":")[0]}
@@ -1262,7 +1264,7 @@ class Jobs:
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = handdown.files_of(self.p, rec, self.project)
-        moved = _moved(res)
+        moved = _moved(rec)
         took = rec.get("takeover") or {}
         stayed = took.get("then") or took
         full = (_capacity(rec) or [{}])[-1]                  # its model at capacity, and nobody went on

@@ -1,12 +1,14 @@
 """A job goes from one vendor's agent to the next until one of them does it: each has one turn, whatever stopped the one
 before (its quota, its program, its model at capacity), it stays one job with one cap, and the first line says who had it.
 Whole runs with fake CLIs."""
-import json
+import os
 import unittest
+from unittest import mock
 
 import test_quota_moves_on as moves
 from ccx import leadview, mcp_jobs, ui
-from ccx.delegate import _nobody_went_on
+from ccx.config import Paths
+from ccx.delegate import Request, _nobody_went_on, run
 from test_ccx import FAKES
 
 
@@ -37,6 +39,8 @@ class Three(moves.Moves):
         self.assertEqual(mcp_jobs._path(rec, mcp_jobs._moved(rec)), "claude (out of quota) -> codex (out of quota) -> antigravity")
         self.assertEqual([(x["from"], x["to"], x["reason"]) for x in ui._run_notices(rec)["substitutions"]],
                          [("claude", "codex", "quota"), ("codex", "antigravity", "quota")])
+        rec["attempts"][1]["kind"] = "error"
+        self.assertEqual(ui._run_notices(rec)["substitutions"][1], {"from": "codex", "to": "antigravity", "reason": "error"})
 
     def test_whatever_stops_them_it_is_one_list(self):
         for codex, says in (("vanish", "codex (stopped midway)"), ("quota_real", "codex (out of quota)")):
@@ -58,6 +62,28 @@ class Three(moves.Moves):
         self.env["CCX_CODEX_BIN"] = str(FAKES / "fake_capacity.py")
         out, rec = self.opus(env={**moves.OUT, "FAKE_CAPACITY_MODELS": "all"})
         self.assertEqual(out["went_through"], ["claude (out of quota)", "codex (its model at capacity)", "antigravity"], rec["attempts"])
+
+    def test_a_model_at_capacity_in_a_resume_moves_on_once_the_job_has_left_its_session(self):
+        rid = self.go("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "read", "--new", "FIRST TASK: read it")[1]["run_id"]
+        self.env["CCX_CODEX_BIN"] = str(FAKES / "fake_capacity.py")
+        env = {**moves.OUT, "FAKE_CAPACITY_MODELS": "all"}
+        out, rec = self.go("resume", rid, "SECOND WISH", env=env)
+        self.assertEqual(self.went(rec)[-1], ("antigravity", "ok"), rec["attempts"])
+        for words in ("FIRST TASK", "SECOND WISH"):
+            self.assertIn(words, self.calls()[-1]["prompt"])
+
+    def test_a_model_at_capacity_moves_nothing_when_the_next_never_started(self):
+        self.env["CCX_CODEX_BIN"] = str(FAKES / "fake_capacity.py")
+        env = {**self.env, **moves.OUT, "FAKE_CAPACITY_MODELS": "all"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("ccx.delegate._capped", side_effect=lambda req, rec, before: len(rec["attempts"]) > 1):
+            out = run(Request(to="claude", tier="T2", brief="look", mode="read", review="off", cwd=self.work), Paths(self.hub))
+        self.assertEqual([a["agent"] for a in out["attempts"]], ["claude", "codex"])
+        self.assertEqual((out["capacity_recovery"][-1]["to"], out["capacity_recovery"][-1]["action"]), (None, "stop"))
+        self.assertIn("was not started", out["capacity_recovery"][-1]["why"])
+        notes = " ".join(leadview.receipt_notes(out))
+        self.assertIn("reassigned claude→codex (quota)", notes)
+        self.assertNotIn("antigravity", notes)
 
     def test_when_all_of_them_are_out_it_stops_and_says_how_each_ended(self):
         out, rec = self.opus(env={"FAKE_STATUS": "quota", "FAKE_STATUS_CODEX": "quota_real"})

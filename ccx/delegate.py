@@ -909,7 +909,7 @@ class _Beat(threading.Event):
         self.after = contextlib.ExitStack()
         # #1876, for _full_disk_end: the last attempt's outcome, and whether it is not among the record's attempts yet
         self.room = self.record = self.outcome = self.review = None
-        self.before: tuple = ()         # (to, session, a takeover decided on) before the attempt in preparation
+        self.before: tuple = ()         # (to, session, a takeover decided on, the one before it) before the attempt in preparation
         # what came of the run is decided; it claimed its end; that end is written
         self.unlisted = self.decided = self.closing = self.done = False
 
@@ -972,9 +972,12 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
             record.update(who, tier=cur.get("tier") or "rung")
         elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
-            record["to"], record["session_id"], moving = beat.before
+            from . import takeover_run
+            record["to"], record["session_id"], moving, record["takeover"] = beat.before
+            takeover_run.crowd_not_left(record, why)
+            if not record["takeover"]:
+                del record["takeover"]
             if moving:
-                from . import takeover_run
                 takeover_run.nobody_went_on(record, {**moving, "not_switched": f"nobody took over: {why}"[:300]})
         daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
@@ -2088,7 +2091,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 before_handoff = _handoff_state(cwd)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
-        beat.before = record["to"], record.get("session_id"), moving
+        beat.before = record["to"], record.get("session_id"), moving, record.get("takeover")
         record.update(to=to, session_id=session)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
@@ -2395,23 +2398,27 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
         if oc.kind == "capacity":
-            remaining, envs, unfit = [], None, {}
-            if not prev or cont or next_leg or to != record["attempts"][0]["agent"]:       # the last: it is in nobody's session any more
-                remaining, envs = capacity.next_plan(req, p, cfg, plan, i, record["attempts"], lambda: next_agent(
-                    "quota" if takeover.enabled(cfg) else ""), unfit)
+            remaining, envs, unfit, wide = [], None, {}, "quota" if takeover.enabled(cfg) else ""
+            next_prompt, away = None, to != record["attempts"][0]["agent"]         # away: from the session a resume goes on in
+            if not prev or cont or next_leg or away and not stays:
+                remaining, envs = capacity.next_plan(req, p, cfg, plan, i, record["attempts"], lambda: next_agent(wide), unfit)
                 remaining = careful(req, p, cfg, remaining)
             else:
-                unfit[""] = "a resumed run stays with its agent when a model is at capacity"
+                unfit[""] = away and stays or "a resumed run stays with its agent when a model is at capacity"
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
             if stopped and not remaining:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
                 unfit[stopped["agent"]] = f"{stopped['wanted']} is not in security.allowed_models"
+            if remaining and (follow_up or remaining[0]["agent"] != to) and not look_at_git_config():      # held: the loop says so
+                next_prompt = takeover_prompt(oc)
+                remaining = remaining if next_prompt else []
             target = remaining[0]["rung"] if remaining else None
             record["route"] = req.route             # as after a model swap below
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
-                **({"why": "; ".join(f"{ag}: {w}" if ag else w for ag, w in unfit.items())} if unfit and not target else {}),
+                **({} if target else takeover.crowded(p, record, "; ".join(f"{ag}: {w}" if ag else w for ag, w in unfit.items())
+                                                      or stays or takeover.why_not(p, cfg, to, tried=takeover.tried(record), takeover=wide))),
                 **capacity.transition(spec, remaining[0] if remaining else None, cfg)})
             _write_record(run_dir, record)
             if not remaining:
@@ -2419,8 +2426,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if envs:
                 pv_env.update(envs)
             plan = plan[:i + 1] + remaining
-            if fresh_prompt is None:
-                fresh_prompt = user_words.attach(make_fresh_prompt(), words)
+            if next_prompt:
+                first_prompt = next_prompt
+            fresh_prompt = next_prompt or fresh_prompt or user_words.attach(make_fresh_prompt(), words)
             prompt, session, dispatch_phase = fresh_prompt, None, "recovery"
             i += 1
             continue
@@ -2684,6 +2692,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except Exception as e:  # noqa: BLE001 — a hint only: the run has ended and its result still has to be written
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
+    takeover.crowd_not_left(record, kept_back)
     if moving:                           # decided, but a stop, the spending cap or the model list came first
         takeover.nobody_went_on(record, {**moving, "not_switched": f"nobody took over: {kept_back}"[:300]})
         _write_record(run_dir, record)

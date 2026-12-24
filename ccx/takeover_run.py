@@ -151,13 +151,21 @@ def tried(record: dict) -> tuple[str, ...]:
     return tuple(dict.fromkeys(x["agent"] for x in hands(record)))
 
 
+def _with_the_one_at_work(record: dict) -> list[dict]:
+    had, now = hands(record), (record.get("current") or {}).get("agent") if record.get("state") == "running" else None
+    return [*had, {"agent": now, "end": None}] if had and now and now != had[-1]["agent"] else had
+
+
+def last_move(record: dict) -> dict:
+    """{"from", "to"} of the last change to another vendor's agent that did start, whatever stopped the one before; else {}."""
+    had = _with_the_one_at_work(record)
+    return {"from": had[-2]["agent"], "to": had[-1]["agent"]} if len(had) > 1 and had[-2]["end"] in LEFT else {}
+
+
 def went_through(record: dict) -> list[str]:
     """["claude (out of quota)", "codex (out of quota)", "antigravity"] when more than two had the job, else []: with two the
     receipt's own keys say it (`quota_fallback`, `takeover`, `capacity_recovery`)."""
-    had = hands(record)
-    now = (record.get("current") or {}).get("agent") if record.get("state") == "running" else None
-    if had and now and now != had[-1]["agent"]:
-        had.append({"agent": now, "end": None})
+    had = _with_the_one_at_work(record)
     return [x["agent"] + (f" ({LEFT[x['end']]})" if x["end"] in LEFT and n + 1 < len(had) else "") for n, x in enumerate(had)
             ] if len(had) > 2 else []
 
@@ -182,6 +190,19 @@ def nobody_left(p, record: dict, why: str) -> dict:
         out["resets_at"] = first
     return {"from": last, "why": why, **out, "message": f"{last} 限额已停，没有改派（{why}）"
             + (f"；接过这件活的几家里，最早 {reset_text(first)} 重置" if first else "")}
+
+
+def crowded(p, record: dict, why: str) -> dict:
+    """The same for the entry in record["capacity_recovery"] when the model of the last one is at capacity."""
+    left = nobody_left(p, record, why)
+    return {k: left[k] for k in ("why", "resets_at") if k in left}
+
+
+def crowd_not_left(record: dict, why: str) -> None:
+    """A model was at capacity and another was to go on, and never started: the entry says so, not that it moved."""
+    moves, had = record.get("capacity_recovery"), attempts_of(record)
+    if moves and had and had[-1].get("kind") == "capacity" and moves[-1].get("to"):
+        moves[-1].update(to=None, action="stop", why=f"{moves[-1]['to']} was not started: {why}"[:300])
 
 
 def nobody_went_on(record: dict, note: dict) -> None:
@@ -213,7 +234,7 @@ def review_void(record: dict, req, cfg: dict) -> str | None:
     """Why the review that asked for this fix round counts for nothing: whoever wrote it went on to write the job itself.
     None: it was somebody else's. The fix has a review of its own, by one that wrote nothing, or it counts as not reviewed."""
     from .agents import same_vendor
-    for agent in dict.fromkeys(a["agent"] for a in attempts_of(record) if a.get("agent")):
+    for agent in dict.fromkeys(a["agent"] for a in attempts_of(record) if a.get("agent") and a.get("contributed") is not False):
         if same_vendor(agent, req.fix_writer or req.to, cfg):
             continue
         if any(same_vendor(agent, x, cfg) for x in req.reviewed_by if x != NOT_KNOWN):
