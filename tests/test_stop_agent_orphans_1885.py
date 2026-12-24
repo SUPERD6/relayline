@@ -60,6 +60,18 @@ def work(tmp_path):
     clean_up(d / "orphan.pid")
 
 
+def gone(folder):
+    """Nothing holds a file in it: Windows then lets it be deleted (tried for 2 s: a process may be on its way out)."""
+    end = time.monotonic() + 2
+    while True:
+        try:
+            return shutil.rmtree(folder)
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.1)
+
+
 def go(work, pipe, then, timeout=60, **kw):
     inv = Invocation(argv=[sys.executable, "agent.py", pipe, then], stdin="x", cwd=work)
     t0 = time.monotonic()
@@ -90,7 +102,7 @@ def test_nothing_it_started_outlives_a_stop(work, windows_job, how, pipe):  # no
     assert (oc.ok, oc.kind) == (False, {"timeout": "timeout", "cap": "max_usd"}.get(how, "user_stopped")), oc
     assert oc.tree_job == ""
     assert still_alive(recorded(work / "orphan.pid")) == [], "a program it started is still running"
-    shutil.rmtree(work)                                                  # nothing holds its files
+    gone(work)                                                  # nothing holds its files
 
 
 def test_ctrl_c_in_ccx_ends_it_too(work, windows_job):  # noqa: F811
@@ -124,10 +136,10 @@ def test_what_it_left_on_purpose_outlives_a_normal_end(work, windows_job):  # no
 
 
 def test_without_a_job_it_is_stopped_as_before_and_says_why(work, monkeypatch):
-    monkeypatch.setattr(runners, "os", _Nt())                       # any system: only the choice of the job is asked
-    monkeypatch.setattr(runners, "_tree_job_new", lambda: (None, "none here"))
-    job = runners._AgentJob()
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(runners, "os", _Nt())                             # any system: only the choice of the job is asked
+        m.setattr(runners, "_tree_job_new", lambda: (None, "none here"))
+        job = runners._AgentJob()
     monkeypatch.setattr(runners, "_AgentJob", lambda: job)
     oc, took = go(work, "nopipe", "hang", timeout=4)
     assert (oc.kind, oc.tree_job) == ("timeout", "none here"), oc
@@ -162,6 +174,27 @@ def test_a_job_that_cannot_be_joined_is_closed_and_named(monkeypatch):
         job.close()
         assert (job.job, job.why) == (None, why)
     assert closed == ["handle", "handle"] and trees == [1, 1]         # the process tree is still ended
+
+
+@pytest.mark.parametrize("fails", [KeyboardInterrupt, PermissionError])
+def test_the_job_is_ended_also_when_the_tree_kill_fails(monkeypatch, fails):
+    """A second Ctrl-C while taskkill runs, or a root process that is just exiting."""
+    ended = []
+    monkeypatch.setattr(runners, "os", _Nt())
+    monkeypatch.setattr(runners, "_tree_job_new", lambda: ("handle", ""))
+    monkeypatch.setattr(runners, "_tree_job_hold", lambda job: {})
+    monkeypatch.setattr(runners, "_tree_job_end", ended.append)
+
+    def tree():
+        raise fails("now")
+    job = runners._AgentJob()
+    if fails is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            job.end(tree)
+    else:
+        job.end(tree)
+        assert "PermissionError" in job.why
+    assert ended == ["handle"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
@@ -211,9 +244,12 @@ def test_a_background_delegation_it_began_ends_with_it_and_its_record_is_closed(
                      "print(json.dumps({'type': 'thread.started', 'thread_id': 't-1885'}), flush=True)\n"
                      "got = subprocess.run(json.loads(sys.argv[1]), stdin=subprocess.DEVNULL, capture_output=True)\n"
                      "open('bg.json', 'wb').write(got.stdout)\ntime.sleep(90)\n", encoding="utf-8", newline="")
+
+    def told():
+        return (work / "bg.json").exists() and b"run_id" in (work / "bg.json").read_bytes()
     inv = Invocation(argv=[sys.executable, str(outer), json.dumps([*CCX, "run", "--bg", *RUN])], stdin="x", cwd=work)
     oc, _, _ = execute("codex", inv, 60, env, watch_every=0.2,
-                       watch=lambda: ("max_usd", "reached") if (work / "ready").exists() else None)
+                       watch=lambda: ("max_usd", "reached") if (work / "ready").exists() and told() else None)
     assert (oc.kind, oc.tree_job) == ("max_usd", ""), (oc, (work / "bg.json").read_bytes())
     assert still_alive(recorded(work / "orphan.pid")) == []
     rid = json.loads((work / "bg.json").read_text(encoding="utf-8"))["run_id"]
@@ -236,7 +272,7 @@ def test_ccx_stop_leaves_nothing_in_the_folder(work, windows_job):  # noqa: F811
         assert got.returncode == 0 and json.loads(got.stdout)["stopped"] is True, got.stdout + got.stderr
         run.wait(30)
         assert still_alive(recorded(work / "orphan.pid")) == [], "a program it started is still running"
-        shutil.rmtree(work)
+        gone(work)
     finally:
         if run.poll() is None:
             run.kill()

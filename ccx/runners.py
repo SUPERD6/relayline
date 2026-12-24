@@ -213,8 +213,10 @@ class _AgentJob:
             except Exception as e:  # noqa: BLE001 — not waited for, but ended
                 self.why = f"{type(e).__name__}: {e}"
             try:
-                tree()
-                _tree_job_end(self.job)
+                try:
+                    tree()
+                finally:                            # also on a second Ctrl-C while taskkill runs
+                    _tree_job_end(self.job)
                 late = time.monotonic() + JOB_END_SEC
                 while held:
                     left = [pid for pid, h in held.items() if _JOB_API[0].WaitForSingleObject(
@@ -949,7 +951,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
     Windows: the sub-agent and what it starts are held in a Job Object, so every way of stopping it also ends a program
     whose parent has already exited, which `taskkill /T` cannot find. One that ends by itself leaves what it started
-    running. `Outcome.tree_job` says why when the job could not be made; the kill is then the tree alone.
+    running. `Outcome.tree_job` says why a stop may have missed one: the job could not be made or joined (the kill is
+    then the tree alone), or a process in it was not gone in time. Ctrl-C is passed on, without an outcome.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
     process: the outcome is user_stopped at once (#1046)."""
