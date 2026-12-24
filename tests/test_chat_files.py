@@ -119,14 +119,26 @@ def test_a_plan_made_with_other_files_does_not_start(served, tmp_path):  # noqa:
         b.evaluate("down=false;document.querySelector('[data-f=start]').click()")
         b.wait_for("sent.length===4 && " + free)
         assert b.evaluate("sent") == [["plan", 2], ["plan", 1], ["plan", 1], ["plan", 1]]
+        assert b.evaluate("!document.getElementById('toast').hidden")                                  # and says why it is another one
         # nor one for another project than the one that is picked by now
         b.evaluate("down=true;const p=document.getElementById('project');p.value=[...p.options].find(o=>o.value!==p.value).value;p.dispatchEvent(new Event('change'))")
         b.wait_for("sent.length===5 && " + free)
         b.evaluate("down=false;document.querySelector('[data-f=start]').click()")
         b.wait_for("sent.length===6 && " + free)
         assert b.evaluate("sent[5][0]") == "plan" and b.evaluate("document.querySelector('#reply .line').innerText.includes(document.getElementById('project').selectedOptions[0].text)")
+        # picked while a start was on its way that came to nothing
+        b.evaluate("down=true;document.querySelector('[data-f=start]').click();p2=document.getElementById('project');p2.value=[...p2.options].find(o=>o.value!==p2.value).value;p2.dispatchEvent(new Event('change'))")
+        b.wait_for("sent.length===7 && " + free)
+        b.evaluate("down=false;document.querySelector('[data-f=start]').click()")
+        b.wait_for("sent.length===8 && " + free)
+        assert b.evaluate("[sent[6][0],sent[7][0]]") == ["start", "plan"]
+        # one that ccx no longer has is sent again
+        served.api.files.kept.clear()
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for("sent.length===10 && " + free)
+        assert served.api.files.kept
         b.evaluate("document.querySelector('[data-f=start]').click();give('late.txt')")                # not part of what starts: it stays in the box
-        b.wait_for("!document.getElementById('job').hidden && sent.length===7 && document.querySelectorAll('#files li').length===1")
+        b.wait_for("!document.getElementById('job').hidden && sent.length===11 && document.querySelectorAll('#files li').length===1")
         assert "late.txt" in b.evaluate("document.getElementById('files').innerText")
     finally:
         b.close()
@@ -139,14 +151,14 @@ def test_when_a_quota_is_used_up_is_said_only_when_it_will_be(served, tmp_path):
     def call(name, asked):                                                   # half of five hours has passed
         out = real(name, asked)
         for a, left in zip(out.get("data", {}).get("agents", []), (20, 80, 0)):
-            a["quota"] = [{"minutes": 300, "left_pct": left, "resets_at": now + 9000, "old": False, **({"models": "Pro"} if left == 20 else {})}]
+            a["quota"] = [{"minutes": 300, "left_pct": left, "resets_at": now + 9000, "old": False, "models": "Pro"}, {"minutes": 300, "left_pct": left, "resets_at": now + 9000, "old": False}][left == 80:]
         return out
     served.api.call = call
     b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")
     try:
         b.call("Page.navigate", {"url": served.url})
         b.wait_for("document.querySelectorAll('#agents li').length===3")
-        assert b.evaluate("[...document.querySelectorAll('#agents li')].map(x=>/At this pace|照这个速度/.test(x.innerText))") == [True, False, False]
+        assert b.evaluate("[...document.querySelectorAll('#agents li')].map(x=>(x.innerText.match(/At this pace|照这个速度/g)||[]).length)") == [2, 0, 0]
     finally:
         b.close()
 

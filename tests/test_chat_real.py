@@ -93,13 +93,13 @@ class TestFromASentenceToAResult(Writes):
         with writes("b.py=y = 4"):
             click("more")
             b.evaluate("(()=>{const w=document.getElementById('words');w.value='make it 4';w.dispatchEvent(new Event('input'))})()")
-            click("sendform")
-            b.evaluate("(()=>{const d=new DataTransfer();d.items.add(new File(['x'],'late.txt'));document.getElementById('words').dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))})()")
-            b.wait_for("!document.querySelector('#job pre') && document.getElementById('words').value===''")        # those were the round before
-            self.assertIn("late.txt", b.evaluate("document.getElementById('formFiles').innerText"))
-            click("drop0")
-            click("closeform")
-            b.wait_for(there % "accept")
+            b.wait_for(FREE)
+            b.evaluate("(()=>{document.querySelector('[data-f=sendform]').click();const w=document.getElementById('words'),d=new DataTransfer();w.value+=', and rename it';w.dispatchEvent(new Event('input'));d.items.add(new File(['x'],'late.txt'));w.dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))})()")
+            b.wait_for("!document.querySelector('#job pre') && " + there % "accept")            # those were the round before
+        click("more")                                                       # what came too late was not sent, and is still there
+        b.wait_for("document.getElementById('words').value===', and rename it' && document.getElementById('formFiles').innerText.includes('late.txt')")
+        click("drop0")
+        click("closeform")
         # stopped to say something, and somebody else takes it over with that
         b.evaluate("document.querySelector('[data-f=close]').click()")
         b.evaluate(SAY % "Codex 写，不用审。在 c.py 里加上 z")

@@ -98,6 +98,7 @@
   function add(k, files) {
     for (const file of files) {
       if (file.size > FILE_MAX) { toast(t("file_big", {n: file.name})); continue; }
+      if (bag(k).reduce((n, f) => n + f.file.size, file.size) > 5 * FILE_MAX) { toast(t("files_big")); break; }
       const f = {file, name: file.name};
       bag(k).push(f);
       if (file.type.startsWith("image/")) { const r = new FileReader(); r.onload = () => { f.view = r.result; draw(); }; r.readAsDataURL(file); }
@@ -116,6 +117,9 @@
     if (out.ok) f.id = out.data.id; else if (out.error?.code === "secret") f.secret = true; else { drop(k, f); return toast(out.error?.say || t("file_bad", {n: f.name})); }
     changed(k);
   }
+  /* ccx no longer has one of them (it keeps the newest 100 MB): all of these go there once more, and only once: it may be
+     something else that was not found. */
+  const resend = (e, k, asked) => { if (e.code === "not_found" && asked.attached) for (const f of bag(k).filter(f => !f.again)) { f.again = true; f.id = null; upload(k, f, true); } };
   function drop(k, f) { bags[k] = bag(k).filter(x => x !== f); changed(k); }
   const filesView = k => bag(k).length > 0 && h("ul.bag", bag(k).map((f, i) => h("li", {class: f.secret ? "warm" : f.id ? "" : "wait"}, f.view && h("img", {src: f.view, alt: ""}),
     h("span", f.id ? f.name : t(f.secret ? "file_secret" : "file_wait", {n: f.name})), f.secret && h("button.link", {"data-f": "sure" + i, onclick: () => upload(k, f, true)}, t("not_secret")),
@@ -136,12 +140,12 @@
     const s = data.spend;
     return [h("ul", here().map(a => {
       const known = (a.quota || []).filter(q => q.left_pct != null && !q.old), all = known.filter(q => !q.models), left = all.length ? Math.round(Math.min(...all.map(q => q.left_pct))) : null;
-      const soon = left !== 0 && known.filter(gone).sort((a, b) => gone(a) - gone(b))[0];
+      const soon = left === 0 ? [] : [all, known.filter(q => q.models)].map(l => l.filter(gone).sort((a, b) => gone(a) - gone(b))[0]).filter(Boolean);
       const cls = left === 0 ? "out" : left <= 20 && left != null ? "low" : "", bar = h("i");
       bar.style.width = (left || 0) + "%";
       return h("li", h("div.name", h("span", name(a.agent)), h("span", {class: cls}, left == null ? t("left_unsure") : left ? t("left", {n: left}) : t("out"))), h("div.meter", {class: cls, "aria-hidden": "true"}, bar),
         a.doing?.length ? a.doing.map(b => h("p", t(b.part === "reviews" ? "reviewing_x" : "doing_x", {t: b.title}))) : h("p", a.usable === "yes" ? t("idle") : [a.why, a.fix].filter(Boolean).join(" ") || t(left === 0 ? "wait_reset" : a.usable === "no" ? "not_usable" : "unsure")), a.usable !== "yes" && a.back_at && h("p", t("back_at", {at: when(a.back_at)})), a.handed_to && h("p", t("handed", {who: name(a.handed_to.to.agent)})),
-        soon && h("p", t("gone_at", {at: when(gone(soon))}), soon.models && ` (${soon.models})`),
+        soon.map(q => h("p", t("gone_at", {at: when(gone(q))}), q.models && ` (${q.models})`)),
         open.quota && h("dl", known.map(q => [h("dt", t(has("win_" + q.minutes) ? "win_" + q.minutes : "win_other", {n: q.minutes}), q.models && ` (${q.models})`), h("dd", t("win_line", {n: Math.round(q.left_pct), at: q.resets_at ? when(q.resets_at) : t("unsure")}))])));
     })), h("div.under", h("span.small", s?.spent?.usd == null ? t("today_unsure") : t("today", {n: usd(s.spent.usd)}), s?.spent?.unpriced > 0 && " " + t("unpriced", {n: s.spent.unpriced})),
       h("button.quiet.more.small", {"data-f": "quota", "aria-expanded": String(open.quota), onclick: () => { open.quota = !open.quota; draw(); }}, t(open.quota ? "less_quota" : "more_quota")))];
@@ -197,7 +201,7 @@
       if (out.project) $("project").value = out.project;
     } catch (e) {
       if (mine !== seq) return;
-      if (e.code === "secret") { answer = {secret: true}; sent = now; } else oops(e);
+      if (e.code === "secret") { answer = {secret: true}; sent = now; } else { oops(e); resend(e, "box", now); }
     }
     idle();
   }
@@ -352,7 +356,7 @@
       const out = await write(name, body);
       ok = true;
       if (name === "stop") { ok = !out.failed.length; const s = stoppedSay(out); if (out.failed.length) toast(s); await load(); } else await took(out.done, true);
-    } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } oops(e); await load(); }
+    } catch (e) { if (e.code === "secret") { acting = false; idle(); throw e; } oops(e); if (form) resend(e, formKey(form), body); await load(); }
     acting = false; idle();
     return ok;
   }
@@ -370,8 +374,9 @@
       const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear});
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
       bags[k] = bag(k).filter(x => !used.includes(x));           // what was added or written meanwhile stays
-      if (drafts[k] === say) delete drafts[k];
-      if (bags[k].length || drafts[k]) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; if (form === f) box.value = drafts[k] || ""; draw(); } else if (form === f) { form = null; draw(); $("job").focus({preventScroll: true}); }
+      if (drafts[k]?.startsWith(say)) drafts[k] = drafts[k].slice(say.length);
+      if (bags[k].length || drafts[k]) toast(t("left_over"));
+      if (form === f) { form = null; draw(); $("job").focus({preventScroll: true}); }
     } catch { f.secret = true; draw(); $("words").focus(); }
   }
   function formView() {
@@ -498,7 +503,7 @@
   $("say").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("box").requestSubmit(); } });
   /* Another sentence: what was planned and clicked for the last one is over. */
   $("say").addEventListener("input", () => { if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
-  const project = id => { if (busy) return later.push(() => project(id)); $("project").value = id; own = true; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
+  const project = id => { own = true; if (busy) return later.push(() => project(id)); $("project").value = id; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
   $("clip").addEventListener("click", () => pickFiles("box"));
   /* Text that was copied together with its picture (a table, a page) stays text. */
