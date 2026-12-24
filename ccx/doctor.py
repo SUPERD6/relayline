@@ -8,7 +8,7 @@ import sys
 
 from . import memory
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
-from .config import Paths, claude_home, codex_home, load_config, worktree_location
+from .config import Paths, claude_home, codex_home, codex_write_reach, load_config, worktree_location
 from .osproc import run_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
@@ -81,14 +81,15 @@ def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
         return ["", todo[0] + "."]                 # the one line it always was
     return ["", "To do, in this order:"] + [f"  {i}. {t}" for i, t in enumerate(todo, 1)]
 
-# what to add to ~/.codex/config.toml so a Codex lead can run `ccx run` (codex-cli 0.164 `exec --help`, 2026-10-24)
-CODEX_LEAD_FIX = ('[sandbox_workspace_write]\nwritable_roots = ["{hub}"]\nnetwork_access = true\n'
-                  '(or start Codex with --add-dir "{hub}")')
+# how to start a Codex lead that can run `ccx run`, for that session alone: the same in config.toml would open the hub and
+# the network to every Codex session (tried with codex-cli 0.180.0 and a stand-in model, Linux, 2026-12-24)
+CODEX_LEAD_FIX = ('codex -s workspace-write --add-dir "{hub}" -c sandbox_workspace_write.network_access=true')
 # on Windows that is not enough: workspace-write runs commands as a separate sandbox account (CodexSandboxOnline), and a
 # Claude sub-agent started there refused every edit ("sensitive file") and saved no session, even with the hub and
 # ~/.claude as writable roots and the network on (real runs, codex-cli 0.164 + Claude Code, 2026-10-24)
-CODEX_LEAD_FIX_WIN = ('on Windows, give lead sessions full access, e.g. a profile:\n[profiles.lead]\n'
-                      'sandbox_mode = "danger-full-access"\nthen start the lead with `codex -p lead`')
+# A `[profiles.lead]` table in config.toml, as this said before, makes codex-cli 0.180.0 refuse `-p lead`.
+CODEX_LEAD_FIX_WIN = ('on Windows, give lead sessions, and only those, full access: start the lead with '
+                      '`codex -s danger-full-access`')
 
 
 # Safer than full access, not yet checked on a real run: keep workspace-write and let only ccx's hand-out commands run
@@ -156,7 +157,7 @@ def codex_lead_sandbox(config_text: str, hub, windows: bool | None = None, rule:
                         "checked on a real run: keep the sandbox and add the rule `ccx doctor --codex-rule` prints")
     fix = CODEX_LEAD_FIX.format(hub=Path(hub).as_posix())
     if mode == "read-only":
-        return "WARN", f"sandbox_mode = read-only: a Codex lead cannot run `ccx run`; use workspace-write and add\n{fix}"
+        return "WARN", f"sandbox_mode = read-only: a Codex lead cannot run `ccx run`; start the lead with\n{fix}"
     ws = cfg.get("sandbox_workspace_write") or {}
 
     def norm(x) -> str:
@@ -167,9 +168,11 @@ def codex_lead_sandbox(config_text: str, hub, windows: bool | None = None, rule:
     missing = [w for w, ok in (("the hub is not a writable root", hub_ok),
                                ("network_access is off", ws.get("network_access") is True)) if not ok]
     if not missing:
-        return "ok", f"sandbox_mode = {mode}, hub writable, network on (not checked on a real run outside Windows)"
-    return "WARN", (f"sandbox_mode = {mode} ({'; '.join(missing)}): a Codex lead's `ccx run` will fail. "
-                    f"Add to config.toml (profiles may override it; not checked on a real run outside Windows):\n{fix}")
+        return "ok", (f"sandbox_mode = {mode}, hub writable, network on (not checked on a real run outside Windows). "
+                      "config.toml opens this to every Codex session you start; to keep it to the lead, take it out there "
+                      f"and start the lead with\n{fix}")
+    return "WARN", (f"sandbox_mode = {mode} ({'; '.join(missing)}): a Codex lead's `ccx run` will fail, "
+                    f"unless you start the lead with (not checked on a real run outside Windows):\n{fix}")
 
 
 def version_drift(version_out: str, tested: str, official: bool) -> tuple[str, str] | None:
@@ -628,6 +631,16 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             lead = ("info", "only matters if Codex leads (hands work to Claude): `ccx doctor --codex-lead` shows "
                     "whether its sandbox lets it and how to set it up")
         add("Codex as lead (sandbox)", *lead)
+        from .agents.codex import own_write_args, reach_note
+        try:
+            reach = codex_write_reach(cfg := load_config(p))
+            if own_write_args(cfg):
+                add("Codex sub-agents (reach)", "info", f"write_reach = {reach}, but your own [permissions.codex] write in "
+                    "tiers.toml comes after it and can open more")
+            elif note := reach_note(reach):
+                add("Codex sub-agents (reach)", "info", note)
+        except ValueError as e:
+            add("Codex sub-agents (reach)", "WARN", str(e))
 
     skill = "agent-delegate"
     for tool, d in (("claude", claude_home() / "skills"), ("codex", codex_home() / "skills")):
