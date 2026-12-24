@@ -120,6 +120,30 @@ def codex_hook_needs_call_operator(config_text: str) -> bool:
     return bool(m) and bool(re.search(r"^command = '\"", m.group(1), re.M))
 
 
+# A hook in config.toml for one of ccx's two events, with all its tables; ccx's own is known by the command it runs.
+_CODEX_HOOK = re.compile(r"^[ \t]*\[\[hooks\.(SessionStart|UserPromptSubmit)\]\].*\n(?:(?![ \t]*\[).*\n)*"
+                         r"(?:[ \t]*\[\[hooks\.\1\.hooks\]\].*\n(?:(?![ \t]*\[).*\n)*)+", re.M)
+_CCX_COMMAND = re.compile(r"^[ \t]*command\b.* (?:mem delta|turn --as codex)\b", re.M)
+
+
+def _not_ours(block: str) -> str:
+    """What stands between ccx's two comments in config.toml without being ccx's, "" when nothing does. Codex puts a new
+    table above the last comment of the file, that is inside ccx's block when that is the end of it, or between ccx's
+    two hooks when the person has such a hook of their own (`codex mcp add`, codex-cli 0.180.0, #1907).
+    Callers put it above the block: `codex mcp remove` takes the comments above a table along, so a table right below the
+    block would take the end comment with it."""
+    def kept(m: re.Match) -> str:
+        if not _CCX_COMMAND.search(m[0]):
+            return m[0]
+        lines = m[0].splitlines(keepends=True)
+        n = len(lines)                                       # but the comments above the next table are that table's
+        while not lines[n - 1].strip() or lines[n - 1].lstrip().startswith("#"):
+            n -= 1
+        return "".join(lines[n:])
+    lines = _CODEX_HOOK.sub(kept, block + "\n").split("\n")
+    return "\n".join(x for x in lines if x not in (TOML_BEGIN, TOML_END)).strip("\n")
+
+
 # ------------------------------------------------------------ managed blocks
 def _defang_block_markers(text: str, block_id: str) -> str:
     """A snapshot written before #648 may hold the block's own begin/end marker inside a note; inline it harmless."""
@@ -587,7 +611,7 @@ def sync_hooks(p: Paths, plan: Plan) -> None:
     pat = re.compile(re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END), re.S)
     anchor = _anchor_file(p).read_text(encoding="utf-8") if _anchor_file(p).exists() else ""
     if pat.search(old):
-        new = pat.sub(lambda _: block, old)
+        new = pat.sub(lambda m: (f"{rest}\n\n" if (rest := _not_ours(m[0])) else "") + block, old)
     elif anchor and old.count("\n" + anchor + "\n") == 1:          # back where `ccx uninstall` took it from
         i = old.index("\n" + anchor + "\n") + 1
         new = old[:i] + block + "\n\n" + old[i:]
@@ -883,7 +907,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
         old = ct.read_text(encoding="utf-8")
         pat = re.compile(r"\n*" + re.escape(TOML_BEGIN) + r".*?" + re.escape(TOML_END) + r"\n?", re.S)
         m = pat.search(old)
-        new = pat.sub("\n", old)
+        new = pat.sub(lambda m: "\n" + (f"\n{rest}\n" if (rest := _not_ours(m[0].strip("\n"))) else ""), old)
         if new != old:
             tomllib.loads(new)
             after = next((line for line in old[m.end():].splitlines() if line.strip()), "")

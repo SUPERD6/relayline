@@ -1,1 +1,0 @@
-- `ccx plan -h` / `--help` now print usage and exit 0 instead of "unrecognized arguments" (#1528).

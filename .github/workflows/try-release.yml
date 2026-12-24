@@ -1,0 +1,36 @@
+# Not for main: a one-time run of the whole suite on the joined tree (rename #1403, install page #1878, #1908, #1916)
+# with a version bump, to rehearse release day. Nothing is published.
+name: try-release
+on:
+  push:
+    branches: ["try/release-rehearsal"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.13", part: "1/1"}
+          - {os: windows-latest, python: "3.11", part: "1/2"}
+          - {os: windows-latest, python: "3.11", part: "2/2"}
+    name: try (${{ matrix.os }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          node-version: "24"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs -o faulthandler_timeout=600
+        env:
+          PYTHONUTF8: "1"

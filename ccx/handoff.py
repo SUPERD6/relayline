@@ -25,7 +25,7 @@ from .workspace import canonical, worktree_repo
 def _recent_runs(p: Paths, root: Path, hours: float = 24, limit: int = 12) -> list[dict]:
     since = time.time() - hours * 3600
     root = canonical(root)
-    verdicts = {r["run_id"]: r["ok"] for r in ledger.rows(p) if r.get("type") == "verify"}
+    verdicts = {r["run_id"]: r.get("ok") for r in ledger.rows(p) if r.get("type") == "verify"}
     out = []
     for r in ledger.rows(p):
         if r.get("type") or (r.get("ts") or 0) < since or r.get("ephemeral"):

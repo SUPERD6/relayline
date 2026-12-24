@@ -212,14 +212,14 @@ python -m venv "$env:USERPROFILE\.relayo"; & "$env:USERPROFILE\.relayo\Scripts\p
 **从插件市场装**（仓库本身就是一个插件市场，名字 `relayo`）：
 
 ```bash
-claude plugin install relayo --marketplace SUPERD6/relayo#v0.8.2     # Claude Code 2.1.275+，一步装好
-# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayo#v0.8.2
+claude plugin install relayo --marketplace SUPERD6/relayo#v0.9.0     # Claude Code 2.1.275+，一步装好
+# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayo#v0.9.0
 # 再：claude plugin install relayo@relayo
-codex plugin marketplace add SUPERD6/relayo@v0.8.2   # Codex 0.164
+codex plugin marketplace add SUPERD6/relayo@v0.9.0   # Codex 0.164
 codex plugin add relayo@relayo
 ```
 
-`#v0.8.2` / `@v0.8.2` 把市场固定在那个发布的 git tag 上，插件就停在你装的那份代码，不再跟着默认分支走
+`#v0.9.0` / `@v0.9.0` 把市场固定在那个发布的 git tag 上，插件就停在你装的那份代码，不再跟着默认分支走
 （[#686](https://github.com/SUPERD6/relayo/issues/686)）；换成你要的版本的 tag。去掉它就跟默认分支（包括未发布的提交）。
 `ccx setup --advanced` 会自动填上已安装 ccx 的 tag。
 

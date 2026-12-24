@@ -134,9 +134,9 @@ class TestTheHook(Base):
         at = time.time() - 120
         self.cache(3, at)
         with mock.patch.object(ss, "schedule", return_value=True), \
-             mock.patch.object(needsyou, "waiting", side_effect=AssertionError("counted at start")):
+             mock.patch.object(needsyou, "waiting_runs", side_effect=AssertionError("counted at start")):
             out = self.start()
-        self.assertIn("3 delegated piece(s) wait for you", out)
+        self.assertIn("3 item(s) wait for you", out)
         self.assertIn("counted " + ss.clock(at), out)
 
     def test_a_count_over_ten_minutes_old_is_counted_on_the_spot_process_or_not(self):
@@ -146,18 +146,18 @@ class TestTheHook(Base):
                     os.environ["CCX_NO_START_SUMMARY"] = "1"
                 self.cache(3, time.time() - waitcount.WAITING_TTL_S - 5)    # the process did not refresh it
                 with mock.patch.object(ss, "schedule", return_value=True), \
-                     mock.patch.object(needsyou, "waiting", return_value=6) as counted:
+                     mock.patch.object(needsyou, "waiting_runs", return_value=dict.fromkeys(range(6))) as counted:
                     out = self.start(peek=True)
                 counted.assert_called_once()
-                self.assertIn("6 delegated piece(s)", out)
+                self.assertIn("6 item(s)", out)
 
     def test_a_new_run_folder_alone_is_not_counted_again(self):
         self.cache(3, time.time())
         time.sleep(0.05)
         (self.p.runs / "r998").mkdir()               # a run just started: running, not counted (#1520's key)
         with mock.patch.object(ss, "schedule", return_value=True), \
-             mock.patch.object(needsyou, "waiting", side_effect=AssertionError("counted at start")):
-            self.assertIn("3 delegated piece(s)", self.start())
+             mock.patch.object(needsyou, "waiting_runs", side_effect=AssertionError("counted at start")):
+            self.assertIn("3 item(s)", self.start())
 
     def test_a_changed_ledger_is_counted_on_the_spot(self):
         self.cache(3, time.time())
@@ -165,10 +165,10 @@ class TestTheHook(Base):
         with open(self.p.ledger, "a", encoding="utf-8") as f:      # a run ended or was judged since
             f.write(json.dumps({"run_id": "r999", "to": "codex", "ts": time.time()}) + "\n")
         with mock.patch.object(ss, "schedule", return_value=True), \
-             mock.patch.object(needsyou, "waiting", return_value=7) as counted:
+             mock.patch.object(needsyou, "waiting_runs", return_value=dict.fromkeys(range(7))) as counted:
             out = self.start()
         counted.assert_called_once()
-        self.assertIn("7 delegated piece(s)", out)
+        self.assertIn("7 item(s)", out)
 
     def test_the_project_count_is_read_until_the_catalog_changes(self):
         cat = self.p.state / "projects.json"
@@ -303,7 +303,7 @@ class TestTheProcess(Base):
 
     def test_a_failing_step_is_recorded_for_doctor_and_the_rest_still_written(self):
         with mock.patch("ccx.delegate.soft_verdicts", side_effect=RuntimeError("fixture")), \
-             mock.patch.object(needsyou, "waiting", side_effect=RuntimeError("fixture")):
+             mock.patch.object(needsyou, "waiting_runs", side_effect=RuntimeError("fixture")):
             self.assertEqual(ss.main([str(self.hub)]), 0)
         self.assertIn("projects", ss.load(self.p))
         self.assertIsNone(waitcount.cached(self.p, 3600))
@@ -493,7 +493,7 @@ class TestCounts(Base):
 
     def test_a_bad_waiting_cache_is_counted_again(self):
         for c in ({"n": "3"}, {"n": -1}, {"n": True}, {"n": 3, "at": time.time() + 3600}, {"n": 3, "ledger": [1, 0]}):
-            with self.subTest(c=c), mock.patch.object(needsyou, "waiting", return_value=5):
+            with self.subTest(c=c), mock.patch.object(needsyou, "waiting_runs", return_value=dict.fromkeys(range(5))):
                 (self.p.state / waitcount.FILE).write_text(
                     json.dumps({"at": time.time(), "ledger": waitcount.book(self.p), **c}), encoding="utf-8")
                 self.assertEqual(waitcount.waiting_count(self.p)[0], 5)

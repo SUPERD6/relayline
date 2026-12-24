@@ -1,1 +1,0 @@
-- The `project-manager` skill now says the division-of-work script sits in the `task-split` folder next to it, so the assistant no longer searches the disk and picks up an old copy (#1302).

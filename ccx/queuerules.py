@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import decisions, ledger, project, queue as wq
+from . import decisions, holds, ledger, project, queue as wq, staging
 from .config import paths
 from .modes import resolve_mode
 
@@ -181,8 +181,29 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
                        "you merged it yourself")
         out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
     out.update(wq.settle(root))
+    if keys := _keys_left(root, ids):
+        out["left_out"] = keys
     from .ability import after_verdict
     after_verdict(paths())
+    return out
+
+
+def _keys_left(root: Path, ids: list[str]) -> dict:
+    """{accepted piece: the files in its worktree that look like keys and were never committed}: a merge by hand has none
+    of them. {} where git or the queue cannot be asked: the word on the piece is written either way."""
+    out = {}
+    try:
+        items = wq.load(root)["items"]
+    except (OSError, wq.QueueUnreadable):
+        return out
+    for i, it in items.items():
+        if i in ids and it.get("worktree") and it.get("verdict") is True:
+            wt = Path(it["worktree"])
+            try:
+                if wt.is_dir() and not holds.held(wt, "git") and (keys := staging.said(staging.left_out(wt))):
+                    out[i] = keys
+            except OSError:
+                pass
     return out
 
 
@@ -317,5 +338,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
             from .accept import merge_not_recorded
             if say := merge_not_recorded(root, [item_id])[0]:
                 out["not_merged"] = {"ids": [item_id], "next": say}
+        if event.get("merged") and (keys := _keys_left(root, [item_id])):
+            out["left_out"] = keys
         return out or None
     return unsure

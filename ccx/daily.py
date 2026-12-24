@@ -102,7 +102,7 @@ def _quota_events(p: Paths, row: dict) -> tuple[bool, bool, bool]:
     """(record readable, hit a limit, relayed to the other agent). The slim ledger row does not keep these."""
     try:
         rec = ledger.load_run(p, row["run_id"])
-    except (FileNotFoundError, KeyError, ValueError, OSError):
+    except (FileNotFoundError, KeyError, TypeError, ValueError, OSError):
         return False, False, False
     if not isinstance(rec, dict):
         return False, False, False

@@ -12,6 +12,7 @@ NAME = r"^[a-z][a-z0-9_-]{0,31}$"
 KEY = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
 TICKET = r"^[a-f0-9]{32}$"
 BODY = 1024
+DATABASE = "receipts.sqlite3"
 LIFETIME = 86400
 # Per sender (across rooms), per room and per state directory. Checked under the write lock.
 LIMITS = (("sender=?", 12, 24), ("room=?", 36, 72), ("1=1", 96, 192))
@@ -27,10 +28,10 @@ def validate_id(value):
     return value
 
 
-def open_db(state: Path, mode: str):
+def open_db(state: Path, mode: str, patience: float = 4):
     # Never create or replace a missing room on a read, write or reconnect.
-    uri = (state.resolve(strict=True) / "receipts.sqlite3").as_uri()
-    db = sqlite3.connect(uri + "?mode=" + mode, uri=True, timeout=4)
+    uri = (state.resolve(strict=True) / DATABASE).as_uri()
+    db = sqlite3.connect(uri + "?mode=" + mode, uri=True, timeout=patience)
     db.row_factory = sqlite3.Row
     return db
 

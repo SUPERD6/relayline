@@ -41,13 +41,16 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 - Generic only: no personal paths, names or data in the repo. Personal things live in the user's hub.
 - Links and images in README.md must be absolute URLs: it is also the PyPI page, which resolves no relative link
   (`tests/test_packaging.py` checks it; README.zh.md is not on PyPI and may keep relative links).
-- Keep the core: no command or option is removed; a PR that changes one says in a line what it kept and how that
-  was checked. Paths not run for real are called experimental where they are described.
+- Keep the core: a command or option goes only after its help said "not recommended" for a release and the maintainer
+  said yes to the list it is on (`tests/data/cli_may_go.toml`; the four steps: CONTRIBUTING, "Keep the core"). Until
+  then it works as before. A PR that changes a command says in a line what it kept and how that was checked. Paths not
+  run for real are called experimental where they are described.
 - Problems go to GitHub issues first, then get fixed one per PR (`Fixes #N` in the PR body, `Refs #N` if it does not
   fully fix the issue). A new problem found while
   fixing, reviewing, in CI or in an evaluation gets its own issue instead of growing the current PR (unless the
   current change caused it). Cutting something back means a switch, a default-off option or a "not recommended"
-  note in the docs, not deleting the feature; a default changes only after a measured result clears its bar
+  note in the docs; deleting the feature takes the four steps of "Keep the core" above; a default changes only
+  after a measured result clears its bar
   (the one exception: security fixes, [docs/engineering-standards.md](docs/engineering-standards.md) section 4).
 - A newly found security problem that someone else could exploit goes to the lead session first, which asks the
   maintainer before any public issue is opened; ones already public are fixed as usual (maintainer, 2026-12-05).

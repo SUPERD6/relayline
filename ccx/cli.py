@@ -14,19 +14,19 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
                "context; ccx picks which agent takes each piece and checks what comes back.")
 
-# `ccx -h` lists the everyday commands; `ccx -h --all` (or `ccx advanced`) lists every group. Every command stays
-# callable under its old name either way. Groups in NAMES_ONLY list names only; Developer (measuring ccx itself)
-# comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo` before it lands) is skipped.
+# `ccx -h` lists the everyday commands, at most eight (tests/test_cli_help.py); `ccx -h --all` (or `ccx advanced`)
+# lists every group. Every command stays callable under its old name either way. Groups in NAMES_ONLY list names only;
+# Developer (measuring ccx itself) comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo`
+# before it lands) is skipped.
 # "Between agents" are the commands open sessions call to talk to each other (the person reads and answers the
 # board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (
-    ("Everyday", ("setup", "doctor", "run", "resume", "stop", "undo", "verify", "show", "ui", "mem", "handoff",
-                  "demo")),
-    ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
-    ("Accounting and reports", ("stats", "report", "quota", "lead")),
+    ("Everyday", ("setup", "doctor", "run", "show", "resume", "stop", "undo", "ui")),
+    ("Memory and context", ("mem", "handoff", "ctx", "project", "fresh", "inbox", "skills")),
+    ("Accounting and reports", ("verify", "stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "mcp", "config", "uninstall", "repair", "agents",
-                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held")),
+                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "demo")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),

@@ -235,14 +235,14 @@ PATH (putting the whole folder on PATH also puts its `python` and `pip` first).
 **From the plugin marketplace** (the repository is its own marketplace, `relayo`):
 
 ```bash
-claude plugin install relayo --marketplace SUPERD6/relayo#v0.8.2     # Claude Code 2.1.275+, one step
-# older Claude Code: claude plugin marketplace add SUPERD6/relayo#v0.8.2
+claude plugin install relayo --marketplace SUPERD6/relayo#v0.9.0     # Claude Code 2.1.275+, one step
+# older Claude Code: claude plugin marketplace add SUPERD6/relayo#v0.9.0
 # then: claude plugin install relayo@relayo
-codex plugin marketplace add SUPERD6/relayo@v0.8.2   # Codex 0.164
+codex plugin marketplace add SUPERD6/relayo@v0.9.0   # Codex 0.164
 codex plugin add relayo@relayo
 ```
 
-`#v0.8.2` / `@v0.8.2` fixes the marketplace to the git tag of that release, so the plugin stays on the code you
+`#v0.9.0` / `@v0.9.0` fixes the marketplace to the git tag of that release, so the plugin stays on the code you
 installed instead of following the default branch ([#686](https://github.com/SUPERD6/relayo/issues/686)); use the
 tag of the version you want. Drop it to follow the default branch (unreleased commits included).
 `ccx setup --advanced` fills in the tag of the installed ccx by itself.

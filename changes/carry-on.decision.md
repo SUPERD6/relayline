@@ -1,1 +1,0 @@
-| 2026-12-23 | Going on with another tool's stopped conversation takes the folder for one ccx at a time; what cannot be told refuses. Ordinary runs do not take it | 接着做另一家断掉的对话时，一个文件夹同时只许一个；分辨不出来就不启动。普通运行不占文件夹 | Two in one folder undo each other's edits, a refusal costs a look / 两个同时改会互相毁掉，多问一次只是多看一眼 | `ccx/folderhold.py`, `ccx/commands/carry_on.py` |
