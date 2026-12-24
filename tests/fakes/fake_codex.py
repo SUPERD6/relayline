@@ -1,7 +1,7 @@
 """Stand-in for `codex exec` used by tests. Mimics codex-cli 0.163 JSONL events.
 
 FAKE_STATUS: done | blocked | blocked_then_done | policy_then_done | policy | env | env_uac |
-             cmd_1223_then_done | auth | quota | quota_real | quota_after_work | hang | vanish | api_error
+             cmd_1223_then_done | auth | blocked_then_auth | quota | quota_real | quota_after_work | hang | vanish | api_error
 FAKE_LOG:    file to append argv (json) for assertions
 FAKE_QUESTION: the open question a run that is not done asks (default "need X")
 """
@@ -220,6 +220,13 @@ if mode == "hang":
                                              "total_token_usage": {"input_tokens": 3000 * n, "cached_input_tokens": 1000 * n,
                                                                    LIVE_OUTPUT: 120 * n}}}}) + "\n")
         time.sleep(min(2.0, max(0.0, end - time.time())))
+if mode == "blocked_then_auth":     # a blocked result is out, then the login fails (FAKE_QUESTION asks)
+    print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": json.dumps({
+        "status": "blocked", "summary": "half way", "files_changed": [], "commands_run": [], "verification": "not-run",
+        "open_questions": [os.environ.get("FAKE_QUESTION", "need X")], "next_step": ""})}}))
+    print(json.dumps({"type": "error", "message": "unexpected status 401 Unauthorized"}))
+    print(json.dumps({"type": "turn.failed", "error": {"message": "401 Unauthorized"}}))
+    sys.exit(1)
 if mode == "auth":
     print(json.dumps({"type": "error", "message": "unexpected status 401 Unauthorized"}))
     print(json.dumps({"type": "turn.failed", "error": {"message": "401 Unauthorized"}}))
