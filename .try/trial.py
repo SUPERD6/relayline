@@ -1,14 +1,15 @@
 """DeepSeek 试跑：一件小的派活，一次埋了 3 个错的审查。会花真钱，上限写死。
 
   python 试跑.py            问一次密钥，然后真跑
-  python 试跑.py --review   补考：只跑审查那一件，审查者看不到任何提示；合计上限 0.10 美元
+  python 试跑.py --review   补考：只跑审查那一件，合计上限 0.10 美元
   python 试跑.py --check    只检查准备好没有，不问密钥，不花钱
 
 密钥：输入时不显示，只放在这次运行的环境里，跑完就没了；不写进文件，也不写进 Windows 的设置。跑完会在试跑的文件夹和
 Claude Code 为它存的对话里找一遍，万一有就抹掉并告诉你。
 花费上限：每件 --max-usd 0.30；整个试跑共用一个临时的 ccx 文件夹，里面 daily_usd = 0.80，到了就不再开始新的。
 到上限是在那次请求之后停，所以最多会超出一两次请求的钱。用旁边 src 文件夹里的 ccx，不动你平时用的 ccx 和它的设置。
-第 2 件里「写代码的」是一小段脚本，只把草稿加进去、说一句加了什么，不是 AI；审查的是 DeepSeek。它看到的任务里也不提草稿有错。"""
+第 2 件里「写代码的」是一小段脚本，只把草稿加进去、说一句加了什么，不是 AI；审查的是 DeepSeek。它看到的任务里也不提草稿有错。
+ccx 平时就会叫审查者留意被吞掉的报错，所以「读坏了悄悄吞掉」那处不算完全没提示。"""
 import getpass
 import json
 import os
@@ -290,7 +291,7 @@ def ccx(hub: Path, cwd: Path, *args: str, **more: str) -> tuple[dict, float]:
             say("  没停干净：可能还有这次试跑留下的 claude 或 python 在跑、在花钱。最稳的办法是重启电脑。")
         raise
     out, err = (x.replace(KEY, "[密钥]") for x in (out, err))
-    told = "\n    ".join(x for x in err.splitlines() if x.strip() and not x.startswith("ccx: tip") and "codex:script" not in x)
+    told = "\n    ".join(x for x in err.splitlines() if x.strip() and not x.startswith("ccx: tip") and "no price for codex:script" not in x)
     if told:
         say("  ccx 说：", told[-600:])
     try:
@@ -315,6 +316,9 @@ def main() -> int:
     global KEY, EACH, ALL, GUESS
     for s in (sys.stdout, sys.stderr):            # Windows 上输出被接走时用系统编码，遇到生僻字会报错
         s.reconfigure(encoding="utf-8", errors="replace")
+    if wrong := [a for a in sys.argv[1:] if a not in ("--check", "--review")]:
+        print("不认识", *wrong, "，没有开始。可以写 --review 或 --check。")
+        return 1
     if missing := ready():
         print("还不能跑：\n- " + "\n- ".join(missing))
         return 1
@@ -376,7 +380,7 @@ def told_by_writer(hub: Path) -> str:
 
 
 def reviews(root: Path, hub: Path) -> bool:
-    say("第 2 件：让 DeepSeek 审一份埋了 3 个错的改动，不给提示")
+    say("第 2 件：让 DeepSeek 审一份埋了 3 个错的改动，任务和写手说明里都不提有错")
     before = spent(hub)
     d = project(root, "job2", {"money.py": MONEY})
     writer, home = hub / "writer.py", root / "codex-home"         # its own home: ccx must not look at a real Codex
@@ -392,6 +396,9 @@ def reviews(root: Path, hub: Path) -> bool:
     for x in [*(review.get("issues") or []), *(review.get("notes") or [])]:
         say("    ", x)
     say("  审查者看到的写手说明：", told_by_writer(hub))
+    if review.get("verdict") not in ("pass", "issues"):
+        say("  审查没跑成，这次不算数：", review.get("error") or r.get("headline"), "；详情在", root / "review.json")
+        return False
     hit = {k: bool(re.search(v, said, re.I)) for k, v in PLANTED.items()}
     for k, v in hit.items():
         say(f"  {'提到了' if v else '没提到'}：{k}")
