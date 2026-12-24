@@ -218,13 +218,14 @@ class TestUnits(unittest.TestCase):
                     summ = {"proposer": "do A", "critic": "CRITIQUE: agree", "judge": "RECOMMEND: A"}[role]
                     return {"ok": ok or role == "proposer", "run_id": "r", "attempts": [],
                             "result": {"status": "done", "summary": summ, "open_questions": []},
-                            **({"changed_meanwhile": {"files": ["a.py"], "count": 1}} if role == "critic" else {}),
+                            **({"changed_meanwhile": {"files": ["a.py"], "count": 1}, "read_guard_unchecked": 2} if role == "critic" else {}),
                             **(extra if role == "critic" else {})}
                 got = discuss.view(discuss.run(Paths(Path(d)), "A or B?", ["codex", "claude", "gemini"], runner=runner))
                 self.assertEqual(len(got["turns"]), turns)
                 self.assertEqual({k: got.get(k) for k in extra}, extra)
                 self.assertIn(extra["git_config_changed"][0], got["needs_lead"])
                 self.assertEqual(got["changed_meanwhile"], [{"run_id": "r", "files": ["a.py"], "count": 1}])
+                self.assertEqual(got["read_guard_unchecked"], 2)
 
 
 # discuss-r1 (2026-10-24, docs/research/2026-10-24-seven-cores-ab.md): codex proposed and judged, claude criticised,
