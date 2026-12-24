@@ -1089,7 +1089,7 @@ Ordinary `ccx run`s do not take the folder (several at once stay the lead's choi
 not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
 `--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Real runs, all on
-2026-12-23 on Windows, in a small practice project, typed on the command line:
+2026-12-23 on Windows, in a small practice project, started from the command line:
 - Claude Code cut off on purpose, Antigravity went on: one run, passed (it finished the work, its tests passed);
 - Antigravity cut off, Claude Code went on: two runs, neither passed. In the first ccx could not tell the folder and refused; in
   the second the work was finished, but ccx had not asked first whether Antigravity had stopped. Both are fixed; the second fix was checked only without starting an AI.
