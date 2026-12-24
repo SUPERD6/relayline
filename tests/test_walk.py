@@ -211,6 +211,7 @@ def test_a_change_that_touches_no_page_needs_no_steps(shop):
     assert rec["walk"] == {"state": "not_needed"} and "walk" not in compact(rec)
     rec = shop.go({"server.py": "x = 2"}, [{"see": "x"}])              # it says a page changed: a page made in Python
     assert "Playwright" in rec["walk"]["why"]
+    assert shop.go({"index.php": "<h1>x</h1>"})["walk"]["state"] == "not_walked"
 
 
 def test_a_change_git_cannot_read_is_not_called_no_change(shop, monkeypatch):
@@ -261,6 +262,37 @@ def test_a_fix_round_keeps_what_was_set_when_the_work_began(shop):
     assert walk.begin(shop.p, shop.work, "r1", setup=was).setup == was
     assert walk.begin(shop.p, shop.work, "r1", setup={}) is None
     assert walk.begin(shop.p, shop.work, "r1").setup["start"] == "changed-meanwhile"
+
+
+def test_the_next_task_of_a_session_does_not_get_the_steps_of_the_last(shop):
+    shop.playwright(False)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    first = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}])["run_id"]
+    assert (shop.p.runs / first / "walk" / "steps.json").is_file()
+    rec = shop.go({"index.html": "<h1>Newer</h1>"}, resume_run=first, continued=True)
+    assert "the agent left no steps" in rec["walk"]["why"] and walk.KEPT not in shop.said_to("codex")[-1]
+    shop.log.write_text("", encoding="utf-8")
+    rec = shop.go({}, resume_run=first, side_message=True)             # it answers a message: no page to go through
+    assert "walk" not in rec and ".ccx/walk" not in shop.said_to("codex")[-1]
+
+
+@pytest.mark.parametrize("broken", [True, False])
+def test_the_fix_round_says_it_too_when_the_setting_cannot_be_read(shop, monkeypatch, broken):
+    """Through a real fix round: what the first run found is what the second goes by."""
+    shop.playwright(False)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    if broken:
+        (shop.p.state / "walk.json").write_text("{", encoding="utf-8")
+    os.environ["FAKE_REVIEW"] = "issues,pass"
+    begin, given = walk.begin, []
+    monkeypatch.setattr(walk, "begin", lambda *a: given.append(a[4]) or begin(*a))
+    rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}], review="on", check=f'"{sys.executable}" -c "pass"')
+    ends = [json.loads(x) for x in shop.p.ledger.read_text(encoding="utf-8").splitlines()]
+    assert len([x for x in shop.said_to("codex") if x]) == 2, "no fix round"
+    if broken:
+        assert given == [None] and "clicked through" in json.dumps(compact(rec)) + json.dumps(ends[-1]), rec
+    else:
+        assert given == [None, {"start": SERVE, "url": URL}]
 
 
 # ---- the page
@@ -360,7 +392,7 @@ def test_what_no_step_touched_is_named():
     ok = [{"ok": True, "at": "http://127.0.0.1:1/settings"}, {"ok": True}, {"ok": True}]
     files = ["src/settings.html", "public/about.html", "templates/base.html", "app.css"]
     left = walk.not_touched(task, files, steps, ok, "http://127.0.0.1:1/")
-    assert left == ["Delete", "About", "about.html"]                   # a button that was only seen was not tried
+    assert left == ["Delete", "About", "public/about.html"]                   # a button that was only seen was not tried
     ok[1]["ok"] = False                                                # nor one whose click did not work
     assert "Save" in walk.not_touched(task, files, steps, ok, "http://127.0.0.1:1/")
     ok[1].update(ok=True, other=True)                                  # nor one that clicked something else
@@ -372,7 +404,10 @@ def test_a_part_of_a_name_or_the_first_page_is_not_all_of_it():
     steps = [{"open": "/"}, {"click": "Save"}, {"see": "Settings"}]
     left = walk.not_touched('Add a "Save all" button to the Settings page', ["admin/index.html", "public/index.html"], steps,
                             home, "http://127.0.0.1:1/")
-    assert left == ["Save all", "Settings", "index.html"]
+    assert left == ["Save all", "Settings", "admin/index.html"]
+    gone = [{"ok": True, "at": "http://127.0.0.1:1/login"}]                # sent on to the login: Settings was not looked at
+    assert walk.not_touched("Fix the Settings page", ["admin/public/index.html"], [{"open": "/settings"}], gone,
+                            "http://127.0.0.1:1/") == ["Settings", "admin/public/index.html"]
     assert walk.not_touched("Fix the user profile page", [], [{"open": "/user-profile"}],
                             [{"ok": True, "at": "http://127.0.0.1:1/user-profile"}], "http://127.0.0.1:1/") == []
 
@@ -461,6 +496,32 @@ def test_only_a_thing_of_that_name_is_clicked(page):
 
 
 @real
+def test_only_a_field_of_that_name_is_filled_in(page):
+    more = """<label>Username <input></label><label>Company city <input></label><nav aria-label="Settings">x</nav>"""
+    html = PAGE.format(more=more).replace('<label>Name <input id="n"></label>', "")
+    task = "Add a `Name` field and a Settings button"
+    w = page.go({"index.html": html}, [{"fill": "Name", "with": "Ann"}], task=task)["walk"]
+    assert w["state"] == "stuck" and w["steps"][1]["why"] == "no field with this name", w
+    w = page.go({"index.html": html}, [{"click": "Settings"}], task='Add a "Settings" button')["walk"]
+    assert w["state"] == "stuck" and w["not_touched"] == ["Settings"], w
+    w = page.go({"index.html": html}, [{"fill": "City", "with": "Rome"}], task='Add a "City" field')["walk"]
+    assert w["state"] == "passed" and '"Company city" was filled in' in w["steps"][1]["note"] and w["steps"][1]["other"]
+
+
+@real
+def test_a_button_that_comes_later_is_waited_for_and_being_sent_on_is_said(page):
+    more = """<button onclick="this.after('draft')">Save draft</button><script>setTimeout(() => {
+const b = document.createElement('button'); b.textContent = 'Save'; b.onclick = () => b.after('kept'); document.body.append(b) }, 1500)
+</script>"""
+    html = PAGE.format(more=more).replace(">Save</button>", ">Keep</button>")
+    files = {"index.html": html, "settings.html": "<script>location.replace('/login.html')</script>", "login.html": "<h1>Log in</h1>"}
+    w = page.go(files, [{"click": "Save"}, {"see": "kept"}, {"open": "/settings.html"}], task="Change the Settings page")["walk"]
+    assert w["state"] == "passed" and not w["steps"][1].get("other"), w
+    assert w["steps"][3]["note"] == "it went on to http://127.0.0.1:" + w["steps"][3]["at"].split(":")[2]
+    assert "Settings" in w["not_touched"] and "went on to" in walk.brief_note(w)
+
+
+@real
 def test_a_window_that_opens_or_goes_away_does_not_end_it(page):
     more = """<button onclick="window.open('/about.html')">New window</button>
 <button onclick="window.open('http://192.0.2.1/x')">Elsewhere</button><button onclick="window.open('/bye.html')">Bye</button>"""
@@ -504,4 +565,6 @@ def test_a_fix_round_starts_from_the_steps_before(page):
     first = page.go({"index.html": PAGE.format(more="")}, [{"click": "Save"}])
     again = page.go({"index.html": PAGE.format(more="<i>more</i>")}, None, resume_run=first["run_id"])
     assert again["walk"]["state"] == "passed" and again["walk"]["of"] == 2
-    assert "already" in page.said_to("codex")[-1]
+    assert walk.KEPT in page.said_to("codex")[-1]
+    assert "own earlier 1 step " in walk.line(again["walk"]) and "of the run before" in walk.brief_note(again["walk"])
+    assert "earlier" not in first["walk"]

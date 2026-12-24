@@ -350,10 +350,14 @@ def _namecheck(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path) -> di
 def _walk_plan(req: Request, p: Paths, cwd: Path, run_id: str) -> tuple[walk.Plan | None, str]:
     """`ccx walk`: (None, "") unless the person set it up for this project. What goes wrong here (the second: why) never
     ends the run."""
-    if req.mode != "write":
+    if req.mode != "write" or req.side_message:
         return None, ""
+    if (req.walk_setup or {}).get("cannot"):
+        return None, req.walk_setup["cannot"]
+    # the steps of the run before are this one's too, unless that task is over and this is another one
+    before = p.runs / req.resume_run if req.resume_run and not req.continued else None
     try:
-        return walk.begin(p, cwd, run_id, p.runs / req.resume_run if req.resume_run else None, req.walk_setup), ""
+        return walk.begin(p, cwd, run_id, before, req.walk_setup), ""
     except (OSError, ValueError) as e:
         return None, str(e)[:300]
 
@@ -2990,7 +2994,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               chain_unknown=req.chain_unknown + _unknown(record),
                               chain_unread=(req.chain_unread + _unread(record)
                                             + int((record.get("review") or {}).get("used_unknown") or 0)),
-                              git_config_before=git_config, walk_setup=walking.setup if walking else {}), p)
+                              git_config_before=git_config,
+                              walk_setup=walking.setup if walking else {"cannot": no_walk} if no_walk else {}), p)
         except DispatchStopped:
             record["stop_requested"] = True
             _write_record(run_dir, record)

@@ -25,6 +25,7 @@ SIZE = {"width": 1280, "height": 800}
 ARGS = ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>;localhost;*.localhost;127.0.0.0/8;[::1]",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--disable-background-networking", "--disable-component-update", "--no-first-run"]
+CONTROLS = "input, button, select, textarea, a, summary"         # a <nav> may have a label as well
 CLICKABLE = ("button", "link", "tab", "menuitem", "checkbox", "radio", "switch", "option")
 
 
@@ -54,6 +55,11 @@ def short(url: str) -> str:
         return f"{at.scheme}://{at.hostname or ''}{f':{at.port}' if at.port else ''}{at.path}"[:ERROR_CHARS]
     except ValueError:
         return "an address that cannot be read"
+
+
+def _words(text: str):
+    """These words, not a part of one: "Delete" is not in "Undelete"."""
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(text.strip())}(?![A-Za-z0-9])", re.I)
 
 
 class Walk:
@@ -159,52 +165,57 @@ class Walk:
         """The control of that name; else other text that reads just so (a page may make its buttons of anything); else a
         control with these words in its name. Never a text that only holds the words. The last two are said (`other`)."""
         p = self.page
-        words = re.compile(rf"(?<![A-Za-z0-9]){re.escape(text.strip())}(?![A-Za-z0-9])", re.I)
-        named = [*(p.get_by_role(r, name=text, exact=True) for r in CLICKABLE), p.get_by_label(text, exact=True)]
-        plain = [p.get_by_text(text, exact=True)]
-        near = [p.get_by_role(r, name=words) for r in CLICKABLE]
-        end = time.monotonic() + FIND_S
-        while True:
-            how, (at, n) = "named", self._now(named)
-            if at is None:
-                how, (at, n) = "plain", self._now(plain)
-            if at is None:
-                how, (at, n) = "near", self._now(near)
-            if at is not None or time.monotonic() >= end:
-                break
-            p.wait_for_timeout(100)
+        named = [*(p.get_by_role(r, name=text, exact=True) for r in CLICKABLE),
+                 p.get_by_label(text, exact=True).and_(p.locator(CONTROLS))]
+        at, n = self._find(named)                              # all the time there is: a longer name may be there earlier
+        note = f"{n} places have this text, the first was clicked" if n > 1 else ""
+        if at is None and (at := self._now([p.get_by_text(text, exact=True)])[0]) is not None:
+            self.other, note = None, "it is text, no button or link"         # tried only when something came of it
+        if at is None and (at := self._now([p.get_by_role(r, name=_words(text)) for r in CLICKABLE])[0]) is not None:
+            note = self._another(at, "clicked")
         if at is None:
             return "no button, link or text of this name is on the page", ""
-        if how == "near":
-            self.other, what = True, " ".join((at.inner_text() or "").split())[:60]
-            note = f"nothing is called just this: {json.dumps(what, ensure_ascii=False)} was clicked"
-        elif how == "plain":
-            self.other, note = None, "it is text, no button or link"         # tried only when something came of it
-        else:
-            note = f"{n} places have this text, the first was clicked" if n > 1 else ""
         at.hover(timeout=FIND_S * 1000)          # looked at with the pointer there: a button that only lights up did nothing
         self.page.wait_for_timeout(200)
         self.before = self._seen()
         at.click(timeout=FIND_S * 1000)
         return "", note
 
+    def _another(self, at, did: str) -> str:
+        self.other = True
+        try:
+            what = at.evaluate("e => e.innerText || (e.labels && e.labels[0] && e.labels[0].innerText) || "
+                               "e.getAttribute('aria-label') || e.placeholder || e.value || ''")
+        except Exception:  # noqa: BLE001 - it is there, and has no words of its own
+            what = ""
+        what = json.dumps(" ".join(str(what).split())[:60], ensure_ascii=False)
+        return f"nothing is called just this: {what} was {did}"
+
     def _fill(self, name: str, text: str) -> tuple[str, str]:
         p = self.page
-        ways = [w for exact in (True, False) for w in
-                (p.get_by_label(name, exact=exact), p.get_by_placeholder(name, exact=exact),
-                 p.get_by_role("textbox", name=name, exact=exact))]
-        at, _ = self._find(ways)
+        fields = p.locator("input, select, textarea, [contenteditable]")
+
+        def ways(name, **exact):
+            return [x.and_(fields) for x in (p.get_by_label(name, **exact), p.get_by_placeholder(name, **exact),
+                                             p.get_by_role("textbox", name=name, **exact))]
+        at, note = self._find(ways(name, exact=True))[0], ""
+        if at is None and (at := self._now(ways(_words(name)))[0]) is not None:
+            note = self._another(at, "filled in")
         if at is None:
             return "no field with this name", ""
         if at.evaluate("e => e.tagName") == "SELECT":
             at.select_option(label=text, timeout=FIND_S * 1000)
         else:
             at.fill(text, timeout=FIND_S * 1000)
-        return "", ""
+        return "", note
 
     def _open(self, where: str) -> tuple[str, str]:
-        r = self.page.goto(urljoin(self.job["url"], where), timeout=20_000, wait_until="load")
-        return (f"the page answered {r.status}" if r is not None and r.status >= 400 else ""), ""
+        to = urljoin(self.job["url"], where)
+        r = self.page.goto(to, timeout=20_000, wait_until="load")
+        self._settle()                                         # a page may send you on by itself, to a login for example
+        now = short(self.page.url)
+        return (f"the page answered {r.status}" if r is not None and r.status >= 400 else "",
+                f"it went on to {now}" if now.rstrip("/") != short(to).rstrip("/") else "")
 
     def _see(self, text: str) -> tuple[str, str]:
         at, _ = self._find([self.page.get_by_text(text)])

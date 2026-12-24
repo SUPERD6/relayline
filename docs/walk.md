@@ -32,9 +32,11 @@ not read. A worktree of the project counts as the project.
   there. Made-up data only.
 - If it left steps, or changed page files (HTML, CSS, JavaScript, templates), ccx starts the page and goes through the steps in a
   browser without a window. It stops at the first step that does not work: a name it cannot find, an address that is not there. When only
-  something with a longer name was there, or plain text, it says that.
+  something with a longer name was there, or plain text, or an address sent it on to another one, it says that.
 - For every step: a picture, whether the address, the text or the picture changed, errors in the page, and requests that failed.
 - The page reaches this computer only. Requests to anywhere else (fonts, analytics) are stopped and named.
+- A run that goes on with the same task, a fix after the review for example, starts from the steps of the run before and may
+  change them; if it did not, the result says "earlier steps".
 - The reviewer reads the steps and what came of them, and which buttons and pages the task names, or the change is in, that no step tried.
 - ccx ends what it started. If something already answers at the address, it is left alone and nothing is clicked.
 

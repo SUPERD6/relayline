@@ -30,7 +30,8 @@ STEPS, TEXT, FILE_BYTES = 12, 200, 20_000
 START_S, WALK_S = 60, 180           # to answer at its address; for all steps
 NAMES = 12                          # how many names no step touched are listed
 PAGE_FILES = (".html", ".htm", ".css", ".scss", ".sass", ".less", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue",
-              ".svelte", ".astro", ".jinja", ".jinja2", ".j2", ".hbs", ".ejs", ".erb", ".njk", ".svg")
+              ".svelte", ".astro", ".mdx", ".php", ".phtml", ".cshtml", ".razor", ".jsp", ".jinja", ".jinja2", ".j2", ".hbs",
+              ".mustache", ".ejs", ".erb", ".haml", ".pug", ".njk", ".twig", ".liquid", ".tmpl", ".gohtml", ".svg")
 KINDS = ("open", "click", "fill", "see")
 WHY = {"no_steps": "the agent left no steps", "not_installed": "Playwright is not installed next to ccx",
        "no_browser": "no Chrome, Edge or Chromium could be started",
@@ -126,7 +127,7 @@ class Plan:
         self.setup, self.cwd, self.top = setup, cwd, git_dirs(cwd).top or cwd
         self.folder = cwd / ".ccx" / "walk"
         self.file = self.folder / f"{run_id}.json"
-        self.kept = False
+        self.kept = b""             # the steps of the run before, which this one starts from
 
     def ask(self) -> str:
         return ASK.format(path=self.file.relative_to(self.cwd).as_posix(), n=STEPS) + (KEPT if self.kept else "")
@@ -145,8 +146,8 @@ def begin(p: Paths, cwd: Path, run_id: str, before: Path | None = None, setup: d
     (plan.folder / ".gitignore").write_text("*\n", encoding="utf-8", newline="")
     old = before / "walk" / "steps.json" if before else None
     if old and old.is_file():
-        plan.file.write_bytes(old.read_bytes())
-        plan.kept = True
+        plan.kept = old.read_bytes()
+        plan.file.write_bytes(plan.kept)
     return plan
 
 
@@ -281,10 +282,8 @@ def not_touched(task: str, files: list[str], steps: list[dict], done: list[dict]
     """The buttons and pages the task names, and the .html files that were changed, that no step that went through
     clicked, filled in or opened. A button that was only seen was not tried, nor one when the click went to something else
     that has its text (`other`)."""
-    ran = [s for s, d in zip(steps, done) if d.get("ok")]
     used = [s[k] for s, d in zip(steps, done) if d.get("ok") and not d.get("other") for k in ("click", "fill") if k in s]
-    at = {_path_of(u) for u in [*(urljoin(url, s["open"]) for s in ran if "open" in s),
-                                *(d["at"] for d in done if d.get("ok") and d.get("at"))]}
+    at = {_path_of(d["at"]) for d in done if d.get("ok") and d.get("at")}        # where it was, not where a step sent it
     out = []
     for kind, name in names_in(task):
         if kind == "control":
@@ -297,21 +296,20 @@ def not_touched(task: str, files: list[str], steps: list[dict], done: list[dict]
             out.append(name)
     for f in files:
         if f.endswith((".html", ".htm")):
-            name = f.rsplit("/", 1)[-1]
-            if not _PART.match(name) and name not in out and not _opened(name, "/" + f, at):
-                out.append(name)
+            if not _PART.match(f.rsplit("/", 1)[-1]) and f not in out and not _opened("/" + f, at):
+                out.append(f)
     return out
 
 
 _PART = re.compile(r"_|base\.|layout\.")              # a piece of other pages, which has no address of its own
 
 
-_TOP = {"", "public", "static", "src", "app", "www", "web", "site", "dist", "templates", "docs"}      # served as "/"
+_TOP = {"", "public", "static", "src", "app", "www", "web", "site", "dist", "templates"}      # an index.html there is "/"
 
 
-def _opened(name: str, f: str, at: set[str]) -> bool:
-    whole = _path_of(f)
-    return (name == "index.html" and "/" in at and f.rsplit("/", 2)[-2 if f.count("/") > 1 else 0] in _TOP
+def _opened(f: str, at: set[str]) -> bool:
+    whole, (*folders, name) = _path_of(f), f.split("/")
+    return (name == "index.html" and "/" in at and set(folders) <= _TOP
             or any(x != "/" and (whole.endswith(x) or whole.rsplit(".", 1)[0].endswith(x)) for x in at))
 
 
@@ -347,13 +345,17 @@ def _taken(url: str) -> bool:
         return False
 
 
+class _Off(threading.Event):
+    """What _run_tree looks at to know when to end: as a file would be, without a disk that may be full."""
+    exists = threading.Event.is_set
+
+
 class _Page:
     """The person's start command, running in a thread. `close` ends it and everything it started, nothing else."""
 
     def __init__(self, cmd: str, cwd: Path, env: dict, to: Path):
-        self.off, self.log, self.ended, self.said = to / "page.off", to / "page.log", threading.Event(), ""
+        self.off, self.log, self.ended, self.said = _Off(), to / "page.log", threading.Event(), ""
         self.left = False
-        self.off.unlink(missing_ok=True)
         self.thread = threading.Thread(target=self._run, args=(cmd, cwd, env), name="ccx-walk-page", daemon=True)
         self.thread.start()
 
@@ -392,7 +394,7 @@ class _Page:
         return f"not_up: no answer at {url} within {START_S} s"
 
     def close(self) -> None:
-        self.off.write_text("", encoding="utf-8")
+        self.off.set()
         self.thread.join(20)
 
 
@@ -436,6 +438,7 @@ def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: s
     mine = [f for f in files if f.lower().endswith(PAGE_FILES)]
     steps, why = take(plan, to)
     tidy(plan)
+    earlier = bool(plan.kept) and (to / "steps.json").is_file() and (to / "steps.json").read_bytes() == plan.kept
     if why == "no_steps" and not mine:              # steps that were left are gone through whatever kind of file changed
         return {"state": NOT_NEEDED} if known else _not("what changed could not be read, and the agent left no steps", [], task)
     if why:
@@ -447,6 +450,8 @@ def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: s
         out = _through(plan, cfg, to, mine, steps, task, stop)
     except Exception as e:  # noqa: BLE001 - said; the comparison below is made all the same
         out = _not(f"broke_off: {type(e).__name__}: {e}"[:300], mine, task)
+    if earlier and "steps" in out:
+        out["earlier"] = True
     changed, longer = own_files.compare(p, own)
     out.update({k: v for k, v in zip(own_files.FIELDS, (changed, longer)) if v})
     out["seconds"] = round(time.monotonic() - t0, 1)
@@ -520,7 +525,7 @@ def line(w: dict) -> str:
         said = f"stuck at step {w['stuck_at']} of {w['of']}, {at['do']}: {at.get('why') or w.get('why') or 'it broke off'}"
     else:
         n = w["left"]
-        said = f"the agent's own {n} step{'s' if n > 1 else ''} went through the page; that is not a review"
+        said = f"the agent's own {'earlier ' if w.get('earlier') else ''}{n} step{'s' if n > 1 else ''} went through the page; that is not a review"
     if bad := sum(bool(s.get("errors")) for s in w.get("steps") or []):
         said += f"; errors at {bad} step{'s' if bad > 1 else ''}"
     if idle := [str(n) for n, s in enumerate(w.get("steps") or [], 1) if s.get("changed") == []]:
@@ -559,6 +564,8 @@ def brief_note(w: dict | None) -> str:
                 + fence.block(w["why"][:300] + names))
     text = "\n".join(rows(w)) + (f"\nNot tried, though the task names it or the change is in it: {_listed(w)}"
                                  if w.get("not_touched") else "")
+    if w.get("earlier"):
+        text = f"These steps are of the run before; the agent left them as they were.\n{text}"
     return ("\nccx opened the changed page in a browser and went through these steps. The agent chose them, so they show "
             "what it wanted to show; made-up data. Where a step got stuck, changed nothing or gave an error, read the code "
             "behind it: a [must] only with a basis as below. What was not tried, or a changed button or page you miss in "
