@@ -119,8 +119,14 @@ def test_a_plan_made_with_other_files_does_not_start(served, tmp_path):  # noqa:
         b.evaluate("down=false;document.querySelector('[data-f=start]').click()")
         b.wait_for("sent.length===4 && " + free)
         assert b.evaluate("sent") == [["plan", 2], ["plan", 1], ["plan", 1], ["plan", 1]]
+        # nor one for another project than the one that is picked by now
+        b.evaluate("down=true;const p=document.getElementById('project');p.value=[...p.options].find(o=>o.value!==p.value).value;p.dispatchEvent(new Event('change'))")
+        b.wait_for("sent.length===5 && " + free)
+        b.evaluate("down=false;document.querySelector('[data-f=start]').click()")
+        b.wait_for("sent.length===6 && " + free)
+        assert b.evaluate("sent[5][0]") == "plan" and b.evaluate("document.querySelector('#reply .line').innerText.includes(document.getElementById('project').selectedOptions[0].text)")
         b.evaluate("document.querySelector('[data-f=start]').click();give('late.txt')")                # not part of what starts: it stays in the box
-        b.wait_for("!document.getElementById('job').hidden && sent.length===5 && document.querySelectorAll('#files li').length===1")
+        b.wait_for("!document.getElementById('job').hidden && sent.length===7 && document.querySelectorAll('#files li').length===1")
         assert "late.txt" in b.evaluate("document.getElementById('files').innerText")
     finally:
         b.close()
@@ -133,7 +139,7 @@ def test_when_a_quota_is_used_up_is_said_only_when_it_will_be(served, tmp_path):
     def call(name, asked):                                                   # half of five hours has passed
         out = real(name, asked)
         for a, left in zip(out.get("data", {}).get("agents", []), (20, 80, 0)):
-            a["quota"] = [{"minutes": 300, "left_pct": left, "resets_at": now + 9000, "old": False}]
+            a["quota"] = [{"minutes": 300, "left_pct": left, "resets_at": now + 9000, "old": False, **({"models": "Pro"} if left == 20 else {})}]
         return out
     served.api.call = call
     b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "browser")

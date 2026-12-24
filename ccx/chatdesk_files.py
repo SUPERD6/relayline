@@ -14,7 +14,7 @@ FILE_MAX = 20_000_000        # bytes of one file
 KEPT_MAX = 100_000_000       # bytes that wait here; the oldest go first
 SCAN_MAX = 2_000_000         # bytes of a text that are looked through for a key
 HEAD = {"zh": "附上的文件：", "en": "Attached files:"}
-SAID = {"gone": {"zh": "附件太多，最早加的已经不在这里了。去掉它，再加一次。", "en": "There were too many files, so the first one is no longer here. Take it out and add it again."},
+SAID = {"gone": {"zh": "附件合计最多 100 MB，最早加的已经不在这里了。去掉几个再试。", "en": "All files together can have 100 MB, so the first one is no longer here. Take some out and try again."},
         "secret": {"zh": "这个文件里好像有密码或密钥，先没收。", "en": "That file looks like it holds a password or a key, so it was not taken."},
         "size": {"zh": "单个文件最多 20 MB，空文件也收不了。", "en": "One file can have 20 MB at most, and must not be empty."},
         "write": {"zh": "附件放不进这个项目，没有开工。", "en": "The files could not be put into the project, so nothing was started."}}

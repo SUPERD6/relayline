@@ -94,7 +94,12 @@ class TestFromASentenceToAResult(Writes):
             click("more")
             b.evaluate("(()=>{const w=document.getElementById('words');w.value='make it 4';w.dispatchEvent(new Event('input'))})()")
             click("sendform")
-            b.wait_for("!document.querySelector('#job pre') && " + there % "accept")            # that was the round before
+            b.evaluate("(()=>{const d=new DataTransfer();d.items.add(new File(['x'],'late.txt'));document.getElementById('words').dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))})()")
+            b.wait_for("!document.querySelector('#job pre') && document.getElementById('words').value===''")        # those were the round before
+            self.assertIn("late.txt", b.evaluate("document.getElementById('formFiles').innerText"))
+            click("drop0")
+            click("closeform")
+            b.wait_for(there % "accept")
         # stopped to say something, and somebody else takes it over with that
         b.evaluate("document.querySelector('[data-f=close]').click()")
         b.evaluate(SAY % "Codex 写，不用审。在 c.py 里加上 z")

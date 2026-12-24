@@ -27,10 +27,10 @@ ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that wi
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
-- **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each. When the job starts they are put into `.ccx/attached/` of its
+- **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each and 100 MB together. When the job starts they are put into `.ccx/attached/` of its
   project, which Git does not see, and the task names them there, so an AI that takes over finds them too. Nothing deletes them: that is
-  up to you. A text file that looks like it holds a key is not taken until you say it holds none. Pictures, PDF and Office files are not looked
-  through, nor is a text after its first 2 MB.
+  up to you. A text file that looks like it holds a key is not taken until you say it holds none. What is not plain text (pictures, PDF,
+  Office files, archives) is not looked through, nor is a text after its first 2 MB.
   Whether each real AI can open them there has not been tried.
 - **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
   of its quota, when that would be used up at this pace, and what today cost.

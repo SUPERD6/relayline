@@ -136,12 +136,12 @@
     const s = data.spend;
     return [h("ul", here().map(a => {
       const known = (a.quota || []).filter(q => q.left_pct != null && !q.old), all = known.filter(q => !q.models), left = all.length ? Math.round(Math.min(...all.map(q => q.left_pct))) : null;
-      const soon = left ? all.map(gone).filter(Boolean) : [];
+      const soon = left !== 0 && known.filter(gone).sort((a, b) => gone(a) - gone(b))[0];
       const cls = left === 0 ? "out" : left <= 20 && left != null ? "low" : "", bar = h("i");
       bar.style.width = (left || 0) + "%";
       return h("li", h("div.name", h("span", name(a.agent)), h("span", {class: cls}, left == null ? t("left_unsure") : left ? t("left", {n: left}) : t("out"))), h("div.meter", {class: cls, "aria-hidden": "true"}, bar),
         a.doing?.length ? a.doing.map(b => h("p", t(b.part === "reviews" ? "reviewing_x" : "doing_x", {t: b.title}))) : h("p", a.usable === "yes" ? t("idle") : [a.why, a.fix].filter(Boolean).join(" ") || t(left === 0 ? "wait_reset" : a.usable === "no" ? "not_usable" : "unsure")), a.usable !== "yes" && a.back_at && h("p", t("back_at", {at: when(a.back_at)})), a.handed_to && h("p", t("handed", {who: name(a.handed_to.to.agent)})),
-        soon.length > 0 && h("p", t("gone_at", {at: when(Math.min(...soon))})),
+        soon && h("p", t("gone_at", {at: when(gone(soon))}), soon.models && ` (${soon.models})`),
         open.quota && h("dl", known.map(q => [h("dt", t(has("win_" + q.minutes) ? "win_" + q.minutes : "win_other", {n: q.minutes}), q.models && ` (${q.models})`), h("dd", t("win_line", {n: Math.round(q.left_pct), at: q.resets_at ? when(q.resets_at) : t("unsure")}))])));
     })), h("div.under", h("span.small", s?.spent?.usd == null ? t("today_unsure") : t("today", {n: usd(s.spent.usd)}), s?.spent?.unpriced > 0 && " " + t("unpriced", {n: s.spent.unpriced})),
       h("button.quiet.more.small", {"data-f": "quota", "aria-expanded": String(open.quota), onclick: () => { open.quota = !open.quota; draw(); }}, t(open.quota ? "less_quota" : "more_quota")))];
@@ -213,7 +213,8 @@
     const mine = seq;
     let p = answer;
     if (waiting("box")) return;
-    if (attached("box").attached?.join() !== sent.attached?.join()) return again();       // not what was planned with
+    const moved = own && $("project").value !== p.project;
+    if (moved || attached("box").attached?.join() !== sent.attached?.join()) { toast(t("e_replan")); return again(moved ? where() : undefined); }       // not what was planned
     const used = [...bag("box")];
     busy = true; draw();
     try {
@@ -362,13 +363,15 @@
     const f = form, box = $("words"), say = box.value;
     const bare = !say.trim() && (bag(formKey(f)).length > 0 || !f.to && !f.half);            // to go on as before needs no words
     if (bare || say.length > TEXT_MAX) { toast(t(bare ? "e_empty" : "e_too_long")); return box.focus(); }
-    if (waiting(formKey(f))) return;
+    const k = formKey(f), used = [...bag(k)];
+    if (waiting(k)) return;
     try {
       const clear = {...attached(formKey(f)), ...(sure === true && {not_secret: true})};
       const ok = f.kind === "answer" ? await act("answer", {need: f.need, say, ...clear}) : await act("go_on", {job: f.job, say: say.trim() ? say : undefined, seen: f.seen, to: f.to && {agent: f.to}, ...clear});
       if (!ok) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; return; }
-      delete drafts[formKey(f)]; delete bags[formKey(f)];
-      if (form === f) { form = null; draw(); $("job").focus({preventScroll: true}); }
+      bags[k] = bag(k).filter(x => !used.includes(x));           // what was added or written meanwhile stays
+      if (drafts[k] === say) delete drafts[k];
+      if (bags[k].length || drafts[k]) { f.seen = job?.job.id === f.job ? job.job.rev : f.seen; if (form === f) box.value = drafts[k] || ""; draw(); } else if (form === f) { form = null; draw(); $("job").focus({preventScroll: true}); }
     } catch { f.secret = true; draw(); $("words").focus(); }
   }
   function formView() {
@@ -419,10 +422,10 @@
   let raw = null;
   async function read(what, from) {
     const id = jobId, rev = job.job.rev, before = from ? raw.text : "";
-    raw = {id, rev, what, text: before}; draw();
+    const mine = raw = {id, rev, what, text: before}; draw();
     let got;
     try { got = await call("text", {id, what, ...(from && {from})}); } catch (e) { got = {text: before, none: why(e)}; }
-    if (raw?.id !== id || raw.what !== what || raw.text !== before) return;
+    if (raw !== mine) return;
     raw = {id, rev, what, text: before + (got.none ? "" : got.text), next: got.next, none: got.none || (before + got.text ? null : t("raw_none"))}; draw();
   }
   function rawView() {
