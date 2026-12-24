@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -173,6 +174,16 @@ class GoesOn(Env):
             self.assertEqual((new.get("held_to"), new["mcp_asked"], new["no_fallback"]), (held, True, True))
         self.assertEqual(new["went_on"]["n"], 2)
 
+    def test_what_it_was_held_to_stays_when_it_starts_over(self):
+        """The computer went down before it had a conversation: only then would it be given the lead's work to read."""
+        held = {"subagents": "2", "share_context": "off"}
+        self.cut(session_id=None, held_to=held)
+        with self.boots():
+            go_on.main(str(self.hub))
+        new = self.last()
+        self.assertEqual((new["held_to"], new["went_on"]["n"]), (held, 1))
+        self.assertFalse((self.p.runs / new["run_id"] / "shared-context.md").exists())
+
     def test_what_nobody_asked_for_is_not_given(self):
         self.stopped()
         self.rings()
@@ -183,12 +194,16 @@ class GoesOn(Env):
             got = self.ccx("run", "--from", "codex", "--to", "claude", "--mode", "read", "--no-fallback", "--force",
                            "look at a.py")[1]
         with mock.patch("ccx.agents.found_broken", lambda row, agent: "readonly"):
+            self.assertIn(got["run_id"], self.waits())
             self.rings()
         self.assertEqual((self.last()["run_id"], self.waits(), self.windows.none()), (got["run_id"], {}, True))
+        self.assertEqual(len(self.resumed), 1)
+        self.assertIn("was refused", self.rec(got["run_id"])["go_on"]["why"])
 
     def test_with_too_little_room_it_waits(self):
         rid, _ = self.stopped()
-        with mock.patch("ccx.diskroom.free_mb", lambda folder: 1.0):
+        temp = Path(tempfile.gettempdir())
+        with mock.patch("ccx.diskroom.free_mb", lambda folder: 1.0 if folder == temp else None):    # the last it looks at
             self.rings()
         self.assertEqual((self.resumed, self.last()["run_id"]), ([], rid))
         self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
