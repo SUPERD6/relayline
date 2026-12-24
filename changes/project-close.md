@@ -3,3 +3,6 @@
   output, archives the conversations of finished runs and clears those worktrees. It refuses while a run is at work, and with
   something unfinished unless `--anyway`. `ccx project reopen` gives everything but the worktrees back. `ccx projects` leaves
   closed projects out (`--closed` lists them).
+- `ccx project prune` and `ccx project close` list the worktrees ccx never clears because it did not make their branch or
+  folder (`worktrees_you_decide`): how big each is, whether it holds work, and the git command for those that hold none.
+- Runs of a project inside another one no longer count as the outer project's in `ccx project prune`.

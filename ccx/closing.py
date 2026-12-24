@@ -20,7 +20,6 @@ _WORK_LEFT = {"dirty_working_tree": "changes that are not committed", "unmerged_
               "git_operation_in_progress": "a merge or rebase that is not finished",
               "ignored_files": "files git ignores, which exist only there", "locked": "it is locked",
               "hidden_from_status": "files git was told not to look at", "status_unreadable": "git cannot read it",
-              "active_run": "a run is at work there, or was cut off there",
               "has_nested_worktree": "another worktree lies inside it",
               "current_working_directory": "this session works in it"}
 _ALL = {"closing": True, "keep_handoffs": 0, "keep_reports_days": 0.0, "run_output": True, "keep_output_days": 0.0}
@@ -40,7 +39,7 @@ def marks(p: Paths) -> dict[str, dict]:
     "chats"}}. OSError when the file is there and cannot be read; what is no such mark in it is left out."""
     out = {}
     for k, v in tailread.read_json(_marks_file(p)).items():
-        if isinstance(v, dict) and ledger._is_finite_num(v.get("at")):
+        if isinstance(v, dict) and ledger._is_finite_num(v.get("at")) and 0 <= v["at"] < 1e10:     # a date there is
             since = v.get("since")
             out[k] = {"at": v["at"], "since": since if ledger._is_finite_num(since) else v["at"],
                       **{x: [i for i in v.get(x) or () if isinstance(i, str)] if isinstance(v.get(x), list) else []
@@ -75,18 +74,13 @@ def closed(p: Paths, entries: list[dict]) -> dict[str, float]:
             if d.stat().st_mtime < first - 2:           # nothing was written there since: no run that began later
                 continue
             rec = ledger.read_record(d / "run.json") or {}
-            cwd, ts = _key(rec["cwd"]), float(rec["ts"])
+            cwd, ts = workspace.canonical(rec["cwd"]), float(rec["ts"])
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
         for path, at in list(out.items()):
-            root = Path(_key(path))
-            if ts > at and any(_inside(cwd, str(x)) for x in (root, root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)):
+            if ts > at and guardrails.belongs(cwd, workspace.canonical(path)):
                 out.pop(path)
     return out
-
-
-def _inside(path: str, folder: str) -> bool:
-    return path == folder or path.startswith(folder.rstrip("\\/") + os.sep)
 
 
 # ------------------------------------------------------------------ what there is
@@ -95,14 +89,13 @@ def _runs(root: Path, p: Paths) -> list[dict]:
 
 
 def _starting(p: Paths) -> list[str]:
-    """Runs that have a folder and no record yet, for a moment at the start: which project they are for is not known."""
+    """Runs that show life and have no record to read, as for a moment at the start: which project they are for is not
+    known."""
     out = []
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
-        try:
-            if d.is_dir() and not (d / "run.json").exists() and time.time() - d.stat().st_mtime < recover.STALE_SEC:
-                out.append(d.name)
-        except OSError:
-            continue
+        lately = recover._changed_lately(d) or recover._changed_lately(d / "beat")
+        if lately and d.is_dir() and ledger.look_record(d / "run.json")[1]:
+            out.append(d.name)
     return out
 
 
@@ -115,7 +108,7 @@ def _busy(p: Paths, here: list[dict]) -> str:
     return ""
 
 
-def _open_work(root: Path, here: list[dict]) -> tuple[list[dict], frozenset[Path], set[str]]:
+def _open_work(root: Path, p: Paths, here: list[dict]) -> tuple[list[dict], frozenset[Path], set[str]]:
     """(runs and pieces of the queue that are not finished; the worktrees, the runs whose conversation they need to be gone
     on with)."""
     out, needs, runs = [], [], set()
@@ -126,13 +119,13 @@ def _open_work(root: Path, here: list[dict]) -> tuple[list[dict], frozenset[Path
         elif r["state"] in ("running", "interrupted") and not r["settled"] and r["run_id"] not in gone_on:
             out.append({"kind": "run", "id": r["run_id"], "text": "was cut off and nobody went on with it",
                         "next": f"ccx resume {r['run_id']} \"what is left\"; or, when it does not matter any more: "
-                                f"ccx verify {r['run_id']} --ok 0"})
+                                f"ccx verify {r['run_id']} --dismiss"})
         else:
             continue
         needs.append(r["cwd"])
         runs.add(r["run_id"])
     try:
-        q = queue.load(root) if queue.qdir(root).is_dir() else {"order": [], "items": {}}
+        q = queue.judged(p, queue.load(root)) if queue.qdir(root).is_dir() else {"order": [], "items": {}}
         unmerged = {u["id"] for u in queue.unmerged(q)}
     except (OSError, ValueError) as e:
         out.append({"kind": "queue", "id": "", "text": f"the queue cannot be read: {e}", "next": "ccx q ls"})
@@ -141,9 +134,11 @@ def _open_work(root: Path, here: list[dict]) -> tuple[list[dict], frozenset[Path
         it = q["items"][i]
         if ask := queue.open_question(it):
             out.append({"kind": "decision", "id": i, "text": f"asks: {ask.get('text') or it.get('title')}", "next": "ccx q ls"})
-        elif it.get("status") != "done" or i in unmerged:
-            state = "is done and not merged" if it.get("status") == "done" else f"is {it.get('status')}"
-            out.append({"kind": "queue", "id": i, "text": f"{it.get('title') or i}: {state}", "next": "ccx q ls"})
+        elif it.get("verdict") is not False and (it.get("status") != "done" or it.get("rejected") or i in unmerged):
+            state = f"is {it.get('status')}" if it.get("status") != "done" else (
+                "was rejected" if it.get("rejected") else "is done and not merged")
+            out.append({"kind": "queue", "id": i, "text": f"{it.get('title') or i}: {state}",
+                        "next": f"ccx q ls; or, when it does not matter any more: ccx q done {i} --ok 0"})
         else:
             continue
         if isinstance(it.get("worktree"), str):
@@ -153,15 +148,12 @@ def _open_work(root: Path, here: list[dict]) -> tuple[list[dict], frozenset[Path
     return out, frozenset(needs), runs
 
 
-def _left_over(root: Path, got: dict) -> list[dict]:
+def _left_over(got: dict, theirs: list[dict]) -> list[dict]:
     """Worktrees and handoffs that stay because something in them is not finished."""
-    out = []
+    out, state = [], {w["path"]: w["state"] for w in theirs}
     for w in got["worktrees"]["kept"]:
-        why = _WORK_LEFT.get(w["reason"])
-        if w["reason"] == "non_ccx_branch":             # stays for its name alone: is there work in it?
-            wt = Path(w["path"])
-            why = _open_changes(root, wt, got["worktrees"].get("base") or "HEAD") if wt.is_dir() else ""
-        if why:
+        # one that stays for its name alone: is there work in it?
+        if why := _WORK_LEFT.get(state.get(w["path"], "") if w["reason"] == "non_ccx_branch" else w["reason"]):
             out.append({"kind": "worktree", "id": w.get("branch") or w["path"], "text": f"{w['path']}: {why}",
                         "next": f'git -C "{w["path"]}" status'})
     for h in got["handoffs"]["kept"]:
@@ -170,17 +162,6 @@ def _left_over(root: Path, got: dict) -> list[dict]:
         if why:
             out.append({"kind": "handoff", "id": h["name"], "text": why, "next": "ccx handoff --show"})
     return out
-
-
-def _open_changes(root: Path, wt: Path, base: str) -> str:
-    st = guardrails._git(wt, "status", "--porcelain")
-    head = guardrails._git(wt, "rev-parse", "HEAD").stdout.strip()
-    if st.returncode != 0 or not head:
-        return _WORK_LEFT["status_unreadable"]
-    if st.stdout.strip():
-        return _WORK_LEFT["dirty_working_tree"]
-    merged = guardrails._git(root, "merge-base", "--is-ancestor", head, base).returncode == 0
-    return "" if merged else _WORK_LEFT["unmerged_commits"]
 
 
 def _snapshots(root: Path) -> tuple[int, int, str]:
@@ -216,19 +197,20 @@ def _reminders(root: Path) -> list[str]:
 
 def _chats(p: Paths, root: Path, here: list[dict], going_on: set[str]) -> tuple[list[dict], list[str]]:
     """(for each tool what will be done with its conversations, the runs whose conversations `ccx archive` takes)."""
-    ids = {r["run_id"] for r in here}
-    mine = [rid for rid in archive.finished_runs(p) if rid in ids and rid not in going_on]
-    count: dict[str, int] = {}
-    known: set[str] = set()
-    for rid in ids:
+    said: dict[str, list[tuple[str, str]]] = {}
+    for r in here:
         try:
-            pairs = archive._sessions(p, rid)
+            said[r["run_id"]] = archive._sessions(p, r["run_id"])
         except (FileNotFoundError, archive.Unreadable):
-            continue
-        known.update(sid for _, sid in pairs)
-        if rid in mine:
-            for agent, _ in pairs:
-                count[agent or "?"] = count.get(agent or "?", 0) + 1
+            said[r["run_id"]] = []
+    # a run that was gone on with shares its conversation with the later one
+    needed = {pair for rid in going_on for pair in said.get(rid, ())}
+    mine = [rid for rid in archive.finished_runs(p) if rid in said and rid not in going_on and needed.isdisjoint(said[rid])]
+    count: dict[str, int] = {}
+    for rid in mine:
+        for agent, _ in said[rid]:
+            count[agent or "?"] = count.get(agent or "?", 0) + 1
+    known = {sid for pairs in said.values() for _, sid in pairs}
     out = [{"tool": a, "whose": "ccx", "count": n, "action": "archive"} for a, n in sorted(count.items())]
     own = len({f.stem for d in claude_project_dirs(root) for f in d.glob("*.jsonl")} - known)
     out.append({"tool": "claude", "whose": "you", "count": own, "action": "by_hand",
@@ -259,9 +241,10 @@ def preview(root: Path, p: Paths, *, worktrees: bool = True, cwd: Path | None = 
 def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict, frozenset[Path], list[str], list[str]]:
     """(the list, the worktrees that must stay, the runs with conversations to archive, those with output to pack)."""
     here = _runs(root, p)
-    unfinished, leave, going_on = _open_work(root, here)
+    unfinished, leave, going_on = _open_work(root, p, here)
     got = guardrails.prune_project(root, p, current_cwd=cwd, leave=leave, **_ALL)
-    unfinished += _left_over(root, got)
+    theirs = guardrails.not_ccxs(root, cwd)
+    unfinished += _left_over(got, theirs)
     chats, mine = _chats(p, root, here, going_on)
     hs, rs, out = got["handoffs"]["candidates"], got["reports"]["candidates"], got["run_output"]["candidates"]
     wts = [Path(w["path"]) for w in got["worktrees"]["candidates"]]
@@ -299,12 +282,19 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     said.update({
         "groups": groups, "unfinished": unfinished[:_NAMED_MAX], "unfinished_total": len(unfinished),
         **({"unfinished_by_kind": kinds} if unfinished else {}), "chats": chats,
+        **({"worktrees_you_decide": guardrails.summed_up(theirs)} if theirs else {}),
         **({"reminders": r} if (r := _reminders(root)) else {}), **tidy.packs_of(root, _NAMED_MAX)})
     if errors := _errors(got):
         said.update(errors=errors[:_NAMED_MAX], errors_total=len(errors))
     said["next"] = _busy(p, here) or (
-        "ccx project close --apply" + (" --anyway  (what is unfinished stays where it is)" if unfinished else ""))
+        "ccx project close --apply" + ("" if worktrees else " --no-worktrees") + _elsewhere(root, cwd)
+        + (" --anyway  (what is unfinished stays where it is)" if unfinished else ""))
     return said, leave, mine, [r["run_id"] for r in out]
+
+
+def _elsewhere(root: Path, cwd: Path | None) -> str:
+    """The option a command needs that is typed in `cwd` and meant for this project."""
+    return "" if cwd is None or guardrails.belongs(workspace.canonical(cwd), workspace.canonical(root)) else f' --cwd "{root}"'
 
 
 def _errors(got: dict) -> list[dict]:
@@ -352,12 +342,12 @@ def _close(root: Path, p: Paths, anyway: bool, worktrees: bool, cwd: Path | None
             "handoffs": len(done["handoffs"]["archived"]), "reports": len(done["reports"]["archived"]),
             "run_output": len(done["run_output"]["packed"]), "worktrees_cleared": len(done["worktrees"]["removed"]),
             "chats": chats, **({"pack": done["pack"]} if "pack" in done else {}),
-            **{k: said[k] for k in ("unfinished", "unfinished_total", "reminders") if said.get(k)},
+            **{k: said[k] for k in ("unfinished", "unfinished_total", "worktrees_you_decide", "reminders") if said.get(k)},
             **({"errors": errors[:_NAMED_MAX], "errors_total": len(errors)} if errors else {}),
             "archives": str(tidy.folder(root)),
             "note": "`ccx projects` no longer lists it (`--closed` does). ccx never deletes the packs: to be rid of them for "
                     "good, delete the archives folder yourself.",
-            "bring_back": "ccx project reopen"}
+            "bring_back": "ccx project reopen" + _elsewhere(root, cwd)}
 
 
 def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
@@ -368,7 +358,7 @@ def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
         if not mark:
             raise ValueError(f"{root} was not closed with `ccx project close`; `ccx project prune` lists its packs")
         errors: list[dict] = []
-        out = {"files": _files_back(root, p, mark["since"], errors), "run_output": _output_back(p, mark["runs"], errors),
+        out = {"files": _files_back(root, p, mark["since"], errors, anyway), "run_output": _output_back(p, mark["runs"], errors),
                "chats": {"restored": _chats_back(p, mark["chats"], errors)}}
         done = anyway or not errors
         if done:
@@ -379,7 +369,7 @@ def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
                                         "add --anyway"})}
 
 
-def _files_back(root: Path, p: Paths, since: float, errors: list[dict]) -> int:
+def _files_back(root: Path, p: Paths, since: float, errors: list[dict], anyway: bool) -> int:
     folder, back, newer = tidy.folder(root), 0, set()
     try:
         # a file system may keep times in steps of two seconds
@@ -387,15 +377,22 @@ def _files_back(root: Path, p: Paths, since: float, errors: list[dict]) -> int:
     except OSError as e:
         errors.append({"name": str(folder), "error": str(e)})
         return 0
-    for f in packs:                                     # the newest first: of two files of one name the later one
+    # The newest first: of two files of one name the later one. What a pack could not give must not come from an older one,
+    # so those wait until it can, or until the person says `anyway`.
+    for i, f in enumerate(packs):
         try:
             got = tidy.bring_back(root, p.runs, f.name)
         except (OSError, ValueError, oslock.Busy) as e:
             errors.append({"name": f.name, "error": str(e)})
-            continue
+            got = {"restored": [], "there": [], "kept": [{"name": "", "why": "failed"}]}
         back += len(got["restored"])
-        errors += [{"name": k["name"], "error": f"{k['why']}: it is in {f.name}"} for k in got["kept"] if k["name"] not in newer]
+        errors += [{"name": k["name"], "error": f"{k['why']}: it is in {f.name}"} for k in got["kept"]
+                   if k["name"] and k["name"] not in newer]
         newer.update(got["restored"], got["there"], (k["name"] for k in got["kept"]))
+        if not anyway and any(k["why"] == "failed" for k in got["kept"]) and packs[i + 1:]:
+            errors.append({"name": ", ".join(x.name for x in packs[i + 1:][:5]),
+                           "error": f"older than {f.name}, so not opened before that one can be"})
+            break
     return back
 
 

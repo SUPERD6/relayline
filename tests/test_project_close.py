@@ -4,16 +4,18 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from ccx import archive, closing, guardrails, ledger, oslock, project, queue, recover, runners, tidy, workspace
+from ccx import archive, closing, guardrails, ledger, oslock, packs, project, queue, recover, runners, tidy, workspace
 from ccx.config import Paths
 from test_guardrails_1500 import _write_handoff, git, work_repo
 from test_tidy import DAY, REPO, printed, report, text
@@ -98,6 +100,8 @@ def test_the_list_says_what_goes_and_changes_nothing(proj):
     assert {(c["tool"], c["whose"], c["action"]) for c in out["chats"]} == {
         ("claude", "you", "by_hand"), ("codex", "you", "by_hand"), ("antigravity", "you", "by_hand")}
     left = closing.preview(root, p, worktrees=False)
+    assert left["next"] == "ccx project close --apply --no-worktrees"   # what was looked at is what is offered
+    assert closing.preview(root, p, cwd=root.parent)["next"] == f'ccx project close --apply --cwd "{root}"'
     assert "cannot_be_taken_back" not in left and group(left, "worktrees")["action"] == "keep"
 
 
@@ -272,6 +276,42 @@ def test_a_sub_agent_that_outlived_its_ccx_is_at_work(proj):
     assert closing.preview(root, p)["unfinished"] == []
 
 
+@pytest.mark.parametrize("how", ["dismissed", "verdict"])
+def test_a_cut_off_run_keeps_what_it_needs_until_someone_says_it_is_over(proj, how):
+    root, p = proj
+    wt, sid = worktree(root, "r-2"), "11111111-2222-3333-4444-555555555555"
+    (wt / "sub").mkdir()
+    talk = chat(p, wt, "r-1", sid)                                      # finished; r-2 went on in its conversation
+    cut = dict(state="interrupted", resumed_from="r-1", attempts=[{"agent": "claude", "session_id": sid}], to="claude")
+    record(p, wt / "sub", "r-2", **cut)
+    out = closing.preview(root, p)
+    assert [(u["kind"], u["id"]) for u in out["unfinished"]] == [("run", "r-2")] and "cannot_be_taken_back" not in out
+    assert "ccx verify r-2 --dismiss" in out["unfinished"][0]["next"]
+    out = closing.close(root, p, anyway=True)
+    assert out["mode"] == "applied" and out["worktrees_cleared"] == 0 and wt.exists() and talk.exists()
+    record(p, wt / "sub", "r-2", **cut, **{how: {"ok": False, "note": ""}})
+    out = closing.close(root, p)
+    assert out["mode"] == "applied" and out["worktrees_cleared"] == 1 and not talk.exists()
+
+
+def test_a_dead_run_nobody_swept_is_named_once(proj):
+    root, p = proj
+    wt = worktree(root, "r-2")
+    dead = dict(state="running", ts=time.time() - DAY, ccx_pid=2 ** 30)
+    record(p, wt, "r-2", **dead)
+    assert [u["kind"] for u in closing.preview(root, p)["unfinished"]] == ["run"]
+    record(p, wt, "r-2", **dead, dismissed={"note": ""})
+    assert closing.preview(root, p)["unfinished"] == []
+
+
+def test_a_run_given_up_while_its_ccx_still_works_is_at_work(proj):
+    root, p = proj
+    record(p, root, "r-1", state="abandoned", ccx_pid=os.getpid())
+    assert closing.close(root, p, anyway=True)["mode"] == "refused"
+    record(p, root, "r-1", state="abandoned", ccx_pid=2 ** 30)
+    assert closing.close(root, p)["mode"] == "applied"
+
+
 def test_a_run_of_another_machine_counts_while_it_gives_signs_of_life(proj):
     root, p = proj
     d = record(p, root, "r-1", state="running", host="another-machine")
@@ -295,7 +335,11 @@ def test_a_run_that_begins_while_it_looks_is_noticed(proj):
     (p.runs / "r-2").mkdir()                                            # a folder, and no record yet
     out = closing.close(root, p)
     assert out["mode"] == "refused" and "just starting (r-2)" in out["next"] and a.exists()
-    os.utime(p.runs / "r-2", (1, 1))                                    # left over from long ago
+    (p.runs / "r-2" / "run.json").write_text("{", encoding="utf-8")     # one, and it cannot be read
+    assert "r-2" in closing.close(root, p)["next"]
+    for at in (time.time() + 9 * DAY, 1):                               # a clock put back; left over from long ago
+        os.utime(p.runs / "r-2", (at, at))
+        assert closing._starting(p) == []
     assert closing.close(root, p)["mode"] == "applied"
 
 
@@ -330,6 +374,25 @@ def test_the_later_of_two_versions_comes_back(proj):
         os.utime(tidy.folder(root) / name, (int(time.time()) + 1,) * 2)
     assert [x["name"] for x in tidy.packs_of(root, 9)["packs"]] == [second, first]
     assert closing.reopen(root, p)["mode"] == "reopened" and text(a) == "new"
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_an_older_copy_never_stands_in_for_a_newer_one_that_failed(proj, whole):
+    root, p = proj
+    a = report(root, "a.log", "old")
+    closing.close(root, p)
+    report(root, "a.log", "new")
+    name = closing.close(root, p)["pack"]["name"]
+    real, write = tidy.bring_back, packs._write_back
+
+    def in_use(root_, runs, what):
+        if what == name:
+            raise PermissionError("in use")
+        return real(root_, runs, what)
+    with mock.patch.object(tidy, "bring_back", in_use) if whole else mock.patch.object(packs, "_write_back", side_effect=OSError(28, "full")):
+        out = closing.reopen(root, p)
+    assert out["mode"] == "partly" and not a.exists() and any("so not opened" in e["error"] for e in out["errors"]), out
+    assert packs._write_back is write and closing.reopen(root, p)["mode"] == "reopened" and text(a) == "new"
 
 
 def test_what_cannot_come_back_is_named(proj):
@@ -385,7 +448,10 @@ def test_the_worktree_of_an_unfinished_piece_stays(proj):
     assert out["mode"] == "applied" and out["worktrees_cleared"] == 0 and wt.exists() and talk.exists()
     queue.update(root, it["id"], status="done", verdict=None)           # done, and nobody accepted it yet
     assert "not merged" in closing.preview(root, p)["unfinished"][0]["text"]
-    queue.update(root, it["id"], verdict=True)
+    assert "ccx q done" in closing.preview(root, p)["unfinished"][0]["next"]
+    queue.update(root, it["id"], status="failed", verdict=False)        # `ccx q done ID --ok 0`: given up
+    assert closing.preview(root, p)["unfinished"] == []
+    queue.update(root, it["id"], status="done", verdict=True)
     assert closing.close(root, p)["worktrees_cleared"] == 1 and not wt.exists()
 
 
@@ -445,15 +511,60 @@ def test_work_in_a_worktree_on_another_branch_is_named(proj):
     assert closing.preview(root, p)["unfinished"] == []
 
 
+def test_worktrees_ccx_did_not_make_are_listed_for_the_person_and_stay(proj):
+    root, p = proj
+    named, away, busy, ours = worktree(root, "r-1"), root.parent / "away", worktree(root, "r-3"), worktree(root, "r-4")
+    git(named, "checkout", "-q", "-b", "mine")
+    git(busy, "checkout", "-q", "-b", "mine-too")
+    (busy / "new.py").write_text("x\n" * 9000, encoding="utf-8")
+    git(root, "worktree", "add", "-q", "-b", "side", str(away), "HEAD")
+    (away / "extra").write_text("x\n" * 90, encoding="utf-8")
+    git(away, "add", "extra")
+    git(away, "commit", "-qm", "work")
+    r = cli(p, "project", "prune", "--apply", "--cwd", str(root))
+    said = json.loads(r.stdout)["worktrees_you_decide"]
+    assert {Path(w["path"]).name: w["state"] for w in said["list"]} == {
+        "r-1": "merged", "r-3": "dirty_working_tree", "away": "unmerged_commits"}
+    assert said["count"] == 3 and said["by_state"]["merged"]["count"] == 1 and said["bytes"] > 18000
+    assert [Path(w["path"]).name for w in said["list"]] == ["r-1", "r-3", "away"]       # what can go first, then the biggest
+    assert [bool(w.get("next")) for w in said["list"]] == [True, False, False] and not ours.exists()
+    (named / ".git-ignored").write_text("x", encoding="utf-8")
+    (root / ".git" / "info").mkdir(exist_ok=True)
+    (root / ".git" / "info" / "exclude").write_text(".git-ignored\n", encoding="utf-8")
+    out = closing.close(root, p, anyway=True)
+    assert out["worktrees_you_decide"]["by_state"].keys() == {"ignored_files", "dirty_working_tree", "unmerged_commits"}
+    assert all(d.exists() for d in (named, away, busy))
+    (named / ".git-ignored").unlink()
+    say = next(w["next"] for w in closing.preview(root, p)["worktrees_you_decide"]["list"] if "next" in w)
+    assert subprocess.run(shlex.split(say)).returncode == 0 and not named.exists() and git(root, "branch", "--list", "mine").strip()
+
+
 def test_a_project_inside_is_left_alone(proj):
     root, p = proj
     inner = root / "other"
     inner.mkdir()
     project.init(inner)
-    d, own = printed(p, inner / "src", "r-in", days=0), printed(p, root / "src", "r-own", days=0)
+    theirs = [printed(p, cwd, f"r-in{i}", days=0) for i, cwd in enumerate(
+        (inner / "src", root / workspace.SIBLING_WORKTREE_DIR / "other" / "r-in1", inner / ".ccx" / "worktrees" / "r-in2"))]
+    own = printed(p, root / "src", "r-own", days=0)
     record(p, inner, "r-now", state="running", ccx_pid=os.getpid())
     out = closing.close(root, p)
-    assert out["mode"] == "applied" and out["run_output"] == 1 and (d / "events.0.log").exists() and not (own / "events.0.log").exists()
+    assert out["mode"] == "applied" and out["run_output"] == 1 and not (own / "events.0.log").exists()
+    assert all((d / "events.0.log").exists() for d in theirs)
+    record(p, inner, "r-now", ts=time.time() + 5)                       # work in the inner one is not work here
+    assert closing.closed(p, [{"path": str(root)}])
+
+
+@pytest.mark.parametrize("where", [".claude/worktrees/x", ".ccx/worktrees/x"])
+def test_a_worktree_inside_with_its_own_copy_of_the_context_is_no_other_project(proj, where):
+    root, p = proj
+    wt = root / where
+    git(root, "worktree", "add", "-q", "-b", "side", str(wt), "HEAD")
+    assert (wt / ".ccx" / "context.md").exists()
+    record(p, wt, "r-1", state="running", ccx_pid=os.getpid())
+    assert closing.close(root, p, anyway=True)["mode"] == "refused"
+    d = printed(p, wt, "r-1", days=40)
+    assert guardrails.prune_project(root, p, apply=True, run_output=True)["run_output"]["packed"] and not (d / "events.0.log").exists()
 
 
 def test_a_handoff_in_git_stays_and_so_do_other_marks(proj):
@@ -474,7 +585,8 @@ def test_a_damaged_list_of_closed_projects_breaks_nothing(proj):
     f.parent.mkdir(parents=True, exist_ok=True)
     rows = [{"path": str(root), "last_active": 0}]
     odd = {"at": time.time(), "since": "x", "runs": [1, {"a": 1}, "r-1"], "chats": 5}
-    for what in ("{", "[]", json.dumps({closing._key(root): 3}), json.dumps({closing._key(root): {"at": "x"}})):
+    for what in ("{", "[]", json.dumps({closing._key(root): 3}), json.dumps({closing._key(root): {"at": "x"}}),
+                 json.dumps({closing._key(root): {"at": 1e300}})):
         f.write_text(what, encoding="utf-8")
         assert closing.closed(p, rows) == {}, what
     f.write_text(json.dumps({closing._key(root): odd}), encoding="utf-8")

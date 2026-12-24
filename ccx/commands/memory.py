@@ -880,6 +880,8 @@ def cmd_project(a) -> int:
         except (OSError, ValueError) as e:              # settings nobody can read: said, the list is there all the same
             auto = {"on": False, "error": str(e)}
         last = tidy.auto_last(root)
+        if theirs := [] if a.no_worktrees else guardrails.not_ccxs(root, Path.cwd()):
+            out["worktrees_you_decide"] = guardrails.summed_up(theirs)
         _out({**out, "auto": {**auto, **({"last": last} if last else {})}})
     return 0
 

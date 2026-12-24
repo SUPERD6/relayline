@@ -417,9 +417,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         }, active_cwds, protected_run_ids, seen_run_dirs
 
     root_can = workspace.canonical(root)
-    wt_sibling = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
-    wt_inside = workspace.canonical(root / ".ccx" / "worktrees")
-    others: dict[Path, bool] = {}               # folders under the root that belong to another project inside it
+    ours: dict[Path, bool] = {}                 # by folder: does a run there belong to this project?
 
     for d in p.runs.iterdir():
         if not d.is_dir() or gitpaths._is_link_or_reparse(d):
@@ -447,16 +445,13 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             cwd_path = workspace.canonical(Path(raw_cwd))
         except (OSError, ValueError):
             continue
-        if not (_same_or_inside(cwd_path, root_can) or _same_or_inside(cwd_path, wt_sibling)
-                or _same_or_inside(cwd_path, wt_inside)):
-            continue
-        if cwd_path not in others:
-            others[cwd_path] = _of_a_project_inside(cwd_path, root_can, wt_inside)
-        if others[cwd_path]:
+        if cwd_path not in ours:
+            ours[cwd_path] = belongs(cwd_path, root_can)
+        if not ours[cwd_path]:
             continue
         at_work = recover.may_be_at_work(rec, d)
         here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
-                     "resumed_from": rec.get("resumed_from"), "settled": bool(rec.get("verdict"))})
+                     "resumed_from": rec.get("resumed_from"), "settled": bool(rec.get("verdict") or rec.get("dismissed"))})
         total_runs += 1
         total_bytes += _dir_size(d)
         if state == "running" or at_work:       # at work with a closed record: a sub-agent its ccx left behind
@@ -482,12 +477,19 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
     }, active_cwds, protected_run_ids, seen_run_dirs
 
 
-def _of_a_project_inside(cwd: Path, root: Path, worktrees: Path) -> bool:
-    """Is `cwd`, under `root`, in a project of its own that lies inside this one? (A worktree has the project's own
-    context file.)"""
-    if not _strictly_inside(cwd, root) or _same_or_inside(cwd, worktrees):
+def belongs(cwd: Path, root: Path) -> bool:
+    """Is a run that worked in `cwd` one of the project at `root` (both canonical)? In it or in a worktree ccx made for it,
+    and not in a project of its own that lies inside this one. Neither folder need exist any more."""
+    beside = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
+    if not (_same_or_inside(cwd, root) or _same_or_inside(cwd, beside)):
         return False
-    return any((d / ".ccx" / "context.md").exists() for d in (cwd, *cwd.parents) if _strictly_inside(d, root))
+    # A worktree holds a copy of its project's context file when that is in git: ask about the checkout it was made from.
+    at = gitpaths.worktree_repo(cwd)
+    if not (at and _same_or_inside(at, root)):
+        linked = next((d for d in (cwd, *cwd.parents) if _strictly_inside(d, root) and (d / ".git").is_file()), None)
+        at = gitpaths._group(linked) if linked else cwd
+        at = cwd if at == linked else at                # a submodule is no worktree
+    return not any((d / ".ccx" / "context.md").exists() for d in (at, *at.parents) if _strictly_inside(d, root))
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -799,7 +801,7 @@ def _prune_worktrees(
             if lost := _lost_with_it(wt_path):
                 kept.append({"path": wt_str, "branch": short_branch, **lost})
                 continue
-            if wt_path in leave:
+            if any(_same_or_inside(x, wt_path) for x in leave):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "unfinished"})
                 continue
             # Re-check hub run dirs right before removal (covers both matching run ids and concurrent resume runs).
@@ -844,7 +846,7 @@ def prune_project(
     """What of a project is old: with `apply`, stale handoffs and reports go into one pack and clean merged ccx worktrees
     are removed; with `run_output` too, what its finished runs' tools printed goes into a pack in each run's folder.
     `auto`: as `tidy_now` does it, with nobody looking at the list first. `closing`: as `ccx project close` does it.
-    `leave`: worktrees that stay although they are clean and merged."""
+    `leave`: folders whose worktree stays although it is clean and merged."""
     if isinstance(keep_handoffs, bool) or keep_handoffs < 0:
         raise ValueError("keep_handoffs must be >= 0")
     if isinstance(keep_reports_days, bool) or not math.isfinite(keep_reports_days) or keep_reports_days < 0:
@@ -888,6 +890,62 @@ def prune_project(
         "run_output": output,
         "worktrees": worktrees,
     }
+
+
+# ------------------------------------------------------------------ worktrees that are the person's to decide on
+def not_ccxs(root: Path, cwd: Path | None = None) -> list[dict]:
+    """The linked worktrees of this repository that ccx never clears, whatever is in them, because the branch or the place
+    is not one it made: {"path", "branch", "bytes", "state", "next" when git would remove it and nothing is lost}. `state`:
+    `merged` (nothing in it that is not elsewhere), or why it would not be: a reason as in `kept`. Reads only."""
+    root = workspace.canonical(root)
+    listed = _git(root, "worktree", "list", "--porcelain") if (root / ".git").exists() else None
+    if listed is None or listed.returncode != 0:
+        return []
+    ccxs = [workspace.canonical(d) for d in (root.parent / workspace.SIBLING_WORKTREE_DIR / root.name, root / ".ccx" / "worktrees")]
+    base, out = _base_ref(root), []
+    # The first one is the main checkout, also when the project is a linked worktree itself.
+    for item in _parse_worktrees(listed.stdout)[1:]:
+        try:
+            wt = workspace.canonical(Path(item["path"]))
+        except (KeyError, OSError):
+            continue
+        branch = (item.get("branch") or "").removeprefix("refs/heads/")
+        ours = any(_strictly_inside(wt, d) for d in ccxs) and (item.get("detached") or branch.startswith("ccx/"))
+        if ours or wt == root or not wt.is_dir():
+            continue
+        state = ("current_working_directory" if cwd and _same_or_inside(workspace.canonical(cwd), wt)
+                 else "locked" if item.get("locked") else _work_in(root, wt, base))
+        out.append({"path": str(wt), "branch": branch, "bytes": _dir_size(wt), "state": state,
+                    **({"next": f'git -C "{root}" worktree remove "{wt}"'} if state == "merged" else {})})
+    return sorted(out, key=lambda w: (w["state"] != "merged", -w["bytes"]))
+
+
+def _work_in(root: Path, wt: Path, base: str) -> str:
+    busy = _has_git_op_in_progress(wt)
+    st = _git(wt, "status", "--porcelain", "--untracked-files=all")
+    head = _git(wt, "rev-parse", "--verify", "HEAD").stdout.strip()
+    if busy is None or st.returncode != 0 or not head:
+        return "status_unreadable"
+    if busy:
+        return "git_operation_in_progress"
+    if st.stdout.strip():
+        return "dirty_working_tree"
+    if _git(root, "merge-base", "--is-ancestor", head, base).returncode != 0:
+        return "unmerged_commits"
+    return (_lost_with_it(wt) or {"reason": "merged"})["reason"]
+
+
+def summed_up(worktrees: list[dict]) -> dict:
+    """What to show of `not_ccxs`: how much there is of each kind, and the first ones by name."""
+    kinds: dict[str, dict] = {}
+    for w in worktrees:
+        k = kinds.setdefault(w["state"], {"count": 0, "bytes": 0})
+        k["count"] += 1
+        k["bytes"] += w["bytes"]
+    return {"count": len(worktrees), "bytes": sum(w["bytes"] for w in worktrees), "by_state": kinds,
+            "list": worktrees[:_NAMED_MAX],
+            "note": "ccx clears none of these: it did not make the branch or the folder. Those with `next` hold nothing that is "
+                    "not in git elsewhere; that command removes the folder, the branch stays."}
 
 
 # ------------------------------------------------------------------ by itself, once a day
