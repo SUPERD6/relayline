@@ -590,7 +590,7 @@ class TestLang(Env):
         out = self.ccx("mem", "delta", "--as", "claude", "--peek").stdout
         self.assertIn("`ccx ui`", out)
         self.ccx("config", "set", "ui.lang", "zh")
-        self.assertIn("件派出去的活等你处理", self.ccx("mem", "delta", "--as", "claude", "--peek").stdout)
+        self.assertIn("件事等你处理", self.ccx("mem", "delta", "--as", "claude", "--peek").stdout)
 
 
 class TestRealRuns(Env):

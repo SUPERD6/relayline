@@ -299,14 +299,19 @@ def listed(names: list[str]) -> str:
     return plain(", ".join(names[:SHOWN])) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
 
 
+def to_type(h: dict, kind: str | None = None) -> str | None:
+    """The line that lets `h` go once a person has looked; None where it could not be written down: there is none then."""
+    where = f' "{plain(h["cwd"])}"' if h["cwd"] else ""
+    of = f" --kind {plain(kind)}" if (kind := h["kind"] or kind) else ""
+    return None if h.get("unwritten") else f"ccx held{where}{of} --ok"
+
+
 def said(h: dict, kind: str | None = None) -> str:
     """`kind`: what was asked for; a record that cannot be read does not say its own."""
     names = f" ({listed(h['names'])})" if h["names"] else ""
-    where = f' "{plain(h["cwd"])}"' if h["cwd"] else ""
-    of = f" --kind {plain(kind)}" if (kind := h["kind"] or kind) else ""
     say = (f"see to it that ccx can write to {plain(str(h['file'].parent))}, where it could not say that it stopped, "
            "and then start ccx again"
-           if h.get("unwritten") else f"type `ccx held{where}{of} --ok` in a terminal")
+           if h.get("unwritten") else f"type `{to_type(h, kind)}` in a terminal")
     return (f"held: {plain(h['why'])}{names}; a person has to look at {plain(h['look_at'])} first, put right what is "
             f"not wanted, and {say}")
 
