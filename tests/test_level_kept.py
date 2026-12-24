@@ -13,7 +13,8 @@ from ccx.commands.delegation import plain_l0  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from ccx.settings import set_setting  # noqa: E402
 
-STATES = {"gone": None, "cut": "{bad", "empty": "", "list": "[]", "number": "3", "no-list": "{}", "odd-list": '{"projects": 3}',
+STATES = {"gone": None, "cut": "{bad", "empty": "", "list": "[]", "number": "3", "no-list": "{}",
+          "odd-list": '{"projects": 3}',
           "odd-entry": '{"projects": [{"name": "desk-pet"}]}', "odd-path": '{"projects": [{"name": "desk-pet", "path": 3}]}',
           "odd-alias": '{"projects": [{"name": "desk-pet", "path": "/x", "aliases": [3]}]}', "deep": "[" * 100_000}
 
@@ -96,15 +97,15 @@ def test_a_level_between_counts_too(pet):
 def test_a_scan_that_leaves_the_project_out_or_names_it_anew(pet, tmp_path):
     p, cat = paths(), projects.load(paths())
     rest = {**cat, "projects": [e for e in cat["projects"] if e["name"] != "desk-pet"]}
-    renamed = {**cat, "projects": [{**e, "name": "group/desk-pet"} if e["name"] == "desk-pet" else e for e in cat["projects"]]}
+    renamed = {**cat, "projects": [{**e, "name": "group/desk-pet"} if e["name"] == "desk-pet" else e
+                                   for e in cat["projects"]]}
     for levels in (lambda: autonomy.set_level(p, "L0", "desk-pet"), lambda: older(**{"desk-pet": {"level": "L0"}})):
         projects.save(p, cat)
         levels()
         for now in (rest, renamed):
             projects.save(p, now)
             got = seen(pet)
-            assert got["source"] == autonomy.BY_FOLDER and "set for desk-pet counts" in got["problem"]
-            assert ("group/desk-pet" if now is renamed else "projects.roots") in autonomy.gate(got, "read", False, {})["why"]
+            assert (got["source"], got["project"]) == ("hub project", "group/desk-pet" if now is renamed else "desk-pet")
             assert seen(pet.parent / "notes-site") is None and seen(tmp_path) is None
 
 
@@ -117,7 +118,11 @@ def test_set_anew_under_another_name(pet, old):
             e["name"] = "group/desk-pet"
             e["aliases"] = []
     projects.save(p, cat)
-    for merge in (True, False):                                 # says nothing about the level: that stays
+    if old:                                                     # nothing says that the level was meant for this folder
+        with pytest.raises(ValueError, match="give the level too"):
+            autonomy.set_level(p, None, "group/desk-pet", auto_merge=True)
+        assert seen(pet)["level"] == "L0"
+    for merge in () if old else (True, False):                  # says nothing about the level: that stays
         autonomy.set_level(p, None, "group/desk-pet", auto_merge=merge)
         got = autonomy.level_for("group/desk-pet", p, {"autonomy": {"level": "L2"}})
         assert (got["level"], got["auto_merge"]) == ("L0", False) and seen(pet)["level"] == "L0"
@@ -125,6 +130,86 @@ def test_set_anew_under_another_name(pet, old):
     assert out == {"project": "group/desk-pet", "level": "L2", "auto_merge": True}
     got = autonomy.level_for("group/desk-pet", p, {})
     assert (got["level"], got["auto_merge"]) == ("L2", True) and "problem" not in got
+
+
+def rename(new, folder):
+    p, cat = paths(), projects.load(paths())
+    cat["projects"] = [{**e, "name": new, "aliases": []} if e["path"] == str(folder) else e for e in cat["projects"]]
+    projects.save(p, cat)
+
+
+def test_two_folders_of_one_name(pet, tmp_path):
+    """The name goes to another folder: each keeps its own level, and `set` for one leaves the other's."""
+    p, site = paths(), pet.parent / "notes-site"
+    autonomy.set_level(p, "L0", "desk-pet")
+    rename("old-pet", pet)
+    rename("desk-pet", site)
+    assert seen(site) is None and autonomy.level_for("desk-pet", p, {})["source"] == "config"
+    autonomy.set_level(p, "L2", "desk-pet")
+    assert seen(pet)["level"] == autonomy.level_for("old-pet", p, {})["level"] == "L0"
+    assert autonomy.level_for("desk-pet", p, {})["level"] == "L2"
+    projects.save(p, {**(cat := projects.load(p)), "projects": [e for e in cat["projects"] if e["path"] != str(pet)]})
+    got = seen(pet)
+    assert got["level"] == "L0"
+    autonomy.set_level(p, "L1", got["project"])                 # what a refusal says to give, although not listed
+    assert seen(pet) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2"
+
+
+def test_a_run_of_a_project_whose_name_is_not_the_only_one(pet, tmp_path):
+    p = paths()
+    autonomy.set_level(p, "L0", "desk-pet")
+    rename("x/pet", pet)
+    rename("x/pet", pet.parent / "notes-site")
+    code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "read", "--project", str(pet), "x")
+    assert out.get("delegated") is False and out["autonomy"]["level"] == "L0" and not calls(tmp_path), out
+    autonomy.set_level(p, "L1", out["autonomy"]["project"])
+    code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "read", "--project", str(pet), "x")
+    assert code == 0 and len(calls(tmp_path)) == 1, out
+
+
+def test_a_name_nothing_was_set_for_is_refused(pet):
+    p = paths()
+    for name in ("no-such", str(pet.parent / "no-such")):
+        with pytest.raises(ValueError, match="no single project named"):
+            autonomy.set_level(p, "L2", name)
+    assert not autonomy.store(p).exists()
+
+
+def test_a_linked_worktree_has_the_level_of_its_repository(tmp_path):
+    from test_autonomy_plain_run import repo
+    from ccx.commands.delegation import set_around
+    import subprocess
+    p, main, wt = paths(), repo(tmp_path / "roots" / "tool"), tmp_path / "copies" / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=main, check=True)
+    entry = {"name": "tool", "path": str(main), "aliases": [], "git": True, "worktrees": [{"name": "wt", "path": str(wt)}]}
+    for listed in (entry, {**entry, "worktrees": []}):
+        for old in (False, True):
+            autonomy.store(p).unlink(missing_ok=True)
+            projects.save(p, {"projects": [listed]})
+            older(tool={"level": "L1"}) if old else autonomy.set_level(p, "L1", "tool")
+            for name in ("tool",) if old else ("tool", "g/tool"):
+                projects.save(p, {"projects": [{**listed, "name": name}]})
+                e = autonomy._entry(p, str(wt))
+                got = autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}) if e else set_around(p, wt.resolve(), None)
+                assert (got["level"], got["source"], got["project"]) == ("L1", "hub project", name), (listed, old, got)
+    projects.save(p, {"projects": [entry]})
+    autonomy.set_level(p, "L0", str(wt))
+    autonomy.set_level(p, "L2", "tool")                         # the repository's name is enough for all of its folders
+    assert seen(wt) is None and seen(main) is None
+
+
+def test_the_nearest_folder_counts(tmp_path):
+    from ccx.commands.delegation import set_around
+    from test_autonomy_plain_run import repo
+    p, r = paths(), repo(tmp_path / "r").resolve()
+    (r / "a" / "b").mkdir(parents=True)
+    outer, a = ({"name": n, "path": str(f), "aliases": []} for n, f in (("r", r), ("a", r / "a")))
+    projects.save(p, {"projects": [outer, a]})
+    autonomy.set_level(p, "L1", "r")
+    autonomy.set_level(p, "L2", "a")
+    projects.save(p, {"projects": [a]})
+    assert set_around(p, r / "a" / "b", r / "a") is None
+    assert set_around(p, r / "a" / "b", None)["level"] == "L2" and set_around(p, r, None)["project"] == "r"
 
 
 def test_a_project_that_was_moved(pet, tmp_path):
@@ -164,8 +249,7 @@ def test_what_is_wrong_is_said_also_when_the_list_is_back_meanwhile(pet, monkeyp
     older(**{"desk-pet": {"level": "L0"}})
     real, first = projects.read, [({}, "ValueError: x")]
     monkeypatch.setattr(projects, "read", lambda p: first.pop() if first else real(p))
-    said = [x for x in autonomy.kept(paths(), None, str(pet)) if x[1] == autonomy.LOST]
-    assert "ValueError: x" in said[0][2]
+    assert "ValueError: x" in autonomy.hub_level(paths(), autonomy.in_folder(None, pet), None)["problem"]
 
 
 def test_run_and_queue_stop_and_say_what_to_do(pet, tmp_path):

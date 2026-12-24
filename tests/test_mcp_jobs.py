@@ -922,7 +922,7 @@ class TestJobs(JobsEnv):
             listed.write_text(text, encoding="utf-8")
             out = c.call("run", task="add half.py", to="codex")
             self.assertEqual(out["state"], "needs the person", out)
-            self.assertIn("projects.roots", out["only_the_person"])
+            self.assertEqual(out["only_the_person"], f'run: ccx autonomy set L2 --project "{self.repo.name}"')
         half = json.loads(good) | {"projects": [{"name": self.repo.name}, {"name": "top", "path": str(self.top)}]}
         listed.write_text(json.dumps(half), encoding="utf-8")              # the folder around it is no answer for it
         self.assertEqual(c.call("run", task="add half.py", to="codex").get("only_the_person"), HOW)

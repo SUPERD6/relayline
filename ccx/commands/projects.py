@@ -92,7 +92,7 @@ def for_run(a) -> tuple[dict | None, dict | None]:
                       "next": "read them; if they allow this task (or the person approved it), run again with "
                               "--rules-ok; otherwise ask the person first"}
     a.cwd = e["path"]
-    return {"name": e["name"], "path": e["path"], "header": projects.brief_header(e),
+    return {"name": e["name"], "path": e["path"], "worktree_of": e.get("worktree_of"), "header": projects.brief_header(e),
             "approval_rules": rules}, None
 
 

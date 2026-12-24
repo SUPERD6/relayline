@@ -842,7 +842,7 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import BY_FOLDER, HOW, LOST, UNREADABLE
+        from .autonomy import HOW, LOST, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
@@ -851,9 +851,6 @@ class Jobs:
                         if own.get("source") == "project .ccx/autonomy.toml" else
                         "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
                         else HOW if own.get("source") == LOST
-                        else "add the folder this project is in to projects.roots (`ccx config set projects.roots`), run "
-                             "`ccx projects scan`, then: ccx autonomy set L2 --project NAME"
-                        if own.get("source") == BY_FOLDER and not own.get("project")
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
