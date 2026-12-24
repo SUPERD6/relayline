@@ -2992,7 +2992,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
         declared = piece_files(ledger.load_run(p, run_id), piece)
     f = p.runs / run_id / "undo.json"
     if not f.exists():
-        copies = _json_or_none(p.runs / run_id / "run.json")
+        copies = ledger.look_record(p.runs / run_id / "run.json")[0]
         if isinstance(copies, dict) and isinstance(copies.get("copies"), dict) and copies["copies"].get("no_copy"):
             raise FileNotFoundError(f"run {run_id} cannot be undone: it was started without a copy of the folder (--no-copy)")
         raise FileNotFoundError(f"run {run_id} has no undo snapshot (read-only run, worktree run, or not a git repo)")

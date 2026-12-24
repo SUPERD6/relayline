@@ -12,7 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, oslock
+from . import __version__, ledger, oslock
 from .logfile import append_separator, loads_line
 
 NAME = "events.jsonl"
@@ -129,11 +129,8 @@ def append(run_dir: Path, kind: str, who: str, data: dict, wait: float = 5.0) ->
 
 def _job(run_dir: Path) -> str | None:
     """The job this run is a part of: its `task_id`, which a resume and a hand-over to another AI keep."""
-    try:
-        rec = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-        return rec.get("task_id") or run_dir.name
-    except (OSError, ValueError, AttributeError):
-        return None
+    rec = ledger.look_record(run_dir / "run.json")[0]
+    return (rec.get("task_id") or run_dir.name) if rec else None
 
 
 def read(run_dir: Path) -> tuple[list[dict], int]:
