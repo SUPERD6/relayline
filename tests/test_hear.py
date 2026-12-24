@@ -1,5 +1,6 @@
-"""ccx/hear.py: what a sentence asks for besides the task. Only set phrases at the beginning of a clause are orders; a name
+"""ccx/hear.py: what a sentence asks for besides the task. A clause that says nothing else is an order; a name
 anywhere else is asked about, and the task keeps the person's own words."""
+import itertools
 import time
 
 import pytest
@@ -22,7 +23,7 @@ BOTH = {"to": "codex", "reviewer": "claude"}
 @pytest.mark.parametrize("text, heard, task", [
     # a clause of its own is an order, and is left out of the task
     ("给登录页加一个记住我的勾选框，Codex 写 Claude 审", BOTH, "给登录页加一个记住我的勾选框"),
-    ("把登录改成手机号，codex来写，claude来审，先出方案", {**BOTH, "tell_first": True}, "把登录改成手机号"),
+    ("把登录改成手机号，codex来写，claude来审，先出方案", {**BOTH, "tell_first": True}, "把登录改成手机号，先出方案"),
     ("登录页要改，Codex 写，Claude 审，记得加测试", BOTH, "登录页要改，记得加测试"),
     ("Claude 审 Codex 写，改一下价格显示", BOTH, "改一下价格显示"),
     ("Fix the export button. Codex writes, Claude reviews.", BOTH, "Fix the export button."),
@@ -34,11 +35,11 @@ BOTH = {"to": "codex", "reviewer": "claude"}
     ("请别用 Codex，重构支付模块", {"not_these": ["codex"]}, "重构支付模块"),
     ("don't use Codex, rewrite the readme", {"not_these": ["codex"]}, "rewrite the readme"),
     ("Migrate the DB. Don't let Gemini touch it. Codex does it and Claude reviews.", {**BOTH, "not_these": ["antigravity"]}, "Migrate the DB."),
-    ("别让 Claude 写，Claude 审就行，修登录", {"reviewer": "claude"}, "修登录"),
+    ("别让 Claude 写，Claude 审就行，修登录", {"reviewer": "claude", "ask": ["who"]}, "修登录"),
     # at the beginning, with the task behind it: heard, and stays in the task
     ("你让 Codex 去把那个登录页的 bug 修了呗，Claude 审", BOTH, "你让 Codex 去把那个登录页的 bug 修了呗"),
     ("用 Codex 给设置页加深色模式，写完给 Claude 看看", BOTH, "用 Codex 给设置页加深色模式"),
-    ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "no_review": True}, "use opus to refactor the parser"),
+    ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "no_review": True}, "use opus to refactor the parser, no review"),
     ("让 Codex 审一下 app.py", {"to": "codex"}, "让 Codex 审一下 app.py"),
     ("让 Codex 改登录页，谢谢", {"to": "codex"}, "让 Codex 改登录页，谢谢"),
     ("让 Codex 检查一下代码", {"to": "codex"}, "让 Codex 检查一下代码"),
@@ -50,8 +51,8 @@ BOTH = {"to": "codex", "reviewer": "claude"}
     ("用 claude-opus-5-6 写，修登录", {"to": "claude", "model": "opus-5-6"}, "修登录"),
     ("分工：Codex 写，Claude 审，修登录", BOTH, "修登录"),
     # nobody named
-    ("分工做：把支付模块换成新接口", {"split": True}, "把支付模块换成新接口"),
-    ("这次要快，修一下首页报错", {"pace": "fast"}, "修一下首页报错"),
+    ("分工做：把支付模块换成新接口", {"split": True}, "分工做：把支付模块换成新接口"),
+    ("这次要快，修一下首页报错", {"pace": "fast"}, "这次要快，修一下首页报错"),
     ("先说说你打算怎么改结算页", {"tell_first": True}, "先说说你打算怎么改结算页"),
 ])
 def test_an_order_is_heard_and_the_rest_is_the_task(text, heard, task):
@@ -61,7 +62,7 @@ def test_an_order_is_heard_and_the_rest_is_the_task(text, heard, task):
 @pytest.mark.parametrize("text", [
     "把首页加载弄快一点", "修一下 Codex 的日志解析", "给 Claude 适配器加个超时", "看看 codex_log.py 为什么报错", "修一下昨天 Codex 写的那段代码", "修一下 Claude 别名的解析",
     "加一个不用审查就能发布的开关", "add a switch to publish without review", "fix what Codex wrote yesterday", "加个「用 Claude 登录」的按钮", "加个按钮「Codex 写，Claude 审」",
-    "Add three buttons: approve, reject and skip review", "Make the homepage clean, simple and fast", "If the file exists then skip it", "这个报错：\nfoo(a,b)\n  then  bar", "Write a haiku about spring", "把提示语改成提交成功，谢谢", "Make the export finish, as fast as possible", "Fix the cursor position",
+    "Add three buttons: approve, reject and skip review", "Make the homepage clean, simple and fast", "If the file exists then skip it", "这个报错：\nfoo(a,b)\n  then  bar", "Write a haiku about spring", "把提示语改成提交成功，谢谢", "This function is too long, split it up", "长单词整个换行，不要拆开", "Make the export finish, as fast as possible", "Fix the cursor position",
     "先说一下背景，登录页用的是旧框架，帮我升级",
 ])
 def test_words_of_the_task_are_not_orders(text):
@@ -78,7 +79,8 @@ def test_words_of_the_task_are_not_orders(text):
     "Codex 实现有问题，重写一下", "页脚加一句本站由 Claude 开发", "Codex 检查更新失败，修一下", "When a ticket comes in, let Codex handle it, and post the answer", "每次提交，让 Claude 审",
     "加三个按钮：发布，撤回，Claude 审", "加一个按钮，点一下就让 Codex 跑测试", "Build a script to have Codex fix lint errors nightly", "把文档里的 Claude 换成 Codex", "Codex 改动太大了，帮我还原",
     "让 Claude 调用超时后自动重试", "让 Codex 加载更快", "让 Codex 更新提示只弹一次", "用 Codex 修改后的版本覆盖主分支", "用 Claude 翻译后的文案更新页面", "让 Claude 给每条评论自动打分",
-    "Let Codex review comments show up inline", "Let Codex handle the ticket when it comes in", "Have Claude review what Codex wrote", "fix the login page with opus", "修登录页，最好用 opus",
+    "Let Codex review comments show up inline", "Let Codex handle the ticket when it comes in", "Have Claude review what Codex wrote", "让 Claude 检查一下结果，改首页标题", "Have Claude review the result. Fix the footer.", "让 Claude 把关质量，改首页标题",
+    "fix the login page with opus", "修登录页，最好用 opus",
 ])
 def test_a_name_that_is_not_clear_is_asked_about_and_the_text_stays_whole(text):
     got = _said(text)
@@ -108,18 +110,60 @@ def test_a_model_that_was_named_is_kept():
     assert "0/do:claude/opus" in choices({}, understand("I'd like Opus for this, fix the header")["ask"], AGENTS)
     for text in ("让 Claude 改登录页，最好用 Opus", "Have Claude fix the login page with opus"):
         got = understand(text)
-        assert got["wish"]["to"] == {"agent": "claude"} and choices(got["wish"], got["ask"], AGENTS) == ["0/do:claude/opus", "0/as_said"]
+        assert got["wish"]["to"] == {"agent": "claude"} and choices(got["wish"], got["ask"], AGENTS) == ["0/do:claude/opus", "0/not:claude", "0/as_said"]
         assert understand(text, got["wish"], "0/do:claude/opus") == {"wish": {**got["wish"], "to": {"agent": "claude", "model": "opus"}}, "ask": None}
     assert _said("别用 Opus，修登录") == {"ask": ["unclear"]}                                # that is not all of Claude
 
 
 def test_a_change_of_mind_can_be_followed():
+    text = "Claude 审，改首页标题，算了不用 Claude 审了"
+    got = understand(text)
+    assert got["ask"]["about"] == "unclear" and "0/no_review" in choices(got["wish"], got["ask"], AGENTS)
+    text = "别用 Codex，改首页标题，算了还是用 Codex 吧"
+    assert understand(text, understand(text)["wish"], "0/do:codex")["wish"] == {"task": "改首页标题，算了还是用 Codex 吧", "to": {"agent": "codex"}}
     for text in ("Codex 写，还是 Claude 写吧，修登录", "让 Codex 把活停了，改用 Claude"):
         got = understand(text)
         assert got["wish"]["to"] == {"agent": "codex"} and "0/do:claude" in choices(got["wish"], got["ask"], AGENTS)
         assert understand(text, got["wish"], "0/do:claude")["wish"]["to"] == {"agent": "claude"}
     got = understand("让 Codex 把登录页改了，Kimi 也来写")
     assert got["ask"]["about"] == "unknown" and "0/any" in choices(got["wish"], got["ask"], AGENTS)      # not passed over because Codex is there
+
+
+# every way of putting it: heard, or asked back; never passed over
+_CALLED = {**dict.fromkeys(("Claude", "claude", "Claude Code", "克劳德"), ("claude", "")), **dict.fromkeys(("Opus", "opus", "Claude Opus", "claude 的 opus"), ("claude", "opus")), "claude-4.5": ("claude", "4.5"),
+           "Sonnet 5": ("claude", "sonnet-5"), "claude-opus-4-6": ("claude", "opus-4-6"), **dict.fromkeys(("Codex", "codex", "codex-cli", "ChatGPT", "GPT"), ("codex", "")), "gpt5": ("codex", "gpt-5"),
+           "GPT-6.3-astra": ("codex", "gpt-6.3-astra"), "ChatGPT5": ("codex", "gpt-5"), "Gemini": ("antigravity", ""), "gemini 3 pro": ("antigravity", "3-pro"), "Antigravity": ("antigravity", ""), "反重力": ("antigravity", "")}
+_BEHIND = ("", " 模型", " CLI", " 的", " model", " 来", " 吧", "这个模型")
+_USE = ("用 {} 改首页标题", "让 {} 改登录页", "改首页标题，用 {}", "改首页标题，最好用 {}", "首页标题错了，请{}改一下", "改首页标题 用 {}", "Use {} to fix the footer", "Use the {} to fix the footer", "Fix the footer with {}", "Have {} fix the footer",
+        "Fix the footer. Use {}.", "fix the footer using {}", "把首页标题改了，换成 {}", "I'd rather use {}, fix the footer", "Codex 写，还是用 {}，修登录", "改标题，{}写", "能不能让{}来改标题")
+_BAN = ("别用 {}，改首页标题", "改首页标题，别用 {}", "改首页标题，不要用 {}", "改首页标题，算了别用 {} 了", "Don't use {}, fix the footer", "Don't use the {}, fix the footer", "Fix the footer. Actually don't use {}.", "不用 {} 了，改首页标题", "fix the footer, no {}",
+        "用 {0} 改首页标题，算了别用 {0} 了", "让 {0} 把首页标题改了，还是别让 {0} 来了", "Have {0} fix the footer. Actually don't use {0}.", "别再让 {} 碰了，改首页标题", "千万别用 {}，改首页标题", "please avoid using {}, fix the footer", "never let {} touch it, fix the footer")
+
+
+def _mentions(got, agent, model):
+    asked = [a for a in got["asks"] if agent in a["agents"]]
+    return asked and (not model or any(model in a.get("models", {}).get(agent, []) for a in asked))
+
+
+@pytest.mark.parametrize("called", _CALLED)
+def test_whoever_is_named_is_heard_or_asked_about(called):
+    agent, model = _CALLED[called]
+    for sentence, behind in itertools.product(_USE, _BEHIND):
+        got = hear(text := sentence.format(called + behind))
+        to = got["wish"].get("to", {})
+        assert (to.get("agent") == agent and to.get("model", "") == model) or _mentions(got, agent, model), (text, got)
+    for sentence, behind in itertools.product(_BAN, _BEHIND):
+        got = hear(text := sentence.format(called + behind))
+        assert agent in got["wish"].get("not_these", []) or _mentions(got, agent, ""), (text, got)
+        assert got["wish"].get("task"), text
+
+
+def test_two_that_are_ruled_out_at_once():
+    for text in ("别用 Claude 和 Codex，改首页标题", "别用 Claude/Codex，改首页标题", "Don't use Claude or Codex, fix the footer"):
+        assert hear(text)["wish"]["not_these"] == ["claude", "codex"] and not hear(text)["asks"]
+    got = understand("Claude 和 Codex 都别碰，改首页标题")
+    assert "0/not:claude,codex" in choices(got["wish"], got["ask"], AGENTS)
+    assert understand("Claude 和 Codex 都别碰，改首页标题", got["wish"], "0/not:claude,codex")["wish"]["not_these"] == ["claude", "codex"]
 
 
 def _walk(text, first=0, wish=None):
@@ -157,10 +201,20 @@ def test_every_offered_answer_leads_on():
             understand("修登录", {"task": "修登录"}, picked)
 
 
+def test_who_reviews_is_not_lost():
+    got = understand("让 Kimi 审，改首页标题")                              # "choose for me" could end with nobody
+    assert choices(got["wish"], got["ask"], AGENTS) == ["0/review:claude", "0/review:codex", "0/review:antigravity", "0/no_review"]
+    got = understand("别让 Claude 写，Claude 审就行，修登录")                    # else another reviewer picked later would let Claude write
+    assert choices(got["wish"], got["ask"], AGENTS) == ["0/do:codex", "0/do:antigravity"]
+    got = understand("Claude 写，Opus 审，Sonnet 审，修登录")
+    assert got["ask"] is not None and choices(got["wish"], got["ask"], AGENTS)
+
+
 def test_what_was_clicked_wins_and_answers_only_what_it_is_about():
     text = "Codex 或者 Claude 都行，修导出按钮"
     assert understand(text, {"split": False})["ask"]["about"] == "unclear"
     assert understand(text, {"to": {"agent": "codex"}})["ask"]["agents"] == ["codex", "claude"]
+    assert understand("修登录，别用 Codex", {"to": {"agent": "codex"}})["wish"] == {"task": "修登录", "to": {"agent": "codex"}}
     assert understand("修登录，Codex 写", {"to": {"agent": "claude"}})["wish"]["to"] == {"agent": "claude"}
     got = understand("让 Kimi 写，修登录", {"task": "修登录", "to": {"agent": "claude"}}, "0/do:codex")       # the answer is the last word
     assert got["wish"]["to"] == {"agent": "codex"}

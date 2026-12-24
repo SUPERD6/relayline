@@ -409,7 +409,7 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         text = "document.querySelector('#reply').innerText"
         say = "(()=>{const s=document.getElementById('say');s.value=%s;s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
         click = "document.querySelector('[data-f=%s]').click()"
-        b.evaluate(click % "close" + ";" + say % "'Do not use Claude, have Kimi write it. Fix the footer. Claude users say thanks'")
+        b.evaluate(click % "close" + ";" + say % "'Do not use Claude, have Kimi write it. Fix the footer.'")
         b.wait_for(f"({text}).includes('Kimi') && {free}")
         b.evaluate("document.querySelector('[data-f=rev-claude]')||document.getElementById('who').click()")
         b.evaluate(click % "rev-claude" + ";document.getElementById('lang').click()")
@@ -427,6 +427,16 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         b.evaluate(click % "to-antigravity" + ";" + click % "notsecret")
         b.wait_for("!!document.querySelector('[data-f=start]')")
         assert b.evaluate("document.querySelector('#reply .line').innerText").startswith("Antigravity")
+        # a click before the answer keeps who was left out; who is mentioned and has no part in it is said
+        b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{if(u.endsWith('/plan'))await new Promise(d=>setTimeout(d,150));return f(u,o)}})();"
+                   + say % "'Do not use Claude. Fix the header and the Antigravity log'" + ";" + click % "rev-codex")
+        b.wait_for(f"({text}).includes('Codex gpt-6.3-astra reviews') && {free}")
+        said = b.evaluate(text)
+        assert "without Claude" in said and b.evaluate("document.querySelector('#reply .line').innerText").startswith("Antigravity")
+        b.evaluate(say % "'Fix the header and the Antigravity log'")
+        b.wait_for(f"({text}).includes('You also mention Antigravity') && {free}")
+        b.evaluate(click % "to-antigravity")
+        b.wait_for(f"{free} && document.querySelector('#reply .line').innerText.startsWith('Antigravity') && !({text}).includes('You also mention')")
         # when nobody knows whether it started, what was clicked meanwhile makes no second plan
         b.evaluate("(()=>{const f=window.fetch;window.plans=0;window.fetch=async(u,o)=>{const n=u.split('/').pop();if(n==='plan')plans++;if(n==='start'){await new Promise(d=>setTimeout(d,100));throw new Error('cut')}return f(u,o)}})();"
                    + click % "start" + ";" + click % "to-codex")
