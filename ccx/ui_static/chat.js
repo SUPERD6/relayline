@@ -113,7 +113,8 @@
       const r = await fetch("/api/attach?" + new URLSearchParams({name: f.name, lang, ...(sure && {not_secret: "1"})}), {method: "POST", headers: {"X-CCX-Token": key, "Content-Type": "application/octet-stream"}, body: f.file});
       out = await r.json();
     } catch { /* told of below */ }
-    if (!bag(k).includes(f)) return;
+    k = Object.keys(bags).find(x => bags[x].includes(f));             // it may have been moved meanwhile, or taken out
+    if (!k) return;
     if (out.ok) f.id = out.data.id; else if (out.error?.code === "secret") f.secret = true; else { drop(k, f); return toast(out.error?.say || t("file_bad", {n: f.name})); }
     changed(k);
   }

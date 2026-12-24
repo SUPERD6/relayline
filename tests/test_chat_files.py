@@ -151,7 +151,7 @@ def test_files_sent_once_more_are_only_those_and_a_key_is_still_asked_about(serv
     try:
         b.call("Page.navigate", {"url": served.url})
         b.wait_for("!!document.querySelector('#agents li') && document.getElementById('project').value!==''")
-        b.evaluate("""window.real=fetch;window.hold=0;window.ups=[];window.fetch=async(u,o)=>{if(u.startsWith('/api/attach'))ups.push(u.includes('not_secret'));if(hold&&/plan|answer/.test(u))await new Promise(d=>setTimeout(d,hold));return real(u,o)};
+        b.evaluate("""window.real=fetch;window.hold=0;window.ups=[];window.fetch=async(u,o)=>{if(u.startsWith('/api/attach'))ups.push(u.includes('not_secret'));if(u.includes('late'))await new Promise(d=>setTimeout(d,1200));if(hold&&/plan|answer/.test(u))await new Promise(d=>setTimeout(d,hold));return real(u,o)};
             window.give=(n,x,to)=>{const d=new DataTransfer();d.items.add(new File([x||'text '+n],n));(to||document.body).dispatchEvent(new DragEvent('drop',{dataTransfer:d,bubbles:true,cancelable:true}))};
             document.getElementById('say').value='fix the button';give('a.txt')""")
         free = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
@@ -184,11 +184,13 @@ def test_files_sent_once_more_are_only_those_and_a_key_is_still_asked_about(serv
         b.evaluate("document.querySelector('#job [data-f=own]').click();hold=300;(()=>{const w=document.getElementById('words');w.value='the left one';w.dispatchEvent(new Event('input'));"
                    "document.querySelector('#job [data-f=sendform]').click();w.value+=', and bigger';w.dispatchEvent(new Event('input'));give('late.txt','',w)})()")
         b.wait_for("!document.getElementById('words') && " + free)
-        assert "kept" in b.evaluate("document.getElementById('toast').innerText") or "留在" in b.evaluate("document.getElementById('toast').innerText")
+        said = b.evaluate("document.getElementById('toast').innerText")
+        assert "kept" in said or "先留着" in said
         b.evaluate("document.querySelector('#job [data-f=stop]').click()")
         b.wait_for("!!document.querySelector('#job [data-f=more]')")
         b.evaluate("document.querySelector('#job [data-f=more]').click()")
         assert b.evaluate("document.getElementById('words').value") == ", and bigger" and "late.txt" in b.evaluate("document.getElementById('formFiles').innerText")
+        b.wait_for("!document.querySelector('#formFiles .wait')")                   # it was still being sent when it was moved
     finally:
         b.close()
 
