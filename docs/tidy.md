@@ -26,6 +26,14 @@ The run's record, brief, review, verdict, costs and undo copy are not touched: `
 routing and `ccx undo` work as before. The workbench says that the output of a run was put away and shows the command that
 brings it back.
 
+**By itself**
+
+`ccx config set tidy.auto true` (off by default) does the same in the background after a session start, at most once a
+day per project; the start does not wait for it. It is more careful than the command, since nobody looks at the list
+first: files that are in git stay, the newest handoff between each two tools stays, handoffs go only when 20 or more can,
+and worktrees are not touched. `ccx project prune` shows under `auto` whether it is on and what it last did. The limits are
+`tidy.keep_handoffs`, `tidy.keep_days` and `tidy.max_output_mb`.
+
 **How it is kept safe**
 
 - A pack is written under another name, read back and compared with the originals, then named. Only then are the

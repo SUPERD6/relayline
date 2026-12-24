@@ -19,6 +19,7 @@ _RAW = re.compile(r"(?:events|stderr)\.\d{1,6}\.log")       # not bg.log: that i
 _OVER = ("finished", "stopped", "interrupted", "abandoned")     # any other, and a new one: left alone
 RAW_MIN_BYTES = 64 * 1024                   # below this a pack saves nothing worth a step to bring it back
 RAW_MIN_QUIET_DAYS = 2.0                    # over the size limit too: a run just done is still looked at
+AUTO_EVERY_S = 86400.0
 RESTORED_DAYS = 30.0                        # what was brought back is left alone this long
 _OURS = re.compile(r"\.ccx/(?:handoffs/[^/]+|reports/.+)")    # nothing else goes into a pack or comes out of one
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -241,6 +242,30 @@ def packs_of(root: Path, limit: int) -> dict:
         except (OSError, packs.BadPack) as e:
             out.append({"name": f.name, "error": str(e)})
     return {"packs": out, "packs_total": len(found)}
+
+
+def _auto_file(root: Path) -> Path:
+    return folder(root) / "auto.json"
+
+
+def auto_last(root: Path) -> dict | None:
+    """What the last run by itself did, or None."""
+    try:
+        return tailread.read_json(_auto_file(root)) or None
+    except (OSError, ValueError):
+        return None
+
+
+def auto_due(root: Path) -> bool:
+    at = (auto_last(root) or {}).get("at")
+    return not (ledger._is_finite_num(at) and 0 <= time.time() - at < AUTO_EVERY_S)     # (a date to come is a wrong one)
+
+
+def note_auto(root: Path, what: dict) -> dict:
+    _ready(root)
+    out = {"at": time.time(), **what}
+    jsonfile.atomic_json(_auto_file(root), out)
+    return out
 
 
 def _restored_file(root: Path) -> Path:

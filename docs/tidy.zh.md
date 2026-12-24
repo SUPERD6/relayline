@@ -24,6 +24,12 @@ ccx project prune --restore <运行编号>          # 取回那次运行打印�
 运行记录、任务说明、审查、判定、花费和撤回用的备份都不动：`ccx show`、`ccx stats`、`ccx report`、选谁来做、`ccx undo` 都和以前一样。
 工作台会写明这次运行的输出收起来了，并给出取回的命令。
 
+**自动收**
+
+`ccx config set tidy.auto true`（默认关）以后，打开 AI 开工时，后台会做同样的事，每个项目一天最多一次，开工不等它。
+因为没人先看清单，它比手动更小心：进了 git 的不收，每两家之间最新的那份交接不收，能收的交接攒够 20 份才收，工作文件夹不碰。
+`ccx project prune` 的 `auto` 里写着开没开、上次收了什么。界限用 `tidy.keep_handoffs`、`tidy.keep_days`、`tidy.max_output_mb` 改。
+
 **怎么保证不丢**
 
 - 先用别的名字写好压缩包，读回来和原件比对，再改成正式名字，然后才删原件；每个原件删之前再比一次，和包里一样才删。

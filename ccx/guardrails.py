@@ -33,6 +33,7 @@ _NAMED_MAX = 20
 _HANDOFFS, _REPORTS = ".ccx/handoffs/", ".ccx/reports/"
 DEFAULT_KEEP_OUTPUT_DAYS = 30.0
 DEFAULT_MAX_OUTPUT_MB = 500.0
+AUTO_MIN_HANDOFFS = 20
 _VENV_PARTS = {"bin", "etc", "include", "lib", "lib64", "man", "scripts", "share", "pyvenv.cfg", ".gitignore", ".lock",
                "cachedir.tag"}
 # of a worktree's own .ccx/: cursors, locks, saved command output
@@ -114,7 +115,8 @@ def _tracked(folder: Path) -> set[str] | None:
     return None if any((d / ".git").exists() for d in folder.parents) else set()
 
 
-def _prune_handoffs(root: Path, *, keep_handoffs: int) -> dict:
+def _prune_handoffs(root: Path, *, keep_handoffs: int, auto: bool = False) -> dict:
+    """`auto`: nobody looks at the list first, so what is in git and the newest of each two tools stay too."""
     hdir = root / ".ccx" / "handoffs"
     archive_dir = tidy.folder(root)
     restored = tidy.restored(root)
@@ -149,6 +151,7 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int) -> dict:
     archived: list[dict] = []
     errors: list[dict] = []
     shown: dict[str, list[str]] = {}
+    newest: dict[tuple[str, str], str] = {}
     try:
         receipts = handoff_receipt_store.by_filename(root)
     except (OSError, ValueError, RecursionError) as exc:
@@ -157,6 +160,11 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int) -> dict:
 
     if tracked is None:
         errors.append({"name": ".ccx/handoffs", "error": _NOT_ASKED})
+
+    if auto:
+        for f in files:                         # oldest first, so the last one written stands
+            if m := project._HEAD.match(project._read_doc(f)):
+                newest[m.group(1), m.group(2)] = f.name
 
     for f in files:
         if f.name in protected_tail:
@@ -185,6 +193,10 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int) -> dict:
         if _HANDOFFS + f.name in restored:
             kept.append({"name": f.name, "reason": "brought_back"})
             continue
+        if auto and (stays := "newest_of_pair" if newest.get((sender, target)) == f.name else
+                     "git_did_not_answer" if tracked is None else "in_git" if f.name in tracked else ""):
+            kept.append({"name": f.name, "reason": stays})
+            continue
         candidates.append(f.name)
         for who in project.shown_to(seen, f.name, stamp):
             shown.setdefault(who, []).append(f.name)
@@ -211,7 +223,7 @@ def _in_git(names: list[str]) -> dict:
             "tracked_note": "these are in git: once archived, `git status` shows them as deleted"} if names else {}
 
 
-def _prune_reports(root: Path, *, keep_days: float, now_ts: float) -> dict:
+def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = False) -> dict:
     rdir = root / ".ccx" / "reports"
     archive_dir = tidy.folder(root)
     restored = tidy.restored(root)
@@ -264,7 +276,8 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float) -> dict:
             total_files += 1
             total_bytes += st.st_size
             rel = item.relative_to(rdir).as_posix()
-            if st.st_mtime < cutoff and _REPORTS + rel not in restored:
+            if st.st_mtime < cutoff and _REPORTS + rel not in restored \
+                    and not (auto and (tracked is None or rel in tracked)):
                 candidates.append({"rel": rel, "bytes": st.st_size})
             else:
                 kept_count += 1
@@ -781,9 +794,11 @@ def prune_project(
     run_output: bool = False,
     keep_output_days: float = DEFAULT_KEEP_OUTPUT_DAYS,
     max_output_mb: float = DEFAULT_MAX_OUTPUT_MB,
+    auto: bool = False,
 ) -> dict:
     """What of a project is old: with `apply`, stale handoffs and reports go into one pack and clean merged ccx worktrees
-    are removed; with `run_output` too, what its finished runs' tools printed goes into a pack in each run's folder."""
+    are removed; with `run_output` too, what its finished runs' tools printed goes into a pack in each run's folder.
+    `auto`: as `tidy_now` does it, with nobody looking at the list first."""
     if isinstance(keep_handoffs, bool) or keep_handoffs < 0:
         raise ValueError("keep_handoffs must be >= 0")
     if isinstance(keep_reports_days, bool) or not math.isfinite(keep_reports_days) or keep_reports_days < 0:
@@ -798,9 +813,11 @@ def prune_project(
     now_ts = time.time()
 
     def look() -> tuple[dict, dict]:
-        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs),
-                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts))
+        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs, auto=auto),
+                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts, auto=auto))
     handoffs, reports = look()
+    if auto and 0 < (few := len(handoffs["candidates"])) < AUTO_MIN_HANDOFFS:       # not a pack a day with one in it
+        handoffs.update(candidates=[], waiting_for_more=few)
     pack = _put_away(root_can, handoffs, reports, look) if apply else {}
     handoffs.pop("shown", None)
     if prune_worktrees:
@@ -823,3 +840,34 @@ def prune_project(
         "run_output": output,
         "worktrees": worktrees,
     }
+
+
+# ------------------------------------------------------------------ by itself, once a day
+def tidy_now(p: Paths, cwd: Path, cfg: dict) -> dict | None:
+    """What a session start sets off in the background (ccx/archive_worker.py), with `tidy.auto` on: `prune_project` for
+    the project `cwd` is in, once a day. Packs only, worktrees stay. None: off, no project here, or done today."""
+    if not auto_on(cfg):
+        return None
+    root = project.find_root(cwd)
+    if root is None or not tidy.auto_due(root):
+        return None
+    tidy.note_auto(root, {"state": "started"})          # before the work: one cut off is not begun again at each start
+    opts = cfg["tidy"]
+    try:
+        got = prune_project(root, p, apply=True, prune_worktrees=False, run_output=True, auto=True,
+                            keep_handoffs=opts.get("keep_handoffs", DEFAULT_KEEP_HANDOFFS),
+                            keep_reports_days=opts.get("keep_days", DEFAULT_KEEP_REPORTS_DAYS),
+                            keep_output_days=opts.get("keep_days", DEFAULT_KEEP_OUTPUT_DAYS),
+                            max_output_mb=opts.get("max_output_mb", DEFAULT_MAX_OUTPUT_MB))
+    except Exception as e:  # noqa: BLE001 — in the background: said in the list `ccx project prune` shows
+        return tidy.note_auto(root, {"state": "failed", "error": str(e) or type(e).__name__})
+    errors = [*got["handoffs"]["errors"], *got["reports"]["errors"], *got["run_output"]["errors"]]
+    return tidy.note_auto(root, {
+        "state": "done", "handoffs": len(got["handoffs"]["archived"]), "reports": len(got["reports"]["archived"]),
+        "runs": len(got["run_output"]["packed"]), **({"pack": got["pack"]["name"]} if "pack" in got else {}),
+        **({"errors": errors[:5], "errors_total": len(errors)} if errors else {})})
+
+
+def auto_on(cfg: dict) -> bool:
+    opts = cfg.get("tidy")
+    return isinstance(opts, dict) and opts.get("auto") is True

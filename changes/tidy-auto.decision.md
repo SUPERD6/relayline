@@ -1,0 +1,1 @@
+| 2026-12-24 | Old files are put away by the worker a session start already sets off, once a day per project, off by default | 自动收旧文件搭在开工时本来就会起的后台小程序上，每个项目一天一次，默认关 | No new program and nothing added to the start; opened only after a run on a real machine / 不多起程序、不拖慢开工；真机跑过再打开 | `ccx/archive_worker.py`, `ccx/guardrails.py`, docs/tidy.md |

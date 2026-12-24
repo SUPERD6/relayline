@@ -849,7 +849,8 @@ def cmd_project(a) -> int:
                 raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
             _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
             return 0
-        _out(guardrails.prune_project(
+        cfg = load_config()
+        out = guardrails.prune_project(
             root,
             paths(),
             apply=bool(a.apply),
@@ -861,7 +862,9 @@ def cmd_project(a) -> int:
             keep_output_days=a.keep_output_days,
             max_output_mb=a.max_output_mb,
             current_cwd=Path.cwd(),
-        ))
+        )
+        last = tidy.auto_last(root)
+        _out({**out, "auto": {"on": guardrails.auto_on(cfg), **({"last": last} if last else {})}})
     return 0
 
 

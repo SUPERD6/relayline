@@ -17,7 +17,7 @@ def schedule(p) -> bool:
         from .config import Paths
         p = Paths(p.hub.resolve())
         p.state.mkdir(parents=True, exist_ok=True)
-        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(p.hub)],
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(p.hub), os.getcwd()],
                                  cwd=p.state, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, close_fds=True, **BACKGROUND)
         # A long-lived caller reaps its child; an exiting hook never waits for
@@ -41,6 +41,13 @@ def run(p) -> int:
         return 0
 
 
+def tidy(p, cwd: Path) -> None:
+    """The project the session started in, when `tidy.auto` is on (docs/tidy.md)."""
+    from ccx.config import load_config
+    from ccx.guardrails import tidy_now
+    tidy_now(p, cwd, load_config(p))
+
+
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from ccx.config import Paths
@@ -49,4 +56,9 @@ if __name__ == "__main__":
     try:
         run(Paths(Path(sys.argv[1])))
     except Exception:  # housekeeping must never affect the hook's output
+        pass
+    try:
+        if len(sys.argv) > 2:
+            tidy(Paths(Path(sys.argv[1])), Path(sys.argv[2]))
+    except Exception:  # the same
         pass

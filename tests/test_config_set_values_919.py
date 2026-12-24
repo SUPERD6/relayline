@@ -179,6 +179,15 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "wake.enabled": on_off("wake.enabled"),
     "wake.trust_socket": on_off("wake.trust_socket"),
     "handoff.auto_wake": on_off("handoff.auto_wake"),
+    "tidy.auto": on_off("tidy.auto"),
+    "tidy.keep_handoffs": (
+        {"0": 0, "50": 50},
+        {"-1": "tidy.keep_handoffs must be 0 or a positive whole number",
+         **{v: f"invalid literal for int() with base 10: {v!r}" for v in ("", "abc", "2.5")}}),
+    **{k: ({"0": 0.0, "2.5": 2.5},
+           {**{v: f"{k} must be 0 or a positive number of {unit}" for v in ("-1", "nan", "inf")},
+            "abc": "could not convert string to float: 'abc'"})
+       for k, unit in (("tidy.keep_days", "days"), ("tidy.max_output_mb", "MB"))},
     "output.lead": choice("output.lead", "line or full", "line", "full"),
     "lead.model_by_task": on_off("lead.model_by_task"),
     "sessions.archive": choice("sessions.archive", "after_run, hours or off", "after_run", "hours", "off"),
