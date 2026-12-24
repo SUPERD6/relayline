@@ -178,11 +178,15 @@ class TestQuotaRouting(Env):
                      env={"FAKE_STATUS_CODEX": "quota"}, code=2)
         self.assertEqual(len(self.record(out)["attempts"]), 1)
 
-    def test_auth_error_does_not_fallback(self):
-        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "x",
-                     env={"FAKE_STATUS_CODEX": "auth"}, code=2)
+    def test_auth_error_is_no_quota_stop_and_no_fallback_stays(self):
+        args = ("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off")
+        out = self.j(*args, "--no-fallback", "x", env={"FAKE_STATUS_CODEX": "auth"}, code=2)
         self.assertNotIn("quota_stop", self.record(out))
         self.assertEqual(len(self.model_calls()), 1)
+        out = self.j(*args, "y", env={"FAKE_STATUS_CODEX": "auth"})               # #1910: passed over, and said for whom to log in
+        self.assertNotIn("quota_stop", self.record(out))
+        self.assertEqual([a["agent"] for a in self.record(out)["attempts"]], ["codex", "claude"])
+        self.assertEqual(len(out["needs_login"]), 1)
 
     def test_refresh_cli_reads_and_probes_without_project_context(self):
         windows = {"five_hour": {"utilization": 0.21, "resetsAt": self.reset}}
