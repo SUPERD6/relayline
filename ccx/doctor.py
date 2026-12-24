@@ -662,7 +662,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     skill = "agent-delegate"
     for tool, d in (("claude", claude_home() / "skills"), ("codex", codex_home() / "skills")):
         if tool in plugged:
-            add(f"{tool} has {skill}", "ok", f"from the relayo plugin ({names[tool][0]}:{skill})")
+            add(f"{tool} has {skill}", "ok", f"from the relayo plugin ({skill})")
         else:
             add(f"{tool} has {skill}", "ok" if (d / skill / "SKILL.md").exists() else "missing", str(d))
 

@@ -111,6 +111,27 @@ installed instead of following the default branch ([#686](https://github.com/SUP
 tag of the version you want. Drop it to follow the default branch (unreleased commits included).
 `ccx setup --advanced` fills in the tag of the installed ccx by itself.
 
+**Installed it as relayline?** The project was called `relayline` before the rename
+([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
+stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below.
+
+- **ccx itself, in this order:** `pipx uninstall relayline`, then `pipx install relayo`. With plain pip the order matters:
+  both packages hold the same files, so uninstalling `relayline` after installing `relayo` takes `ccx` away with it
+  (checked, 2026-12-24). If you did it that way round: `python -m pip uninstall relayline relayo`, then
+  `python -m pip install relayo`.
+- **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
+  entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
+  `claude plugin marketplace remove relayline` (this uninstalls the plugin and deletes its saved options and data), then
+  the install command above.
+- **The plugin in Codex** goes on working, but not pinned it no longer updates: Codex refuses a marketplace whose name
+  changed. To move it: `codex plugin remove relayline@relayline`, `codex plugin marketplace remove relayline`, then the two
+  commands above.
+
+What was run: Claude Code 2.1.358 and codex-cli 0.180.0, not logged in, Linux, isolated home, a local git repository in
+GitHub's place, 2026-12-24. Not run: Windows, macOS, a logged-in session, `pipx` itself.
+
+The records below are from before the rename, so their commands say `relayline`.
+
 **Checked 2026-11-28 (T2-3, [#543](https://github.com/SUPERD6/relayo/issues/543))**, both installs run for real from
 GitHub, in an isolated home (temporary `HOME`/`USERPROFILE`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`; no login, no
 credentials, your own config untouched), Claude Code 2.1.316 and codex-cli 0.164.0, Windows 11:

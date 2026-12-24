@@ -71,18 +71,23 @@ def plugin_manual(agent: str, tag: str | None = None) -> list[str]:
     return [f"{agent} " + " ".join(c for c in cmd if c != "--json") for cmd in plugin_commands(agent, tag=tag)]
 
 
+# Taking out an install made under another name than the present one. Codex keeps the plugin enabled when its marketplace
+# goes, so the plugin goes first (`codex plugin remove`, codex-cli 0.177.3); Claude Code uninstalls it with the marketplace.
+_DROP = {"claude": ["claude plugin marketplace remove {0}"],
+         "codex": ["codex plugin remove {0}@{0}", "codex plugin marketplace remove {0}"]}
+
+
 def plugin_switch_manual(agent: str, tag: str | None, old: str | None = None) -> list[str]:
     """Moving an installed plugin to another tag (checked 2026-11-30, #686): both tools refuse to add the relayo
     marketplace again from another source, and `plugin update` stays on the pinned tag, so the marketplace is removed
     first. Claude Code: removing it also uninstalls the plugin (and its saved options and data), the install brings it
     back, 2 commands. Codex: removal keeps the plugin enabled in config.toml, add + plugin add bring it back, 3.
-    `old`: the name it was installed under, when that is the one before the rename (#1384, relayline): its marketplace
-    goes, and in Codex its plugin entry too (`codex plugin remove`, codex-cli 0.177.3), since the new plugin has another
-    name and would leave the old one enabled. `tag` None: the unpinned commands."""
+    `old`: the name it was installed under, when that is the one before the rename (#1384, relayline). `tag` None: the
+    unpinned commands."""
     from .sync import PLUGIN
-    name = old or PLUGIN
-    first = [f"codex plugin remove {name}@{name}"] if agent == "codex" and name != PLUGIN else []
-    return [*first, f"{agent} plugin marketplace remove {name}",
+    drop = [f"{agent} plugin marketplace remove {PLUGIN}"] if old in (None, PLUGIN) else [
+        c.format(old) for c in _DROP[agent]]
+    return [*drop,
             *(plugin_manual(agent, tag=tag) if tag else [f"{agent} " + " ".join(c for c in cmd if c != "--json")
                                                        for cmd in plugin_commands(agent, pinned=False)])]
 
@@ -102,7 +107,7 @@ def plugin_pin_note(agent: str, pins: dict | None = None) -> str | None:
         return None
     name = pin.get("name") or PLUGIN
     if pin.get("missing"):
-        first = [f"codex plugin remove {name}@{name}"] if name != PLUGIN else []
+        first = [c.format(name) for c in _DROP[agent][:-1]] if name != PLUGIN else []     # the marketplace is gone already
         return "\n".join([f"{agent}: the {name} plugin is enabled but its marketplace record is gone (a `{agent} "
                            f"plugin marketplace remove {name}` not followed by the add?), so it cannot be updated "
                            "until the marketplace is added again. To finish, in order:",
@@ -138,11 +143,9 @@ def plugin_name_note(agent: str, enabled: list[str], pins: dict | None = None) -
     `enabled` is what `sync.plugin_names` found for `agent`."""
     from .sync import OLD_PLUGIN, PLUGIN
     if PLUGIN in enabled:
-        drop = ([f"codex plugin remove {OLD_PLUGIN}@{OLD_PLUGIN}"] if agent == "codex" else []) + [
-            f"{agent} plugin marketplace remove {OLD_PLUGIN}"]
         return "\n".join([f"{agent}: the plugin is enabled twice, as {PLUGIN} and under its old name {OLD_PLUGIN}, so its "
                           "skills are there twice and its hooks run twice. To drop the old one, in order:",
-                          *[f"    {c}" for c in drop]])
+                          *[f"    {c.format(OLD_PLUGIN)}" for c in _DROP[agent]]])
     pin = (pins or {}).get(agent) or {}
     if pin.get("name") == OLD_PLUGIN and (note := plugin_pin_note(agent, pins)):
         return note

@@ -167,6 +167,10 @@ Until then, treat a round started next to other sessions as supplementary, as th
    - `python -m twine upload --repository testpypi dist/*`, then from a clean machine or venv:
      `pipx install --index-url https://test.pypi.org/simple/ relayo` (no dependencies, so no second index) and
      `ccx -h`.
+   - The first release under the name `relayo` ([#1384](https://github.com/SUPERD6/relayo/issues/1384)): upload `relayo`
+     before anything public tells people to install it, since the name is free for anyone until then. A last package under
+     the old name must be the whole ccx, not a shell that only depends on `relayo`: pip installs `relayo` first and then
+     removes the old package's files, which are the same ones, and `ccx` is gone (tried with pip 26.3, 2026-12-24).
    - pypi.org the same way with a pypi.org token and `--repository pypi` (or Trusted Publishing from GitHub Actions,
      which needs no stored token; that is a repository setting, the maintainer's call).
 

@@ -220,25 +220,25 @@ why = "the measured tokens of one discuss turn per tool; a tool not measured get
 file = "ccx/doctor.py"
 code = ''''claude' in pins'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/doctor.py"
 code = ''''claude' in plugged'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/doctor.py"
 code = ''''claude' not in pinned'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/doctor.py"
 code = '''(('claude', claude_home() / 'skills'), ('codex', codex_home() / 'skills'))'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/leadmodel.py"
@@ -391,14 +391,14 @@ why = "where each tool's npm package keeps its entry file"
 file = "ccx/setup.py"
 code = ''''codex' in agents'''
 kind = "own"
-why = "the relayline plugin is published for Claude Code and Codex only"
+why = "the relayo plugin is published for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/plugintag.py"
 code = '''dict keys 'claude', 'codex''''
 kind = "own"
-why = "the relayline plugin is published for Claude Code and Codex only"
-count = 3
+why = "the relayo plugin is published for Claude Code and Codex only"
+count = 4
 
 [[allow]]
 file = "ccx/sync.py"

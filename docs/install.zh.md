@@ -99,6 +99,23 @@ codex plugin add relayo@relayo
 （[#686](https://github.com/SUPERD6/relayo/issues/686)）；换成你要的版本的 tag。去掉它就跟默认分支（包括未发布的提交）。
 `ccx setup --advanced` 会自动填上已安装 ccx 的 tag。
 
+**以前装的是 relayline？** 项目改名前叫 `relayline`（[#1384](https://github.com/SUPERD6/relayo/issues/1384)）。`ccx`
+命令、你的 hub、设置和所有记录都不变，也不用马上处理。`ccx doctor` 会认出你装的是哪种，并列出下面的命令。
+
+- **ccx 本体，按这个先后：** 先 `pipx uninstall relayline`，再 `pipx install relayo`。用普通 pip 时先后很要紧：两个包里是
+  同一批文件，装了 `relayo` 再卸 `relayline`，`ccx` 会跟着没了（2026-12-24 试过）。已经弄反了就：
+  `python -m pip uninstall relayline relayo`，再 `python -m pip install relayo`。
+- **Claude Code 里的插件** 照常能用。没固定 tag 的还能照常更新（插件市场里留着旧名字那一条），更新后技能名变成
+  `relayo:...`；固定了 tag 的停在那个 tag。要换过来：`claude plugin marketplace remove relayline`（会卸掉插件，并删掉它存的
+  选项和数据），再跑上面的安装命令。
+- **Codex 里的插件** 照常能用，但没固定 tag 的不能再更新：插件市场的名字变了，Codex 会拒绝。要换过来：
+  `codex plugin remove relayline@relayline`、`codex plugin marketplace remove relayline`，再跑上面两条。
+
+真跑过的：Claude Code 2.1.358、codex-cli 0.180.0，没登录，Linux，隔离家目录，用本地 git 仓库代替 GitHub，2026-12-24。
+没跑过：Windows、macOS、登录后的会话、`pipx` 本身。
+
+下面是改名前的实测记录，所以命令里写的是 `relayline`。
+
 **2026-11-28 实测（T2-3，[#543](https://github.com/SUPERD6/relayo/issues/543)）**：两条都从 GitHub 真装过，
 在隔离的家目录里（临时 `HOME`/`USERPROFILE`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；没登录、没用任何凭据、没碰你自己的配置），
 Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：

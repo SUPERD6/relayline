@@ -149,6 +149,9 @@ python scripts/eval/r5.py summary --taskset holdout
      的，再删掉宽的那个。
    - `python -m twine upload --repository testpypi dist/*`，再到一台干净的机器或 venv 里：
      `pipx install --index-url https://test.pypi.org/simple/ relayo`（没有依赖，不用第二个源），跑 `ccx -h`。
+   - 第一次用 `relayo` 这个名字发布时（[#1384](https://github.com/SUPERD6/relayo/issues/1384)）：先把 `relayo` 传上去，再让
+     公开的文字叫人去装，因为在那之前谁都能注册这个名字。旧名字的最后一个包必须是完整的 ccx，不能是只依赖 `relayo`
+     的空壳：pip 会先装 `relayo`、再删旧包的文件，而两边是同一批文件，`ccx` 就没了（用 pip 26.3 试过，2026-12-24）。
    - pypi.org 一样，换成 pypi.org 的 token 和 `--repository pypi`（或者用 GitHub Actions 的 Trusted Publishing，
      不用存 token；那是仓库设置，由维护者决定）。
 
