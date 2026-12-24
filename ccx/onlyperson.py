@@ -145,6 +145,14 @@ def through(a, argv: list[str], run) -> int:
     return code
 
 
+def did(line: str, what: str = "cap") -> None:
+    """For a command that knows only afterwards that it did what the person is told of when a leading AI does it."""
+    from .config import paths
+    from .lead import lead_identity
+    if (who := lead_identity()) != "user":
+        _note(paths(), {"what": what, "short": line}, who, True)
+
+
 def _request(a, argv: list[str], what: str) -> dict:
     """What was typed, as the person is shown it: `line` can be typed as it stands in bash, cmd and PowerShell, or is None."""
     from hashlib import sha256

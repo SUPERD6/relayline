@@ -10,8 +10,8 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
-    queue as wq, resources, verdicts, waitcount
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, onlyperson, own_files, plan_check, \
+    printed, queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -199,16 +199,30 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
+def _left(root: Path) -> float | None:
+    """What the queue may still spend; None: it has no limit, or cannot be read."""
+    try:
+        q = wq.load(root)
+    except (OSError, ValueError):
+        return None
+    return None if q["budget_usd"] is None else q["budget_usd"] - wq.spent(q)
+
+
 def _confirm(a, root: Path) -> int:
     """`ccx q confirm`: shown first, then done with the code for exactly what was shown. Not for a sub-agent: its own
     lines are what this is about."""
+    from ..lead import a_person
     from ..nested import inside_job
-    if why := inside_job(paths()):
+    if (why := inside_job(paths())) and not (why.startswith("ccx cannot tell") and a_person()):
         raise ValueError(f"only the person or the lead can confirm this, not a job of ccx: {why}")
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
+    left = _left(root)
     out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
     if "to_confirm" not in out:
+        rows, now = out.get("confirmed") or out.get("set_aside"), _left(root)
+        if left is not None and (now is None or now > left) or rows[0]["what"] == "moved":
+            onlyperson.did(" ".join(["ccx q confirm", *[r["id"] for r in rows][:8], "--ok", str(int(a.ok))]))
         waitcount.outdated(paths())
         _out({**out, **wq.settle(root)} if a.ok else out)
         return 0

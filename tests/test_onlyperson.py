@@ -320,6 +320,58 @@ def test_only_a_raise_of_the_lists_limit_is_told(repo, monkeypatch, capsys):
         assert len(onlyperson.to_tell(paths())) == told
 
 
+def test_what_is_taken_over_is_told_when_more_can_be_spent(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    queue.update(repo, "q1", cost_usd=9.5)
+    f = repo / ".ccx" / "queue" / "queue.jsonl"
+
+    def take(*ids, **line):
+        if line:
+            with f.open("a", encoding="utf-8", newline="") as out:
+                out.write(json.dumps({"ev": "update", "id": "q1", **line, "ts": 1}) + "\n")
+        out = json.loads(ask(capsys, "q", "confirm", *ids)[1])
+        assert ask(capsys, *out["next"].split()[1:])[0] == 0
+        return [x["line"] for x in onlyperson.to_tell(paths())]
+    assert take("--all", ev="add", id="q2", title="two", brief="b", depth=0, deps=[]) == []
+    assert take("budget", ev="meta", budget_usd=9.8) == []                    # less than before
+    assert take(cost_usd=0.1) == ["ccx q confirm q1 --ok 1"]                  # the same limit, and 9.4 of it free again
+    assert take(" budget", ev="meta", budget_usd=50)[1:] == ["ccx q confirm budget --ok 1"]
+    f.unlink()
+    assert take("deleted")[2:] == ["ccx q confirm deleted --ok 1"] and queue.load(repo)["budget_usd"] is None
+
+
+def test_what_waits_in_the_queue_and_a_request_are_two(repo, inside, monkeypatch, capsys):
+    queue.add(repo, "one", "one")
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write('{"ev": "add", "id": "q2", "title": "two", "brief": "b", "ts": 1}\n')
+    before = waitcount.recount(paths())[0]
+    code, said = ask(capsys, "q", "confirm")
+    assert code and "only the person or the lead" in said and onlyperson.waiting(paths()) == ([], 0)
+    ask(capsys, "q", "accept", "q1")
+    assert sorted(x["kind"] for x in waiting.asks(paths(), repo)[0]) == ["big", "queue"]
+    assert waitcount.recount(paths())[0] == before + 1
+
+
+def test_a_sub_agents_word_about_the_queue_is_not_kept_with_its_code(repo, inside, capsys):
+    queue.add(repo, "one", "one")
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write('{"ev": "meta", "budget_usd": 50, "ts": 1}\n')
+    code = queue.confirm(repo, ())["code"]
+    assert ask(capsys, "q", "confirm", "--all", "--code", code)[0] == 3 and queue.load(repo)["budget_usd"] is None
+    [row] = waiting.asks(paths(), repo)[0]
+    assert row["kind"] == "queue" and "--code" not in row["cmd"]
+
+
+def test_the_person_can_look_at_the_queue_when_ccx_cannot_tell_who_types(repo, monkeypatch, capsys):
+    queue.add(repo, "one", "one")
+    monkeypatch.setattr(nested, "inside_job", lambda p, **k: "ccx cannot tell here")
+    assert ask(capsys, "q", "confirm")[0] != 0
+    monkeypatch.setattr("ccx.lead.a_person", lambda: True)
+    assert ask(capsys, "q", "confirm")[0] == 0
+
+
 def test_other_commands_load_none_of_it():
     code = ("import sys\nfrom ccx import cli\ntry:\n    cli.main(['config', 'get', 'ui.lang'])\nexcept SystemExit:\n    pass\n"
             "print('ccx.nested' in sys.modules, file=sys.stderr)")

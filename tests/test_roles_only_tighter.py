@@ -253,4 +253,4 @@ def test_a_job_of_another_container_does_not_hide_the_one_above(tmp_path):
     with mock.patch.object(nested, "look", return_value=([far], [])):
         assert "another container" in nested.inside_job(p) and nested.inside_job(p, sure=True) is None
     with mock.patch.object(nested, "look", return_value=([far, near], [])):
-        assert "near" in nested.inside_job(p, sure=True)
+        assert "near" in nested.inside_job(p, sure=True) and "near" in nested.inside_job(p)

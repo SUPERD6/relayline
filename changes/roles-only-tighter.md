@@ -8,3 +8,7 @@
   `--rules-ok` on `ccx run`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`, `ccx q add --check`,
   `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`), is refused with exit 2 and told to put the question in its result.
 - The docs say what a yes on the command line is: a note of what was said, no proof that it is you.
+- When a leading AI's `ccx q confirm` lets the queue spend more than before, or settles whose queue a moved folder has, the
+  next session's start tells you. You can use `ccx q confirm` at your own terminal also when ccx cannot tell whether a job
+  typed it.
+- A job in another container no longer keeps ccx from seeing that a command comes from a job of this machine.

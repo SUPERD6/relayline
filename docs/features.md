@@ -184,9 +184,10 @@ provides the same data for UI work; this change adds no page or frontend control
 
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
-asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
+asked for over MCP that need your yes ([docs](mcp-jobs.md)); commands only you may give that a sub-agent typed
+([docs](threat-model.md)); a repository or an AI tool's settings ccx stopped at until you have
 looked (`ccx held`); questions put on a GitHub issue (`ccx intake`; shown in every project); and what ccx did not write in the
-work queue (`ccx q confirm`). The last four are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
+work queue (`ccx q confirm`). The last five are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
