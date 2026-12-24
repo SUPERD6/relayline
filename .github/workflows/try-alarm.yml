@@ -24,6 +24,16 @@ jobs:
       - if: always()
         env:
           PYTHONUTF8: "1"
+          PYTHONIOENCODING: utf-8
+        run: |
+          python .try/sleep_trial.py ready . "C:/ccx sleep"
+          python .try/sleep_trial.py sleep "C:/ccx sleep" 2.5
+          Start-Sleep 200
+          python .try/sleep_trial.py look "C:/ccx sleep"
+          python .try/sleep_trial.py off "C:/ccx sleep"
+      - if: always()
+        env:
+          PYTHONUTF8: "1"
         run: |
           python -m pip install -q pytest
           python -m pytest -q tests/test_go_on.py
