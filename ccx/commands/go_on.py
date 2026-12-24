@@ -22,7 +22,7 @@ def _start(p, one: dict):
     new run, its process), or None: it is not to start any more."""
     import json
 
-    from ccx import ledger, standby, unattended
+    from ccx import lead, ledger, standby, unattended
     from ccx.commands.common import detach
     from ccx.config import load_config
     cfg = load_config(p)                                    # as it is now, after the wait for the network
@@ -33,7 +33,7 @@ def _start(p, one: dict):
         return None
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
     env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub), unattended.WENT_ON: json.dumps(came),
-           "CCX_UNHEARD": "1"}
+           lead.BEHIND: "ccx", "CCX_UNHEARD": "1"}
     try:
         return rid, detach(argv, p.runs / rid / "bg.log", env)
     except Exception:
