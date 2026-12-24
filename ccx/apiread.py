@@ -401,10 +401,6 @@ class Reads:
         return f, self._row(caller, f, everything["rows"][f.job.id][1])
 
     def job(self, a: dict, caller: Caller) -> dict:
-        if ("id" in a) == ("request_id" in a):
-            raise Refused("bad_request", "give id or request_id")
-        if "request_id" in a:
-            raise Refused("not_built", say("api_not_built", self.p, lang=a.get("lang")))
         f, row = self._one(a["id"], caller, a.get("lang"))
         out = f.detail()
         if caller.far:

@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import handdown, ledger, viewdata, workbench
+from . import handdown, ledger, projects, viewdata, workbench
 from .assessment import check_status, review_status
 from .gitpaths import _group, worktree_repo
 from .lang import say
@@ -370,7 +370,7 @@ class Facts:
     def title(self) -> str:
         first = self.job.runs[0]
         label = str(first.get("label") or "")
-        said = label if label and not label.startswith("q:") else viewdata._brief_of(self.p.runs / first["run_id"], self.rd)
+        said = label if label and not label.startswith("q:") else projects.without_header(viewdata._brief_of(self.p.runs / first["run_id"], self.rd))
         return line(next((x for x in said.splitlines() if x.strip()), ""), 80) or self.job.id
 
     # ---- one job in full ----
@@ -379,9 +379,9 @@ class Facts:
         """The task as the person or AI gave it, without what ccx put around it."""
         d = self.p.runs / self.job.runs[0]["run_id"]
         try:
-            return clean((d / "brief.md").read_text(encoding="utf-8", errors="replace"))
+            return clean(projects.without_header((d / "brief.md").read_text(encoding="utf-8", errors="replace")))
         except OSError:
-            return clean(viewdata._brief_of(d, self.rd))
+            return clean(projects.without_header(viewdata._brief_of(d, self.rd)))
 
     def why_review(self) -> str | None:
         rec, review = self.rec, _dict(self.rec.get("review"))

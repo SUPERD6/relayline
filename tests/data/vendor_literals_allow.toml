@@ -696,3 +696,9 @@ file = "ccx/notify.py"
 code = '''who == 'claude''''
 kind = "own"
 why = "Claude Code reports one permission prompt through two hooks (PermissionRequest and Notification); only its pair is folded"
+
+[[allow]]
+file = "ccx/hear.py"
+code = '''dict keys 'claude', 'codex', 'antigravity''''
+kind = "later"
+why = "the words people use for each AI in a sentence; an adapter could carry its own"

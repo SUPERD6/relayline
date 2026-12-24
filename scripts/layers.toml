@@ -24,6 +24,7 @@ base = [
     "fence",
     "gitpaths",
     "gitstate",
+    "hear",
     "holds",
     "hookbudget",
     "hooktimeout",
@@ -243,8 +244,10 @@ views = [
 shells = [
     "__main__",
     "api",
+    "apidoes",
     "apijobs",
     "apiread",
+    "apistart",
     "cli",
     "commands",
     "commands.ability",

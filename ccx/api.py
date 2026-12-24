@@ -7,6 +7,7 @@ from __future__ import annotations
 import time
 
 from . import apispec, viewdata
+from .apidoes import Does
 from .apiread import Caller, Reads, Refused
 from .lang import LANGS, say
 
@@ -14,10 +15,13 @@ __all__ = ["Api", "Caller"]
 
 
 class Api:
-    def __init__(self, p):
+    def __init__(self, p, checks: dict | None = None):
+        """checks: {name: command}, the checks a caller of this connection may name."""
         self.p, self.spec = p, apispec.load()
-        self.reads = Reads(p)
-        self.calls = {"look": self.reads.look, "changes": self.reads.changes, "job": self.reads.job, "text": self.reads.text}
+        self.reads = Reads(p, does=("start",))
+        self.does = Does(self.reads, checks)
+        self.calls = {"look": self.reads.look, "changes": self.reads.changes, "job": self.does.job, "text": self.reads.text,
+                      "plan": self.does.plans.plan, "start": self.does.start}
 
     def call(self, name: str, args, caller: Caller) -> dict:
         """The whole answer, envelope and all. It never raises: what went wrong is in `error`."""
