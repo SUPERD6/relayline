@@ -15,8 +15,7 @@ from unittest import mock
 
 from ccx import queue as wq
 from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, nod, owed, paidreview,
-                 queuecopy, quota, review, stop, ui, workbench)
-from ccx.commands import workqueue
+                 queuecopy, quota, review, stop, ui, verdicts, workbench)
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
@@ -389,7 +388,7 @@ class TestOneCompanyWroteIt(Late):
 
     def test_a_mutual_review_alone_does_not_finish_a_piece(self):
         rec = {"ok": True, "kind": "ok", "mode": "write", "check": {"passed": True}, "result": {"status": "done"}}
-        ends = {name: workqueue._how_it_ended({**rec, "review": rv})[0] for name, rv in (
+        ends = {name: verdicts.how_it_ended({**rec, "review": rv})[0] for name, rv in (
             ("mutual", {"verdict": "pass", "mutual": True, "independent": False}), ("pass", {"verdict": "pass", "independent": True}))}
         self.assertEqual(ends, {"mutual": "unverified", "pass": "done"})
 

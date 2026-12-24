@@ -9,9 +9,10 @@ import sys
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, ledger, livecap, nod, onlyperson, own_files, \
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, lead, ledger, livecap, nod, onlyperson, own_files, \
     plan_check, printed, queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, late_problems, review_word
 from ..budget_hold import Holds, left_of
@@ -24,7 +25,7 @@ from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_recor
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
 from ..stop import DispatchStopped, asked, dispatch_mark, queue_runner, stop_check_state, stopped_hint
-from ..verdicts import check_not_counted, receipt_matches, unverified_write
+from ..verdicts import PARTIAL, check_not_counted, how_it_ended, no_result, receipt_matches
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve, user_file
 from ..gitconfig import said_held
@@ -67,7 +68,7 @@ def cmd_q(a) -> int:
     elif a.q_cmd == "nod":
         return _nod(a, root)
     elif a.q_cmd in ("ls", "tree"):
-        from ..recover import sweep
+        from ..snapshots import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root), left_alone(root))
@@ -185,7 +186,8 @@ def _start(a, root: Path) -> int:
         if stop:
             _out(stop)
             return 0
-    return _run(a, root)
+    with lead.acting_for(**({"grant": a.grant} if a.grant is not None else {})):
+        return _run(a, root)
 
 
 def left_alone(root: Path):
@@ -493,7 +495,6 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
 RESUME_NOTE = ("ccx was stopped while you were working on this piece. Go on from where you were: check what is "
                "already done before redoing anything.\n\n")
 
-PARTIAL = nod.PARTIAL
 
 
 def _settle(rec: dict, stopped: bool = False) -> tuple[str, str | None]:
@@ -504,8 +505,8 @@ def _settle(rec: dict, stopped: bool = False) -> tuple[str, str | None]:
     A baseline that already failed stays blocked: not this run's fault, the lead settles it.
     stopped: somebody ended the run (stop.asked). Unless it was done all the same, that is no failure of the piece, and
     nothing but its name starts it again (queue.is_stopped). A split it had proposed is not carried out either."""
-    status, why = _how_it_ended(rec)
-    if stopped and (status == "failed" or _no_result(rec) or status == "blocked" and wq.parse_split(rec.get("result"))):
+    status, why = how_it_ended(rec)
+    if stopped and (status == "failed" or no_result(rec) or status == "blocked" and wq.parse_split(rec.get("result"))):
         return "blocked", wq.STOPPED
     return status, why
 
@@ -527,41 +528,15 @@ def _cap_hit(hit: dict) -> dict:
             **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
 
-def _no_result(rec: dict) -> bool:
-    """Its check does not count: ccx's own files changed meanwhile."""
-    return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
-
-
 def _look_first(it: dict, rec: dict) -> dict:
     """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
     out: dict = {}
     own_files.note(out, own_files.of_run(rec))
-    if _no_result(rec):
+    if no_result(rec):
         out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
                        f"`ccx q done {it['id']} --ok 1`" + (
                            f", then `ccx q accept {it['id']}`" if it.get("worktree") else ""))
     return out
-
-
-def _how_it_ended(rec: dict) -> tuple[str, str | None]:
-    status = (rec.get("result") or {}).get("status")
-    if rec.get("kind") == "needs_write":
-        return "needs_write", None
-    if rec.get("kind") == "check_baseline_failed" or _no_result(rec):
-        return "blocked", None          # the check has no result: a person looks, nothing does the work again
-    if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
-                           "no_changes", "no_answer") or not rec["ok"] or status == "failed":
-        return "failed", None
-    if status == "blocked":
-        return "blocked", None
-    if status == PARTIAL:
-        return "blocked", PARTIAL       # not done: nothing that waits on it may start
-    said = assess(rec)
-    if said["check"] in ("failed", "broken") or said["review"] == "issues":
-        return "failed", None
-    if unverified_write(rec) or said["review"] in ("owed", "mutual"):
-        return "unverified", None
-    return "done", None
 
 
 def _stop_words(rec: dict) -> dict:
@@ -1054,7 +1029,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, DayUsedUp, diskroom.DiskFull)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, DayUsedUp, diskroom.NotStarted)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -1072,7 +1047,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if isinstance(e, DayUsedUp):
                 return {**_no_day_money(it, why), **left}
             if got is not None:
-                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
+                got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else
+                               "no copy" if isinstance(e, diskroom.NotStarted) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):
@@ -1486,7 +1462,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                                      "batch": approved}
                         wt = bool(tree.get(it["id"]))
                         kw = ({"worktree": True} if wt else {}) | _of_command(a)
-                        live[ex.submit(_one, it, root, caller, p, cfg, None, got, **kw)] = (it, got, wt)
+                        live[ex.submit(copy_context().run, _one, it, root, caller, p, cfg, None, got, **kw)] = (it, got, wt)
             first = False
             if not live:
                 if held and stop is None and not a.once:   # only another folder's run holds them: look again later
@@ -1798,7 +1774,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     p = paths()
     cfg = load_config(p)
     caller = _caller(a.caller)
-    from ..recover import sweep
+    from ..snapshots import sweep
     sweep(p)                # runs whose ccx was killed (with the whole `q run`): interrupted, their spend in the ledger
     done: list[dict] = []
     batch = getattr(a, "approved_batch", None)
@@ -1827,7 +1803,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
                         or last and stopped or last.get("state") == "finished" and (
-                            _no_result(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
+                            no_result(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
@@ -1843,7 +1819,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **(_capped(last) if why == wq.STOPPED else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if fields.get("why") or _no_result(last) else "finished", **unk, "assessment": assess(last),
+                           "restored": "decide" if fields.get("why") or no_result(last) else "finished", **unk, "assessment": assess(last),
                            **_retry_hint(fields, cfg), **_look_first({**it, **where}, last)}
                     if "questions" in fields:
                         row["asks"] = decisions.describe(fields["questions"][-1])

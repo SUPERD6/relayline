@@ -86,14 +86,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
-from . import uiactions
+from . import agents, board, console, grants, keptgit, lead, leadview, ledger, notin, personcheck, printed, quotaview
+from . import sessions, ui_grants, uiactions
 from . import queue as wq
 from .assessment import late_problems, receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .jsonfile import atomic_json
 from .metering import _is_finite_num, cost_unknown
-from .needsyou import _act, _who_rung, is_test, waiting
+from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
@@ -424,7 +424,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
-            "chain_from": dry.get("chain_from")}
+            "chain_from": dry.get("chain_from"), **{k: dry[k] for k in ("cannot_undo", "not_checked") if k in dry}}
 
 
 def merge_preview(p: Paths, argv: list[str]) -> None:
@@ -455,7 +455,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     res = rec.get("result") or {}
     running = rec.get("state") == "running"
     lv = live(rd, rec) if running else {"beat": None, "tokens": None}
-    act = _act(rec, verdict, now, lv["beat"])
+    act = _act(rec, verdict, now, lv["beat"], rd.p.runs)
     v = verdict if verdict is not None else rec.get("verdict")
     skip = []
     if not rec.get("check"):
@@ -846,15 +846,15 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif rec and late_problems(rec, verdicts.get(rec["run_id"])):
             pass                                          # accepted before its review: the run's own words stand
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
+            go = accept_btn(it["id"], root)
             pc.update(status="review", step=STEP["verdict"],
-                      act={"kind": "review", "what": "a_review", "why": None,
-                           "buttons": [_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")]})
+                      act=(not_in(rec, rd.p.runs, go) if rec and it.get("adopted") else None) or
+                      {"kind": "review", "what": "a_review", "why": None, "buttons": [go]})
         elif st == "done" and it.get("verdict") is not None:
             pc.update(status="done" if it["verdict"] else "fail", step=STEP["done"], act=None)
             if it["verdict"] is True and _unmerged(it):
                 # one order in the CLI (`ccx q ls`) and here: the verdict first, then the merge (`ccx q accept`)
-                pc["ctl"] = [{**_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary"),
-                              "note": "act_merge_note"}, *pc.get("ctl", [])]
+                pc["ctl"] = [accept_btn(it["id"], root), *pc.get("ctl", [])]
         elif st == "unverified" and not rec:
             pc.update(status="review", step=STEP["verdict"],
                       act={"kind": "review", "what": "a_review", "why": None,
@@ -863,7 +863,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             b = pc["act"]["buttons"]
             land = st == "unverified" and it.get("worktree") and not it.get("merged")
             if land:
-                b[0] = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
+                b[0] = accept_btn(it["id"], root)
             elif not (_unmerged(it) and it.get("run")):
                 # else it stays the verdict on its run, as `ccx q ls` says (#1219)
                 b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
@@ -1199,6 +1199,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not open_ and last < since:
             continue
         in_queue |= {it["run"] for it in q["items"].values() if it.get("run")}
+        in_queue |= {x for it in q["items"].values() if it.get("adopted") for x in notin.earlier(recs, it.get("run"))
+                     if x not in recs or not notin.kept(p.runs, recs, x, (x, it["run"]), it["run"])}
         in_queue |= {rid for rid, r in shown.items() if str(r.get("label") or "").startswith("q:") and root_of(r) == root}
         pieces = _queue_pieces(rd, root, q, recs, verdicts, now)
         q_runs = [recs[it["run"]] for it in q["items"].values() if it.get("run") in recs]
@@ -1247,16 +1249,21 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         for head in heads:
             runs = sorted([rid for rid, h in chains.items() if h == head], key=lambda x: shown[x].get("ts") or 0)
             latest = shown[runs[-1]]
-            piece_run.update({x: latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
+            keeps = [x for x in runs[:-1] if notin.kept(p.runs, shown, x, runs, runs[-1])]
+            own = [x for x in runs if x not in keeps]
+            piece_run.update({x: x if x in keeps else latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
             title = (shown[head].get("label") if shown[head].get("label") and not str(shown[head]["label"]).startswith("q:")
                      else "") or _short(_brief_of(p.runs / head, rd)) or head
             pc = piece_of_run(rd, latest, verdicts.get(latest["run_id"]), now, title)
             pc["id"] = _sid(head)
-            pc["test"] = any(is_test(shown[x], scratch) for x in runs)
-            pc["usd"] = round(sum(_usd(shown[x]) for x in runs), 6)
-            pc.update(_usd_unknown(shown[x] for x in runs))
-            pc["rounds"] = len(runs)
+            pc["test"] = any(is_test(shown[x], scratch) for x in own)
+            pc["usd"] = round(sum(_usd(shown[x]) for x in own), 6)
+            pc.update(_usd_unknown(shown[x] for x in own))
+            pc["rounds"] = len(own)
             pieces.append(pc)
+            for x in keeps:                          # judged right and not in the project yet: it does not go with the later ones
+                pieces.append({**piece_of_run(rd, shown[x], verdicts.get(x), now, title), "id": _sid(x), "rounds": 1,
+                               "test": is_test(shown[x], scratch), "usd": round(_usd(shown[x]), 6), **_usd_unknown([shown[x]])})
             for x in runs:
                 hist += hist_of_run(shown[x], title)
                 last = max(last, float(shown[x].get("ts") or 0) + sum(a.get("seconds") or 0 for a in shown[x].get("attempts") or []))
@@ -1806,7 +1813,8 @@ def judge(p: Paths, run_id: str) -> dict:
         out["note"] = "j_bad_record"
         return out
     before_untracked, now_untracked = lists
-    raw, _, ok = _git_read(repo, ["diff", "--name-status", "-z", "--no-renames", base, end_tree], 1_000_000)
+    with keptgit.kept(snap, index=False):
+        raw, _, ok = _git_read(repo, ["diff", "--name-status", "-z", "--no-renames", base, end_tree], 1_000_000)
     if not ok:
         out["note"] = "j_repo_gone"
         return out
@@ -1821,6 +1829,8 @@ def judge(p: Paths, run_id: str) -> dict:
         changed.append({"path": path, "status": st[:1]})
     if out["source"] == "after":                       # new untracked files: names only (contents not snapshotted)
         changed += [{"path": x, "status": "?"} for x in sorted(now_untracked - before_untracked)]
+        # that tree has not the text of a file that grew too large to be copied (untracked.changed_commit)
+        changed += [{"path": x, "status": "M"} for x in sorted(set(after.get("big") or ()) - {c["path"] for c in changed})]
         was_untracked += sorted(now_untracked & before_untracked)  # untracked before and after: can't tell
         if now_untracked - before_untracked:
             out["note"] = "j_untracked_names"
@@ -1832,8 +1842,9 @@ def judge(p: Paths, run_id: str) -> dict:
             spec = ["--", ".", *[f":(exclude,literal){x}" for x in was_untracked]]
         else:
             out["note"] = "j_untracked_many"
-    diff, cut, ok = _git_read(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base,
-                                     end_tree, *spec], JUDGE_DIFF_MAX)
+    with keptgit.kept(snap, index=False):
+        diff, cut, ok = _git_read(repo, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base,
+                                         end_tree, *spec], JUDGE_DIFF_MAX)
     if ok:
         out["diff"], out["truncated"] = diff.decode("utf-8", errors="replace"), cut
     fold = (lambda s: s.casefold()) if os.name == "nt" else (lambda s: s)
@@ -2014,18 +2025,19 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
+    env = {**os.environ, lead.BEHIND: "page"}
     if background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
         out_f.parent.mkdir(parents=True, exist_ok=True)
         with open(out_f, "wb") as fh:
             proc = subprocess.Popen(real, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                                    close_fds=True, cwd=str(p.state), **BACKGROUND)
+                                    close_fds=True, cwd=str(p.state), env=env, **BACKGROUND)
         out = {"started": True, "pid": proc.pid, "log": str(out_f)}
     else:
         flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
         try:
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=90, cwd=str(p.state), **flags)
+                               errors="replace", timeout=90, cwd=str(p.state), env=env, **flags)
             # the page gives `err` as the reason; a "ccx: note:" is none, the error itself is then in `out` (#1425)
             err = "".join(x for x in (r.stderr or "").splitlines(True) if not x.startswith("ccx: note: "))
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": err[-600:]}
@@ -2193,7 +2205,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
     log.parent.mkdir(parents=True, exist_ok=True)
     status_file = p.state / "ui-actions" / f"chat-{ident}.json"
     status_file.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
+    env = {**os.environ, lead.BEHIND: "page", "CCX_HUB": str(p.hub), "PYTHONUTF8": "1"}
     env.pop("CCX_RUN_ID", None)
     if rid:
         env["CCX_RUN_ID"] = rid
@@ -3039,7 +3051,8 @@ class UI:
         details = self._save_preview("act", job, enabled == "verify")
         if "undo_hash" in job:
             plan = details["target"]["preview"]
-            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from")}
+            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from", "cannot_undo",
+                                                          "not_checked")}
         return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 
     def run_prepared(self, nonce: str) -> dict:

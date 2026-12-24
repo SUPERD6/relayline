@@ -51,7 +51,7 @@ def _taken_out(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
     if not base:                                                # fast-forward: from where the run started
         rec = _rec(p, it.get("run")) or {}
         base = (autonomy.upstream_start(p, rec) or {}).get("sha") or autonomy._run_head(
-            p, autonomy._run_chain(p, rec, it.get("run"))[-1], "undo.json")
+            p, autonomy.run_chain(p, rec, it.get("run"))[-1], "undo.json")
     known = base and autonomy._git(root, "merge-base", "--is-ancestor", base, work)[0] == 0
     files = (_names(root, "diff-tree", "-r", "--name-only", base, work)
              & _names(root, "diff-tree", "-r", "--name-only", work, tip)) if known else set()

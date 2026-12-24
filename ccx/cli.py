@@ -272,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}
+        if told := getattr(e, "what_happened", None):            # `ccx show` of a run whose record cannot be read
+            out["what_happened"] = told
         if isinstance(e, PermissionError):
             # seen on a real headless Codex lead: its workspace-write sandbox may not write outside the project
             out["hint"] = ("ccx could not write there. If a sandboxed agent (e.g. Codex in workspace-write) ran this, "
@@ -280,10 +282,10 @@ def main(argv: list[str] | None = None) -> int:
         _out(out)
         return 3
     except OSError as e:
-        if not diskroom.is_full(e):
+        if not isinstance(e, diskroom.NotStarted) and not diskroom.is_full(e):
             raise
         from .commands.common import _out
         # #1876. It may have done a part of its work: "run it again" is not ccx's to say here
-        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.DiskFull) else
+        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.NotStarted) else
               f"a disk is full, and this command stopped there ({e}). Free some space; what it had finished before is kept"})
         return 3

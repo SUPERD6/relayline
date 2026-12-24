@@ -374,8 +374,8 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
     per = changed._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
     base = changed.diff_base(repo, snap) if snap.get("base") else None     # the one changed.changes() diffed against
-    from .untracked import _behind_link
-    outside = _behind_link(repo, names)
+    from .untracked import behind_link
+    outside = behind_link(repo, names)
     notes, skips, unread = [], [], 0                      # notes: could not be checked; skips: by design
     for n in names:
         if not n.endswith(".py"):

@@ -26,6 +26,7 @@ from .printed import one_line
 from .queuerules import mode_of
 from .queueruns import asked_to_stop, runner
 from .transcript import COMMAND_SECRETS, redact
+from .verdicts import PARTIAL
 
 AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
@@ -35,7 +36,6 @@ WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing
                                             # so often (the last after 5 h); then a person has to look
 L0 = ("this project is at L0 (nothing in it is changed) and {ids} would change files. A yes to a list does not cover that: "
       "once the person has raised the level (`ccx autonomy` shows what sets it), `ccx q run` goes on")
-PARTIAL = "partial"                         # a piece's `why`: its sub-agent did only a part of it (#1053)
 SESSION_NOTES = {                           # a piece's `resume`: why it goes on in the same conversation
     "answer": "You asked a question about this piece; the answer is at the end. Go on from where you were.\n\n",
     "rest": "You did a part of this piece. Do the rest now.\n\n",
