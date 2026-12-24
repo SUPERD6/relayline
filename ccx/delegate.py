@@ -62,6 +62,7 @@ from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .relaypack import task_text
 from .request import Request
 from .review import review_run as _review
+from .review_task import rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
@@ -1769,7 +1770,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
                 # followed back past a run that ended before it had an undo.json
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
-            keep_snapshot(run_dir, snap)
+            keep_snapshot(run_dir, snap := rules_from(snap, record))
             if prev and not cont:
                 try:
                     record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}

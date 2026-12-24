@@ -657,7 +657,7 @@ class TestResumeAfterRealCacheEndToEnd(Env):
         self.assertIn("chain_broken", snap)
         self.assertEqual(snap["chain_gap"]["after"], first)
         began = json.loads((self.hub / "ccx" / "runs" / first / "undo.json").read_text(encoding="utf-8"))
-        self.assertEqual(snap["chain_start"], {k: began[k] for k in ("base", "programs", "untracked")})      # #774
+        self.assertEqual(snap["chain_start"], {k: began[k] for k in ("base", "head", "programs", "untracked")})      # #774
         self.assertTrue(all(n.startswith("__pycache__/") for n in snap["chain_gap"]["added"]))
         dry = json.loads(self.ccx("undo", first).stdout)
         self.assertEqual(dry["also_undone"], [second])

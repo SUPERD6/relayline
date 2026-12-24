@@ -28,7 +28,7 @@ from .paidreview import limits, not_payable, not_today, per_token
 from .printed import file_name
 from .receipt import _capped
 from .request import Request
-from .review_task import find_task, project_rules
+from .review_task import find_task, name_rules_edit, project_rules
 from .testrules import edited_before, edited_tests, files_before, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
@@ -1498,6 +1498,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
+    name_rules_edit(record["review"], cwd, snap)
     if unseen := reviewed.get("read_guard_unchecked"):
         from .agents.claude_start import not_checked
         record["review"]["notes"] = [f"[ccx] the reviewer: {not_checked(unseen)}", *(record["review"].get("notes") or [])]

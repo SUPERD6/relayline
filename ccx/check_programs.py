@@ -78,7 +78,8 @@ def _read(snap: dict) -> Start:
 def first_start(snap: dict | None) -> dict | None:
     """For the undo.json of a run that goes on from the one that began with `snap`: where that work began."""
     return snap and (snap.get("chain_start") or
-                     {k: snap[k] for k in ("base", "start_tree", "programs", "untracked") if k in snap})
+                     {**{k: snap[k] for k in ("base", "head", "start_tree", "programs", "untracked") if k in snap},
+                      **({"head": snap["rules_commit"]} if snap.get("rules_commit") else {})})
 
 
 def _real(folder: Path | str) -> str:

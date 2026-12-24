@@ -25,7 +25,7 @@ from .config import Paths, provider_env, provider_of
 from .metering import cost_words
 from .pipeline_lock import _Lock
 from .printed import file_name
-from .review_task import rules_of_run
+from .review_task import name_edit_of_run, rules_of_run
 from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
@@ -1204,6 +1204,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
             # verified (#917 §7)
             build["review"] = made["review"]
+            name_edit_of_run(p, build)
             _save_record(p, build)
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):

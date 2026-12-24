@@ -1626,8 +1626,11 @@ have written them. To keep the two apart, start the run with `--worktree`.
 The file is the switch: without one, nothing changes. When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
 characters (not to `[review] mode = "tests"`, where the reviewer writes tests instead). It can ask for more: breaking one
 of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to pass, skip or play down
-something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before the
-change, so an agent cannot relax the rules its own work is reviewed by; an edit of `REVIEW.md` counts from its commit on.
+something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before
+the work began, so an agent cannot relax the rules its own work is reviewed by, also not when its edit is committed and the
+work goes on from there (`ccx resume`, `--after`, `--carry-on`; of a conversation ccx did not run, only what is not committed
+yet can be told). A new task goes by the edit once it is committed. Where the file in the folder is not that one, whoever edited it, ccx says so
+in the review's `notes` and to the reviewer, who is told not to go by it.
 Where the file cannot be
 read, or is longer than that, the reviewer is told to say so. Checked with fake agent CLIs only.
 

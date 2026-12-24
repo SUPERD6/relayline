@@ -71,7 +71,7 @@ def check(a) -> None:
 def begin(p, a, held) -> dict | None:
     """Take the folder (`held` keeps it until the run has ended), find the conversation and make it the task (a.brief).
     Gives {"from", "session", "words": what was asked for besides, "before": what an earlier run of ccx's in it left
-    changed here, "tests": the test files changed there}; None without --carry-on."""
+    changed here, "tests": the test files changed there, "began": the commit it all began at}; None without --carry-on."""
     found = os.environ.pop(ENV, "")             # taken away: it is not for what this run starts
     if not getattr(a, "carry_on", None):
         return None
@@ -102,7 +102,15 @@ def begin(p, a, held) -> dict | None:
     a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words,
             "before": _before(p, session, cwd) if a.mode == "write" else None,
-            "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else []}
+            "tests": _tests(p, session, said.get("files") or [], cwd, st, said.get("cwd")) if a.mode == "write" else [],
+            "began": _began(p, session, cwd) if a.mode == "write" else None}
+
+
+def _began(p, session: str, cwd: Path) -> str | None:
+    """The commit before the first run of ccx's in this conversation that could write here."""
+    top = folderhold.tree(cwd)[0]
+    return next((str(snap["head"]) for r in _chain(p, session) if r.get("mode") == "write"
+                 for snap in (_snapshot(p, r),) if _same_tree(r.get("cwd"), snap, top) and (snap or {}).get("head")), None)
 
 
 def _before(p, session: str, cwd: Path) -> dict | None:
