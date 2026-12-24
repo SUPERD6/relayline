@@ -70,7 +70,7 @@ def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple)
     for rung in unusable:
         try:
             agent, model, _ = split_spec(rung)
-            if writer_vendor(agent, writers, cfg) is False and not_payable(cfg, agent, model, p):
+            if writer_vendor(agent, writers, cfg) is False and not_payable(cfg, agent, model, p if model else None):       # no model has no price: no money is short
                 return True
         except (TypeError, ValueError):
             continue

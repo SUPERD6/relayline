@@ -421,6 +421,10 @@ class TestOneCompanyWroteIt(Late):
                 latereview._plan(self.p, cfg, {**rec, "reviewer": name})
             self.assertEqual((no.exception.waiting, no.exception.by_hand), ([], ""), no.exception)
             self.assertIn("DEEPSEEK_API_KEY", str(no.exception))
+            with mock.patch.dict(os.environ, self.env, clear=True), self.assertRaises(latereview.NotNow) as no, \
+                    mock.patch.object(review, "named_reviewer", side_effect=ValueError("claude is not installed here")):
+                latereview._plan(self.p, cfg, {**rec, "reviewer": name})
+            self.assertIn("look at the change yourself", no.exception.by_hand)         # the key and the money are there
 
     def test_it_says_when_it_is_left_to_the_person(self):
         _, rec = self.one_vendor()
