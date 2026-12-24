@@ -22,6 +22,7 @@ from .mcp_jobs import Jobs, _moved
 from .metering import cost_unknown
 from .printed import one_line
 from .rungs import split_spec
+from .takeover_run import LEFT, hands
 from .transcript import COMMAND_SECRETS, redact
 from .usage import _ts
 from .workbench_history import is_side, parent
@@ -341,19 +342,30 @@ class Facts:
             return worker(_dict(live.get("current")).get("rung") or live.get("first_rung"))
         return worker(_dict(self.rec.get("review")).get("by")) or (worker(self.rec.get("reviewer")) if self.review == "not_yet" else None)
 
-    def moved(self) -> dict | None:
-        for rec in reversed(self.job.runs):
-            if move := _moved(rec):
-                tried = ledger.attempts_of(rec)
+    def moves(self) -> list[dict]:
+        """Every change to another AI, oldest first."""
+        def who(tried, name, last):
+            of = [a for a in tried if a.get("agent") == name]
+            return of and worker(of[-1 if last else 0].get("rung")) or {"agent": str(name)}
+        out = {}
+        for rec in self.job.runs:
+            tried, had, last = ledger.attempts_of(rec), hands(rec), _moved(rec)
+            ends = {str(x["agent"]): x["end"] for x in had}
+            steps = [(a["agent"], b["agent"]) for a, b in zip(had, had[1:], strict=False) if a["end"] in LEFT]
+            if last and last["to"] not in [new for _, new in steps]:              # the new one is at its first step
+                steps.append((last.get("from") or "?", last["to"]))
+            for old, new in steps:
+                at = when(next((a for a in tried if a.get("agent") == new), {}).get("started_at"))
+                key, end = (str(old), str(new)), ends.get(str(old))
+                if at or key not in out:                                          # a fix round names those before it once more
+                    out.pop(key, None)
+                    out[key] = kept({"from": who(tried, old, True), "to": who(tried, new, False), "at": at,
+                                     "named": True if rec.get("model_named") or rec.get("pinned") else None,
+                                     "why": self.say("left_" + end) if end in LEFT else line(last.get("why"), 200)})
+        return list(out.values())
 
-                def who(name, last):
-                    of = [a for a in tried if a.get("agent") == name]
-                    return of and worker(of[-1 if last else 0].get("rung")) or {"agent": str(name)}
-                new = next((a for a in tried if a.get("agent") == move["to"]), {})
-                return kept({"from": who(move.get("from") or "?", True), "to": who(move["to"], False), "at": when(new.get("started_at")),
-                             "named": True if rec.get("model_named") or rec.get("pinned") else None,
-                             "why": line(move.get("why"), 200)})
-        return None
+    def moved(self) -> dict | None:
+        return next(reversed(self.moves()), None)
 
     def spent(self) -> dict:
         usd, unknown, priced = 0.0, 0, False
@@ -417,7 +429,8 @@ class Facts:
             if self.waits or self.rec.get("mode") == "write" and not self.verdict and not self.taken_out:
                 if self.state not in ("interrupted", "stopped") and self.taken != "no":
                     out.append("accept")
-            out.append("go_on")
+            if not self.no_folder:
+                out.append("go_on")
             if self.can_undo and not self.undo:
                 out.append("undo")
             elif self.can_back:

@@ -324,6 +324,10 @@ def _last_runs(p) -> dict[str, dict]:
         for other in {str(x).split(":")[0] for x in r["rungs"]} & set(agents.NAMES) - {agent}:
             got = out.setdefault(other, _no_runs())
             got["failed"] = max(got["failed"], at)
+        for other, then in r["login_refused"].items() if isinstance(r.get("login_refused"), dict) else ():
+            if ledger.is_finite_num(then) and 0 < then <= now:
+                got = out.setdefault(other, _no_runs())
+                got["auth"] = max(got["auth"], then)
     for agent in sessions.readable():      # used without ccx: by the person, or as the lead
         try:
             said = sessions.last_answer(agent, now - LAST_RUN_DAYS * 86400)
@@ -352,7 +356,7 @@ def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
     elif (logged is not True or source != "official_cli") and ran["ok"] > since and now - ran["ok"] < LAST_RUN_DAYS * 86400:
         logged, source, at = True, "last_run", ran["ok"]
     if logged is None:
-        return {"state": "unknown", "source": None, "at": None}
+        return {"state": "unknown", **({"source": source, "at": round(at)} if source == "last_run" else {"source": None, "at": None})}
     return {"state": "yes" if logged else "no", "source": source, "at": round(at)}
 
 
@@ -575,7 +579,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if ran["unsure"] > since and now - ran["unsure"] < hold:               # neither used up nor what an older reading says
         return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
-        return end("unknown", "avail_why_login_unknown")
+        return end("unknown", "avail_why_login_refused", cmd=ad.login_hint()) if row["login"]["source"] and ad else end("unknown", "avail_why_login_unknown")
     if offered and models and not set(models) & {*offered["models"], *ran["models"]}:
         return end("unknown", "avail_why_not_offered")
     if pv is not None or (ad and ad.pay_per_token):

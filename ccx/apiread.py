@@ -16,12 +16,13 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, holds, ledger, projects, queue, review_tests, viewdata, waiting
+from . import agents, available, holds, jobcost, ledger, livecap, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
+from .runroot import capped_piece
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -281,6 +282,8 @@ class Reads:
     def _neutral(f: Facts | None, row: dict) -> dict:
         """The row without its sentences, which two callers may read in two languages; with what they are made from."""
         rest = {k: v for k, v in row.items() if k not in ("proof_why", "step")}
+        if "moved" in rest:
+            rest["moved"] = {k: v for k, v in rest["moved"].items() if k != "why"}
         return rest | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
 
     def _projects(self, good, rows) -> list[dict]:
@@ -307,6 +310,12 @@ class Reads:
         rows = next(iter((self.shared.agents or {}).get("rows", {}).values()), [])
         return any(r["agent"] == agent and r.get("used_up") for r in rows)
 
+    def refused(self) -> dict[str, tuple[int, str]]:
+        """The AIs whose login was refused lately, and nobody knows of a new one: {agent: (when, how to log in)}."""
+        rows = next(iter((self.shared.agents or {}).get("rows", {}).values()), [])
+        return {r["agent"]: (r["login"]["at"], agents.get(r["agent"]).login_hint()) for r in rows if r["agent"] in agents.NAMES
+                and (r["login"]["state"], r["login"]["source"]) == ("unknown", "last_run") and recent({"ts": r["login"]["at"]}, NEED_DAYS)}
+
     def _agents(self, good, lang) -> list[dict]:
         cfg = self.cfg()
         known, now, ended = self.shared.agents, time.monotonic(), len(self.booked)
@@ -326,7 +335,7 @@ class Reads:
                 for who, part in ((f.reviewer(), "reviews"),) if f.job.reviewer else ((f.by(), "does"),):
                     if who:
                         doing.setdefault(who["agent"], []).append({"job": f.job.id, "title": f.title(), "part": part})
-            if move := f.moved():
+            for move in f.moves():
                 moves[move["from"]["agent"]] = {"job": f.job.id, **move}
         now = time.time()
         out = []
@@ -351,7 +360,7 @@ class Reads:
             if not r.get("type") and not when(r.get("ts")):        # it may be of today
                 self.unread.add("spend")
                 unpriced += 1
-            if r.get("type") or (when(r.get("ts")) or 0) < day.timestamp():
+            if r.get("type") or ledger.day_of(r) < day.timestamp():
                 continue
             by, n = r.get("ae_by_agent"), r.get("ae_unknown") or 0
             if not isinstance(by, dict) or type(n) is not int or n < 0:         # a damaged line: something was spent
@@ -393,24 +402,27 @@ class Reads:
             out.append(kept({"id": nid, "kind": kind,
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
                              "options": [], "in_words": True if to and now and not more.get("options") else None, **more}))
+        refused = self.refused()
         for a in ais:
-            if a["installed"] and a["signed_in"] == "no":
-                need("sign_in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, yourself=a["why"])
+            if a["installed"] and (a["signed_in"] == "no" or a["agent"] in refused):
+                need("sign_in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, since=refused.get(a["agent"], (None,))[0],
+                     yourself=say("avail_why_login", self.p, lang=lang, cmd=refused[a["agent"]][1]) if a["agent"] in refused else a["why"])
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
             if f.running or f.verdict or f.undone or not recent(rec, NEED_DAYS):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
+            day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
             elif asked := f._asks():
                 goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
-                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=f"Type `ccx resume {rid}` and your answer after it, in quotes.")
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
-                need("cap", rid, "cap", **of, yourself=f"ccx resume {rid} --max-usd N")
+                need("cap", rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
             elif rec.get("kind") == "quota":
-                need("out_of_quota", rid, "quota", **of, yourself=f"ccx resume {rid}")
+                need("out_of_quota", rid, "quota", **of, yourself=self._to_type(f, lang, "go_on"))
         of_run = {rid: f.job.id for f in good.values() for rid in f.job.ids}
         for root, q in self.queues.items():
             for it in q["items"].values():
@@ -418,7 +430,7 @@ class Reads:
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
                          options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
-                         yourself=f'ccx q decide {held["id"]} --answer "..."')
+                         yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q decide {held["id"]} --answer "..."'))
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
         for x in asks:
@@ -430,6 +442,30 @@ class Reads:
         if lost:
             self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
+
+    def _to_type(self, f: Facts, lang, what: str) -> str:
+        """What the person types to go on with a job that stopped, as the "needs you" list of `ccx ui` has it, and what to fill in."""
+        if f.no_folder:
+            return say("api_no_folder", self.p, lang=lang)
+        rec, cmd, n = f.rec, f"ccx resume {f.rec['run_id']}", "N"
+        if what == "answer":
+            return say("api_do_answer", self.p, lang=lang, cmd=f'{cmd} "..."')
+        if what == "go_on":
+            return say("api_do_go_on", self.p, lang=lang, cmd=cmd)
+        cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
+        piece = capped_piece(rec) if cap else None
+        cmd = piece or cmd
+        there = say("api_do_there", self.p, lang=lang) if piece and " --cwd " not in piece else ""
+        if day := cap.get("day"):
+            name = isinstance(day, dict) and day.get("setting")
+            return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd") + there)
+        flag = "--budget" if rec.get("kind") == "over_budget" else livecap.flag(cap)
+        if piece and flag == "--max-tokens":                             # `ccx q run` has no such option
+            return clean(say("api_do_queue_tokens", self.p, lang=lang, cmd=cmd) + there)
+        with contextlib.suppress(TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
+            more = jobcost.raised(rec)
+            n = more[more.index(flag) + 1]
+        return clean(say("api_do_" + flag[2:].replace("-", "_"), self.p, lang=lang, cmd=f"{cmd} {flag} {n}", n=n) + there)
 
     def _to_do(self, x: dict, lang) -> str:
         """All that the person does about a row of `waiting.asks`, in the words of the page, with the line to type."""
