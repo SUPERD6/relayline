@@ -24,8 +24,6 @@ import json
 import os
 import random
 import re
-import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -33,6 +31,7 @@ import time
 from pathlib import Path
 
 from .config import Paths, load_config, worktree_location
+from .gitpaths import remove_tree as _rmtree
 from .settings import set_setting
 from .runners import git_exe
 from .viewdata import DEMO_MARK, is_demo, month_start
@@ -456,24 +455,3 @@ def remove(base: Path, owned: bool = False) -> bool:
         details = [line.replace("\\\\?\\UNC\\", "\\\\").replace("\\\\?\\", "") for line in details[:5]]
         print("ccx demo: these paths could not be deleted:\n" + "\n".join(details), file=sys.stderr)
     return removed
-
-
-def _rmtree(d: Path) -> list[str]:
-    """shutil.rmtree that also removes read-only files (git keeps its objects read-only on Windows) and paths past
-    260 characters (the fake session file is written through the Windows long-path prefix; the tree is removed
-    through it too). Return paths and errors that persist after clearing read-only flags."""
-    failures = []
-    if os.name == "nt" and not str(d).startswith("\\\\"):
-        from .workspace import canonical
-        d = Path("\\\\?\\" + str(canonical(d)))
-    def again(fn, path, _exc):
-        try:
-            os.chmod(path, stat.S_IWRITE)
-            fn(path)
-        except OSError as error:
-            failures.append(f"{path}: {error}")
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(d, onexc=again)
-    else:
-        shutil.rmtree(d, onerror=again)
-    return failures

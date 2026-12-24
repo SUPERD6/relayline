@@ -96,10 +96,14 @@ def test_when_ccx_itself_does_not_end_the_tool_is_stopped_too(tool, monkeypatch)
 @pytest.mark.parametrize("known, then, stays", [
     ("args", "crash", True), ("readonly", "crash", True), ("readonly", "dumb", True), ("readonly", "newformat", True),
     ("args", "dumb", False), ("args", "newformat", False), ("readonly", "fine", False)])
-def test_a_look_that_could_not_tell_takes_nothing_back(tool, known, then, stays):
+@pytest.mark.parametrize("version, said", [("2.9.0 (Claude Code, fake)", "2.9.0"), ("", "2.9.0"), ("2.9.0 (Claude Code, fake)", "")])
+def test_a_look_that_could_not_tell_takes_nothing_back(tool, monkeypatch, known, then, stays, version, said):
+    """Nor when the version could not be read, now or then."""
     p, cfg = switched()
-    broken(p, known, version="2.9.0 (Claude Code, fake)", found=5, looked=0)
+    broken(p, known, version=version, found=5, looked=0)
     tool(then)
+    if not said:
+        monkeypatch.setattr(selfcheck, "_version", lambda agent: "")
     row = selfcheck.look(p, cfg)["claude"]
     assert (agents.broken(p, cfg, "claude") == known) is stays, row
     assert row["looked"] > time.time() - 100
@@ -129,10 +133,31 @@ def test_two_installations_each_keep_what_was_found(tool, monkeypatch, tmp_path)
     assert agents.broken(p, cfg, "claude") == "args" and "claude" not in selfcheck.look(p, cfg)
 
 
+@pytest.mark.parametrize("first", ["args", "output", "reads"])
+def test_a_file_written_in_the_second_look_counts_at_once_too(monkeypatch, first):
+    looks = [selfcheck._row("broken", first), selfcheck._row("broken", "readonly")]
+    monkeypatch.setattr(selfcheck, "_check", lambda *a: looks.pop(0))
+    monkeypatch.setattr(agents, "find_bin", lambda a: "claude")
+    monkeypatch.setattr(type(agents.stand_in("claude")), "cannot", lambda self: "")
+    assert selfcheck.check(None, {}, "claude")["what"] == "readonly"
+
+
+def test_a_read_only_limit_nobody_saw_is_looked_at_again(tool, monkeypatch):
+    p, cfg = switched()
+    broken(p, result="ok", version="2.9.0 (Claude Code, fake)", looked=0, readonly=False)
+    assert selfcheck.look(p, cfg)["claude"]["readonly"] is True and len(starts(tool)) == 2
+    monkeypatch.setattr(agents.stand_in("claude"), "runs_commands", lambda: False)     # there it cannot be seen
+    broken(p, result="ok", version="2.9.0 (Claude Code, fake)", looked=0, readonly=False)
+    selfcheck.look(p, cfg)
+    assert len(starts(tool)) == 2
+
+
 def test_what_a_killed_check_left_is_removed(tool):
     p, cfg = switched()
     left = p.state / "cli-check" / "abc" / "project"
     left.mkdir(parents=True)
+    (left / "object").write_text("x", encoding="utf-8")
+    (left / "object").chmod(0o444)                                         # as git leaves its objects
     broken(p, result="ok")
     selfcheck.look(p, cfg)                                                 # nothing is due
     assert not left.exists()
@@ -284,7 +309,7 @@ def test_the_background_check_starts_only_when_something_changed(tool, monkeypat
 
 def test_a_day_later_only_the_version_is_asked_unless_it_had_failed(tool):
     p, cfg = switched()
-    broken(p, result="ok", version="2.9.0 (Claude Code, fake)", looked=0)
+    broken(p, result="ok", version="2.9.0 (Claude Code, fake)", looked=0, readonly=True)
     assert selfcheck.look(p, cfg)["claude"]["looked"] > 0 and not starts(tool)
     assert "claude" not in selfcheck.look(p, cfg)                          # not due any more
     broken(p, result="ok", version="2.8.0 (Claude Code, fake)", looked=0)  # the same file starts another version

@@ -179,7 +179,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.small_self_overhead_usd` (0.035), `routing.small_self_quota` (0.9) | `cost` threshold and the quota share from which small tasks are delegated again | Experimental (0.035 is the pg1 ledger median) |
 | `routing.small_self_run` (`false`) | refuse small-task `ccx run` for leads; `--force` bypasses | Experimental |
 | `routing.strict_escalate` (`false`) | unchecked writes or strict interfaces skip the cheapest rung | Experimental |
-| `routing.self_check` (`true`) | after Claude Code or Codex was updated, check offline that ccx still works with it; one that fails gets no new work until it passes ([details](features.md#self-check-after-an-update)) | Experimental (fakes; the real tools by hand on Linux) |
+| `routing.self_check` (`true`) | after Claude Code or Codex was updated, check offline that ccx still works with it; one that fails gets no new work until it passes ([details](features.md#self-check-after-an-update-experimental)) | Experimental (fakes; the real tools without a login on Linux, GitHub's Windows and, Codex only, macOS) |
 | `routing.find_models` (`false`) | once a day at session start, ask the tools' own programs for new models; said once, never used by itself | Experimental (fakes only) |
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0: off), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |

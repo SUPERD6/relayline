@@ -675,7 +675,8 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
     without = _without_a_model(cfg, failed["agent"], exclude) if why is not None else []
-    unsafe = {ag: line for ag in ranked["candidates"] if (line := unsafe_to_read(p, cfg, ag))} if req.mode == "read" else {}
+    unsafe = {ag: line for ag in dict.fromkeys([*(ranked.get("candidates") or []), *candidates])
+              if (line := unsafe_to_read(p, cfg, ag))} if req.mode == "read" else {}
     if why is not None:
         why.update(unsafe)
     if without:                          # only to say which tier to give them a model in
@@ -1045,7 +1046,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple
             reviewers = ranked["eligible"]
             ranked["eligible"] = []
             ready_why = "; ".join([*(ranked.get("unready") or {}).values(), *(
-                f"reviewer vendor {ag}: no login evidence → same-vendor other model" for ag in reviewers)])
+                f"reviewer vendor {ag}: {'self-check failed' if ranked['readiness'][ag]['state'] == 'broken' else 'no login evidence'}"
+                " → same-vendor other model" for ag in reviewers)])
         if ranked["eligible"]:
             selected["to"] = ranked["eligible"][0]
         else:
