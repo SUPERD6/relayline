@@ -68,13 +68,14 @@ def _with_index(store: Path, its: dict[str, str]) -> None:
         raise NoCopyLeft(f"nothing was changed: the folder {its['GIT_WORK_TREE']} is not there any more (文件夹不在了，没有撤)")
     if (store / "index").is_file():
         return
+    git = git_exe(its["GIT_WORK_TREE"])          # before the try: a folder that waits for a person is no unreadable copy
     part = store / f"index-{os.getpid()}-{os.urandom(4).hex()}"
     try:
         with reading(its):
             env = {**env_of(os.environ), "GIT_INDEX_FILE": str(part)}
         for args in (["read-tree", "HEAD"], ["update-index", "-q", "--refresh"]):       # the second: read each file once
-            r = subprocess.run([git_exe(its["GIT_WORK_TREE"]), *args], cwd=its["GIT_WORK_TREE"], env=env,
-                               capture_output=True, stdin=subprocess.DEVNULL)
+            r = subprocess.run([git, *args], cwd=its["GIT_WORK_TREE"], env=env, capture_output=True,
+                               stdin=subprocess.DEVNULL)
             if args[0] == "read-tree" and r.returncode:
                 raise OSError(" ".join(r.stderr.decode("utf-8", "replace").split())[-200:] or "git read-tree failed")
         os.replace(part, store / "index")

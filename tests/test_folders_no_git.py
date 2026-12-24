@@ -12,7 +12,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import cli, diskroom, folders, grant_actions, keptgit, snapshots as sn, ui, workspace as ws  # noqa: E402
+from ccx import cli, diskroom, folders, grant_actions, holds, keptgit, snapshots as sn, ui, workspace as ws  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import FAKES, Env  # noqa: E402
 
@@ -535,6 +535,14 @@ def test_the_folder_is_gone(home, tmp_path):
     with pytest.raises(ValueError, match="not there any more"):
         ws.undo(Paths(home.hub), rec["run_id"], apply=True)
     home.work.mkdir()
+
+
+def test_an_undo_of_a_folder_that_waits_for_a_person_says_that(home):
+    rec, _ = home.run_it(EDITS)
+    held = holds.Held("held: look at its git settings")
+    with mock.patch.object(keptgit, "git_exe", side_effect=held), pytest.raises(holds.Held):
+        ws.undo(Paths(home.hub), rec["run_id"], apply=True)
+    assert not list(home.store()[0].glob("index*"))
 
 
 def test_what_to_do_about_it_is_not_cut_off_in_a_batch():
