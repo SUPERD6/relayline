@@ -253,9 +253,12 @@ class TestOtherVendorTargets(Base):
     def test_capacity_switch_target_outside_the_list_stops(self):
         env = {"CCX_CODEX_BIN": str(FAKES / "fake_capacity.py"), "FAKE_CAPACITY_MODELS": SOL}
         self.allow(f"codex:{SOL}", "claude:opus")
-        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", *QUIET, "x",
-                     env=env, code=2)
-        self.assertEqual(self.models("claude"), [])
+        ask = ("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", *QUIET, "x")
+        out = self.j(*ask, env=env)                                         # as after a quota stop: the listed one of a higher tier
+        self.assertEqual((out["agent"], self.models("claude")), ("claude", ["opus"]))
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "false").returncode, 0)
+        out = self.j(*ask, env=env, code=2)
+        self.assertEqual(self.models("claude"), ["opus"])                   # not started again
         self.assertEqual(out["kind"], "capacity")
         self.assertEqual(out["capacity_recovery"][-1]["action"], "stop")
 

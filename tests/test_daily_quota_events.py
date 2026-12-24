@@ -66,6 +66,15 @@ class TestQuotaEvents(test_daily.TestDaily):
         self.assertEqual((e["verdict"], e["role"], e["from"], e["to"]), ("success", "sub_agent", "codex", "claude"))
         self.assertIn("quota_fallback", e["judged_by"]["machine"])
 
+    def test_more_than_one_move_names_who_ran_out_first_and_who_did_it(self):
+        for second in ("quota", "error"):
+            self.put(run("a", day=DAY, hh=10, secs=60, to="antigravity"), runs={"a": {
+                "quota_stop": {"agent": "codex" if second == "quota" else "claude"}, "quota_fallback": {"from": "claude", "to": "codex"},
+                "attempts": [{"agent": "claude", "kind": "quota"}, {"agent": "codex", "kind": second}, {"agent": "antigravity", "kind": "ok"}]}})
+            e = self.ev(self.q(), "a")
+            self.assertEqual((e["verdict"], e["from"], e["to"], e["vendors"]),
+                             ("success", "claude", "antigravity", ["claude", "codex", "antigravity"]))
+
     def test_fallback_run_that_did_not_finish_is_failure_and_running_is_unknown(self):
         self.put(run("a", day=DAY, hh=10, ok=False, status="failed"), run("b", day=DAY, hh=11, status="running", ok=False),
                  runs={"a": {"quota_fallback": {"from": "codex", "to": "claude"}},

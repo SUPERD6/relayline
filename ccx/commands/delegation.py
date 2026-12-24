@@ -16,10 +16,11 @@ from pathlib import Path
 
 from .. import allowlist, diskroom, grants, holds, jobcost, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, provider_of
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
-from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
+from ..delegate import (ModelNotAllowed, NotInstalled, NotReadOnly, Request, check_listed, require_installed,
+                        require_space, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -31,7 +32,7 @@ from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _
     apply_mode, auto_agents, auto_pool, cash_ready, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     resolve, tier_policy)
-from ..plan import routing_mode
+from ..plan import DayUsedUp, routing_mode
 from ..subagents import parse_spec as subagents_spec
 
 
@@ -406,23 +407,34 @@ def cmd_run(a) -> int:
     return _with_grant(a, _cmd_run)
 
 
-def max_usd(a, cfg: dict) -> float | None:
-    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None). A negative or an infinite one is an error."""
-    v = a.max_usd if getattr(a, "max_usd", None) is not None else (cfg.get("run") or {}).get("max_usd")
+def _self_check(p, cfg: dict, a) -> None:
+    """routing.self_check: start one when a tool changed, and say so when the one named is known to be broken."""
+    from .. import agents
+    if not agents.self_check_on(cfg):
+        return
+    from .. import selfcheck
     try:
-        v = float(v) if v is not None else None
-    except (TypeError, ValueError):
-        v = None
-    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
-        raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
-    return v if v else None
+        if not dry_run_flag(a):
+            selfcheck.check_later(p, cfg)
+    except OSError as e:                         # a full disk: the run itself says it
+        print(f"ccx: note: the AI tools were not checked ({e})", file=sys.stderr, flush=True)
+    pv = provider_of(cfg, a.provider or a.to)
+    cli = pv.get("agent", "claude") if pv else a.to
+    if cli in agents.NAMES and (what := agents.broken(p, cfg, cli)):
+        then = "it gets no read-only work" if what == "readonly" else "it still gets the work, you named it"
+        print(f"ccx: warning: {agents.broken_line(cli, what)}; {then}", file=sys.stderr, flush=True)
+
+
+def max_usd(a, cfg: dict) -> float | None:
+    """P0-15: --max-usd, else [run] max_usd; 0 = no limit (None)."""
+    return jobcost.usd(a.max_usd) if getattr(a, "max_usd", None) is not None else jobcost.from_settings(cfg)
 
 
 def caps(a, cfg: dict) -> dict:
     """Both for a Request, and which of them this command names."""
     named = tuple(k for k in jobcost.CAPS if getattr(a, k, None) is not None)
     return {"max_usd": max_usd(a, cfg), "max_tokens": max_tokens(a, cfg),
-            "caps_given": named, "caps_named": named}
+            "caps_given": named, "caps_named": named, "usual_cap": getattr(a, "usual_cap", False)}
 
 
 def max_tokens(a, cfg: dict) -> int | None:
@@ -763,6 +775,7 @@ def _run_task(a, admission, held) -> int:
     if not role and getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
         return 0                                 # --mode read (a review, a second opinion) edits nothing: it runs
     max_usd(a, cfg), max_tokens(a, cfg)          # a bad cap fails here, before --bg detaches anything
+    _self_check(p, cfg, a)
     proj = None
     if a.project:                                # into a project from the catalog (ccx/commands/projects.py)
         from .projects import for_run
@@ -939,6 +952,7 @@ def _run_task(a, admission, held) -> int:
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
         if not dry_run:
             require_installed(cfg, kw.get("provider") or kw["to"])       # #1658: also before a yes is used up
+            require_space(cfg, p, Path(a.cwd or os.getcwd()))
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     approved = bool(admission or a.approved or person_proposal)
@@ -1181,6 +1195,12 @@ def cmd_send(a) -> int:
     return 0 if r.returncode == 0 else 2
 
 
+def _fit_to_answer(p, cfg: dict) -> list[str] | None:
+    """Whom --to auto may ask, without the ones the self-check found broken; None: nobody is left, so ask as before."""
+    from .. import agents
+    return [ag for ag in auto_pool(cfg)[0] if not agents.broken(p, cfg, ag) and not agents.unsafe_to_read(p, cfg, ag)] or None
+
+
 def cmd_ask(a) -> int:
     """Quick second opinion from another model: read-only, low effort, no escalation, not learned from."""
     p = paths()
@@ -1191,7 +1211,7 @@ def cmd_ask(a) -> int:
     # #1324: --model pins the model as `ccx run --model` does (--to auto: whose model it is); the allow-list is checked
     # where the run starts (first_plan), so a model outside security.allowed_models is refused before anything starts
     to = _agent_of_model(pinned, cfg) if pinned and a.to == "auto" else None
-    to = to or _target(a.to, caller)
+    to = to or _target(a.to, caller, _fit_to_answer(p, cfg) if a.to == "auto" else None)
     if pinned:
         model = pinned
         effort = a.effort or default_effort(cfg, to, "low")
@@ -1224,9 +1244,9 @@ def cmd_ask(a) -> int:
     rec = run(req, p)
     c = compact(rec)
     always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
-    _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "changed_meanwhile",
+    _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "takeover", "needs_login", "changed_meanwhile",
                                    "git_config_changed", "git_held", "git_config_not_compared", "needs_lead",
-                                   "disk_full", "not_saved")
+                                   "disk_full", "offline", "not_saved")
              if k in c or k in always},
           **({"note": note} if note else {}), **{k: c[k] for k in ("read_guard_unchecked",) if k in c}})
     human_tail(c.get("for_the_person", "").splitlines())
@@ -1303,7 +1323,10 @@ def _same_job(p, last: dict) -> dict:
     except (OSError, ValueError):
         return {"mode": last.get("mode") or "write"}
     there = rec.get("cwd") and Path(rec["cwd"]).is_dir()
-    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {})}
+    # the same step goes on: the MCP tools it was given, or asked for, come with it (a hand-over leg does not inherit
+    # them by itself, ccx/delegate.py)
+    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {}),
+            **({"mcp": rec["mcp_asked"]} if rec.get("mcp_asked") else {})}
 
 
 def _run_step(req, p, before: dict) -> dict:
@@ -1811,7 +1834,7 @@ def cmd_batch(a) -> int:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
-            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "not_installed"})
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": e.refused})
             continue
         if r.reviewer:
             from ..review import check_reviewer
@@ -1838,8 +1861,13 @@ def cmd_batch(a) -> int:
     if why:
         _out({"error": why})
         return 2
+    no_net: list[str] = []                       # a run that met a computer without a network: nothing more is started
+
+    def not_started(r) -> dict:
+        return {"label": r.label, "ok": False, "skipped": f"no network on this computer in run {no_net[0]}: nothing new "
+                "was started; run these pieces again once it is back"}
     if use_merge:
-        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads)
+        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, not_started)
     if n:
         # warm lanes (ccx/lanes.py): same project + agent + mode share at most n sessions, piece after piece
         lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode))
@@ -1866,7 +1894,7 @@ def cmd_batch(a) -> int:
                 bad.append(True)
                 return {"label": r.label, "ok": False, "error": _why(e), **own}, None
             bad.append(not exit_ok(rec))
-            if rec.get("kind") == "env":
+            if rec.get("kind") == "env" or rec.get("offline"):
                 env_hit.append(rec["run_id"])
             return {**compact(rec, cfg), **own}, rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
@@ -1874,10 +1902,15 @@ def cmd_batch(a) -> int:
         return 0 if not any(bad) and not absent else 2
 
     def one(r) -> dict:
+        if no_net:
+            return not_started(r)
         try:
-            return run(r, p)
-        except (holds.Held, diskroom.DiskFull) as e:      # #1656: an earlier piece's doing, or no space (#1876); the
-            # others' receipts are still given
+            rec = run(r, p)
+            if rec.get("offline"):
+                no_net.append(rec["run_id"])
+            return rec
+        except (holds.Held, diskroom.DiskFull, DayUsedUp) as e:      # #1656: an earlier piece's doing, no space (#1876),
+            # no money left today: the others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
@@ -1895,7 +1928,7 @@ def cmd_batch(a) -> int:
 
 def _absent(skipped: list[dict]) -> bool:
     """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
-    return any(s.get("refused") == "not_installed" for s in skipped)
+    return any(s.get("refused") in (NotInstalled.refused, NotReadOnly.refused) for s in skipped)
 
 
 def _why(e: Exception) -> str:
@@ -1903,20 +1936,31 @@ def _why(e: Exception) -> str:
     return str(e) if isinstance(e, holds.Held) else f"{type(e).__name__}: {e}"[:300]
 
 
-def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:
+def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,
+                  no_net: list[str], not_started) -> int:
     """`ccx batch --merge` (ccx/merge.py): pieces that fit run as one; the rest as before. `results` keeps one entry
     per piece, in plan order; `merged` lists the merged runs."""
     groups = merge.groups(list(zip(reqs, tasks)), cfg)
 
+    def ran(r) -> dict:
+        rec = run(r, p)
+        if rec.get("offline"):
+            no_net.append(rec["run_id"])
+        return rec
+
     def job(idx: list[int]) -> list[tuple[int, dict, bool]]:
+        if no_net:
+            return [(i, not_started(reqs[i]), False) for i in idx]
         try:
             if len(idx) == 1:
-                rec = run(reqs[idx[0]], p)
+                rec = ran(reqs[idx[0]])
                 return [(idx[0], compact(rec, cfg), exit_ok(rec))]
             rs, ts = [reqs[i] for i in idx], [tasks[i] for i in idx]
-            rec = run(merge.merged_request(rs, ts), p)
+            rec = ran(merge.merged_request(rs, ts))
             got = merge.finish(rec, rs, ts, p, cfg)
             jobs_merged.append(got["merged"])
+            if got["offline"]:
+                no_net.append(got["offline"])
             return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
         except Exception as e:  # noqa: BLE001 — one group's error must not hide the others' results
             why = _why(e)
@@ -2458,7 +2502,7 @@ def register(sub) -> None:
     adv.add_argument("--force", action="store_true", help="delegate even when routing says do it yourself/split, or routing.mode is off")
     adv.add_argument("--no-ab", action="store_true", help="never pick this task as an A/B self-run sample")
     adv.add_argument("--proposal", help="the `ccx propose` id the person said yes to (H12)")
-    adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
+    adv.add_argument("--mcp", action="store_true", help="also load MCP tools (bigger start-up): a Claude sub-agent gets its MCP schemas, a Codex one keeps the MCP servers of ~/.codex/config.toml. Add it when the work needs a tool only an MCP server gives (looking up papers, reverse engineering a program, driving a browser or the desktop), not because the code mentions one")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
     adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going, or "
@@ -2490,6 +2534,7 @@ def register(sub) -> None:
     adv.add_argument("--budget", type=float, metavar="USD", help="experimental: spending cap for its own sub-agents on "
                    "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
                    "ccx resume --budget")
+    adv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)     # from an MCP connection (Request.usual_cap)
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole job (rungs, review, fix "
                      "round, and whatever goes on with it: `ccx resume`, --after, --carry-on) once it has spent USD, API-equivalent; a running attempt is stopped after the "
                      "request that reaches it (its changes stay), except with a CLI that reports its usage only at the "
@@ -2621,6 +2666,7 @@ def register(sub) -> None:
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "
                       "an over_budget stop)")
+    radv.add_argument("--usual-cap", action="store_true", help=argparse.SUPPRESS)
     radv.add_argument("--max-usd", type=float, metavar="USD", help="cap on the whole job, what it spent so far "
                       "included, as for ccx run (default: the cap it was started with, else [run] max_usd; 0 = no limit). "
                       "A cap already used up starts nothing. With a pipeline id: the same for the whole pipeline")

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import ledger
-from .config import daily_cap, provider_env, provider_of
+from . import daymoney
+from .config import provider_env, provider_of
 from .receipt import _spent
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     subscription."""
     from .plan import _within_budget
     try:
-        if per_token(cfg, agent) and daily_cap(cfg, agent) is None:
+        if per_token(cfg, agent) and not daymoney.limits(cfg, agent):
             return (f"{agent}: billed per token and no daily_usd is set, so nothing would limit what its reviews cost; "
                     f"set daily_usd for it in your tiers.toml")
         if provider_of(cfg, agent):
@@ -42,11 +42,9 @@ def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: di
     review used while it works (ccx/recover.py so_far), so that it can be stopped at the cap."""
     if why := not_payable(cfg, agent, model, p):
         return {}, why
-    cap = daily_cap(cfg, agent)
-    if cap is None:
+    if not daymoney.limits(cfg, agent):
         return {}, ""
-    here = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record) if a.get("agent") == agent)     # not in the ledger yet
-    left = [(cap - ledger.spent_today(p, agent) - here, f"{agent}: today's budget is used up (daily_usd = {cap:g})")]
+    left = [daymoney.left(p, cfg, agent, record)]
     if req.max_usd is not None:
         left.append((req.max_usd - req.chain_usd - _spent(record) - usd,
                      f"{agent}: nothing is left of --max-usd {req.max_usd:g} for a review billed per token"))

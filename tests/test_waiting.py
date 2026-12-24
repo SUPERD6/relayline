@@ -235,6 +235,15 @@ def test_odd_names_and_values_stop_no_page_and_hide_nothing(repo, state):
     assert waitcount.recount(paths())[0] == 3
 
 
+def test_a_name_no_folder_can_have_is_not_listed(repo, state, monkeypatch):
+    put_off(state, repo)
+    f = next((paths().state / putoff.FOLDER).glob("*.json"))
+    f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "project": "nul\0name"}), encoding="utf-8")
+    real = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, *a, **k: self if "\0" in str(self) else real(self, *a, **k))
+    assert waiting.asks(paths()) == ([], 1)                      # Python 3.13 on Windows takes the name as it is
+
+
 def test_a_folder_that_points_at_itself_hides_nothing(repo, state, monkeypatch):
     from test_ui import put_run
     hold(repo / "loop", "codex")

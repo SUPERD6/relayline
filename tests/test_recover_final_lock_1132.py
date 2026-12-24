@@ -315,7 +315,7 @@ class TestOtherProcesses(FinalLockEnv):
 
     def test_errors_outside_the_row_write_still_reach_the_caller(self):
         # the catch-all is only around append_once; a bug in judging whether to write is not swallowed
-        for state, name in (("running", "_gone"), ("finished", "_row_owed")):
+        for state, name in (("running", "gone"), ("finished", "_row_owed")):
             rid, d = self.run_dir(state, self.dead_pid())
             with mock.patch.object(recover, name, side_effect=RuntimeError("bug")):
                 with self.assertRaises(RuntimeError, msg=name):

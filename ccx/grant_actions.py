@@ -189,6 +189,8 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
         if "budget_usd" in target:
             parts.append(f"limit ${target['budget_usd']}, spent ${target['spent_usd']}"
                          + (f" + unknown ({spent_unknown} piece(s))" if spent_unknown else ""))
+        if args.get("max_usd") is not None:
+            parts.append(f"--max-usd {args['max_usd']} each")
     elif cmd in ("run", "resume"):
         parts.append(f"{target.get('mode')} / {target.get('to') or args.get('to') or 'auto'}")
         if args.get("max_usd") is not None:

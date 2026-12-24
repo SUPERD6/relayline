@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from test_ccx import Env  # noqa: E402
+from test_ccx import FAKES, Env  # noqa: E402
 
 from ccx import cli, delegate, diskroom, ledger, metering, recover  # noqa: E402
 from ccx.config import paths  # noqa: E402
@@ -159,7 +159,7 @@ class TestFullDisk(Env):
         with mock.patch.object(diskroom, "os", full):
             rc, out = self.go()
         self.assertEqual((rc, self.calls()), (3, []))
-        self.assertIn("not started, no sub-agent ran", out["error"])
+        self.assertIn("not started, this run sent nothing", out["error"])
 
     def test_even_the_room_is_gone(self):
         """The answer is printed and said to be all there is; a later look closes the run and names the full disk."""
@@ -320,6 +320,20 @@ class TestFullDisk(Env):
         rec = ledger.load_run(paths(), out["run_id"])
         self.assertEqual((rec["to"], rec["takeover"]["to"]), ("claude", None), rec["takeover"])
         self.assertIn("space", rec["takeover"]["not_switched"])
+        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\ncrash_fallback = true\n" + "".join(
+            f'[tiers.{t}]\nantigravity = {{ model = "m-high", effort = "default" }}\n' for t in ("T1", "T2", "T3", "T4")), encoding="utf-8")
+        os.environ.update(FAKE_STATUS_CODEX="vanish", CCX_ANTIGRAVITY_BIN=str(FAKES / "fake_antigravity.py"))
+
+        def third(*a, **k):
+            if a[-1] == "antigravity":
+                raise OSError(errno.ENOSPC, "full")
+            return real(*a, **k)
+        with mock.patch.object(delegate, "_Heartbeat", third):
+            out = self.go()[1]
+        rec = ledger.load_run(paths(), out["run_id"])
+        self.assertEqual(list(dict.fromkeys(a["agent"] for a in rec["attempts"])), ["claude", "codex"], rec["attempts"])
+        self.assertEqual((rec["to"], rec["takeover"]["from"], rec["takeover"]["to"]), ("codex", "claude", "codex"))    # this one did happen
+        self.assertEqual((rec["takeover"]["then"]["from"], rec["takeover"]["then"]["to"]), ("codex", None))
 
     def test_the_fix_round_s_receipt_is_given(self):
         os.environ.update(FAKE_REVIEW="issues,pass", FAKE_WRITE="b.py=y = 1\n")
@@ -372,7 +386,7 @@ class TestFullDisk(Env):
         with mock.patch.object(diskroom.Room, "take", take):
             rc, out = self.ccx_here("batch", str(plan), "--from", "user", "--force")
         self.assertEqual((rc, sorted(r["ok"] for r in out["results"])), (2, [False, True]), out)
-        self.assertIn("no sub-agent ran", next(r["skipped"] for r in out["results"] if not r["ok"]))
+        self.assertIn("this run sent nothing", next(r["skipped"] for r in out["results"] if not r["ok"]))
 
     def test_the_end_of_a_long_text_is_kept(self):
         real, seen = Path.write_text, []

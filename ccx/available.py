@@ -280,15 +280,7 @@ def version_number(text: str) -> str | None:
     return m.group(0) if m else None
 
 
-def _binary(agent: str) -> list:
-    """The installed program as found now: another path, time or size means the saved version may be wrong."""
-    from .agents import find_bin
-    found = str(find_bin(agent))
-    try:
-        st = Path(found).stat()
-        return [found, st.st_mtime, st.st_size]
-    except OSError:
-        return [found]
+_binary = agents.program
 
 
 def _run(argv):
@@ -495,6 +487,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if saved:
         row["installed"].update(version=saved["version"], at=round(saved["at"]))
     row["login"] = _login(state, ran, now, _max_age(cfg))
+    if state.get("broken"):
+        return end("no", "avail_why_broken_" + state["broken"], agent=cli)
     models = row["models"]["list"] = _models(cfg, agent)
     # it can still be named: then it runs on the account's own model, and which that is nobody knows beforehand
     by_name = agent in agents.NAMES and not agents.has_any_model(agent, cfg) and agents.own_model(agent)
