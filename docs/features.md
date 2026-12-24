@@ -1862,7 +1862,7 @@ other agent with its own reason. The rules:
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
   out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
-  where it is. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
+  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.

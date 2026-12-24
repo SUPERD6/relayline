@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, load_config, loads_deep_safe
-from ..cliparts import Invocation, Outcome, _json_from_text, classify, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, usage_dict
 
 CLIENT = Path(__file__).with_name("acp_client.py")
 ACCOUNT_MODEL = "default"            # the "model" of a run that leaves the choice to the account (agents.account_model)
@@ -135,11 +135,13 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
     out.kind = "error"
     if error:
         out.error, out.kind, out.retry_after = error, end.get("kind") or "error", end.get("resets_at")
+        out.login_refused = out.kind == "auth"          # the protocol's own code for it
         if out.kind == "rpc":
             out.kind = classify(error)
         elif out.kind == "gone":
             said = stderr.strip()[-600:]
             out.kind = "auth" if "authentication required" in said.lower() else classify(said)
+            out.login_refused = not out.session_id and any(map(login_refused, said.splitlines()))
             out.error += f": {said}" if said else ""
             if not out.session_id:
                 out.error += " (is this version too old for ACP? Without the agent in [acp] agents, ccx uses its own flags)"

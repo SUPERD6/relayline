@@ -3,7 +3,6 @@ and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something 
 another tool's own stopped conversation."""
 from __future__ import annotations
 
-import re
 import time
 from pathlib import Path
 
@@ -42,29 +41,17 @@ def stopped_midway(oc) -> bool:
             and oc.exit_code not in (None, 0))
 
 
-# How the message of a CLI whose login its service refused begins (Claude Code, Codex, agy; their texts as ccx's fakes and
-# tests have them). A log line that only mentions a login does not begin so.
-_LOGIN_REFUSED = re.compile(
-    r"^\s*(?:error:\s*)?(?:failed to authenticate\b|not logged in\b|authentication required\b|invalid api key\b|"
-    r"(?:your )?(?:oauth |access )?token (?:has |is )?expired\b|(?:api error:\s*|unexpected status\s*|"
-    r"exceeded retry limit, last status:\s*)?401\b)", re.I | re.M)
-
-
-def login_refused(oc) -> bool:
-    """Did this agent stop because it is logged out, for sure? `kind` "auth" alone is a word like `login` anywhere in what it
-    printed. Not one that was killed, nor one that ended normally with an answer ccx could not read."""
-    code, err = oc.exit_code, (oc.error or "").strip()
-    return (not oc.ok and oc.kind == "auth" and not oc.result and (code is None or 0 <= code < 128)
-            and not (code == 0 and (oc.raw_text or "").strip() and not err.startswith(oc.raw_text.strip()[:200]))
-            and bool(_LOGIN_REFUSED.search(err)))
-
-
 def way_on(cfg: dict, agent: str, oc, ephemeral: bool = False) -> str | None:
     """Who is asked to go on after `agent` ended without a result: "crash" = whom defaults.crash_fallback names (it stopped
-    midway), "quota" or "" = as after a quota stop (its service refused the login: it did no more either). None: nobody."""
+    midway), "quota" or "" = as after a quota stop (its CLI said that the login was refused). None: nobody."""
     if stopped_midway(oc):
         return "crash" if enabled(cfg, agent) and not ephemeral else None
-    return ("quota" if enabled(cfg) else "") if oc and login_refused(oc) else None
+    return ("quota" if enabled(cfg) else "") if oc and refused_login(oc) else None
+
+
+def refused_login(oc) -> bool:
+    """Is it logged out for sure? `kind` "auth" alone may be a word such as `login` in what it printed."""
+    return bool(oc.login_refused) and oc.kind == "auth" and not oc.ok and not oc.result
 
 
 def logins(record: dict) -> list[str]:
@@ -72,7 +59,7 @@ def logins(record: dict) -> list[str]:
     from .agents import NAMES, get
     return [f"{ag} looks logged out: " + (f"log in once with {get(ag).login_hint()}" if ag in NAMES else
                                           f"its key was refused, check the one that [providers.{ag}] names")
-            for ag in dict.fromkeys(x["agent"] for x in hands(record) if x["end"] == "auth")]
+            for ag in dict.fromkeys(x["agent"] for x in hands(record) if x["end"] == "login")]
 
 
 def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) -> list[str]:
@@ -173,19 +160,20 @@ def without_prompt(move: dict) -> dict:
     return {k: without_prompt(v) if k == "before" and isinstance(v, dict) else v for k, v in move.items() if k != "prompt"}
 
 
-LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway", "auth": "logged out"}
+LEFT = {"quota": "out of quota", "capacity": "its model at capacity", "error": "stopped midway", "login": "logged out"}
 
 
 def hands(record: dict) -> list[dict]:
-    """The agents that had this job in their hands, in order: {"agent", "end": the kind of its last attempt}. A review's fix
-    round has those of the run it fixes in `hands_before`."""
+    """The agents that had this job in their hands, in order: {"agent", "end": the kind of its last attempt, "login" when its login was
+    refused for sure}. A review's fix round has those of the run it fixes in `hands_before`."""
     before = record.get("hands_before")
     out = [x for x in before if isinstance(x, dict) and x.get("agent")] if isinstance(before, list) else []
     for a in attempts_of(record):
+        now = {"agent": a.get("agent"), "end": "login" if a.get("login_refused") else a.get("kind"), "resets_at": a.get("retry_after")}
         if a.get("agent") and out and out[-1]["agent"] == a["agent"]:
-            out[-1] = {**out[-1], "end": a.get("kind"), "resets_at": a.get("retry_after")}
+            out[-1] = now
         elif a.get("agent"):
-            out.append({"agent": a["agent"], "end": a.get("kind"), "resets_at": a.get("retry_after")})
+            out.append(now)
     return out
 
 

@@ -2309,7 +2309,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
-            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
+            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after, **({"login_refused": True} if takeover.refused_login(oc) else {}),
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),
@@ -2650,7 +2650,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             continue
         wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
         if wide is not None:        # no result and no rung of its own left: another vendor's agent goes on from the files as they are
-            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **({"logged_out": True} if oc.kind == "auth" else {})}
+            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **({"logged_out": True} if takeover.refused_login(oc) else {})}
             stay, left = stays, None if stays else takeover.still_running(*ended)
             fb, listed, unfit = (None, None, {}) if left or stay else next_agent(wide)
             held = look_at_git_config()     # the wait above took a while, too

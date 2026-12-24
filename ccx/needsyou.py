@@ -147,10 +147,8 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap) if kind == "max_usd" else ["w_over_budget", {}], "buttons": [show, _btn(
             "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
     if rec.get("auth_problem"):
-        from .agents import NAMES, get
         return {"kind": "decide", "what": "a_auth", "why": ["w_auth", {"agent": rec.get("to")}],
-                "buttons": [_btn("b_login", get(rec["to"]).login_how[0] if rec.get("to") in NAMES and get(rec["to"]).login_how else
-                                 f"{rec.get('to')} login", "primary")]}
+                "buttons": [_btn("b_login", f"{rec.get('to')} login", "primary")]}
     if kind == "env":
         # the machine, not the task (envfail.env_failure): trying again meets the same wall, so no "Try again";
         # the fix (envfail.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,

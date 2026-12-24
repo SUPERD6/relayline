@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, claude_home
-from ..cliparts import AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, match_hint, usage_dict
+from ..cliparts import AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused, match_hint, usage_dict
 from . import bin_argv
 from .base import Adapter
 from .modelargs import finder
@@ -261,6 +261,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             errs = data.get("errors") or []
             errs = "; ".join(str(e) for e in (errs if isinstance(errs, list) else [errs]) if e)
             out.error = "; ".join(x for x in (out.raw_text or data.get("subtype"), errs) if x) or None
+            out.login_refused = login_refused(out.raw_text) or login_refused(errs)
     joined = stderr + " " + (out.error or "")
     out.auth_problem = match_hint(joined, AUTH_HINTS) is not None and out.result is None
     out.ok = rc == 0 and out.result is not None and not (isinstance(data, dict) and data.get("is_error"))

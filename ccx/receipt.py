@@ -436,7 +436,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if needs := logins(record):              # also when another agent went on and did the job
         out["needs_login"] = needs
     if record.get("auth_problem"):
-        out["hint"] = "; ".join(needs) or f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
+        out["hint"] = "; ".join(needs) or (f"{record['to']} may be logged out (what it printed has a word about logins; ccx was not sure "
+                                           f"and asked nobody else): if so, run `{record['to']} login` on this machine.")
     if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step
         m = record["max_usd"]
         out["max_usd"] = {**m, "note": "budget cap reached"}

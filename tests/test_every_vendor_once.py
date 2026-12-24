@@ -148,18 +148,43 @@ class Three(moves.Moves):
         self.assertIn("--no-fallback", rec["takeover"]["not_switched"])
 
     def test_a_word_about_logins_is_not_a_refused_login(self):
-        """`kind` is "auth" as soon as stderr has such a word. Codex may not be left after a sudden stop (crash_fallback)."""
+        """`kind` is "auth" as soon as stderr has such a word. Codex may not be left after a sudden stop (crash_fallback), so only
+        what a CLI says in its own error counts, not its log."""
+        from ccx import agents
+        from ccx.cliparts import login_refused
         cfg = {"defaults": {"crash_fallback": ["claude", "antigravity"]}}
-        log = "2026-12-24T10:00:00Z ERROR codex_core::tools::router: src/login.py: 401 Unauthorized"
-        for error, code, raw, way in (
-                (log, 1, "", None), (log, 137, "", None), ("401 Unauthorized", 137, "", None), ("401 Unauthorized", -9, "", None),
-                ("401 Unauthorized", 3221225786, "", None), ("Not logged in", 0, "done, but no JSON", None),
-                ("unexpected status 401 Unauthorized: Missing bearer", 1, "I will look at the files", "quota"),
-                ("API Error: 401 {}", 1, "API Error: 401 {}", "quota"), ("Not logged in · Please run /login", 0, "Not logged in · Please run /login", "quota"),
-                ("warning: old config\nError: authentication required. Run `agy` once to sign in.", 1, "", "quota"),
-                ("OAuth token has expired", None, "", "quota"), ("the login page has 401 lines", 1, "", None)):
-            oc = Outcome(ok=False, kind="auth", auth_problem=True, error=error, exit_code=code, raw_text=raw)
-            self.assertEqual(takeover_run.way_on(cfg, "codex", oc), way, (error, code))
+        log = "ERROR codex_core::tools::router: error=Exit code: 1\nError: Not logged in\n401 Unauthorized"
+        said = json.dumps({"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized: Missing bearer"}})
+        page = json.dumps({"type": "turn.failed", "error": {"message": "stream closed while reading src/login.py"}})
+        final = {"type": "result", "is_error": True, "session_id": "s", "result": "Not logged in \u00b7 Please run /login"}
+        for agent, out, err, code, way in (
+                ("codex", "", log, 1, None), ("codex", "", log, 137, None), ("codex", "", log, 0, None), ("codex", page, log, 1, None),
+                ("codex", said, "", 1, "quota"),
+                ("claude", "", log, 1, None), ("claude", json.dumps(final), "", 1, "quota"),
+                ("claude", json.dumps({**final, "result": "I changed the login page"}), log, 1, None),
+                ("antigravity", "", log.replace("Not logged in", "authentication required"), 1, "quota"),     # it began nothing
+                ("antigravity", json.dumps({"event": "init", "conversation_id": "c"}), "Error: authentication required", 1, None)):
+            with self.subTest(agent, out=out, code=code):
+                oc = agents.get(agent).parse(out, err, code, None)
+                oc.exit_code = code
+                self.assertEqual((oc.kind, oc.auth_problem), ("auth", True))
+                self.assertEqual(takeover_run.way_on(cfg, agent, oc), way)
+        for text in ("API Error: 401 {}", "Failed to authenticate. API Error: 401", "Invalid API key \u00b7 Please run /login"):
+            self.assertTrue(login_refused(text))
+        for text in ("the login page has 401 lines", "4012 files", "", None):
+            self.assertFalse(login_refused(text))
+
+    def test_one_that_ccx_is_not_sure_of_stays_and_the_hint_says_so(self):
+        rec = {"to": "codex", "auth_problem": True, "kind": "auth", "attempts": [{"agent": "codex", "kind": "auth"}]}
+        self.assertEqual(takeover_run.logins(rec), [])
+        out, rec = self.opus("--no-fallback", env={"FAKE_STATUS_CLAUDE": "auth"})
+        self.assertIn("log in once with", out["hint"])
+        for a in rec["attempts"]:
+            self.assertTrue(a.pop("login_refused"))
+        from ccx.receipt import compact
+        out = compact(rec)
+        self.assertNotIn("needs_login", out)
+        self.assertIn("claude may be logged out", out["hint"])
 
     def test_a_question_goes_on_too_as_after_a_quota_stop(self):
         for stop in ("auth", "quota"):
@@ -167,10 +192,11 @@ class Three(moves.Moves):
             r = self.ccx("ask", "--from", "user", "--to", "claude", "is this regex right?", env={"FAKE_STATUS_CLAUDE": stop})
             file = next((self.hub / "ccx" / "runs").glob("*/run.json"))
             self.assertEqual(self.went(self.rec(file.parent.name)), [("claude", stop), ("codex", "ok")], r.stdout + r.stderr)
+            self.assertEqual("needs_login" in json.loads(r.stdout), stop == "auth")
 
     def test_what_the_person_is_told_to_do(self):
-        with mock.patch.object(takeover_run, "hands", return_value=[{"agent": "deepseek", "end": "auth"}, {"agent": "codex", "end": "auth"},
-                                                                     {"agent": "deepseek", "end": "auth"}]):
+        with mock.patch.object(takeover_run, "hands", return_value=[{"agent": "deepseek", "end": "login"}, {"agent": "codex", "end": "login"},
+                                                                     {"agent": "deepseek", "end": "login"}]):
             self.assertEqual(takeover_run.logins({}), [
                 "deepseek looks logged out: its key was refused, check the one that [providers.deepseek] names",
                 "codex looks logged out: log in once with `codex login`"])
@@ -178,9 +204,9 @@ class Three(moves.Moves):
     def test_one_that_ran_out_of_time_is_not_left(self):
         """It may still be writing: the job stops there, as before."""
         for kind, way in (("timeout", None), ("env", None), ("error", "crash"), ("auth", "quota")):
-            oc = Outcome(ok=False, kind=kind, exit_code=1, error="401 Unauthorized")
+            oc = Outcome(ok=False, kind=kind, exit_code=1, login_refused=True)
             self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": True}}, "codex", oc), way, kind)
-        self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": False}}, "codex", Outcome(ok=False, kind="auth", error="Not logged in")), "")
+        self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": False}}, "codex", Outcome(ok=False, kind="auth", login_refused=True)), "")
 
     def test_no_fallback_still_stays(self):
         out, rec = self.opus("--no-fallback")

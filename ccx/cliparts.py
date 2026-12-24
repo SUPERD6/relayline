@@ -101,6 +101,19 @@ def classify(text: str) -> str:
     return "error"
 
 
+# How the error message of a CLI begins when its service refused the login (Claude Code, Codex and agy, as the fakes have them)
+_LOGIN_REFUSED = re.compile(
+    r"\s*(?:error:\s*)?(?:failed to authenticate\b|not logged in\b|authentication required\b|invalid api key\b|"
+    r"(?:your )?(?:oauth |access )?token (?:has |is )?expired\b|(?:api error:\s*|unexpected status\s*|"
+    r"exceeded retry limit, last status:\s*)?401\b)", re.I)
+
+
+def login_refused(message: str) -> bool:
+    """Does the CLI's own error message say that it is logged out? For a message from its protocol or its final answer, not
+    for its log: a word about logins there may come from the files it works on. Then a job may move to another agent."""
+    return bool(_LOGIN_REFUSED.match(message or ""))
+
+
 @dataclass
 class Invocation:
     argv: list[str]
@@ -121,7 +134,8 @@ class Outcome:
     usage: dict = field(default_factory=dict)
     cost_usd: float | None = None
     error: str | None = None
-    auth_problem: bool = False
+    auth_problem: bool = False  # a word about logins is in what it printed: a hint for the person
+    login_refused: bool = False         # the CLI itself said that its login was refused (`login_refused` above): for sure
     kind: str = "ok"            # ok | quota | auth | error | timeout
     retry_after: str | None = None
     permission_denials: int | None = None   # tool calls the CLI refused (Claude's result event); None: not reported

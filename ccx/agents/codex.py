@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify,
+from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, login_refused,
                         converse, decode_output, match_hint, usage_dict)
 from . import bin_argv, cli_version, codex_log
 from .base import Adapter, ends_with
@@ -275,6 +275,7 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     out.result = _json_from_text(text)
     joined = " ".join(errors[-3:] + [stderr[-500:]])
     out.auth_problem = match_hint(joined, AUTH_HINTS) is not None and out.result is None
+    out.login_refused = bool(errors) and login_refused(errors[-1])
     out.ok = rc == 0 and out.result is not None
     if out.ok and not turns:
         out.usage = {}               # it answered, so it used something, but no finished turn says how much
