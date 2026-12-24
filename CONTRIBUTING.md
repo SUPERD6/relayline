@@ -63,10 +63,10 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
   `/var` symlinks to `/private/var`; Windows has 8.3 short names and `\\?\` prefixes. CI runs on Linux, Windows
   and macOS, so local spelling alone is not portable.
 - **Keep the core.** No command or option goes quietly. One goes in four steps, in this order: (1) a PR makes its help
-  (`-h`) and its change note ("`ccx x` is not recommended: ...") say so and what to use instead, and adds it to
-  `tests/data/cli_deprecated.toml`; it still works as before; (2) a release goes out saying so; (3) the maintainer says
-  yes to the list it is on, and the date goes into that file; (4) a PR removes it, and its change note says what to use
-  instead. `tests/test_cli_surface.py` fails when a step is missing. A PR that changes a command says in a line what it
+  (`-h`) and its change note say "not recommended" and what to use instead; it still works as before; (2) a release goes
+  out saying so; (3) the maintainer says yes to the list it is on, and it goes into `tests/data/cli_may_go.toml` with the
+  date; (4) a PR removes it, and its change note says what to use instead. `tests/test_cli_surface.py` fails when a
+  command or option is missing that is not in that file; the other steps are for the reviewer to check. A PR that changes a command says in a line what it
   kept and how that was checked. Paths not run for real are called experimental where they are described.
 - **Nothing personal in the repo**: no names, local paths, e-mail addresses, machine names or data. Personal things live in the
   user's hub. `tests/test_repo_hygiene.py` checks every tracked file (text, and the strings inside images) on every

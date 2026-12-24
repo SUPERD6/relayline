@@ -1,0 +1,7 @@
+# The commands and options the maintainer has said yes to removing; tests/test_cli_surface.py lets no other go.
+# The steps before that are in CONTRIBUTING.md ("Keep the core"). Nothing is on it yet. An entry stays after the removal.
+#
+# [[going]]
+# what = "mem inbox"            # a command, with all it holds; or one option of it: "run --some-option"
+# instead = "ccx other"         # what to use from now on
+# approved = "2030-01-31"       # the day the maintainer said yes

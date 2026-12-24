@@ -43,8 +43,8 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   (`tests/test_packaging.py` checks it; README.zh.md is not on PyPI and may keep relative links).
 - Keep the core: no command or option goes quietly. One goes in four steps, in this order: its help says "not
   recommended" and what to use instead; a release goes out saying so; the maintainer says yes to the list it is on; a PR
-  removes it. `tests/data/cli_deprecated.toml` holds that list and `tests/test_cli_surface.py` checks it; until the last
-  step it works as before. A PR that changes a command says in a line what it kept and how that was checked. Paths not
+  removes it; until then it works as before. `tests/data/cli_may_go.toml` is the list the maintainer said yes to;
+  `tests/test_cli_surface.py` fails when anything else is missing. A PR that changes a command says in a line what it kept and how that was checked. Paths not
   run for real are called experimental where they are described.
 - Problems go to GitHub issues first, then get fixed one per PR (`Fixes #N` in the PR body, `Refs #N` if it does not
   fully fix the issue). A new problem found while

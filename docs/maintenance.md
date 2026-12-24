@@ -149,9 +149,7 @@ Until then, treat a round started next to other sessions as supplementary, as th
    `changes/<PR>.decision.md` for `docs/DECISIONS.md`; with `--version X.Y.Z --title "..." --apply` it writes both
    documents and removes the folded notes.
 2. Bump the version in `ccx/__init__.py`, `pyproject.toml`, `.claude-plugin/plugin.json` and
-   `.codex-plugin/plugin.json`; update [STATUS](STATUS.md) (one page, both languages). `python scripts/freeze_cli.py
-   --apply` adds the commands and options this release brings to the list that may not lose any quietly, and
-   `marked_in = "Unreleased"` in `tests/data/cli_deprecated.toml` becomes this version.
+   `.codex-plugin/plugin.json`; update [STATUS](STATUS.md) (one page, both languages).
 3. Tag `vX.Y.Z`; the full CI matrix runs on tags. Publishing (GitHub release, PyPI) is the maintainer's decision.
    Check the website too: `.github/workflows/pages.yml` redeploys on every push to main that touches `site/`,
    `docs/assets/`, `scripts/build_site.py`, `ccx/` or `tests/fakes/` (the last two feed the sample dashboard at `/demo/`). Before announcing, confirm the latest `website` run succeeded
