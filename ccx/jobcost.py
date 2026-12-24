@@ -200,7 +200,7 @@ def before(p, prev: dict, job=None) -> dict:
             continue
         if str(r.get("label") or "").startswith("review:"):
             reviews.setdefault(str(r["label"])[7:], []).append(r)
-        elif r.get("resume_chain"):
+        elif r.get("resume_chain") or r.get("carried_on"):
             chained.add(r.get("run_id"))
 
     def add(usd, tokens, reads, unknown, unread):
