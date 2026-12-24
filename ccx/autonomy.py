@@ -25,6 +25,7 @@ from pathlib import Path
 from . import ledger, projects
 from .assessment import assess
 from .config import Paths, load_config, paths
+from .jsonfile import atomic_json
 from .printed import _is_run_id, plain_name, shown
 from .runners import git_exe, real_objects
 
@@ -130,8 +131,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         row["level"] = _norm(level)
     if auto_merge is not None:
         row["auto_merge"] = auto_merge
-    store(p).parent.mkdir(parents=True, exist_ok=True)
-    store(p).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json(store(p), data)
     return {"project": e["name"], **row}
 
 
