@@ -32,8 +32,12 @@ def _start(p, one: dict):
     if _never(p, cfg, rec) or not standby.starts(p, cfg, one, rid):
         return None
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
-    return rid, detach(argv, p.runs / rid / "bg.log", {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub),
-                                                       standby.WENT_ON: json.dumps(came)})
+    env = {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub), standby.WENT_ON: json.dumps(came)}
+    try:
+        return rid, detach(argv, p.runs / rid / "bg.log", env)
+    except Exception:
+        standby.not_started(p, rec["run_id"])
+        raise
 
 
 def _not_now(p, rec: dict) -> str | None:
