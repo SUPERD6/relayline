@@ -26,18 +26,21 @@ _seen: dict = {}
 _asking = threading.Lock()
 
 
-def _on() -> bool:
-    """ValueError or OSError: the settings do not say it in a way ccx can read, and they do name it."""
+def _on(repair: bool = False) -> bool:
+    """ValueError or OSError: the settings do not say it in a way ccx can read, and they do name it, or their hub cannot be
+    found. `repair`: `ccx init --force` puts the latter right, and may."""
     try:
         p = paths()
-    except (OSError, ValueError):       # no hub to be found, so no switch: `ccx init --force` repairs that
-        return False
+    except (OSError, ValueError):
+        if repair:
+            return False
+        raise
     try:
         security = load_config(p).get("security")
     except UnicodeDecodeError:          # UTF-16 from `>` in Windows PowerShell: what it says cannot be looked up
         raise
     except (OSError, ValueError):
-        if any(f.exists() and b"hello_verifier" in f.read_bytes() for f in (p.user_tiers, p.settings)):
+        if any(f.exists() and b"hello_verifier" in f.read_bytes().replace(b"\0", b"") for f in (p.user_tiers, p.settings)):
             raise
         return False
     if not isinstance(security, dict):
@@ -77,8 +80,19 @@ def verifier() -> hello.HelloVerifier | None:
 
 
 def _word(x: str) -> str:
-    """One word of a command line, so that no space, quote or `·` in it can pass for something else."""
-    return x if re.fullmatch(r"[\w./:=+@%,~-]+", x) else json.dumps(x, ensure_ascii=False).replace("·", "\\u00b7")
+    """One word of a command line, so that nothing in it can pass for a space, a quote or another part of the text: only
+    ASCII and the common Chinese characters are shown as they are."""
+    if re.fullmatch(r"[A-Za-z0-9_./:=+@%,~-]+", x):
+        return x
+    return re.sub(r"[^ -~\u4e00-\u9fff]", lambda m: json.dumps(m[0])[1:-1], json.dumps(x, ensure_ascii=False))
+
+
+def _place(folder: str) -> str:
+    """The end of a long path says more than its beginning."""
+    cut = 0
+    while len(_word(folder[cut:])) > 110:
+        cut += 1
+    return ("…" if cut else "") + _word(folder[cut:])
 
 
 def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
@@ -86,14 +100,13 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
     The answer: "off" (not switched on), "ok" (the person agreed), "no" (they did not), "unavailable" (nobody could be asked,
     or nobody answered). Only "off" and "ok" may go on."""
     try:
-        if not _on():
+        if not _on(repair=what == "settings"):
             return "off", ""
     except (OSError, ValueError) as e:
         return "unavailable", f"ccx cannot read whether it is switched on: {e}"
     if why := _too_old():
         return "unavailable", why
-    place = folder if len(folder) <= 100 else "…" + folder[-99:]
-    text = " · ".join(["ccx: " + " / ".join(SAYS.get(what, (what,))), " ".join(["ccx", *map(_word, argv)]), _word(place)])
+    text = " · ".join(["ccx: " + " / ".join(SAYS.get(what, (what,))), " ".join(["ccx", *map(_word, argv)]), _place(folder)])
     if len(text) > hello.MAX_SUMMARY:                       # never a part of it: the rest may be what matters
         return "unavailable", "the command is too long for the window: give it fewer words at a time"
     print("ccx: note: Windows now asks whether it is you. Its window may be behind this one. / "

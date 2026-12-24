@@ -93,7 +93,8 @@ def test_a_machine_that_cannot_ask_refuses(project, ps, monkeypatch, capsys):
 @pytest.mark.parametrize("text", ['[security]\nhello_verifier = "true"\n', "[security]\nhello_verifier = 1\n",
                                   "[security]\nhello_verifier = true\n[broken\n",
                                   "[[security]]\nhello_verifier = true\n",
-                                  "[security]\nhello_verifier = true\n".encode("utf-16")])
+                                  "[security]\nhello_verifier = true\n".encode("utf-16"),
+                                  b"[run]\n" + "[security]\nhello_verifier = true\n".encode("utf-16-le")])
 def test_a_switch_nobody_can_read_is_not_off(ps, text):
     switch()
     paths().user_tiers.write_bytes(text if isinstance(text, bytes) else text.encode())
@@ -131,14 +132,23 @@ def test_no_word_of_a_command_passes_for_another_part_of_the_text(ps):
         argv = ["q", "accept", "活1", "--check", 'a" · D:/work --x\nb']
         assert personcheck.check(what, argv, "D:/" + "很长" * 400 + "/a · b")[0] == "ok"
     for x in ps():
-        assert x["message"].count(" · ") == 2 and '活1 --check "a\\" \\u00b7 D:/work --x\\nb"' in x["message"]
+        assert x["message"].count(" · ") == 2 and '"活1" --check "a\\" \\u00b7 D:/work --x\\nb"' in x["message"]
 
 
-def test_a_line_the_window_cannot_show_is_refused(ps):
+@pytest.mark.parametrize("odd", ["\u200b", "\u202e", "\u3164", "\u05d0", "\uff02", "\u00a0", "\u2028"])
+def test_a_character_that_shows_as_another_or_not_at_all_is_written_out(ps, odd):
     switch()
-    for odd in "\u200b\u202e":
-        assert personcheck.check("merge", ["q", "accept", f"a{odd}b"], "y") == ("unavailable", "error:summary")
-    assert ps() == []
+    assert personcheck.check("merge", ["q", "accept", f"a{odd}b"], f"D:/{odd}")[0] == "ok"
+    assert ps()[0]["message"].endswith(f'ccx q accept "a\\u{ord(odd):04x}b" · "D:/\\u{ord(odd):04x}"')
+
+
+def test_where_the_hub_is_cannot_be_read(ps, monkeypatch):
+    def gone():
+        raise ValueError("not UTF-8")
+    monkeypatch.setattr(personcheck, "paths", gone)
+    assert personcheck.check("cap", ["q", "budget", "5"], "y")[0] == "unavailable"
+    assert personcheck.check("settings", ["init", "--force"], "y") == ("off", "")
+    assert personcheck.status()["why"] == "setting" and ps() == []
 
 
 def test_everyday_commands_do_not_ask(project, ps, capsys):

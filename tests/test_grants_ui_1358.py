@@ -225,7 +225,7 @@ class TestAgentModeWrites(Server):
         status, body = request(self.srv, "/api/person-check")
         self.assertEqual(status, 200)
         self.assertIs(body["available"], False)
-        self.assertIn(body["why"], ("not_windows", "old_windows", "not_built"))
+        self.assertIn(body["why"], ("not_windows", "old_windows", "off"))
         self.assertEqual(request(self.srv, "/api/person-check", token=False)[0], 403)
 
 
