@@ -37,7 +37,7 @@ from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, 
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_repo_settings_off, subagent_switches)
+                     codex_home, codex_repo_settings_off, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
@@ -1338,7 +1338,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             mode_text += READ_GIT_NOTE       # #682: how to write the git commands ccx's read-mode check lets through
     if not req.allow_subagents:
         # codex-cli 0.164 offers its multi_agent v2 tools (spawn_agent ...) even with both features disabled and
-        # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop
+        # --ignore-user-config (checked 2026-10-24), so the rule has to be said; the spend watchdog stays as backstop.
+        # #1880: where ccx can read Codex's model catalog the tools are removed too (no_agents below); the rule stays
         mode_text += "; do not start sub-agents of your own (no spawn_agent / Agent tool)"
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
@@ -1772,6 +1773,25 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         to = spec["agent"]
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
         foreign = provider_of(cfg, to) is not None  # ... whether or not it has an env table (#954)
+        record.pop("subagent_tools", None)
+        record.pop("subagent_tools_why", None)
+
+        def no_agents(model: str, told: bool) -> list[str]:
+            """#1880: what really leaves a Codex run without agents of its own; run.json subagent_tools says whether
+            it could (`removed`), or the brief's rule and the spend watchdog are all there is (`told only`, when the
+            brief has that rule: `told`), or only the --disable flags were passed (`flags only`: a provider run,
+            whose model is mostly not in Codex's catalog). Only when the child reads the same CODEX_HOME as ccx."""
+            from .agents.codex import no_subagent_catalog
+            child = (extra or {}).get("CODEX_HOME") or os.environ.get("CODEX_HOME")
+            same = (Path(child).expanduser() == codex_home() if child
+                    else chome is not None or not os.environ.get("CCX_AGENT_HOME", "").strip())
+            why: list[str] = [] if same else ["the sub-agent reads another CODEX_HOME"]
+            args = no_subagent_catalog(model, p.state / "codex-catalogs", why) if same else []
+            record["subagent_tools"] = "removed" if args else "told only" if told else "flags only"
+            if why:
+                record["subagent_tools_why"] = why[0]      # run.json only: what kept the catalog from being used
+            return args
+
         cfg_perm = list(cfg["permissions"][cli][req.mode])
         prov_args = [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]   # e.g. Codex's model provider
         perm = cfg_perm + prov_args
@@ -1838,6 +1858,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # --no-subagents: no agents of their own. The slim Claude start has no Agent tool anyway.
             if cli == "codex":
                 perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]   # v2 tools stay in 0.164: see mode_text
+                perm += no_agents(spec["model"], told=True)
             elif forking:
                 # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
                 # lost read-mode deny (git --output) would be silent
@@ -1848,6 +1869,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
             perm += ["--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps",
                      "--disable", "plugins"]
+            perm += no_agents(spec["model"], told=False)
         elif cli == "codex":
             # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
             # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and

@@ -417,6 +417,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["commit_state"] = commit_note(cs.get("root") or record["cwd"], cs)
     if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
         out["base"] = record["base_note"]
+    if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
+        out["subagent_tools"] = "told only"
     for key in ("fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
         if record.get(key):
             out[key] = record[key]
