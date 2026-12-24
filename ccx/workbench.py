@@ -370,7 +370,10 @@ def _writable(rd, root, q):
     `queue.load` skips a half-written line and refuses others; then a verdict would reach the run and not its queue
     item, so none is offered. No wait, unless the reader has one: a page or `ccx now` asks again soon."""
     try:
-        return queue.journal(root) not in [f for f, n in rd.skipped.items() if n] or queue.load(root, rd.patience * 0.05) == q
+        if queue.journal(root, rd.p) not in [f for f, n in rd.skipped.items() if n]:
+            return True
+        now = queue.load(root, rd.patience * 0.05)
+        return {k: now[k] for k in q} == q
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -431,7 +434,7 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     for root in sorted(roots):
         rows = []
         try:
-            q = queue.from_events(root, rd.records(queue.journal(root), queue.read_event))
+            q = queue.from_events(root, rd.records(queue.journal(root, rd.p), queue.read_event))
             held = not _writable(rd, root, q)
             items = queue.view(q, queue.failure_limit(cfg))["items"] if q["items"] else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))

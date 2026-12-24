@@ -126,6 +126,7 @@ records = [
     "projects",
     "proposals",
     "queue",
+    "queuecopy",
     "quota",
     "relay_lock",
     "relay_state",

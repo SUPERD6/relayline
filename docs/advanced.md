@@ -153,7 +153,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
 --budget --request-id --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run
---into-protected`), `q done` (`--ok --note`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
+--into-protected`), `q done` (`--ok --note`), `q confirm` (`--all --ok --code`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx
 --turns-left --requests --needs --quota`). All are **Shipped** except `--quota` on `route` and `propose`, which is **Experimental** (quota ordering: fake CLIs and replayed samples only); read `ccx <command> -h`.
 

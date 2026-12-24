@@ -108,9 +108,9 @@ def _queue_pieces(p, work):
 
 
 def test_queue_items_are_the_owners(p, work):
-    f = work / ".ccx" / "queue" / "queue.jsonl"
     queue.add(work, "One", "a")
     queue.add(work, "Two", "b")
+    f = queue.journal(work)
     f.write_bytes(f.read_bytes() + b'{"ev": "upd\n' + j(ev="update", id="q1", title="First", ts=5.0))
     want = [(i, it["title"]) for i, it in sorted(queue.load(work)["items"].items())]
     assert want == [("q1", "First"), ("q2", "Two")]
@@ -130,7 +130,7 @@ def test_unreadable_lines_are_counted_and_the_rest_stays(p, work, source, case):
     assert data["unreadable_lines"] == 0
     assert workbench.collect(ui.Reader(p), work, 7)[0]["incomplete"] == 0
     f = {"ledger": p.ledger, "board": work / ".ccx" / "board.jsonl",
-         "queue": work / ".ccx" / "queue" / "queue.jsonl"}[source]
+         "queue": queue.journal(work)}[source]
     good = f.read_bytes()
     f.write_bytes(good + BAD[case] + b"\n" + BAD[case] + b"\n")
     rd, desk = ui.Reader(p), ui.Reader(p)
@@ -220,7 +220,8 @@ def test_the_session_start_count_parses_only_the_verdicts(p, work, monkeypatch):
 
 # ---- the page shows a damaged queue; nothing is written that the queue then refuses
 # What `queue.load` refuses, or reads otherwise than the page.
-REFUSED = {**{k: v for k, v in BAD.items() if k != "half a line"},
+SKIPPED = ("half a line", "a byte that is not UTF-8")
+REFUSED = {**{k: v for k, v in BAD.items() if k not in SKIPPED},
            "an item with no time": j(ev="add", id="q2", title="Two"),
            "an update with an odd time": j(ev="update", id="q1", status="failed", ts="now")}
 
@@ -245,6 +246,10 @@ def test_a_verdict_is_refused_before_a_damaged_queue_can_refuse_half_of_it(
     preview = clerk.prepare(_job(row))
     with queue.journal(work).open("ab") as f:
         f.write(REFUSED[case] + end)
+    if not end and case in BAD:                                            # cut off while it was written: it never counted
+        clerk.confirm({"nonce": preview["nonce"]})
+        assert queue.load(work)["items"]["q1"]["verdict"] is True and len(queue.journal(work).read_bytes().splitlines()) == 4
+        return
     before = _records(desk.p, work)
     for action in ("accept", "reject"):
         with pytest.raises(Refused, match="queue_unreadable|changed"):
@@ -342,14 +347,14 @@ def test_a_queue_with_half_a_line_that_is_held_for_a_moment(tmp_path, desk, cler
     with queue.journal(work).open("ab") as f:
         f.write(BAD["half a line"] + b"\n")
     row = _find(desk, queue_id="q1")
-    real, left = Path.read_text, [2]
+    real, left, mine = Path.read_bytes, [2], queue.journal(work)
 
-    def read_text(f, *a, **kw):
-        if f == queue.journal(work) and left[0]:
+    def read_bytes(f):
+        if f == mine and left[0]:
             left[0] -= 1
             raise PermissionError(13, "held by another program")
-        return real(f, *a, **kw)
-    monkeypatch.setattr(Path, "read_text", read_text)
+        return real(f)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
     assert clerk.prepare(_job(row))["nonce"] and not left[0]
 
 
@@ -373,18 +378,19 @@ def test_the_workbench_list_keeps_a_queue_it_cannot_open_just_now(tmp_path, desk
     assert len(desk.snapshot()["tasks"]) == 2
 
 
-def test_a_line_queue_commands_skip_does_not_stop_a_verdict(tmp_path, desk, clerk):  # noqa: F811
+@pytest.mark.parametrize("case", SKIPPED)
+def test_a_line_queue_commands_skip_does_not_stop_a_verdict(tmp_path, desk, clerk, case):  # noqa: F811
     work = tmp_path / "work"
     _piece(desk, work)
     with queue.journal(work).open("ab") as f:
-        f.write(BAD["half a line"] + b"\n")
+        f.write(BAD[case] + b"\n")
     row = _find(desk, queue_id="q1")
     assert row["actions"] == ["accept", "reject"]
     clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
     assert queue.load(work)["items"]["q1"]["verdict"] is True
 
 
-@pytest.mark.parametrize("line, said", [(b"null", "queue.jsonl line"), (REFUSED["an item with no time"], "KeyError")])
+@pytest.mark.parametrize("line, said", [(b"null", ".jsonl line 4: expected"), (REFUSED["an item with no time"], "KeyError")])
 def test_ccx_verify_refuses_before_it_writes(tmp_path, desk, monkeypatch, capsys, line, said):  # noqa: F811
     """The page's `ccx verify` buttons: a queue's run whose piece the page could not read is listed on its own."""
     work = tmp_path / "work"
@@ -410,16 +416,18 @@ def test_a_verdict_that_names_no_run_is_unreadable(p, work, event, rid):
 
 def test_the_card_does_not_wait_for_a_queue_file_that_is_in_use(p, work):
     queue.add(work, "One", "a")
-    with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")), \
-            mock.patch("ccx.queue.time.sleep") as sleep:
-        rd = ui.Reader(p, keep_last=False)
-        rd.skipped[queue.journal(work)] = 1
-        assert workbench._writable(rd, work, {"items": {}}) is False and not sleep.called
+    q = queue.load(work)
+    rd = ui.Reader(p, keep_last=False)
+    rd.skipped[queue.journal(work)] = 1
+    assert workbench._writable(rd, work, q) is True
+    with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "in use")), \
+            mock.patch("ccx.queuecopy.time.sleep") as sleep:
+        assert workbench._writable(rd, work, q) is False and not sleep.called
 
 
 def test_a_queue_event_of_an_unknown_kind_is_noticed(p, work):
     queue.add(work, "One", "a")
-    with (work / ".ccx" / "queue" / "queue.jsonl").open("ab") as f:
+    with queue.journal(work).open("ab") as f:
         f.write(j(ev="rename", id="q1", to="Two", ts=5.0) + b"\n")
     assert list(queue.load(work)["items"]) == ["q1"]
     assert ui.collect(p, work)["unreadable_lines"] == 1
@@ -449,6 +457,7 @@ NAMED_ELSEWHERE = {
     ("config.py", "ledger.jsonl"): "Paths.ledger: where the hub keeps it",
     ("commands/board.py", "board.jsonl"): "asks only whether the project has a board, on every prompt",
     ("project.py", "board.jsonl"): "left_outside asks only whether there is anything in it (#1425)",
+    ("queuecopy.py", "queue.jsonl"): "queue.load asks it for the lines, queue.journal for the file they are in",
     ("project.py", "queue/queue.jsonl"): "left_outside asks only whether there is anything in it (#1425)",
 }
 
@@ -464,7 +473,8 @@ def _parsed_elsewhere(name: str, source: str) -> list[str]:
 
     def is_path(n):
         return (isinstance(n, ast.Attribute) and n.attr == "ledger"
-                or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("journal", "_file"))
+                or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("journal", "_file")
+                or isinstance(n, ast.Call) and ast.unparse(n.func).endswith("queuecopy.read_from") and name != "queue.py")
     kept = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and is_path(n.value)
             for t in n.targets if isinstance(t, ast.Name)}
     for n in ast.walk(tree):
@@ -496,6 +506,7 @@ def test_only_the_owner_parses_a_journal():
     "rd.records(p.ledger, json.loads)",
     "f = board.journal(root)\nf.read_bytes()",
     "log_lines(read_log_text(wq.journal(root)))",
+    "queuecopy.read_from(p, root).read_bytes()",
     "x = root / '.ccx' / 'board.jsonl'",
     "x = f'{root}/.ccx/queue/queue.jsonl'"])
 def test_the_guard_sees_another_reader(code):

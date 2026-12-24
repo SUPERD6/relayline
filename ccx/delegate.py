@@ -32,7 +32,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import metering, plan_check, queuecopy, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -1186,6 +1186,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
     dispatch_guard(p, parent)
     depth_guard(cfg)
+    queuecopy.begin(p, cwd=req.cwd)          # before an agent can write in a project: what its queue holds now is known
     if req.subagents == "off":
         req.allow_subagents = False
     timeout = int(cfg["defaults"].get("timeout_sec", 1800))
