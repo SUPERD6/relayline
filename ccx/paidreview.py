@@ -35,6 +35,48 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     return ""
 
 
+def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> list[dict]:
+    """Those of `unusable` (review.reviewers) that are only out of today's daily_usd: [{who, why}]. They can review the
+    work of `writers` again tomorrow, as a subscription can when its quota is back."""
+    from .writers import writer_vendor
+    out = {}
+    for rung, why in unusable.items():
+        agent = str(rung).split(":")[0]
+        try:
+            left = daymoney.left(p, cfg, agent)[0] if writer_vendor(agent, writers, cfg) is False else None
+            if left is not None and left <= 0:
+                out[agent] = {"who": agent, "why": why if why.startswith(agent) else f"{agent}: {why}"}
+        except (TypeError, ValueError):
+            continue
+    return list(out.values())
+
+
+def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple, named: bool = False) -> list[dict]:
+    """Agents of other companies than `writers` that review.reviewers leaves out, but only for now: [{who, why}]. Out of
+    today's daily_usd, or its read-only limit did not hold when it was last looked at (ccx/selfcheck.py). `named`: only those of `unusable`, the person asked for nobody else."""
+    from .agents import find_bin, others, unsafe_to_read
+    from .writers import writer_vendor
+    out = {x["who"]: x for x in done_for_today(p, cfg, unusable, writers)}
+    for agent in dict.fromkeys([*(str(rung).split(":")[0] for rung in unusable), *([] if named else others("", cfg, tier="T1"))]):
+        if agent not in out and writer_vendor(agent, writers, cfg) is False and (why := unsafe_to_read(p, cfg, agent)):
+            out[agent] = {"who": agent, "why": why}
+    return list(out.values())
+
+
+def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> bool:
+    """Is one of `unusable` barred only by its key or its money, which may be there in another terminal or tomorrow?"""
+    from .rungs import split_spec                           # one named for a run may be the agent alone
+    from .writers import writer_vendor
+    for rung in unusable:
+        try:
+            agent, model, _ = split_spec(rung)
+            if writer_vendor(agent, writers, cfg) is False and not_payable(cfg, agent, model, p if model else None):       # no model has no price: no money is short
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
 def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: dict, usd: float) -> tuple[dict, str]:
     """(the Request fields that keep one review by `agent` within what is left, why there is nothing left for it). Left:
     of its daily_usd after what it spent today and in this run, and of the run's --max-usd after the run's attempts and

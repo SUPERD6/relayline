@@ -292,6 +292,17 @@ def _append(root: Path, ev: dict) -> None:
     _append_many(root, [ev])
 
 
+def update_of_run(root: Path, item_id: str, run_id: str, change) -> bool:
+    """Under the queue's lock: write what `change(item)` returns (fields; None = nothing) on the item, as long as its run is
+    still `run_id`. True when something was written."""
+    with _lock(root):
+        it = load(root)["items"].get(item_id, {})
+        fields = change(it) if it.get("run") == run_id else None
+        if fields:
+            _append(root, {"ev": "update", "id": item_id, **fields})
+    return bool(fields)
+
+
 def _append_many(root: Path, events, check=None) -> bool:
     """One write and sync while the caller owns the queue lock, even for a batch of verdicts. The one place that writes
     to a queue. False when the pieces it adds wait for `ccx q confirm`: ccx's own folder cannot be written here."""
