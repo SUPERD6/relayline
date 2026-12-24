@@ -68,7 +68,7 @@ class NotNow(Exception):
 
 
 class NotHere(Exception):
-    """This computer had no network or no space: the review did not fail, and any other would end the same way now."""
+    """This computer has no network or no space: the review did not fail, and any other would end the same way now."""
 
 
 class Stopped(Exception):
@@ -186,7 +186,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         _still_owed(p, rid, str(e), [], _together(cost))
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
-        here = isinstance(e, NotHere) or diskroom.is_full(e)
+        here = isinstance(e, NotHere)                     # a disk that only the copy of this work fills is its own trouble
         why = str(e)[:300] if here else f"{type(e).__name__}: {e}"[:300]
         _failed(p, rid, note, count=not here)
         _still_owed(p, rid, why, [], _together(cost))
@@ -226,7 +226,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
         try:
             can, waiting = owed.able(p, cfg, [named_reviewer(cfg, rec["reviewer"], find_bin)])
         except ValueError as e:
-            raise NotNow(str(e), not_today(p, cfg, {rec["reviewer"]: str(e)}, writers)) from None
+            raise NotNow(str(e), not_today(p, cfg, {rec["reviewer"]: str(e)}, writers, named=True)) from None
         if can:
             return None, [], ""
         raise NotNow(waiting[0]["why"], waiting)
@@ -268,6 +268,10 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     if not snap or not note.get("tree"):
         raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself",
                      by_hand=NEVER)
+    try:
+        diskroom.enough(cfg, p.runs, Path(tempfile.gettempdir()))
+    except OSError as e:
+        raise NotHere(str(e)) from None
     with _copy(note, snap) as at:
         if parts is None:
             hidden = at.unseen(note["tree"], at.change(None, note["tree"])[0])
@@ -350,8 +354,10 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     jobcost.later(p, req, rec, shadow)
     started, t0 = utc_now(), time.perf_counter()
     capped = req.max_usd is not None or req.max_tokens is not None
+    answered = False
 
     def reviewer(asked: Request, hub: Paths) -> dict:
+        nonlocal answered
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
         today, out = ledger.midnight(), run(asked, hub)
@@ -361,7 +367,9 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
             owed.day_over(p, day, today)
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked
-        if why := out.get("offline") or out.get("disk_full"):
+        if out.get("ok"):
+            answered = True                               # what one said stands, whatever became of a second look
+        elif not answered and (why := out.get("offline") or out.get("disk_full")):
             raise NotHere(str(why))
         return out
     said = PART_NOTE.format(writer=part["agent"], where=part["where"]) if part and part["where"] else ""

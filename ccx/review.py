@@ -1303,7 +1303,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         try:
             cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
         except ValueError as e:       # it was usable when the run began
-            waiting = not_today(p, cfg, {req.reviewer: str(e)}, writers) if late else []
+            waiting = not_today(p, cfg, {req.reviewer: str(e)}, writers, named=True) if late else []
             record["review"] = owed.mark(why, str(e), waiting) if waiting else {
                 "verdict": "not-run", "reason": why, "error": str(e)}
             return

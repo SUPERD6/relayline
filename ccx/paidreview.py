@@ -51,13 +51,13 @@ def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple
     return list(out.values())
 
 
-def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> list[dict]:
+def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple, named: bool = False) -> list[dict]:
     """Agents of other companies than `writers` that review.reviewers leaves out, but only for now: [{who, why}]. Out of
-    today's daily_usd, or its read-only limit did not hold when it was last looked at (ccx/selfcheck.py)."""
+    today's daily_usd, or its read-only limit did not hold when it was last looked at (ccx/selfcheck.py). `named`: only those of `unusable`, the person asked for nobody else."""
     from .agents import find_bin, others, unsafe_to_read
     from .writers import writer_vendor
     out = {x["who"]: x for x in done_for_today(p, cfg, unusable, writers)}
-    for agent in dict.fromkeys([*(str(rung).split(":")[0] for rung in unusable), *others("", cfg, tier="T1")]):
+    for agent in dict.fromkeys([*(str(rung).split(":")[0] for rung in unusable), *([] if named else others("", cfg, tier="T1"))]):
         if agent not in out and writer_vendor(agent, writers, cfg) is False and (why := unsafe_to_read(p, cfg, agent)):
             out[agent] = {"who": agent, "why": why}
     return list(out.values())

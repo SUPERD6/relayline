@@ -22,6 +22,7 @@ from ccx.needsyou import _act
 from ccx.receipt import _spent, compact
 from ccx.request import Request
 from ccx.viewreader import Reader
+from ccx.writers import Writer
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 from test_third_vendor import _path_with_only_python_and_git
@@ -178,7 +179,14 @@ class TestOneCompanyWroteIt(Late):
             self.assertIn("this computer", got[0]["not_here"])
         note = owed.read(self.p, first)
         self.assertEqual((note.get("tries", 0), note["next_try"] > time.time(), len(self.reviews())), (0, True, 1))
-        self.assertEqual([x["review"] for x in self.pay()], ["pass", "pass"])
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(latereview, "_copy", side_effect=OSError(28, "full")):
+            latereview.pay_all(self.p, load_config(self.p))
+        self.assertEqual(owed.read(self.p, first)["tries"], 1)                    # what the copy alone fills is its own trouble
+        real = delegate.run
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(delegate, "run", lambda *a: {**real(*a), "disk_full": "a disk is full"}):
+            got = latereview.pay_all(self.p, load_config(self.p))
+        self.assertEqual([x["review"] for x in got], ["pass", "pass"])            # it had answered before the disk was full
 
     def test_a_reviewer_whose_read_only_limit_leaks_is_waited_for(self):
         def found(result):
@@ -197,6 +205,10 @@ class TestOneCompanyWroteIt(Late):
         self.assertNotIn("installed here", got["why"])
         rec = self.rec(rec["run_id"])
         self.assertEqual((owed.left_to_you(rec), rec["review"]["waiting_for"]), ("", ["codex"]))
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            who = [[x["who"] for x in paidreview.not_today(self.p, load_config(self.p), {"gemini:x:high": "gone"}, (Writer("claude", "anthropic"),),
+                                                           named)] for named in (False, True)]
+        self.assertEqual(who, [["codex"], []])                                    # asked for by name: nobody else will do
         found("ok")
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual([x["who"] for x in self.reviews()], ["codex"])
@@ -1273,7 +1285,7 @@ class TestTwoCompaniesWroteIt(Late):
         got = automerge._merge(self.p, rec["run_id"], {"level": "L2", "auto_merge": True, "project": str(self.repo)},
                                None, None, True)
         self.assertFalse(got["merged"])
-        self.assertIn("each reviewed the part", json.dumps(got))
+        self.assertIn("each part was reviewed", json.dumps(got))
 
     def test_a_third_one_out_of_quota_does_not_stop_the_two(self):
         self.there("gemini")
