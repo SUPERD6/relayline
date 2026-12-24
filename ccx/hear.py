@@ -5,7 +5,7 @@ An order is a clause that says nothing else: "Codex 写", "Claude reviews", "别
 left out of the task; everything else stays in it letter by letter ("no review" and "in a hurry" are noted, and stay). A few
 longer forms count too, at the beginning: "让 Codex 把…", "have Codex fix the …" says who does it (and stays in the task). Every
 other name or model is asked about, unless it plainly is a part of the task ("the Codex log", "what Codex wrote", a name in
-quotes). When in doubt: ask."""
+quotes); those are told of, too (`in_task`). When in doubt: ask."""
 from __future__ import annotations
 
 import re
@@ -16,15 +16,16 @@ _GPT = r"(?:chat)?gpt[- ]?\d[A-Za-z0-9.-]*"
 _NUMBER = r"[\s-]?(?P<claude3>\d[\d.-]*(?:[\s-]*(?:opus|sonnet|haiku|fable))?)(?!\s*[个天次条项件张])"
 _WITH = r"[\s-]{0,3}(?:的|用|with\b|using\b)?\s{0,3}"
 NAMES = {
-    "claude": rf"claude(?:[\s-]*code)?(?:{_WITH}(?P<claude>{_CLAUDES})|{_NUMBER})?|(?P<claude2>{_CLAUDES})|克劳德",
-    "codex": rf"codex(?:-cli)?(?:{_WITH}(?P<codex>{_GPT}))?|(?P<codex2>{_GPT})|(?:chat)?gpt",
+    "claude": rf"claude(?:[\s-]*code)?(?:{_WITH}(?P<claude>{_CLAUDES})|{_NUMBER})?|(?P<claude2>{_CLAUDES})|克劳德|anthropic|cc",
+    "codex": rf"codex(?:-cli)?(?:{_WITH}(?P<codex>{_GPT}))?|(?P<codex2>{_GPT}|astra|o[1345](?:-(?:mini|pro))?)|(?:chat)?gpt|open\s?ai",
     "antigravity": r"(?:google\s*)?antigravity|gemini(?:-cli)?(?:[\s-]*(?P<antigravity>\d[\d.]*(?:[\s-]*(?:pro|flash))?|pro|flash))?|反重力",
 }
-OTHERS = r"kimi|qwen|千问|通义|copilot|grok|deep\s?seek|豆包|智谱|glm(?:-?[\d.]+)?|cursor"
+OTHERS = r"kimi|qwen|千问|通义|copilot|grok|deep\s?seek|豆包|智谱|glm(?:-?[\d.]+)?|minimax|mistral|llama|混元|文心|元宝|cursor"
 _NAME = re.compile(r"(?<![A-Za-z0-9_./\\-])(?:" + "|".join(f"(?P<is_{a}>{p})" for a, p in {"other": OTHERS, **NAMES}.items()) + r")(?![A-Za-z0-9_/\\-]|\.[A-Za-z])", re.I)
-_SLASH = re.compile(rf"(?<![\w./\\-])((?:{_CLAUDES}|claude|codex|{_GPT}|gemini|antigravity|{OTHERS}))/(?=(?:{_CLAUDES}|claude|codex|{_GPT}|gemini|antigravity|{OTHERS})(?![\w/\\-]|\.[A-Za-z]))", re.I)
-_A_WORD = re.compile(r"cursor", re.I)                                         # mostly the one on the screen: outside an order it names nobody
-_A_POEM = re.compile(r"(?:\b(?:an?|the|this|that|one|two|short|little)|[首篇个段])\s*$", re.I)     # "write a haiku"
+_SLASH = re.compile(rf"(?<![\w./\\-])((?:{_CLAUDES}|claude|codex|{_GPT}|gemini|antigravity|{OTHERS}))/(?=(?:{_CLAUDES}|claude|codex|{_GPT}|gemini|antigravity|{OTHERS})(?![\w\\-]|\.[A-Za-z]))", re.I)
+_A_WORD = re.compile(r"cursor|cc|o\d.*|astra", re.I)                          # mostly something else: names somebody only where one is meant
+_POEM = re.compile(r"haiku|sonnet|fable", re.I)
+_A_POEM = re.compile(r"(?:\b(?:write|compose|draft|generate|print)(?: me)?(?: (?:an?|the|one|two|short|little)){0,3}|[写作印](?:一|两|几)?[首篇个段]?)\s*$", re.I)     # "write a haiku"
 
 
 def _rx(*patterns: str) -> re.Pattern:
@@ -37,7 +38,7 @@ _E = r"(?:吧|呗|哈|啊|就行|就好|就可以|即可|please|this time|\s){0,
 _HELP = r"(?:来|去|负责|帮我|帮忙|\s){0,4}"
 _DOES = r"(?:写|做|改|修|干|弄|搞)(?:代码|这个|它)?"
 _DO_IT = r"(?:write|do|code|build|implement|fix|handle)(?: it| this| the code)"
-_CHECK = r"(?:审|复审|审查|审核|复核|检查|把关|验收|过一遍|过一下|过目)(?:一下|一遍|一次)?(?:代码|改动|它)?"
+_CHECK = r"(?:把把关|把一下关|把个关|审|复审|审查|审核|复核|检查|把关|验收|过一遍|过一下|过目)(?:一下|一遍|一次)?(?:代码|改动|它)?"
 _THE = r"(?: it| this| the code| the changes?| everything)?"
 _DO = _rx(rf"{_S}(?:让|叫|请|由|交给|派给|用|换|换成)?\s*@{_HELP}{_DOES}{_E}", rf"{_S}(?:由|交给|派给|用)\s*@{_E}", rf"{_S}@ (?:writes?|codes?|does|builds?|implements?|fixes)(?: it| this| the code)?{_E}",
           rf"{_S}(?:let|have) @ {_DO_IT}{_E}", rf"{_S}(?:get|ask) @ to {_DO_IT}{_E}", rf"{_S}(?:use|using|with|(?:written|done) by) @{_E}")
@@ -49,15 +50,19 @@ _BAN = _rx(rf"{_S}{_NO}\s*(?:用|找|use)?\s*@\s*(?:了|参与)?{_E}", rf"{_S}(?
 _BAN_DO = _rx(rf"{_S}{_NO}\s*(?:让|叫|用|找)\s*@{_HELP}(?:{_DOES}|碰|参与)\s*了?{_E}", rf"{_S}{_NO} (?:let|have) @ (?:{_DO_IT}|touch (?:it|this)){_E}")
 _NOT_REVIEW = _rx(rf"{_S}(?:{_NO}|不需要|无需|不必|跳过)\s*(?:让|叫|找|用)?\s*@{_HELP}{_CHECK}\s*了?{_E}", rf"{_S}(?:{_NO} (?:let|have|need)|without|skip|no) @(?: to)? (?:review|check)(?:ing)?{_THE}{_E}")
 # at the beginning, with the task behind it
-_LEAD = _rx(rf"{_S}(?:让|叫|请|用)\s*@{_HELP}(?:把(?!关)..+|给(?!的|了|出|过)[^的]{{1,20}}(?:加|写|做|补|换|修)..+|(?:修|改|写|做|加|删|查|看|检查|审|补|优化|整理|翻译|解释|分析)(?:一下|一个|个|掉).+|"
+_LEAD = _rx(rf"{_S}(?:让|叫|请|用)\s*@{_HELP}(?:把(?!把?关|一下关|个关)..+|给(?!的|了|出|过)[^的]{{1,20}}(?:加|写|做|补|换|修)..+|(?:修|改|写|做|加|删|查|看|检查|审|补|优化|整理|翻译|解释|分析)(?:一下|一个|个|掉).+|"
             r"(?:修复|修(?!改|订)|改(?!动|名)|重构|重写)[^的后时更才就会能自只不再都过]{2,})",
             rf"{_S}(?:(?:can|could) you )?(?:(?:let|have) @|(?:get|ask|use) @ to) (?:fix|add|write|build|make|refactor|rewrite|implement|create|update|change|remove|rename|move|clean up|translate|explain|"
             r"review|check|find|look at|investigate|document|migrate|upgrade) (?:the|an?|my|our|this|that|these|those|all) \S.*")
-_TOPIC = _rx(r"\s*(?:的(?!话)|['’]s\b|api\b|sdk\b|cli\b|mcp\b|接口|适配器|插件|模型|日志|文档|命令|设置|配置|额度|账号|对话|会话|记录|登录|支持|集成|别名|"
-             r"adapters?\b|plugins?\b|logs?\b|docs?\b|settings?\b|config|sessions?\b|models?\b|quota|parser|output|integration|support\b|accounts?\b|"
-             r"(?:之前|刚才|昨天|上次|已经|刚|又)?[写做改修弄搞干加提留删审查](?:过|了|好|完|出来|下来?)*的|(?:wrote|made|did|broke|fixed|added|changed|left)\b)")
+_THING = r"(?:api\b|sdk\b|mcp\b|接口|适配器|插件|日志|文档|命令|设置|配置|对话|会话|记录|解析|输出|支持|集成|别名|图标|按钮)"
+_TOPIC = _rx(rf"\s*(?:的\s*{_THING}|['’]s (?:\w+ )?(?:adapter|plugin|log|doc|setting|config|session|parser|output|api|icon|button)s?\b|{_THING}|"
+             r"adapters?\b|plugins?\b|logs?\b|docs?\b|settings?\b|config|sessions?\b|parser|output|integration|"
+             r"(?:之前|刚才|昨天|上次|已经|刚|又)?[写做改修弄搞干加提留删审查](?:过|了|好|完|出来|下来?)*的(?!时候)|(?:wrote|made|did|broke|fixed|added|changed|left)\b)")
 # a name behind one of these is meant, whatever follows it: "用 Opus 模型", "don't use the Codex CLI"
-_MEANT = re.compile(r"(?:用|让|叫|请|由|找|换|换成|选|别|不要|别要|\b(?:use|using|with|let|have|get|ask|not|no|without|by|prefer|pick|choose|try)|\b(?:use|using|prefer|pick|choose|try) (?:the|my|our))\s*$", re.I)
+_VERB = r"(?:use|using|with|let|have|get|ask|not|no|without|by|prefer|pick|choose|try|want|avoid|avoiding)"
+_MEANT = re.compile(rf"(?:[用让叫请由找换选别要](?:成|个|一个)?|\b{_VERB}(?: (?:the|my|our|an?))?)\s*$", re.I)
+# somebody is named, and later nobody: "算了别用它了"
+_CHANGED = re.compile(r"算了|(?:别|不|不要|别再)(?:用|让|找|叫)它|换(?:一个|个人|个|一家|别)|(?:让|叫|请|用)它|\b(?:actually|never ?mind|scratch that|on second thought|instead|(?:use|let|have) (?:it|him|them)|someone else|another one)\b", re.I)
 _THEIRS = _rx(rf"\0\s*(?:的|这个|模型|model|cli|\s){{1,4}}{_HELP}(?:{_DOES}|{_CHECK}){_E}")             # "Claude 模型写"
 _READS = _rx(rf"{_S}(?:让|叫|请|用)\s*@{_HELP}(?:查|看|检查|审).*", r".*\0(?: to)? (?:review|check|find|look at|investigate)\b.*")
 _PAIR = re.compile(r"\0\s*(?:和|或者?|与|跟|还是|、|/|&|and\b|or\b)\s*(?=\0)", re.I)
@@ -90,11 +95,11 @@ _LONGEST = 80                # an order is short; a longer clause is not looked 
 class _Heard:
     def __init__(self, text: str):
         self.text, self.cuts, self.orders = text, [], {}
-        self.does, self.reviews, self.barred, self.not_do, self.asks, self.reads = [], [], [], [], [], None
+        self.does, self.reviews, self.barred, self.not_do, self.asks, self.reads, self.in_task = [], [], [], [], [], None, False
         # the same length, without what stands in quotes; a name alone in quotes is still a name
         self.plain = _QUOTED.sub(lambda m: m[0] if _NAME.fullmatch(m[0][1:-1].strip()) else "x" * len(m[0]), text)
         self.plain = _SLASH.sub(r"\1、", self.plain)                    # "Claude/Codex"
-        self.first, self.tasks, self.later, self.listing, self.rest = True, 0, False, False, 0
+        self.first, self.tasks, self.later, self.listing, self.rest, self.changed = True, 0, False, False, 0, False
         at = 0
         for m in [*_STOP.finditer(self.plain), None]:
             b, end = (m.start(), m.end()) if m else (len(text), len(text))
@@ -105,9 +110,11 @@ class _Heard:
             if m and _ENDS.search(m[0]):
                 self.tasks, self.later, self.listing = 0, False, False
             at = end
-        if self.reads and self.rest > 1:                                 # "have Claude check the result, fix the footer": that may be the review
+        if self.reads and (self.rest > 1 or self.cuts):                              # "have Claude check the result, fix the footer": that may be the review
             self.does.remove(self.reads[:2])
             self.unclear([self.reads])
+        if self.changed and (roles := [*self.does, *self.reviews]):
+            self.unclear(roles)
 
     def unclear(self, names: list, **more) -> None:
         models = {}
@@ -121,7 +128,7 @@ class _Heard:
         names = []
         for m in _NAME.finditer(self.plain, a, b):
             agent = next(k for k in ("other", *NAMES) if m[f"is_{k}"])
-            model = next((re.sub(r"(?<=[a-z])[\s-]*(?=\d)|[\s-]+", "-", v.lower().removeprefix("chat").rstrip("-. ")) for k, v in m.groupdict().items() if v and not k.startswith("is_")), None)
+            model = next((re.sub(r"(?<=[a-z]{2})[\s-]*(?=\d)|[\s-]+", "-", v.lower().removeprefix("chat").rstrip("-. ")) for k, v in m.groupdict().items() if v and not k.startswith("is_")), None)
             names.append(("" if agent == "other" else agent, model, m[0], m.start() - a, m.end() - a))
         flat, at = "", 0
         for *_, i, j in names:
@@ -129,8 +136,10 @@ class _Heard:
         flat = re.sub(r"[ \t]+", " ", (flat + self.plain[a:b][at:]).translate({ord(c): None for c in "「」『』“”\"`《》"})).strip()
         now = not self.later and not self.listing                       # "whenever it fails, …" and "three buttons: …" are the task
         listed = bool(_WHO.fullmatch(flat)) and self.plain[b:end].strip()[:1] in (":", "：")
-        if not names and len(flat) <= _LONGEST and self.nameless(flat, now):
-            return True
+        if not names:
+            self.changed = self.changed or bool(_CHANGED.search(flat))
+            if len(flat) <= _LONGEST and self.nameless(flat, now):
+                return True
         if listed or names and now and len(flat) <= _LONGEST and self.order(flat, names):
             self.cuts.append((a, end))
             return True
@@ -207,9 +216,12 @@ class _Heard:
         for i, (agent, model, word, *_) in enumerate(names):
             at = flat.index("\0", at + 1)
             pair = _PAIR.match(flat, at)
-            meant = _MEANT.search(flat[:at]) or _THEIRS.fullmatch(flat, at)
-            topic = not pair and not together and (_TOPIC.match(flat, at + 1) or (model == word and _A_POEM.search(flat[:at])))
-            if i < skip or (topic and not meant) or _A_WORD.fullmatch(word):
+            before = flat[max(0, at - 30):at]
+            meant = _MEANT.search(before) or _THEIRS.fullmatch(flat, at)
+            topic = not pair and not together and (_TOPIC.match(flat, at + 1) or _A_WORD.fullmatch(word))
+            poem = _POEM.fullmatch(word) and _A_POEM.search(before)
+            if i < skip or poem or (topic and not meant):
+                self.in_task = self.in_task or bool(topic and i >= skip and not _A_WORD.fullmatch(word))
                 together = []
                 continue
             together.append((agent, model, word))
@@ -237,7 +249,7 @@ class _Heard:
 
 
 def hear(text: str) -> dict:
-    """{wish, asks}. wish: what was said clearly, only the keys that were: task, to and reviewer ({agent, model}), no_review,
+    """{wish, asks}, and in_task: True when a name was taken for a part of the task without asking. wish: what was said clearly, only the keys that were: task, to and reviewer ({agent, model}), no_review,
     not_these, split, pace, tell_first.
     asks: what to ask back before anything starts, in order: {about, agents}, and `models` ({agent: [model]}) that were named. about:
       unknown   ccx does not work with this one; `part` says for what: do | review
@@ -267,8 +279,9 @@ def hear(text: str) -> dict:
         wish["to"] = worker(does[0])
     if len(reviews) == 1:
         wish["reviewer"] = worker(reviews[0])
-    if reviews:
-        wish.pop("no_review", None)
+    asks = []
+    if reviews and wish.pop("no_review", None):
+        asks.append({"about": "no_review", "agents": []})
     if out := [a for a in dict.fromkeys(h.barred + h.not_do) if a not in reviewers and a not in [n[0] for n in clash]]:
         wish["not_these"] = out
     task = h.task()
@@ -276,7 +289,6 @@ def hear(text: str) -> dict:
         wish["to"], task = wish.pop("reviewer"), h.text
     if task:
         wish["task"] = task
-    asks = []
     for a in h.asks:
         if a not in asks:
             asks.append(a)
@@ -285,7 +297,7 @@ def hear(text: str) -> dict:
         asks.append({"about": "who", "agents": only})
     if not task:
         asks.append({"about": "task", "agents": []})
-    return {"wish": wish, "asks": asks}
+    return {"wish": wish, "asks": asks, **({"in_task": True} if h.in_task else {})}
 
 
 def _settled(ask: dict, wish: dict, heard: dict) -> bool:
@@ -310,7 +322,7 @@ def _same(wish: dict) -> dict | None:
 
 
 def understand(text: str, wish: dict | None = None, picked: str | None = None) -> dict:
-    """{wish, ask} of a sentence and what was clicked beside it, which wins. ask: None, or the first question left.
+    """{wish, ask} (and in_task, see `hear`) of a sentence and what was clicked beside it, which wins. ask: None, or the first question left.
     A wish that holds the task is whole (it came from an earlier answer): the sentence is not heard again, only the questions
     behind the one that `picked` answers are asked. `picked` is the last word. An unknown one is a ValueError."""
     wish, left, got = dict(wish or {}), [], hear(text)
@@ -334,7 +346,7 @@ def understand(text: str, wish: dict | None = None, picked: str | None = None) -
         ask = {**same, "n": "same"}
     if not ask and not wish.get("task"):
         ask = {"about": "task", "agents": [], "n": "same"}
-    return {"wish": wish, "ask": ask}
+    return {"wish": wish, "ask": ask, **({"in_task": True} if got.get("in_task") else {})}
 
 
 def choices(wish: dict, ask: dict, agents) -> list[str]:

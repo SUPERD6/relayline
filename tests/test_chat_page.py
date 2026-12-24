@@ -189,6 +189,13 @@ def test_a_named_model_is_never_swapped_for_another():
     assert "plan" not in got and "fable" in got["ask"]["ask"] and [o["key"] for o in got["ask"]["options"]]
 
 
+def test_a_name_that_is_not_asked_about_is_told_of():
+    demo = Demo()
+    for text in ("修一下 Gemini 的日志", "Codex 写的那段代码有 bug，修一下", "fix what Claude wrote"):
+        assert "names_in_task" in demo("plan", text=text, open="p-shop")["plan"]["notes"], text
+    assert demo("plan", text="改登录，Codex 写，Claude 审，先说说打算", open="p-shop")["plan"]["notes"] == ["says_first"]
+
+
 def test_its_plan_first_touches_no_file_until_the_person_agrees():
     demo = Demo()
     plan = demo("plan", text="改登录，Codex 写，Claude 审", open="p-shop", wish={"tell_first": True})["plan"]
@@ -427,21 +434,19 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         b.evaluate(click % "to-antigravity" + ";" + click % "notsecret")
         b.wait_for("!!document.querySelector('[data-f=start]')")
         assert b.evaluate("document.querySelector('#reply .line').innerText").startswith("Antigravity")
-        # a click before the answer keeps who was left out; who is mentioned and has no part in it is said
+        # a click before the answer keeps who was left out; a name taken for a part of the task is told of
         b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{if(u.endsWith('/plan'))await new Promise(d=>setTimeout(d,150));return f(u,o)}})();"
                    + say % "'Do not use Claude. Fix the header and the Antigravity log'" + ";" + click % "rev-codex")
         b.wait_for(f"({text}).includes('Codex gpt-6.3-astra reviews') && {free}")
         said = b.evaluate(text)
         assert "without Claude" in said and b.evaluate("document.querySelector('#reply .line').innerText").startswith("Antigravity")
         b.evaluate(say % "'Fix the header and the Antigravity log'")
-        b.wait_for(f"({text}).includes('You also mention Antigravity') && {free}")
-        b.evaluate(click % "to-antigravity")
-        b.wait_for(f"{free} && document.querySelector('#reply .line').innerText.startsWith('Antigravity') && !({text}).includes('You also mention')")
+        b.wait_for(f"({text}).includes('You mention an AI in the task') && {free}")
         # when nobody knows whether it started, what was clicked meanwhile makes no second plan
         b.evaluate("(()=>{const f=window.fetch;window.plans=0;window.fetch=async(u,o)=>{const n=u.split('/').pop();if(n==='plan')plans++;if(n==='start'){await new Promise(d=>setTimeout(d,100));throw new Error('cut')}return f(u,o)}})();"
                    + click % "start" + ";" + click % "to-codex")
         b.wait_for(free)
-        assert b.evaluate("plans") == 0 and b.evaluate("document.querySelector('#reply .line').innerText").startswith("Antigravity")
+        assert b.evaluate("plans") == 0 and b.evaluate("document.querySelector('#reply .line').innerText").startswith("Claude sonnet does it")
     finally:
         b.close()
 

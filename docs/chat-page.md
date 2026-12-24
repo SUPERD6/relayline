@@ -20,7 +20,7 @@ ccx ui --chat --demo
   (fast this time), "tell me the plan first". Who, which model, who reviews, and fast or cheap are read by a few set
   phrases (`ccx/hear.py`), with no model call. They count when they are a clause of their own ("Claude reviews", "not Codex"),
   or begin the text ("Have Codex fix the …"). A name or model anywhere else is asked about, one question after the other,
-  unless it plainly belongs to the task ("the Codex log"); then the plan says that this AI has no part in it. Nothing starts
+  unless it plainly belongs to the task ("the Codex log"); then the plan says that it was taken for that. Nothing starts
   meanwhile. What is not said is left to ccx.
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.

@@ -286,6 +286,7 @@ class Sample:
             got = hear.understand(text, clicked, key)
         except ValueError:
             raise BAD from None
+        in_task = got.get("in_task")
         got = got if got["ask"] else self._no_such_model(got["wish"]) or self._nobody_left(got["wish"])
         wish, project = got["wish"], self._which(text, asked)
         out = {"wish": wish, **({"project": project["id"]} if project else {})}
@@ -295,6 +296,7 @@ class Sample:
         plan = {"id": "plan-" + secrets.token_urlsafe(9), "project": project, "title": wish["task"][:80], "until": now + PLAN_TTL_S}
         who, reviewer, why_review = self._who(wish, project)
         plan |= who
+        plan["notes"] += ["names_in_task"] * bool(in_task)
         self.plans = {k: p for k, p in self.plans.items() if p["plan"]["until"] > now}
         while len(self.plans) >= 20:
             del self.plans[next(iter(self.plans))]

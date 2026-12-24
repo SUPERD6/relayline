@@ -109,12 +109,11 @@
   let beside = {};
   function choose(change) {
     if (busy) return later.push(() => choose(change));
-    const picked = change.to?.agent || change.reviewer?.agent;
-    if (picked) change = {...change, ...allow(wish(), picked)};
+    for (const k of ["to", "reviewer"]) if (change[k]) change = {...change, ...allow({...wish(), ...change}, change[k].agent)};
     const w = {...wish(), ...change}, gone = Object.keys(w).filter(k => w[k] === undefined);
     for (const k of gone) delete w[k];
     if (answer?.plan) return replan(w);
-    if (answer?.wish) { answer.wish = w; beside = {...beside, ...change}; return draw(); }
+    if (answer?.wish) { answer.wish = w; beside = {...beside, ...change}; delete beside.not_these; return draw(); }
     pick = w;
     if (sent) sent.wish = w;
     draw();
@@ -175,7 +174,7 @@
         p = next;
       }
       const {done} = await write("start", {plan: p.plan.id});
-      if (mine === seq) { reset(); $("say").value = ""; }
+      if (mine === seq) { reset(); $("say").value = ""; draw(); }
       await took(done);
     } catch (e) {
       if (mine !== seq) return toast(t("e_start", {why: why(e)}));             // the text has changed since: it is still said
@@ -192,12 +191,10 @@
     const notes = n => p.notes.includes(n), sp = zh() ? "" : " ", reads = p.mode === "read", first = notes("says_first"), cost = p.cost?.usd;
     const rev = p.reviewer ? t("rev_line", {who: "\u0000", why: word("rev_", p.why_review)}).split("\u0000") : null, because = p.why_say || word("why_", p.why);
     const also = [w.not_these?.length > 0 && t("without", {who: w.not_these.map(name).join(zh() ? "、" : ", ")}), w.pace && word("pace_", w.pace)].filter(Boolean);
-    // named in the text and neither at work nor left out: said, in case it was meant
-    const spare = here().map(a => a.agent).filter(a => ![p.by?.agent, p.reviewer?.agent, ...(w.not_these || [])].includes(a) && sent.text.toLowerCase().includes(name(a).toLowerCase()));
     return h("section.card", h("p.task", h("b", t("heard")), w.task), h("p.line", p.by ? who(p.by, "change_who", "to") : t("unsure"), " ", t(reads ? "looks" : "does"), zh() ? `（${because}）。` : ` (${because}).`, sp,
         rev ? [rev[0], who(p.reviewer, "change_rev", "reviewer"), rev[1]] : reads ? "" : word("rev_none_", p.why_review), sp,
         t(reads ? "touch_read" : notes("copy_first") ? "touch_copy" : p.can_undo === "yes" ? "touch_undo" : p.can_undo === "no" ? "touch_no_undo" : "touch_unsure", {p: p.project.name})),
-      also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), spare.length > 0 && h("p.note", t("also_named", {who: spare.map(name).join(zh() ? "、" : ", ")})), h("p.small", cost == null ? t("cost_unsure") : t("cost", {n: usd(cost)}), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
+      also.length > 0 && h("p.small", also.join(zh() ? "；" : "; ") + (zh() ? "。" : ".")), h("p.small", cost == null ? t("cost_unsure") : t("cost", {n: usd(cost)}), p.cost?.unpriced > 0 && " " + t("unpriced", {n: p.cost.unpriced})),
       p.notes.filter(n => !["copy_first", "no_undo", "cost_unknown"].includes(n)).map(n => h("p.note", has("n_" + n) ? t("n_" + n) : n)),
       h("div.acts", h("button.primary", {"data-f": "start", "data-busy": "", onclick: () => busy || start(false)}, t(first ? "tell_first" : "start")),
         !w.tell_first && !reads && h("button", {"data-f": "first", "data-busy": "", onclick: () => busy || start(true)}, t("tell_first")),
