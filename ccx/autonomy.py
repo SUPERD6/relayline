@@ -178,7 +178,7 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
         if odd and places[0] not in known:
             if (less := _strictest(p, rows, loose)).get("level"):
                 less = {"level": less["level"], "source": LOST, "project": None, "problem": lost(p, loose, odd)}
-        elif places[0] in known or not any(str(x) in known for x in Path(places[0]).parents):
+        elif any(x in known for x in places) or not any(str(x) in known for x in Path(places[0]).parents):
             called = {os.path.basename(x).casefold() for x in places}
             less = _strictest(p, rows, [n for n in loose if n.rpartition("/")[2].casefold() in called])
     stricter = bool(less.get("level")) and less["level"] < (own.get("level") or "L9")
@@ -238,6 +238,8 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     level, source = _norm(st["level"]), "config"
     e = _entry(p, project)
     name = e["name"] if e else (project if isinstance(project, str) else None)
+    if not e and name and os.path.isabs(name):
+        e, name = in_folder(None, name), None                                 # a folder that is not in the catalog
     own = hub_level(p, e, name)
     if own.get("level") and not (own.get("lowers") and LEVELS.index(own["level"]) >= LEVELS.index(level)):
         level, source = own["level"], own["source"]
@@ -255,7 +257,7 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     told = own if own and source == own["source"] else {}
     return {"level": level, "source": source, "means": MEANS[level],
             "auto_merge": own.get("auto_merge") is True and level == "L2" and not own.get("lowers"),
-            "project": _called(p, e, name, told) if told else name,
+            "project": _called(p, e, name, told) if told else name or (project if isinstance(project, str) else None),
             **({"problem": own["problem"]} if told.get("problem") else {})}
 
 
@@ -281,10 +283,15 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         from .settings import set_setting
         return set_setting(p, "autonomy.level", _norm(level))
     e, held = _entry(p, project), hub_levels(p)[0].get("projects") or {}
-    if not e and project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
+    listed = {x["name"] for x in projects.load(p).get("projects") or []}
+    if not e and project in held and project not in listed:
         e = {"name": project}                  # the catalog leaves it out, but a level is there: that one can be changed
     if not e and os.path.isabs(project) and (
             here := [n for n, own in held.items() if (f := _folder(own)) and _place(f) == _place(project)]):
+        if own := next((n for n in here if n in listed), None):              # it counts for that project too, by its name
+            raise ValueError(f"nothing was set. The level that counts here also counts for {own}, which is another folder by "
+                             f'now: give that one its level first, `ccx autonomy set LEVEL --project "{own}"`, then do this '
+                             f"again (这个级别现在也管着 {own}：先给它设一次，再重来)")
         e = {"name": _strictest(p, held, here)["project"]}
     if not e:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them, "

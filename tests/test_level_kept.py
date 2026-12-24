@@ -401,6 +401,7 @@ def test_a_folder_inside_a_project_that_is_called_like_another_name(tmp_path):
     for f in (pkg, pkg / "sub"):
         got = plain_l0(p, {}, f)
         assert got["project"] == str(pkg) == set_around(p, f, main)[0]["project"], got
+    assert autonomy.level_for(str(pkg), p, {})["level"] == "L0"
     assert autonomy.set_level(p, "L1", str(pkg)) == {"project": "mytool", "level": "L1"}
     assert plain_l0(p, {}, pkg) is None and autonomy.level_for("my-tool", p, {})["level"] == "L2"
 
@@ -444,8 +445,14 @@ def test_a_project_that_was_moved(pet, tmp_path):
     pet.mkdir()                                                 # something is where it was: the level stays
     got = seen(there)
     assert (got["level"], got["project"]) == ("L0", "desk-pet")
+    assert seen(pet)["project"] == str(pet)
+    with pytest.raises(ValueError, match='--project "desk-pet"'):               # that would be the other one's too
+        autonomy.set_level(p, "L1", str(pet))
+    assert seen(there)["level"] == "L0"
     autonomy.set_level(p, "L2", "desk-pet")
     assert seen(there) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2" and seen(pet)["level"] == "L0"
+    autonomy.set_level(p, "L1", str(pet))                       # then this one again, as it was told to
+    assert seen(pet) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2"
     autonomy.store(p).unlink()
     autonomy.set_level(p, "L0", "desk-pet")
     there.rename(tmp_path / "ws" / "pets")
