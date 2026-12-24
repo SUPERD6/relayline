@@ -4,12 +4,14 @@ after."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from . import decisions, holds, ledger, project, queue as wq, staging
 from .config import paths
 from .gitpaths import canonical
 from .modes import resolve_mode
+from .queueruns import asked_to_stop
 
 
 def root_of(a) -> Path:
@@ -243,15 +245,15 @@ def why_no_more(record: dict) -> str | None:
     """Why nothing further is begun for the piece this run was started for, though it is not finished: its list was
     stopped, or what may be spent on the list or the piece is spent. A run that went on with the piece on its own
     (`ccx resume`) is not in the list, but it was given out in the list's folder and names the piece."""
-    if not str(record.get("label") or "").startswith("q:"):
+    if not re.fullmatch(r"q:q\d+", str(record.get("label") or "")):
         return None
     given_out_in = canonical(record.get("asked_in") or record["cwd"])
-    lists = [(q, it) for root, i in _verdict_queues(record) if (it := (q := wq.load(root))["items"].get(i))
+    lists = [(root, q, it) for root, i in _verdict_queues(record) if (it := (q := wq.load(root))["items"].get(i))
              and (it.get("run") == record["run_id"] or canonical(root) == given_out_in)]
     if not lists:
         return "its list (`ccx q ls`) does not show the piece, so whether it was stopped is not known"
-    for q, it in lists:
-        if q["meta"].get("stopped"):
+    for root, q, it in lists:
+        if q["meta"].get("stopped") or asked_to_stop(paths(), root):
             return "its list was stopped (`ccx stop`)"
         for whose, most, used in (("list", q["budget_usd"], wq.spent(q)), ("piece", it.get("budget_usd"), it.get("cost_usd"))):
             if most is not None and float(used or 0) >= float(most):
