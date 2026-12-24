@@ -206,6 +206,6 @@ class TestTheStartGivesTheShare(Base):
         self.assertEqual(rc, 0)
         self.assertLess(time.monotonic() - t0, 5.0)
         out = buf.getvalue()
-        self.assertIn("5 delegated piece(s) wait for you", out)
+        self.assertIn("5 item(s) wait for you", out)
         self.assertIn("counted " + ss.clock(old), out)
         self.assertFalse(hooktimeout.log_file(self.p).exists())                    # not cut

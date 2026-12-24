@@ -136,7 +136,7 @@ class TestTheHook(Base):
         with mock.patch.object(ss, "schedule", return_value=True), \
              mock.patch.object(needsyou, "waiting", side_effect=AssertionError("counted at start")):
             out = self.start()
-        self.assertIn("3 delegated piece(s) wait for you", out)
+        self.assertIn("3 item(s) wait for you", out)
         self.assertIn("counted " + ss.clock(at), out)
 
     def test_a_count_over_ten_minutes_old_is_counted_on_the_spot_process_or_not(self):
