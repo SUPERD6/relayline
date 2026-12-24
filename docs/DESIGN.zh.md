@@ -23,7 +23,7 @@
 
    子智能体必须按 JSON schema 交回结果，主导只读这一段压缩结果，完整日志留在硬盘上。
    - 会话 ID 一出现就写盘，崩溃或超时后可以 `ccx resume`。
-   - 失败分为 ok / quota / auth / timeout / error 五类：额度用完时换另一个智能体重试一次（续跑也算；不换成比点名的（或顶替它的）更弱的型号；没换时 `quota_no_switch` 写明原因）；`[defaults] crash_fallback` 写了名字的几家之间（默认是真机试过的 Claude 和 Antigravity），程序带错误退出、没给结果（不管它说的是什么原因），自己又没有可升的档时，换另一家接着现有文件做一次（结果里的 `takeover`；从现在能接活的几家里挑，`ccx/available.py`）：它启动的程序还在跑时不换，审过这件活的那一家不接（审查记录认不出是谁审的，就谁也不接），一件活连返修在内只换一次（返修时额度用完也算）。接手的一家会收到原任务和接力包（`ccx/relaypack.py`：git 查到的改动、上次检查、它最后说的话，最多 4000 字符；开关关着时，额度换家也带）；`blocked` 或 `failed` 时在同一会话里升一档；会升到另一家去的（DeepSeek 往上是 Claude），返修时如果审过这件活的就是那一家，或者认不出是谁审的，就不升过去。
+   - 失败分为 ok / quota / auth / timeout / error 五类：额度用完时换另一家接着做（续跑也算；不换成比点名的（或顶替它的）更弱的型号）。不管前一家是额度用完、程序断掉还是型号满载，一件活连返修在内每家只轮一次；都轮过了或没人能接时，`quota_no_switch` 写明每家怎么停的、为什么没人接，`went_through` 按先后写经过了哪几家；`[defaults] crash_fallback` 写了名字的几家之间（默认是真机试过的 Claude 和 Antigravity），程序带错误退出、没给结果（不管它说的是什么原因），自己又没有可升的档时，换另一家接着现有文件做（结果里的 `takeover`；从现在能接活的几家里挑，`ccx/available.py`）：它启动的程序还在跑时不换，返修时，审过这件活的那一家排到最后；真轮到它接，`review_void` 写明它那次审查不算数了（审查记录认不出是谁审的也一样）。接手的一家会收到原任务和接力包（`ccx/relaypack.py`：git 查到的改动、上次检查、它最后说的话，最多 4000 字符；开关关着时，额度换家也带）；`blocked` 或 `failed` 时在同一会话里升一档；会升到另一家去的（DeepSeek 往上是 Claude），返修时如果审过这件活的就是那一家，或者认不出是谁审的，就不升过去。
    - “模型来源”（provider）＝同一个工具换一个 API，比如 DeepSeek 通过 Claude Code，或通过 Codex（用 `-c model_providers.<id>` 覆盖），密钥只从环境变量读取。
    - DeepSeek 自成一家，不管走哪条路：`dsh`（DeepSeek Harness：`dsh --profile headless --patch <run>/dsh.patch.yml --json -`，模型写在 patch 里，沙箱用 `DSH_PERMISSION_MODE`）、`deepseek`、`deepseek-codex` 的厂商都是 deepseek，所以审查和换边把它们当成 Claude、Codex 之外的“另一家”，`ccx report` 把它们算成一条 DeepSeek 线。
    - 按 token 付费的智能体（provider 和 `dsh`）有 `daily_usd` 上限，用同一把密钥的合起来算，每件活开工前先占一份（`ccx/daymoney.py`）；没有价格的模型拒绝运行；它们从不会被选为额度用完时的接班者；只有点名或写进 `[review]` 时才当审查者。

@@ -1,0 +1,101 @@
+"""A job goes from one vendor's agent to the next until one of them does it: each has one turn, whatever stopped the one
+before (its quota, its program, its model at capacity), it stays one job with one cap, and the first line says who had it.
+Whole runs with fake CLIs."""
+import json
+import unittest
+
+import test_quota_moves_on as moves
+from ccx import leadview, mcp_jobs, ui
+from ccx.delegate import _nobody_went_on
+from test_ccx import FAKES
+
+
+class Three(moves.Moves):
+    """Claude, Codex and Antigravity are set up; Codex goes first after Claude (the person's order)."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\ncrash_fallback = true\n" + "".join(
+            f'[tiers.{t}]\nantigravity = {{ model = "gemini-x-high", effort = "default" }}\n' for t in ("T1", "T2", "T3", "T4")),
+            encoding="utf-8")
+
+    def went(self, rec):
+        return [(a["agent"], a["kind"]) for a in rec["attempts"]]
+
+    def test_two_out_of_quota_and_the_third_does_it(self):
+        out, rec = self.opus(env={**moves.OUT, "FAKE_STATUS_CODEX": "quota_real"})
+        self.assertEqual(self.went(rec), [("claude", "quota"), ("codex", "quota"), ("antigravity", "ok")])
+        self.assertTrue(out["ok"])
+        self.assertNotIn("quota_no_switch", rec)
+        self.assertEqual((rec["quota_fallback"]["from"], rec["quota_fallback"]["to"]), ("codex", "antigravity"))
+        self.assertEqual(rec["quota_fallback"]["before"]["from"], "claude")
+        self.assertEqual(out["went_through"], ["claude (out of quota)", "codex (out of quota)", "antigravity"])
+        self.assertIn("reassigned claude (out of quota)→codex (out of quota)→antigravity", out["recap"])
+        self.assertEqual(leadview.receipt_status(out), "partial")
+        self.assertEqual(mcp_jobs._path(rec, mcp_jobs._moved(rec)), "claude (out of quota) -> codex (out of quota) -> antigravity")
+        self.assertEqual([(x["from"], x["to"], x["reason"]) for x in ui._run_notices(rec)["substitutions"]],
+                         [("claude", "codex", "quota"), ("codex", "antigravity", "quota")])
+
+    def test_whatever_stops_them_it_is_one_list(self):
+        for codex, says in (("vanish", "codex (stopped midway)"), ("quota_real", "codex (out of quota)")):
+            for claude, first in (("vanish", "claude (stopped midway)"), ("quota", "claude (out of quota)")):
+                with self.subTest(claude=claude, codex=codex):
+                    self.fresh()
+                    out, rec = self.opus(env={"FAKE_STATUS_CLAUDE": claude, "FAKE_STATUS_CODEX": codex})
+                    self.assertEqual(out["went_through"], [first, says, "antigravity"], rec["attempts"])
+                    self.assertTrue(out["ok"])
+
+    def fresh(self):
+        """Nobody's quota is known to be used up any more."""
+        for d in ("runs", "state"):
+            for f in (self.hub / "ccx" / d).rglob("*") if (self.hub / "ccx" / d).exists() else ():
+                if f.is_file():
+                    f.unlink()
+
+    def test_a_model_at_capacity_counts_as_a_turn_too(self):
+        self.env["CCX_CODEX_BIN"] = str(FAKES / "fake_capacity.py")
+        out, rec = self.opus(env={**moves.OUT, "FAKE_CAPACITY_MODELS": "all"})
+        self.assertEqual(out["went_through"], ["claude (out of quota)", "codex (its model at capacity)", "antigravity"], rec["attempts"])
+
+    def test_when_all_of_them_are_out_it_stops_and_says_how_each_ended(self):
+        out, rec = self.opus(env={"FAKE_STATUS": "quota", "FAKE_STATUS_CODEX": "quota_real"})
+        self.assertEqual([a["agent"] for a in rec["attempts"]], ["claude", "codex", "antigravity"])
+        self.assertFalse(out["ok"])
+        why = rec["quota_no_switch"]["why"]
+        for agent in ("claude", "codex", "antigravity"):
+            self.assertIn(f"{agent}: out of quota", why)
+        self.assertEqual(rec["quota_no_switch"]["resets_at"], min(
+            x for x in (rec["quota_fallback"]["before"]["resets_at"], rec["quota_fallback"]["resets_at"]) if x))
+        self.assertIn("nobody went on: ", out["recap"])
+
+    def test_the_cap_is_the_jobs_and_starts_no_third_one_when_it_is_spent(self):
+        env = {"FAKE_STATUS_CODEX": "quota_real", "FAKE_STATUS_CLAUDE": "vanish"}
+        job = ("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", "look")
+        out, rec = self.go(*job, env=env)
+        self.assertEqual(self.went(rec), [("codex", "quota"), ("claude", "error"), ("antigravity", "ok")])
+        spent = rec["attempts"][1]["ae_usd"]
+        self.assertGreater(spent, 0)
+        self.fresh()
+        out, rec = self.go(*job[:-1], "--max-usd", str(spent * 0.9), "look", env=env)
+        self.assertEqual([a["agent"] for a in rec["attempts"]], ["codex", "claude"])
+        self.assertEqual(rec["quota_fallback"]["to"], "claude")
+        self.assertIsNone(rec["takeover"]["to"])
+        self.assertIn("budget cap", rec["takeover"]["not_switched"])
+
+    def test_one_that_never_started_leaves_the_move_before_it(self):
+        """Claude's job went to Codex, which ran out as well; the job was stopped before Antigravity began."""
+        rec = {"quota_fallback": {"from": "codex", "to": "antigravity", "before": {"from": "claude", "to": "codex"}}}
+        _nobody_went_on(rec, "stopped")
+        self.assertEqual(rec["quota_fallback"], {"from": "claude", "to": "codex"})
+        self.assertEqual(rec["quota_no_switch"]["from"], "codex")
+
+    def test_no_fallback_still_stays(self):
+        out, rec = self.opus("--no-fallback")
+        self.not_moved(out, rec, "--no-fallback")
+        self.assertNotIn("went_through", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

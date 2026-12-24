@@ -11,7 +11,7 @@ Token rules baked in here:
   * escalation resumes the same session with a stronger model;
   * the session id is saved the moment the sub-agent prints it, so a crash, a closed window or a quota
     cut mid-run still leaves something `ccx resume` can continue (and a task-checkpoint step, if given);
-  * a quota/rate-limit stop falls back to the other agent once instead of failing the whole task;
+  * a quota/rate-limit stop falls back to the other agents, each once, instead of failing the whole task;
   * every attempt is fed back to task-routing / task-split so their estimates calibrate themselves.
 """
 from __future__ import annotations
@@ -936,7 +936,9 @@ def _unpaid_stop(oc: Outcome | None, unpaid: dict) -> Outcome:
 
 def _nobody_went_on(record: dict, why: str) -> None:
     """After a quota stop another agent was to go on, and never started."""
-    gone = record.pop("quota_fallback")["from"]
+    gone = (moved := record.pop("quota_fallback"))["from"]
+    if moved.get("before"):                # an earlier move of this job, which did happen
+        record["quota_fallback"] = moved["before"]
     record["quota_no_switch"] = {"from": gone, "why": why[:300], "message": f"{gone} 限额已停，没有改派（{why[:300]}）"}
 
 
@@ -972,7 +974,8 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
         elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
             record["to"], record["session_id"], moving = beat.before
             if moving:
-                record["takeover"] = {**moving, "to": None, "not_switched": f"nobody took over: {why}"[:300]}
+                from . import takeover_run
+                takeover_run.nobody_went_on(record, {**moving, "not_switched": f"nobody took over: {why}"[:300]})
         daymoney.give(record)
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
         record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
@@ -1567,6 +1570,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["quota_fallback"] = {k: v for k, v in prev["quota_fallback"].items() if k != "prompt"}
         if (prev.get("takeover") or {}).get("to"):
             record["takeover"] = {k: v for k, v in prev["takeover"].items() if k != "prompt"}     # that file is the earlier run's
+        record["hands_before"] = takeover.hands(prev)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1677,7 +1681,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     seen = _codex_seen(None if next_leg else prev)          # Codex session -> running usage total already counted
     kids = {} if next_leg else dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
     record["codex_children"] = kids
-    prompt, i, fell_back, swaps, policy_retried = first_prompt, 0, False, 0, False
+    prompt, i, swaps, policy_retried = first_prompt, 0, 0, False
     dispatch_phase = "first"
     oc, early_check, bg_review = None, None, None
     if cheap_dispatch:
@@ -1690,23 +1694,23 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
     follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
-    stays = takeover.stays(req, prev, cfg)       # one switch a job, its fix round included
-    reviewed_by = req.reviewed_by
-    # who should stay free to review, if somebody else can go on: the reviewer named, and who reviewed the run resumed
-    spared = () if fix_round else tuple(dict.fromkeys(
+    stays = takeover.stays(req, prev, cfg)
+    # who goes on only when nobody else can: the reviewer named, and who reviewed the run resumed or fixed
+    spared = req.reviewed_by if fix_round else tuple(dict.fromkeys(
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up or next_leg else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
     ended = (None, None)                 # the last agent's process: (pid, its start)
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
+    words_before: list[str] = []         # the last words of those that had this job, for the one that goes on
 
-    def next_agent(wide: str, tried: tuple[str, ...] = ()) -> tuple[dict | None, dict | None, dict]:
+    def next_agent(wide: str) -> tuple[dict | None, dict | None, dict]:
         """(who goes on with this job, what security.allowed_models turned down when that is why nobody does, the agents
-        with no model fit for it and why). wide: "crash" = the agents defaults.crash_fallback names, "quota" = those and
-        the ones a quota stop may always switch between, "" = only the latter."""
-        fb, unfit = None, {}
-        for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
+        with no model fit for it and why). Nobody who had the job gets it again. wide: "crash" = the agents
+        defaults.crash_fallback names, "quota" = those and the ones a quota stop may always switch between, "" = only the latter."""
+        fb, unfit, had = None, {}, takeover.tried(record)
+        for exclude in ([had + spared] if spared else []) + [had]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
         record["route"] = req.route                     # skill_failed starts one when the run had none
@@ -1723,11 +1727,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             return None
         body = brief if not follow_up else first_task + _since_then(p, prev)
         if req.mode == "write":
-            raw, err = (oc.raw_text or "").strip(), (oc.error or "").strip()
-            said = (oc.result or {}).get("summary") or ("" if raw and err.startswith(raw[:200]) else raw)     # not the refusal itself
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
-            pack = relaypack.build(p, record, cwd, task=first_task, check=chk,
-                                   said=said,
+            pack = relaypack.build(p, record, cwd, task=first_task, check=chk, said=takeover.last_words(oc, words_before),
                                    spent_usd=req.chain_usd + _spent(record))
             # nothing to pass on: it was refused before it did anything (a quota stop at once)
             if pack["changed_from"] == "unreadable" or any(pack.get(k) for k in ("changed", "check", "said")):
@@ -2395,9 +2396,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 continue                          # same rung, same session
         if oc.kind == "capacity":
             remaining, envs, unfit = [], None, {}
-            if not prev or cont or next_leg:
-                remaining, envs, fell_back = capacity.next_plan(
-                    req, p, cfg, plan, i, record["attempts"], fell_back, unfit)
+            if not prev or cont or next_leg or to != record["attempts"][0]["agent"]:       # the last: it is in nobody's session any more
+                remaining, envs = capacity.next_plan(req, p, cfg, plan, i, record["attempts"], lambda: next_agent(
+                    "quota" if takeover.enabled(cfg) else ""), unfit)
                 remaining = careful(req, p, cfg, remaining)
             else:
                 unfit[""] = "a resumed run stays with its agent when a model is at capacity"
@@ -2425,7 +2426,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             continue
         if oc.kind == "quota":
             wide = "quota" if takeover.enabled(cfg) else ""
-            fb, listed, unfit = (None, None, {}) if stays or fell_back else next_agent(wide)
+            fb, listed, unfit = (None, None, {}) if stays else next_agent(wide)
             if look_at_git_config():        # asking for the others' quota took a while
                 why = gitconfig.said_held(record["git_held"])
                 record["quota_no_switch"] = {"from": to, "why": why, "message": f"{to} 限额已停，没有改派（{why}）"}
@@ -2435,19 +2436,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the quota fallback from {spec['rung']}"})
             if not next_prompt:         # said, not only "stopped on its quota" (#1199)
-                why = stays or (takeover.MOVED if fell_back else takeover.why_not(
-                    p, cfg, to, listed=listed, no_task=bool(fb), reviewed=reviewed_by, unfit=unfit, takeover=wide))
                 # its own key: quota_fallback means it did switch (daily stats count it so)
-                record["quota_no_switch"] = {"from": to, "why": why, "message": f"{to} 限额已停，没有改派（{why}）"}
+                record["quota_no_switch"] = takeover.nobody_left(p, record, stays or takeover.why_not(
+                    p, cfg, to, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit, takeover=wide))
                 _write_record(run_dir, record)
                 fb = None
             if fb:
-                fell_back = True
-                reset = oc.retry_after
-                if not reset:
-                    windows = quota.pressure(p)["pace"].get(to) or {}
-                    reset = max((w.get("resets_at") or 0 for w in windows.values()), default=0) or None
-                record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset,
+                reset, before = takeover.resets_at(p, to, oc.retry_after), record.get("quota_fallback")
+                record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset, **({"before": before} if before else {}),
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"
                                 f"（{to} -> {fb['agent']}）")}
                 handed, quota_move = record["quota_fallback"], len(record["attempts"])
@@ -2645,17 +2641,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         if not req.ephemeral and takeover.enabled(cfg, to) and takeover.stopped_midway(oc) and not stop_file.exists():
-            # the agent's program ended without a result and no rung of its own is left: once, another vendor's agent
+            # the agent's program ended without a result and no rung of its own is left: another vendor's agent
             # goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
-            tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
-            stay = stays or (takeover.MOVED if fell_back else None)
-            left = None if stay else takeover.still_running(*ended)
-            fb, listed, unfit = (None, None, {}) if left or stay else next_agent("crash", tried)
+            stay, left = stays, None if stays else takeover.still_running(*ended)
+            fb, listed, unfit = (None, None, {}) if left or stay else next_agent("crash")
             held = look_at_git_config()     # the wait above took a while, too
             next_prompt = takeover_prompt(oc) if fb and not held else None
             if next_prompt:
-                fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
+                moving = {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
                 handed = moving
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
@@ -2670,11 +2664,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if left:                # it may be what changed them, and may do so again after the person has looked
                     stay = f"{takeover.why_not(p, cfg, to, left=left)}; {stay}"
             not_switched = "nobody took over: " + (stay or takeover.why_not(
-                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=tried, reviewed=reviewed_by, unfit=unfit))
-            if (record.get("takeover") or {}).get("to"):       # the one that had taken over stopped midway as well
-                record["takeover"]["then"] = {**note, "not_switched": not_switched}
-            else:
-                record["takeover"] = {**note, "not_switched": not_switched}
+                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=takeover.tried(record), unfit=unfit))
+            takeover.nobody_went_on(record, {**note, "not_switched": not_switched})
             _write_record(run_dir, record)
         break
 
@@ -2682,9 +2673,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             and not (run_dir / "final.lock").exists()):
         def could() -> str | None:
             # nothing is started: what the search notes down is not news for the record
-            tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
             asked = _copy_request(req, route=copy.deepcopy(req.route), allowlist_note=copy.deepcopy(req.allowlist_note))
-            for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
+            had = takeover.tried(record)
+            for exclude in ([had + spared] if spared else []) + [had]:
                 if fb := _fallback_plan(asked, p, takeover.everyone(cfg), spec, exclude=exclude, takeover="crash"):
                     return fb["agent"]
             return None
@@ -2694,12 +2685,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             print(f"ccx: no command to go on with was worked out ({type(e).__name__}: {e})", file=sys.stderr)
     kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
     if moving:                           # decided, but a stop, the spending cap or the model list came first
-        record["takeover"] = {**moving, "to": None,
-                              "not_switched": f"nobody took over: {kept_back}"[:300]}
+        takeover.nobody_went_on(record, {**moving, "not_switched": f"nobody took over: {kept_back}"[:300]})
         _write_record(run_dir, record)
     if quota_move == len(record["attempts"]):      # the same after a quota stop: the other agent never started
         _nobody_went_on(record, kept_back)
         _write_record(run_dir, record)
+    if fix_round and (void := takeover.review_void(record, req, cfg)):
+        record["review_void"] = void
     if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)

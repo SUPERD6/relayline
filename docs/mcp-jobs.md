@@ -98,7 +98,7 @@ left out where the AI's own output does not show it. `usd_so_far` is what the fi
 spending cap. What a step costs is known only when it ends, so `usd_so_far` is missing during the first one.
 `steps_without_price` counts steps whose cost is not known; they are not in the sum. `cost_cap` is there when the cap was
 reached, when it cannot stop an AI while that works, or when it leaves out what has no known price.
-When another AI took over, `moved` says from whom to whom; `not_moved` says why nobody did. `not_confirmed` says that a protection
+When another AI took over, `moved` says from whom to whom (after more than one move everyone that had the job, in order, with why each stopped); `not_moved` says why nobody did. `not_confirmed` says that a protection
 ccx asked for left no sign of having worked in this job ([threat-model.md](threat-model.md)); the job is not failed by it.
 For a job that goes on from another one, `usd` is this part and `usd_whole_job` all of it; the cap counts the whole job. Once that
 is used up, `after` starts nothing more: raising it is up to you (a higher `--max-usd` in the entry of the client, or a higher `[run] max_usd` when the entry has none).

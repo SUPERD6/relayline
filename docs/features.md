@@ -1848,10 +1848,17 @@ Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `
 Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
-A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
+A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
+
+- **Each vendor has one turn.** When the next one is out of quota too, stops midway or finds its model at capacity, the one after
+  it goes on, until one does the job or all have had their turn; nobody gets it twice, the review's fix round included. It stays
+  one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
+  `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
+  tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
@@ -1875,9 +1882,10 @@ other agent with its own reason. The rules:
 - `defaults.crash_fallback` says between whom a job may move after a sudden stop, a resume included: as shipped Claude
   and Antigravity (`["claude", "antigravity"]`), `true` for every agent, `false` for none. A quota stop then asks those
   as well as Claude and Codex, whoever can take work now; with `false` only Claude and Codex
-  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves only when the
-  agent that writes it is named: after a sudden stop to another one named, after a quota stop to any of those a quota
-  stop asks.
+  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves after a
+  sudden stop only when the agent that writes it is named, after a quota stop to any of those a quota stop asks (with `false`
+  it does not move). Who reviewed the job comes last: a job that goes on matters more than a review in place. When it does go on,
+  its review counts no more (`review_void`), and the fix is reviewed by one that wrote nothing of it, or counts as not reviewed.
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:

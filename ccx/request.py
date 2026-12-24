@@ -23,7 +23,7 @@ class Request:
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);
     effort: str | None = None       # when set, the escalation path comes from the routing ladder
     route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
-    fallback: bool = True           # on quota/rate limit, retry once on the other agent
+    fallback: bool = True           # on quota/rate limit, go on with the other agents
     stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
     model_named: bool = False       # the model was named, now or for the run this one goes on from (plan._model_named)
     task: str | None = None         # task-checkpoint task id ...

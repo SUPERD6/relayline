@@ -220,7 +220,8 @@ class TestANamedModel(Moves):
     def test_the_second_one_out_of_quota_ends_it_and_says_so(self):
         out, rec = self.opus(env={"FAKE_STATUS": "quota"})
         self.assertEqual((rec["quota_fallback"]["to"], rec["quota_no_switch"]["from"]), ("codex", "codex"))
-        self.assertEqual(rec["quota_no_switch"]["why"], takeover_run.MOVED)
+        self.assertRegex(rec["quota_no_switch"]["why"], r"^claude: out of quota until .*; codex: out of quota.*; no other tool")
+        self.assertEqual(rec["quota_no_switch"]["resets_at"], rec["quota_fallback"]["resets_at"])
         self.assertFalse(out["ok"])
 
     def test_a_program_that_is_cut_off_is_held_to_the_same(self):
@@ -237,10 +238,10 @@ class TestANamedModel(Moves):
         self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "true").returncode, 0)
         out, rec = self.opus(env={**OUT, "FAKE_STATUS_CODEX": "vanish"})
         self.assertEqual((rec["quota_fallback"]["to"], rec["takeover"]["from"]), ("codex", "codex"))
-        self.assertIn(takeover_run.MOVED, out["takeover"]["not_switched"])
+        self.assertIn("nobody took over: no other tool", out["takeover"]["not_switched"])
         out, rec = self.opus(env={"FAKE_STATUS": "vanish"})
         self.assertEqual((rec["takeover"]["to"], rec["takeover"]["then"]["from"]), ("codex", "codex"))
-        self.assertIn(takeover_run.MOVED, rec["takeover"]["then"]["not_switched"])
+        self.assertIn("nobody took over: no other tool", rec["takeover"]["then"]["not_switched"])
         self.assertIn("codex stopped midway", " ".join(leadview.receipt_notes(rec)))
 
     def test_one_that_took_over_and_is_at_capacity_too_ends_it_and_says_so(self):
@@ -248,7 +249,7 @@ class TestANamedModel(Moves):
         out, rec = self.opus(env={**OUT, "FAKE_CAPACITY_MODELS": "all"})
         self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("claude", "quota"), ("codex", "capacity")])
         self.assertEqual(out["capacity_recovery"][-1]["action"], "stop")
-        self.assertIn(takeover_run.MOVED, json.dumps(out["capacity_recovery"][-1]))
+        self.assertNotIn("claude", [a["agent"] for a in rec["attempts"][1:]])            # it had its turn
 
     def test_every_other_agent_gets_its_own_reason(self):
         self.env["CCX_GEMINI_BIN"] = str(FAKES / "fake_gemini.py")

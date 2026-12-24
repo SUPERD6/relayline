@@ -1521,6 +1521,9 @@ def _run_notices(rec: dict) -> dict:
                 moves.append(move)
     reason = rec.get("substitution_reason") or rec.get("dispatch_reason")
     source, target = fallback.get("from") or requested, fallback.get("to") or actual
+    earlier = fallback                     # one job can move more than once; the first move first
+    while isinstance(earlier := earlier.get("before"), dict):
+        moves.insert(0, {"from": earlier.get("from"), "to": earlier.get("to"), "reason": "quota"})
     if source and target and source != target:
         reason = "quota" if fallback or any(a.get("kind") == "quota" for a in attempts) else reason or "unknown"
         for move in moves:

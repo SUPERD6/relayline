@@ -140,10 +140,14 @@ def receipt_notes(res: dict) -> list[str]:
     if (pending.get("auto_stage") or {}).get("staged"):
         notes.append("Git: staged resolved conflicts; no commit")
     fallback = res.get("quota_fallback") or {}
-    if quota_reassigned(res):
+    if res.get("went_through"):
+        notes.append("reassigned " + "→".join(res["went_through"]))
+    elif quota_reassigned(res):
         notes.append(f"reassigned {fallback['from']}→{fallback['to']} (quota)")
     elif (res.get("takeover") or {}).get("to"):
         notes.append(f"{res['takeover']['from']} stopped midway, {res['takeover']['to']} went on")
+    elif crowded := next((m for m in reversed(res.get("capacity_recovery") or []) if m.get("to") and not m.get("same_vendor")), None):
+        notes.append(f"reassigned {crowded['from'].split(':')[0]}→{crowded['to'].split(':')[0]} (its model at capacity)")
     elif res.get("substituted_for"):
         before = res["substituted_for"]
         after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
@@ -155,6 +159,8 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(f"{x['from']} stopped midway; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
+    if res.get("review_void"):
+        notes.append(res["review_void"])
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:
@@ -314,7 +320,7 @@ def line(res: dict) -> dict:
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
-              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
+              "went_through", "review_void", "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

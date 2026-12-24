@@ -233,6 +233,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
         out["takeover"] = record["takeover"]
+    from .takeover_run import went_through
+    if through := went_through(record):     # more than one move: everyone that had the job, in order
+        out["went_through"] = through
+    if record.get("review_void"):
+        out["review_void"] = record["review_void"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
     if record.get("quota_no_switch"):
