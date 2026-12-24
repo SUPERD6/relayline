@@ -2444,7 +2444,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **oc.how_it_went(),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
             "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
-            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after, **({"login_refused": round(time.time())} if takeover.refused_login(oc) else {}),
+            "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after, **({"login_refused": time.time()} if takeover.refused_login(oc) else {}),
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),

@@ -266,8 +266,11 @@ class TestReads(AdapterEnv):
             return [n for n in self.ask("look", api=Api(self.p), lang=lang)["needs"] if n["kind"] == "sign_in"]
         with mock.patch.dict(os.environ, self.env):
             self.assertEqual(asks(), [])
+            began = time.time()
             rid = self.go("look", to="claude", mode="read", FAKE_STATUS_CLAUDE="auth")
-            self.assertEqual([a["agent"] for a in self.rec(rid)["attempts"]][-1], "codex")
+            refused, last = self.rec(rid)["attempts"]
+            self.assertEqual(last["agent"], "codex")
+            self.assertTrue(began < refused["login_refused"] < time.time(), refused)       # rounded up it was still to come, and not counted
             need, = asks()
             self.assertIn("claude", need["ask"])
             self.assertIn("log in with its own tool: `claude`", need["yourself"])
