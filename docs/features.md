@@ -184,9 +184,10 @@ provides the same data for UI work; this change adds no page or frontend control
 
 Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
 running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
-asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
+asked for over MCP that need your yes ([docs](mcp-jobs.md)); commands only you may give that a sub-agent typed
+([docs](threat-model.md)); a repository or an AI tool's settings ccx stopped at until you have
 looked (`ccx held`); questions put on a GitHub issue (`ccx intake`; shown in every project); and what ccx did not write in the
-work queue (`ccx q confirm`). The last four are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
+work queue (`ccx q confirm`). The last five are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -2349,12 +2350,18 @@ check = "python -m pytest -q tests/test_parser.py"
 ```
 
 Put global assignments in `<hub>/ccx/tiers.toml`; `.ccx/roles.toml` uses the same `[roles]` format and overrides
-individual assignments and defaults per key for this checkout. Names use letters, digits, `_` or `-`, starting
+individual assignments for this checkout; its defaults count only where they are stricter (below). Names use letters, digits, `_` or `-`, starting
 with a letter. `defaults` is reserved. Supported defaults: `mode`, `worktree`, `review`, `check`; none are enabled
 implicitly. Explicit CLI flags win, including `--no-worktree`, `--review off`, `--mode read`, and `--check`.
 `--to` naming another agent also releases the role's old model assignment unless `--model` is given.
 Argparse's accepted abbreviations (such as `--che`) have the same precedence; `route.explicit_flags` records
 their full option names. `roles set/unset` preserve every byte outside role sections, including array tables.
+
+**A project's file can only make a run stricter.** It comes with the repository, so of `mode`, `review` and `worktree` it
+adds only what is at least as strict as your own default, or as ccx without one: `mode = "read"`, a review that is `on`
+instead of `auto` or `off`, `worktree = true`. Anything looser is not taken: `ccx roles` lists it under `looser`, and a run
+that would have been different says so on stderr and in its receipt. If you do want it, give the option on the command
+line or put the default into the hub's file. Which agent and model a role uses may still come from the project.
 
 **Check authority:** a check executes in ccx's host shell, outside the worker's sandbox. Project `check` values
 remain visible with their source in `defaults`, but are not adopted automatically. `effective_defaults` keeps
@@ -2392,7 +2399,9 @@ When the merged role table is empty, JSON stays on stdout; stderr adds three cop
 examples and a reminder that `--project` saves project-level assignments. Nonempty tables keep their output.
 
 An optional `.ccx/briefs/templates/build.md` can contain `Implement: {task}` and an explicit “Only change” scope.
-Only literal `{task}` is substituted, so JSON/code braces survive. The expanded brief includes the project's
+Only literal `{task}` is substituted, so JSON/code braces survive; a template without it gets the task at its end. A
+template that leads out of the project (a link) is not read, and ccx says so. The expanded brief says which file the words
+around the task come from and that they cannot ask for more than the task. It includes the project's
 `AGENTS.md` path, a scope reminder and the effective check. Explicit `--brief-file` supplies a complete brief and
 skips templating. With no template the task is passed unchanged. Templates are sized after the original task is
 routed, so their boilerplate does not inflate difficulty.

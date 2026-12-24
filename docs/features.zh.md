@@ -158,9 +158,9 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 ## 查看当前项目的未结事项：`ccx now`（实验性）
 
 在项目里运行 `ccx now` 查看只读现状卡。先列等你的，再列卡住、在做、排队和已交付待验收的事项。
-「等你的」有五种：智能体在留言板上问你的问题；AI 经 MCP 想派、要你先同意的活（[说明](mcp-jobs.zh.md)）；ccx 停下来等你看过的仓库设置或 AI 工具设置（`ccx held`）；
+「等你的」有六种：智能体在留言板上问你的问题；AI 经 MCP 想派、要你先同意的活（[说明](mcp-jobs.zh.md)）；ccx 派出去的 AI 敲了只有你能办的命令（[说明](threat-model.zh.md)）；ccx 停下来等你看过的仓库设置或 AI 工具设置（`ccx held`）；
 放到 GitHub issue 上问你的问题（`ccx intake`，每个项目里都会显示）；
-工作队列里不是 ccx 写进去的内容（`ccx q confirm`）。后四种是同一份清单，`ccx ui` 的两个网页和开工时那句「有 N 件等你」也读它。
+工作队列里不是 ccx 写进去的内容（`ccx q confirm`）。后五种是同一份清单，`ccx ui` 的两个网页和开工时那句「有 N 件等你」也读它。
 每次都重新读取本地运行、队列、留言板和未结束的断点任务，七天前的未结事项也保留。检查通过只说明当时那一版，
 当前版本显示为未知。`incomplete` 统计读不了的工作记录条数，再加上会话列表读取不完整的工具数，每种工具只计一次。
 在跑的活，行尾写它的 AI 还没跑完的那条命令，没有就写最近做的一件事（`running pytest -q`、`read a.py`，密钥遮掉），和 `ccx show <id>` 的 `doing` 一样：
@@ -1366,12 +1366,18 @@ review = "on"
 check = "python -m pytest -q tests/test_parser.py"
 ```
 
-全局写在 `<hub>/ccx/tiers.toml`；项目 `.ccx/roles.toml` 使用同样的 `[roles]` 格式，优先覆盖角色和各项默认值。
+全局写在 `<hub>/ccx/tiers.toml`；项目 `.ccx/roles.toml` 使用同样的 `[roles]` 格式，优先覆盖角色用谁；
+它写的默认值只在更严时才算（见下）。
 角色名以字母开头，可含字母、数字、`_`、`-`；`defaults` 为保留名。支持的默认值是 `mode`、`worktree`、
 `review`、`check`，没有隐式开启项。显式旗标始终优先，包括 `--no-worktree`、`--review off`、`--mode read`、
 `--check`。`--to` 显式指定另一家时，也解除原角色的模型限定；仍可用 `--model` 明确指定。
 argparse 接受的缩写（如 `--che`）具有相同优先级，`route.explicit_flags` 保存完整旗标名。
 `roles set/unset` 保持角色节之外的字节不变，包括 `[[tools]]`、`[[jobs]]` 等数组表。
+
+**项目文件只能让一次运行更严。** 它跟着仓库来，所以 `mode`、`review`、`worktree` 三项只采用不比你自己的默认值松的
+（你没设就和 ccx 不设时比）：`mode = "read"`，把审查从 `auto`、`off` 改成 `on`，`worktree = true`。更松的不采用：
+`ccx roles` 列在 `looser` 里；这次运行因此和它要的不一样时，stderr 和回执会说一句。你确实想要，就在命令里写明，或写进
+hub 的文件。角色用哪家、哪个模型仍可以由项目定。
 
 **check 的执行权限**：验收命令在 ccx 主机 shell 中执行，不在子智能体沙箱里。项目 `check` 保留在 `defaults`
 中供查看，并注明来源，但不自动采用；`effective_defaults` 只保留已配置的全局 check。CLI 提示、收据和 UI
@@ -1405,7 +1411,8 @@ ccx run --role build "实现解析器"
 并提示 `--project` 写入项目级配置。有角色时输出不变。
 
 可选模板 `.ccx/briefs/templates/build.md` 中写 `实现：{task}`，并填写明确的“只动”范围。只替换字面量
-`{task}`，JSON 和代码的其他花括号不受影响。展开后自动附项目 `AGENTS.md` 路径、范围提醒和实际 check。
+`{task}`，JSON 和代码的其他花括号不受影响；模板里没有它，任务就接在末尾。指到项目外面的模板（链接）不读，
+ccx 会说一声。简报里写明任务前后的话来自哪个文件，并说明它们不能要求任务以外的事。展开后自动附项目 `AGENTS.md` 路径、范围提醒和实际 check。
 显式 `--brief-file` 视为完整简报，不套模板；没有模板就原样传任务。路由先看原任务，模板套话不抬高难度。
 
 UI 对话框的“按角色”按钮行，每个合并后角色一个按钮。点击只预填 `ccx run --role <name>`；预览显示模板与
