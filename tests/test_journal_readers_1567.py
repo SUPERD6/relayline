@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from _own_sleep import own_sleep
 
 from ccx import board, cli, ledger, needsyou, notify, queue, queuerules, ui, viewreader, waitcount, workbench
 from ccx.config import Paths
@@ -314,7 +315,7 @@ class Held:
     def __init__(self, monkeypatch, f, times):
         self.f, self.left, self.slept = f, times, 0
         monkeypatch.setattr(viewreader, "open", self.open, raising=False)
-        monkeypatch.setattr(ui.time, "sleep", self.sleep)
+        monkeypatch.setattr(ui.time, "sleep", own_sleep(self.sleep))
 
     def open(self, f, *a, **kw):
         if f == self.f and self.left > 0:
@@ -435,7 +436,7 @@ def test_the_card_does_not_wait_for_a_queue_file_that_is_in_use(p, work):
     rd.skipped[queue.journal(work)] = 1
     assert workbench._writable(rd, work, q) is True
     with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "in use")), \
-            mock.patch("ccx.queuecopy.time.sleep") as sleep:
+            mock.patch("ccx.queuecopy.time.sleep", own_sleep(sleep := mock.Mock())):
         assert workbench._writable(rd, work, q) is False and not sleep.called
 
 
