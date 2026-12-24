@@ -1,6 +1,7 @@
 """One yes for a whole list (`ccx q nod`, ccx/nod.py): what goes on without the person, what stops for them, and that a
 restart in the middle changes nothing. Fake AI tools only."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -441,7 +442,7 @@ class TestWhenItGoesOn(NodEnv):
         i = self.add("one")
         self.q("budget", "0.0001")
         self.q("nod")
-        out = self.run_list(2)
+        out = self.run_list(2, "--lanes", "1")
         self.assertEqual(out["list"], {"next": "no", "why": "budget", "ids": [i]})
         self.q("budget", "5")
         self.assertEqual(self.due()["next"], "now")
@@ -566,7 +567,7 @@ class TestItNeverStallsOrSpins(NodEnv):
         self.add("one")
         self.q("nod")
         self.nobody_else()
-        out = self.run_list(2)
+        out = self.run_list(2, "--lanes", "1")
         self.assertGreater(out["list"]["at"], time.time() + nod.WAIT_S - 60)
 
     def test_the_limit_of_one_tool_does_not_end_the_list(self):
@@ -610,6 +611,22 @@ class TestItNeverStallsOrSpins(NodEnv):
         yes, it = nod.standing(wq.load(self.work)), self.item(c[0])
         self.assertIn("no network", workqueue._limited(yes, it, rec)["ask"])
         self.assertEqual(nod.after(yes, it, rec, "failed", None, {}, pressure=workqueue._held_up(rec))["status"], "todo")
+
+    def test_the_list_waits_while_there_is_no_network(self):
+        """The same from end to end: the first piece is given back, the second is not started."""
+        site = self.work.parent / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text("from ccx import netlook\nnetlook.offline = lambda cli, env: True\n", encoding="utf-8")
+        self.env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(site), str(ROOT), self.env.get("PYTHONPATH"))))
+        self.env["FAKE_STATUS_CODEX"] = "offline"
+        f = self.hub / "ccx" / "tiers.toml"
+        f.write_text(f.read_text(encoding="utf-8") + "timeout_sec = 6\n", encoding="utf-8")
+        c = [self.q("add", f"c{n}", "--brief", "look", "--to", "codex", "--mode", "read", "--minutes", "5")["id"] for n in range(2)]
+        self.q("nod")
+        out = self.run_list(2, "--lanes", "1")
+        self.assertIn("no network", out["ask"])
+        self.assertEqual([(self.item(i)["status"], self.item(i).get("failures") or 0) for i in c], [("todo", 0)] * 2)
+        self.assertEqual(([r["id"] for r in out["results"] if r.get("run")], out["list"]["next"]), ([c[0]], "at"))
 
     def test_nobody_logged_in_loses_no_piece(self):
         self.without_a_login("--max", "1")
@@ -715,6 +732,17 @@ class TestTheNextStart(NodEnv):
             with self.subTest(seconds=seconds):
                 self.q("nod")
                 self.assertEqual(len(self.starts(lambda now: {"kind": "quota", "resets_at": now + seconds})), nod.IN_VAIN)
+
+    def test_no_money_left_today_waits_for_tomorrow(self):
+        """After one more look: a job at work may give back what it holds. Not when another piece waits for something else."""
+        self.now = self.start = time.mktime((2026, 1, 12, 9, 0, 0, 0, 0, -1))         # no clock is changed in that week
+        row = {"id": "q1", "status": "todo", "skipped": "deepseek: today's budget is used up", "refused": "day_money"}
+        self.assertEqual(self.starts(lambda now: {"results": [row]}), [0.2, 15.0, 39.0, 63.0, 87.0, 111.0])
+        self.now = self.start
+        self.add("two")
+        self.q("nod")
+        other = {"id": "q2", "status": "todo", "skipped": "codex is not installed", "refused": "not_installed"}
+        self.assertEqual(self.starts(lambda now: {"results": [row, other]})[:3], [0.2, 0.5, 1.2])
 
     def test_starts_by_hand_do_not_use_up_a_named_end(self):
         end = self.start + 5 * 3600
