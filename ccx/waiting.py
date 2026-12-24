@@ -1,7 +1,8 @@
 """What waits for the person and is no run, piece or message of its own, so that no list showed it: a job an AI asked for
-over MCP that needs their yes, a repository or an AI tool ccx stopped until they have looked, a question ccx put on a GitHub
-issue. One list, read by `ccx now` (through the workbench's index), both web pages and the line a session starts with; what
-a finished run or a piece asks is told by needsyou.py and workbench.py, and a message to the person by board.py.
+over MCP that needs their yes, a command only they may give that a sub-agent typed, a repository or an AI tool ccx stopped
+until they have looked, a question ccx put on a GitHub issue. One list, read by `ccx now` (through the workbench's index),
+both web pages and the line a session starts with; what a finished run or a piece asks is told by needsyou.py and
+workbench.py, and a message to the person by board.py.
 
 Reads only: no git, no other program, no network. The words come from AIs, repositories and issues: what leaves here has no
 line breaks, terminal codes or half characters, so a terminal, a page and a session's start can show it."""
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import holds, intake, printed, putoff, runroot, viewdata
+from . import holds, intake, onlyperson, printed, putoff, runroot, viewdata
 from .gitpaths import _group
 from .hookbudget import check
 
@@ -19,7 +20,7 @@ ODD = (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, O
 
 def asks(p, project: Path | None = None, scratch=()) -> tuple[list[dict], int]:
     """(what waits, newest first; how many records of it could not be read).
-    Each: kind (job | held | issue), id, title, why, `do` (what the person does, in words), `need` (which of the page's
+    Each: kind (job | big | held | issue), id, title, why, `do` (what the person does, in words), `need` (which of the page's
     sentences says that: ask_<need>), cmd (the exact line to type, or None), look_at, of (a hold's kind: git, or the AI
     whose settings changed), url, who (the AI that asked), at, path, root (the project it is about, a Path; None: not known, so it
     is told everywhere), test (that is a temporary folder). `project`: only what is about its repository."""
@@ -27,7 +28,7 @@ def asks(p, project: Path | None = None, scratch=()) -> tuple[list[dict], int]:
     home, here = _group(project.resolve()) if project else None, set()
     if project:                                              # also a hold on a repository around it
         here = {h["file"] for h in holds.held_all(project)}
-    for of in (_jobs, _held, _issues):
+    for of in (_jobs, _big, _held, _issues):
         try:
             found, unread = of(p)
         except ODD:
@@ -85,6 +86,19 @@ def _job(r):
             do = f"if you have not yet, {do}"
         do = f"{do}, {AGAIN.format(who=who)}"
     return _row("job", r["id"], r["title"], why, do, need, r["at"], cmd=cmd, who=who), r["project"], None
+
+
+def _big(p):
+    rows, bad = onlyperson.waiting(p)
+    return [lambda r=r: _only(r) for r in rows], bad
+
+
+def _only(r):
+    cmd, leave = r["line"], f"if not, leave it: it is gone from this list after {onlyperson.DAYS} days"
+    do = f"if you agree, type `{cmd}` in a terminal; {leave}" if cmd else (
+        f"if you agree, do it yourself in {holds.plain(r['folder'])}: it holds characters that no one line keeps in every terminal; {leave}")
+    return (_row("big", r["id"], r["said"], f"only you may {onlyperson.WORDS[r['what']]}", do,
+                 f"big_{r['what']}" if cmd else "big_other", r["at"], cmd=cmd, who=r["who"] or None), r["folder"], None)
 
 
 def _held(p):

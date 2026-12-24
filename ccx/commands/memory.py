@@ -676,6 +676,7 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
         hints(parts, a.as_)
+        _done_for_the_person(p, a, parts, hints)
         try:                           # #1689: one line when the summary could not be used: why, what was counted here
             from ..lang import say
             why = None
@@ -781,6 +782,22 @@ def cmd_mem(a) -> int:
         res["synced"] = plan.actions
         _out(res)
     return 0
+
+
+def _done_for_the_person(p, a, parts: list, hints) -> None:
+    """One line when a leading AI typed what only the person decides (ccx/onlyperson.py) since the last start."""
+    from .. import onlyperson
+    from ..lang import say
+    try:
+        if rows := onlyperson.to_tell(p):
+            shown = [f"`{x['line']}` ({x['who']})" for x in rows[-PRESETS_SHOWN:]]
+            more = say("hint_presets_more", p, n=len(rows) - PRESETS_SHOWN) if len(rows) > PRESETS_SHOWN else ""
+            parts.append(say("hint_only_person", p, what=", ".join(shown) + more))
+            hints(parts, a.as_)
+            if not a.peek:
+                onlyperson.told(p, rows)                    # only once it is in the saved output
+    except Exception as e:  # noqa: BLE001 — never break session start
+        hooktimeout.note(e, "what only the person decides")
 
 
 def _unfinished_tasks(git=None) -> str:

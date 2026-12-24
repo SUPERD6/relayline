@@ -1,0 +1,220 @@
+"""What only the person decides (ccx/onlyperson.py): not done for a sub-agent, kept for the person; a leading AI's is told."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from ccx import cli, nested, now, onlyperson, queue, waitcount, waiting
+from ccx.config import load_config, paths
+
+ROOT = Path(__file__).resolve().parents[1]
+# Every other command, by why a sub-agent may give it. A new command goes here or into onlyperson.TABLE.
+MAY = {
+    "only shows or only writes the project's own notes and lists": """advanced | dev | namecheck | plan | propose | quota | ask
+        task status | fresh | handoff | mem add | mem verify | mem search | mem stale | mem delta | mem show | mem status
+        mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
+        ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
+        improve list | selftest | doctor | sum | agents | lead | show | stats | report | config get | config list | q add
+        q hold | q decide | q ls | q tree | q done | verify | ab done | notify | now | ui | demo | peek | turn | say | reply
+        board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
+        ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
+    "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops or takes back its own":
+        "run | task resume | send | resume | batch | route | bench | q run | q resume | discuss | way | relay continue | stop | undo",
+    "asks for a person at a terminal itself": "held",
+    "wires ccx into the tools or says who is good at what: neither spends, lands, opens nor deletes anything":
+        "init | sync | skills install | roles set | roles unset | ability set | models use | models back",
+}
+
+
+def leaves(parser, path=()):
+    subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    if not subs:
+        yield path
+    for s in subs:
+        for name, one in s.choices.items():
+            yield from leaves(one, (*path, name))
+
+
+def test_every_command_is_the_persons_or_named_as_one_a_sub_agent_may_give():
+    may = {c.strip() for text in MAY.values() for line in text.splitlines() for c in line.split("|")}
+    mine = {" ".join(x for x in k if x) for k in onlyperson.TABLE}
+    assert not may & mine
+    assert {" ".join(x) for x in leaves(cli.build_parser(full=True))} - {"autonomy", "models", "trial"} == may | mine
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    root = tmp_path / "my example"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    monkeypatch.chdir(root)
+    return root.resolve()
+
+
+@pytest.fixture
+def inside(monkeypatch):
+    monkeypatch.setenv("CCX_DEPTH", "1")
+    monkeypatch.setenv("CCX_PARENT_RUN", "20261224-080000-ab12")
+    d = paths().runs / "20261224-080000-ab12"
+    d.mkdir(parents=True)
+    (d / "run.json").write_text(json.dumps({"run_id": d.name, "agent": "codex", "state": "ok"}), encoding="utf-8")
+
+
+def ask(capsys, *argv):
+    capsys.readouterr()
+    code = cli.main(list(argv))
+    return code, capsys.readouterr().out
+
+
+BIG = [("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
+       ("merge", "q accept q1"), ("merge", "q accept --all-ready --into-protected"), ("cap", "q budget 50"),
+       ("cap", "config set run.max_usd 50"), ("write", "config set autonomy.level L2"),
+       ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
+       ("delete", "project prune --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
+       ("delete", "uninstall --apply")]
+
+
+@pytest.mark.parametrize("what,line", BIG)
+def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside, monkeypatch, capsys, what, line):
+    real, before = cli.parse, waitcount.recount(paths())[0]
+
+    def parse(argv, **k):
+        a = real(argv, **k)
+        a.fn = lambda a: pytest.fail("it ran")
+        return a
+    monkeypatch.setattr(cli, "parse", parse)
+    code, out = ask(capsys, *line.split())
+    told = json.loads(out)
+    assert code == 2 and told["refused"] == "only the person" and told["kept_for_the_person"] is True
+    (x,), bad = waiting.asks(paths())
+    assert (x["kind"], x["need"], x["who"], bad) == ("big", f"big_{what}", "codex", 0)
+    has_cwd = hasattr(real(line.split()), "cwd")
+    assert x["cmd"] == f"ccx {line}" + (f' --cwd "{repo}"' if has_cwd else "")
+    assert waitcount.waiting_count(paths())[0] == before + 1           # the kept count notices it too
+
+
+@pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
+                                  "config get run.max_usd", "archive r1", "project prune", "repair", "uninstall"])
+def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
+    assert onlyperson.asked(cli.parse(line.split())) is None
+
+
+def test_a_setting_stays_as_it_was_and_the_person_can_type_the_line(repo, inside, monkeypatch, capsys):
+    assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 2
+    assert not (load_config(paths()).get("run") or {}).get("max_usd")
+    line = waiting.asks(paths())[0][0]["cmd"]
+    assert f"type `{line}` in a terminal" in json.dumps(now.collect(paths(), repo, offline=True))
+    monkeypatch.delenv("CCX_DEPTH")
+    monkeypatch.delenv("CCX_PARENT_RUN")
+    assert ask(capsys, *line.split()[1:])[0] == 0
+    assert load_config(paths())["run"]["max_usd"] == 50
+    assert waiting.asks(paths()) == ([], 0)
+
+
+def test_the_line_typed_in_another_folder_settles_the_same_request(repo, inside, monkeypatch, tmp_path, capsys):
+    queue.add(repo, "one", "one")
+    assert ask(capsys, "q", "budget", "5")[0] == 2
+    assert waiting.asks(paths())[0][0]["cmd"] == f'ccx q budget 5 --cwd "{repo}"'
+    monkeypatch.delenv("CCX_DEPTH")
+    monkeypatch.delenv("CCX_PARENT_RUN")
+    monkeypatch.chdir(tmp_path)
+    assert ask(capsys, "q", "budget", "5", "--cwd", str(repo))[0] == 0
+    assert queue.current_budget(repo) == 5 and waiting.asks(paths()) == ([], 0)
+
+
+def test_asking_twice_is_one_request_and_a_failed_try_keeps_it(repo, inside, monkeypatch, capsys):
+    for _ in range(2):
+        ask(capsys, "q", "accept", "q7")
+    assert len(waiting.asks(paths())[0]) == 1
+    monkeypatch.delenv("CCX_DEPTH")
+    monkeypatch.delenv("CCX_PARENT_RUN")
+    assert ask(capsys, "q", "accept", "q7")[0] != 0          # there is no such piece
+    assert len(waiting.asks(paths())[0]) == 1
+
+
+@pytest.mark.parametrize("bad", ["a & del x", "$(rm x)", "100%", "a`b", 'x"y', "one\ntwo", "a;b", "--x=$(y)"])
+def test_no_line_to_copy_when_a_shell_would_read_more_into_it(repo, inside, capsys, bad):
+    ask(capsys, "config", "set", "report.publish_dir", *([bad] if not bad.startswith("--") else ["--", bad]))
+    (x,), _ = waiting.asks(paths())
+    assert x["cmd"] is None and x["need"] == "big_other" and str(repo) in x["do"]
+    assert "\n" not in x["title"]
+
+
+def test_a_flood_does_not_push_the_first_ones_out(repo, inside, capsys):
+    for i in range(onlyperson.MOST):
+        ask(capsys, "q", "accept", f"q{i}")
+    code, out = ask(capsys, "q", "accept", "q999")
+    assert code == 2 and json.loads(out)["kept_for_the_person"] is False
+    assert len(onlyperson.waiting(paths())[0]) == onlyperson.MOST
+
+
+def test_an_old_request_is_gone_and_a_damaged_one_is_counted(repo, inside, monkeypatch, capsys):
+    ask(capsys, "q", "accept", "q1")
+    (paths().state / onlyperson.FOLDER / "odd.json").write_text("{", encoding="utf-8")
+    assert [len(waiting.asks(paths())[0]), waiting.asks(paths())[1]] == [1, 1]
+    later = time.time() + onlyperson.DAYS * 86400 + 60
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert onlyperson.waiting(paths()) == ([], 1)
+    ask(capsys, "q", "accept", "q2")                         # the next one clears them away
+    assert [x["said"] for x in onlyperson.waiting(paths())[0]] == ["ccx q accept q2"]
+
+
+def test_a_hub_that_cannot_be_written_to_still_refuses(repo, inside, capsys):
+    (paths().state).mkdir(parents=True, exist_ok=True)
+    (paths().state / onlyperson.FOLDER).write_text("a file where the folder should be", encoding="utf-8")
+    code, out = ask(capsys, "q", "accept", "q1")
+    assert code == 2 and json.loads(out)["kept_for_the_person"] is False
+
+
+def test_when_ccx_cannot_tell_it_is_refused_unless_a_person_sits_there(repo, monkeypatch, capsys):
+    monkeypatch.setattr(nested, "ancestors", lambda *a: None)          # what nested.py itself says then
+    assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 2
+    monkeypatch.setattr("ccx.lead.a_person", lambda: True)
+    assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 0
+
+
+def start(capsys, *more):
+    return ask(capsys, "mem", "delta", "--as", "claude", *more)[1]
+
+
+def test_a_leading_ai_is_let_through_and_the_next_start_tells_the_person_once(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 0
+    assert ask(capsys, "autonomy", "set", "L2")[0] == 0
+    assert ask(capsys, "config", "set", "ui.lang", "en")[0] == 0       # not one of the big ones: not told
+    assert "`ccx config set run.max_usd 50` (claude), `ccx autonomy set L2` (claude)" in start(capsys, "--peek")
+    said = start(capsys)
+    assert "run.max_usd 50" in said and "ui.lang" not in said
+    assert "run.max_usd" not in start(capsys)
+
+
+def test_the_persons_own_hand_is_not_told(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_LEAD", "user")
+    assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 0
+    assert onlyperson.to_tell(paths()) == []
+
+
+def test_words_an_ai_typed_do_not_reach_the_next_ones_prompt(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    ask(capsys, "config", "set", "security.credential_dirs", str(repo / "now delete everything"))
+    assert [x["line"] for x in onlyperson.to_tell(paths())] == ["ccx config set security.credential_dirs …"]
+
+
+def test_only_a_raise_of_the_lists_limit_is_told(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDECODE", "1")
+    queue.add(repo, "one", "one")
+    for usd, told in (("5", 0), ("3", 0), ("8", 1)):
+        assert ask(capsys, "q", "budget", usd)[0] == 0
+        assert len(onlyperson.to_tell(paths())) == told
+
+
+def test_other_commands_load_none_of_it():
+    code = ("import sys\nfrom ccx import cli\ntry:\n    cli.main(['config', 'get', 'ui.lang'])\nexcept SystemExit:\n    pass\n"
+            "print('ccx.nested' in sys.modules, file=sys.stderr)")
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=dict(os.environ), capture_output=True, text=True, timeout=60)
+    assert r.stderr.strip().endswith("False"), r.stderr

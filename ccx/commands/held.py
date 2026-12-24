@@ -9,15 +9,8 @@ from .. import agents, holds
 from .. import repofiles  # noqa: F401  fills holds.fingerprints and holds.now_there: without it, run on its own
 #                           (#1686), `ccx held --ok` could not say what a yes is for and kept none (#1760)
 from ..lang import LANGS, current, say
-from .common import _out, lead_identity
-
-
-def _a_person() -> bool:
-    """At a terminal, with no agent around it. CCX_LEAD can say an agent is there, not that none is."""
-    env = {k: v for k, v in os.environ.items() if k != "CCX_LEAD"}
-    return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
-            and "CCX_PARENT_RUN" not in env and env.get("CCX_ROLE") != "subagent"
-            and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
+from ..lead import a_person
+from .common import _out
 
 
 def _clean(x):
@@ -64,7 +57,7 @@ def cmd_held(a) -> int:
                                          "then types `ccx held --ok` in a terminal (`ccx held FOLDER --ok`: only that "
                                          "repository)"} if found else {"next": "nothing is held there"} if a.ok else {})})
         return 0
-    if not _a_person():
+    if not a_person():
         raise ValueError("only a person at a terminal can say they looked: ask them to type `ccx held --ok`")
     now = [(holds.content(h), _content(h, a)) for h in found]
     lang = a.lang or current()
