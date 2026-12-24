@@ -28,6 +28,7 @@ class Home:
         for k in [k for k in os.environ if k.startswith("CCX_")]:
             monkeypatch.delenv(k)
         env = {"CCX_HUB": tmp / "hub", "CLAUDE_CONFIG_DIR": tmp / "claude", "CODEX_HOME": tmp / "codex",
+               "CODEX_SQLITE_HOME": tmp / "codex",
                "CCX_AGY_HOME": tmp / "agy", "PYTHONUTF8": "1", "CCX_NO_LOCATE": "1"}
         for tool, var in (("claude", "CLAUDE"), ("codex", "CODEX"), ("agy", "ANTIGRAVITY")):
             env[f"CCX_{var}_BIN"] = shutil.copy(FAKE, tmp / "bin" / f"{tool}.py")

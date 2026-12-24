@@ -191,7 +191,7 @@ class TestDocsAgree(unittest.TestCase):
                 self.assertIn(must, s, (name, must))
             self.assertNotIn("Four pillars", s)
             self.assertNotIn("四根柱子", s)
-            quick = s.split("```bash", 2)[2]
+            quick = s.split("\n## Quick start" if name == "README.md" else "\n## 快速开始", 1)[1].split("```bash", 1)[1]
             self.assertIn("--check", quick.split("```", 1)[0], name)
 
     def test_best_case_numbers_live_in_measured(self):
