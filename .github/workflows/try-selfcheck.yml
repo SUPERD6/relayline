@@ -14,8 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: self-check windows, os: windows-latest, files: "tests/test_selfcheck.py"}
-          - {name: self-check mac, os: macos-latest, files: "tests/test_selfcheck.py"}
+          - {name: self-check windows, os: windows-latest, files: "tests/test_selfcheck.py tests/test_selfcheck_work.py tests/test_not_installed_1658.py tests/test_demo.py tests/test_config_set_values_919.py"}
+          - {name: self-check mac, os: macos-latest, files: "tests/test_selfcheck.py tests/test_selfcheck_work.py tests/test_not_installed_1658.py tests/test_demo.py tests/test_config_set_values_919.py"}
           - {name: windows 1, os: windows-latest, files: "tests/test_ability.py tests/test_agent_template.py tests/test_ask_no_fallback_1329.py tests/test_bench.py tests/test_check_sensitivity.py tests/test_codex_lead_sandbox.py tests/test_coverage.py tests/test_deep_nested_1037.py tests/test_dsh_rated_as_885.py tests/test_eval_ledger_replay.py tests/test_fail_first_1371.py tests/test_grants_1358.py tests/test_hook_report_speed.py tests/test_last_miscounts.py tests/test_ledger_repair_lock_1065.py tests/test_models_from_tiers.py tests/test_now.py tests/test_p4_native_retry.py tests/test_plugin.py tests/test_quota_bad_rows_1399.py tests/test_quota_time_sources_1424.py tests/test_refused_not_the_agents_1130.py tests/test_resume_safety_1213.py tests/test_review_parallel.py tests/test_roles.py tests/test_self_checked.py tests/test_stalled_display.py tests/test_stop_kills_check.py tests/test_third_vendor.py tests/test_trust.py tests/test_ui_copy_project_1481.py tests/test_ui_runs.py tests/test_unread_usage_shown_1564.py tests/test_walkthrough_wheel.py tests/test_zstd_node_goes_bad_904.py"}
           - {name: windows 2, os: windows-latest, files: "tests/test_accept_lock_1212.py tests/test_allowlist_enforce_1059.py tests/test_audit_low_691.py tests/test_capacity_review.py tests/test_check_shell.py tests/test_codex_sessions_904_961.py tests/test_credential_guard_codex.py tests/test_deepseek.py tests/test_encoding.py tests/test_eval_namecheck_arm.py tests/test_find_models.py tests/test_grants_dispatch_1358.py tests/test_hooks_skills.py tests/test_layers.py tests/test_ledger_side_file_1679.py tests/test_models_table.py tests/test_o3_final_review.py tests/test_p4_round2.py tests/test_pm_story.py tests/test_quota_moves_on.py tests/test_quota_wording.py tests/test_relay.py tests/test_review.py tests/test_review_pipeline.py tests/test_run_record_readers_1566.py tests/test_sessions.py tests/test_start_summary_1689.py tests/test_summarize.py tests/test_tier_policy.py tests/test_ui.py tests/test_ui_judge.py tests/test_ui_undo_partial_892.py tests/test_vendor_combos.py tests/test_which_no_cwd_727.py tests/test_zstd_rollouts_904.py"}
           - {name: windows 3, os: windows-latest, files: "tests/test_accept_rejection_1414.py tests/test_allowlist_rest_1059.py tests/test_autonomy_fingerprint_failure_1078.py tests/test_carry_on.py tests/test_cli_help.py tests/test_compare_ways.py tests/test_cut_off_runs.py tests/test_demo.py tests/test_eval_gates.py tests/test_eval_offline.py tests/test_firstrun.py tests/test_grants_page_1358.py tests/test_issue_283.py tests/test_leadview.py tests/test_mcp_handoff.py tests/test_named_unrated_1235.py tests/test_o3_integration.py tests/test_pid_reuse_1045.py tests/test_polish_retry.py tests/test_quota_real_signals.py tests/test_read_deny_write_734.py tests/test_relay_junction.py tests/test_review_all_writers.py tests/test_review_skip_clean.py tests/test_rung_reasons.py tests/test_seven_ab.py tests/test_startup_upkeep_gate_1288.py tests/test_takeover_late_1741.py tests/test_timeouts.py tests/test_ui_agent_mode_1356.py tests/test_ui_map.py tests/test_undo_bad_untracked_964.py tests/test_vendor_install.py tests/test_workbench.py tests/test_zstd_usage_904.py"}
@@ -38,3 +38,22 @@ jobs:
           git config --global user.name "ci"
       - run: python -m pip install pytest pytest-xdist
       - run: python -m pytest -q -rs -n auto -o faulthandler_timeout=600 ${{ matrix.files }}
+
+  real:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        codex: ["0.164.0", "0.180.0"]
+    name: real tools ${{ matrix.os }} codex ${{ matrix.codex }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@${{ matrix.codex }}
+      - run: python .github/try_real.py
