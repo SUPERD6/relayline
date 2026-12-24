@@ -4,6 +4,7 @@ override for one no loaded config defines stops Codex ("invalid transport", code
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 from test_adapters import AdapterEnv
 
@@ -191,7 +192,7 @@ class TestDelegatedCodexRun(AdapterEnv):
         rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual([a.get("kind") for a in rec["attempts"]][0], "mcp")
         self.assertEqual(rec["mcp_asked"], "codex")                       # and a Claude that goes on is not given its own
-        self.assertNotIn("started", rec["mcp_retry"])
+        self.assertTrue(rec["mcp_retry"]["started"])
         n = len(self.calls())
         again = self.j("resume", out["run_id"], "and y")
         self.assertEqual(self.rec(again["run_id"])["mcp_asked"], "codex")
@@ -201,9 +202,11 @@ class TestDelegatedCodexRun(AdapterEnv):
         from ccx import leadview, readmcp
         rec = {"attempts": [{"agent": "codex"}], "mcp_off": ["papers"]}
         self.assertEqual(readmcp.go_on(rec, {"open_questions": ["I need papers"]}, "blocked", False, "codex:m:low"), ["papers"])
-        went = {**rec, "mcp_retry": dict(rec["mcp_retry"]), "attempts": rec["attempts"] * 2}
+        went, other = json.loads(json.dumps([rec, rec]))
+        on = SimpleNamespace(mcp_off=[], argv=[])
+        readmcp.launched(went, on, "codex", "write", {}, False)            # the same one, or another vendor on the Codex CLI
+        readmcp.launched(other, on, "claude", "write", {}, False)          # the day's money of the first was used up
         self.assertEqual([readmcp.own(x) for x in ("codex", True, False, None)], [None, True, False, None])
-        other = {**went, "mcp_retry": dict(rec["mcp_retry"]), "attempts": [*rec["attempts"], {"agent": "claude"}]}    # its day's money was used up
         for r in (rec, went, other):
             readmcp.not_gone_on(r)
         for r in (rec, other):
