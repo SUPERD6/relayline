@@ -36,3 +36,16 @@ def queue_piece(record: dict) -> tuple[str, str] | None:
         return None
     root = "" if worktree_repo(record.get("cwd")) else str(record.get("cwd") or "")
     return (f' --cwd "{root}"' if re.search(r"[^\w./:~-]", root) else f" --cwd {root}" if root else ""), label[2:]
+
+
+def capped_piece(record: dict) -> str | None:
+    """The command with which its queue goes on with a piece that a spending cap has stopped; None: no piece, or not one the
+    queue has stopped (its agent was done and only the review did not run, or it waits for an answer), so the run is resumed."""
+    kind = record.get("kind") or "ok"
+    if kind == "check_baseline_failed" or (record.get("ok") and str(kind).startswith("ok")
+                                           and (record.get("result") or {}).get("status") != "failed"):
+        return None
+    if not (piece := queue_piece(record)):
+        return None
+    never = (record.get("max_usd") or {}).get("day") and not record.get("attempts") and not record.get("review_of")
+    return f"ccx q{piece[0]} run" + ("" if never else f" --retry {piece[1]}")            # never started: it is still in its turn

@@ -58,6 +58,11 @@ class TestQueue(QEnv):
         it = self.item(i)
         self.assertEqual((it["status"], it["why"], it.get("failures")), ("blocked", "stopped", 0), it)
         self.assertIn("its spending cap is used up ($", it["cap_hit"]["said"])
+        rec = {**ledger.load_run(self.p, it["run"]), "run_id": it["run"]}
+        self.assertEqual(rec["kind"], "check_failed")                    # its receipt and its card name the queue's command, no other
+        self.assertNotIn("ccx resume", hint := receipt.compact(rec)["hint"])
+        self.assertIn(f"run --retry {i} --max-usd", hint)
+        self.assertTrue(needsyou._act(rec, None, 0, None)["buttons"][-1]["cmd"].endswith(f"run --retry {i} --max-usd 0.51"))
         n = len(self.calls())
         self.q("run", "--from", "claude")                                # not by itself
         said = json.dumps(self.q("run", "--from", "claude", "--retry", i))      # nor by its name alone: nothing is left
@@ -72,13 +77,15 @@ class TestQueue(QEnv):
 
     def test_the_pages_and_the_receipt_name_the_queues_command(self):
         rec = {"run_id": "r", "kind": "max_usd", "label": "q:q1", "parent_run": "q-1", "cwd": str(self.work), "to": "codex", "state": "finished", "tier": "T1", "mode": "read", "ok": False,
-               "max_usd": {"cap": 1, "spent": 1.1, "stopped_before": "review"}, "attempts": []}
+               "max_usd": {"cap": 1, "spent": 1.1, "stopped_before": "review"}, "attempts": [{"agent": "codex"}]}
         for day, more in ((None, " --max-usd N"), ({"with": ["dsh"], "daily_usd": 1}, "")):
             rec["max_usd"]["day"] = day
             got = [b["cmd"] for b in needsyou._asks(rec, None, 0, None)["buttons"]]
             self.assertTrue(got[-1].endswith(f"run --retry q1{more}"), got)
             self.assertIn("run --retry q1", receipt.compact(rec)["hint"])
-        rec.update(ok=True, kind="ok", result={"status": "done"})      # only its review did not run: the queue is done with it
+        rec["attempts"] = []                                            # never started: still in its turn
+        self.assertTrue(needsyou._asks(rec, None, 0, None)["buttons"][-1]["cmd"].endswith(" run"))
+        rec.update(ok=True, kind="ok", attempts=[{"agent": "codex"}], result={"status": "done"})      # only its review did not run: the queue is done with it
         self.assertIn("`ccx resume r ", receipt.compact(rec)["hint"])
         rec["result"] = {"status": "blocked"}                           # it has a question: no piece the queue has stopped
         self.assertIn("`ccx resume r ", receipt.compact(rec)["hint"])

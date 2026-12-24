@@ -9,7 +9,7 @@ from . import jobcost, leadview, ledger, livecap, own_files
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
-from .runroot import project_root, queue_piece
+from .runroot import capped_piece, project_root
 from .viewdata import INTERNAL, STALE_MIN, is_scratch, scratch_roots
 from .viewreader import Reader
 
@@ -118,6 +118,12 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                                        "primary"),
                             _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
                                                    "the task was already met"])]}
+    cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
+    if cap and (queue := capped_piece(rec)):         # goes on in its queue; copied, since its folder may not be known
+        more = jobcost.raised(rec) or ["--max-usd", "N"]
+        return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap),
+                "buttons": [show, _btn("b_resume" if cap.get("day") else "b_more_budget",
+                                       queue + ("" if cap.get("day") else f" --max-usd {more[1]}"), "primary")]}
     if kind == "check_failed":
         c = rec.get("check") or {}
         return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": c.get("cmd") or "",
@@ -131,12 +137,6 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                 "why": ["w_" + name, {"at": ra}],
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
     if kind in ("over_budget", "max_usd"):
-        cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
-        if cap and (piece := queue_piece(rec)):      # goes on in its queue; copied, since its folder may not be known
-            more = jobcost.raised(rec) or ["--max-usd", "N"]
-            return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap),
-                    "buttons": [show, _btn("b_resume" if cap.get("day") else "b_more_budget", f"ccx q{piece[0]} run --retry {piece[1]}"
-                                           + ("" if cap.get("day") else f" --max-usd {more[1]}"), "primary")]}
         if cap.get("day"):                           # today's money of an account billed per token (ccx/daymoney.py)
             return {"kind": "decide", "what": "a_over_budget", "why": _used_up(cap),
                     "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
