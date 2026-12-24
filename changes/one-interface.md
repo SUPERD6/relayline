@@ -1,4 +1,4 @@
-- One interface for the command line, the MCP tools and the web page: 12 calls with their fields and words, as data
-  (`ccx/data/api.json`) and as a page (`docs/api.md`), with sample answers. Only the format so far, on trial, and
-  nothing answers it yet. A pull request that breaks a settled call without a new version turns red, and so does a
-  translation for the version before that is kept past its date.
+- One interface for everybody who asks ccx or has it do things (on trial, docs/api.md): twelve calls, from `look` and `plan`
+  to `accept` and `undo`, with one format written in one place (`ccx/data/api.json`). `ccx api v1 NAME '{...}' --trial`
+  answers it on the command line and `POST /api/v1/NAME` in the server of `ccx ui`. The MCP tools are not on it yet.
+- A job done in a copy can be taken into the project folder, undone, and brought back again through that interface.

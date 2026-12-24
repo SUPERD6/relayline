@@ -11,12 +11,20 @@ from unittest import mock
 import pytest
 
 from ccx import apijobs, apiread, apispec, available, ledger, queue, viewdata
-from ccx.api import Api, Caller
+from ccx import api as interface
+from ccx.api import Caller
 from ccx.config import Paths
 from test_adapters import AdapterEnv
 
 SPEC = apispec.load()
 ME = Caller("person")
+
+
+class Api(interface.Api):
+    """As a caller that knows that these calls are on trial."""
+
+    def call(self, name, args, caller):
+        return super().call(name, {"trial": True, **args} if isinstance(args, dict) else args, caller)
 
 
 class TestReads(AdapterEnv):
@@ -105,7 +113,7 @@ class TestReads(AdapterEnv):
     def test_a_question_only_reads(self):
         rid = self.go("what is here?", mode="read")
         row = self.row(rid)
-        self.assertEqual((row["proof"], row["review"], row["files"]), ("read_only", "skipped", 0))
+        self.assertEqual((row["proof"], row["review"], row["files"]), ("own_word", "skipped", 0))
         self.assertNotIn("in_folder", row)
         self.assertNotIn("files", self.ask("job", {"id": rid}))
 
@@ -137,7 +145,7 @@ class TestReads(AdapterEnv):
                 ({}, "said_done", "own_word"),
                 ({"review": {**by, "verdict": "pass"}}, "done", "checked"),
                 ({"review": {**by, "verdict": "odd"}}, "said_done", "unknown"),
-                ({"mode": "read"}, "done", "read_only")):
+                ({"mode": "read"}, "said_done", "own_word")):
             with self.subTest(more=more):
                 row = self.row(self.record(**more))
                 self.assertEqual((row["state"], row["proof"]), (state, proof))
@@ -253,12 +261,9 @@ class TestReads(AdapterEnv):
 
     def test_no_button_that_does_not_work_yet(self):
         rid = self.record()
-        self.assertEqual(self.row(rid)["can"], [])
-        built = apiread.Reads(self.p, does=("accept", "go_on", "undo", "stop"))
-        row = built.job({"id": rid}, ME)["job"]
-        self.assertEqual(row["can"], ["accept", "go_on"])
-        self.assertEqual(built.job({"id": rid}, Caller("ai", "codex", self.work))["job"]["can"], ["accept"])         # claude's job
-        self.assertEqual(built.job({"id": rid}, Caller("ai", "claude", self.work))["job"]["can"], ["accept", "go_on"])
+        self.assertEqual(apiread.Reads(self.p).job({"id": rid}, ME)["job"]["can"], [])
+        self.assertEqual(self.row(rid)["can"], ["accept", "go_on"])
+        self.assertEqual(self.row(rid, Caller("ai", "claude", self.work))["can"], ["accept"])
         with self.assertRaises(ValueError):
             Caller("ai")
 
@@ -351,10 +356,12 @@ class TestReads(AdapterEnv):
         for args in ({"x": 1}, {"limit": 0}, {"limit": 201}, {"limit": 1.5}, {"only": ["all"]}, {"lang": "fr"}, [], None):
             self.no("bad_request", "look", args)
         for name, args in (("nope", {}), (None, {}), ("job", {}), ("job", {"id": "a", "request_id": "b"}), ("changes", {}),
-                           ("changes", {"since": "x", "wait": 51}), ("text", {"id": "a", "what": "secret"}), ("text", {"id": "a", "what": "diff", "from": -1})):
+                           ("changes", {"since": "x", "wait": 51}), ("text", {"id": "a", "what": "secret"}), ("text", {"id": "a", "what": "diff", "from": "12"})):
             self.no("bad_request", name, args)
         self.no("not_found", "job", {"id": "../../etc"})
-        self.no("not_built", "stop", {"all": True, "request_id": "r"})
+        with mock.patch.dict(self.api.calls):
+            del self.api.calls["stop"]
+            self.no("not_built", "stop", {"all": True, "request_id": "r"})
         self.no("not_allowed", "undo", {"job": "a", "seen": "r", "request_id": "r"}, ai)
 
     def test_what_goes_wrong_inside_is_still_an_answer(self):
@@ -367,9 +374,13 @@ def test_every_sentence_is_there_in_both_languages():
 
     from ccx.lang import table
     here = Path(apijobs.__file__).parent
-    used = {m for f in ("api.py", "apijobs.py", "apiread.py") for m in re.findall(r'say\("api_(\w+[a-z])"', (here / f).read_text(encoding="utf-8"))}
+    used = {m for f in ("api.py", "apidoes.py", "apijobs.py", "apiread.py", "apistart.py") for m in re.findall(r'say\("api_(\w+[a-z])"', (here / f).read_text(encoding="utf-8"))}
     used |= set(re.findall(r'self\.say\("(\w+[a-z])"', (here / "apijobs.py").read_text(encoding="utf-8")))
-    assert len(used) > 25
+    does = (here / "apidoes.py").read_text(encoding="utf-8")
+    # every word of a line that says something, whichever branch it takes; `known` are those that are no key
+    said = {k for row in does.splitlines() if re.search(r"_say\(|_done\(|_began\(|key, words =|key = ", row) for k in re.findall(r'"([a-z]+_[a-z_]+|undone|started)"', row)}
+    used |= said - {"bad_request", "not_found", "not_allowed", "request_id"} | {"request_id"}
+    assert {"moved_on", "taken_in", "taken_before", "brought_back", "undo_rules"} <= used
     for lang in ("zh", "en"):
         assert [k for k in used if "api_" + k not in table()[lang]] == []
 

@@ -2,11 +2,13 @@
  "call": "stop",
  "asked": {
   "job": "20261224-012000-aa01",
-  "request_id": "w-1009"
+  "request_id": "w-1009",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "stopped": [],

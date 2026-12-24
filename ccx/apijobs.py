@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import handdown, ledger, projects, viewdata, workbench
+from . import filemoves, handdown, ledger, projects, viewdata, workbench
 from .assessment import check_status, review_status
 from .gitpaths import _group, worktree_repo
 from .lang import say
@@ -97,9 +97,10 @@ class Job:
         return viewdata._pid(self.root) if self.root else None
 
 
-def collect(rd) -> dict[str, Job]:
+def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     """Every job by its id. Tests, probes, reviews and dismissed runs are none. A record that is there and cannot be read
-    is a job of which only that is known."""
+    is a job of which only that is known. went_on: {run: the run it goes on from} where `go_on` gave the job to another AI
+    or mode, which starts a run whose record names none."""
     scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
     seen, reviews, broken = {}, {}, []
     for f in ledger.record_files(rd.p):
@@ -124,7 +125,7 @@ def collect(rd) -> dict[str, Job]:
         while True:
             r = seen[first][1]
             aside = aside or is_side(r)
-            before = r.get("resumed_from") if is_side(r) else parent(r)
+            before = r.get("resumed_from") if is_side(r) else parent(r) or (went_on or {}).get(first)
             if not isinstance(before, str) or before in path or before not in seen:
                 break
             path.add(before)
@@ -142,10 +143,13 @@ def collect(rd) -> dict[str, Job]:
 class Facts:
     """What the records say about one job, before anybody asks for it."""
 
-    def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None):
+    def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None, came: dict | None = None):
         self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
         rec = self.rec = job.last
-        self.landed = rec["run_id"] in landed
+        self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
+        self.apart = bool(rec.get("cwd") and worktree_repo(rec["cwd"]))          # it worked in a copy of its own
+        self.copy = filemoves.taken(self.p, rec) if self.apart else {}
+        self.landed = rec["run_id"] in landed or bool(self.copy.get("in"))
         self.running = self._running()
         self.state = "blocked" if self._asks() and not self.running else word(Jobs._state(rec, self.running))
         self.check = self._check()
@@ -153,11 +157,18 @@ class Facts:
         self.verdict = next((v for v in (rec.get("verdict"), verdicts.get(rec["run_id"]))
                              if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")), None)
         self.can_undo, self.undo = viewdata._undo_state(rd, rec)
-        if self.state == "done" and self.proof not in ("checked", "read_only", "mutual"):
+        if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
+            out = self.copy and not self.copy["in"]
+            self.can_undo, self.undo = bool(self.copy) and not self.copy["again"], {"undone": self.copy["moved"]} if out else {}
+        if self.state == "done" and self.proof not in ("checked", "mutual"):
             self.state = "said_done"
 
     def say(self, key: str, **params) -> str:
         return say("api_" + key, self.p, lang=self.lang, **params)
+
+    def who(self, call: str, at) -> str:
+        """Where the word for this came from: the last call that asked for it before it was on record."""
+        return next((who for asked, who in reversed(self.came.get(call, [])) if asked - 2 <= (when(at) or 0) <= asked + 900), "unknown")
 
     def _running(self) -> bool:
         from .fixrounds import fix_round_due, fix_round_finishing
@@ -202,8 +213,6 @@ class Facts:
             return "unfinished"
         if self.state in ("check_failed", "review_found_problems") or self.check == "failed" or self.review == "issues":
             return "failed"
-        if self.rec.get("mode") == "read":
-            return "read_only"
         if self.review in ("not_run", "not_independent", "missing"):
             return "not_reviewed"
         return "checked" if self.review == "passed" else "own_word"
@@ -218,6 +227,8 @@ class Facts:
             return self.say("why_review_" + self.review.replace("-", "_"), who=by)
         if proof == "checked":
             return self.say("why_checked", who=by)
+        if proof == "own_word" and self.rec.get("mode") == "read":
+            return self.say("why_read")
         if proof == "own_word":
             return self.say("why_check_" + self.check)
         return self.say("why_unknown") if proof == "unknown" else None
@@ -244,7 +255,7 @@ class Facts:
             return "no"
         if self.undo.get("undo_unreadable"):
             return "unknown"
-        return "yes" if self.landed or not worktree_repo(rec["cwd"]) else "no"
+        return "yes" if self.landed or not self.apart else "no"
 
     def files(self) -> int | None:
         """How many files it changed, by git's own count when it ended."""
@@ -345,7 +356,7 @@ class Facts:
             out.append("go_on")
             if self.can_undo and not self.undo:
                 out.append("undo")
-            elif self.undone:
+            elif self.undone and (self.copy or (self.p.runs / self.rec["run_id"] / "back.json").exists()):
                 out.append("bring_back")
         return out
 
@@ -438,15 +449,15 @@ class Facts:
                 add("reviewed", "ai", self.say("ev_review_" + {"passed": "passed", "issues": "issues"}.get(got, "unclear"), who=who["agent"]),
                     at=when(review.get("ended_at")), by=who, ok=True if got == "passed" else False if got == "issues" else None)
             if rec.get("state") != "running" and rec.get("kind") in ("user_stopped", "interrupted") or rec.get("max_usd"):
-                add("stopped", "unknown" if rec.get("kind") else "ccx", self.say("ev_stopped" if rec.get("kind") == "user_stopped" else
+                add("stopped", self.who("stop", self.ended_at()) if rec.get("kind") == "user_stopped" else "ccx", self.say("ev_stopped" if rec.get("kind") == "user_stopped" else
                                         "ev_broke_off" if rec.get("kind") == "interrupted" else "ev_cap"))
         if self.verdict:
             ok = self.verdict["ok"]
-            add("taken" if ok else "turned_down", "unknown", " ".join(filter(None, (self.say("ev_taken" if ok else "ev_turned_down"),
+            add("taken" if ok else "turned_down", self.who("accept", self.verdict.get("ts")), " ".join(filter(None, (self.say("ev_taken" if ok else "ev_turned_down"),
                                                                          line(self.verdict.get("note"), 300)))), at=when(self.verdict.get("ts")))
         if "undone" in self.undo:
             left = [n for k, v in _dict(self.undo.get("undo_left")).items() if isinstance(v, list) for n in v]
-            add("undone", "unknown", self.say("ev_undone_part", files=line(", ".join(left), 300)) if left else self.say("ev_undone"),
+            add("undone", self.who("undo", self.undo["undone"]), self.say("ev_undone_part", files=line(", ".join(left), 300)) if left else self.say("ev_undone"),
                 at=when(self.undo["undone"]), ok=not left)
         return out
 
@@ -479,7 +490,7 @@ class Facts:
             "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "why_review": self.why_review(), "files": files,
             "files_from": source, "check_ran": clean(_dict(rec.get("check")).get("cmd")), "findings": self.findings(),
             "reviewer_said": clean(_dict(rec.get("review")).get("summary")), "views": self.views() or None, "steps": self.steps() or None,
-            "folder": rec["cwd"] if worktree_repo(rec["cwd"]) else None, "sessions": self.sessions() or None})
+            "folder": rec["cwd"] if self.apart else None, "sessions": self.sessions() or None})
 
     def text(self, what: str) -> str:
         """One long text in full, keys blacked out."""

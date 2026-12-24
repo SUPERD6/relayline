@@ -5,11 +5,13 @@
   "option": "shop",
   "say": "And show the zone on the page.",
   "request_id": "w-1007",
-  "not_secret": false
+  "not_secret": false,
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "done": {

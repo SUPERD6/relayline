@@ -5,11 +5,13 @@
   "seen": "r770",
   "ok": true,
   "say": "Needed today.",
-  "request_id": "w-1003"
+  "request_id": "w-1003",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "done": {

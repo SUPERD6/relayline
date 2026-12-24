@@ -4,11 +4,13 @@
   "job": "20261224-031000-d4e1",
   "seen": "r817",
   "back": true,
-  "request_id": "w-1006"
+  "request_id": "w-1006",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "done": {

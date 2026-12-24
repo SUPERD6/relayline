@@ -1,11 +1,13 @@
 {
  "call": "job",
  "asked": {
-  "id": "20261224-031000-d4e1"
+  "id": "20261224-031000-d4e1",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "job": {

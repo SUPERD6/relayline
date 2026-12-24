@@ -24,10 +24,10 @@ SAY = {
            "anyone": "anyone", "person": "only you", "send": "you send", "get": "you get", "maybe": "may be missing",
            "nothing": "nothing", "field": "Field", "type": "Type", "means": "Meaning", "word": "Word",
            "call": "Call", "kind": "Kind", "who": "Who may",
-           "stage": "Stage", "trial": "trial", "settled": "settled"},
+           "stage": "Stage", "errors": "It may be turned down with", "yes": "It may ask for a yes",  "closed": "No word will be added", "open": "Words may be added", "trial": "trial", "settled": "settled"},
     "zh": {"calls": "调用", "objects": "对象", "words": "固定的词", "read": "问", "write": "办", "anyone": "谁都行", "person": "只有你",
            "send": "传什么", "get": "回什么", "maybe": "可能没有", "nothing": "什么都不用传", "field": "字段", "type": "类型",
-           "means": "意思", "word": "词", "call": "调用", "kind": "种类", "who": "谁能用", "stage": "阶段", "trial": "试用", "settled": "正式"}}
+           "means": "意思", "word": "词", "call": "调用", "kind": "种类", "who": "谁能用", "stage": "阶段", "errors": "可能回的错", "yes": "可能要你确认", "closed": "不会再加词", "open": "以后可能加词", "trial": "试用", "settled": "正式"}}
 
 
 def cell(text: str) -> str:
@@ -53,12 +53,15 @@ def tables(spec: dict, lang: str) -> str:
         out += [f"{say['send']}:" if lang == "en" else f"{say['send']}：", "", *table(c["in"], lang)] if c["in"] else \
             [say["nothing"] + ("." if lang == "en" else "。"), ""]
         out += [f"{say['get']}:" if lang == "en" else f"{say['get']}：", "", *table(c["out"], lang)]
+        sep, end = (": ", ".") if lang == "en" else ("：", "。")
+        out += [say["errors"] + sep + ", ".join(f"`{x}`" for x in c["errors"]) + end
+                + (f" {say['yes']}{sep}{', '.join(f'`{x}`' for x in c['confirm'])}{end}" if c["confirm"] else ""), ""]
     out += [f"## {say['objects']}", ""]
     for n, o in spec["objects"].items():
         out += [f"### `{n}`", "", o[lang] + ("." if lang == "en" else "。"), "", *table(o["fields"], lang)]
     out += [f"## {say['words']}", ""]
     for n, w in spec["words"].items():
-        out += [f"### `word:{n}`", "", w[lang] + ("." if lang == "en" else "。"), "", f"| {say['word']} | {say['means']} |", "|---|---|",
+        out += [f"### `word:{n}`", "", w[lang] + (". " if lang == "en" else "。") + say["closed" if w.get("closed") else "open"] + ("." if lang == "en" else "。"), "", f"| {say['word']} | {say['means']} |", "|---|---|",
                 *(f"| `{k}` | {cell(v[lang])} |" for k, v in w["words"].items()), ""]
     return "\n".join(out)
 

@@ -36,9 +36,19 @@ def place(caller: Caller) -> str:
     return {"person": "page", "line": "line"}.get(caller.kind) or str(caller.name)
 
 
+def source(caller: Caller) -> str:
+    """The word of `word:who` for this caller."""
+    return place(caller) if caller.kind != "ai" else "ai"
+
+
 def named(who: dict) -> str:
     """AGENT[:MODEL[:EFFORT]] of a worker."""
     return ":".join(str(who.get(k) or "") for k in ("agent", "model", "effort")).rstrip(":")
+
+
+def request(a: dict) -> str:
+    """The caller's request_id as the table of jobs takes one: any text may be an id here."""
+    return "r-" + hashlib.sha256(a["request_id"].encode()).hexdigest()[:32]
 
 
 def in_folder(p, root: Path, checks: dict, cap: float) -> dict:
@@ -109,21 +119,17 @@ class Plans:
         project, picked = a.get("project"), a.get("picked")
         if picked in rows:
             project = picked
-        elif picked:
-            try:
-                wish = hear.pick(wish, picked)
-            except ValueError:
-                raise Refused("bad_request", "picked: not one of the options") from None
-        got = hear.understand(text, wish)
+        try:
+            got = hear.understand(text, wish, picked if project != picked else None)
+        except (ValueError, IndexError):
+            raise Refused("bad_request", "picked: not one of the options") from None
         wish, ask = got["wish"], got["ask"]
-        wish.pop("with", None)
+        if not ask and not wish.get("to") and (only := (wish.get("reviewer") or {}).get("agent")):
+            if self._can(everything["agents"], wish) == [only]:        # the only one who could do it is to review it
+                wish, ask = {k: v for k, v in wish.items() if k != "reviewer"}, {"about": "same", "agents": [only], "n": "same"}
         if caller.kind == "ai" and wish.get("no_review"):
             raise Refused("not_allowed", say("api_ai_no_review", self.p, lang=lang))
-        if len(wish.get("task", "")) > TASK - 1000:
-            raise Refused("bad_request", f"more than {TASK - 1000} characters")
-        for who in filter(None, (wish.get("to"), wish.get("reviewer"))):
-            if not re.fullmatch(WHO, named(who)):
-                raise Refused("bad_request", "to, reviewer: agent, model, effort")
+        self.fits({k: named(wish[k]) for k in ("to", "reviewer") if wish.get(k)} | {"task": wish.get("task", ""), "check": wish.get("check")}, a)
         project = caller.scope(project)
         if project and project not in rows:
             raise Refused("not_found", say("api_no_project", self.p, lang=lang))
@@ -134,6 +140,15 @@ class Plans:
         if not project:
             return {**out, "ask": self._ask_project(text or wish["task"], rows, lang)}
         return {**out, "project": project, "plan": self._line(wish, rows[project], everything["agents"], caller, lang)}
+
+    def fits(self, args: dict, a: dict) -> None:
+        """What the table of jobs would take: task, to, reviewer, check."""
+        if len(args["task"]) > TASK - 1000:
+            raise Refused("bad_request", f"more than {TASK - 1000} characters")
+        if any(not re.fullmatch(WHO, args[k]) for k in ("to", "reviewer") if args.get(k)):
+            raise Refused("bad_request", "to, reviewer: agent, model, effort")
+        if args.get("check") and args["check"] not in self.checks:
+            raise Refused("bad_request", say("api_no_check", self.p, lang=a.get("lang")))
 
     def no_secret(self, words, a: dict, caller: Caller, lang) -> None:
         """Refused, not blacked out: the person should know. Only a person can say that it is none."""
@@ -146,14 +161,17 @@ class Plans:
         return {"id": "ask-" + hashlib.sha256(json.dumps([about, options]).encode()).hexdigest()[:8], "kind": "unclear",
                 "ask": say("api_ask_" + key, self.p, lang=lang, **words), "options": options}
 
+    @staticmethod
+    def _can(agents: list[dict], wish: dict) -> list[str]:
+        barred = wish.get("not_these") or []
+        return [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] in hear.NAMES and x["agent"] not in barred]
+
     def _ask(self, ask: dict, wish: dict, agents: list[dict], lang) -> dict:
-        can = [x["agent"] for x in agents if x["installed"] and x["usable"] != "no" and x["agent"] in hear.NAMES]
         options = []
-        for key in hear.choices(wish, ask, can):
-            what, _, who = key.partition(":")
-            if what != "split":                            # ccx does not divide a job by itself yet
-                options.append({"key": key, "say": say("api_pick_" + what, self.p, lang=lang, who=who)})
-        return self._need(ask["about"], ask["about"], options, lang, names=", ".join(map(str, ask["agents"])))
+        for key in hear.choices(wish, ask, self._can(agents, wish)):
+            what, _, who = key.partition("/")[2].partition(":")
+            options.append({"key": key, "say": say("api_pick_" + what, self.p, lang=lang, who=who)})
+        return self._need(ask["about"], "other_reviewer" if ask.get("part") and ask["about"] == "unclear" else ask["about"], options, lang, names=", ".join(map(str, ask["agents"])))
 
     def _which(self, text: str, open_: str | None, rows: dict) -> str | None:
         """The project the text names, else the one the page has open, else the one the text is clearly about."""
@@ -179,8 +197,6 @@ class Plans:
     def _line(self, wish: dict, project: dict, agents: list[dict], caller: Caller, lang) -> dict:
         root, barred, cfg = Path(project["folder"]), wish.get("not_these") or [], self.reads.rd.cfg()
         jobs = self.jobs(root, caller)
-        if wish.get("check") and wish["check"] not in self.checks:
-            raise Refused("bad_request", say("api_no_check", self.p, lang=lang))
         first, notes = bool(wish.get("tell_first")), []
         mode = "read" if first else wish.get("mode") or infer_mode(wish["task"])[0]
         said_in = lang or current(self.p)
@@ -269,15 +285,22 @@ class Plans:
             raise Refused("changed", say("api_plan_old", self.p, lang=lang))
         at, root, args, shown = row[0], Path(row[1]), json.loads(row[2]), json.loads(row[3])
         jobs = self.jobs(root, caller)
-        args["request_id"] = "r-" + hashlib.sha256(a["request_id"].encode()).hexdigest()[:32]          # any text may be an id here
+
+        def still():
+            if time.time() > at + VALID:
+                raise Refused("changed", say("api_plan_old", self.p, lang=lang))
+            now = jobs.dry(args)
+            if now["first_rung"] != shown["rung"] or now.get("reviewer") != shown["reviewer"]:
+                raise Refused("changed", say("api_plan_changed", self.p, lang=lang, who=now["first_rung"]))
+        return self.begin(jobs, args | {"request_id": request(a)}, still)
+
+    @staticmethod
+    def begin(jobs: Starts, args: dict, first) -> dict:
+        """{job, again}. `first` is asked just before it starts, and not when the same request has its job already."""
         try:
             got = jobs._known(args)
             if not got:
-                if time.time() > at + VALID:
-                    raise Refused("changed", say("api_plan_old", self.p, lang=lang))
-                now = jobs.dry(args)
-                if now["first_rung"] != shown["rung"] or now.get("reviewer") != shown["reviewer"]:
-                    raise Refused("changed", say("api_plan_changed", self.p, lang=lang, who=now["first_rung"]))
+                first()
                 got = jobs.run(args, threading.Event())
         except Unsure as exc:
             raise Refused("unsure", str(exc)) from None

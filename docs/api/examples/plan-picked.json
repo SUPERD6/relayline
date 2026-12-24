@@ -5,11 +5,13 @@
   "wish": {
    "task": "fix the typo on the first page"
   },
-  "picked": "p-77c0de"
+  "picked": "p-77c0de",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "wish": {

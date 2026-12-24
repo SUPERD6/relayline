@@ -3,11 +3,13 @@
  "asked": {
   "limit": 30,
   "fresh": false,
-  "lang": "en"
+  "lang": "en",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "projects": [
@@ -30,7 +32,7 @@
     {
      "id": "p-0b51aa",
      "name": "photos",
-     "folder": "C:\\photos",
+     "folder": "C:\\work\\photos",
      "last_at": 1798002000,
      "git": false
     }
@@ -41,6 +43,7 @@
      "installed": true,
      "version": "2.1.357",
      "signed_in": "yes",
+     "checked_at": 1798091900,
      "usable": "yes",
      "last": false,
      "why": "64% of its five hours and 71% of its week are left",
@@ -84,6 +87,7 @@
      "installed": true,
      "version": "0.177.0",
      "signed_in": "yes",
+     "checked_at": 1798091900,
      "usable": "yes",
      "last": true,
      "why": "9% of its week is left: new work goes elsewhere unless you name it",
@@ -107,6 +111,7 @@
      "installed": true,
      "version": "1.6.1",
      "signed_in": "yes",
+     "checked_at": 1798091900,
      "usable": "no",
      "last": false,
      "why": "its five hours are used up",
@@ -403,9 +408,9 @@
      "rev": "r690",
      "project": "p-77c0de",
      "title": "Which pages does nobody link to?",
-     "state": "done",
+     "state": "said_done",
      "lane": "ended",
-     "proof": "read_only",
+     "proof": "own_word",
      "by": {
       "agent": "claude",
       "model": "sonnet",
@@ -425,7 +430,8 @@
      "files": 0,
      "can": [
       "go_on"
-     ]
+     ],
+     "proof_why": "it only read: the answer is its own word, nobody checked it"
     }
    ],
    "counts": {

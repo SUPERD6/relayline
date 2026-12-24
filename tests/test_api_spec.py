@@ -42,6 +42,8 @@ def test_what_does_something_can_be_sent_twice():
     for name, c in SPEC["calls"].items():
         assert c["kind"] in ("read", "write") and c["who"] in ("anyone", "person"), name
         assert c["stage"] in ("trial", "settled"), name
+        assert set(c["confirm"]) <= set(SPEC["words"]["confirm"]["words"]) and set(c["errors"]) <= set(SPEC["words"]["error"]["words"]), name
+        assert not (c["kind"] == "read" and c["confirm"]), name
         once = "token" if name == "confirm" else "request_id"
         assert c["kind"] == "read" or not c["in"][once].get("optional"), name
 
@@ -91,7 +93,7 @@ def test_the_samples_show_every_call_and_every_field():
         walk("envelope", d["answer"], c["out"])
         seen |= {f"{d['call']}.out.{k}" for k in d["answer"].get("data", {})}
     missing = {w for w, _ in _rules()} - seen
-    assert missing - {"asked.lang", "stop.in.job", "stop.in.all"} == set()
+    assert missing - {"asked.lang", "asked.trial", "stop.in.job", "stop.in.all"} == set()
 
 
 def test_the_pages_are_up_to_date():
@@ -115,6 +117,12 @@ def test_an_answer_has_data_or_an_error():
     d = copy.deepcopy(SAMPLES["stop.json"]["answer"])
     assert apispec.answer_faults(SPEC, "stop", {**d, "ok": False})
     assert apispec.answer_faults(SPEC, "stop", {k: v for k, v in d.items() if k != "data"})
+    no = {**{k: v for k, v in d.items() if k != "data"}, "ok": False, "error": {"code": "secret", "say": "x"}}
+    assert apispec.answer_faults(SPEC, "stop", no) == ["stop: secret is not among its errors"]
+    undo = copy.deepcopy(SAMPLES["undo.json"]["answer"])
+    undo["data"]["done"]["confirm"]["kind"] = "tap"
+    assert apispec.answer_faults(SPEC, "undo", undo) == []
+    assert apispec.answer_faults(SPEC, "accept", undo) == ["accept: no yes of the kind tap is written with it"]
     assert apispec.asked_faults(SPEC, "stop", {}) == ["stop.request_id: missing"]
     assert apispec.asked_faults(SPEC, "nothing", {}) == ["nothing: no such call"]
 
@@ -157,6 +165,8 @@ BREAKS = {
     "the envelope": lambda s: s["objects"]["envelope"]["fields"].pop("at"),
     "a call gone": lambda s: s["calls"].pop("text"),
     "on trial again": lambda s: s["calls"]["stop"].update(stage="trial"),
+    "one more yes": lambda s: s["calls"]["stop"]["confirm"].append("tap"),
+    "a word in a closed list": lambda s: s["words"]["lane"]["words"].update(asleep={"en": "x", "zh": "x"}),
     "only the person may now": lambda s: s["calls"]["stop"].update(who="person"),
 }
 UNTIL = {"1": {"until": "99.0.0"}}

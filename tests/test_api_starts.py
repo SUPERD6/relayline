@@ -7,9 +7,10 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import apispec, ledger, projects
-from ccx.api import Api, Caller
+from ccx.api import Caller
 from ccx.config import Paths
 from test_adapters import AdapterEnv
+from test_api_reads import Api
 
 SPEC = apispec.load()
 ME, LINE = Caller("person"), Caller("line")
@@ -105,12 +106,11 @@ class TestPlan(Calls):
         got = self.ask("plan", text="让 Codex 做，让 Claude 做，修一下翻页", lang="zh")
         self.assertNotIn("plan", got)
         keys = [o["key"] for o in got["ask"]["options"]]
-        self.assertIn("do:claude", keys)
-        self.assertFalse([k for k in keys if k.startswith("split")])
+        self.assertEqual(keys, ["0/do:codex", "0/do:claude", "0/any"])
         self.assertTrue(all(o["say"] and "{" not in o["say"] for o in got["ask"]["options"]))
-        after = self.ask("plan", text="让 Codex 做，让 Claude 做，修一下翻页", wish=got["wish"], picked="do:claude")
+        after = self.ask("plan", text="让 Codex 做，让 Claude 做，修一下翻页", wish=got["wish"], picked="0/do:claude")
         self.assertEqual(after["plan"]["by"]["agent"], "claude")
-        self.no("bad_request", "plan", text="x", wish=got["wish"], picked="do:nobody")
+        self.no("bad_request", "plan", text="x", wish=got["wish"], picked="0/do:nobody")
 
     def test_which_project(self):
         other = Path(self.tmp.name) / "other"

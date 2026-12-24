@@ -6,6 +6,9 @@ A call is on `trial` until both the page and the MCP tools have used it for real
 call takes or gives asks for a new `version` when it breaks, and ccx translates for the version before, no further back,
 until the ccx release named in `old`.
 
+A list of words that is `closed` gets no new ones; whoever reads any other has to cope with a word it does not know. What
+yes a call may ask for (`confirm`) and how it may be turned down (`errors`) are written with the call.
+
 A type is `text`, `id`, `number`, `usd`, `flag`, `time` (seconds since 1970), `out` (what the call gives), `word:NAME`,
 the name of an object, or `list:` before one of these."""
 from __future__ import annotations
@@ -64,6 +67,12 @@ def answer_faults(spec: dict, call: str, answer) -> list[str]:
     bad = faults(spec, "envelope", answer, call, out=spec["calls"][call]["out"])
     if not bad and ("data" in answer, "error" in answer) != (answer["ok"], not answer["ok"]):
         bad.append(f"{call}: `data` goes with ok, `error` with not ok")
+    if not bad:
+        rule, yes = spec["calls"][call], ((answer.get("data") or {}).get("done") or {}).get("confirm")
+        if not answer["ok"] and answer["error"]["code"] not in rule["errors"]:
+            bad.append(f"{call}: {answer['error']['code']} is not among its errors")
+        if yes and yes["kind"] not in rule["confirm"]:
+            bad.append(f"{call}: no yes of the kind {yes['kind']} is written with it")
     return bad
 
 
@@ -115,6 +124,8 @@ def breaks(old: dict, new: dict) -> list[str]:
         if f"word:{name}" in sent | taken:
             now = new["words"].get(name, {"words": {}})
             out += [f"word {name}: {w!r} is gone" for w in was["words"] if w not in now["words"]]
+            if was.get("closed"):
+                out += [f"word {name}: {w!r} is new, and the list was closed" for w in now["words"] if w not in was["words"]]
     for name, was in old["objects"].items():
         now = new["objects"].get(name, {"fields": {}})
         found = (_sent(was["fields"], now["fields"], name) if name in sent else []) + (
@@ -129,6 +140,7 @@ def breaks(old: dict, new: dict) -> list[str]:
             continue
         out += _taken(was["in"], now["in"], f"{name} (asked)") + _sent(was["out"], now["out"], f"{name} (answered)")
         out += [f"{name}: {k} was {was[k]}, is {now[k]}" for k in ("stage", "kind", "who") if was[k] != now[k]]
+        out += [f"{name} may ask for a yes of the kind {k!r} now" for k in now["confirm"] if k not in was["confirm"]]
     return out
 
 

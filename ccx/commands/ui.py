@@ -11,6 +11,11 @@ from ..config import paths
 from .common import _out
 
 
+def _interface(p):
+    from ..api import Api, Caller
+    return Api(p).at(Caller("person"))
+
+
 def _serve(p, project, days: float, a) -> int:
     from .. import ui            # the web UI (http.server, email, ssl): only for the page, not to register (#1686)
     workbench = getattr(a, "workbench", False)
@@ -22,7 +27,8 @@ def _serve(p, project, days: float, a) -> int:
         _out({"snapshot": str(out)})
         print(f"next: open {out} in a browser", file=sys.stderr, flush=True)
         return 0
-    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, parse=getattr(a, "parse", None))
+    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, parse=getattr(a, "parse", None),
+                api=lambda: _interface(p))
     print(f"ccx ui: {srv.url}", flush=True)
     print(f"next: open {srv.url} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr,
           flush=True)

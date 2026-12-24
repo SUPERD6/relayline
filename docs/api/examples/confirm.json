@@ -1,11 +1,13 @@
 {
  "call": "confirm",
  "asked": {
-  "token": "c-51d0"
+  "token": "c-51d0",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "done": {

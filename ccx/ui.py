@@ -1836,6 +1836,7 @@ def judge(p: Paths, run_id: str) -> dict:
 
 
 # ------------------------------------------------------------------ U2 / I1: the agents' conversation (the board)
+API_BODY_MAX = 256 * 1024     # one call of the shared interface: a job's text may be 24000 characters
 SAY_BODY_MAX = 64_000         # bytes of the JSON body that carries it (escapes included)
 CONV_PROJECTS_MAX = 30        # projects with a board in /api/data
 CONV_TODOS_MAX = 40           # to-dos of one project in /api/data
@@ -2344,8 +2345,9 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, parse=None):
+                 *, workbench: bool = False, parse=None, api=None):
         self.p, self.project, self.days = p, project, days
+        self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
         self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
@@ -2568,6 +2570,8 @@ class UI:
                     step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
                         urlsplit(self.path).path)
                     return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
+                if urlsplit(self.path).path.startswith("/api/v1/") and ui.api:
+                    return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
                 if urlsplit(self.path).path == "/api/agent-friendly":
                     return self._agent_setting()
                 if urlsplit(self.path).path == "/api/suggestion":
@@ -2597,6 +2601,23 @@ class UI:
                 if not isinstance(body, dict):
                     raise ValueError("a JSON object")
                 return body
+
+            def _v1(self, name: str):
+                """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
+                if not self._same_origin():
+                    return self._deny("origin")
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    return self._send(415, b'{"error":"json only"}')
+                try:
+                    asked = self._body(API_BODY_MAX)
+                except (ValueError, TypeError, RecursionError):
+                    return self._send(400, b'{"error":"bad_request"}')
+                try:
+                    ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
+                    out = ui.api.call(name, asked)
+                except _PersonCheckRefused:
+                    out = ui.api.not_you(name, asked)
+                return self._send(200, json.dumps(out).encode())
 
             def _act(self, step: str, say: bool = False, chat: bool = False):
                 """K6, a button that runs a ccx command, in two requests. prepare {project, task, piece|null, btn,
@@ -2792,6 +2813,13 @@ class UI:
         if not isinstance(enabled, bool):
             raise ValueError("ui.agent_friendly must be true or false")
         return enabled
+
+    @property
+    def api(self):
+        with self._api_lock:
+            if self._api and not hasattr(self._api, "call"):
+                self._api = self._api()
+            return self._api
 
     def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
                      argv: list[str] | None = None, given: dict | None = None,

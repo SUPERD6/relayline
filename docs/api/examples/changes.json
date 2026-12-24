@@ -3,11 +3,13 @@
  "asked": {
   "since": "790",
   "project": "p-3f9a12",
-  "wait": 50
+  "wait": 50,
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "jobs": [

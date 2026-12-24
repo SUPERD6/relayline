@@ -2,11 +2,13 @@
  "call": "start",
  "asked": {
   "plan": "plan-9c1e",
-  "request_id": "w-1001"
+  "request_id": "w-1001",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "done": {

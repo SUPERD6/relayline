@@ -4,12 +4,33 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import subprocess
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from pathlib import Path, PurePosixPath
 
+from . import agents, decisions, filemoves, handoff_store, ledger, stop, workspace
+from .apijobs import NOT_BEGUN, Facts, clean, line
 from .apiread import Caller, Reads, Refused
-from .apistart import Plans, place
-from .lang import say
+from .apistart import Plans, named, place, request, source
+from .lang import current, say
+
+GO_ON = {"en": "Go on where you stopped, and finish the task.", "zh": "从断的地方接着做，把这件活做完。"}
+YES_FOR = 600                # seconds a yes can be given after it was asked for
+STOP_WAIT = 3                # seconds a stop waits for each job to end
+CHECKS = re.compile(r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|package\.json|makefile|\.gitlab-ci\.yml|"
+                    r"\.pre-commit-config\.yaml|\.gitattributes)$|(^|/)(git)?hooks/", re.I)
+UNDO_LISTS = ("restore", "move_aside", "unstage", "aliases", "also_undone")
+
+
+def touchy(names: list[str]) -> list[str]:
+    """Those that decide what is checked, what runs by itself, or what an AI is told."""
+    told = {agents.get(a).context_file.casefold() for a in agents.NAMES if agents.get(a).context_file}
+    return [n for n in names if CHECKS.search(n) or PurePosixPath(n).name.casefold() in told
+            or any(part.startswith(".") for part in PurePosixPath(n).parts[:-1])]
 
 
 class Does:
@@ -17,30 +38,54 @@ class Does:
         self.reads, self.p = reads, reads.p
         self.plans = Plans(reads, checks)
 
+    # ---- the same request again ----
+
     def _db(self):
         db = self.reads.seen._db()
-        db.execute("CREATE TABLE IF NOT EXISTS asked (caller TEXT, request_id TEXT, call TEXT, digest TEXT, at REAL, job TEXT, came TEXT, "
+        db.execute("CREATE TABLE IF NOT EXISTS asked (caller TEXT, request_id TEXT, call TEXT, digest TEXT, at REAL, job TEXT, kept TEXT, "
                    "PRIMARY KEY(caller, request_id))")
+        db.execute("CREATE TABLE IF NOT EXISTS yes (token TEXT PRIMARY KEY, caller TEXT, request_id TEXT, until REAL, job TEXT, say TEXT, "
+                   "shown TEXT, state TEXT)")
         return db
 
-    def _before(self, call: str, a: dict, caller: Caller) -> str | None:
-        """What a request that was sent before was for: its job. The same id for something else is turned down."""
-        digest = hashlib.sha256(json.dumps([call, {k: v for k, v in a.items() if k not in ("request_id", "lang", "seen")}],
+    def _before(self, call: str, a: dict, caller: Caller) -> tuple[str | None, object]:
+        """What this request came to when it was sent before: (its job once it was done, what was kept for doing it). The
+        same id for something else is turned down."""
+        digest = hashlib.sha256(json.dumps([call, {k: v for k, v in a.items() if k not in ("request_id", "lang", "seen", "trial")}],
                                            sort_keys=True).encode()).hexdigest()
         with closing(self._db()) as db:
-            db.execute("INSERT OR IGNORE INTO asked VALUES (?,?,?,?,?,NULL,?)", (place(caller), a["request_id"], call, digest, time.time(), caller.kind))
-            old, job = db.execute("SELECT digest, job FROM asked WHERE caller=? AND request_id=?", (place(caller), a["request_id"])).fetchone()
+            db.execute("INSERT OR IGNORE INTO asked VALUES (?,?,?,?,?,NULL,NULL)", (place(caller), a["request_id"], call, digest, time.time()))
+            old, job, kept = db.execute("SELECT digest, job, kept FROM asked WHERE caller=? AND request_id=?",
+                                        (place(caller), a["request_id"])).fetchone()
         if old != digest:
-            raise Refused("bad_request", say("api_request_id", self.p, lang=a.get("lang")))
-        return job
+            raise Refused("bad_request", self._say("request_id", a))
+        return job, json.loads(kept) if kept else None
 
-    def _note(self, a: dict, caller: Caller, job: str) -> None:
+    def _note(self, a: dict, caller: Caller, *, job: str | None = None, kept=None) -> None:
         with closing(self._db()) as db:
-            db.execute("UPDATE asked SET job=? WHERE caller=? AND request_id=?", (job, place(caller), a["request_id"]))
+            db.execute("UPDATE asked SET job=coalesce(?, job), kept=coalesce(?, kept) WHERE caller=? AND request_id=?",
+                       (job, json.dumps(kept) if kept is not None else None, place(caller), a["request_id"]))
 
-    def _done(self, job: str, caller: Caller, lang, key: str, **words) -> dict:
-        _, row = self.reads._one(job, caller, lang)
-        return {"done": {"did": True, "say": say("api_" + key, self.p, lang=lang, **words), "job": row}}
+    # ---- answers ----
+
+    def _say(self, key: str, a: dict, **words) -> str:
+        return say("api_" + key, self.p, lang=a.get("lang"), **words)
+
+    def _done(self, job: str | None, caller: Caller, a: dict, key: str, **words) -> dict:
+        return {"done": {"did": True, "say": self._say(key, a, **words), **({"job": self.reads._one(job, caller, a.get("lang"))[1]} if job else {})}}
+
+    def _seen(self, a: dict, caller: Caller, key: str = "job") -> Facts:
+        """The job as the caller saw it; `changed` when it has gone on since."""
+        f, row = self.reads._one(a[key], caller, a.get("lang"))
+        if row["rev"] != a["seen"]:
+            raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
+        return f
+
+    def _over(self, f: Facts, a: dict) -> None:
+        if f.running:
+            raise Refused("cannot", self._say("still_at_work", a))
+        if f.state in NOT_BEGUN:
+            raise Refused("cannot", self._say("never_began", a))
 
     def job(self, a: dict, caller: Caller) -> dict:
         if ("id" in a) == ("request_id" in a):
@@ -49,23 +94,354 @@ class Does:
             with closing(self._db()) as db:
                 row = db.execute("SELECT job FROM asked WHERE caller=? AND request_id=?", (place(caller), a["request_id"])).fetchone()
             if not row or not row[0]:
-                raise Refused("not_found", say("api_no_job", self.p, lang=a.get("lang")))
+                raise Refused("not_found", self._say("no_job", a))
             a = {**a, "id": row[0]}
         return self.reads.job(a, caller)
 
+    # ---- start and go on ----
+
     def start(self, a: dict, caller: Caller) -> dict:
-        lang = a.get("lang")
-        if known := self._before("start", a, caller):
-            return self._done(known, caller, lang, "started_before")
-        got = self.plans.start(a, caller)
-        self._note(a, caller, got["job"])
+        known, _ = self._before("start", a, caller)
+        if known:
+            return self._done(known, caller, a, "started_before")
+        return self._began(self.plans.start(a, caller), caller, a, "started")
+
+    def _began(self, got: dict, caller: Caller, a: dict, key: str) -> dict:
         until = time.monotonic() + 5
         while True:                                        # its record comes a moment after it began
             try:
-                f, _ = self.reads._one(got["job"], caller, lang)
+                f, _ = self.reads._one(got["job"], caller, a.get("lang"))
                 break
             except Refused:
                 if time.monotonic() > until:
-                    raise Refused("unsure", say("api_no_record_yet", self.p, lang=lang, job=got["job"])) from None
+                    self._note(a, caller, job=got["job"])
+                    raise Refused("unsure", self._say("no_record_yet", a, job=got["job"])) from None
                 time.sleep(0.2)
-        return self._done(got["job"], caller, lang, "started_before" if got["again"] else "started", who=(f.by() or {}).get("agent", "?"))
+        self._note(a, caller, job=f.job.id)
+        return self._done(f.job.id, caller, a, "started_before" if got["again"] else key, who=(f.by() or {}).get("agent", "?"))
+
+    def go_on(self, a: dict, caller: Caller) -> dict:
+        known, args = self._before("go_on", a, caller)
+        if known:
+            return self._done(known, caller, a, "went_on_before")
+        return self._go_on(a, caller, args)
+
+    def _go_on(self, a: dict, caller: Caller, args: dict | None) -> dict:
+        """args: what an earlier try of the same request was going to start."""
+        lang = a.get("lang")
+        self.plans.no_secret((a.get("say"),), a, caller, lang)
+        f, row = self.reads._one(a["job"], caller, lang)
+        jobs = self.plans.jobs(f.job.root, caller)
+        if not args:
+            rec, said_in = f.rec, lang or current(self.p)
+            args = {"task": a.get("say") or GO_ON.get(said_in, GO_ON["en"]), "after": rec["run_id"], "mode": a.get("mode") or rec.get("mode") or "read"}
+            if a.get("to"):
+                args["to"] = named(a["to"])
+            elif args["mode"] != rec.get("mode"):          # another mode is a new session; the same one goes on in it
+                args["to"] = named({"agent": rec.get("agent") or rec.get("to")})
+            args |= {k: v for k, v in (("reviewer", named(a["reviewer"]) if a.get("reviewer") else None), ("check", a.get("check"))) if v}
+            self.plans.fits(args, a)
+
+        def first():
+            if row["rev"] != a.get("seen", row["rev"]):
+                raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
+            self._over(f, a)
+            self._note(a, caller, kept=args)
+        got = self.plans.begin(jobs, args | {"request_id": request(a)}, first)
+        self.reads.seen.note_went_on(got["job"], args["after"])
+        return self._began(got, caller, a, "went_on")
+
+    # ---- stop ----
+
+    def stop(self, a: dict, caller: Caller) -> dict:
+        given = [k for k in ("job", "project", "all") if a.get(k)]
+        if len(given) != 1:
+            raise Refused("bad_request", "give exactly one of job, project, all")
+        if caller.kind == "ai" and a.get("all"):
+            raise Refused("not_allowed", self._say("not_yours", a))
+        _, meant = self._before("stop", a, caller)
+        out: dict = {"stopped": [], "stopping": [], "failed": []}
+        everything = self.reads._now(a.get("lang"))
+        good = everything["facts"]
+        if meant is None:
+            if a.get("job"):
+                f, _ = self.reads._one(a["job"], caller, a.get("lang"))
+                if caller.kind == "ai" and not self.reads.own(caller, f):
+                    raise Refused("not_allowed", self._say("not_your_job", a))
+                if not f.running:
+                    return {**out, "failed": [{"job": f.job.id, "why": self._say("was_over", a)}]}
+                meant = [f.job.id]
+            else:
+                scope = caller.scope(a.get("project"))
+                self.reads._known(everything, scope)
+                meant = [jid for jid, f in good.items() if f.running and (scope is None or f.job.project == scope)
+                         and (caller.kind != "ai" or self.reads.own(caller, f))]
+            self._note(a, caller, kept=meant)
+        now = [good[jid] for jid in meant if jid in good and good[jid].running]
+        for f in now:
+            self.reads.seen.note_came(f.job.id, "stop", source(caller))
+        said = self._stop_all() if a.get("all") else self._stop_each(now, whole=bool(a.get("project")))
+        after = self.reads._now(a.get("lang"))["facts"]
+        for jid in meant:
+            f = after.get(jid)
+            if f and not f.running:
+                out["stopped"].append(jid)
+            elif f and said.get(f.rec["run_id"], {}).get("status") != "stop_unknown" and (self.p.runs / f.rec["run_id"] / "stop.request").exists():
+                out["stopping"].append(jid)
+            else:
+                got = said.get(f.rec["run_id"], {}) if f else {}
+                out["failed"].append({"job": jid, "why": clean(got.get("why")) or self._say("not_stopped", a),
+                                      **({"yourself": clean(got["hint"])} if got.get("hint") else {})})
+        return out
+
+    def _stop_all(self) -> dict:
+        """As `ccx stop --all`, but new jobs are only kept out while it works: whoever stops everything at the page can
+        start something there again."""
+        kept_out = stop.dispatch_mark(self.p).exists()
+        try:
+            got = stop.stop_all(self.p, STOP_WAIT)
+        finally:
+            if not kept_out:
+                stop.dispatch_mark(self.p).unlink(missing_ok=True)
+        return {r["run_id"]: r for r in (*got["stopped"], *got["stop_unknown"])}
+
+    def _stop_each(self, jobs: list[Facts], whole: bool) -> dict:
+        """whole: the queues that started them too, or the next piece would begin."""
+        ids = [f.rec["run_id"] for f in jobs]
+        if whole:
+            ids = [*dict.fromkeys(q for f in jobs if str(q := f.rec.get("parent_run") or "").startswith("q-")
+                                  and stop.queue_request(self.p, q).with_suffix(".json").exists()), *ids]
+
+        def one(rid):
+            try:
+                return stop.stop_for_cli(self.p, rid, STOP_WAIT)
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+                return {"why": str(exc)}
+        with ThreadPoolExecutor(8) as pool:
+            return dict(zip(ids, pool.map(one, ids)))
+
+    # ---- accept ----
+
+    def accept(self, a: dict, caller: Caller) -> dict:
+        ok = a["ok"]
+        if not ok and not str(a.get("say") or "").strip():
+            raise Refused("bad_request", self._say("say_why", a))
+        known, begun = self._before("accept", a, caller)
+        self.plans.no_secret((a.get("say"),), {}, caller, a.get("lang"))
+        if caller.kind == "ai":
+            return self._view(known, a, caller)
+        if known:
+            f, _ = self.reads._one(known, caller, a.get("lang"))
+            return self._done(known, caller, a, "taken_before" if ok else "turned_down")
+        if begun:                                          # cut off half-way: every step of it may be done again
+            f, _ = self.reads._one(a["job"], caller, a.get("lang"))
+        else:
+            f = self._seen(a, caller)
+        self._over(f, a)
+        rec, key, words = f.rec, "turned_down", {}
+        if ok and f.undone:
+            raise Refused("cannot", self._say("is_undone", a))
+        self._note(a, caller, kept=True)
+        if ok:
+            key, words = "taken_read" if rec.get("mode") == "read" else "taken_here", {}
+            if rec.get("mode") == "write" and f.apart:
+                key, words = "taken_in", {"n": self._bring_in(f, a, caller), "where": f.job.root.name}
+        self.reads.seen.note_came(f.job.id, "accept", source(caller))
+        got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *(["--note", a["say"]] if a.get("say") else []))
+        if got.get("error"):
+            raise Refused("cannot", clean(got["error"]))
+        self._note(a, caller, job=f.job.id)
+        out = self._done(f.job.id, caller, a, key, **words)
+        if ok and f.proof == "not_reviewed":
+            out["done"]["say"] += self._say("taken_unreviewed", a)
+        return out
+
+    def _view(self, known: str | None, a: dict, caller: Caller) -> dict:
+        """An AI's word on a result is written down for the person and changes nothing."""
+        if not known:
+            f = self._seen(a, caller)
+            self._over(f, a)
+            ledger.append_event(self.p, {"type": "mcp_view", "run_id": f.rec["run_id"], "by": caller.name, "ts": time.time(),
+                                         "decision": "accept" if a["ok"] else "reject", "note": a.get("say")})
+            self._note(a, caller, job=f.job.id)
+            known = f.job.id
+        return self._done(known, caller, a, "view_noted")
+
+    def _ccx(self, f: Facts, caller: Caller, *argv: str) -> dict:
+        try:
+            return self.plans.jobs(f.job.root, caller)._ccx(*argv)
+        except (handoff_store.Rejected, subprocess.TimeoutExpired) as exc:
+            raise Refused("unsure" if isinstance(exc, subprocess.TimeoutExpired) else "cannot", clean(exc)) from None
+
+    def _bring_in(self, f: Facts, a: dict, caller: Caller) -> int:
+        """What was made in a copy, into the project folder: a queue's piece as `ccx q accept` merges it, any other job's as
+        changes that are not committed."""
+        for root, q in self.reads.queues.items():
+            for it in q["items"].values():
+                if it.get("run") in f.job.ids and it.get("worktree"):
+                    if not it.get("merged"):
+                        got = self._ccx(f, caller, "q", "accept", it["id"], "--cwd", str(root))
+                        if it["id"] not in [x.get("id") for x in got.get("accepted") or []]:
+                            why = "; ".join(str(x.get("why")) for x in got.get("refused") or []) or got.get("error") or "not merged"
+                            raise Refused("cannot", clean(why))
+                    return f.files() or 0
+        try:
+            return filemoves.take(self.p, f.job.runs)
+        except filemoves.Cannot as exc:
+            raise Refused("cannot", self._say("not_taken", a, why=clean(exc))) from None
+
+    # ---- undo, and the yes it asks for ----
+
+    def undo(self, a: dict, caller: Caller) -> dict:
+        known, _ = self._before("undo", a, caller)
+        if a.get("back"):
+            return self._bring_back(known, a, caller)
+        with closing(self._db()) as db:
+            row = db.execute("SELECT token FROM yes WHERE caller=? AND request_id=?", (place(caller), a["request_id"])).fetchone()
+        if known or row:
+            return self._stands(row[0], a, caller)
+        f = self._seen(a, caller)
+        self._over(f, a)
+        shown = self._undo_shown(f, a)
+        names = [*shown["restore"], *shown["move_aside"]] if not f.copy else [str(x) for x in f.copy["names"]]
+        n = f.copy["files"] if f.copy else len(names)
+        text = self._say("undo_ask", a, n=n, files=line(", ".join(names[:5]) + ("…" if n > 5 else ""), 400))
+        if rules := touchy(names):
+            text += self._say("undo_rules", a, files=line(", ".join(rules[:5]) + ("…" if len(rules) > 5 else ""), 400))
+        text += self._say("undo_named", a, title=f.title())                # an AI may have written it: last, and as a quote
+        token = "c-" + uuid.uuid4().hex
+        with closing(self._db()) as db:
+            db.execute("DELETE FROM yes WHERE until<?", (time.time() - 86400,))
+            db.execute("INSERT INTO yes VALUES (?,?,?,?,?,?,?,?)", (token, place(caller), a["request_id"], time.time() + YES_FOR, f.job.id, text,
+                                                                    json.dumps({"run": f.rec["run_id"], "plan": shown}), "yours"))
+        return self._stands(token, a, caller)
+
+    def _undo_shown(self, f: Facts, a: dict) -> dict:
+        """What an undo would do now; Refused when it is not to be had here."""
+        if f.undone:
+            raise Refused("cannot", self._say("is_undone", a))
+        if not f.can_undo:
+            raise Refused("cannot", self._say("no_undo", a))
+        if f.copy:
+            return dict.fromkeys(UNDO_LISTS, [])
+        from .ui import undo_preview
+        try:
+            got = undo_preview(self.p, f.rec["run_id"], full=True)
+        except LookupError as exc:
+            raise Refused("cannot", clean(exc.args[0])) from None
+        return {k: got.get(k) or [] for k in UNDO_LISTS}
+
+    def _stands(self, token: str, a: dict, caller: Caller) -> dict:
+        with closing(self._db()) as db:
+            row = db.execute("SELECT until, job, say, state FROM yes WHERE token=? AND caller=?", (token, place(caller))).fetchone()
+        if not row:
+            raise Refused("changed", self._say("yes_old", a))
+        until, jid, text, state = row
+        if state == "done":
+            return self._done(jid, caller, a, "undone")
+        if state == "acting":
+            raise Refused("unsure", self._say("yes_acting", a))
+        if time.time() > until:
+            raise Refused("changed", self._say("yes_old", a))
+        return {"done": {"did": False, "say": self._say("undo_waits", a), "job": self.reads._one(jid, caller, a.get("lang"))[1],
+                         "confirm": {"token": token, "kind": "tap", "state": "yours", "say": text, "until": round(until)}}}
+
+    def confirm(self, a: dict, caller: Caller) -> dict:
+        token = a["token"]
+        with closing(self._db()) as db:
+            mine = db.execute("UPDATE yes SET state='acting' WHERE token=? AND caller=? AND state='yours' AND until>=?",
+                              (token, place(caller), time.time())).rowcount
+            row = db.execute("SELECT job, shown, state, request_id FROM yes WHERE token=? AND caller=?", (token, place(caller))).fetchone()
+        if not row or not mine and row[2] != "acting":
+            return self._stands(token, a, caller)
+        jid, shown = row[0], json.loads(row[1])
+        f, _ = self.reads._one(jid, caller, a.get("lang"))
+        done = f.rec["run_id"] == shown["run"] and "undone" in f.undo
+        if not mine and not done:                          # another call is at it, or was cut off before anything was undone
+            raise Refused("unsure", self._say("yes_acting", a))
+        try:
+            if not done:
+                self.reads.seen.note_came(jid, "undo", source(caller))
+                self._undo_now(f, shown, a)
+        except BaseException:
+            self._yes(token, "yours")                      # nothing was undone: it can be tried again
+            raise
+        self._yes(token, "done")
+        self._note({"request_id": row[3]}, caller, job=jid)
+        f, _ = self.reads._one(jid, caller, a.get("lang"))
+        if left := f.undo.get("undo_left"):
+            names = [n for v in left.values() if isinstance(v, list) for n in v]
+            return self._done(jid, caller, a, "undone_part", files=line(", ".join(names), 400))
+        return self._done(jid, caller, a, "undone")
+
+    def _yes(self, token: str, state: str) -> None:
+        with closing(self._db()) as db:
+            db.execute("UPDATE yes SET state=? WHERE token=?", (state, token))
+
+    def _undo_now(self, f: Facts, shown: dict, a: dict) -> None:
+        def same(plan):
+            if {k: plan.get(k) or [] for k in UNDO_LISTS} != shown["plan"]:
+                raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
+        if f.rec["run_id"] != shown["run"] or f.running:
+            same({})
+        same(self._undo_shown(f, a))
+        try:
+            if f.copy:
+                filemoves.move_taken(self.p, f.rec, False)
+                return
+            rid = f.rec["run_id"]
+            repo = Path(json.loads((self.p.runs / rid / "undo.json").read_text(encoding="utf-8"))["repo"])
+            out = workspace.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
+            if not out.get("applied"):
+                raise Refused("cannot", clean(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error")) or "nothing was undone")
+            filemoves.note_undo(self.p, rid, out, repo)
+        except filemoves.Cannot as exc:
+            raise Refused("cannot", clean(exc)) from None
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise Refused("unsure", clean(exc)) from None
+
+    def _bring_back(self, known: str | None, a: dict, caller: Caller) -> dict:
+        if known:
+            return self._done(known, caller, a, "back_before")
+        f, row = self.reads._one(a["job"], caller, a.get("lang"))
+        if f.undone and row["rev"] != a["seen"]:
+            raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
+        if "undone" not in f.undo and not (f.copy.get("moved") or (self.p.runs / f.rec["run_id"] / "undone-before.json").exists()):
+            raise Refused("cannot", self._say("not_undone", a))
+        try:                                               # asked again after it was cut off: it does what is left
+            n = filemoves.move_taken(self.p, f.rec, True) if f.copy else filemoves.bring_back(self.p, f.rec["run_id"])
+        except (filemoves.Cannot, OSError) as exc:
+            raise Refused("cannot", clean(exc)) from None
+        self._note(a, caller, job=f.job.id)
+        return self._done(f.job.id, caller, a, "brought_back", n=n)
+
+    # ---- answer ----
+
+    def answer(self, a: dict, caller: Caller) -> dict:
+        lang = a.get("lang")
+        known, args = self._before("answer", a, caller)
+        if known:
+            return self._done(known if known != "-" else None, caller, a, "answered_before")
+        self.plans.no_secret((a.get("say"),), a, caller, lang)
+        if args:                                           # the job it answers has begun, maybe: the same go_on once more
+            return self._go_on({"job": args["after"], **a}, caller, args)
+        need = next((n for n in self.reads._now(lang)["needs"] if n["id"] == a["need"]), None)
+        if not need:                                       # answered, over, or it asks something else by now
+            raise Refused("changed" if re.fullmatch(r"n-[0-9a-f]{10}", a["need"]) else "not_found", self._say("need_gone", a), self._say("look_again", a))
+        to, option, own = self.reads.about.get(need["id"]), a.get("option"), str(a.get("say") or "").strip()
+        if option and option not in [o["key"] for o in need["options"]]:
+            raise Refused("bad_request", "option: not one of them")
+        if not to:
+            raise Refused("cannot", self._say("do_it_yourself", a), need.get("yourself"))
+        if not option and not own:
+            raise Refused("bad_request", "give option or say")
+        if to[0] == "job":
+            return self._go_on({"job": to[1], **{k: v for k, v in a.items() if k != "say"}, "say": "\n".join(filter(None, (option, own)))}, caller, None)
+        if option and own:
+            raise Refused("bad_request", self._say("one_of_two", a))
+        try:
+            decisions.decide(to[1], to[2], option or " ".join(own.split()))
+        except ValueError as exc:
+            raise Refused("changed" if "conflict" in str(exc) else "cannot", clean(exc)) from None
+        self._note(a, caller, job=need.get("job") or "-")
+        return self._done(need.get("job"), caller, a, "answer_kept")

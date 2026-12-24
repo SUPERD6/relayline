@@ -1,11 +1,13 @@
 {
  "call": "changes",
  "asked": {
-  "since": "813"
+  "since": "813",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "jobs": [

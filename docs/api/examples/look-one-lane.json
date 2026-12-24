@@ -7,11 +7,13 @@
   "project": "p-3f9a12",
   "lane": "ended",
   "before": "r790",
-  "limit": 1
+  "limit": 1,
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "jobs": [

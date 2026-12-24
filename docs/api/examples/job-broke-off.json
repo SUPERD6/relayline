@@ -1,11 +1,13 @@
 {
  "call": "job",
  "asked": {
-  "request_id": "w-0993"
+  "request_id": "w-0993",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "job": {
@@ -47,7 +49,6 @@
     }
    ],
    "files_from": "now",
-   "findings": [],
    "views": [],
    "steps": [
     {

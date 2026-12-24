@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -52,6 +53,8 @@ class Seen:
         self.file.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.file, timeout=10, isolation_level=None)
         db.execute("CREATE TABLE IF NOT EXISTS store (id TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS went_on (run TEXT PRIMARY KEY, after TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS came (job TEXT, call TEXT, at REAL, came TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS seen (kind TEXT, key TEXT, project TEXT, digest TEXT, n INTEGER, at REAL, PRIMARY KEY(kind, key))")
         return db
 
@@ -74,6 +77,26 @@ class Seen:
                                "WHERE digest<>excluded.digest", (kind, k, pid, digest, now))
                 db.execute("COMMIT")
             return {k: now if k in changed else old[k][1] for k in new}
+
+    def came(self) -> dict[str, dict[str, list]]:
+        """{job: {call: [(when, where from)]}}: what was asked for through this interface."""
+        out: dict = {}
+        with closing(self._db()) as db:
+            for job, call, at, who in db.execute("SELECT job, call, at, came FROM came ORDER BY at"):
+                out.setdefault(job, {}).setdefault(call, []).append((at, who))
+        return out
+
+    def went_on(self) -> dict[str, str]:
+        with closing(self._db()) as db:
+            return dict(db.execute("SELECT run, after FROM went_on"))
+
+    def note_went_on(self, run: str, after: str) -> None:
+        with closing(self._db()) as db:
+            db.execute("INSERT OR IGNORE INTO went_on VALUES (?,?)", (run, after))
+
+    def note_came(self, job: str, call: str, who: str) -> None:
+        with closing(self._db()) as db:
+            db.execute("INSERT INTO came VALUES (?,?,?,?)", (job, call, time.time(), who))
 
     def upto(self) -> str:
         with closing(self._db()) as db:
@@ -115,7 +138,9 @@ class Reads:
 
     def __init__(self, p, *, does=()):
         self.p, self.rd, self.seen = p, Reader(p), Seen(p)
-        self.does, self.queues = set(does), {}             # does: the calls that do something and are built; no other button is named
+        self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
+        self.ended = {}                                    # how many jobs had ended when the AIs were last looked at
+        self.does = set(does)                              # does: the calls that do something and are built; no other button is named
 
     # ---- everything as it is now ----
 
@@ -123,17 +148,18 @@ class Reads:
         """({id: Facts}, {id: Job that cannot be read})"""
         from . import recover
         self.rd.every("api-sweep", 10, lambda: recover.sweep(self.p) or True)          # a job whose ccx process died is closed
-        cfg, jobs = self.rd.cfg(), collect(self.rd)
+        cfg, jobs = self.rd.cfg(), collect(self.rd, self.seen.went_on())
         verdicts = ledger.last_verdicts(self.rd.ledger_rows())
         review_on = review_tests.trigger(cfg.get("review") or {}) != "off"
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
+        came = self.seen.came()
         good, bad = {}, {}
         for job in jobs.values():
             try:
                 if job.unreadable:
                     raise ValueError
-                good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang)
+                good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id))
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):      # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
@@ -204,8 +230,10 @@ class Reads:
         cfg = self.rd.cfg()
         cfg = {**cfg, "ui": {**(cfg.get("ui") or {}), "lang": lang}} if lang else cfg
         key = f"api-agents-{lang}"
-        if fresh:                                          # their own commands, never a request to a model
+        ended = len(self.rd.ledger_rows())                 # a job that just ended may have found an AI signed out or out of quota
+        if fresh or self.ended.get(key) != ended:          # their own commands, never a request to a model
             self.rd._timed.pop(key, None)
+        self.ended[key] = ended
         rows = self.rd.every(key, 30, lambda: available.survey(self.p, cfg, ask=fresh, refresh=fresh, probe=False)["agents"])
         best = [r["agent"] for group in available.by_preference([r for r in rows if r["agent"] in agents.NAMES], cfg) for r in group]
         rows = sorted(rows, key=lambda r: (not r["installed"]["ok"], best.index(r["agent"]) if r["agent"] in best else len(best)))
@@ -226,7 +254,7 @@ class Reads:
             fix = r.get("set_model") and r["usable"] == "no" and say("api_fix_model", self.p, lang=lang, file=r["set_model"]["file"])
             back = [q["resets_at"] for q in quota if q.get("left_pct") == 0 and q.get("resets_at")]
             out.append(kept({
-                "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]),
+                "agent": r["agent"], "installed": r["installed"]["ok"], "version": r["installed"]["version"], "signed_in": signed_in(r["login"]), "checked_at": when(r["login"]["at"]),
                 "usable": r["usable"], "last": bool(r.get("tight")), "why": clean(r["why"]), "fix": fix or None,
                 "back_at": max(back) if back and r["usable"] == "no" else None, "quota": quota, "models": [str(m) for m in r["models"]["list"]],
                 "no_new_work_below": round(100 * (1 - limit)) if r["installed"]["ok"] else None,
@@ -271,8 +299,13 @@ class Reads:
         """What waits for the person, oldest first. Its id is made from what it is about, so it stays the same."""
         out = []
 
-        def need(kind, about, key, **more):
-            out.append(kept({"id": "n-" + hashlib.sha256(f"{kind} {about}".encode()).hexdigest()[:10], "kind": kind,
+        self.about = {}
+
+        def need(kind, about, key, to=None, **more):
+            asks = [key if more.get("said") else "", *(o["key"] for o in more.get("options", []))]        # other words: another need
+            nid = "n-" + hashlib.sha256(json.dumps([kind, about, asks]).encode()).hexdigest()[:10]
+            self.about[nid] = to
+            out.append(kept({"id": nid, "kind": kind,
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
                              "options": [], **more}))
         for a in ais:
@@ -287,7 +320,7 @@ class Reads:
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
             elif asked := f._asks():
-                need("question", rid, " ".join(asked), said=True, **of, yourself=f'ccx resume {rid} "..."')
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), **of, yourself=f'ccx resume {rid} "..."')
             elif cap:
                 need("cap", rid, "cap", **of, yourself=f"ccx resume {rid} --max-usd N")
             elif rec.get("kind") == "quota":
@@ -296,19 +329,24 @@ class Reads:
         for root, q in self.queues.items():
             for it in q["items"].values():
                 if held := queue.open_question(it):
-                    need("question", held["id"], clean(held.get("question")) or describe(held), said=True, project=viewdata._pid(viewdata.shown_project(root)),
+                    need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
+                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata._pid(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
-                         yourself=f'ccx q decide {held["id"]} "..."')
+                         yourself=f'ccx q decide {held["id"]} --answer "..."')
         return sorted(out, key=lambda n: n.get("since", 0))
 
     # ---- for one caller ----
 
+    @staticmethod
+    def own(caller: Caller, f: Facts) -> bool:
+        """Did this AI ask for the job?"""
+        first = f.job.runs[0]
+        return caller.name in (first.get("asked_by"), first.get("caller"))
+
     def _row(self, caller: Caller, f: Facts | None, row: dict) -> dict:
         can = [x for x in row["can"] if ("undo" if x == "bring_back" else x) in self.does]
         if caller.kind == "ai":                            # its own jobs only, and nothing that is the person's
-            first = f.job.runs[0] if f else {}
-            own = caller.name in (first.get("asked_by"), first.get("caller"))
-            can = [x for x in can if x == "accept" or own and x in ("stop", "go_on")]
+            can = [x for x in can if x == "accept" or x == "stop" and f and self.own(caller, f)]
         return {**row, "can": can}
 
     def _shown(self, caller: Caller, everything: dict, scope: str | None) -> list[dict]:
@@ -408,13 +446,14 @@ class Reads:
         return {"job": row, **out}
 
     def text(self, a: dict, caller: Caller) -> dict:
-        start = a.get("from", 0)
-        if start < 0 or start != int(start):
-            raise Refused("bad_request", "from: 0 or more")
+        mark = re.fullmatch(r"c(\d{1,12})", a.get("from", "c0"))
+        if not mark:
+            raise Refused("bad_request", "from: the `next` of the part before, as it was")
         f, _ = self._one(a["id"], caller, a.get("lang"))
         try:
             whole = f.text(a["what"])
         except LookupError as exc:
             raise Refused("cannot", str(exc.args[0])) from None
-        end = int(start) + TEXT
-        return {"text": whole[int(start):end], **({"next": end} if len(whole) > end else {})}
+        start = int(mark[1])
+        end = start + TEXT
+        return {"text": whole[start:end], **({"next": f"c{end}"} if len(whole) > end else {})}

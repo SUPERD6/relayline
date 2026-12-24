@@ -2,11 +2,13 @@
  "call": "stop",
  "asked": {
   "project": "p-3f9a12",
-  "request_id": "w-1002"
+  "request_id": "w-1002",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "stopped": [

@@ -7,11 +7,13 @@
    "pace": "best",
    "check": "shop-tests"
   },
-  "not_secret": false
+  "not_secret": false,
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "wish": {

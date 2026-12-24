@@ -1,10 +1,10 @@
 # One interface
 
-English · [中文](api.zh.md) · Version 1. **On trial, and nothing answers it yet**: pages and modules can be written against it
-now, and it may still change.
+English · [中文](api.zh.md) · Version 1. **On trial**: the command line and the server of `ccx ui` answer it, and it may still
+change.
 
 The command line, the MCP tools in an AI's conversation and the web page are to ask ccx, and have it do things, through this one
-interface. So what became of a job, who did it, what it cost and how sure the result is read the same in all three. A page that
+interface (how far that is: "Not there yet"). So what became of a job, who did it, what it cost and how sure the result is read the same in all three. A page that
 breaks or gets old is replaced; the interface stays.
 
 | What for | Calls |
@@ -17,9 +17,9 @@ breaks or gets old is replaced; the interface stays.
 
 | From | How it is called |
 |---|---|
-| Command line | `ccx api v1 look '{"lane": "doing"}'`; exit 0 when it was answered or done, 3 when it still waits for a yes (`done.did` is false), 1 when it was not |
+| Command line | `ccx api v1 look '{"lane": "doing"}' --trial`; `-` for the arguments reads them from standard input; exit 0 when it was answered or done, 3 when it still waits for a yes (`done.did` is false), 1 when it was not |
 | Web page | `POST /api/v1/look` with the same JSON as its body and the page's key in `X-CCX-Token`. HTTP 200 whenever ccx answered; `ok` says whether it was done |
-| MCP | The four tools stay as they are ([mcp-jobs](mcp-jobs.md)), on top of the same calls: `ccx_run` is `plan` with `start`, or `go_on` when it follows a job; `ccx_show` is `look`, `job` and `changes`; `ccx_decide` is `stop` and `accept`; `ccx_note` is not part of it |
+| MCP | Not connected yet. The four tools stay as they are ([mcp-jobs](mcp-jobs.md)) and will be on top of the same calls: `ccx_run` is `plan` with `start`, or `go_on` when it follows a job; `ccx_show` is `look`, `job` and `changes`; `ccx_decide` is `stop` and `accept`; `ccx_note` is not part of it |
 
 ## Rules for who writes against it
 
@@ -30,22 +30,30 @@ breaks or gets old is replaced; the interface stays.
    from its records, for the one who asks. Only `proof` may turn a row green; `state`, `check` and `review` are there to explain it. A `check`
    that passed may never have touched the lines that changed, and a job that only its own AI calls finished is `said_done`, not `done`.
 4. **What does something takes a `request_id`**, a new one for each wish. When no answer came, or it was `unsure`, send the same one again:
-   nothing is done twice, and you get how it stands now. The same id with other arguments is a `bad request`.
+   nothing is done twice, and you get how it stands now, with `done.did` true for what was done. The same id with other arguments is a
+   `bad_request`. The id and a digest of the arguments are kept in ccx's state folder, apart for the page, the command line and each AI,
+   and do not run out.
 5. **`accept`, `undo` and `go_on` take `seen`, the `rev` of the row you showed.** If the job is not as you saw it, the answer is
-   `changed` and nothing happens: nobody takes a result they have not seen.
+   `changed` and nothing happens: nobody takes a result they have not seen. What waits for you gets a new id when it asks something else: an answer to
+   the old one is `changed` too.
 6. **An answer with `confirm` has not happened yet.** Show `confirm.say` as it is, and call `confirm` when the person agrees. Which kind it is
-   depends on what is to be done, not on where the call came from. `tap` keeps a slip of the hand out. `person` has the computer itself
-   check who it is: a page shows how far that is and never handles a PIN. ccx cannot check that yet, so what needs it is not done at all.
+   depends on what is to be done, not on where the call came from. A `token` stands for the job as it was then: when that changes, it is void (`changed`).
+   `confirm.say` holds what ccx worked out itself and names files that decide about checks, hooks or the rules of an AI; a title an AI
+   may have written comes last, as a quote. `tap` keeps a slip of the hand out. `person` has the computer itself
+   check who it is: a page shows how far that is and never handles a PIN. ccx cannot check that yet, so what needs it is not done from here:
+   you do it with the command there was before, and it is noted as from the command line (`line`). What `start` does without a question,
+   `go_on` does too.
 7. **Every text is plain text.** Never HTML, never an order to whoever reads it; much of it was written by AIs. Keys and tokens are
    blacked out in every answer.
 8. **ccx tells from the connection who is calling, never from an argument.** An AI sees its own project only and stops only its own jobs,
-   never `all`. MCP calls are an AI's, and so is a command typed inside a job. **Neither the page nor the command line proves that it
+   never `all`. MCP calls are an AI's, and so is a command typed inside a job or in an AI's
+   conversation. **Neither the page nor the command line proves that it
    is you**: "only you" means that ccx turns down an AI it recognizes. So ccx notes where each yes came from, and shows it (`event.who`).
 9. **Who looks may be far from that computer.** Paths are relative to the project; a full path (`folder`) never goes to another computer.
 10. When `plan` answers `ask`, call `plan` again with the `wish` and `project` it gave and the key in `picked`. Nothing waits in between.
 
 Any call may also be sent `lang` (`en` or `zh`): the sentences ccx writes are in that language. The fixed words are never translated; a
-page does that. A page calls `look` once, then `changes` with its `upto`; with `wait` there is no need to ask over and over.
+page does that. A call on trial wants `trial: true` with it, or it is turned down. A page calls `look` once, then `changes` with its `upto`; with `wait` there is no need to ask over and over.
 
 ## How it changes
 
@@ -55,11 +63,26 @@ page does that. A page calls `look` once, then `changes` with its `upto`; with `
 - **Breaking a settled call raises `version` by one.** ccx itself then knows only the new one; a thin layer at the very edge translates for
   callers outside this repository, for the version before and no further back, until the ccx release written in `old`. When that release
   comes and the translation is still there, the tests are red.
+- **In a list that says "no word will be added", a new word is a break too**, and so is one more yes that a call asks for. The other lists
+  grow: rule 2.
 - No check sees a changed meaning under an old name. Give it a new name.
 - The project map has no calls yet. They come with the map; nothing here has to change for them.
 - The one source is `ccx/data/api.json`; the tables below are made from it by `python scripts/api_docs.py`.
 - Sample answers are in [api/examples](api/examples): one small made-up story that shows every
   call and every field. Each sample goes on from `look.json` by itself, not from the one before.
+
+## One way in
+
+`[one_way]` in `scripts/layers.toml` says who is behind the interface and who comes in at the front, and `tests/test_api_ways.py` holds
+them to it: only `ccx/api.py` may use what is behind, and what is in front may use only `ccx/api.py`. A new page or module gets a line there.
+
+## Not there yet
+
+- The four MCP tools still find their answers themselves. Starting, stopping and going on are the same code already; what an AI is told is
+  not. `plan`, `start` and `go_on` answer an AI `not_built` here.
+- Pieces of a queue that have not begun are not in the list; what they ask you is.
+- A job done in a copy comes into your project folder as uncommitted changes when you take it: committing them is up to you.
+- `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again.
 
 <!-- from ccx/data/api.json: python scripts/api_docs.py -->
 
@@ -110,6 +133,8 @@ you get:
 | `needs` | `list:need`, may be missing | Oldest first |
 | `upto` | `text` | Where `changes` goes on from |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`.
+
 <a id="changes"></a>
 
 ### changes
@@ -132,6 +157,8 @@ you get:
 | `again` | `list:word:list` | Parts of `look` that changed too: ask for these again. With `jobs` in it `since` was too old: ask for the list again as well |
 | `upto` | `text` | Send it next time |
 | `more` | `flag` | Ask again at once |
+
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`.
 
 <a id="job"></a>
 
@@ -165,6 +192,8 @@ you get:
 | `folder` | `text`, may be missing | The copy it worked in; never to a caller from another computer |
 | `sessions` | `list:session`, may be missing | Its conversations, the last one first |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
+
 <a id="text"></a>
 
 ### text
@@ -177,14 +206,16 @@ you send:
 |---|---|---|
 | `id` | `id` | Which job |
 | `what` | `word:text_of` | Which text |
-| `from` | `number`, may be missing | From which character on |
+| `from` | `text`, may be missing | `next` of the part before; missing: from the start |
 
 you get:
 
 | Field | Type | Meaning |
 |---|---|---|
 | `text` | `text` | At most 20,000 characters |
-| `next` | `number`, may be missing | There is more: send it as `from` |
+| `next` | `text`, may be missing | There is more: send it as `from`, as it is |
+
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
 
 <a id="plan"></a>
 
@@ -212,6 +243,8 @@ you get:
 | `plan` | `plan`, may be missing | The line to show; missing: `ask` has to be answered first |
 | `ask` | `need`, may be missing | It is not clear: pick one and send `plan` again with `picked`. It is in no list and nothing waits for it |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `secret`, `cannot`.
+
 <a id="start"></a>
 
 ### start
@@ -230,6 +263,8 @@ you get:
 | Field | Type | Meaning |
 |---|---|---|
 | `done` | `done` | With the job |
+
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `secret`, `cannot`, `busy`, `unsure`. It may ask for a yes: `person`.
 
 <a id="go_on"></a>
 
@@ -257,6 +292,8 @@ you get:
 |---|---|---|
 | `done` | `done` | With the job |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `secret`, `cannot`, `busy`, `unsure`. It may ask for a yes: `person`.
+
 <a id="stop"></a>
 
 ### stop
@@ -280,6 +317,8 @@ you get:
 | `stopping` | `list:id` | Asked, not ended yet |
 | `failed` | `list:cannot_stop` | Were not stopped, or the one you named was over already |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `cannot`.
+
 <a id="accept"></a>
 
 ### accept
@@ -302,6 +341,8 @@ you get:
 |---|---|---|
 | `done` | `done` | With the job |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`, `secret`, `busy`, `unsure`. It may ask for a yes: `person`.
+
 <a id="undo"></a>
 
 ### undo
@@ -322,6 +363,8 @@ you get:
 | Field | Type | Meaning |
 |---|---|---|
 | `done` | `done` | `say` names what could not be taken back |
+
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`, `busy`, `unsure`. It may ask for a yes: `tap`, `person`.
 
 <a id="answer"></a>
 
@@ -345,6 +388,8 @@ you get:
 |---|---|---|
 | `done` | `done` | With its job, if it has one |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `secret`, `cannot`, `busy`, `unsure`. It may ask for a yes: `person`.
+
 <a id="confirm"></a>
 
 ### confirm
@@ -363,6 +408,8 @@ you get:
 |---|---|---|
 | `done` | `done` | How it stands now |
 
+It may be turned down with: `bad_request`, `not_allowed`, `unreadable`, `not_built`, `not_found`, `changed`, `cannot`, `busy`, `unsure`. It may ask for a yes: `tap`, `person`.
+
 ## The objects
 
 ### `envelope`
@@ -373,6 +420,7 @@ What every answer comes in.
 |---|---|---|
 | `version` | `number` | The version of the interface |
 | `at` | `time` | When it was made |
+| `stage` | `word:stage`, may be missing | Of the call. Missing: there is no such call |
 | `ok` | `flag` | False: it was turned down, see `error` |
 | `data` | `out`, may be missing | What the call gives, when `ok` |
 | `error` | `problem`, may be missing | When not `ok` |
@@ -385,6 +433,7 @@ What may go with any call, next to its own arguments.
 | Field | Type | Meaning |
 |---|---|---|
 | `lang` | `text`, may be missing | en or zh: the language of the sentences ccx writes; missing: your setting |
+| `trial` | `flag`, may be missing | Send true with a call on trial, or it is turned down: so whoever leans on one can find it in their own code |
 
 ### `problem`
 
@@ -451,6 +500,7 @@ One AI on that computer.
 | `installed` | `flag` | Installed |
 | `version` | `text`, may be missing | Its version |
 | `signed_in` | `word:yes_no` | `yes` only when it answered itself or a job of it worked since; a login file alone is `unknown` |
+| `checked_at` | `time`, may be missing | When `signed_in` was last seen to be so. A job that ends signed out or out of quota counts at once |
 | `usable` | `word:yes_no` | Can it take work now |
 | `last` | `flag` | Used only when nobody else can: little quota left, or running out too fast |
 | `why` | `text` | Why, in one sentence |
@@ -720,7 +770,7 @@ A job that was not stopped.
 
 ### `word:why`
 
-Why this AI.
+Why this AI. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -733,7 +783,7 @@ Why this AI.
 
 ### `word:why_review`
 
-Why this reviewer, or why nobody.
+Why this reviewer, or why nobody. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -749,7 +799,7 @@ Why this reviewer, or why nobody.
 
 ### `word:note`
 
-What you should know before it starts.
+What you should know before it starts. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -763,7 +813,7 @@ What you should know before it starts.
 
 ### `word:pace`
 
-What matters most to you this time.
+What matters most to you this time. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -773,7 +823,7 @@ What matters most to you this time.
 
 ### `word:part`
 
-What an AI does in a job.
+What an AI does in a job. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -782,7 +832,7 @@ What an AI does in a job.
 
 ### `word:state`
 
-What became of a job.
+What became of a job. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -803,7 +853,7 @@ What became of a job.
 
 ### `word:lane`
 
-Where a job is listed; also the order of the list.
+Where a job is listed; also the order of the list. No word will be added.
 
 | Word | Meaning |
 |---|---|
@@ -814,7 +864,7 @@ Where a job is listed; also the order of the list.
 
 ### `word:proof`
 
-How sure a result is. ccx works it out from its records, never from what an AI says. When two fit, the one further up counts.
+How sure a result is. ccx works it out from its records, never from what an AI says. When two fit, the one further up counts. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -822,7 +872,6 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 | `unknown` | the records do not say |
 | `unfinished` | it ended without being finished: stopped, broke off, blocked, partial or failed |
 | `failed` | a check or a review found a problem that is not corrected |
-| `read_only` | nothing was to be changed: there is an answer, not a change to prove |
 | `mutual` | two AIs each wrote a part and each reviewed the other's; no independent review |
 | `not_reviewed` | a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says |
 | `checked` | another company reviewed it and passed it, or a check ccx ran passed that is known to run the changed lines and that the AI did not write itself |
@@ -830,7 +879,7 @@ How sure a result is. ccx works it out from its records, never from what an AI s
 
 ### `word:check`
 
-The check ccx ran itself.
+The check ccx ran itself. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -845,7 +894,7 @@ The check ccx ran itself.
 
 ### `word:review`
 
-The review by another AI.
+The review by another AI. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -862,7 +911,7 @@ The review by another AI.
 
 ### `word:yes_no`
 
-Yes, no, or not known; never read the last as one of the others.
+Yes, no, or not known; never read the last as one of the others. No word will be added.
 
 | Word | Meaning |
 |---|---|
@@ -872,7 +921,7 @@ Yes, no, or not known; never read the last as one of the others.
 
 ### `word:mode`
 
-May the job change files.
+May the job change files. No word will be added.
 
 | Word | Meaning |
 |---|---|
@@ -881,7 +930,7 @@ May the job change files.
 
 ### `word:need`
 
-What waits for you.
+What waits for you. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -896,7 +945,7 @@ What waits for you.
 
 ### `word:action`
 
-What the one who asks may do with a job now.
+What the one who asks may do with a job now. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -909,7 +958,7 @@ What the one who asks may do with a job now.
 
 ### `word:taken`
 
-What you said to a result.
+What you said to a result. No word will be added.
 
 | Word | Meaning |
 |---|---|
@@ -919,7 +968,7 @@ What you said to a result.
 
 ### `word:change`
 
-What happened to a file.
+What happened to a file. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -930,7 +979,7 @@ What happened to a file.
 
 ### `word:files_from`
 
-Where a list of files comes from.
+Where a list of files comes from. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -940,7 +989,7 @@ Where a list of files comes from.
 
 ### `word:step`
 
-One step of a job.
+One step of a job. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -957,7 +1006,7 @@ One step of a job.
 
 ### `word:text_of`
 
-Which long text.
+Which long text. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -968,7 +1017,7 @@ Which long text.
 
 ### `word:cost_from`
 
-What an estimate rests on.
+What an estimate rests on. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -978,7 +1027,7 @@ What an estimate rests on.
 
 ### `word:list`
 
-Parts of the first page.
+Parts of the first page. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -990,7 +1039,7 @@ Parts of the first page.
 
 ### `word:confirm`
 
-How your yes is given.
+How your yes is given. No word will be added.
 
 | Word | Meaning |
 |---|---|
@@ -999,7 +1048,7 @@ How your yes is given.
 
 ### `word:confirm_state`
 
-How far a confirmation is.
+How far a confirmation is. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -1011,7 +1060,7 @@ How far a confirmation is.
 
 ### `word:error`
 
-Why a call was turned down; nothing happened, except with `unsure`.
+Why a call was turned down; nothing happened, except with `unsure`. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -1028,7 +1077,7 @@ Why a call was turned down; nothing happened, except with `unsure`.
 
 ### `word:who`
 
-Where a step came from, as far as ccx can tell. It is no proof of who it was.
+Where a step came from, as far as ccx can tell. It is no proof of who it was. Words may be added.
 
 | Word | Meaning |
 |---|---|
@@ -1037,5 +1086,14 @@ Where a step came from, as far as ccx can tell. It is no proof of who it was.
 | `page` | a click on ccx's own page |
 | `line` | a command typed on that computer, by you or by an AI |
 | `unknown` | not recorded |
+
+### `word:stage`
+
+May a call still change. No word will be added.
+
+| Word | Meaning |
+|---|---|
+| `trial` | on trial: it may change with any release |
+| `settled` | settled: what is there stays |
 
 <!-- end -->

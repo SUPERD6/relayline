@@ -1,11 +1,13 @@
 {
  "call": "plan",
  "asked": {
-  "text": "fix the typo on the first page"
+  "text": "fix the typo on the first page",
+  "trial": true
  },
  "answer": {
   "version": 1,
   "at": 1798092140,
+  "stage": "trial",
   "ok": true,
   "data": {
    "wish": {
