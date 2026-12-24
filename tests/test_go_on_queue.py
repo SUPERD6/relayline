@@ -307,6 +307,28 @@ class TheList(Alarmed):
                 self.assertEqual((self.status(one), self.lists()), ("done", {}))
                 (wq.qdir(self.work) / queueruns.RUNNER).unlink(missing_ok=True)
 
+    def test_that_it_was_cut_is_kept_until_it_goes_on(self):
+        """Even over another restart: a person is at work on it at sign-in, or its tool is back only later."""
+        a, b = self.somebody()
+        later = mock.patch.object(nod, "due", lambda *_: {"next": "at", "at": time.time() + HOUR, "why": "limit", "ids": []})
+        for name, waits in (("retry", (a, b)), ("limit", (later,)),
+                            ("other work", (mock.patch.object(go_on, "_not_now", side_effect=SystemExit),))):
+            with self.subTest(name), self.boots():
+                one = self.cut()
+                with contextlib.ExitStack() as all_:
+                    for w in waits:
+                        all_.enter_context(w)
+                    with contextlib.suppress(SystemExit):
+                        self.alarm()
+                got = self.lists()[self.key]
+                self.assertTrue(got.get("cut") or got.get("since"))
+                if got["at"]:
+                    self.change(at=time.time() - 5)
+                with self.boots(up=60, down=120):         # an orderly restart since
+                    self.alarm()
+                self.assertEqual((self.status(one), self.lists()), ("done", {}))
+                (wq.qdir(self.work) / queueruns.RUNNER).unlink(missing_ok=True)
+
     def test_ccx_fails_at_one_whose_window_was_closed(self):
         self.cut()
         with self.boots(up=30 * HOUR), mock.patch.object(listwake, "due", side_effect=RuntimeError("a mistake in ccx")):
@@ -527,6 +549,11 @@ class TheList(Alarmed):
         with self.boots():
             self.alarm()
         self.assertEqual((self.resumed, self.lists()), ([], {}))
+
+    def test_once_takes_the_place_of_what_waits(self):
+        self.waiting(one=[LIMIT, DONE])
+        listwake.Watch(self.p, self.work, {"args": []}, None, once=True).begin()
+        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
 
     def test_once_refused_before_it_began_leaves_what_waits(self):
         self.waiting(one=[LIMIT, DONE])

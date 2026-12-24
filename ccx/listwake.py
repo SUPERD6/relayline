@@ -188,8 +188,12 @@ def due(p, cfg: dict, failed, works, again: float) -> list[dict]:
         if k in works or (e.get("at") or 0) > now:
             continue
         with failed(k):
+            if not e.get("cut") and (cut := standby.list_cut(p, k, e)):      # later nobody could tell
+                seen, e = e, {**e, "cut": cut}
+                if not _put(p, k, e, seen):
+                    continue
             if runner(Path(e["root"])):
-                if e.get("at") or e.get("new"):         # a person started one, which does not go by the yes
+                if e.get("at") or e.get("new") or e.get("cut"):         # a person started one, which does not go by the yes
                     _put(p, k, {**e, "at": again, "quiet": True, "new": None}, e)
                 continue
             one = _due(p, cfg, k, e, now)
@@ -203,7 +207,7 @@ def due(p, cfg: dict, failed, works, again: float) -> list[dict]:
 def _due(p, cfg: dict, k: str, e: dict, now: float) -> dict | None:
     """What goes on, {}: it waits, None: it never will."""
     root = Path(e["root"])
-    cut = standby.list_cut(p, k, e)
+    cut = e.get("cut")
     since = cut or e.get("since")
     if not since or now - since > standby.KEEP_S:
         return None
