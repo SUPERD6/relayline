@@ -78,6 +78,12 @@ def _load_store(root: Path, *, strict: bool) -> dict:
     return {"v": 1, "items": clean}
 
 
+def by_filename(root: Path) -> dict[str, dict]:
+    """{handoff file name: its entry}. ValueError when the file is there and cannot be read whole."""
+    items = _load_store(root, strict=True)["items"].values()
+    return {e["filename"]: e for e in items if isinstance(e.get("filename"), str)}
+
+
 def _save_store(root: Path, data: dict) -> None:
     store, _ = _ensure_safe_paths(root)
     items = data.get("items") or {}

@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import gitpaths, ledger, project, runners, workspace
+from . import gitpaths, handoff_receipt_store, ledger, project, runners, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -23,6 +23,13 @@ _IN_PROGRESS_GIT_MARKERS = (
     "CHERRY_PICK_HEAD",
     "REVERT_HEAD",
 )
+# Ignored by git and made again by a tool. A name people also use for their own things (build, dist, target, env) is
+# not here: such a folder counts only with the tool's own mark in it (`_made_by_tool`).
+_REGENERABLE = {"node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox",
+                ".DS_Store", "Thumbs.db", "desktop.ini"}
+_CACHE_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
+_NAMED_MAX = 20
+_FREED_BY_ACK = {"blocked", "not_acknowledged", "not_marked_read", "only_counted"}
 
 
 def _dir_size(path: Path) -> int:
@@ -75,6 +82,36 @@ def _seen_by_target(seen: dict, sender: str, target: str, name: str, stamp: str)
     return bool(readers) and all(_one(seen[k]) for k in readers)
 
 
+def _not_received(entry: dict | None, seen: dict, sender: str, target: str, name: str) -> str | None:
+    """Why a handoff that counts as shown must stay: its reader has not really got it yet. None: nothing says so."""
+    entry = entry if isinstance(entry, dict) else {}
+    history = entry.get("history") if isinstance(entry.get("history"), list) else []
+    if entry.get("kind") == "handoff":          # (a receipt is never answered itself)
+        state = entry.get("state")
+        if state == "blocked":
+            return "blocked"
+        if state == "accepted":
+            return None
+        wake = entry.get("wake") if isinstance(entry.get("wake"), dict) else {}
+        if (entry.get("target_session") or wake.get("ok")) and not entry.get("acked_by"):
+            return "not_acknowledged"
+        # Shown whole or in a line moves it on to `read`, except from a tool to itself, which is never marked.
+        if state != "read" and sender != target:
+            return "not_marked_read"
+    got = {h.get("by") for h in history if isinstance(h, dict) and h.get("state") in ("read", "accepted")}
+    counted = seen.get("counted")
+    readers = [target] if target != "any" else [k for k in counted if k != sender] if isinstance(counted, dict) else []
+    if any(name in project.counted_only(seen, r) and r not in got for r in readers):
+        return "only_counted"
+    return None
+
+
+def _tracked(folder: Path) -> set[str]:
+    """Files of `folder` git has in its index, relative to it: moving one shows as deleted in `git status`."""
+    r = _git(folder, "ls-files", "-z")
+    return set(r.stdout.split("\0")) - {""} if r.returncode == 0 else set()
+
+
 def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
     hdir = root / ".ccx" / "handoffs"
     archive_dir = root / ".ccx" / "archives" / "handoffs"
@@ -96,6 +133,7 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
 
     files = sorted((f for f in hdir.glob("*.md") if not gitpaths._is_link_or_reparse(f) and f.is_file()), key=project._order)
     seen = project._seen(root)
+    tracked = _tracked(hdir)
     keep_count = max(1, keep_handoffs) if keep_handoffs > 0 else 0
     protected_tail = {f.name for f in files[-keep_count:]} if keep_count else set()
     # Always keep at least the single newest handoff to avoid erasing the active baton.
@@ -107,6 +145,11 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
     kept: list[dict] = []
     archived: list[dict] = []
     errors: list[dict] = []
+    try:
+        receipts = handoff_receipt_store.by_filename(root)
+    except (OSError, ValueError) as exc:
+        receipts = None
+        errors.append({"name": handoff_receipt_store.STORE_NAME, "error": str(exc)})
 
     for f in files:
         if f.name in protected_tail:
@@ -125,6 +168,11 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
         sender, target, stamp = m.group(1), m.group(2), m.group(3)
         if not _seen_by_target(seen, sender, target, f.name, stamp):
             kept.append({"name": f.name, "reason": "unseen"})
+            continue
+        why = "receipts_unreadable" if receipts is None else \
+            _not_received(receipts.get(f.name), seen, sender, target, f.name)
+        if why:
+            kept.append({"name": f.name, "reason": why})
             continue
         candidates.append(f.name)
         if apply:
@@ -150,7 +198,16 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
         "kept": kept,
         "archived": archived,
         "errors": errors,
+        **_in_git([n for n in candidates if n in tracked]),
+        **({"kept_note": f"kept as {', '.join(waiting)}: once dealt with, `ccx handoff --ack <file name without .md> "
+                         "--by <who it is to> --state accepted` lets it go (`read` is enough unless it is blocked)"}
+           if (waiting := sorted({k["reason"] for k in kept} & _FREED_BY_ACK)) else {}),
     }
+
+
+def _in_git(names: list[str]) -> dict:
+    return {"tracked_by_git": names,
+            "tracked_note": "these are in git: once archived, `git status` shows them as deleted"} if names else {}
 
 
 def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) -> dict:
@@ -179,6 +236,7 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
     kept_count = 0
     archived: list[dict] = []
     errors: list[dict] = []
+    tracked = _tracked(rdir)
 
     for cur_str, dirs, files in os.walk(rdir, followlinks=False):
         cur = Path(cur_str)
@@ -225,6 +283,7 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
         "kept_count": kept_count,
         "archived": archived,
         "errors": errors,
+        **_in_git([c["rel"] for c in candidates if c["rel"] in tracked]),
     }
 
 
@@ -376,6 +435,38 @@ def _has_git_op_in_progress(wt_path: Path) -> bool | None:
     if not gdir.is_absolute():
         gdir = wt_path / gdir
     return any((gdir / m).exists() for m in _IN_PROGRESS_GIT_MARKERS)
+
+
+def _made_by_tool(wt_path: Path, rel: str) -> bool:
+    """An ignored path a tool makes again: by a name only tools use, or a virtual environment or cache folder that
+    says so itself. Anything else may be the only copy of something (#1868)."""
+    parts = Path(rel).parts
+    if any(x in _REGENERABLE or x.endswith((".pyc", ".pyo")) for x in parts):
+        return True
+    at = wt_path
+    for x in parts:
+        at = at / x
+        if gitpaths._is_link_or_reparse(at) or not at.is_dir():
+            return False
+        if (at / "pyvenv.cfg").is_file():
+            return True
+        try:
+            with open(at / "CACHEDIR.TAG", "rb") as fh:
+                if fh.read(len(_CACHE_TAG)) == _CACHE_TAG:
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def _ignored_files(wt_path: Path) -> list[str] | None:
+    """What git ignores in a worktree and no tool makes again: `git worktree remove` deletes it without a word, and
+    `git status` does not show it. A folder ignored whole is one entry. None: git did not say."""
+    r = _git(wt_path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory",
+             "--no-empty-directory")
+    if r.returncode != 0:
+        return None
+    return [x for x in r.stdout.split("\0") if x and not _made_by_tool(wt_path, x)]
 
 
 def _is_run_dir_active_or_starting(p: Paths, run_id: str) -> bool:
@@ -573,6 +664,15 @@ def _prune_worktrees(
             # Re-check hub run dirs right before removal (covers both matching run ids and concurrent resume runs).
             if _has_concurrent_run_for_worktree(p, wt_path, run_id_hint, known_run_dirs, scan_started_at):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
+                continue
+            # Last, so nothing slow comes between this look and the removal.
+            ignored = _ignored_files(wt_path)
+            if ignored is None:
+                kept.append({"path": wt_str, "branch": short_branch, "reason": "status_unreadable"})
+                continue
+            if ignored:
+                kept.append({"path": wt_str, "branch": short_branch, "reason": "ignored_files",
+                             "ignored": ignored[:_NAMED_MAX], "ignored_count": len(ignored)})
                 continue
 
             entry = {"path": wt_str, "branch": short_branch, "head": head}

@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import GIT_ENV, git, work_repo  # noqa: E402
 
-from ccx import gitpaths, ledger, project, workspace  # noqa: E402
+from ccx import gitpaths, guardrails, handoff_receipt, ledger, project, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -531,3 +531,167 @@ def test_prune_protects_concurrent_resume_run_and_nul_cwd_in_corrupt_run(tmp_pat
     assert out["worktrees"]["removed"] == []
     kept = {row["path"]: row["reason"] for row in out["worktrees"]["kept"]}
     assert kept[str(workspace.canonical(wt_resumed))] == "active_run"
+
+
+def _merged_worktree(repo: Path, name: str) -> Path:
+    wt = repo.parent / workspace.SIBLING_WORKTREE_DIR / repo.name / name
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "-b", f"ccx/{name}", str(wt), "HEAD")
+    return wt
+
+
+def test_prune_keeps_worktree_whose_ignored_files_no_tool_makes_again(tmp_path, monkeypatch):
+    """#1868: `git worktree remove` deletes ignored files without a word."""
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    repo = work_repo(tmp_path)
+    (repo / ".gitignore").write_text(".env\nnode_modules/\n__pycache__/\nbuild/\ntarget/\nmyenv/\nlocal/\n", encoding="utf-8")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-qm", "ignore")
+    project.init(repo)
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-qm", "ccx ignores")
+
+    secret, own_build, odd_name, tools_only = (
+        _merged_worktree(repo, n) for n in ("secret", "own-build", "odd-name", "tools-only"))
+    (secret / ".env").write_text("KEY=only here\n", encoding="utf-8")
+    (secret / "node_modules" / "x").mkdir(parents=True)
+    (secret / "node_modules" / "x" / "i.js").write_text("1\n", encoding="utf-8")
+    (own_build / "build").mkdir()                       # a name tools use, but nothing says a tool made this one
+    (own_build / "build" / "thesis.pdf").write_text("mine\n", encoding="utf-8")
+    (odd_name / "local").mkdir()
+    (odd_name / "local" / "笔记 one.txt").write_text("mine\n", encoding="utf-8")
+    for rel, text in (("node_modules/x/i.js", "1\n"), ("__pycache__/a.pyc", "x"), ("myenv/pyvenv.cfg", "home = x\n"),
+                      ("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n"), ("target/o.bin", "x")):
+        f = tools_only / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+
+    p = Paths(tmp_path / "hub")
+    for apply in (False, True):
+        wt = guardrails.prune_project(repo, p, apply=apply)["worktrees"]
+        assert [Path(c["path"]).name for c in wt["candidates"]] == ["tools-only"]
+        kept = {Path(k["path"]).name: k for k in wt["kept"]}
+        assert {k["reason"] for k in kept.values()} == {"ignored_files"}
+        assert kept["secret"]["ignored"] == [".env"] and kept["secret"]["ignored_count"] == 1
+        assert kept["own-build"]["ignored"] == ["build/"]
+        assert kept["odd-name"]["ignored"] == ["local/"]
+        assert wt["errors"] == []
+    assert not tools_only.exists()
+    assert (secret / ".env").read_text(encoding="utf-8") == "KEY=only here\n"
+    assert (own_build / "build" / "thesis.pdf").exists() and (odd_name / "local" / "笔记 one.txt").exists()
+
+
+def test_prune_keeps_worktree_when_git_cannot_list_ignored_files(tmp_path, monkeypatch):
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    wt = _merged_worktree(repo, "clean")
+    real = guardrails._git
+    monkeypatch.setattr(guardrails, "_git", lambda cwd, *a: subprocess.CompletedProcess(a, 1, "", "no")
+                        if "--ignored" in a else real(cwd, *a))
+    out = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=True)["worktrees"]
+    assert out["removed"] == [] and wt.exists()
+    assert out["kept"][0]["reason"] == "status_unreadable"
+
+
+def _reasons(root: Path, *, apply: bool = False, keep: int = 1) -> tuple[list[str], dict]:
+    out = guardrails.prune_project(root, Paths(root.parent / "hub"), apply=apply, keep_handoffs=keep,
+                                   prune_worktrees=False)["handoffs"]
+    return out["candidates"], {k["name"]: k["reason"] for k in out["kept"]}
+
+
+def test_prune_keeps_handoffs_the_start_only_counted(tmp_path):
+    """#1869: a start with many unseen handoffs shows six and gives the number of the rest."""
+    root = tmp_path / "proj"
+    root.mkdir()
+    files = [_write_handoff(root, "codex", "claude", f"## Next\n- item {i}\n", i + 1) for i in range(12)]
+    names = [f.name for f in files]
+    shown = project.pending_handoff(root, "claude")
+    counted, told = names[:6], names[6:]
+    assert all(n not in shown for n in counted) and all(n in shown for n in told)
+    assert project.pending_handoff(root, "claude") == ""        # still not listed again
+
+    cands, kept = _reasons(root)
+    assert cands == told[:-1]
+    assert {n: kept[n] for n in counted} == dict.fromkeys(counted, "only_counted")
+
+    # A second round adds to the list, it does not replace it; an older ccx leaves the key where it is.
+    more = [_write_handoff(root, "codex", "claude", f"## Next\n- again {i}\n", 100 + i).name for i in range(8)]
+    project.pending_handoff(root, "claude")
+    seen = json.loads((root / ".ccx" / "handoff.seen.json").read_text(encoding="utf-8"))
+    assert seen["counted"]["claude"] == [*counted, *more[:2]]
+
+    # Read after all, and said so: it may go, the others stay.
+    handoff_receipt.acknowledge(root, Paths(tmp_path / "hub"), {}, handoff_id=files[0].stem, by="claude", state="read")
+    cands, kept = _reasons(root, apply=True)
+    assert names[0] in cands and not files[0].exists()
+    assert kept[names[1]] == "only_counted" and files[1].exists()
+
+
+def test_prune_keeps_a_broadcast_one_reader_was_only_told_the_number_of(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    names = [_write_handoff(root, "codex", "any", f"## Next\n- item {i}\n", i + 1).name for i in range(8)]
+    project.pending_handoff(root, "claude", max_older=20)
+    project.pending_handoff(root, "gemini")
+    cands, kept = _reasons(root)
+    assert cands == names[2:-1]
+    assert kept[names[0]] == kept[names[1]] == "only_counted"
+
+
+def test_prune_keeps_handoffs_without_the_answer_they_asked_for(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    p = Paths(tmp_path / "hub")
+
+    def send(i: int, by: str = "codex", **kw) -> str:
+        with mock.patch.object(project.time, "strftime", return_value=f"2026-12-20T10:00:{i:02d}"):
+            return Path(handoff_receipt.deliver(root, p, {}, by=by, to="claude", text=f"## Next\n- item {i}\n",
+                                                wake_fn=lambda *a: None, **kw)["handoff"]).name
+
+    plain, asked, answered, blocked, late = (
+        send(1), send(2, wake_opt=True), send(3, target_session="s1"), send(4), send(5))
+    to_self = send(6, by="claude")                             # `ccx fresh`: a start never marks these `read`
+    project.pending_handoff(root, "claude", max_older=20)
+    send(59)                                                    # the newest always stays
+    handoff_receipt.acknowledge(root, p, {}, handoff_id=Path(answered).stem, by="claude", state="accepted")
+    handoff_receipt.acknowledge(root, p, {}, handoff_id=Path(blocked).stem, by="claude", state="blocked",
+                                reason="no key")
+    # What an older ccx only counted: in the seen list, but the receipt never left `delivered`.
+    store = root / ".ccx" / "handoff.receipts.json"
+    data = json.loads(store.read_text(encoding="utf-8"))
+    data["items"][Path(late).stem]["state"] = "delivered"
+    store.write_text(json.dumps(data), encoding="utf-8")
+
+    cands, kept = _reasons(root)
+    assert cands == [plain, answered, to_self]
+    assert (kept[asked], kept[blocked], kept[late]) == ("not_acknowledged", "blocked", "not_marked_read")
+
+    store.write_text("{ broken", encoding="utf-8")
+    out = guardrails.prune_project(root, p, apply=True, keep_handoffs=1, prune_worktrees=False)["handoffs"]
+    assert out["candidates"] == out["archived"] == []
+    assert {k["reason"] for k in out["kept"]} == {"within_keep_limit", "receipts_unreadable"}
+    assert out["errors"][0]["name"] == "handoff.receipts.json"
+
+
+def test_prune_names_what_is_in_git(tmp_path, monkeypatch):
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    files = [_write_handoff(repo, "codex", "claude", f"## Next\n- item {i}\n", i + 1) for i in range(3)]
+    rep = repo / ".ccx" / "reports" / "sub" / "旧.md"
+    rep.parent.mkdir(parents=True)
+    rep.write_text("old\n", encoding="utf-8")
+    git(repo, "add", str(files[0]), str(rep))
+    git(repo, "commit", "-qm", "with a handoff")
+    os.utime(rep, (1, 1))
+    project.pending_handoff(repo, "claude")
+    out = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=True, keep_handoffs=1, prune_worktrees=False)
+    assert out["handoffs"]["candidates"] == [f.name for f in files[:2]]
+    assert out["handoffs"]["tracked_by_git"] == [files[0].name]
+    assert out["reports"]["tracked_by_git"] == ["sub/旧.md"]
+    assert "tracked_by_git" not in guardrails.prune_project(
+        repo, Paths(tmp_path / "hub"), keep_handoffs=1, prune_worktrees=False)["handoffs"]
