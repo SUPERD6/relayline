@@ -105,7 +105,7 @@ the pinned round-2 runs do not use it). The run then marks and goes on. Rules fo
   stands in for the report link the first rule asks for. The contract rule at the end of this section still applies.
   Pure bug fixes are outside "new behavior starts off".
 - Mark features supported only by engineering checks as experimental.
-- Commands and options go only by the four steps in [AGENTS](../AGENTS.md) ("Keep the core"). Stop investing in abandoned
+- Commands and options go only by the four steps in [CONTRIBUTING](../CONTRIBUTING.md) ("Keep the core"). Stop investing in abandoned
   features: keep them off and experimental until those steps are done; spend no more on them.
 - Preserve existing JSON field meanings, exit codes and verdict rules. Only add fields. Any change to those
   contracts needs a prior decision.
