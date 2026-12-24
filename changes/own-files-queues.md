@@ -1,0 +1,1 @@
+- A check after which a line of ccx's own record of a work queue is gone or changed does not count, as for its settings and holds.
