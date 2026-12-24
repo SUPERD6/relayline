@@ -203,7 +203,8 @@ _OPENS = re.compile(r"sandbox|approv|permissions|profile|^--(add-dir|full-auto|y
 def own_write_args(cfg: dict, provider: list[str] = ()) -> str:
     """Where somebody wrote arguments of their own that come after `reach_args` and can open more: "[permissions.codex]
     write", or the `args` of the provider that runs."""
-    if cfg["permissions"]["codex"]["write"] != ["-c", 'sandbox_mode="workspace-write"']:
+    own = ((cfg.get("permissions") or {}).get("codex") or {}).get("write")
+    if own is not None and own != ["-c", 'sandbox_mode="workspace-write"']:
         return "[permissions.codex] write"
     return "the provider's args" if any(_OPENS.search(x) for x in provider) else ""
 
