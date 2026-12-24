@@ -448,7 +448,9 @@ class TestWhatIsCarriedOn(Case):
             said = self.ccx("run", "--to", "codex", "--carry-on", f"claude:{sid}", "--mode", "read").stderr
             self.assertRegex(said, rf"(?m)^  ccx run .*--carry-on claude:{sid} --cwd FOLDER --mode read$")
             self.assertIn(f"\n    # FOLDER is {odd.resolve()}\n", said)
+        runs = self.runs()
         self.refused("--carry-on", f"claude:{sid}", "--cwd", "FOLDER", says=("there is no folder FOLDER",))
+        self.assertEqual(self.runs(), runs)
         said = self.ccx("run", "--to", "codex", "--carry-on", f"claude:{sid}", "--label", "", "--speed up 50% (new)").stderr
         self.assertRegex(said, r"(?m)^  ccx run .*    \(and give again: --label, your own words\)$")
         self.claude([*claude_lines(*self.ran(f'cd "{beside}" && make')), QUOTA_CLAUDE], sid=(sid := "9" + OTHER[1:]))
