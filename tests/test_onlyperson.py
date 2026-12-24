@@ -29,7 +29,7 @@ MAY = {
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
         "run | task resume | resume | batch | route | bench | q run | q resume | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
-    "asks for a person at a terminal itself": "held",
+    "asks for a person at a terminal itself": "held | walk",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
 }
