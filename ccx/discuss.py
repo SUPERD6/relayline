@@ -301,6 +301,14 @@ def check_listed(cfg: dict, names: list[str], tier: str | dict = "T2") -> None:
                 "with --with, or add the model to the list.", model)
 
 
+def check_quota(p: Paths, cfg: dict, names: list[str], tier: str | dict = "T2") -> None:
+    """A discussion starts only when every taker may start: not one that is nearly used up and goes on for money."""
+    from .available import why_not_paid
+    for agent in dict.fromkeys(roles(names).values()):
+        if why := why_not_paid(p, cfg, agent, rung(cfg, agent, _tier_of(tier, agent))[0]):
+            raise ValueError(f"no turn was begun. {why}. Or leave {agent} out with --with")
+
+
 def estimate(p: Paths, names: list[str], rounds: int, *, tier: str | dict = "T2", cfg: dict | None = None,
              question: str = "", context: str = "") -> dict:
     """What a discussion may cost, turn by turn: price of each agent's model at `tier` x (start-up overhead +

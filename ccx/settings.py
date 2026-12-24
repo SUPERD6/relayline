@@ -10,6 +10,7 @@ import tomllib
 from functools import partial
 from pathlib import Path
 
+from . import overflow
 from .agents import NAMES, acp
 from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, worktree_fetch_timeout
 from .rungs import parse_list
@@ -83,6 +84,21 @@ def _takeover(raw: str) -> bool | list[str]:
 
 
 _takeover.__name__ = "true | false | list of agent names"
+
+
+def _paid_overflow(raw: str) -> list[str]:
+    """`ccx config set` value for quota.paid_overflow: agent=what the person says of it, separated by ';'."""
+    items = [x.replace(" ", "") for x in path_list(raw)]
+    can = [a for a in NAMES if overflow.subscription({}, a)]
+    for item in items:
+        agent, _, word = item.partition("=")
+        if agent not in can or not overflow.fits(word):
+            raise ValueError(f"{item!r} is not AGENT=on, AGENT=off, AGENT=ok or AGENT=YYYY-MM-DD, with AGENT one of "
+                             f"{', '.join(can)}")
+    return items
+
+
+_paid_overflow.__name__ = "list of agent=on|off|ok|YYYY-MM-DD"
 
 
 class Setting(tuple):
@@ -202,6 +218,11 @@ SETTINGS = {
     "quota.auto_refresh_min": (_quota_minutes, "refresh existing readings older than N minutes (default 60); "
                                               "0/false disables"),
     "quota.avoid_above": (float, "used share above which quota routing prefers another subscription (default 0.8)"),
+    "quota.paid_overflow": (_paid_overflow, "agent=word separated by ';', what YOU say of a subscription's paid use past the "
+                            "plan (extra usage, credits): off or on = you looked at the switch (off holds unless ccx "
+                            "reads that it is on; not known counts as on); ok, or a day as YYYY-MM-DD = it may go on for real money, "
+                            "always or until that day. Without a yes, a tool with that switch on gets no new work once a "
+                            "window is over quota.avoid_above (default empty)"),
     "quota.probe_timeout": Setting(float, "quota probe timeout in seconds (default 15; must be positive)",
                                    after=_finite_positive),
     "quota.routing": Setting(str, "on | off: prefer subscriptions with available quota (default on)",

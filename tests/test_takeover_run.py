@@ -762,6 +762,7 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet"
     cfg = load_config(p)
     cfg["defaults"]["crash_fallback"] = True
     cfg["security"]["allowed_models"] = list(allowed)
+    cfg["quota"]["paid_overflow"] = ["antigravity=off"]        # it stops at the end of the plan (else: test_paid_overflow.py)
     for tier, row in (tiers or {}).items():
         cfg["tiers"][tier][tool] = row
     for table, key, value in settings:

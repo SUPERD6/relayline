@@ -540,7 +540,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     whose T1 model it does not allow is asked with the cheapest model it does (routing's pick; needs `p`).
     `unusable` gets each reviewer the person wrote that cannot be asked, and why (#1791); not one of the writer's vendor
     that is written for another writer or in `also` (nothing is wrong with it), nor `also` as shipped."""
-    from .agents import others, vendor
+    from .agents import NAMES, others, vendor
     from .rungs import split_rung
     rc = cfg.get("review") or {}
     by = rc.get("by") or {}
@@ -564,6 +564,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     out, pinned = [], set(filter(None, by.values()))
     also = rc.get("also") or []
     told: dict = {}
+    past: dict = {}
     if isinstance(also, str):
         told[also], also = 'written as one text; [review] also takes a list: also = ["agent:model:effort"]', []
     theirs = pinned | set(told) | (set(also) - _shipped_also(p) if unusable is not None else set())
@@ -571,6 +572,11 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     for rung in filter(None, rungs + also):
         if why := _cannot_review(cfg, rung, installed, p):
             told[rung] = why
+            agent, _, rest = str(rung).partition(":")
+            if (agent in NAMES and installed(agent) and not per_token(cfg, agent)
+                    and writer_vendor(agent, writers, cfg) is False
+                    and (allow is None or allow(agent, rest.rpartition(":")[0]))):
+                past.setdefault(agent, rung)       # its plan is nearly used up: the person can say yes to it
             continue
         agent, model, effort = split_rung(rung)
         if writer_vendor(agent, writers, cfg) is not False:
@@ -584,7 +590,8 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
                 continue
             out.append((agent, model, effort))
     if unusable is not None:
-        unusable.update({rung: why for rung, why in told.items() if rung in theirs})
+        unusable.update({rung: why for rung, why in told.items()
+                         if rung in theirs or rung in past.values()})
     return out
 
 
@@ -606,7 +613,8 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; then the ones
     billed per token, unless [review] by names them; last the ones that cannot run (quota used up, logged
     out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal then says why
-    nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now` without --refresh)."""
+    nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now` without --refresh). A subscription that
+    would go on for money past its plan is not among `cands` (`reviewers`)."""
     from . import available
     from .agents import vendor
     from .plan import quota_routing
@@ -1419,10 +1427,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             also = {str(x) for x in (rc.get("also") or [])}
             others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
             others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
-            more = [(c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
-                    for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left]
+            more = next(((c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
+                         for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left), None)
             if more and not (cancel is not None and cancel.is_set()):
-                (agent, model, effort), within = more[0]
+                (agent, model, effort), within = more
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail

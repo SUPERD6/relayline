@@ -18,7 +18,7 @@ from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..plan import DayUsedUp
+from ..plan import DayUsedUp, NoRungLeft
 from ..queuerules import _check_retry, _check_retry_options, _mode, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
@@ -141,8 +141,8 @@ def cmd_q(a) -> int:
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
             from ..grant_dispatch import prepare
-            if why := _none_here(a, p, root):
-                return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
+            if no := _none_here(a, p, root):
+                return _refused_batch(a, root, {"delegated": False, **no},
                                       os.environ.get(BG))
             try:
                 require_space(load_config(p), p, root)
@@ -685,8 +685,8 @@ def _retry_hint(fields: dict, cfg: dict) -> dict:
 
 
 def _not_here(it: dict, why: str, refused: str = NotInstalled.refused) -> dict:
-    """The answer for a piece whose AI has no program on this machine, or cannot be kept to reading: it stays as it was,
-    the other pieces run."""
+    """The answer for a piece whose AI has no program on this machine, cannot be kept to reading, or may not be used now:
+    it stays as it was, the other pieces run."""
     return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": refused}
 
 
@@ -696,9 +696,11 @@ def _no_day_money(it: dict, why: str) -> dict:
     return {"id": it["id"], "status": it["status"], "skipped": why + then, "refused": "day_money"}
 
 
-def _none_here(a, p, root: Path) -> str | None:
-    """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), so a
-    one-time yes would be used up for nothing. None once one may, or when there is nothing to start."""
+def _none_here(a, p, root: Path) -> dict | None:
+    """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), or
+    would go on for money, so a one-time yes would be used up for nothing. None once one may, or when there is nothing to
+    start."""
+    from ..available import why_not_paid
     cfg = load_config(p)
     q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
     if a.q_cmd == "resume" and any(it["status"] == "doing" for it in q["items"].values()):
@@ -707,14 +709,22 @@ def _none_here(a, p, root: Path) -> str | None:
         items = [it] if (it := q["items"].get(wq.norm_id(a.retry, q["items"]))) else []
     else:
         items = wq.ready(q, bool(getattr(a, "gate", False)))
-    said = {}
+    said, refused, seen = {}, "", {}
     for it in items:
         run_id = it.get("run") if it.get("resume") else None
         agent = (_run_record(p, run_id) or {}).get("to") if run_id else it.get("to")
-        if not agent or not (why := not_installed(cfg, agent)):
+        if not agent or agent == "auto":
             return None
+        if (key := (agent, it.get("model"))) not in seen:
+            seen[key] = next(((kind, why) for kind, ask in (
+                ("not_installed", lambda: not_installed(cfg, agent)),
+                ("no_quota", lambda: why_not_paid(p, cfg, *key))) if (why := ask())), None)
+        if not seen[key]:
+            return None
+        kind, why = seen[key]
         said.setdefault(why, []).append(it["id"])
-    return "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items()) or None
+        refused = refused or kind
+    return {"refused": refused, "why": "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items())} if said else None
 
 
 def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
@@ -934,7 +944,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, DayUsedUp, diskroom.DiskFull)) and not isinstance(rec, dict)
+        if (isinstance(e, (holds.Held, NotInstalled, NoRungLeft, diskroom.DiskFull)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -951,6 +961,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 return {**_not_here(it, why, e.refused), **left}
             if isinstance(e, DayUsedUp):
                 return {**_no_day_money(it, why), **left}
+            if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
+                return {**_not_here(it, why, "no_quota"), **left}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}

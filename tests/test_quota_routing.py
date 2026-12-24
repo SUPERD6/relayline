@@ -35,14 +35,15 @@ class TestQuotaRouting(Env):
         self.p.state.mkdir(parents=True, exist_ok=True)
         with open(self.p.state / "quota.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps({"ts": self.now - age * 60, "agent": "claude", "window": window,
-                                "used": used, "resets_at": self.reset}) + "\n")
+                                "used": used, "resets_at": self.reset, "paid": False}) + "\n")
 
     def codex(self, used=0.16, age=0):
         f = self.home_codex / "sessions" / "2026" / "11" / "01" / "rollout-quota.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"timestamp": datetime.fromtimestamp(self.now - age * 60, timezone.utc).isoformat(),
             "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {
-                "used_percent": used * 100, "window_minutes": 300, "resets_at": self.reset}}}}) + "\n",
+                "used_percent": used * 100, "window_minutes": 300, "resets_at": self.reset},
+                "credits": {"has_credits": False, "unlimited": False, "balance": None}}}}) + "\n",
             encoding="utf-8")
         # "0.16" -> "0.4" is 16.0 -> 40.0 percent: the same size. On a coarse clock (Windows CI, #464) two quick
         # rewrites can share one mtime, and the cache key is (mtime, size). A real Codex session only grows, so
@@ -478,7 +479,10 @@ class TestQuotaRouting(Env):
                                env={**self.env, "CCX_NO_QUOTA_PROBE": "0", "FAKE_QUOTA_SCANS": str(counts)},
                                capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(json.loads(counts.read_text(encoding="utf-8")), {"claude": 1, "codex": 1})
+            seen = {"claude": 1, "codex": 1}
+            if args[0] == "run":             # and the one that worked once more, after it: did it go on for money?
+                seen["claude"] = 2
+            self.assertEqual(json.loads(counts.read_text(encoding="utf-8")), seen)
 
     def test_reading_cache_ends_with_the_call(self):
         self.codex()

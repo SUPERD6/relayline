@@ -460,7 +460,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         route["advice"] = ranked["message"]
         return None, route
     if to == "auto" and ranked["eligible"] and (target in ranked["tight"] or
-            (target in ranked.get("unready", {}) and target not in ranked["eligible"])
+            (target in ranked["candidates"] and target not in ranked["eligible"])
             or (allow is not None and target not in candidates)):
         target = ranked["eligible"][0]
     return {"to": target, "tier": tier, "route": route}, route
