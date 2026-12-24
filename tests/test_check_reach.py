@@ -99,11 +99,44 @@ def test_a_rename_git_knows_of_puts_the_old_file_back(repo, by):
 @pytest.mark.parametrize("cmd,files", [
     ("verify.py", {"calc.py": FIXED, "verify.py": "print(1)\n"}),                          # new: not there without the change
     ("other.py", {"calc.py": FIXED, "other.py": "import calc\nassert calc.add(1, 1) == 2\n"}),
-    ("-m tools.verify", {"calc.py": FIXED, "tools/verify.py": "print(1)\n"})])
+    ("-m tools.verify", {"calc.py": FIXED, "tools/verify.py": "print(1)\n"}),
+    ("-m tools.verify", {"calc.py": FIXED, "tools/verify/__main__.py": "print(1)\n"})])
 def test_what_the_command_names_is_kept_like_a_test(repo, cmd, files):
     check, _ = looked(repo, files, f"{PY} {cmd}")
     assert check["reached"] == ("yes" if cmd == "other.py" else "no"), check
     assert "1 changed file " in check["reached_why"]
+
+
+def test_the_program_the_command_runs_was_changed_too(repo):
+    """It stays, so passing without the rest says nothing about it."""
+    check, _ = looked(repo, {"calc.py": FIXED, "other.py": "A = 2\nassert A == 2\n"}, f"{PY} other.py")
+    assert check["reached"] == "unknown" and "names other.py" in check["reached_why"] and not check.get("weak")
+
+
+@pytest.mark.parametrize("name", ["CMakeLists.txt", "go.mod", "web/package-lock.json", "All.sln", "Cargo.lock", "app/build.gradle.kts",
+                                  "requirements-dev.txt"])
+def test_a_build_file_or_dependencies_leave_it_open(repo, name):
+    """Put back, new tests are not built; kept, the code may not be: neither copy tells."""
+    ran = []
+
+    def counts(cmd, cwd, *args, **kwargs):
+        ran.append(cwd)
+        return workspace.run_check(cmd, cwd, *args, **kwargs)
+    check, _ = looked(repo, {name: "x", "calc.py": FIXED, **NEW_TEST}, runner=counts)
+    assert check["reached"] == "unknown" and "build file" in check["reached_why"] and ran == [repo]
+
+
+def test_files_of_before_that_are_tracked_now_leave_it_open(repo):
+    """`git add -A` takes the user's own files along."""
+    check, _ = looked(repo, {"calc.py": FIXED, "tests/test_new.py": "import mine\n"}, before={"mine.py": "B = 1\n"},
+                      then=lambda: (git(repo, "add", "-A"), git(repo, "commit", "-qm", "all")))
+    assert check["reached"] == "unknown" and "there before the run, untracked" in check["reached_why"]
+
+
+def test_an_untracked_file_the_check_writes_is_no_change_of_the_run(repo):
+    test = TEST.format(3, 5) + "open('data.db', 'a').write('x')\n"
+    check, _ = looked(repo, {"calc.py": FIXED, "tests/test_new.py": test}, before={"data.db": "x"})
+    assert check["reached"] == "yes", check
 
 
 def test_a_command_that_could_test_nothing_there_is_no_answer(repo):
@@ -133,11 +166,12 @@ def test_what_the_check_itself_writes_is_no_change_of_the_run(repo):
     assert check["reached"] == "unknown" and "documents" in check["reached_why"]
 
 
-@pytest.mark.parametrize("path", ["/d/work/repo", "~/repo", "$HOME/repo", "C:\\repo"])
-def test_a_command_that_may_lead_out_of_the_copy_is_not_called_blind(repo, path):
+@pytest.mark.parametrize("cmd", ["cd /d/work/repo && npm test", "cd ~/repo && npm test", "npm --prefix $HOME/repo test", "C:\\repo\\t.exe",
+                                 "docker exec app pytest", "curl -f localhost:3000"])
+def test_a_command_that_may_lead_out_of_the_copy_is_not_called_blind(repo, cmd):
     def elsewhere(cmd, cwd, *args, **kwargs):
         return {"cmd": cmd, "passed": True, "exit": 0}                     # no Python: nothing says which files it used
-    check, _ = looked(repo, {"calc.py": FIXED}, f"cd {path} && npm test", runner=elsewhere)
+    check, _ = looked(repo, {"calc.py": FIXED}, cmd, runner=elsewhere)
     assert check["reached"] == "unknown" and "outside the copy" in check["reached_why"]
     write(repo, {"calc.py": CALC})
     check, _ = looked(repo, {"calc.py": FIXED}, "npm test > /dev/null", runner=elsewhere)
@@ -221,14 +255,17 @@ def test_in_a_folder_of_the_repository(repo):
 
 
 def test_names_git_would_read_as_patterns(repo):
-    name = "[a]*.txt" if os.name != "nt" else "[a].txt"
-    git(repo, "commit", "-q", "--allow-empty", "-m", "x")
-    write(repo, {name: "old", "a.txt": "stays"})
+    """`[o]ther.py` goes back; `other.py`, which it would match, is what the command names and stays."""
+    write(repo, {"[o]ther.py": "A = 0\n", "other.py": "raise SystemExit(1)\n"})
     git(repo, "add", "--", ".")
     git(repo, "commit", "-qm", "names")
-    test = f"from pathlib import Path\nassert Path('a.txt').read_text() == 'mine'\n"        # not of the run: it stays
-    check, _ = looked(repo, {name: "new", "tests/test_new.py": test}, before={"a.txt": "mine"})
-    assert check["reached"] == "no", check
+    check, _ = looked(repo, {"[o]ther.py": "A = 1\n", "other.py": "print(1)\n"}, f"{PY} other.py")
+    assert check["reached"] == "unknown" and "names other.py" in check["reached_why"], check
+
+
+def test_a_new_folder_is_gone_with_its_files(repo):
+    check, _ = looked(repo, {"made/deep/b.py": "B = 1\n", "tests/test_new.py": "import os\nassert os.path.isdir('made')\n"})
+    assert check["reached"] == "yes"
 
 
 def test_stopped_or_out_of_time_is_no_answer(repo):
@@ -247,6 +284,12 @@ def test_stopped_or_out_of_time_is_no_answer(repo):
     write(repo, {"calc.py": CALC, "tests/test_new.py": None})
     check, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST}, runner=slow)
     assert check["reached"] == "unknown" and "did not run to its end" in check["reached_why"]
+    write(repo, {"calc.py": CALC, "tests/test_new.py": None})
+
+    def ended(cmd, cwd, *args, **kwargs):
+        return workspace.run_check(cmd, cwd, *args, **kwargs) if cwd == repo else {"passed": False, "exit": 1, "stopped": True}
+    check, _ = looked(repo, {"calc.py": FIXED, **NEW_TEST}, runner=ended)
+    assert check["reached"] == "unknown" and "ccx stop" in check["reached_why"]
 
 
 def test_ccx_own_files_changed_there_count_against_the_check(repo):

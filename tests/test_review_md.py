@@ -56,7 +56,7 @@ def test_a_broken_rule_needs_no_repro():
 def test_long_rules_are_cut_and_say_so_and_headings_cannot_split_the_brief(tmp_path, monkeypatch):
     monkeypatch.setattr("ccx.check_baseline.show_file", lambda *a: RULES + "x" * review_task.RULES_MAX)
     said = review_task.project_rules(tmp_path, {"base": "abc", "head": "abc"})
-    assert len(said) < review_task.RULES_MAX + 900 and "only the first 4000 of" in said
+    assert len(said) < review_task.RULES_MAX + 1100 and "the first 4000 of its 4" in said and "open the file" not in said
     for focus in (None, {"issues": ["one"], "delta": "+fix"}):
         text = review.brief("r", "the task", "done", "+a", 9000, None, [], said, focus=focus)
         assert text.count("\n## Checks\n") == text.count("\n## Answer\n") == 1

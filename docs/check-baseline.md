@@ -160,10 +160,14 @@ the time of one or two more runs of the check.
 
 `check.reached_why` says in a sentence how that is known. It is `unknown`, for example, when:
 
-- nothing but tests or documents (`.md`, `.rst`, `.adoc`) was changed, or a file Git did not track was changed;
+- nothing but tests or documents (`.md`, `.rst`, `.adoc`) was changed, or a file that was there before, untracked by Git, was
+  changed or is tracked now;
 - the folder is no Git repository, or has symbolic links or submodules;
-- the command names the folder by its full path, or still runs code from it; or it passes without the change, is not
-  Python, and names some path outside the copy;
+- a build file or a list of dependencies was changed (`CMakeLists.txt`, `go.mod`, a lock file): the tests may need that as
+  much as the code does;
+- the command names the folder by its full path, or still runs code from it; or it passes without the change and reaches
+  outside the copy: `cd` to a full path, `docker`, `localhost`, or, when it is not Python, any full path;
+- it passes without the change, and the program the command names was changed as well (`python app.py --selftest`);
 - it passes without the change, and a changed file holds tests as well as code (Rust's `#[cfg(test)]`, doctests): both
   were taken out together;
 - it does not pass in a copy at all, because something ignored by Git (installed packages, a virtual environment) is
@@ -176,6 +180,8 @@ a field of its own: one is about who looked, the other about what ran.
 What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A new file is
 not there at all without the change, so a test that only imports it is enough for `yes`; `reached_why` then says how many
 files were new. Where ccx does not recognise a test as one (an unusual name or place), it is taken out with the change,
-and the answer can be wrong either way. A command that
+and the answer can be wrong either way. A check that asks
+a server or container which was running already sees the changed folder both times: `no` is then wrong, where ccx does not
+see it in the command. A command that
 fails now and then can give a wrong answer. The checks of single pieces in a merged batch are not looked at.
 Evidence so far: engineering checks with fake agent CLIs and real Git; **not run** with real models.

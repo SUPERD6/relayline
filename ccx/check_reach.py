@@ -36,6 +36,13 @@ _TESTS = re.compile(r"(^|/)(testdata|__snapshots__)/|\.tests?/|tests\.\w+$", re.
 # tests in the file they test: taking the file out takes them out too
 _INSIDE = re.compile(r"""#\[(\w+::)*test|cfg\(test\)|^\s*>>> |\bdef test_|\bunittest\b|@Test\b|import\.meta\.vitest|^test "|"""
                      r"\[(Fact|Theory|Test|TestMethod)\]", re.M)
+# what says which files are built and what is installed: the tests may need its change as much as the code does
+_BUILD = re.compile(r"(^|/)(CMakeLists\.txt|go\.(mod|sum|work)|Cargo\.toml|package-lock\.json|pnpm-lock\.yaml|pom\.xml|setup\.py|"
+                    r"requirements[^/]*\.txt|environment\.ya?ml|GNUmakefile|Makefile|meson\.build|BUILD(\.bazel)?|Gemfile|"
+                    r"composer\.json|mix\.exs|Package\.swift|[^/]+\.(lock|sln|slnx|csproj|fsproj|vbproj|cmake|gradle(\.kts)?))$", re.I)
+# a command that goes to another folder, or to something that runs already: it may use the folder itself, not the copy
+_AWAY = re.compile(r"""\b(docker|podman|ssh|wsl|kubectl|curl|wget)\b|\blocalhost\b|\b127\.0\.0\.1\b|"""
+                   r"""\b(cd|pushd)\s+(/d\s+)?["']?([~/$%]|[A-Za-z]:)""", re.I)
 # a path in the command that may lead back to the folder itself: /d/work/x, C:\x, ~/x, $HOME/x
 _ELSEWHERE = re.compile(r"""(^|[\s"'=(])(~|\$|%\w|/(?!dev/)[^/\s]+/|[A-Za-z]:[\\/])""")
 
@@ -58,13 +65,13 @@ def _tests_inside(file: Path) -> bool:
         return False
 
 
-def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, tree: str | None, left: list[str]) -> tuple[str, str]:
+def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple | None, left: list[str]) -> tuple[str, str]:
     if not snap:
         return "unknown", "no snapshot from before the run"
-    if not all(_a_test(n) for n in untracked_changed(snap)):
+    tree, names, untracked = found or (None, [], [])
+    if not all(_a_test(n) for n in untracked):
         return "unknown", "files Git did not track were changed, and their old text is not known"
-    names, _ = changes(Path(snap["repo"]), snap, failed := [], names_only=True)
-    if not tree or failed:
+    if not tree:
         return "unknown", "Git could not say what changed"
     base, start = diff_base(cwd, snap), pinned(cwd, tree)
     if start["status"] != "ready":
@@ -72,11 +79,17 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, tree: str |
     # a new file is the run's when it was not there before; one that was there is, whatever Git calls the change (a rename)
     changed = {n: had for n, had in differing(start, base).items()
                if (had or n in names) and not n.startswith(".ccx/")}
+    if any(not had and n not in untracked and n in (snap.get("untracked") or []) for n, had in changed.items()):
+        return "unknown", "Git tracks files now that were there before the run, untracked"
+    if any(_BUILD.search(n) and not is_test_settings(n) for n in changed):
+        return "unknown", "a build file or a list of dependencies was changed, and the tests may need that as much as the code"
     if any(not had and not (Path(start["repo"]) / n).is_relative_to(cwd.resolve()) for n, had in changed.items()):
         return "unknown", "there are new files outside the folder of the run, maybe not its own"
     named = names_of(check["cmd"], list(changed))
     for module in re.findall(r"\s-m\s+([\w.]+)", check["cmd"]):              # python -m tools.verify
-        named += [f"{module.replace('.', '/')}{end}" for end in (".py", "/__main__.py")]
+        path = "/" + module.replace(".", "/")
+        named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
+    kept = [n for n in named if changed[n] and not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
     if not code:
         return "unknown", "nothing but tests, or files the command names, was changed" if changed else "nothing was changed"
@@ -108,8 +121,10 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, tree: str |
             return "unknown", "in the copy it still ran code of the folder itself"
         if all(n.lower().endswith(DOCUMENTS) for n in code):
             return "unknown", "nothing but documents and tests was changed"
-        if not origins and _ELSEWHERE.search(check["cmd"]):
-            return "unknown", "the command names a path outside the copy, so it may have tested the folder itself"
+        if _AWAY.search(check["cmd"]) or not origins and _ELSEWHERE.search(check["cmd"]):
+            return "unknown", "the command reaches outside the copy, so it may have tested the folder itself"
+        if kept:
+            return "unknown", f"the command names {kept[0]}, which was changed too and was not taken out"
         if any(_tests_inside(Path(start["repo"]) / n) for n in code):
             return "unknown", "tests and code are in the same changed file, so both were taken out"
         return "no", f"it passes {put_back} too"
@@ -126,18 +141,20 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, tree: str |
 def before(checks: Checks, cwd: Path, snap: dict | None) -> Callable[[dict], None]:
     """To be called before the check runs: the folder is taken as it is now. The answer looks at the check once it passed."""
     try:
-        tree = full_tree(cwd) if snap else None
-    except (OSError, ValueError, subprocess.SubprocessError):
-        tree = None
-    return lambda check: look(check, checks, cwd, snap, tree)
+        failed: list[str] = []
+        found = (full_tree(cwd), changes(Path(snap["repo"]), snap, failed, names_only=True)[0], list(untracked_changed(snap))) if snap else None
+        found = None if failed else found
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        found = None
+    return lambda check: look(check, checks, cwd, snap, found)
 
 
-def look(check: dict, checks: Checks, cwd: Path, snap: dict | None, tree: str | None) -> None:
-    """Write `reached` and why into `check`. `tree`: the folder as the check found it, without what the check itself
-    wrote. Never fails a run."""
+def look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tuple[str | None, list[str], list[str]] | None) -> None:
+    """Write `reached` and why into `check`. `found`: the folder as the check found it, without what the check itself
+    wrote: (its tree, the names of the changed files, those of them that Git did not track before the run). Never fails a run."""
     began, left = time.monotonic(), []
     try:
-        reached, why = _look(check, checks, cwd, snap, tree, left)
+        reached, why = _look(check, checks, cwd, snap, found, left)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         reached, why = "unknown", f"could not be looked at: {' '.join(str(e).split())[:160]}"
     why += "".join(f"; a copy could not be removed: {path}" for path in left)

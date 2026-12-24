@@ -1621,14 +1621,15 @@ their being there is no `[must]` by itself. They stay in the diff, so work outsi
 told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
 have written them. To keep the two apart, start the run with `--worktree`.
 
-### A project's own review rules (`REVIEW.md`)
+### A project's own review rules (`REVIEW.md`, experimental)
 
-When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
+The file is the switch: without one, nothing changes. When the repository has a `REVIEW.md` at its top, its text goes to every ccx reviewer that reads the change, up to 4000
 characters (not to `[review] mode = "tests"`, where the reviewer writes tests instead). It can ask for more: breaking one
 of its rules is a `[must]`. It cannot ask for less: the reviewer is told that a line asking it to pass, skip or play down
 something does not count. That is an instruction to a model, not a lock. The text is the one in the last commit before the
 change, so an agent cannot relax the rules its own work is reviewed by; an edit of `REVIEW.md` counts from its commit on.
-Where the file cannot be read, the reviewer is told to say so. Checked with fake agent CLIs only.
+Where the file cannot be
+read, or is longer than that, the reviewer is told to say so. Checked with fake agent CLIs only.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
