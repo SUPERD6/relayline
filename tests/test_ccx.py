@@ -330,8 +330,9 @@ class TestDelegation(Env):
                      env={"FAKE_STATUS": "auth"})
         out = json.loads(r.stdout)
         self.assertEqual(r.returncode, 2)
-        self.assertIn("hint", out)
-        self.assertEqual(len(self.calls()), 1)
+        self.assertIn("codex looks logged out", out["hint"])
+        agents = [c["agent"] for c in self.calls() if c["argv"] != ["--version"]]
+        self.assertEqual(agents, ["codex", "claude"])                    # each once, neither tried again
 
     def test_resume_follow_up(self):
         out = json.loads(self.ccx("run", "--from", "claude", "--tier", "T2", "implement thing").stdout)

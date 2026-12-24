@@ -1475,7 +1475,7 @@ same-vendor, different-model fallback. Its `why` says `reviewer vendor claude: n
 (with the corresponding vendor). A role's model from the old vendor (e.g. `other:haiku:auto` falling back to Codex)
 is replaced by a model from the fallback vendor's tier table, with the actual model and tier explained in `why`.
 Explicit CLI/model choices remain explicit.
-Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`) and `why`, without
+Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`, `broken`) and `why`, without
 cache timestamps, file paths or probe metadata. Existing quota fields and decisions retain main's live
 projections and expiry checks; unchanged evidence does not imply identical quota values at different times.
 Readiness checks only file existence: `CODEX_HOME/auth.json`, `CLAUDE_CONFIG_DIR/.credentials.json`,
@@ -1848,10 +1848,21 @@ Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `
 Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
-A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
+A quota-classified stop records `quota_stop` evidence and goes on with another eligible vendor,
 unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
+
+- **Each vendor has one turn.** When the next one is out of quota too, stops midway or finds its model at capacity, the one after
+  it goes on, until one does the job or all have had their turn; nobody gets it twice, the review's fix round included. It stays
+  one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
+  `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
+  tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
+- **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
+  the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
+  out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job
+  where it is, and so does a stop where only its log has a word about logins: `hint` then says that ccx was not sure. An agent that runs out of time is not left: it may still be writing files; the job stops there and says so.
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
@@ -1864,8 +1875,8 @@ other agent with its own reason. The rules:
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
   difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
-  switch when a model is at capacity follows the same rules, but neither a resume nor a model named without a difficulty
-  moves to another vendor for that, as before (`why` in `capacity_recovery` says so).
+  switch when a model is at capacity follows the same rules, but neither a resume (a fix round is one) nor a model named without a difficulty
+  moves away from the first agent for that, as before (`why` in `capacity_recovery` says so); once the job has moved, it moves on for that too.
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
@@ -1875,9 +1886,10 @@ other agent with its own reason. The rules:
 - `defaults.crash_fallback` says between whom a job may move after a sudden stop, a resume included: as shipped Claude
   and Antigravity (`["claude", "antigravity"]`), `true` for every agent, `false` for none. A quota stop then asks those
   as well as Claude and Codex, whoever can take work now; with `false` only Claude and Codex
-  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves only when the
-  agent that writes it is named: after a sudden stop to another one named, after a quota stop to any of those a quota
-  stop asks.
+  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves after a
+  sudden stop only when the agent that writes it is named, after a quota stop to any of those a quota stop asks (with `false`
+  it does not move). Who reviewed the job comes last: a job that goes on matters more than a review in place. When it does go on,
+  its review counts no more (`review_void`), and the fix is reviewed by one that wrote nothing of it, or counts as not reviewed.
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
@@ -1904,6 +1916,41 @@ not delegations: they create no run directory or ledger row, and do not enter le
 `freshness` and `projected_at_reset`, keeping usage/reset fields; showing the UI never probes. The page
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
+
+### Self-check after an update (experimental)
+
+An update of Claude Code or Codex can drop an option ccx uses, print its answers in another form, or change what
+read-only means. `ccx doctor --self-check` finds that out before real work does: it runs each of the two twice (once
+allowed to write, once read-only), started by `ccx run` with your permission settings, but with a folder and a home of
+their own, a made-up key and a pretend service on this computer. No login is read and no quota is used; the service is
+also set as the proxy, and refuses whatever the tool tries to reach through it. About 2 to 3 seconds per tool on
+Linux, 7 to 15 on Windows. Looked at with the real Claude Code 2.1.358, Codex 0.164.0 and 0.180.0, none of them logged
+in, on Linux, on GitHub's Windows machines and, Codex only, on its macOS ones; not on a person's own Windows machine.
+
+- It happens by itself (`routing.self_check`, on as shipped; `ccx config set routing.self_check off`): at session start
+  and at `ccx run`, ccx looks at the program files (nobody waits) and, when one changed or was last looked at a day ago,
+  checks it in the background (a day later, the same version that passed is only asked for its version;
+  the whole check runs again when its version could not be read, now or last time, or its read-only limit could have been looked
+  at and was not). `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
+- A tool that clearly failed, twice in a row (a file written in read-only work counts at once), gets no new work: `--to auto`, a takeover and the choice of a reviewer go to
+  the others, and the receipt, `ccx agents --now` and the next session start say why. One you name (`--to codex`) still
+  runs, with a warning; only when its read-only limit did not hold is read-only work refused, named or not. When all
+  that could take the work failed, it is handed out as before. (With `routing.require_ready` off, only that refusal stays.)
+- That refusal does not depend on the switch: a check you ran by hand counts too. It holds for a resume, a takeover, a later
+  step of the same run, a question, a discussion and a named reviewer as well. When nothing starts, the error says it; when
+  a run went on without that tool, the receipt does, in `not_read_only` or, when nobody took over, `quota_no_switch`.
+- It ends by itself: another version of the program counts as not checked, and a failed one is looked at again each day or
+  with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason, a
+  full disk or another problem of this computer, or a pretend service the tool does not understand is "not checked" and
+  changes nothing: it does not clear what an earlier check of the same version
+  found, and only a check that saw the read-only limit hold clears that it did not.
+- An option the tool calls deprecated is noted in `ccx doctor`; the work goes on.
+- It looks at one way of starting each tool: the model of your highest tier, without MCP servers and sub-agents. What
+  changed only elsewhere (the lean start of Codex's lowest tier, say) it does not see.
+- Not checked: Gemini CLI, Antigravity and dsh (no pretend service), Claude Code on macOS (it may look into the keychain),
+  and on Windows Codex's read-only limit (setting up its sandbox may ask for an administrator). It cannot see whether the
+  real service, your login or your quota works.
+- What it found is kept in `<hub>/ccx/cli-check.json`.
 
 ### Which AI can take work now (`ccx agents --now`)
 
@@ -1949,7 +1996,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 - Whoever takes over gets its own model by the rules under a quota stop, above: never a weaker one than you named; by the
   job's difficulty; or from its tier or the nearest stronger one that has a model for that agent (one filled tier is
   enough, but such a tool comes after those with a model in every tier).
-- What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
+- What it was sent is kept as `prompt-takeover.md` (`prompt-takeover-2.md` after a second move) beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
   models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
   model of the other one), and when one could not be read it is `unknown`. An Antigravity older than

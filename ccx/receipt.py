@@ -203,6 +203,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["fix_round_not_started"] = record["fix_round_not_started"]
     if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
         out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
+    if record.get("offline") and record.get("kind") != "env":       # stopped by a limit meanwhile: its own hint stands
+        out["offline"] = f"{record['offline']}: go on once the network is back"
     if record.get("not_saved"):
         out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
@@ -233,6 +235,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
         out["takeover"] = record["takeover"]
+    from .takeover_run import went_through
+    if through := went_through(record):     # more than one move: everyone that had the job, in order
+        out["went_through"] = through
+    if record.get("review_void"):
+        out["review_void"] = record["review_void"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
     if record.get("quota_no_switch"):
@@ -241,7 +248,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):
         out["capacity_recovery"] = record["capacity_recovery"]
-    for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
+    # #1059: which step wanted what, and why not; who got none of it because this work is read-only
+    for key in ("model_allowlist", "model_allowlist_earlier", "not_read_only"):
         if record.get(key):
             out[key] = record[key]
     chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
@@ -440,8 +448,14 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
         if record.get(key):
             out[key] = record[key]
+    from .takeover_run import hands, how_to_log_in, logins
+    if needs := logins(record):              # also when another agent went on and did the job
+        out["needs_login"] = needs
     if record.get("auth_problem"):
-        out["hint"] = f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
+        sure = [x["end"] for x in hands(record)[-1:]] == ["login"]
+        out["hint"] = "; ".join(needs + ([] if sure else [
+            f"{record['to']} may be logged out (what it printed has a word about logins; ccx was not sure and asked nobody "
+            f"else): if so, {how_to_log_in(record['to'])}"]))
     if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step
         m = record["max_usd"]
         out["max_usd"] = {**m, "note": "budget cap reached"}
@@ -620,7 +634,9 @@ def _next(record: dict) -> str:
     """The recap's next command: the login after an auth failure (the hint says so; `ccx show` did not help), the fix
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
-        return f"run `{record.get('to')} login` (see hint)"
+        from .takeover_run import hands, how_to_log_in
+        sure = [x["end"] for x in hands(record)[-1:]] == ["login"]
+        return f"{'' if sure else 'if it is logged out: '}{how_to_log_in(record['to'])} (see hint)"
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":

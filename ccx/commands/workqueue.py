@@ -15,7 +15,7 @@ from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost,
 from ..assessment import assess, late_problems, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
-from ..delegate import NotInstalled, Request, not_installed, run
+from ..delegate import NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
 from ..plan import DayUsedUp
@@ -143,6 +143,11 @@ def cmd_q(a) -> int:
             from ..grant_dispatch import prepare
             if why := _none_here(a, p, root):
                 return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
+                                      os.environ.get(BG))
+            try:
+                require_space(load_config(p), p, root)
+            except diskroom.DiskFull as e:
+                return _refused_batch(a, root, {"delegated": False, "refused": "disk_full", "why": str(e)},
                                       os.environ.get(BG))
             try:
                 a.admission = prepare(p, a) if a.grant is not None else None
@@ -682,9 +687,10 @@ def _retry_hint(fields: dict, cfg: dict) -> dict:
     return {}
 
 
-def _not_here(it: dict, why: str) -> dict:
-    """The answer for a piece whose AI has no program on this machine: it stays as it was, the other pieces run."""
-    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": "not_installed"}
+def _not_here(it: dict, why: str, refused: str = NotInstalled.refused) -> dict:
+    """The answer for a piece whose AI has no program on this machine, or cannot be kept to reading: it stays as it was,
+    the other pieces run."""
+    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": refused}
 
 
 def _no_day_money(it: dict, why: str) -> dict:
@@ -945,7 +951,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             except OUT_OF_REACH as e2:
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
-                return {**_not_here(it, why), **left}
+                return {**_not_here(it, why, e.refused), **left}
             if isinstance(e, DayUsedUp):
                 return {**_no_day_money(it, why), **left}
             if got is not None:
@@ -1032,6 +1038,8 @@ def _pressure(rec: dict | None) -> str | None:
     for x in (rec or {}).get("attempts") or []:
         if x.get("kind") in PRESSURE_KINDS:
             return x["kind"]
+    if (rec or {}).get("offline"):             # whatever ended it (Codex waits for the network until its time limit)
+        return "env"
     return (rec or {}).get("kind") if (rec or {}).get("kind") in PRESSURE_KINDS else None
 
 
@@ -1068,6 +1076,10 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
     if (rec or {}).get("git_held"):
         return {"stopped": "backpressure", "kind": kind, "run": rid, "ask": said_held(rec["git_held"])}
+    if (rec or {}).get("offline"):
+        return {"stopped": "backpressure", "kind": kind, "run": rid,
+                "ask": f"this computer has no network (see `ccx show {rid}`): nothing new was started; once it is back run "
+                       "`ccx q run`"}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "

@@ -98,6 +98,7 @@ from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
 from .quotaview import quota_view
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
+from .takeover_run import hands
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
 from .uiactions import ACT_TTL_S, SAY_MAX
 from .viewdata import (
@@ -1523,7 +1524,9 @@ def _run_notices(rec: dict) -> dict:
                 moves.append(move)
     reason = rec.get("substitution_reason") or rec.get("dispatch_reason")
     source, target = fallback.get("from") or requested, fallback.get("to") or actual
-    if source and target and source != target:
+    if len(had := hands(rec)) > 2:         # it moved more than once: every move, in order
+        moves += [{"from": a["agent"], "to": b["agent"], "reason": a["end"] or "unknown"} for a, b in zip(had, had[1:])]
+    elif source and target and source != target:
         reason = "quota" if fallback or any(a.get("kind") == "quota" for a in attempts) else reason or "unknown"
         for move in moves:
             if str(move["from"]).split(":")[0] == source and str(move["to"]).split(":")[0] == target:

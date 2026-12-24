@@ -16,12 +16,14 @@ ccx config set defaults.capacity_fallback false
 ```
 
 Recovery skips already attempted agent/model pairs, including other effort levels for the same model,
-and uses the remaining configured ladder first. If none remain, the existing cross-vendor fallback
-selector may supply one alternative. There are at most two capacity switches per run. Each switch
-starts a fresh session with the original brief. Existing budget checks still apply.
+and uses the remaining configured ladder first, at most two switches of one agent's own. Then another vendor
+goes on, by the same rules as after a quota stop: each vendor has one turn, whatever stopped the one before
+(docs/features.md). Each switch starts a fresh session: a model of the same agent gets the original brief, another
+vendor in a write job also what was done so far. The caps count the whole job over every switch.
 `--no-escalate` removes the remaining ladder; `--no-fallback` disables the additional cross-vendor
 fallback as before. Set both to stop after the first capacity error.
-An explicit resume/follow-up stops on capacity instead of silently discarding its conversation.
+An explicit resume/follow-up, and a review's fix round, stop on capacity instead of silently discarding their
+conversation, as long as their first agent is at work; once the job has left it, it goes on.
 An automatically continued new task may recover, but the fresh session receives a complete task prompt.
 
 Receipts add `capacity_recovery` entries with source/target rungs, `reason=model_at_capacity`, and
