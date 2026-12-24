@@ -322,7 +322,7 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
         if n > IN_VAIN:
             until = named
         else:
-            until = max(now + WAIT_S * 2 ** (n - 1), named or 0) if dated else now + WAIT_S * 2 ** (n - 1)
+            until = max(now + WAIT_S * 2 ** (n - 1), named if named and dated and stop.get("kind") == "quota" else 0)
         why = "limit" if stop.get("kind") == "quota" else "held up"
         return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why, "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)

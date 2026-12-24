@@ -443,6 +443,17 @@ class TestTheNextStart(NodEnv):
                     at = self.starts(lambda now: first if now == self.start else later, dated=False)
                     self.assertEqual(at, [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, hours])
 
+    def test_a_start_that_was_refused_does_not_wait_for_a_limit(self):
+        first = {"kind": "quota", "resets_at": self.start + 72 * 3600}
+        self.assertEqual(self.starts(lambda now: first if now == self.start else {}, dated=True)[:3], [72.0, 72.3, 73.0])
+        self.now = self.start
+        self.q("nod")
+        cfg = load_config(paths())
+        for stop, dated, wait in ((first, False, 1), ({}, True, 2)):
+            before = nod.begins(paths(), self.work, cfg, False)
+            got = nod.ends(paths(), self.work, cfg, before, {"stopped": "refused", **stop}, dated=dated)
+            self.assertAlmostEqual(got["at"] - self.now, wait * nod.WAIT_S, delta=5)
+
     def test_an_end_that_is_named_anew_each_time_does_not_go_on_for_ever(self):
         for seconds in (5, 6 * 3600):
             with self.subTest(seconds=seconds):
