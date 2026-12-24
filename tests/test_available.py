@@ -486,6 +486,28 @@ def test_a_login_error_stops_counting_when_nobody_can_ask_the_tool_again(monkeyp
     assert row("claude")["login"]["state"] == "unknown" and row("claude")["usable"] == "unknown"
 
 
+def test_a_refusal_is_settled_for_good_by_a_later_yes(monkeypatch):
+    installed(monkeypatch, ("antigravity",))                               # no login file that would show it
+    ran("antigravity", False, kind="auth", age_min=180)
+    r = row("antigravity")
+    assert (r["login"]["state"], r["login"]["source"]) == ("unknown", "last_run") and "log_in" in r and r["log_in"] in r["why"]
+    agents.cache_login(paths(), "antigravity", True)
+    assert row("antigravity")["login"]["state"] == "yes"
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 7200)               # that answer is too old by now
+    for _ in range(2):
+        r = row("antigravity")
+        assert r["login"] == {"state": "unknown", "source": None, "at": None} and "log_in" not in r
+    monkeypatch.setattr(time, "time", lambda: real() - 7200)               # the clock was ahead when it said yes
+    assert row("antigravity")["login"]["source"] == "last_run"
+
+
+def test_what_to_do_about_a_key_names_the_key(monkeypatch):
+    installed(monkeypatch, ("dsh",))
+    ran("dsh", False, kind="auth", age_min=1)
+    assert row("dsh")["login"]["state"] == "no" and row("dsh")["why"].endswith("check DEEPSEEK_API_KEY")
+
+
 def test_a_login_error_beats_an_older_answer_and_has_the_tool_asked_again(monkeypatch, asks):
     installed(monkeypatch, ("codex",))
     seen, answers = asks

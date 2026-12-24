@@ -14,6 +14,8 @@ every fact with its source and the time it was read. What could not be found out
   set_model on a row without one, also with `by_name`: how to choose it. {"file": where to, "tiers": those without
           one (None for a provider, whose models are in its own table), "some": other tiers have one, "limited":
           security.allowed_models limits it, "example": one from its own list, or None}
+  log_in  its login is known to be refused or missing, or was refused in its last run (`login`: unknown, last_run): what
+          the person does about it
   models_stopped  those of `models` that are at a limit of their own, while the others still run (#1665)
   used_up True: `usable` is "no" because of the quota, whatever else is missing
   old     on a row of `quota`: read longer ago than quota.auto_refresh_min
@@ -324,6 +326,10 @@ def _last_runs(p) -> dict[str, dict]:
         for other in {str(x).split(":")[0] for x in r["rungs"]} & set(agents.NAMES) - {agent}:
             got = out.setdefault(other, _no_runs())
             got["failed"] = max(got["failed"], at)
+        for other, then in r["login_refused"].items() if isinstance(r.get("login_refused"), dict) else ():
+            if ledger.is_finite_num(then) and 0 < then <= now:
+                got = out.setdefault(other, _no_runs())
+                got["auth"] = max(got["auth"], then)
     for agent in sessions.readable():      # used without ccx: by the person, or as the lead
         try:
             said = sessions.last_answer(agent, now - LAST_RUN_DAYS * 86400)
@@ -347,12 +353,12 @@ def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
     # a login file is evidence from when it was written; the tool's answer from when it was asked. A key in the
     # environment has no time of its own: only a refusal says more than its being there
     since = {"official_cli": at, "login_file": state.get("login_file_at") or 0}.get(source, 0)
-    if ran["auth"] > max(since, ran["ok"]):
+    if ran["auth"] > max(since, ran["ok"], state.get("said_yes_at") or 0):
         logged, source, at = (False if now - ran["auth"] <= max_age * 60 else None), "last_run", ran["auth"]
     elif (logged is not True or source != "official_cli") and ran["ok"] > since and now - ran["ok"] < LAST_RUN_DAYS * 86400:
         logged, source, at = True, "last_run", ran["ok"]
     if logged is None:
-        return {"state": "unknown", "source": None, "at": None}
+        return {"state": "unknown", **({"source": source, "at": round(at)} if source == "last_run" else {"source": None, "at": None})}
     return {"state": "yes" if logged else "no", "source": source, "at": round(at)}
 
 
@@ -488,6 +494,9 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if saved:
         row["installed"].update(version=saved["version"], at=round(saved["at"]))
     row["login"] = _login(state, ran, now, _max_age(cfg))
+    if row["login"]["state"] == "no" or row["login"]["state"] == "unknown" and row["login"]["source"]:
+        keys = [f"[providers.{agent}]"] if pv is not None else ad.login_env if ad else ()
+        row["log_in"] = words("avail_why_key", keys=" / ".join(keys)) if keys else words("avail_why_login", cmd=ad.login_hint() if ad else cli)
     if state.get("broken"):
         return end("no", "avail_why_broken_" + state["broken"], agent=cli)
     models = row["models"]["list"] = _models(cfg, agent)
@@ -520,7 +529,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["why"] = _quota_line({**w, "group": name[0], "window": name[1], "old": name in old}, words)[:WHY_MAX]
         return row
     if row["login"]["state"] == "no":
-        return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
+        row.update(usable="no", why=row["log_in"][:WHY_MAX])
+        return row
 
     def set_model() -> dict:
         tiers = None if pv is not None else [t for t, spec in (cfg.get("tiers") or {}).items() if spec.get("delegate")
@@ -575,7 +585,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if ran["unsure"] > since and now - ran["unsure"] < hold:               # neither used up nor what an older reading says
         return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
-        return end("unknown", "avail_why_login_unknown")
+        return end("unknown", "avail_why_refused", do=row["log_in"]) if "log_in" in row else end("unknown", "avail_why_login_unknown")
     if offered and models and not set(models) & {*offered["models"], *ran["models"]}:
         return end("unknown", "avail_why_not_offered")
     if pv is not None or (ad and ad.pay_per_token):

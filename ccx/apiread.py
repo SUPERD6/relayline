@@ -16,12 +16,13 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, holds, ledger, projects, queue, review_tests, viewdata, waiting
+from . import agents, available, holds, jobcost, ledger, livecap, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
 from .metering import cost_unknown
+from .runroot import capped_piece, in_folder
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -37,6 +38,11 @@ MINUTES = {name: n for n, name in available.WINDOWS.items()}
 def signed_in(login: dict) -> str:
     """A login file or a key that is there may be long expired: only the tool's own answer or a job that worked says yes."""
     return "unknown" if login["state"] == "yes" and login["source"] not in ("official_cli", "last_run") else login["state"]
+
+
+def unsaid(row: dict) -> dict:
+    """Without the sentence in a change of hands."""
+    return {k: {n: x for n, x in v.items() if n != "why"} if k in ("moved", "handed_to") and isinstance(v, dict) else v for k, v in row.items()}
 
 
 class Refused(Exception):
@@ -249,7 +255,7 @@ class Reads:
         self.unread, began = set(), time.monotonic()
         good, bad = self._facts(lang)
         ais = self._try("agents", lambda: self._agents(good, lang), [])
-        needs = self._try("needs", lambda: self._needs(good, ais, lang), [])
+        needs = self._try("needs", lambda: self._needs(good, lang), [])
         # a stop until they have looked comes before a question of the same job: nothing goes on before that
         of = {n["job"]: (n["id"], bool(n["options"] or n.get("in_words"))) for n in sorted(needs, key=lambda n: n["kind"] == "look") if n.get("job")}
         rows = {}
@@ -263,7 +269,7 @@ class Reads:
                       "spend": self._try("spend", lambda: self._spend(good), {"day": datetime.now().strftime("%Y-%m-%d"), "spent": {"unpriced": 1}}),
                       "projects": self._try("projects", lambda: self._projects(good, rows), [])}
         said = ("why", "fix", "ask", "title", "yourself")              # sentences in the caller's language are no news
-        parts = {part: (None, [part in self.unread, value if part == "spend" else [{k: v for k, v in x.items() if k not in said} for x in value]])
+        parts = {part: (None, [part in self.unread, value if part == "spend" else [unsaid({k: v for k, v in x.items() if k not in said}) for x in value]])
                  for part, value in everything.items() if part in PARTS}
         everything["upto"], everything["news"] = "0.0", None           # when nothing can be kept: `changes` then says "all of it again"
         try:
@@ -281,7 +287,7 @@ class Reads:
     def _neutral(f: Facts | None, row: dict) -> dict:
         """The row without its sentences, which two callers may read in two languages; with what they are made from."""
         rest = {k: v for k, v in row.items() if k not in ("proof_why", "step")}
-        return rest | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
+        return unsaid(rest) | ({"at": f.rec.get("current"), "doing": f.doing()} if f and f.running else {})
 
     def _projects(self, good, rows) -> list[dict]:
         last, open_, roots = {}, {}, {}
@@ -326,7 +332,7 @@ class Reads:
                 for who, part in ((f.reviewer(), "reviews"),) if f.job.reviewer else ((f.by(), "does"),):
                     if who:
                         doing.setdefault(who["agent"], []).append({"job": f.job.id, "title": f.title(), "part": part})
-            if move := f.moved():
+            for move in f.moves():
                 moves[move["from"]["agent"]] = {"job": f.job.id, **move}
         now = time.time()
         out = []
@@ -351,7 +357,7 @@ class Reads:
             if not r.get("type") and not when(r.get("ts")):        # it may be of today
                 self.unread.add("spend")
                 unpriced += 1
-            if r.get("type") or (when(r.get("ts")) or 0) < day.timestamp():
+            if r.get("type") or ledger.day_of(r) < day.timestamp():
                 continue
             by, n = r.get("ae_by_agent"), r.get("ae_unknown") or 0
             if not isinstance(by, dict) or type(n) is not int or n < 0:         # a damaged line: something was spent
@@ -380,7 +386,7 @@ class Reads:
         return {"day": day.strftime("%Y-%m-%d"), "spent": kept({"usd": round(usd or 0, 4) if usd is not None or not unpriced else None,
                                                                 "unpriced": unpriced or None})}
 
-    def _needs(self, good, ais, lang) -> list[dict]:
+    def _needs(self, good, lang) -> list[dict]:
         """What waits for the person, oldest first. Its id is made from what it is about, so it stays the same."""
         out = []
 
@@ -393,24 +399,26 @@ class Reads:
             out.append(kept({"id": nid, "kind": kind,
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
                              "options": [], "in_words": True if to and now and not more.get("options") else None, **more}))
-        for a in ais:
-            if a["installed"] and a["signed_in"] == "no":
-                need("sign_in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, yourself=a["why"])
+        for r in (self.shared.agents or {}).get("rows", {}).get(lang, []):
+            at = when(r["login"]["at"]) if r["login"]["source"] == "last_run" else None
+            if "log_in" in r and (r["login"]["state"] == "no" or recent({"ts": at}, NEED_DAYS)):
+                need("sign_in", r["agent"], "sign_in", words={"who": r["agent"]}, since=at, yourself=clean(r["log_in"]))
         for f in good.values():
             rec, rid = f.rec, f.rec["run_id"]
             if f.running or f.verdict or f.undone or not recent(rec, NEED_DAYS):
                 continue
             of = {"project": f.job.project, "job": f.job.id, "since": f.ended_at() or when(rec.get("ts"))}
             cap = rec.get("max_usd") or rec.get("kind") in ("over_budget", "max_usd")
+            day = isinstance(cap, dict) and cap.get("day")
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
             elif asked := f._asks():
                 goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
-                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=f"Type `ccx resume {rid}` and your answer after it, in quotes.")
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=self._to_type(f, lang, "answer"))
             elif cap:
-                need("cap", rid, "cap", **of, yourself=f"ccx resume {rid} --max-usd N")
+                need("cap", rid, "day" if day else "cap", **of, yourself=self._to_type(f, lang, "cap"))
             elif rec.get("kind") == "quota":
-                need("out_of_quota", rid, "quota", **of, yourself=f"ccx resume {rid}")
+                need("out_of_quota", rid, "quota", **of, yourself=self._to_type(f, lang, "go_on"))
         of_run = {rid: f.job.id for f in good.values() for rid in f.job.ids}
         for root, q in self.queues.items():
             for it in q["items"].values():
@@ -418,7 +426,7 @@ class Reads:
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
                          options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
-                         yourself=f'ccx q decide {held["id"]} --answer "..."')
+                         yourself=say("api_do_answer", self.p, lang=lang, cmd=f'ccx q{in_folder(root)} decide {held["id"]} --answer "..."'))
         # what is no run and no piece: `ccx now` and the workbench list the same
         asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
         for x in asks:
@@ -430,6 +438,28 @@ class Reads:
         if lost:
             self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
+
+    def _to_type(self, f: Facts, lang, what: str) -> str:
+        """What the person types to go on with a job that stopped, as the "needs you" list of `ccx ui` has it, and what to fill in."""
+        if f.no_folder:
+            return say("api_no_folder", self.p, lang=lang)
+        rec, cmd, n = f.rec, f"ccx resume {f.rec['run_id']}", "N"
+        if what == "answer":
+            return say("api_do_answer", self.p, lang=lang, cmd=f'{cmd} "..."')
+        if what == "go_on":
+            return say("api_do_go_on", self.p, lang=lang, cmd=cmd)
+        cap = rec["max_usd"] if isinstance(rec.get("max_usd"), dict) else {}
+        flag = "--budget" if rec.get("kind") == "over_budget" else livecap.flag(cap)
+        there = ""
+        if cap and flag != "--max-tokens" and (piece := capped_piece(rec)):            # `ccx q run` takes no cap in tokens
+            cmd, there = piece, "" if " --cwd " in piece else say("api_do_there", self.p, lang=lang)
+        if day := cap.get("day"):
+            name = isinstance(day, dict) and day.get("setting")
+            return clean(say("api_do_day", self.p, lang=lang, cmd=cmd, setting=name or "daily_usd") + there)
+        with contextlib.suppress(TypeError, ValueError, AttributeError, OverflowError):              # a damaged record
+            more = jobcost.raised(rec)
+            n = more[more.index(flag) + 1]
+        return clean(say("api_do_" + flag[2:].replace("-", "_"), self.p, lang=lang, cmd=f"{cmd} {flag} {n}", n=n) + there)
 
     def _to_do(self, x: dict, lang) -> str:
         """All that the person does about a row of `waiting.asks`, in the words of the page, with the line to type."""

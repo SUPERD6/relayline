@@ -240,6 +240,80 @@ class TestReads(AdapterEnv):
                                         "to": {"agent": "claude", "model": "sonnet", "effort": "medium"}, "named": True})
         self.assertEqual((row["by"]["agent"], row["spent"]), ("claude", {"usd": 0.1, "unpriced": 1}))
         self.assertIn("handed_over", [s["what"] for s in self.ask("job", {"id": rid})["steps"]])
+        for end, why in (("quota", "out of quota"), ("capacity", "its model was at capacity"), ("error", "stopped midway")):
+            rid = self.record(attempts=[{"agent": "codex", "kind": end}, {"agent": "claude"}])             # who took over says it no more
+            self.assertEqual(self.row(rid)["moved"], {"from": {"agent": "codex"}, "to": {"agent": "claude"}, "why": why})
+        look = self.ask("look")
+        rows = {j["id"]: j for j in self.ask("look", lang="zh")["jobs"]}
+        self.assertEqual(rows[rid]["moved"]["why"], "中途停了")
+        self.assertEqual(self.ask("changes", {"since": look["upto"]})["jobs"], [])                         # the same in two languages
+
+    def test_everyone_who_had_a_job_is_said_to_have_handed_it_on(self):
+        rid = self.record(attempts=[{"agent": "codex", "kind": "quota"}, {"agent": "claude", "kind": "error"}, {"agent": "antigravity", "started_at": 1798000000}])
+        self.record(resumed_from=rid, review_round=1, hands_before=[{"agent": "codex", "end": "quota"}, {"agent": "claude", "end": "error"}],
+                    attempts=[{"agent": "antigravity"}])
+        self.assertEqual(self.row(rid)["moved"], {"from": {"agent": "claude"}, "to": {"agent": "antigravity"}, "at": 1798000000, "why": "stopped midway"})
+        rows = available.survey(self.p, {}, ask=False, refresh=False, probe=False)["agents"]
+        with mock.patch.object(available, "survey", return_value={"agents": [{**r, "usable": "no"} for r in rows]}):
+            to = {a["agent"]: a.get("handed_to", {}).get("to", {}).get("agent") for a in self.ask("look", api=Api(self.p))["agents"]}
+            self.assertEqual((to["codex"], to["claude"], to["antigravity"]), ("claude", "antigravity", None))
+            upto = self.ask("look", api=Api(self.p))["upto"]
+            self.assertEqual(self.ask("look", api=Api(self.p), lang="zh")["upto"], upto)                   # another language is no news
+
+    def test_a_login_refused_on_the_way_waits_for_the_person(self):
+        """Another AI went on and did the job: the login is still to be put right."""
+        def asks(lang="en"):
+            return [n for n in self.ask("look", api=Api(self.p), lang=lang)["needs"] if n["kind"] == "sign_in"]
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual(asks(), [])
+            rid = self.go("look", to="claude", mode="read", FAKE_STATUS_CLAUDE="auth")
+            self.assertEqual([a["agent"] for a in self.rec(rid)["attempts"]][-1], "codex")
+            need, = asks()
+            self.assertIn("claude", need["ask"])
+            self.assertIn("log in with its own tool: `claude`", need["yourself"])
+            with mock.patch.object(time, "time", return_value=time.time() + 3 * 3600):                     # nobody was there meanwhile
+                later, = asks("zh")
+                self.assertEqual((later["id"], later["yourself"][:3]), (need["id"], "没登录"))
+                self.assertEqual(later["since"], need["since"])
+                self.assertLess(abs(later["since"] - self.rec(rid)["ts"]), 60)
+            self.go("again", to="claude", mode="read")                                                     # it works again
+            self.assertEqual(asks(), [])
+
+    def test_what_to_type_at_a_cap(self):
+        def said(lang="en", **more):
+            rid = self.record(**{"ok": False, "kind": "max_usd", **more})
+            need, = [n for n in self.ask("look", lang=lang)["needs"] if n.get("job") == rid]
+            return need["ask"], need["yourself"].replace(rid, "RID")
+        usd = {"cap": 1, "spent": 1.2, "stopped_before": "attempt"}
+        spent = {"attempts": [{"agent": "codex", "ae_usd": 1.2}], "max_usd_cap": 1}
+        self.assertEqual(said(max_usd=usd, **spent)[1], "To raise it, type in a terminal: `ccx resume RID --max-usd 2.2`. 2.2 at the end is the most "
+                         "the whole job may cost in USD, what is spent included; put what you want.")
+        self.assertIn("`ccx resume RID --max-usd N`。最后的 N 是", said("zh", max_usd=usd)[1])
+        tokens = {"cap": 1000, "spent": 1200, "unit": "tokens", "stopped_before": "attempt"}
+        self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens)[1])
+        self.assertIn("`ccx resume RID --budget N`", said(kind="over_budget")[1])
+        day = {**usd, "day": {"with": ["codex"], "daily_usd": 2, "setting": "run.paid_daily_usd"}}
+        ask, do = said(max_usd=day)
+        self.assertIn("its part of today's money", ask)
+        self.assertEqual(do, "To go on, type in a terminal: `ccx resume RID`. That takes a new part of what is left today; when nothing is, wait until "
+                         "tomorrow or raise the setting run.paid_daily_usd.")
+        piece = {"label": "q:k1", "parent_run": "q-1"}
+        self.assertIn(f"`ccx q --cwd {self.work} run --retry k1 --max-usd 2.2`", said(max_usd=usd, **spent, **piece)[1])
+        self.assertIn(f"`ccx q --cwd {self.work} run --retry k1`", said(max_usd=day, attempts=[{"agent": "codex"}], **piece)[1])
+        self.assertIn("`ccx resume RID --max-tokens N`", said(max_usd=tokens, **piece)[1])                 # `ccx q run` has no such cap
+
+    def test_a_job_whose_folder_is_gone_does_not_go_on(self):
+        rid = self.record(cwd=str(self.work / "gone"), result={"status": "blocked", "summary": "x", "open_questions": ["Which?"]})
+        self.assertNotIn("go_on", self.row(rid)["can"])
+        need, = self.ask("look")["needs"]
+        self.assertEqual(need["yourself"], "the folder it worked in is gone")
+
+    def test_money_counts_for_the_day_it_was_spent(self):
+        now = ledger.midnight()
+        self.p.ledger.parent.mkdir(parents=True, exist_ok=True)
+        self.p.ledger.write_text("".join(json.dumps({"run_id": f"r{n}", "ts": ts, "day_ts": day, "ae_by_agent": {"codex": usd}}) + "\n" for n, (ts, day, usd) in
+                                         enumerate([(now - 600, now + 1, 3), (now + 1, now - 5, 5)])), encoding="utf-8")
+        self.assertEqual(self.ask("look")["spend"]["spent"], {"usd": 3})
 
     def test_a_review_under_way(self):
         rid = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())
