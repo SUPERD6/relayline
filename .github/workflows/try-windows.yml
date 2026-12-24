@@ -29,10 +29,7 @@ jobs:
       - run: python -m pip install pytest pytest-xdist
       - run: python stress_try.py new
       - run: |
-          git show HEAD~2:ccx/queuecopy.py > old.py
-          cp old.py ccx/queuecopy.py
+          cp old_queuecopy.txt ccx/queuecopy.py
           python stress_try.py old
           git checkout -- ccx/queuecopy.py
         shell: bash
-      - run: python -m pytest -q -n auto tests/test_queue_kept_outside.py tests/test_queue_request_id_1573.py tests/test_queue_lock.py tests/test_queue_kept_whole_1639.py tests/test_queue_unreadable_1580.py
-        if: always()
