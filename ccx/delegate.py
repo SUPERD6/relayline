@@ -423,6 +423,15 @@ class _Walking:
             record["kind"] = "check_broken"
 
 
+def _keep_brief(req: Request, run_dir: Path, begins: bool, brief: str) -> None:
+    if begins:
+        # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
+        # (#1215: and `ccx resume`; a restart keeps what its new session was sent, so a restart of it finds the task)
+        (run_dir / "brief.md").write_text(brief, encoding="utf-8")
+    elif not req.side_message:             # for an agent of another vendor that has to go on with the task (_since_then)
+        (run_dir / "follow-up.md").write_text(req.brief, encoding="utf-8")
+
+
 def _seen_tree(cwd: Path, timeout: float | None = None) -> str | None:
     """#1054: full_tree, or None where it can't be read (git gone, the worktree deleted): never fails a run."""
     try:
@@ -1523,12 +1532,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if fresh_prompt is not None:
         fresh_prompt = walking.asked(user_words.attach(fresh_prompt, words))
     (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
-    if not prev or restart or cont or next_leg:
-        # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
-        # (#1215: and `ccx resume`; a restart keeps what its new session was sent, so a restart of it finds the task)
-        (run_dir / "brief.md").write_text(req.brief if next_leg else restart_brief or req.brief, encoding="utf-8")
-    elif not req.side_message:             # for an agent of another vendor that has to go on with the task (_since_then)
-        (run_dir / "follow-up.md").write_text(req.brief, encoding="utf-8")
+    _keep_brief(req, run_dir, not prev or restart or cont or next_leg, req.brief if next_leg else restart_brief or req.brief)
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
     late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens)
