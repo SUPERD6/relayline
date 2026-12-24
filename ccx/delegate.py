@@ -46,9 +46,9 @@ from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, read_guard_state,
                                   repo_settings_state, setting_sources_check)
-from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
+from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total, mcp_asked_for  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
-from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, MCP_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, with_project_notes,
@@ -1548,6 +1548,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     kids = dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
     record["codex_children"] = kids
     prompt, i, fell_back, swaps, policy_retried = first_prompt, 0, False, 0, False
+    mcp_back = False                  # the sub-agent named an MCP server it went without: on with them, once a run
     dispatch_phase = "first"
     oc, early_check, bg_review = None, None, None
     if cheap_dispatch:
@@ -1783,7 +1784,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # config lacks and Codex does not start
             same_home = not extra.get("CODEX_HOME") and (
                 bool(os.environ.get("CODEX_HOME")) or not (switches["clean"] or os.environ.get("CCX_AGENT_HOME")))
-            if same_home and not (req.mcp if req.mcp is not None
+            if same_home and not mcp_back and not (req.mcp if req.mcp is not None
                                   else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
                 kw["mcp"] = False              # [codex_subagent] mcp = false and no --mcp: the user's MCP servers off
         if cli == "claude" and clean_claude:
@@ -2240,6 +2241,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
+        wanted = [] if mcp_back or status == "done" else mcp_asked_for(record.get("mcp_off"), oc.result)
+        if wanted and not stop_file.exists():
+            # it said in open_questions that it needs a server this attempt went without (mcp_off_note asks it to):
+            # once a run, the same rung goes on with the person's MCP servers, in its session when it has one
+            mcp_back = True
+            record["mcp_retry"] = {"servers": wanted, "off": list(record["mcp_off"]), "from": spec["rung"],
+                                 "attempt": len(record["attempts"])}
+            _write_record(run_dir, record)
+            prompt = MCP_RETRY.format(run_id=run_id, servers=", ".join(wanted)) if session else first_prompt
+            continue                          # same rung
         if oc.kind == "capacity":
             remaining, envs, unfit = [], None, {}
             if not prev or cont:

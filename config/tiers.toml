@@ -389,7 +389,7 @@ read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着�
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
 
 [codex_subagent]
-mcp = false              # experimental（只用假模型核对过）。false = 你 ~/.codex/config.toml 里的 MCP 服务器这次不启动（每个加 -c mcp_servers.<名>.enabled=false），提示里写明关了哪些、真需要就在 open_questions 里说；需要 MCP 时设 true 或 ccx run --mcp（接着用旧会话的运行沿用那个会话的 --mcp，含不加 --new 的新任务；Claude 也一样；子进程读的 Codex 家目录和 ccx 不同时不关）。名字不是纯字母、数字、_、- 的服务器照旧开着。仓库自己 .codex/ 里的服务器照旧按你信没信任那个文件夹。lean 档位、CCX_CODEX_ISOLATE=1 和参数里带 --ignore-user-config 的本来就不读你的 config.toml，不受影响（codex-cli 0.177.3 加假模型实测，2026-12-24）
+mcp = false              # experimental（只用假模型核对过）。false = 你 ~/.codex/config.toml 里的 MCP 服务器这次不启动（每个加 -c mcp_servers.<名>.enabled=false），提示里写明关了哪些、真需要就在 open_questions 里说（没做完又点了其中一个名字时，ccx 开着它们在同一会话里接着做一次，回执写 mcp_retry）；需要 MCP 时设 true 或 ccx run --mcp（接着用旧会话的运行沿用那个会话的 --mcp，含不加 --new 的新任务；Claude 也一样；子进程读的 Codex 家目录和 ccx 不同时不关）。名字不是纯字母、数字、_、- 的服务器照旧开着。仓库自己 .codex/ 里的服务器照旧按你信没信任那个文件夹。lean 档位、CCX_CODEX_ISOLATE=1 和参数里带 --ignore-user-config 的本来就不读你的 config.toml，不受影响（codex-cli 0.177.3 加假模型实测，2026-12-24）
 read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
 
 [subagent]

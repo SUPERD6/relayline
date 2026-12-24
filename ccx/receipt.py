@@ -410,7 +410,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
         out["base"] = record["base_note"]
     for key in ("fresh_session", "branch_note", "session_not_held",     # #1215, #1217, #1216: what this resume found
-                "mcp_off"):                                             # the person's MCP servers this run went without
+                "mcp_off", "mcp_retry"):                                # the person's MCP servers this run went without, and
+        #                                                                 the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):

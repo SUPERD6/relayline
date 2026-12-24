@@ -308,6 +308,10 @@ POLICY_RETRY = """[ccx retry {run_id}] The sandbox policy rejected a command bef
 Do the same task with a different command or tool (e.g. a short python one-liner to read files), and return the JSON result."""
 
 
+MCP_RETRY = """[ccx retry {run_id}] You said you need {servers}. This turn starts with the MCP servers of the machine's Codex settings on.
+Do the same task with them, and return the JSON result."""
+
+
 # the tool's own sandbox refused a command (codex-cli 0.164 on Windows rejects some PowerShell reads in read-only mode)
 POLICY_MARKERS = ("blocked by policy",)
 

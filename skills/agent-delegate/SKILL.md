@@ -189,7 +189,8 @@ ccx run ... --mode read          # analysis only (without --mode, ccx infers rea
 ccx run ... --mcp               # the work itself needs an MCP tool (look up papers, reverse engineer a program,
                                  # drive a browser or the desktop); without it neither sub-agent gets your own MCP
                                  # servers, and a Codex one says in open_questions which it lacked (a Claude one
-                                 # is not told to): then run again with --mcp
+                                 # is not told to): the run then goes on once with them on
+                                 # (mcp_retry in the receipt); else run again with --mcp
 ccx run ... --check "CMD"        # acceptance command: the sub-agent runs it, ccx runs it again (failure = failure)
                                  # it should fail before the change (section 2, failing check first)
 ccx run ... --risk visible       # user-facing / critical work: another vendor's cheap model reviews the diff
