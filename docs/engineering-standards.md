@@ -120,7 +120,11 @@ These supplement [CONTRIBUTING](../CONTRIBUTING.md), rather than replacing its w
   features (extras), which no earlier layer imports. The table is `scripts/layers.toml` (one line per module, a new module
   adds its own); `tests/test_layers.py` fails on a new wrong-way import, and on modules
   that import each other in a circle, also inside a function. The ones listed there under `known` are old; that list
-  only gets shorter: remove the import and its line together.
+  only gets shorter: remove the import and its line together. The same test holds five amounts that may only go down
+  (`AT_MOST`): the lines of `delegate.run`, inner names (`_x`) taken from another module, JSON files a shell names itself,
+  places outside `ccx/queue.py` that write the queue file or take its path by its inner name,
+  and settings.
+  `python scripts/layers.py --amounts` prints them.
 - Update `ccx/settings.py`, `config/tiers.toml` and the documentation together when changing configuration keys.
 - Classify environment errors separately from task failures. Environment errors do not trigger a tier upgrade
   and do not count as the task being wrong. Keep them in the all-row record and cost accounting.
