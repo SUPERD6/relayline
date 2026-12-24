@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report, snapshots
+from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report, snapshots, whochanged
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -225,6 +225,10 @@ def cmd_show(a) -> int:
     if len(ids) > 1:
         raise ValueError("several run ids need --any (it returns every finished one)")
     run_id = ids[0]
+    if a.wait is None and whochanged.is_file(p, run_id):
+        snapshots.sweep(p)
+        _out(whochanged.history(p, run_id))
+        return 0
     if a.wait is not None:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)
@@ -550,8 +554,10 @@ def register(sub) -> None:
                     "declared (its `paths` in the plan); no verdict is recorded for a piece")
     ud.set_defaults(fn=cmd_undo)
     sh = sub.add_parser("show", help="show a run (compact by default); --wait blocks until it is finished; "
-                                     "several ids with --any: every one that has finished")
-    sh.add_argument("run_id", nargs="+", metavar="RUN_ID", help="one run id; several need --any")
+                                     "several ids with --any: every one that has finished; a file instead of an id: "
+                                     "which jobs changed it")
+    sh.add_argument("run_id", nargs="+", metavar="RUN_ID", help="one run id; several need --any. Or a file (`ccx show "
+                    "src/app.py`): the jobs that changed it, newest first, 'maybe' where somebody else can have done it")
     sh.add_argument("--full", action="store_true")
     sh.add_argument("--wait", nargs="?", type=float, const=540.0, default=None, metavar="SECONDS",
                     help="block until the run (and a review fix round it started) is finished, then print the "

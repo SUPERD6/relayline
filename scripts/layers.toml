@@ -164,6 +164,7 @@ work = [
     "fixrounds",
     "folderhold",
     "whereabouts",
+    "whochanged",
     "shelltext",
     "git_pending",
     "grantcheck",

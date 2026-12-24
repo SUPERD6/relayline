@@ -1,0 +1,329 @@
+"""Which jobs changed one file (`ccx show FILE`), told from the copies each run was compared with: the file as the run
+found it against the file as it left it. Never from what an agent says, unless nothing else is left, and then as a maybe.
+
+A run is a maybe when somebody else can have written the same change: it worked in the project folder itself, commits came
+in while it was at work, or its copies are gone. What cannot be told at all is named (`not_checked`), never left out in
+silence. Not per line, and a file's name only: a renamed file has two. Reads only, one git call for all runs of a project."""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from . import keptgit, ledger, notin
+from .gitpaths import _group, _known, canonical, worktree_repo
+from .notkept import copies
+from .printed import one_line
+from .runners import git_exe, real_objects
+
+RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+JOBS_MAX = 20
+IDS_MAX = 10
+GONE, THERE = "gone", "there"        # no such file; there is one, and its text was not kept
+MAYBE = "maybe (可能)"
+SHARED = "it worked in the project folder itself, where somebody else can have changed the file meanwhile"
+COMMITS = "commits that touch the file came in while it was at work, and they need not be its own"
+LOG = "what came into its branch while it was at work is not known"
+LATE = "it was cut off, and the files were looked at only later"
+WORD = "only the agent says so: the copies of the files from then are gone"
+
+
+def _git(top: Path, *args: str, data: bytes = b"") -> tuple[int, bytes]:
+    r = subprocess.run([git_exe(top), "-c", "core.quotepath=off", *args], cwd=top, env=real_objects(), input=data,
+                       capture_output=True)
+    return r.returncode, r.stdout
+
+
+def _place(file: Path) -> tuple[Path, str, bool]:
+    """(the top of the project, the file's name in it, is it in git). The file and its folder need not be there any more."""
+    folder = file.parent
+    while not folder.is_dir():
+        folder = folder.parent
+    full = canonical(folder) / file.relative_to(folder)          # the file itself may be a link: not followed
+    rc, out = _git(canonical(folder), "rev-parse", "--show-toplevel")
+    if rc != 0:
+        if any((x / ".git").exists() for x in (canonical(folder), *canonical(folder).parents)):
+            raise ValueError(f"git cannot read the project {file} is in: try `git status` there (git 读不了这个项目)")
+        return canonical(folder), str(full), False
+    top = canonical(out.decode("utf-8", "surrogateescape").rstrip("\r\n"))
+    return top, full.relative_to(top).as_posix(), True
+
+
+def _spelled(top: Path, rel: str) -> str:
+    """The name as git has it: on a disk that takes `A.py` for `a.py` the person may type either."""
+    if _git(top, "config", "--type=bool", "core.ignorecase")[1].strip() != b"true":
+        return rel
+    names = _git(top, "ls-files", "-z", "--full-name", "--cached", "--others", "--", f":(top,icase,literal){rel}")[1].split(b"\0")
+    names = {x.decode("utf-8", "surrogateescape") for x in names if x}
+    return rel if rel in names or len(names) != 1 else names.pop()
+
+
+def _home(repo: object) -> str:
+    """One name for a project and all its worktrees."""
+    top = Path(str(repo))
+    return os.path.normcase(worktree_repo(top) or _group(canonical(top)))
+
+
+class _Asked:
+    """What git has of `rel` in the trees that are asked for: all in one call."""
+
+    def __init__(self, rel: str):
+        self.rel, self.trees, self.got = rel, set(), {}
+
+    def want(self, *trees: object) -> None:
+        self.trees |= {t for t in trees if isinstance(t, str) and t and set(t) <= set("0123456789abcdef")}
+
+    def ask(self, top: Path) -> None:
+        todo = sorted(self.trees - self.got.keys())
+        if not todo:
+            return
+        lines = "".join(f"{t}^{{tree}}\n{t}:{self.rel}\n" for t in todo).encode("utf-8", "surrogateescape")
+        rc, out = _git(top, "cat-file", "--batch-check=%(objectname)", data=lines)
+        said = [x if len(x) >= 40 and b" " not in x else None for x in out.split(b"\n")]
+        for i, t in enumerate(todo if rc == 0 and len(said) > 2 * len(todo) else ()):
+            self.got[t] = (said[2 * i + 1] or GONE.encode()).decode() if said[2 * i] else None
+
+    def __call__(self, tree: object) -> str | None:
+        """The id of its text, GONE, or None when git does not have the tree any more."""
+        return self.got.get(tree) if isinstance(tree, str) else None
+
+
+def _dict(x: object) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+def _left_out(copy: dict, rel: str) -> bool:
+    return bool(copy.get("not_saved_more")) or any(rel == _dict(x).get("path") for x in copy.get("not_saved") or [])
+
+
+def _state(tree: str | None, listed: object, blob: object, big: object, rel: str) -> str | None:
+    """The file by a tree of the files git tracked and the list of those it did not."""
+    if rel in _known(big):
+        return THERE
+    if tree is None or tree != GONE:
+        return tree
+    return GONE if rel not in _known(listed) else blob if isinstance(blob, str) else THERE
+
+
+class _Run:
+    """One write run in the project, and what its folder in the hub says of the files."""
+
+    def __init__(self, folder: Path, rec: dict, snap: dict):
+        self.id, self.folder, self.rec, self.snap = folder.name, folder, rec, snap
+        first, last = copies(folder)
+        self.first, self.last, self.after = first or {}, last or {}, _dict(snap.get("after"))
+
+    def trees(self) -> list:
+        return [self.first.get("tree"), self.last.get("tree"), self.first.get("commit"), self.snap.get("base"),
+                self.snap.get("head"), self.after.get("tree"), self.after.get("head")]
+
+    def end(self, asked: _Asked, rel: str) -> str | None:
+        if self.last.get("tree"):
+            return asked(self.last["tree"]) if not _left_out(self.last, rel) else THERE
+        if not self.after:
+            return None
+        return _state(asked(self.after.get("tree")), self.after.get("untracked"), _dict(self.snap.get("end_blobs")).get(rel),
+                      self.after.get("big"), rel)
+
+    def start(self, asked: _Asked, rel: str, before: _Run | None) -> str | None:
+        if self.first.get("tree") and not _left_out(self.first, rel):
+            return asked(self.first["tree"])
+        if self.snap.get("chain_from"):             # its undo.json counts from the first run of the chain
+            return before.end(asked, rel) if before else None
+        base = self.snap.get("base")
+        return _state(asked(base), self.snap.get("untracked"), None, (), rel) if base else None
+
+    def changed(self, asked: _Asked, rel: str, before: _Run | None) -> bool | None:
+        """Did the file end as another one than it began? None when that cannot be told."""
+        was, now = self.start(asked, rel, before), self.end(asked, rel)
+        if None in (was, now):
+            return None
+        if THERE not in (was, now):
+            return was != now
+        if GONE in (was, now):
+            return True
+        marks = [_dict(self.snap.get(k)).get(rel) for k in ("untracked_marks", "end_marks")]
+        if None in marks or marks[0] != marks[1] and not all(isinstance(x, str) for x in marks):
+            return None                             # only size and write time: another time need not be another text
+        return marks[0] != marks[1]
+
+    def doubts(self, asked: _Asked, rel: str) -> list[str]:
+        """Why the change need not be this run's."""
+        alone = self.first["in_copy"] if "in_copy" in self.first else worktree_repo(self.snap.get("repo")) is not None
+        out = [] if alone else [SHARED]
+        if self.last.get("when") == "late":
+            out.append(LATE)
+        if self.last.get("merged_unknown"):
+            out.append(LOG)
+        elif self.last.get("tree"):
+            if rel in _known(self.last.get("merged_files")) or self.last.get("merged_files_more"):
+                out.append(COMMITS)
+        elif (was := self.snap.get("head")) != (now := self.after.get("head")):
+            ids = asked(was) if was else GONE, asked(now) if now else GONE
+            if None in ids:
+                out.append(LOG)
+            elif ids[0] != ids[1]:
+                out.append(COMMITS)
+        return out
+
+    def named(self, top: Path, rel: str) -> bool:
+        """Does the agent say that it changed the file?"""
+        said = _dict(self.rec.get("result")).get("files_changed")
+        at = Path(str(self.snap.get("repo") or self.rec.get("cwd") or top))
+        cwd = Path(str(self.rec.get("cwd") or at))
+        ours = os.path.normcase(os.path.abspath(at / rel))
+        return isinstance(said, list) and any(ours in (os.path.normcase(os.path.abspath(x / str(name))) for x in (cwd, at))
+                                              for name in said)
+
+
+def _runs(p, home: str) -> tuple[list[_Run], list[str], list[str]]:
+    """(the write runs in this project that ended, the ids of those still at work, of those whose record cannot be read)."""
+    found, going, unread, homes = [], [], [], {}
+
+    def ours(folder: object) -> bool:
+        if (name := str(folder)) not in homes:       # many runs, few folders
+            homes[name] = _home(name)
+        return homes[name] == home
+    try:
+        folders = [d for d in p.runs.iterdir() if (d / "run.json").is_file()]
+    except OSError:
+        return [], [], []
+    for d in folders:
+        snap = notin.snapshot(d)
+        if snap.get("repo") and not ours(snap["repo"]):
+            continue
+        rec = ledger.look_record(d / "run.json", 0)[0]
+        if rec is None:
+            unread += [d.name] if snap else []
+        elif rec.get("mode") == "write" and (snap.get("repo") or rec.get("cwd") and ours(rec["cwd"])):
+            if rec.get("state") == "running":
+                going.append(d.name)
+            else:
+                found.append(_Run(d, rec, snap))
+    return found, going, unread
+
+
+def _task(run: _Run) -> str:
+    """The first line of what it was asked."""
+    from .transcript import COMMAND_SECRETS, redact
+    try:
+        with open(run.folder / "brief.md", encoding="utf-8", errors="replace") as f:
+            text = next((x for x in f.read(4000).splitlines() if x.strip()), "")
+    except OSError:
+        text = ""
+    return one_line(redact(text, *COMMAND_SECRETS), 120)
+
+
+def _whereabouts(p, runs: list[_Run], recs: dict) -> str | None:
+    """What became of the change, by the newest run that says so."""
+    for r in runs:
+        if by := notin.taken_back(p.runs, r.rec, [i for i, x in recs.items() if x.get("task_id") == r.rec.get("task_id")]):
+            return f"taken back (`ccx undo {by}`) (撤回了)"
+        said = notin.last_try(r.folder)
+        if said.get("result") == "merged":
+            return f"was put into {one_line(said.get('into'), 80)} (收下了)"
+        if (r.folder / "merge.json").is_file():
+            return "was put into the project (收下了)"
+        if notin.project_of(r.rec):
+            return ("in a copy of its own, not put into the project by ccx (还在它自己的副本里)" if Path(r.rec["cwd"]).is_dir()
+                    else "it worked in a copy that is gone now, and ccx did not put it into the project (副本已经不在了)")
+    return None
+
+
+def _job(p, runs: list[tuple[_Run, list[str]]], recs: dict) -> dict:
+    """One line of the answer: the runs of one job that changed the file, newest first, each with its doubts."""
+    ours = [r for r, _ in runs]
+    sure = any(not why for _, why in runs)
+    whys = [] if sure else list(dict.fromkeys(x for _, why in runs for x in why))
+    now = _whereabouts(p, ours, recs)
+    return {"task": _task(ours[-1]), "runs": [r.id for r in ours][:IDS_MAX],
+            "by": list(dict.fromkeys(" ".join(str(x) for x in (r.rec.get("agent"), r.rec.get("model")) if x) for r in ours)),
+            "when": time.strftime("%Y-%m-%d %H:%M", time.localtime(_ts(ours[0]))),
+            "changed": "yes" if sure else MAYBE, **({"why_maybe": whys} if whys else {}), **({"now": now} if now else {})}
+
+
+def _ts(run: _Run) -> float:
+    ts = run.rec.get("ts")
+    return ts if isinstance(ts, (int, float)) else 0
+
+
+def is_file(p, word: str) -> bool:
+    """Is what `ccx show` was given a file, not the id of a run?"""
+    return not RUN_ID.fullmatch(word) or not (p.runs / word).is_dir() and os.path.lexists(word)
+
+
+def history(p, file: str) -> dict:
+    """What `ccx show FILE` answers."""
+    path = Path(os.path.abspath(os.path.expanduser(file)))
+    if path.is_dir():
+        raise ValueError(f"{file} is a folder: name one file (这是文件夹，请写一个文件)")
+    if "\n" in file or "\r" in file:
+        raise ValueError("a file with a line break in its name cannot be looked up (名字里有换行的文件查不了)")
+    top, rel, in_git = _place(path)
+    if not in_git:
+        top, rel = _kept_place(p, Path(rel)) or (top, os.path.relpath(rel, top).replace(os.sep, "/"))
+    else:
+        rel = _spelled(top, rel)
+    runs, going, unread = _runs(p, _home(top))
+    by_id = {r.id: r for r in runs}
+    asked = _Asked(rel)
+    for r in runs:
+        if not r.snap.get("store"):
+            asked.want(*r.trees())
+    if in_git:
+        asked.ask(top)
+    found, unknown = [], list(unread)
+    for r in runs:
+        its = asked
+        if r.snap.get("store"):                     # a folder without git: each run has its own copy in the hub
+            its = _Asked(rel)
+            its.want(*r.trees())
+            with keptgit.kept(r.snap, index=False):
+                its.ask(p.runs)
+        did = r.changed(its, rel, by_id.get(str(r.rec.get("resumed_from"))))
+        if did:
+            found.append((r, r.doubts(its, rel)))
+        elif did is None:
+            if r.named(top, rel):
+                found.append((r, [WORD]))
+            else:
+                unknown.append(r.id)
+    if not found and not os.path.lexists(path):
+        raise FileNotFoundError(f"no ccx run {file!r}, and no file of that name now or in what ccx knows of its runs here "
+                                "(没有这个运行编号，也没有这个文件)")
+    return _answer(p, top, rel, in_git, found, unknown, going, {i: r.rec for i, r in by_id.items()})
+
+
+def _kept_place(p, full: Path) -> tuple[Path, str] | None:
+    """The innermost folder without git that a run worked in and this file is under."""
+    tops = {snap["repo"] for d in p.runs.glob("*/undo.json") if (snap := notin.snapshot(d.parent)).get("store") and snap.get("repo")}
+    inside = [x for x in map(canonical, tops) if full.is_relative_to(x) and full != x]
+    top = max(inside, key=lambda x: len(x.parts), default=None)
+    return (top, full.relative_to(top).as_posix()) if top else None
+
+
+def _answer(p, top: Path, rel: str, in_git: bool, found: list, unknown: list[str], going: list[str], recs: dict) -> dict:
+    jobs: dict[str, list] = {}
+    for r, why in sorted(found, key=lambda x: (_ts(x[0]), x[0].id), reverse=True):
+        jobs.setdefault(str(r.rec.get("task_id") or r.id), []).append((r, why))
+    out = {"file": rel, "project": str(top), "jobs": [_job(p, runs, recs) for runs in list(jobs.values())[:JOBS_MAX]]}
+    if len(jobs) > JOBS_MAX:
+        out["more_jobs"] = len(jobs) - JOBS_MAX
+    if unknown:
+        unknown.sort(reverse=True)
+        out["not_checked"] = {"runs": unknown[:IDS_MAX], **({"more": len(unknown) - IDS_MAX} if len(unknown) > IDS_MAX else {}),
+                              "why": "how the file was before or after them is not known any more (看不出这几次动没动它)"}
+    if going:
+        out["still_running"] = sorted(going)[:IDS_MAX]
+    notes = []
+    if in_git and _git(top, "check-ignore", "-q", "--", f"./{rel}")[0] == 0:
+        notes.append("git ignores this file, so ccx does not see a change to it (git 不管这个文件，改没改 ccx 看不到)")
+    if in_git and _git(top, "rev-parse", "--show-superproject-working-tree")[1].strip():
+        notes.append("it is in a submodule: runs that worked from the project around it are not looked at (子模块外面派的活没看)")
+    if not jobs:
+        notes.append("no job that ccx ran here is known to have changed it (没查到哪件活改过它)")
+    notes.append("only jobs run through ccx; for changes made by hand or in an app's own conversation see "
+                 f"`git log --follow -- {rel}` (只看经 ccx 派的活)" if in_git else "only jobs run through ccx (只看经 ccx 派的活)")
+    return {**out, "note": "; ".join(notes)}

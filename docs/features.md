@@ -2376,6 +2376,23 @@ and leaves alone what you changed after the run. Experimental, checked with fake
 - ccx never deletes these copies. The receipt says so once when those of a folder pass 500 MB.
 - Runs that only read, and folders in a git project, are as before.
 
+### Which jobs changed this file
+
+`ccx show src/app.py` (a file instead of a run id) lists the jobs that changed the file, newest first: what each was asked,
+who did it, when, in which runs, and what became of it (put into a branch, still in its own copy, taken back). ccx compares
+the file as each run found it with the file as it left it; it does not go by the agent's own list. Experimental, checked
+with fake CLIs on Linux only.
+
+- `changed` is `yes` only when nobody else can have made the change. It is `maybe (可能)`, with `why_maybe`, for a run that worked
+  in the project folder itself (you or another program can have been at the file meanwhile), when commits that touch the file
+  came into its branch while it was at work, and when only the agent's word is left. With `snapshots.end` on ccx also knows
+  which of those commits the run made itself; with it off such a run is a maybe.
+- Runs of which it cannot be told any more (cut off, or from before ccx kept copies and cleaned up by git) are named under
+  `not_checked`, those still at work under `still_running`.
+- Only jobs that ran through ccx. Your own edits and an app's own conversations are in `git log --follow -- src/app.py`.
+- Whole files, not lines. A renamed file has two names: ask for the old one too. A change of its mode alone does not count.
+- Works for a file that is gone, from a subfolder or a worktree, and in a folder without git where `snapshots.no_git` kept copies.
+
 ## Role table: assign once, delegate in one sentence
 
 [中文](features.zh.md#角色表一次指定一句话派活). Roles are opt-in; the shipped `[roles]` is empty. No role flag
