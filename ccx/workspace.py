@@ -1361,7 +1361,10 @@ def files_id(cwd: Path) -> str | None:
     """HEAD and what committing everything here would put into it, as one text: two that are the same, and nothing that
     `ccx q accept` would take in changed in between. None when git cannot tell (in a minute)."""
     rc, head = _git(cwd, "rev-parse", "HEAD")
-    tree = full_tree(cwd, timeout=60, include_ccx=True) if rc == 0 else None
+    try:
+        tree = full_tree(cwd, timeout=60, include_ccx=True) if rc == 0 else None
+    except OSError:                              # a full disk: no reason to stop a run
+        tree = None
     return f"{head} {tree}" if tree else None
 
 
