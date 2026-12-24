@@ -538,6 +538,10 @@ max_lines = 80          # L2 自动合并的上限：改动行数（加 + 删，
 max_files = 5           # 和文件数
 protected = ["main", "master", "trunk", "release/*"]
 
+[backup]
+# 换了 ccx 版本，第一条命令先把 ccx 自己的数据打一包再干活（ccx/backup.py，docs/backup.md）。没打成照常干活，ccx doctor 写原因；包从不自动删。
+before_upgrade = true
+
 [hooks]
 # 开局 hook（ccx mem delta）和每轮 hook（ccx turn）最多跑这么多秒；超时保留完整提示、退出码 0，
 # 在 hub 的 ccx/hook-timeouts.jsonl 记一行（命令、用时、在哪一步），ccx doctor 显示最近次数。0 = 不限。

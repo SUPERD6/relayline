@@ -247,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
+        from . import backup
+        from .config import paths
+        if said := backup.before_upgrade(paths()):
+            print(f"ccx: {said}", file=sys.stderr, flush=True)
         _say_left_outside(a)
         return a.fn(a)
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:

@@ -82,6 +82,13 @@ def _migrate_hub(p) -> list[str]:
     vf, cur, done = p.state / "version.json", hub_format(p), []
     if type(cur) is not int or cur > HUB_FORMAT:        # not an older ccx's: putting the number back would hide it
         return done
+    if cur < HUB_FORMAT and (vf.exists() or p.ledger.exists()):
+        from .. import backup
+        try:
+            backup.make(p, "format", since=cur, to=HUB_FORMAT)
+        except Exception as e:  # noqa: BLE001 — whatever it was: no way back, no way on
+            raise RuntimeError(f"the data stays in format {cur}: ccx could not back it up first ({e}). Run this again "
+                               "when that is put right") from e
     if cur < 2:
         # format 2 (v0.2): ccx-owned settings.toml + learned skill state live under <hub>/ccx/
         p.state.mkdir(parents=True, exist_ok=True)
@@ -371,8 +378,10 @@ def register(sub) -> None:
     stp.add_argument("--hub", help="hub folder (default: the one already set, or ~/.ccx-hub)")
     stp.add_argument("--advanced", action="store_true", help="ask every step-by-step question (hub location, each "
                      "change, notes from your sessions, selftest) instead of the one recommended-settings question")
-    stp.set_defaults(fn=lambda a: __import__("ccx.setup", fromlist=["run"]).run(yes=a.yes, hub=a.hub,
-                                                                                   advanced=a.advanced))
+    stp.add_argument("--restore", metavar="PACK", help="put ccx's data back from a backup (docs/backup.md), on this "
+                     "computer or a new one; what is there now is kept aside")
+    stp.set_defaults(fn=lambda a: getattr(__import__("ccx.setup", fromlist=["run"]), "restore" if a.restore else "run")(
+        **({"pack": a.restore} if a.restore else {}), yes=a.yes, hub=a.hub, advanced=a.advanced))
     dr = sub.add_parser("doctor", help="check installs, logins and wiring")
     dr.add_argument("--codex-rule", action="store_true",
                     help="print a Codex rule (for ~/.codex/rules/ccx.rules) that lets a sandboxed Codex lead run this "

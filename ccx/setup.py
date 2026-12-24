@@ -445,6 +445,49 @@ def _finish(w: Wizard, agents: list[str], logged_out: list[str]) -> None:
     w.say("Inspect it with ccx show <run_id>, then record your verdict: ccx verify <run_id> --ok 1 (correct) or --ok 0 (wrong)")
 
 
+def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool = False) -> int:
+    """`ccx setup --restore PACK` (docs/backup.md): show what would be put back, and do it on a yes."""
+    import os
+    from . import backup
+    from .config import load_config
+    if hub or advanced:
+        raise ValueError("--restore goes with --yes only: it puts the data into the hub this computer already uses")
+    if int(os.environ.get("CCX_DEPTH", "0") or 0) > 0:
+        raise ValueError("a sub-agent does not replace ccx's data: ask a person to run this")
+    p, path = paths(), Path(pack).expanduser().resolve()
+    w = Wizard(yes, sys.stdin.isatty())
+    made = backup.look(path)
+    names = [r["name"] for r in made["files"]]
+    there = sum((p.hub / n).exists() for n in names)
+    w.say(f"{path.name}: ccx's data of {made['made_at']}, {len(names)} files, from ccx {made['about'].get('ccx')}")
+    w.say(f"  into {p.hub}: {there} files there are replaced (kept aside, and in a backup of their own)")
+    w.say("  Only from a backup of your own: it also sets which programs and web addresses ccx uses, and brings your skills")
+    if not w.ask("Put it back?"):
+        w.say("  Nothing was changed.")
+        return 0
+    got = backup.restore(p, path)
+    w.say(f"  done: {got['restored']} files" + (f"; {got['ledger_rows_kept']} later rows of the ledger kept" if got["ledger_rows_kept"] else ""))
+    if got["aside"]:
+        w.say(f"  what was there: {got['aside']}")
+    if got["notes_changed"]:
+        w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
+    todo = [f"{x['name']} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
+    todo += [f"{r} is in your settings (projects.roots) and not on this computer" for r in
+             ((load_config(p).get("projects") or {}).get("roots") or []) if not Path(r).expanduser().exists()]
+    todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
+    todo += ["what you had allowed (grants, a project's level) is not in a backup: say it again where it is asked for",
+             "ccx sync (shows what it would connect to your tools), then ccx sync --apply"]
+    w.say("  Left for you:")
+    for i, t in enumerate(todo, 1):
+        w.say(f"    {i}. {t}")
+    return 0
+
+
+_NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": "too big; copy it yourself",
+           "link": "it is a link; make it again (`ccx init` and `ccx sync --apply` make ccx's own)",
+           "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
+
+
 def _replaces(where: Path) -> str | None:
     """What `where` replaces in ~/.ccx/config.toml: the other hub it names, "a config.toml that does not parse", or
     None (nothing, or the same hub). `ccx init --hub` stops on either without --force."""

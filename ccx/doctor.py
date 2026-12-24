@@ -577,6 +577,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     if vf.exists():
         hv = hub_format(p)
         add("hub format", "ok" if hv == HUB_FORMAT else "WARN", str(hv) if hv == HUB_FORMAT else hub_format_note(hv))
+    from . import backup
+    if lay is not None and (row := backup.status(p)):
+        add("backup of ccx's data", *row)
     if lay is None:
         pass                               # the snapshot's path is in the layout: its FAIL row says why
     elif p.memory_index.exists():
