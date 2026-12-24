@@ -212,9 +212,8 @@ def _move(p, rec: dict, top: Path, state: dict, into: bool) -> None:
     moves = [(n, *((was, d / WAS / str(i)), (now, d / NOW / str(i)))[0 if into else 1],
               *((was, d / WAS / str(i)), (now, d / NOW / str(i)))[1 if into else 0]) for i, (n, was, now) in enumerate(state["items"])]
     before = (d / TAKEN).exists()
-    left = state.get("left") or []                         # the person's since then
-    if "to" in state:                                      # cut off before: what the person saved since is theirs, and the rest is finished
-        left = [n for n, was, _, to, _ in moves if n in left or (_print(top / n) or None) not in (was, to)]
+    maybe = [n for n, *_ in moves] if "to" in state else state.get("left") or []      # it was cut off before: any of them may be the
+    left = [n for n, was, _, to, _ in moves if n in maybe and (_print(top / n) or None) not in (was, to)]      # person's by now, and stays
     moves = [m for m in moves if m[0] not in left]
     atomic_json(d / TAKEN, {**state, "to": into}, ascii=True)
     try:

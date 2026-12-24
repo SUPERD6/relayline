@@ -272,7 +272,11 @@ class Does:
         out = self._done(f.job.id, caller, a, key, **words)
         if ok and f.proof == "not_reviewed":
             out["done"]["say"] += self._say("taken_unreviewed", a)
-        if key == "taken_in" and (left := filemoves.taken(self.p, f.work).get("left")):
+        return self._stayed(out, f, a) if key == "taken_in" else out
+
+    def _stayed(self, out: dict, f: Facts, a: dict) -> dict:
+        """With the names of the files that were not moved because the person had saved them."""
+        if left := filemoves.taken(self.p, f.work).get("left"):
             out["done"]["say"] += self._say("left_yours", a, files=line(", ".join(left), 400))
         return out
 
@@ -280,8 +284,9 @@ class Does:
         """begun: what an earlier try of the same request that did not come to its end was about."""
         ok = a["ok"]
         f, row = self.reads._one(a["job"], caller, a.get("lang"))
-        # what that try did itself is no news: its files are there, or its word is. Another word given since is
-        its_own = begun and f.rec["run_id"] == begun["run"] and (f.copy.get("to") or f.landed and not f.cut_off and not begun["landed"] or f.verdict)
+        # what that try did itself is no news: its files are there, or its word is. Another word given since is, and so is an undo
+        # that was cut off
+        its_own = begun and f.rec["run_id"] == begun["run"] and f.copy.get("to") is not False and (f.copy.get("to") or f.landed and not f.cut_off and not begun["landed"] or f.verdict)
         if row["rev"] != a["seen"] and not (its_own and (f.taken == begun["taken"] or (f.verdict or {}).get("ok") is ok)):
             raise Refused("changed", self._say("moved_on", a), self._say("look_again", a))
         self._over(f, a)
@@ -489,7 +494,7 @@ class Does:
             with self._moving(a):
                 n = filemoves.move_taken(self.p, f.work, True) if f.copy else filemoves.bring_back(self.p, f.work["run_id"])
             self._note(a, caller, job=f.job.id)
-        return self._done(f.job.id, caller, a, "brought_back", n=n)
+        return self._stayed(self._done(f.job.id, caller, a, "brought_back", n=n), f, a)
 
     # ---- answer ----
 

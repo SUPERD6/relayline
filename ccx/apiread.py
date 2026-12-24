@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -20,6 +21,7 @@ from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadabl
 from .decisions import describe
 from .lang import say
 from .leadview import waits_for_the_person
+from .metering import cost_unknown
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
@@ -340,8 +342,8 @@ class Reads:
                 unpriced += 1
             if r.get("type") or (when(r.get("ts")) or 0) < day.timestamp():
                 continue
-            by, n = r.get("ae_by_agent") or {}, r.get("ae_unknown") or 0
-            if not isinstance(by, dict) or type(n) is not int:         # a damaged line: something was spent
+            by, n = r.get("ae_by_agent"), r.get("ae_unknown") or 0
+            if not isinstance(by, dict) or type(n) is not int or n < 0:         # a damaged line: something was spent
                 self.unread.add("spend")
                 by, n = {}, 1
             for x in by.values():
@@ -353,11 +355,17 @@ class Reads:
             unpriced += n
         for f in good.values():
             for rec in f.job.runs:
-                if rec.get("state") == "running" and (when(rec.get("ts")) or 0) >= day.timestamp():
+                if rec.get("state") == "running" and (when(rec.get("ts")) or day.timestamp()) >= day.timestamp():
                     for a in ledger.attempts_of(rec):
-                        if ledger._is_finite_num(a.get("ae_usd")):
-                            usd = (usd or 0) + a["ae_usd"]
-                    unpriced += 1
+                        x = a.get("ae_usd")
+                        if ledger._is_finite_num(x) and x >= 0 and not cost_unknown(a):
+                            usd = (usd or 0) + x
+                        elif x is not None or cost_unknown(a):
+                            unpriced += 1
+                    unpriced += 1                          # the step it is at
+        if usd is not None and not math.isfinite(usd):
+            self.unread.add("spend")
+            usd, unpriced = None, unpriced + 1
         return {"day": day.strftime("%Y-%m-%d"), "spent": kept({"usd": round(usd or 0, 4) if usd is not None or not unpriced else None,
                                                                 "unpriced": unpriced or None})}
 
