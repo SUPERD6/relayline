@@ -74,6 +74,8 @@ def test_ctrl_c_ends_it_without_a_page_or_a_traceback(monkeypatch, capsys, tmp_p
     real = subprocess.Popen
 
     def pressed(argv, **kw):
+        if started:                                                      # what ends it (taskkill on Windows) is the real one
+            return real(argv, **kw)
         play = real([sys.executable, "-c", "import time; print('a', flush=True); time.sleep(60)"], **kw)
 
         def lines():

@@ -298,6 +298,8 @@ def cmd_uninstall(a) -> int:
         print(x)
     for w in mcp.warnings:
         print("WARN", w)
+    for n in mcp.notes:
+        print("note:", n)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")
     else:

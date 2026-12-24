@@ -19,6 +19,9 @@ tools of different companies. ccx uses the logins these tools have; it wants no 
 python --version
 ```
 
+You should see 3.11 or higher. If `python` is not found, try `python3 --version`.
+If it is older or missing: install a newer one from [python.org](https://www.python.org/downloads/) or with your system's package manager.
+
 **1. Install the program.**
 
 ```bash
@@ -30,16 +33,18 @@ You should see `ccx` and a number.
 If `pipx` is not found: `uv tool install relayline` does the same, or [a virtual environment](#install).
 If `ccx` is not found: run `pipx ensurepath` and open a new terminal.
 Step 7 and the first part of `ccx demo` need a version later than 0.8.2. Until it is out, get them with
-`pipx install --force git+https://github.com/SUPERD6/relayline`. It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
+`pipx install --force git+https://github.com/SUPERD6/relayline` (with uv: `uv tool install --force git+https://github.com/SUPERD6/relayline`). It calls itself 0.8.2 too; you have it when `ccx mcp -h` prints a help text.
 
-**2. Look what this machine needs.**
+**2. Look what this machine needs.** In a terminal the command asks one question. Yes means steps 3 to 6 are done for you at once. One part of that you may not
+want: MCP servers you have in Codex are added to Claude Code too, for all your projects (step 4 has the details). If you would rather see every change first,
+answer `n` and do steps 3 to 6 yourself.
 
 ```bash
 ccx setup
 ```
 
-In a terminal it asks one question and, after your yes, does steps 3 to 6 for you: go on with step 7. Run by an AI, or anywhere that is not a
-terminal, it changes nothing: you should see the steps for this machine and at the end `Nothing was changed.`
+After a yes you should see the changes and the health check; go on with step 7. Run by an AI, or anywhere that is not a
+terminal, it asks nothing and changes nothing: you should see the steps for this machine and at the end `Nothing was changed.`
 If it says `NOT logged in`: open that tool and log in yourself, then run it again.
 
 **3. Make ccx's own folder.**
@@ -62,8 +67,9 @@ changed yet. What would change:
 
 - links to the ccx skills, and a short block in the settings and instruction files of the AI tools you have, so that they know ccx;
 - **MCP servers you have in Codex already.** ccx puts them on a list in its folder and adds them to Claude Code for all your projects, so that both tools have the same
-  ones. The values under `env`, where keys usually are, are not copied; the rest of an entry is. The list shows this as `import MCP servers from Codex` and `register registry servers missing from claude/codex`. To leave
-  your MCP servers as they are, add `--only skills,memory,hooks` to this command and to the one in step 5, and do not use `ccx setup` in a terminal for it.
+  ones. Only the command and its arguments are copied, so a key written among the arguments goes along; what is under `env`,
+  time limits and limits on which tools may be used do not. The list shows this as `import MCP servers from Codex` and `register registry servers missing from claude/codex`. To leave
+  your MCP servers as they are, add `--only skills,memory,hooks` to this command and to the one in step 5.
 
 If a line names a file you want left alone, stop here: `ccx run` works without this.
 
@@ -124,7 +130,8 @@ pipx uninstall relayline
 ```
 
 The first line shows what would be removed, the second removes it from the settings of your AI tools, the MCP connections of
-all projects included. If it says `WARN` and that something is still in a file, run it again or remove that entry in the tool before the third line.
+all projects included. If it says `WARN` and that a server is still in a file, run it again before the third line; if that does not help, close the tool and
+delete the entry of that name in that file by hand. (Installed with uv: `uv tool uninstall relayline` in place of the third line; in a virtual environment: delete its folder.)
 What stays: your own data in `~/.ccx-hub`, the setting `~/.ccx/config.toml`, the `.ccx-backup-` copies, files that ccx had to create, now empty, and MCP servers of
 yours that step 5 gave to the other tool (`claude mcp remove -s user NAME` takes one out). Delete them yourself when you don't want them.
 

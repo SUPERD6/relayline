@@ -22,6 +22,8 @@ def _tell(plan) -> None:
         print(x)
     for w in plan.warnings:
         print("WARN", w)
+    for n in plan.notes:
+        print("note:", n)
 
 
 def cmd_mcp(a) -> int:
@@ -41,7 +43,7 @@ def cmd_mcp(a) -> int:
         if a.mcp_cmd == "remove":
             plan = mc.remove(p, project, a.only, apply=a.apply)
             _tell(plan)
-            if not plan.actions and not plan.warnings:
+            if not (plan.actions or plan.warnings or plan.notes):
                 print("nothing to remove")
             elif plan.actions and not a.apply:
                 print("\n(dry run: nothing changed. Add --apply to do it)")

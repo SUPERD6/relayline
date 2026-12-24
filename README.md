@@ -57,6 +57,7 @@ pipx install relayline      # no pipx: python -m pip install relayline (details 
 ccx setup     # setup asks one question; the full steps are under "Quick start"
 ```
 
+A yes to that question also adds the MCP servers you have in Codex to Claude Code; the install page says how to see every change first.
 [The install page](https://github.com/SUPERD6/relayline/blob/main/docs/install.md) goes step by step: what to type, what you should see, what to do if you don't, and how to take it out again.
 Or paste this to your AI:
 

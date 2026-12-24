@@ -54,6 +54,7 @@ pipx install relayline      # 没有 pipx：python -m pip install relayline（�
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
 ```
 
+答「是」也会把你在 Codex 里配好的 MCP 服务器加到 Claude Code 里；想先看清每一处改动，安装页写了怎么做。
 [安装页](docs/install.zh.md)一步步写了敲什么、应该看到什么、没看到怎么办，还有怎么拆掉。
 也可以把下面这段贴给你的 AI：
 

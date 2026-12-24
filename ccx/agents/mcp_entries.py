@@ -1,8 +1,8 @@
 """How each AI tool keeps the entry of an MCP server: where ccx reads it, and the tool's own commands that write it.
 
 ccx never edits these settings files itself; it runs the tool's `mcp add` and `mcp remove`. Seen with the real programs on
-Linux, without a login (2026-12-24): Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.4. All three refuse, replace or
-drop fields differently when the name is taken, so ccx removes its entry before it adds a changed one."""
+Linux, without a login (2026-12-24): Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.4. When the name
+is taken, Codex and Antigravity write over the entry and Claude Code refuses (`replaces`), so only there is it removed first."""
 from __future__ import annotations
 
 import json

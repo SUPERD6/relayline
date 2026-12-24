@@ -252,12 +252,13 @@ def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | N
 @dataclass
 class Changes(Plan):
     levels: set = field(default_factory=set)             # of the entries it writes, to say what they mean
+    notes: list[str] = field(default_factory=list)       # left behind and harmless: said, no failure
 
 
 def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, apply: bool = False) -> Plan:
     """Take ccx's own entries out: of one project, or of all when `project` is None. The hub's records stay. One that a
     tool does not let go of is a warning: the others, and what `ccx uninstall` does after this, go on."""
-    plan, known = Plan(apply=apply), clients()
+    plan, known = Changes(apply=apply), clients()
     for agent in _known(only):
         client, label = known[agent], agents.get(agent).display()
         try:
@@ -273,8 +274,8 @@ def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, app
                 plan.warnings.append(f"{label} is not installed, so its own command cannot remove the MCP server {e.name}"
                                      f"{where}; it stays in {client.file()}")
             elif e.folder and not e.folder.is_dir():
-                plan.warnings.append(f"{label}: the folder {e.folder} is gone; its entry stays in {client.file()} "
-                                     "and does nothing")
+                plan.notes.append(f"{label}: the folder {e.folder} is gone, so its command cannot remove the MCP server {e.name} "
+                                  f"of it; the entry stays in {client.file()} and does nothing")
             else:
                 try:
                     plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",

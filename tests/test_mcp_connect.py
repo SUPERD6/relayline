@@ -186,6 +186,17 @@ def test_one_that_does_not_let_go_does_not_stop_the_rest(home, command):
     assert not mc.ours(home.p, "claude")
 
 
+def test_the_entry_of_a_project_that_is_gone_is_no_failure(home):
+    home.ccx("mcp", "add", "--only", "claude", "--apply")
+    other = home.tmp / "other"
+    home.project.rename(home.tmp / "moved")
+    other.mkdir()
+    for command in (("mcp", "remove", "--all"), ("uninstall",)):
+        out = home.ccx(*command, "--apply", cwd=other)
+        assert "is gone" in out and "WARN" not in out
+    assert not [c for c in home.calls() if "remove" in c]
+
+
 def test_a_connection_that_was_switched_off_is_not_switched_on_in_silence(home):
     home.ccx("mcp", "add", "--only", "antigravity", "--apply")
     f = home.tmp / "agy" / "config" / "mcp_config.json"
