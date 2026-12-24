@@ -24,7 +24,7 @@ from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_fil
 from .config import provider_of
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
-from .paidreview import done_for_today, limits, not_payable, per_token
+from .paidreview import limits, not_payable, not_today, per_token
 from .printed import file_name
 from .receipt import _capped
 from .request import Request
@@ -1303,7 +1303,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         try:
             cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
         except ValueError as e:       # it was usable when the run began
-            waiting = done_for_today(p, cfg, {req.reviewer: str(e)}, writers) if late else []
+            waiting = not_today(p, cfg, {req.reviewer: str(e)}, writers) if late else []
             record["review"] = owed.mark(why, str(e), waiting) if waiting else {
                 "verdict": "not-run", "reason": why, "error": str(e)}
             return
@@ -1323,13 +1323,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         "nothing was started; list a model of another vendor, or review it yourself")
     if late:
         cands, waiting = owed.able(p, cfg, cands)
-        waiting += done_for_today(p, cfg, unusable, writers)
+        waiting += not_today(p, cfg, unusable, writers)
         several = len({w.vendor for w in writers}) > 1
         if not cands and (waiting or several or saved):
             said = "; ".join(x["why"] for x in waiting) or nobody
             if several and not waiting:
-                said = ("two companies wrote this change and there is no third one here: each reviews the part the "
-                        "other wrote")
+                said = ("more than one company wrote this change and there is no other one here: each part is reviewed by "
+                        "a company that did not write it")
                 waiting = owed.able(p, cfg, [c for w in writers for c in
                                              rv.reviewers(cfg, w, find_bin, p, cheapest=True)[:1]])[1]
             record["review"] = owed.mark(why, said, waiting)

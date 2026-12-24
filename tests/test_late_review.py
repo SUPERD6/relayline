@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (archive, assessment, automerge, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota, review, stop, ui,
+from ccx import (agents, archive, assessment, automerge, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota, review, stop, ui,
                  workbench)
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
@@ -156,6 +156,50 @@ class TestOneCompanyWroteIt(Late):
             self.assertEqual("a sub-agent does not start" in said.stdout + said.stderr, "--run" in args, said)
         self.assertEqual((owed.read(self.p, rec["run_id"]).get("tries", 0), self.reviews()), (0, []))
         self.assertEqual(self.pay(), [{"run_id": rec["run_id"], "review": "pass"}])
+
+    def test_no_network_or_no_space_is_no_failure_of_the_review(self):
+        first = self.one_vendor()[1]["run_id"]
+        self.git("add", "one.py", "two.py")
+        self.git("commit", "-q", "-m", "first")
+        self.one_vendor()
+        self.quota("codex", 0.1)
+        self.says("codex", "api_error")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("ccx.netlook.offline", return_value=True), \
+                mock.patch("ccx.netlook.sounds_offline", return_value=True):
+            off = latereview.pay_all(self.p, load_config(self.p))
+        tiers = self.hub / "ccx" / "tiers.toml"
+        was = tiers.read_text(encoding="utf-8")
+        tiers.write_text(was + "[run]\nmin_free_mb = 1000000000\n", encoding="utf-8")
+        full = self.pay()
+        tiers.write_text(was, encoding="utf-8")
+        for got, why in ((off, "no network"), (full, "MB")):
+            self.assertEqual([x["run_id"] for x in got], [first], got)         # the second would end the same way
+            self.assertIn(why, got[0]["why"])
+            self.assertIn("this computer", got[0]["not_here"])
+        note = owed.read(self.p, first)
+        self.assertEqual((note.get("tries", 0), note["next_try"] > time.time(), len(self.reviews())), (0, True, 1))
+        self.assertEqual([x["review"] for x in self.pay()], ["pass", "pass"])
+
+    def test_a_reviewer_whose_read_only_limit_leaks_is_waited_for(self):
+        def found(result):
+            with mock.patch.dict(os.environ, self.env):
+                program = agents.program("codex")
+            row = {"result": result, "what": "readonly" if result == "broken" else "", "said": "x", "program": program,
+                   "readonly": result == "ok", "looked": time.time(), "found": time.time()}
+            self.p.state.mkdir(parents=True, exist_ok=True)
+            (self.p.state / "cli-check.json").write_text(json.dumps({"fmt": 1, "agents": {"codex": {program[0]: row}}}), encoding="utf-8")
+        found("broken")
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}})
+        _, rec = self.write("--no-worktree", to="claude")
+        self.assertEqual((self.reviews(), owed.is_owed(rec), rec["review"].get("waiting_for")), ([], True, ["codex"]), rec["review"])
+        got = self.pay()[0]
+        self.assertIn("self-check", got["why"])
+        self.assertNotIn("installed here", got["why"])
+        rec = self.rec(rec["run_id"])
+        self.assertEqual((owed.left_to_you(rec), rec["review"]["waiting_for"]), ("", ["codex"]))
+        found("ok")
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        self.assertEqual([x["who"] for x in self.reviews()], ["codex"])
 
     def test_off_as_shipped_nothing_is_owed(self):
         (self.hub / "ccx" / "tiers.toml").write_text("", encoding="utf-8")

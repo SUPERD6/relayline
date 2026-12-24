@@ -51,6 +51,18 @@ def done_for_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple
     return list(out.values())
 
 
+def not_today(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> list[dict]:
+    """Agents of other companies than `writers` that review.reviewers leaves out, but only for now: [{who, why}]. Out of
+    today's daily_usd, or its read-only limit did not hold when it was last looked at (ccx/selfcheck.py)."""
+    from .agents import find_bin, others, unsafe_to_read
+    from .writers import writer_vendor
+    out = {x["who"]: x for x in done_for_today(p, cfg, unusable, writers)}
+    for agent in dict.fromkeys([*(str(rung).split(":")[0] for rung in unusable), *others("", cfg, tier="T1")]):
+        if agent not in out and writer_vendor(agent, writers, cfg) is False and (why := unsafe_to_read(p, cfg, agent)):
+            out[agent] = {"who": agent, "why": why}
+    return list(out.values())
+
+
 def may_come_back(p: Paths, cfg: dict, unusable: dict[str, str], writers: tuple) -> bool:
     """Is one of `unusable` barred only by its key or its money, which may be there in another terminal or tomorrow?"""
     from .rungs import split_rung
