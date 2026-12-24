@@ -146,7 +146,7 @@ def _request(a, argv: list[str], what: str) -> dict:
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
     elif any(_from_here(x.rpartition("=")[2]) for x in words) or _from_here(getattr(a, "hub", None) or "/", True):
         parts = [None]                                      # it means another place in the person's terminal
-    if any(_from_here(v, True) for k in ("question_file", "context_file") if (v := getattr(a, k, None))):
+    if any(_from_here(v, True) for k in ("question_file", "context_file", "out") if (v := getattr(a, k, None))):
         parts = [None]                                      # `--cwd` does not say where these are
     line = None if None in parts else " ".join(["ccx", *parts])
     short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words]

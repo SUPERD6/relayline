@@ -40,6 +40,7 @@ def leaves(parser, path=()):
     if not subs:
         yield path
     for s in subs:
+        assert len(path) != 1 or s.dest == f"{path[0]}_cmd", "onlyperson.asked reads the subcommand by this name"
         for name, one in s.choices.items():
             yield from leaves(one, (*path, name))
 
@@ -343,9 +344,10 @@ def test_a_discussion_that_only_says_what_it_would_cost_is_nobodys_yes():
     assert onlyperson.asked(parse(["discuss", "x", "--confirmed"])) == ("cap", False)
 
 
-def test_a_question_in_a_file_is_not_shown_as_a_line_that_means_another_file():
+def test_a_file_named_by_the_folder_it_was_typed_in_is_in_no_line_to_type():
     parse = cli.build_parser(full=True).parse_args
-    for option in ("--question-file", "--context-file"):
+    for typed in (["discuss", "x", "--confirmed", "--question-file"], ["discuss", "x", "--confirmed", "--context-file"],
+                  ["report", "--publish", "--out"]):
         for path, shown in (("q.md", False), ("/notes/q.md", True)):
-            argv = ["discuss", "x", "--confirmed", option, path]
+            argv = [*typed, path]
             assert bool(onlyperson._request(parse(argv), argv, "cap")["line"]) is shown
