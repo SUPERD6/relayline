@@ -165,6 +165,35 @@ class TheList(Alarmed):
                 self.assertFalse((self.p.state / "go-on.json").exists())
                 self.ccx("stop", "--lift", "--yes")
 
+    def test_a_stop_while_the_list_ends(self):
+        """It comes after the last look at it; the `ccx stop` that asked is not there any more to see the end."""
+        real = listwake.Watch.end
+
+        def ends(watch, due):
+            next((self.p.state / "queue-runs").glob("q-*.json")).with_suffix(".stop").touch()
+            return real(watch, due)
+        with mock.patch.object(listwake.Watch, "end", ends):
+            self.waiting(one=[LIMIT, DONE])
+        self.assertEqual((list((self.p.state / "queue-runs").iterdir()), self.lists(), self.windows.none()), ([], {}, True))
+        self.assertIn("was stopped", nod.due(self.p, self.work, load_config(self.p))["say"])
+
+    def test_a_stop_that_could_not_be_noted_counts_when_the_alarm_rings(self):
+        real = listwake.Watch.end
+
+        def ends(watch, due):
+            next((self.p.state / "queue-runs").glob("q-*.json")).with_suffix(".stop").touch()
+            patch.start()
+            return real(watch, due)
+        patch = mock.patch.object(nod, "stopped", side_effect=wq.LockBusy("busy"))
+        with mock.patch.object(listwake.Watch, "end", ends):
+            self.waiting(one=[LIMIT, DONE])
+        patch.stop()
+        self.assertEqual(len(list((self.p.state / "queue-runs").iterdir())), 2, "left for the next one that looks")
+        self.change(at=time.time() - 60)
+        with mock.patch.object(queueruns, "pid_alive", lambda pid: False), mock.patch.object(listwake, "runner", lambda root: None):
+            self.alarm()
+        self.assertEqual((self.resumed, self.asked("one"), self.lists()), ([], 1, {}))
+
     def test_a_question_waits_for_the_person(self):
         (one,), got = self.waiting(one=[{"status": "blocked", "summary": "stuck", "open_questions": ["Which currency?"]}, DONE])
         self.assertEqual((got["list"]["why"], self.lists(), self.windows.none()), ("question", {}, True))

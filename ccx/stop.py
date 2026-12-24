@@ -18,6 +18,7 @@ the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import socket
@@ -89,7 +90,8 @@ def queue_request(p: Paths, qid: str) -> Path:
 
 @contextmanager
 def queue_runner(p: Paths, qid: str, root: Path):
-    """A queue has a local project lock. Publish its identity in the hub too, even between pieces."""
+    """A queue has a local project lock. Publish its identity in the hub too, even between pieces. A stop that came while it
+    was ending, or that it could not note, is noted here; failing that it is left for nod.note_stop."""
     request = queue_request(p, qid)
     path = request.with_suffix(".json")
     atomic_json(path, {"run_id": qid, "pid": os.getpid(), "pid_start": runners.proc_start(os.getpid()),
@@ -97,8 +99,11 @@ def queue_runner(p: Paths, qid: str, root: Path):
     try:
         yield request
     finally:
-        path.unlink(missing_ok=True)
-        request.unlink(missing_ok=True)
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            if request.exists():
+                nod.stopped(root)
+            path.unlink(missing_ok=True)
+            request.unlink(missing_ok=True)
 
 
 def _left_json(pid: int, rec: dict, left=None) -> dict:
