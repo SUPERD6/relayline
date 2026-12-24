@@ -210,13 +210,16 @@ def test_a_page_asks_nothing_else():
     there = {f for f in there if not f.startswith("panels/")}
     assert there == {*rule["pages"], *rule["old_pages"]}, "a new page goes into `pages`; `old_pages` only gets shorter"
     for name in rule["pages"]:
+        if name.endswith(".ico"):
+            continue
         assert past((ROOT / "ccx" / "ui_static" / name).read_text(encoding="utf-8")) <= {f'"/{own}"' for own in rule["pages"]}, name
 
 
 def past(text):
-    """What a page asks beside the interface: it may ask with a text that begins with one of these two, and in no other way."""
+    """What a page asks beside the interface: it may ask with a text that begins with one of these three, and in no other way.
+    `attach` only hands a file to the page's server and tells nothing of ccx (ccx/chatdesk_files.py)."""
     asks = re.findall(r"(?:\bfetch|\bEventSource|\bWebSocket|\bsendBeacon|\.open)\s*\(\s*([^)]*)", text)
-    return {x for x in asks if not re.match(r"""["'`]/api/(v1/|alive\b)""", x)} | set(re.findall(r"XMLHttpRequest|\.\./", text))
+    return {x for x in asks if not re.match(r"""["'`]/api/(v1/|alive\b|attach\?)""", x)} | set(re.findall(r"XMLHttpRequest|\.\./", text))
 
 
 def test_the_guard_sees_a_page_that_goes_past():

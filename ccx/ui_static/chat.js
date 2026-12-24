@@ -125,6 +125,13 @@
 
   /* ---- who is doing what */
   const when = ts => new Date(ts * 1000).toLocaleString(zh() ? "zh-CN" : "en-US", {weekday: Math.abs(ts - clock()) > 72000 ? "short" : undefined, hour: "2-digit", minute: "2-digit"});
+  /* When a window is used up if it goes on as it has since it began; nothing while too little of it has passed to tell, or when it lasts. */
+  function gone(q) {
+    const all = q.minutes * 60, past = all - (q.resets_at - clock()), used = 100 - q.left_pct;
+    if (!(past > all / 10 && used > 0 && q.left_pct > 0)) return null;
+    const end = clock() + past * q.left_pct / used;
+    return end < q.resets_at ? end : null;
+  }
   function agents() {
     const s = data.spend;
     return [h("ul", here().map(a => {
@@ -133,7 +140,7 @@
       bar.style.width = (left || 0) + "%";
       return h("li", h("div.name", h("span", name(a.agent)), h("span", {class: cls}, left == null ? t("left_unsure") : left ? t("left", {n: left}) : t("out"))), h("div.meter", {class: cls, "aria-hidden": "true"}, bar),
         a.doing?.length ? a.doing.map(b => h("p", t(b.part === "reviews" ? "reviewing_x" : "doing_x", {t: b.title}))) : h("p", a.usable === "yes" ? t("idle") : [a.why, a.fix].filter(Boolean).join(" ") || t(left === 0 ? "wait_reset" : a.usable === "no" ? "not_usable" : "unsure")), a.usable !== "yes" && a.back_at && h("p", t("back_at", {at: when(a.back_at)})), a.handed_to && h("p", t("handed", {who: name(a.handed_to.to.agent)})),
-        open.quota && h("dl", known.map(q => [h("dt", t(has("win_" + q.minutes) ? "win_" + q.minutes : "win_other", {n: q.minutes}), q.models && ` (${q.models})`), h("dd", t("win_line", {n: Math.round(q.left_pct), at: q.resets_at ? when(q.resets_at) : t("unsure")}))])));
+        open.quota && h("dl", known.map(q => [h("dt", t(has("win_" + q.minutes) ? "win_" + q.minutes : "win_other", {n: q.minutes}), q.models && ` (${q.models})`), h("dd", t("win_line", {n: Math.round(q.left_pct), at: q.resets_at ? when(q.resets_at) : t("unsure")}), gone(q) && t("win_gone", {at: when(gone(q))}))])));
     })), h("div.under", h("span.small", s?.spent?.usd == null ? t("today_unsure") : t("today", {n: usd(s.spent.usd)}), s?.spent?.unpriced > 0 && " " + t("unpriced", {n: s.spent.unpriced})),
       h("button.quiet.more.small", {"data-f": "quota", "aria-expanded": String(open.quota), onclick: () => { open.quota = !open.quota; draw(); }}, t(open.quota ? "less_quota" : "more_quota")))];
   }

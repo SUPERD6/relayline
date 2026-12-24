@@ -145,11 +145,10 @@ class Sample:
         order = ["needs_you", "doing", "reviewing", "ended"]
         rows = sorted(map(self._row, self.jobs), key=lambda r: (order.index(r["lane"]), "taken" in r or "undone" in r, -r["changed_at"]))
         last = {p["id"]: max((j["at"] for j in self.jobs if j["project"] == p["id"]), default=0) for p in PROJECTS}
-        spent = {a: round(sum(j["usd"] or 0 for j in self.jobs if j["by"]["agent"] == a), 2) for a in MODELS}
-        total = round(sum(spent.values()), 2)
+        total = round(sum(j["usd"] or 0 for j in self.jobs), 2)
         out = {"projects": [{**p, "last_at": last[p["id"]]} if last[p["id"]] else p for p in sorted(PROJECTS, key=lambda p: -last[p["id"]])],
                "agents": self._agents(rows), "jobs": rows[:limit], "needs": [self._need(j) for j in self.jobs if j["need"]],
-               "spend": {"day": time.strftime("%Y-%m-%d", time.localtime(self.now())), "spent": {"usd": total}, "job_cap": 2.0, "by_agent": [{"agent": a, "spent": {"usd": v}} for a, v in spent.items() if v]}}
+               "spend": {"day": time.strftime("%Y-%m-%d", time.localtime(self.now())), "spent": {"usd": total}}}
         if only is not None:
             out = {k: v for k, v in out.items() if k in only}
         if "jobs" in out:
@@ -249,8 +248,8 @@ class Sample:
                      (r["by"]["agent"] == agent if r["lane"] == "doing" else r.get("reviewer", {}).get("agent") == agent)]
             a = {"agent": agent, "installed": True, "signed_in": "yes", "usable": "yes" if left else "no", "last": False, "why": "",
                  "models": [m[0] for m in MODELS[agent]], "doing": doing,
-                 "quota": [{"minutes": 300, "left_pct": left, "resets_at": now + resets * hour, "read_at": now - 60, "old": False},
-                           {"minutes": 10080, "left_pct": week, "resets_at": now + 74 * hour, "read_at": now - 60, "old": False}]}
+                 "quota": [{"minutes": 300, "left_pct": left, "resets_at": now + resets * hour, "old": False},
+                           {"minutes": 10080, "left_pct": week, "resets_at": now + 74 * hour, "old": False}]}
             out.append(a if left else {**a, "back_at": now + resets * hour, "handed_to": {"job": "s5", "from": {"agent": agent}, "to": {"agent": "claude"}}})
         return out
 
@@ -392,8 +391,8 @@ class Sample:
         notes = [*(["quota_out"] if agent == "antigravity" else []), *(["not_split"] if wish.get("split") else []), *(["says_first"] if first else []),
                  *([] if reads or first or project["git"] else ["no_undo"])]
         return {"mode": "read" if reads or first else "write", "by": _by(agent, model), "why": "named" if wish.get("to") else "read" if reads else size,
-                "why_review": "read" if first else why_review, **({"reviewer": reviewer} if reviewer and not first else {}), "cost": {"usd": round(usd, 2)}, "cost_from": "defaults",
-                "can_undo": "yes" if reads or first or project["git"] else "no", "notes": notes, "others": [_by(a, MODELS[a][0][0]) for a in others]}, reviewer, why_review
+                "why_review": "read" if first else why_review, **({"reviewer": reviewer} if reviewer and not first else {}), "cost": {"usd": round(usd, 2)},
+                "can_undo": "yes" if reads or first or project["git"] else "no", "notes": notes}, reviewer, why_review
 
     def _start(self, asked: dict) -> dict:
         kept = self.plans.pop(asked["plan"], None)

@@ -10,6 +10,8 @@ So far it was tried with fake AIs only. With `--demo` everything on it is made u
 ```sh
 ccx ui --chat          # your projects; a job starts when you click Start
 ccx ui --chat --demo   # to look around
+ccx ui --chat --window # in a window of its own (Chrome or Edge; without one, a tab)
+ccx ui --chat --icon   # Windows: puts an icon on the desktop that opens that window, without a terminal
 ```
 
 `ccx ui`, `ccx ui --workbench` and `ccx demo` are unchanged.
@@ -25,14 +27,19 @@ ccx ui --chat --demo   # to look around
 - **Before anything starts** you see the task in your own words (only clauses such as "Claude reviews" are left out), and who
   does it and why, who reviews, whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
   Click a name to change it. **Start** takes only the plan that was shown, once.
+- **Files:** paste a screenshot, drop files on the page or pick them, 20 MB each. When the job starts they are put into `.ccx/attached/` of its
+  project, which Git does not see, and the task names them there, so an AI that takes over finds them too. Nothing deletes them: that is
+  up to you. A text file that looks like it holds a key is not taken until you say it holds none; pictures are not looked through.
+  Whether each real AI can open them there has not been tried.
 - **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
-  of its quota, and what today cost.
+  of its quota (one click away: when it would be used up at this pace), and what today cost.
 - **When it is done:** first how sure it is, then what the AI says it did, which files changed, what the reviewer found, and how it was checked. The changed lines, its answer, the check and the review are one click away as they are.
   *Checked* means more than its own word: another company's AI reviewed it, or ccx's own check touched the changed lines.
   *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
   (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
 - **Its plan first:** the AI only says what it would do and touches no file; one click lets it go on and change things.
-- **Stop** one piece, one project or everything.
+- **Stop** one piece, one project or everything. *Stop and say something* stops it and asks what should be different; there, and in *Ask for
+  changes*, another AI can be picked to go on. A sentence cannot reach an AI while it works: it has to be stopped first.
 - English and Chinese, light and dark, and phone width.
 
 A text that looks like it holds a key or a password is refused before a job is made of it, until you take it
@@ -52,7 +59,8 @@ out or say that it is none. Only the usual shapes are known: a password that loo
 
 ## Behind it
 
-The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md). What you say is turned into a plain request here, on the page's side
+The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md); a file goes to the page's own server first
+(`POST /api/attach`, `ccx/chatdesk_files.py`), which keeps it in memory until the job starts. What you say is turned into a plain request here, on the page's side
 (`ccx/chatdesk_hear.py`), and what is unclear is asked here; ccx itself gets "this task, by that AI" and hears no sentences.
 It uses all twelve calls: `look`, `changes`, `job`, `text`, `plan`, `start`, `go_on`, `stop`, `accept`,
 `undo`, `answer`, `confirm`. It shows only the buttons a job's `can` allows, and shows a word it does not know as "cannot tell".
