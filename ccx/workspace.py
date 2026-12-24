@@ -21,6 +21,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from pathlib import Path
 
 from . import holds, ledger, printed
+from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, load_config, worktree_location
 from .newname import rename_new
@@ -603,6 +604,7 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
     try:
         proc = subprocess.Popen(*popen_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags(), **kwargs)
         note, stopped, timed_out, gave_up, pipes = "", False, False, False, ()
+        awake = Awake()
         try:                                       # the join and the readers are inside: a Ctrl-C still kills and reaps
             if job is not None:
                 why = _tree_job_add(job, proc.pid)
@@ -620,24 +622,19 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
             pipes = (_Pipe(proc.stdout, done), _Pipe(proc.stderr, done))
             for p in pipes:
                 p.start()
-            if stop_file is None:
-                _wait(proc, pipes, time.monotonic() + timeout)
-                finished = True
-            else:
-                end = time.monotonic() + timeout
-                while True:
-                    try:
-                        _wait(proc, pipes, time.monotonic() + max(0.0, min(STOP_POLL_SEC, end - time.monotonic())))
-                        finished = True
+            while True:                            # in short waits: a night's sleep in between is not the command's time
+                try:
+                    _wait(proc, pipes, time.monotonic() + max(0.0, min(STOP_POLL_SEC, timeout - awake.now())))
+                    finished = True
+                    break
+                except subprocess.TimeoutExpired:
+                    # no poll() / wait() before the kill: until it is reaped, proc.pid is no other process's
+                    if stop_file is not None and stop_file.exists():
+                        stopped = True
+                        gave_up = _end_tree(proc, job, pipes)
                         break
-                    except subprocess.TimeoutExpired:
-                        # no poll() / wait() before the kill: until it is reaped, proc.pid is no other process's
-                        if stop_file.exists():
-                            stopped = True
-                            gave_up = _end_tree(proc, job, pipes)
-                            break
-                        if time.monotonic() >= end:
-                            raise
+                    if awake.now() >= timeout:
+                        raise
         except subprocess.TimeoutExpired:
             gave_up, timed_out = _end_tree(proc, job, pipes), True
         except BaseException:                      # e.g. Ctrl-C (the new group no longer shares our terminal), a reader
@@ -664,14 +661,14 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
         note = "; ".join(x for x in (note, left_note) if x)
         if timed_out:
             e = subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
-            e.tree_job, e.gave_up, e.tree_left = note, gave_up, left
+            e.tree_job, e.gave_up, e.tree_left, e.slept_s = note, gave_up, left, awake.slept()
             raise e from None
         if stopped:
             e = _Stopped(out, err)
-            e.tree_job, e.gave_up, e.tree_left = note, gave_up, left
+            e.tree_job, e.gave_up, e.tree_left, e.slept_s = note, gave_up, left, awake.slept()
             raise e
         r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
-        r.tree_job = note
+        r.tree_job, r.slept_s = note, awake.slept()
         return r
     finally:
         if job is not None:

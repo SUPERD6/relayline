@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .agents import all_adapters
+from .awake import STEP, Awake
 from .cliparts import Invocation, Outcome, decode_output, quota_hint
 from .config import loads_deep_safe
 from .osproc import exe_path, git_exe, group_flags, kill_tree, pid_alive, which  # noqa: F401 — the names it had
@@ -923,8 +924,6 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         fired.append(True)
         _stop()
 
-    timer = threading.Timer(timeout, _kill)
-    timer.start()
     stopped: list[tuple[str, str]] = []      # (kind, why)
     done_ev = threading.Event()
 
@@ -949,22 +948,28 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 return
     if watch or stop_file:
         threading.Thread(target=_watch, daemon=True).start()
-    last_event = [time.monotonic()]          # the last stdout line (each is one event of the CLI's JSON stream)
+    awake = Awake()                          # neither limit runs while the computer sleeps
+    last_event = [0.0]                       # the last stdout line (each is one event of the CLI's JSON stream)
+    stall_sec = max(0.0, stall_sec or 0.0)
 
-    def _stall():
-        while not done_ev.wait(min(1.0, stall_sec / 4)):
-            quiet = time.monotonic() - last_event[0]
-            if quiet >= stall_sec and not fired and not stopped and not (stop_file and stop_file.exists()):
+    def _limits():
+        step = min(STEP, stall_sec / 4) if stall_sec else STEP
+        while not done_ev.wait(max(0.01, min(step, timeout - awake.now()))):
+            now = awake.now()
+            if now >= timeout:
+                _kill()
+                return
+            quiet = now - last_event[0]
+            if stall_sec and quiet >= stall_sec and not stopped and not (stop_file and stop_file.exists()):
                 stopped.append(("stalled", f"stalled: no event from {agent} for {quiet:.0f}s "
                                            f"(run.stall_minutes = {stall_sec / 60:g})"))
                 _stop()
                 return
-    if stall_sec and stall_sec > 0:
-        threading.Thread(target=_stall, daemon=True).start()
+    threading.Thread(target=_limits, daemon=True).start()
     rc = -1
     try:
         for raw in proc.stdout:
-            last_event[0] = time.monotonic()
+            last_event[0] = awake.now()
             if not first_event:
                 first_event.append((wall_now(), time.perf_counter()))
             line = decode_output(raw)
@@ -987,7 +992,6 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
     finally:
-        timer.cancel()
         done_ev.set()
     timed_out = bool(fired)
     t_err.join(timeout=5)
@@ -997,7 +1001,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
-    oc.started_at, oc.exit_code = started_at, rc
+    oc.started_at, oc.exit_code, oc.slept_s = started_at, rc, awake.slept()
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)
