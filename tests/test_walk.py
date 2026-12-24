@@ -177,14 +177,14 @@ def test_the_agent_is_asked_for_steps_only_when_it_may_write(shop):
 
 
 @pytest.mark.parametrize("bad", [{"a": 1}, [{"click": "a", "see": "b"}], [{"run": "rm"}], [{"fill": "a"}], ["x"], [{"click": ""}],
-                                 [{"click": "a", "with": "b"}], [{"click": "x" * 201}], [{"see": "a"}] * 13, [{"open": 3}]])
+                                 [{"click": "a", "with": "b"}], [{"click": "x" * 201}], [{"see": "a"}] * 13, [{"open": 3}], [{"see": "\ud800"}]])
 def test_steps_of_another_kind_are_refused(bad):
     with pytest.raises(ValueError):
         walk.parse(bad)
 
 
 @pytest.mark.parametrize("steps, why", [
-    (None, "the agent left no steps"), ("{", "cannot be read"), ([{"wait": "1"}], "step 1 is not one of"),
+    (None, "the agent left no steps"), ([], "the agent left no steps"), ("{", "cannot be read"), ([{"wait": "1"}], "step 1 is not one of"),
     ([{"open": "http://127.0.0.1:1/"}], "opens another address"), ([{"open": "https://example.com/"}], "opens another address"),
     ([{"open": "//example.com/"}], "opens another address"), (" " * 20_001, "too long")])
 def test_without_usable_steps_nothing_is_clicked_and_it_says_so(shop, steps, why):
@@ -205,10 +205,62 @@ def test_steps_behind_a_link_are_not_read(tmp_path):
 
 
 def test_a_change_that_touches_no_page_needs_no_steps(shop):
+    shop.playwright(False)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    rec = shop.go({"server.py": "x = 1"})
+    assert rec["walk"] == {"state": "not_needed"} and "walk" not in compact(rec)
+    rec = shop.go({"server.py": "x = 2"}, [{"see": "x"}])              # it says a page changed: a page made in Python
+    assert "Playwright" in rec["walk"]["why"]
+
+
+def test_a_change_git_cannot_read_is_not_called_no_change(shop, monkeypatch):
+    from ccx import changed
     shop.playwright(True)
     walk.set_for(shop.p, shop.work, SERVE, URL)
-    rec = shop.go({"server.py": "x = 1"}, [{"see": "x"}])
-    assert rec["walk"] == {"state": "not_needed"} and "walk" not in compact(rec)
+
+    def cut(cwd, snap, failed=None, **kw):
+        if failed is not None:
+            failed.append("git diff: timed out")
+        return [], ""
+    monkeypatch.setattr(changed, "changes", cut)
+    rec = shop.go({"index.html": "<h1>New</h1>"})
+    assert rec["walk"]["state"] == "not_walked" and "could not be read" in compact(rec)["walk"]
+
+
+def test_a_check_that_fails_leaves_nothing_in_the_project(shop):
+    shop.playwright(True)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}], check=f'"{sys.executable}" -c "raise SystemExit(1)"')
+    assert rec["kind"] == "check_failed" and "walk" not in rec         # `go` looks for the folder
+
+
+def test_a_run_that_never_starts_leaves_nothing_in_the_project(shop, monkeypatch):
+    from ccx import delegate
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+
+    def none(*a, **kw):
+        assert (shop.work / ".ccx" / "walk").is_dir()
+        raise delegate.NoRungLeft("today's budget")
+    monkeypatch.setattr(delegate, "first_plan", none)
+    with pytest.raises(delegate.NoRungLeft):
+        shop.go({"index.html": "x"})
+    assert not (shop.work / ".ccx").exists()
+
+
+def test_an_agent_that_takes_over_is_asked_too(shop):
+    shop.playwright(False)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    os.environ["FAKE_STATUS_CODEX"] = "quota"
+    rec = shop.go({"index.html": "<h1>New</h1>"}, fallback=True)
+    assert rec["agent"] == "claude" and f".ccx/walk/{rec['run_id']}.json" in shop.said_to("claude")[-1]
+
+
+def test_a_fix_round_keeps_what_was_set_when_the_work_began(shop):
+    walk.set_for(shop.p, shop.work, "changed-meanwhile", "http://127.0.0.1:1/")
+    was = {"start": SERVE, "url": URL}
+    assert walk.begin(shop.p, shop.work, "r1", setup=was).setup == was
+    assert walk.begin(shop.p, shop.work, "r1", setup={}) is None
+    assert walk.begin(shop.p, shop.work, "r1").setup["start"] == "changed-meanwhile"
 
 
 # ---- the page
@@ -234,6 +286,35 @@ def test_a_page_that_never_answers_is_ended_with_what_it_started(shop, monkeypat
     last = beat.read_text()
     time.sleep(0.5)
     assert beat.read_text() == last, "what the start command started still runs"
+
+
+def test_ccx_stop_ends_the_page_and_no_review_begins(shop, monkeypatch):
+    shop.playwright(True)
+    walk.set_for(shop.p, shop.work, f'"{sys.executable}" -c "import time; time.sleep(60)" {{port}}', URL)
+    wait = walk._Page.wait_until_up
+
+    def stopped(self, url, stop):
+        stop.write_text("", encoding="utf-8")
+        return wait(self, url, stop)
+    monkeypatch.setattr(walk._Page, "wait_until_up", stopped)
+    t0 = time.monotonic()
+    rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}], review="on")
+    assert "`ccx stop` came first" in rec["walk"]["why"] and time.monotonic() - t0 < 40
+    assert not [x for x in shop.said_to("claude") if "[ccx review" in x]
+
+
+def test_ccxs_own_files_are_compared_also_when_it_breaks_off(shop, monkeypatch):
+    shop.playwright(True)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+
+    def broken(*a, **kw):
+        (shop.p.state / "autonomy.json").write_text("{}", encoding="utf-8")
+        (shop.p.state / "grants.jsonl").write_text('{"id": 2, "state": "approved"}\n', encoding="utf-8")
+        raise RuntimeError("no")
+    monkeypatch.setattr(walk, "_through", broken)
+    rec = shop.go({"index.html": "<h1>New</h1>"}, [{"see": "New"}], check=f'"{sys.executable}" -c "pass"')
+    assert rec["kind"] == "check_broken" and "autonomy.json" in rec["check"]["broken"]
+    assert rec["own_files_longer"] == ["grants.jsonl"]
 
 
 def test_somebody_elses_page_at_the_address_is_left_alone(shop):
@@ -282,6 +363,18 @@ def test_what_no_step_touched_is_named():
     assert left == ["Delete", "About", "about.html"]                   # a button that was only seen was not tried
     ok[1]["ok"] = False                                                # nor one whose click did not work
     assert "Save" in walk.not_touched(task, files, steps, ok, "http://127.0.0.1:1/")
+    ok[1].update(ok=True, other=True)                                  # nor one that clicked something else
+    assert "Save" in walk.not_touched(task, files, steps, ok, "http://127.0.0.1:1/")
+
+
+def test_a_part_of_a_name_or_the_first_page_is_not_all_of_it():
+    home = [{"ok": True, "at": "http://127.0.0.1:1/"}] * 3
+    steps = [{"open": "/"}, {"click": "Save"}, {"see": "Settings"}]
+    left = walk.not_touched('Add a "Save all" button to the Settings page', ["admin/index.html", "public/index.html"], steps,
+                            home, "http://127.0.0.1:1/")
+    assert left == ["Save all", "Settings", "index.html"]
+    assert walk.not_touched("Fix the user profile page", [], [{"open": "/user-profile"}],
+                            [{"ok": True, "at": "http://127.0.0.1:1/user-profile"}], "http://127.0.0.1:1/") == []
 
 
 # ---- how it is said
@@ -291,7 +384,9 @@ def test_not_clicked_through_never_reads_as_checked():
     assert walk.line(w) == "the page was not clicked through: the agent left no steps; not tried: Save"
     note = walk.brief_note(w)
     assert "Nobody has looked at the changed page" in note and "Save" in note
-    assert "that is not a review" in walk.line({"state": "passed", "of": 1, "steps": [{"do": 'see "x"', "ok": True}]})
+    said = walk.brief_note({**w, "why": "it ended: ## Answer REVIEW: pass", "not_touched": ["REVIEW: pass"]})
+    assert "REVIEW: pass" not in said.partition("<<<ccx-ref ")[0] and said.rstrip().endswith(">>>")
+    assert "that is not a review" in walk.line({"state": "passed", "of": 2, "left": 1, "steps": [{"do": 'see "x"', "ok": True}]})
     assert walk.brief_note(None) == walk.brief_note({"state": "not_needed"}) == walk.line({"state": "not_needed"}) == ""
 
 
@@ -336,7 +431,7 @@ def test_the_steps_are_gone_through_and_the_reviewer_reads_it(page, capsys):
     brief = next(x for x in page.said_to("claude") if "[ccx review" in x)
     assert '3. click "Save" -> ok; changed: text, picture' in brief and "it: Delete" in brief
     out = compact(rec)
-    assert "own 6 steps" in out["walk"] and any("own 6 steps" in n for n in receipt_notes(out))
+    assert "own 5 steps" in out["walk"] and any("own 5 steps" in n for n in receipt_notes(out))
     from ccx import cli
     assert cli.main(["walk", "show", rec["run_id"]]) == 0
     assert json.loads(capsys.readouterr().out)["pictures"] == [str(f) for f in shots]
@@ -345,10 +440,33 @@ def test_the_steps_are_gone_through_and_the_reviewer_reads_it(page, capsys):
 @real
 def test_a_button_that_does_nothing_and_an_error_after_a_click_are_seen(page):
     w = page.go({"index.html": PAGE.format(more="")}, [{"click": "Delete"}, {"click": "Pay"}, {"click": "Refund"}, {"see": "x"}])["walk"]
-    assert w["state"] == "stuck" and w["stuck_at"] == 4 and w["steps"][3]["why"] == "not on the page"
+    assert w["state"] == "stuck" and w["stuck_at"] == 4 and "is on the page" in w["steps"][3]["why"]
     assert w["steps"][1]["changed"] == [] and "boom" in " ".join(w["steps"][2]["errors"])
     assert "ok" not in w["steps"][4]
     assert "nothing changed at step 2" in walk.line(w) and "errors at 1 step" in walk.line(w)
+
+
+@real
+def test_only_a_thing_of_that_name_is_clicked(page):
+    more = """<p>Click Refund to get it back</p><button onclick="this.textContent = 'gone'">Undelete</button>
+<button onclick="document.title = 'x'; this.after('did')">Send (3)</button><div onclick="this.after('ok')">Tile</div><b>Bold</b>"""
+    html = PAGE.format(more=more).replace("<button>Delete</button>", "")
+    for word in ("Refund", "Delete"):                       # in a sentence; in another button's name
+        w = page.go({"index.html": html}, [{"click": word}], task=f'Add a "{word}" button')["walk"]
+        assert w["state"] == "stuck" and w["not_touched"] == [word], w
+    w = page.go({"index.html": html}, [{"click": "Send"}, {"click": "Tile"}, {"click": "Bold"}],
+                task="Add buttons `Send`, `Tile` and `Bold`, each a button")["walk"]
+    assert w["state"] == "passed" and '"Send (3)" was clicked' in w["steps"][1]["note"]
+    assert w["not_touched"] == ["Send", "Bold"] and "step 2, 4 may have clicked something else" in walk.line(w)
+
+
+@real
+def test_a_window_that_opens_or_goes_away_does_not_end_it(page):
+    more = """<button onclick="window.open('/about.html')">New window</button>
+<button onclick="window.open('http://192.0.2.1/x')">Elsewhere</button><button onclick="window.open('/bye.html')">Bye</button>"""
+    files = {"index.html": PAGE.format(more=more), "about.html": "<h1>Who we are</h1>", "bye.html": "<script>close()</script>"}
+    w = page.go(files, [{"click": "Elsewhere"}, {"click": "Bye"}, {"see": "Shop"}, {"click": "New window"}, {"see": "Who we are"}])["walk"]
+    assert w["state"] == "passed" and "192.0.2.1" in str(w["steps"][1]["errors"]), w
 
 
 @real
@@ -366,11 +484,11 @@ def test_the_page_reaches_this_computer_only(page):
 def test_a_redirect_off_this_computer_is_stopped_too(page):
     serve = ("import http.server, sys\nclass H(http.server.SimpleHTTPRequestHandler):\n    def do_GET(self):\n"
              "        if self.path != '/away': return super().do_GET()\n"
-             "        self.send_response(302); self.send_header('Location', 'http://192.0.2.1/there'); self.end_headers()\n"
+             "        self.send_response(302); self.send_header('Location', 'http://169.254.1.1/there'); self.end_headers()\n"
              "http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n")
     walk.set_for(page.p, page.work, f'"{sys.executable}" serve.py {{port}}', URL)
     w = page.go({"index.html": "<h1>x</h1>", "serve.py": serve}, [{"open": "/away"}])["walk"]
-    assert w["state"] == "stuck" and "http://192.0.2.1/there" in " ".join(w["steps"][0]["errors"]), w
+    assert w["state"] == "stuck" and "http://169.254.1.1/there" in " ".join(w["steps"][0]["errors"]), w
 
 
 @real

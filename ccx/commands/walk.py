@@ -31,12 +31,12 @@ def cmd_walk(a) -> int:
             _out({"project": str(walk.home(folder)), "was_on": walk.forget(p, folder)})
             return 0
         if not a.start or not a.url:
-            raise ValueError('ccx walk set --start "npm run dev" --url http://127.0.0.1:5173/')
+            raise ValueError('ccx walk set --start "npm run dev" --url http://localhost:5173/')
         _out({"project": str(walk.home(folder)), **walk.set_for(p, folder, a.start, a.url),
               "next": "write runs here that change a page are gone through before the review"})
         return 0
     _out({"project": str(walk.home(folder)), "on": bool(now := walk.set_up(p, folder)), **(now or {}),
-          **({} if now else {"next": 'a person types: ccx walk set --start "npm run dev" --url http://127.0.0.1:5173/'})})
+          **({} if now else {"next": 'a person types: ccx walk set --start "npm run dev" --url http://localhost:5173/'})})
     return 0
 
 
@@ -46,5 +46,5 @@ def register(sub) -> None:
                    help="set: how the page is started; off: no longer; show RUN: what came of it (none: is it on here)")
     w.add_argument("dir", nargs="?", help="the project's folder (default: this one); with show: the run")
     w.add_argument("--start", help="the command that starts the page and goes on running; {port}: a free port ccx picks")
-    w.add_argument("--url", help="its address on this computer, for example http://127.0.0.1:5173/ or http://127.0.0.1:{port}/")
+    w.add_argument("--url", help="its address on this computer, for example http://localhost:5173/ or http://localhost:{port}/")
     w.set_defaults(fn=cmd_walk)

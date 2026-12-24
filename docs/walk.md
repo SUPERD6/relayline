@@ -16,11 +16,12 @@ picture of each.
 2. In a terminal, in the project's folder:
 
 ```bash
-ccx walk set --start "npm run dev -- --port {port}" --url "http://127.0.0.1:{port}/"
+ccx walk set --start "npm run dev -- --port {port}" --url "http://localhost:{port}/"
 ```
 
 `{port}` is a free port ccx picks; you may write a fixed one in both instead. The command has to go on running until ccx ends
-it. `ccx walk` says how it is set here, `ccx walk off` ends it.
+it; one that puts the page in the background and returns does not work. It runs at the top of the repository, one page for each
+repository. On Windows a script of the project is written `.\serve.bat`. `ccx walk` says how it is set here, `ccx walk off` ends it.
 
 Only a person at a terminal can set it. It is kept in your own ccx folder, and what a file in the project says about it is
 not read. A worktree of the project counts as the project.
@@ -29,8 +30,9 @@ not read. A worktree of the project counts as the project.
 
 - A write run is asked to leave at most 12 steps: open an address, click a text, fill in a field, a text that must be
   there. Made-up data only.
-- If the run changed page files (HTML, CSS, JavaScript, templates), ccx starts the page and goes through the steps in a
-  browser without a window. It stops at the first step that does not work: a text it cannot find, an address that is not there.
+- If it left steps, or changed page files (HTML, CSS, JavaScript, templates), ccx starts the page and goes through the steps in a
+  browser without a window. It stops at the first step that does not work: a name it cannot find, an address that is not there. When only
+  something with a longer name was there, or plain text, it says that.
 - For every step: a picture, whether the address, the text or the picture changed, errors in the page, and requests that failed.
 - The page reaches this computer only. Requests to anywhere else (fonts, analytics) are stopped and named.
 - The reviewer reads the steps and what came of them, and which buttons and pages the task names, or the change is in, that no step tried.
@@ -45,9 +47,11 @@ not read. A worktree of the project counts as the project.
 | `passed` | the agent's own steps went through. Not that the page was reviewed: the agent chose them |
 | `stuck` | at which step, and why |
 | `not_walked` | nobody clicked through the page, and why: no steps, Playwright missing, the page did not come up |
-| `not_needed` | no page file changed |
+| `not_needed` | no page file changed, and the agent left no steps |
 
-The run's own result does not change: the reviewer judges what was seen.
+The run's own result does not change: the reviewer judges what was seen. One exception: if ccx's own settings changed while
+the page ran, the check does not count, as when a check did it. What the page's program writes into the project is in the change
+the reviewer reads, as with a check.
 
 ## What it does not do
 

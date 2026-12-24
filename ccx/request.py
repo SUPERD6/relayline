@@ -67,6 +67,7 @@ class Request:
     chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
     chain_unread: int = 0           # #1769: those (and reviews) whose tokens are not all in chain_tokens
     git_config_before: dict | None = field(default=None, repr=False)     # #1656: before the first run (gitconfig.State)
+    walk_setup: dict | None = field(default=None, repr=False)     # #1903: how the first run found `ccx walk` set; {}: not
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics

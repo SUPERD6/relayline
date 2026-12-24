@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -20,7 +21,9 @@ FIND_S = 5.0                 # how long a text may take to appear
 SETTLE_S = 2.0               # how long a page may go on loading after a step
 ERRORS, ERROR_CHARS = 8, 200          # kept per step
 SIZE = {"width": 1280, "height": 800}
-ARGS = ["--proxy-server=http://127.0.0.1:9", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+# <-loopback>: Chromium lets link-local addresses (169.254...) past a proxy by itself; only this computer may be
+ARGS = ["--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>;localhost;*.localhost;127.0.0.0/8;[::1]",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--disable-background-networking", "--disable-component-update", "--no-first-run"]
 CLICKABLE = ("button", "link", "tab", "menuitem", "checkbox", "radio", "switch", "option")
 
@@ -109,11 +112,15 @@ class Walk:
         dialog.dismiss()
 
     def _settle(self) -> None:
-        self.page.wait_for_timeout(250)
         try:
+            self.page.wait_for_timeout(250)
             self.page.wait_for_load_state("networkidle", timeout=SETTLE_S * 1000)
-        except Exception:  # noqa: BLE001 - a page that never stops asking is looked at as it is
+        except Exception:  # noqa: BLE001 - a page that never stops asking, or a window that closed itself
             pass
+        # a window that is gone, or that was to open something elsewhere: back to the page it came from
+        there = [x for x in self.context.pages if not x.is_closed() and x.url.startswith("http") and local(x.url)]
+        if there and self.page not in there:
+            self.page = there[-1]
 
     def _seen(self, shot: Path | None = None) -> dict:
         out = {"address": self.page.url}
@@ -130,34 +137,56 @@ class Walk:
             out["picture"] = None
         return out
 
+    def _now(self, ways):
+        """(the first of these that can be seen, how many the same way found), or (None, 0)."""
+        for way in ways:
+            try:
+                there = [x for x in way.all()[:50] if x.is_visible()]
+            except Exception:  # noqa: BLE001 - the page changed while it was looked at
+                there = []
+            if there:
+                return there[0], len(there)
+        return None, 0
+
     def _find(self, ways):
-        """(the first of these on the page that can be seen, how many the same way found); (None, 0) after FIND_S."""
+        """The same, waiting up to FIND_S for one to come."""
         end = time.monotonic() + FIND_S
-        while True:
-            for way in ways:
-                try:
-                    there = [x for x in way.all()[:50] if x.is_visible()]
-                except Exception:  # noqa: BLE001 - the page changed while it was looked at
-                    there = []
-                if there:
-                    return there[0], len(there)
-            if time.monotonic() >= end:
-                return None, 0
+        while (got := self._now(ways))[0] is None and time.monotonic() < end:
             self.page.wait_for_timeout(100)
+        return got
 
     def _click(self, text: str) -> tuple[str, str]:
+        """The control of that name; else other text that reads just so (a page may make its buttons of anything); else a
+        control with these words in its name. Never a text that only holds the words. The last two are said (`other`)."""
         p = self.page
-        ways = [w for exact in (True, False) for w in
-                (*(p.get_by_role(r, name=text, exact=exact) for r in CLICKABLE),
-                 p.get_by_label(text, exact=exact), p.get_by_text(text, exact=exact))]
-        at, n = self._find(ways)
+        words = re.compile(rf"(?<![A-Za-z0-9]){re.escape(text.strip())}(?![A-Za-z0-9])", re.I)
+        named = [*(p.get_by_role(r, name=text, exact=True) for r in CLICKABLE), p.get_by_label(text, exact=True)]
+        plain = [p.get_by_text(text, exact=True)]
+        near = [p.get_by_role(r, name=words) for r in CLICKABLE]
+        end = time.monotonic() + FIND_S
+        while True:
+            how, (at, n) = "named", self._now(named)
+            if at is None:
+                how, (at, n) = "plain", self._now(plain)
+            if at is None:
+                how, (at, n) = "near", self._now(near)
+            if at is not None or time.monotonic() >= end:
+                break
+            p.wait_for_timeout(100)
         if at is None:
-            return "not on the page", ""
+            return "no button, link or text of this name is on the page", ""
+        if how == "near":
+            self.other, what = True, " ".join((at.inner_text() or "").split())[:60]
+            note = f"nothing is called just this: {json.dumps(what, ensure_ascii=False)} was clicked"
+        elif how == "plain":
+            self.other, note = None, "it is text, no button or link"         # tried only when something came of it
+        else:
+            note = f"{n} places have this text, the first was clicked" if n > 1 else ""
         at.hover(timeout=FIND_S * 1000)          # looked at with the pointer there: a button that only lights up did nothing
         self.page.wait_for_timeout(200)
         self.before = self._seen()
         at.click(timeout=FIND_S * 1000)
-        return "", f"{n} places have this text, the first was clicked" if n > 1 else ""
+        return "", note
 
     def _fill(self, name: str, text: str) -> tuple[str, str]:
         p = self.page
@@ -183,7 +212,7 @@ class Walk:
 
     def step(self, n: int, step: dict) -> dict:
         kind = next(k for k in ("open", "click", "fill", "see") if k in step)
-        self.before = self._seen() if kind == "fill" else None
+        self.before, self.other = self._seen() if kind == "fill" else None, False
         out = {"ok": False}
         try:
             wrong, note = (self._fill(step["fill"], step["with"]) if kind == "fill" else
@@ -199,6 +228,8 @@ class Walk:
         if (before := self.before) is not None and not wrong:
             out["changed"] = [k for k in ("address", "text", "picture")
                               if None not in (before[k], after[k]) and before[k] != after[k]]
+        if self.other or self.other is None and not out.get("changed"):
+            out["other"] = True
         out["at"] = short(after["address"])
         if self.errors:
             out["errors"], self.errors = self.errors, []
@@ -247,8 +278,6 @@ def main(job_file: str) -> int:
             write()
             if not done["steps"][-1]["ok"]:
                 break
-        done["end"] = True
-        write()
         browser.close()
     return 0
 

@@ -353,7 +353,7 @@ def _walk_plan(req: Request, p: Paths, cwd: Path, run_id: str) -> tuple[walk.Pla
     if req.mode != "write":
         return None, ""
     try:
-        return walk.begin(p, cwd, run_id, p.runs / req.resume_run if req.resume_run else None), ""
+        return walk.begin(p, cwd, run_id, p.runs / req.resume_run if req.resume_run else None, req.walk_setup), ""
     except (OSError, ValueError) as e:
         return None, str(e)[:300]
 
@@ -364,12 +364,16 @@ def _walk_through(plan: walk.Plan, req: Request, p: Paths, cfg: dict, record: di
     not count, as when a check did it."""
     from .changed import changes
     from .review_task import find_task
+    unread: list[str] = []
     try:
         snap = run_snapshot(p, record)
-        files = changes(cwd, snap, names_only=True)[0] if snap else (record.get("result") or {}).get("files_changed") or []
-        record["walk"] = walk.go(plan, p, cfg, run_dir, [str(f) for f in files], find_task(p, req)[0], stop_file)
+        files = changes(cwd, snap, unread, names_only=True)[0] if snap else []
+        record["walk"] = walk.go(plan, p, cfg, run_dir, files, find_task(p, req)[0], stop_file,
+                                 known=bool(snap) and not unread)
     except Exception as e:  # noqa: BLE001 - said, and the run goes on without it
         record["walk"] = {"state": walk.NOT_WALKED, "why": f"{type(e).__name__}: {e}"[:300]}
+    if longer := record["walk"].pop("own_files_longer", None):
+        record["own_files_longer"] = sorted({*longer, *(record.get("own_files_longer") or [])})
     if changed := record["walk"].pop("own_files_changed", None):
         check = record.setdefault("check", {"cmd": plan.setup["start"], "exit": None, "tail": ""})
         own_files.spoil(check, changed)
@@ -1462,6 +1466,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         fresh_prompt = user_words.attach(fresh_prompt, words)
     walking, no_walk = _walk_plan(req, p, cwd, run_id)
     if walking:
+        beat.after.callback(walk.tidy, walking)
         first_prompt += walking.ask()
         fresh_prompt = fresh_prompt and fresh_prompt + walking.ask()
     (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
@@ -2777,8 +2782,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _walk_through(walking, req, p, cfg, record, cwd, run_dir, stop_file)
             look_at_git_config()                  # the page's code ran, as in a check
             check_passed = None if record.get("kind") == "check_broken" else check_passed
-        else:
-            walk.tidy(walking)
     if record.get("git_held") and oc.ok:          # the check did it
         oc, check_passed = _git_stop(oc, record), None
     if (run_dir / "final.lock").exists():
@@ -2987,7 +2990,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               chain_unknown=req.chain_unknown + _unknown(record),
                               chain_unread=(req.chain_unread + _unread(record)
                                             + int((record.get("review") or {}).get("used_unknown") or 0)),
-                              git_config_before=git_config), p)
+                              git_config_before=git_config, walk_setup=walking.setup if walking else {}), p)
         except DispatchStopped:
             record["stop_requested"] = True
             _write_record(run_dir, record)

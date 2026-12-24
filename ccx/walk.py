@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from . import childenv, fence, gitconfig, own_files
 from .config import Paths
@@ -132,9 +132,10 @@ class Plan:
         return ASK.format(path=self.file.relative_to(self.cwd).as_posix(), n=STEPS) + (KEPT if self.kept else "")
 
 
-def begin(p: Paths, cwd: Path, run_id: str, before: Path | None = None) -> Plan | None:
-    """None where nobody set it up. `before`: the folder of the run this one goes on with, whose steps it starts from."""
-    setup = set_up(p, cwd)
+def begin(p: Paths, cwd: Path, run_id: str, before: Path | None = None, setup: dict | None = None) -> Plan | None:
+    """None where nobody set it up. `before`: the folder of the run this one goes on with, whose steps it starts from.
+    `setup`: how a fix round's first run found it ({}: not set up), not read again."""
+    setup = set_up(p, cwd) if setup is None else setup
     if not setup:
         return None
     plan = Plan(setup, cwd, run_id)
@@ -168,7 +169,8 @@ def take(plan: Plan, to: Path) -> tuple[list[dict], str]:
     if len(raw) > FILE_BYTES:
         return [], "its steps cannot be read (the file is too long)"
     try:
-        return parse(json.loads(raw)), ""
+        steps = parse(json.loads(raw))
+        return steps, "" if steps else "no_steps"
     except (ValueError, RecursionError) as e:
         return [], f"its steps cannot be read ({e})"[:300]
 
@@ -179,8 +181,8 @@ def tidy(plan: Plan) -> None:
         return
     try:
         plan.file.unlink(missing_ok=True)
-        if [x.name for x in plan.folder.iterdir()] == [".gitignore"]:
-            (plan.folder / ".gitignore").unlink()
+        if not {x.name for x in plan.folder.iterdir()} - {".gitignore"}:
+            (plan.folder / ".gitignore").unlink(missing_ok=True)
             plan.folder.rmdir()
             plan.folder.parent.rmdir()                      # refused when anything else is in it
     except OSError:
@@ -199,6 +201,8 @@ def parse(d) -> list[dict]:
             raise ValueError(f"step {n} is not one of: open, click, fill with, see")
         if not all(isinstance(v, str) and len(v) <= TEXT for v in x.values()) or not x[kinds[0]].strip():
             raise ValueError(f"step {n}: a text of 1 to {TEXT} characters")
+        if any("\ud800" <= c <= "\udfff" for v in x.values() for c in v):
+            raise ValueError(f"step {n}: half a character")
         out.append(x)
     return out
 
@@ -255,9 +259,11 @@ def names_in(task: str) -> list[tuple[str, str]]:
     return [(k, n) for n, k in out.items()]
 
 
-def _same(a: str, b: str) -> bool:
-    a, b = (" ".join(x.lower().split()) for x in (a, b))
-    return bool(a and b) and (a in b or len(b) > 1 and b in a)
+def _same(name: str, used: str) -> bool:
+    """Whether a step's text is this name, not only a part of it: "Save" is not "Save all"."""
+    name, used = (" ".join(re.sub(r"[^\w ]+", " ", x.lower()).split()) for x in (name, used))
+    # a name guessed from Chinese words may have some of the sentence before it
+    return bool(used) and (name == used or len(used) > 1 and not used.isascii() and name.endswith(used))
 
 
 def _first(url: str) -> str:
@@ -273,12 +279,12 @@ def _path_of(url: str) -> str:
 
 def not_touched(task: str, files: list[str], steps: list[dict], done: list[dict], url: str) -> list[str]:
     """The buttons and pages the task names, and the .html files that were changed, that no step that went through
-    clicked, filled in or opened. A button that was only seen was not tried."""
+    clicked, filled in or opened. A button that was only seen was not tried, nor one when the click went to something else
+    that has its text (`other`)."""
     ran = [s for s, d in zip(steps, done) if d.get("ok")]
-    used = [s[k] for s in ran for k in ("click", "fill") if k in s]
+    used = [s[k] for s, d in zip(steps, done) if d.get("ok") and not d.get("other") for k in ("click", "fill") if k in s]
     at = {_path_of(u) for u in [*(urljoin(url, s["open"]) for s in ran if "open" in s),
                                 *(d["at"] for d in done if d.get("ok") and d.get("at"))]}
-    seen = [s["see"] for s in ran if "see" in s]
     out = []
     for kind, name in names_in(task):
         if kind == "control":
@@ -286,7 +292,7 @@ def not_touched(task: str, files: list[str], steps: list[dict], done: list[dict]
         elif name.startswith("/") or name.endswith((".html", ".htm")):
             there = _path_of(urljoin(url, name)) in at
         else:
-            there = any(_same(name, x) for x in (*used, *seen)) or any(_same(name, x.strip("/")) for x in at if x != "/")
+            there = any(_same(name, x) for x in (*used, *(re.sub(r"\.html?$|[-_]", " ", y) for x in at for y in x.split("/"))))
         if not there:
             out.append(name)
     for f in files:
@@ -300,9 +306,12 @@ def not_touched(task: str, files: list[str], steps: list[dict], done: list[dict]
 _PART = re.compile(r"_|base\.|layout\.")              # a piece of other pages, which has no address of its own
 
 
+_TOP = {"", "public", "static", "src", "app", "www", "web", "site", "dist", "templates", "docs"}      # served as "/"
+
+
 def _opened(name: str, f: str, at: set[str]) -> bool:
     whole = _path_of(f)
-    return (name == "index.html" and "/" in at
+    return (name == "index.html" and "/" in at and f.rsplit("/", 2)[-2 if f.count("/") > 1 else 0] in _TOP
             or any(x != "/" and (whole.endswith(x) or whole.rsplit(".", 1)[0].endswith(x)) for x in at))
 
 
@@ -320,7 +329,7 @@ def _answers(url: str) -> bool:
     at = urlsplit(url)
     c = http.client.HTTPConnection(at.hostname, at.port, timeout=3)
     try:
-        c.request("GET", at.path or "/")
+        c.request("GET", quote(at.path or "/", safe="/%:@!$&'()*+,;=~"))
         c.getresponse()
         return True
     except (OSError, http.client.HTTPException):
@@ -343,6 +352,7 @@ class _Page:
 
     def __init__(self, cmd: str, cwd: Path, env: dict, to: Path):
         self.off, self.log, self.ended, self.said = to / "page.off", to / "page.log", threading.Event(), ""
+        self.left = False
         self.off.unlink(missing_ok=True)
         self.thread = threading.Thread(target=self._run, args=(cmd, cwd, env), name="ccx-walk-page", daemon=True)
         self.thread.start()
@@ -356,6 +366,7 @@ class _Page:
             out, err, self.said = r.stdout, r.stderr, f"the start command ended by itself (exit {r.returncode})"
         except _Stopped as e:
             out, err = e.stdout or "", e.stderr or ""
+            self.left = bool(getattr(e, "gave_up", False) or (getattr(e, "tree_left", None) or (0,))[0])
         except (OSError, subprocess.TimeoutExpired) as e:
             self.said = f"the start command: {type(e).__name__}"
         finally:
@@ -390,7 +401,7 @@ def _drive(job: dict, to: Path, env: dict, timeout: float, stop: Path) -> tuple[
     from .workspace import _run_tree, _Stopped
     f, out, why = to / "job.json", to / "went.json", ""
     out.unlink(missing_ok=True)
-    f.write_text(json.dumps({**job, "out": str(out), "shots": str(to)}, ensure_ascii=False), encoding="utf-8")
+    f.write_text(json.dumps({**job, "out": str(out), "shots": str(to)}), encoding="utf-8")
     try:
         r = _run_tree([sys.executable, "-P", str(Path(__file__).with_name("walk_drive.py")), str(f)], cwd=to, text=True,
                       encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout, stop_file=stop)
@@ -416,29 +427,42 @@ def _env(cfg: dict) -> dict:
     return _no_cwd_exe_env(env) if os.name == "nt" else env
 
 
-def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: str, stop: Path) -> dict:
-    """The run's record["walk"]. Runs the page's code with the person's rights, as the acceptance command does, so
-    what that must not touch is compared here as well (`own_files_changed`)."""
+def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: str, stop: Path, known: bool = True) -> dict:
+    """The run's record["walk"]. `known`: whether `files` is all that changed, or git could not say. Runs the page's code
+    with the person's rights, as the acceptance command does, so what that must not touch is compared here as well,
+    however it ends (`own_files_changed`, `own_files_longer`)."""
     to, t0 = run_dir / "walk", time.monotonic()
     to.mkdir(parents=True, exist_ok=True)
     mine = [f for f in files if f.lower().endswith(PAGE_FILES)]
     steps, why = take(plan, to)
     tidy(plan)
-    if not mine:
-        return {"state": NOT_NEEDED}
+    if why == "no_steps" and not mine:              # steps that were left are gone through whatever kind of file changed
+        return {"state": NOT_NEEDED} if known else _not("what changed could not be read, and the agent left no steps", [], task)
     if why:
         return _not(why, mine, task)
-    if not steps or "open" not in steps[0]:
-        steps = [{"open": _first(plan.setup["url"])}, *steps]
     if gitconfig.settle(None, plan.cwd, None, {}):
         return _not("held", mine, task)
-    env, own = _env(cfg), own_files.look(p)
+    own = own_files.look(p)
+    try:
+        out = _through(plan, cfg, to, mine, steps, task, stop)
+    except Exception as e:  # noqa: BLE001 - said; the comparison below is made all the same
+        out = _not(f"broke_off: {type(e).__name__}: {e}"[:300], mine, task)
+    changed, longer = own_files.compare(p, own)
+    out.update({k: v for k, v in zip(own_files.FIELDS, (changed, longer)) if v})
+    out["seconds"] = round(time.monotonic() - t0, 1)
+    return out
+
+
+def _through(plan: Plan, cfg: dict, to: Path, mine: list[str], steps: list[dict], task: str, stop: Path) -> dict:
+    env, left = _env(cfg), len(steps)
     probe, broke = _drive({"probe": True}, to, env, 60, stop)
     if probe.get("cannot") or broke:
         return _not(probe.get("cannot") or broke, mine, task)
     port = str(_free_port())
     url, start = (plan.setup[k].replace("{port}", port) for k in ("url", "start"))
-    for n, x in enumerate(steps, 1):
+    if "open" not in steps[0]:
+        steps = [{"open": _first(url)}, *steps]
+    for n, x in enumerate(steps, 1 - len(steps) + left):
         if "open" in x and urlsplit(urljoin(url, x["open"]))[:2] != urlsplit(url)[:2]:
             return _not(f"its steps cannot be read (step {n} opens another address than the project's page)", mine, task)
     if _taken(url):
@@ -455,14 +479,13 @@ def go(plan: Plan, p: Paths, cfg: dict, run_dir: Path, files: list[str], task: s
     if went.get("cannot") or not done:
         out = _not(went.get("cannot") or broke or "broke_off", mine, task, went.get("said") or "")
     else:
-        stuck = next((n for n, d in enumerate(done, 1) if not d["ok"]), 0) or (0 if went.get("end") else len(done) + 1)
-        out = {"state": STUCK if stuck else PASSED, "of": len(steps),
+        stuck = next((n for n, d in enumerate(done, 1) if not d["ok"]), 0) or (len(done) + 1 if len(done) < len(steps) else 0)
+        out = {"state": STUCK if stuck else PASSED, "of": len(steps), "left": left,
                "steps": [{"do": said_step(s), **(done[n] if n < len(done) else {})} for n, s in enumerate(steps)],
-               **({"stuck_at": stuck} if stuck else {}), **({"why": _words(broke)} if broke else {})}
+               **({"stuck_at": stuck} if stuck else {}), **({"why": _words(broke)} if broke and stuck else {})}
         _names(out, not_touched(task, mine, steps, done, url))
-    if changed := own_files.compare(p, own)[0]:
-        out["own_files_changed"] = changed
-    out["seconds"] = round(time.monotonic() - t0, 1)
+    if page.left:
+        out["still_runs"] = True
     return out
 
 
@@ -496,14 +519,17 @@ def line(w: dict) -> str:
         at = w["steps"][w["stuck_at"] - 1]
         said = f"stuck at step {w['stuck_at']} of {w['of']}, {at['do']}: {at.get('why') or w.get('why') or 'it broke off'}"
     else:
-        said = f"the agent's own {w['of']} steps went through the page; that is not a review"
+        n = w["left"]
+        said = f"the agent's own {n} step{'s' if n > 1 else ''} went through the page; that is not a review"
     if bad := sum(bool(s.get("errors")) for s in w.get("steps") or []):
         said += f"; errors at {bad} step{'s' if bad > 1 else ''}"
     if idle := [str(n) for n, s in enumerate(w.get("steps") or [], 1) if s.get("changed") == []]:
         said += f"; nothing changed at step {', '.join(idle)}"
+    if other := [str(n) for n, s in enumerate(w.get("steps") or [], 1) if s.get("other")]:
+        said += f"; step {', '.join(other)} may have clicked something else"
     if w.get("not_touched"):
         said += f"; not tried: {_listed(w)}"
-    return said
+    return said + ("; something the start command started may still run" if w.get("still_runs") else "")
 
 
 def _listed(w: dict) -> str:
@@ -528,8 +554,9 @@ def brief_note(w: dict | None) -> str:
     if not w or w.get("state") == NOT_NEEDED:
         return ""
     if w["state"] == NOT_WALKED:
-        names = f"\n{fence.block('Named by the task or changed: ' + _listed(w))}" if w.get("not_touched") else ""
-        return f"\nNobody has looked at the changed page in a browser ({w['why'][:300]}). Say so in one [note].{names}"
+        names = f"\nNamed by the task or changed: {_listed(w)}" if w.get("not_touched") else ""
+        return ("\nNobody has looked at the changed page in a browser. Say so in one [note]. Why, and what was not tried:\n"
+                + fence.block(w["why"][:300] + names))
     text = "\n".join(rows(w)) + (f"\nNot tried, though the task names it or the change is in it: {_listed(w)}"
                                  if w.get("not_touched") else "")
     return ("\nccx opened the changed page in a browser and went through these steps. The agent chose them, so they show "
