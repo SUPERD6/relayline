@@ -316,6 +316,21 @@ def test_a_later_run_in_a_folder_of_two_pieces_names_both(proj):  # noqa: F811
     assert not wt.exists()
 
 
+@pytest.mark.parametrize("last, waits", [({}, ["r-d"]), ({"verdict": {"ok": True}}, []), ({"dismissed": {"note": "x"}}, ["r-b"]),
+                                         ({"mode": "read", "verdict": {"ok": True}}, ["r-b"])])
+def test_a_repair_that_went_on_from_a_look_took_over_what_was_looked_at(proj, last, waits):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "r-a")
+    queue.update(root, "q1", verdict=True, verdict_run="r-a")
+    record(p, wt, "r-b", label="polish", resumed_from="r-a", resume_chain=1, mode="write", verdict={"ok": False})
+    record(p, wt, "r-c1", label="polish", resumed_from="r-b", resume_chain=2, mode="read")
+    record(p, wt, "r-c2", label="polish", resumed_from="r-c1", resume_chain=3, mode="read")
+    record(p, wt, "r-d", label="polish", resumed_from="r-c2", **{"resume_chain": 4, "mode": "write", **last})
+    assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == waits
+    put_away(root, p, "prune")
+    assert wt.exists() is bool(waits)
+
+
 @pytest.mark.parametrize("give_up", [False, True])
 def test_what_ccx_says_to_do_about_a_later_run_ends_the_wait(proj, give_up):  # noqa: F811
     root, p = proj

@@ -1011,7 +1011,7 @@ def _went_on_from(rec: dict) -> str | None:
 
 def runs_places(p: Paths) -> list[RunAt]:
     """The runs of all projects whose record can be read, and where each worked."""
-    seen, gone_on, taken_over = [], set(), set()
+    seen, gone_on, taken_over, looks = [], set(), set(), {}
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         try:
             rec = ledger.read_record(d / "run.json")
@@ -1026,8 +1026,13 @@ def runs_places(p: Paths) -> list[RunAt]:
         gone_on.add(up := _went_on_from(rec))
         if work:                                # one that only looked at it took over nothing
             taken_over.add(up)
+        elif up:
+            looks[d.name] = up
         seen.append((RunAt(d.name, cwd, piece, recover.may_be_at_work(rec, d),
                            work and not (rec.get("dismissed") or said == "accepted"), said == "rejected"), cut_off))
+    for run in [*taken_over]:                   # what went on from a look went on from what that looked at
+        while run := looks.pop(run, None):
+            taken_over.add(run)
     return [r._replace(open=r.open or (cut_off and r.run_id not in gone_on), waits=r.waits and r.run_id not in taken_over)
             for r, cut_off in seen]
 
