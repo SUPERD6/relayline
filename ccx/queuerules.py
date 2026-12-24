@@ -225,8 +225,11 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
         return []
     repo = worktree_repo(cwd)
     if not label.startswith("q:"):                     # a run of its own: `ccx q accept` gave it a row (ccx/adopt.py)
-        return [(repo, i) for i, it in wq.load(repo)["items"].items() if it.get("adopted") and rid in
-                (it.get("run"), it.get("verdict_run"))] if repo and wq.journal(repo).is_file() else []
+        try:
+            items = wq.load(repo)["items"] if repo and wq.journal(repo).is_file() else {}
+        except (OSError, wq.QueueUnreadable):          # it says nothing against judging a run: accept reads the run's own verdict
+            return []
+        return [(repo, i) for i, it in items.items() if it.get("adopted") and rid in (it.get("run"), it.get("verdict_run"))]
     roots = dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None))
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
 

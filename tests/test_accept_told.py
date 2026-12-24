@@ -7,7 +7,7 @@ from test_accept_lock_1212 import wait_for
 from test_accept_run import Project, proj  # noqa: F401 (the fixture)
 from test_demo import get, post
 
-from ccx import events, notin, ui
+from ccx import events, notin, queue as wq, ui
 from ccx.config import Paths
 
 TWO = "open('a.txt','w').write('two\\n')"
@@ -137,6 +137,13 @@ def test_what_is_done_in_the_project_itself_and_what_is_wrong_do_not_wait(proj):
     wrong = proj.give(TWO, "change a")["run_id"]
     assert "not_in_project" not in verify(proj, wrong, "--ok", "0", "--reason", "wrong")
     assert not waits(proj)
+
+
+def test_a_queue_that_cannot_be_read_does_not_stop_the_verdict(proj):  # noqa: F811
+    run = proj.give(TWO, "change a")["run_id"]
+    wq._file(proj.work).parent.mkdir(parents=True, exist_ok=True)
+    wq._file(proj.work).write_text('{"ev": "add", "id"\n{"ev": "nothing"}\n', encoding="utf-8")
+    assert verify(proj, run, "--ok", "1")["not_in_project"]
 
 
 def test_who_did_it(proj, monkeypatch):  # noqa: F811
