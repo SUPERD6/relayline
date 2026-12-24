@@ -1,0 +1,7 @@
+- `ccx q nod` (experimental): one yes to every open piece of a queue. `ccx q run` then goes on with them until each is done
+  or cannot be, also after a restart. A failed piece is tried again with a note of what was tried, at most
+  `defaults.queue_failure_limit` times and not after the same error twice running; a part that is done goes on with the
+  rest; a usage limit counts as no try. A piece that lacks something only the person knows asks, the others go on, and
+  after `ccx q decide` it goes on in the same conversation. `ccx q run` says in `list` when to run it again. `--off` ends
+  it. Without `ccx q nod` a queue runs as before.
+- A queue piece keeps what each failed try came to (`tries`), and the next try is told of it.

@@ -157,6 +157,9 @@ sub-agent. The extra requests came from the habits below.
   with `ccx q decide q1.1 --answer yes`, using that ID. The next `ccx q run` includes both lines in the brief.
   Repeating the answer succeeds. A different answer fails with `answer_conflict`.
   While the question is open, even `ccx q done q1 --ok 0` is refused. Use `q decide` before `q done`.
+- The person agreed to the whole list ("do them all", not asked piece by piece)? Say it once with `ccx q nod`, then
+  `ccx q run --bg`. It retries, asks what only they know and goes on after a restart. Its `list` says when to run it
+  again. Never `q nod` on your own account. Experimental.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
   it finishes. A write without a passed check, review or your verdict shows `unverified`

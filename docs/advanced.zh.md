@@ -104,6 +104,13 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 再运行 `ccx q run`，这块满足派发条件时，简报会带上问题和答案。
 问题未答时，连 `ccx q done q1 --ok 0` 也会被拒绝。先用 `q decide` 回答，再用 `q done` 判定。
 
+`ccx q nod` 是对现在没做完的每一块一次点头，某一块自己拆出来的小块也算。之后 `ccx q run --bg` 一块块做下去，不再问；
+重启后再运行它，照样算数。没做成的会再试，并告诉它前面试过什么、为什么不行；最多试 `defaults.queue_failure_limit` 次（3 次），
+连着两次同一个错就停。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你用 `ccx q decide` 回答、
+再运行 `ccx q run`，它在原来的对话里接着做。额度用完不算一次。`ccx q run` 的输出里 `list` 写明什么时候再运行
+（`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次。对这一批 `ccx stop`，
+或 `ccx q nod --off`，就不再算数。实验性：只用假 CLI 跑过。
+
 ### 维护（`ccx -h --all` 只列名字）
 
 | 命令 | 做什么 | 标签 |
@@ -151,7 +158,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
-`q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
+`q done`（`--ok --note`）、`q confirm`（`--all --ok --code`）、`q nod`（`--off`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
 --needs --quota`）。除 `route` 和 `propose` 的 `--quota` 是**实验性**（额度排序：只有假 CLI 和回放样本）外，都是**普通功能**，详见 `ccx <命令> -h`。
 

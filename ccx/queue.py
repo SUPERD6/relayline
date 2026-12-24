@@ -411,6 +411,7 @@ MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "v
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
        **dict.fromkeys(("budget_usd", "cost_usd"), float), "verdict": bool, "files": [str], "uses": [str],
+       "cuts": int, "tries": [{"why": str}],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "left_branches": [{"id": str, "status": str, "worktree": str, "run?": str}]}
@@ -755,6 +756,17 @@ def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
             if usd is None or not math.isfinite(usd) or (current is not None and usd > current):
                 raise BudgetRaise(current)
         _append(root, {"ev": "meta", "budget_usd": usd})
+
+
+def set_meta(root: Path, key: str, make) -> tuple[dict, object]:
+    """Write `make(the queue as it is now)` as the queue's own `key`, under its lock; None writes nothing.
+    -> (that queue, what was written)."""
+    with _lock(root):
+        q = load(root)
+        value = make(q)
+        if value is not None:
+            _append(root, {"ev": "meta", key: value})
+        return q, value
 
 
 def spent(q: dict) -> float:
@@ -1421,7 +1433,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
             ids.append(it["id"])
-            rows.append({"ev": "add", **it})
+            rows.append({"ev": "add", **it, "part": True})      # ccx split it, nobody typed `q add --parent`
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
                                     "summary": f"split into {', '.join(ids)}"}])
     return ids
