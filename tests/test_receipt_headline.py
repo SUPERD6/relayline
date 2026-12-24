@@ -39,6 +39,36 @@ def test_compact_headline_preserves_existing_fields(extra, headline):
     assert json.loads(leadview.dumps(receipt, False)) == original
 
 
+GIVEN = {'requested_agent': 'claude', 'requested_model': 'sonnet'}
+
+
+@pytest.mark.parametrize(('record', 'agent', 'model', 'said'), [
+    (GIVEN, 'claude', 'sonnet', None),
+    ({**GIVEN, 'requested_model': None}, 'claude', 'opus', None),                       # no model was named
+    ({}, 'codex', 'gpt', None),                                                         # an older record
+    (GIVEN, None, None, None),                                                          # nobody has started yet
+    (GIVEN, 'unknown', None, None),
+    ({**GIVEN, 'quota_fallback': {'from': 'claude', 'to': 'codex'}}, 'codex', 'gpt', 'claude was out of quota'),
+    ({**GIVEN, 'takeover': {'from': 'claude', 'to': 'codex'}}, 'codex', 'gpt', 'claude stopped midway'),
+    ({**GIVEN, 'takeover': {'from': 'claude', 'to': None}, 'attempts': [{}, {}]}, 'claude', 'opus', 'what was tried before did not pass'),
+    ({**GIVEN, 'capacity_recovery': [{'from': 'claude:sonnet:low', 'to': 'codex:gpt:low'}, {'from': 'codex:gpt:low', 'to': None}]}, 'codex', 'gpt',
+     'claude:sonnet:low was at capacity'),
+    ({**GIVEN, 'attempts': [{'substituted_for': 'claude:sonnet:low'}]}, 'claude', 'opus', 'claude:sonnet:low is not available on this account'),
+    ({**GIVEN, 'rung_why': {'changes': ['daily budget: claude:sonnet:low skipped, starts on codex:gpt:low']}}, 'codex', 'gpt',
+     'daily budget: claude:sonnet:low skipped, starts on codex:gpt:low'),
+    ({**GIVEN, 'resumed_from': 'r0'}, 'codex', 'gpt', 'it changed in an earlier round'),
+    (GIVEN, 'codex', 'gpt', 'the reason is not on record'),
+])
+def test_who_did_it_instead_and_why(record, agent, model, said):
+    assert leadview.who_changed(record, agent, model) == (said and f'given to claude sonnet, done by {agent} {model}: {said}')
+
+
+def test_who_did_it_comes_right_after_the_label():
+    receipt = {'run_id': 'r', 'ok': True, 'status': 'done', 'check': {'passed': True}, 'who_changed': 'given to a, done by b: c'}
+    assert leadview.dumps(receipt, True).startswith('{"headline":"DONE","who_changed":"given to a, done by b: c","run_id"')
+    assert list(leadview.with_headline(receipt))[:2] == ['headline', 'who_changed']
+
+
 def test_serializing_again_recomputes_a_stale_headline():
     receipt = {'headline': 'DONE', 'ok': True, 'status': 'partial', 'check': {'passed': False}}
     encoded = leadview.dumps(receipt, True)

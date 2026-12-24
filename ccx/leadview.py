@@ -24,6 +24,7 @@ from .testrules import edited_before, files_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
+WHO_CHARS = 300      # the line on who did it instead of whom
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
@@ -118,6 +119,40 @@ def review_not_run(res: dict) -> bool:
     return bool(review.get("error") or review.get("verdict") == "not-run")
 
 
+def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
+    """One line when another agent or model did the job than the one it was given to first: which, and why. `rec`: the
+    whole run record; agent, model: who did it."""
+    first, wanted = rec.get("requested_agent"), rec.get("requested_model")
+    if not first or not agent or agent == "unknown" or (agent == first and (model or "") == (wanted or model or "")):
+        return None
+    attempts = [a for a in rec.get("attempts") or [] if isinstance(a, dict)]
+    why = [c for c in (rec.get("rung_why") or {}).get("changes") or [] if not c.startswith(("model not available", "strict_escalate"))]
+    why += [f"{a['substituted_for']} is not available on this account" for a in attempts if a.get("substituted_for")]
+    why += [f"{m.get('from')} was at capacity" for m in rec.get("capacity_recovery") or [] if m.get("to")]
+    if (rec.get("quota_fallback") or {}).get("to"):
+        why.append(f"{rec['quota_fallback']['from']} was out of quota")
+    if (rec.get("takeover") or {}).get("to"):
+        why.append(f"{rec['takeover']['from']} stopped midway")
+    if not why:
+        why = ["what was tried before did not pass" if len(attempts) > 1 else "it changed in an earlier round" if rec.get("resumed_from")
+               else "the reason is not on record"]
+    text = f"given to {first}{f' {wanted}' if wanted else ''}, done by {agent}{f' {model}' if model else ''}: {'; '.join(dict.fromkeys(why))}"
+    return text if len(text) <= WHO_CHARS else text[:WHO_CHARS - 3] + "..."
+
+
+def move_note(res: dict) -> str | None:
+    """The short form of the same for the recap."""
+    fallback = res.get("quota_fallback") or {}
+    if quota_reassigned(res):
+        return f"reassigned {fallback['from']}→{fallback['to']} (quota)"
+    if (res.get("takeover") or {}).get("to"):
+        return f"{res['takeover']['from']} stopped midway, {res['takeover']['to']} went on"
+    if before := res.get("substituted_for"):
+        after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
+        return f"reassigned {before}→{after} (model)" if before != after else None
+    return None
+
+
 def receipt_notes(res: dict) -> list[str]:
     """Facts that must survive a compact receipt; no claim that an unstarted fallback ran."""
     notes = []
@@ -135,16 +170,8 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("Git pending: " + "; ".join(pending["steps"]))
     if (pending.get("auto_stage") or {}).get("staged"):
         notes.append("Git: staged resolved conflicts; no commit")
-    fallback = res.get("quota_fallback") or {}
-    if quota_reassigned(res):
-        notes.append(f"reassigned {fallback['from']}→{fallback['to']} (quota)")
-    elif (res.get("takeover") or {}).get("to"):
-        notes.append(f"{res['takeover']['from']} stopped midway, {res['takeover']['to']} went on")
-    elif res.get("substituted_for"):
-        before = res["substituted_for"]
-        after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
-        if before != after:
-            notes.append(f"reassigned {before}→{after} (model)")
+    if moved := move_note(res):
+        notes.append(moved)
     took = res.get("takeover") or {}
     for x in (took, took.get("then") or {}):
         if x.get("not_switched"):
@@ -295,9 +322,17 @@ def with_headline(res: dict) -> dict:
         headline, res = record_headline(res), with_assessment(res, assess(res))
         if res.get("ok") is True:
             res["ok"] = receipt_ok(res)
+        if moved := who_changed(res, res.get("agent"), res.get("model")):
+            res["who_changed"] = moved
     else:
         headline = receipt_headline(res)
-    return {"headline": headline, **{k: v for k, v in res.items() if k != "headline"}}
+    return headed(res, headline)
+
+
+def headed(res: dict, headline: str) -> dict:
+    """The label first, then who did it when that is not the one it was given to."""
+    first = {"headline": headline, **({"who_changed": res["who_changed"]} if res.get("who_changed") else {})}
+    return {**first, **{k: v for k, v in res.items() if k not in first}}
 
 
 def line(res: dict) -> dict:
@@ -306,7 +341,7 @@ def line(res: dict) -> dict:
         said = said[: SUMMARY_CHARS - 3] + "..."
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
-    for k in ("files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
+    for k in ("who_changed", "files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
         if res.get(k):
@@ -390,6 +425,6 @@ def whole(res: dict, cfg: dict) -> dict:
 
 def dumps(obj: dict, one_line: bool) -> str:
     if one_line:
-        obj = {"headline": receipt_headline(obj), **{k: v for k, v in obj.items() if k != "headline"}}
+        obj = headed(obj, receipt_headline(obj))
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     return json.dumps(obj, ensure_ascii=False, indent=2)

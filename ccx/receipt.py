@@ -158,6 +158,7 @@ def evidence(record: dict) -> dict:
 
 def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small."""
+    from .leadview import who_changed
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
     tok, unread = ledger.sum_usage(atts), _unread(record)
@@ -191,6 +192,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     for key in ("requested_agent", "requested_model"):
         if key in record:
             out[key] = record[key]
+    if moved := who_changed(record, agent, model):
+        out["who_changed"] = moved
     if "planned_first_rung" in record:          # #379 (older records have none)
         out["planned_first_rung"] = record["planned_first_rung"]
         out["actual_first_rung"] = record.get("actual_first_rung") or actual_first_rung(atts)
@@ -600,11 +603,13 @@ def human_summary(record: dict, res: dict) -> list[str]:
     """Three plain lines after `ccx run`'s JSON when its stdout is a terminal (a person reading, not a lead or a
     script): what came of it, what it cost, what to run next."""
     from .coverage import reviewed_ok
-    from .leadview import receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
+    from .leadview import move_note, receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
     if words := waits_for_the_person(res):    # nothing failed: what to look at and the line to copy, and no more
         return words.splitlines()
     rid, status = record["run_id"], receipt_status(res)
     notes, outcome = receipt_notes(res), receipt_outcome(res)
+    if res.get("who_changed"):                # who it was, in full and first: not the short form as well
+        notes = [res["who_changed"], *(n for n in notes if n != move_note(res))]
     said = " ".join(str(res.get("summary") or "").split())
     said = said if len(said) <= 160 else said[:157] + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
