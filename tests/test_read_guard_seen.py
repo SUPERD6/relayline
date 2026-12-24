@@ -1,0 +1,116 @@
+"""run.json says that the check on a read-only Claude run's shell commands was on only when it was called in that run.
+Passing it to Claude Code is no proof that Claude Code ran it. Fake CLI, the real check."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from ccx import readguard
+from ccx.agents import claude_start
+from ccx.config import Paths
+from test_ccx import Env
+
+NOT_SEEN = "in a read-only run, and nothing shows that ccx's check looked at"
+
+
+class TestRun(Env):
+    def look(self, *extra, mode="read", to="claude", **env):
+        r = self.ccx("run", "--to", to, "--mode", mode, "--review", "off", *extra, "look at a.py", env=env)
+        out = json.loads(r.stdout)
+        run_dir = Paths(self.hub).runs / out["run_id"]
+        return out, json.loads((run_dir / "run.json").read_text(encoding="utf-8")), r.stderr
+
+    def test_it_is_on_once_it_looked_at_a_command(self):
+        out, rec, err = self.look("--no-fallback", FAKE_BASH="git status;;git push")
+        self.assertEqual((rec["read_guard"], rec["read_guard_checked"]), ("on", 2))      # one of them it refused
+        self.assertNotIn("read_guard_unchecked", rec)
+        self.assertNotIn(NOT_SEEN, out["recap"] + err)
+
+    def test_commands_it_was_not_called_for_are_said_first_and_change_no_result(self):
+        out, rec, err = self.look("--no-fallback", FAKE_BASH="git status;;git log --oneline", FAKE_HOOKS="0")
+        said = f"2 shell commands were asked for {NOT_SEEN} them"
+        self.assertEqual((rec["read_guard"], rec["read_guard_unchecked"]), (f"not confirmed: {said}", 2))
+        self.assertIn(said, out["recap"])
+        self.assertIn(f"ccx: warning: {said}", err)
+        self.assertEqual(out["read_guard_unchecked"], 2)          # the whole receipt, not the one line of a clean run
+        self.assertIs(out["ok"], True)
+
+    def test_a_run_without_a_shell_command_is_not_called_on_and_nobody_is_bothered(self):
+        out, rec, err = self.look("--no-fallback")
+        self.assertEqual(rec["read_guard"], "not confirmed: no shell command was run, so the check was never called")
+        self.assertNotIn("confirm", out["recap"] + err)
+        self.assertNotIn("read_guard_unchecked", out)
+
+    def test_a_write_run_has_none_and_says_nothing(self):
+        out, rec, err = self.look("--no-fallback", mode="write", FAKE_BASH="git status")
+        self.assertFalse([k for k in rec if k.startswith("read_guard")])
+        self.assertNotIn(NOT_SEEN, out["recap"] + err)
+
+    def test_the_second_opinion_says_it_too(self):
+        r = self.ccx("ask", "--from", "codex", "--to", "claude", "is a.py right?", env={"FAKE_BASH": "git status", "FAKE_HOOKS": "0"})
+        self.assertEqual(json.loads(r.stdout)["read_guard_unchecked"], 1, r.stdout + r.stderr)
+
+
+def asked(tmp_path, record, monkeypatch, check=None):
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.316 (Claude Code)")
+    monkeypatch.delenv("CCX_CLAUDE_SETTINGS", raising=False)
+    return claude_start.ask_read_guard({}, [], record, tmp_path, check, False)
+
+
+def bash(*ids, name="Bash"):
+    return "\n".join(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": i, "name": name, "input": {"command": "ls"}}]}}) for i in ids)
+
+
+def test_while_it_runs_and_when_ccx_dies_it_is_not_called_on(tmp_path, monkeypatch):
+    record = {"attempts": []}
+    kw = asked(tmp_path, record, monkeypatch, "pytest -q")
+    assert record["read_guard"] == "not confirmed: the run has not ended"
+    assert kw["read_guard"] is True and kw["read_guard_allow"] == ("pytest -q",)
+
+
+def test_an_attempt_without_it_is_not_made_up_for_by_the_next(tmp_path, monkeypatch, capsys):
+    record = {"attempts": []}
+    claude_start.settle_read_guard(record, asked(tmp_path, record, monkeypatch), bash("a", "b"))
+    record["attempts"].append({})
+    kw = asked(tmp_path, record, monkeypatch)
+    kw["read_guard_seen"].write_bytes(b"..")
+    claude_start.settle_read_guard(record, kw, bash("c", "d"))
+    assert record["read_guard"].startswith("not confirmed: 2 shell commands were asked for")
+    assert record["read_guard_checked"] == 2
+    assert capsys.readouterr().err.count(NOT_SEEN) == 1
+
+
+def test_an_attempt_that_ran_no_command_keeps_what_the_one_before_showed(tmp_path, monkeypatch):
+    record = {"attempts": []}
+    kw = asked(tmp_path, record, monkeypatch)
+    kw["read_guard_seen"].write_bytes(b".")
+    claude_start.settle_read_guard(record, kw, bash("a"))
+    record["attempts"].append({})
+    claude_start.settle_read_guard(record, asked(tmp_path, record, monkeypatch), "")
+    assert record["read_guard"] == "on"
+
+
+def test_a_start_without_it_is_left_as_said(tmp_path):
+    record = {"attempts": [], "read_guard": "off: why"}
+    claude_start.settle_read_guard(record, {}, bash("a"))
+    assert record == {"attempts": [], "read_guard": "off: why"}
+
+
+def test_commands_are_counted_once_and_only_when_asked_for():
+    said = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": 'the "Bash" tool'}]}})
+    odd = ['{"Bash"', '["Bash"]', '{"type": "assistant", "message": "Bash"}', '{"type": "assistant", "message": {"content": "\\"Bash\\""}}']
+    assert claude_start.shell_calls("\n".join([bash("a", "a", "b"), bash("c", name="Read"), said, *odd])) == 2
+
+
+@pytest.mark.parametrize("seen", ["mark", "no such folder/mark"])
+def test_the_check_judges_the_same_whether_it_can_leave_its_mark_or_not(tmp_path, seen):
+    run = lambda cmd, *more: subprocess.run(  # noqa: E731
+        [sys.executable, "-I", str(Path(readguard.__file__)), "--seen", str(tmp_path / seen), *more], capture_output=True,
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}).encode(), timeout=60).returncode
+    assert [run("git status"), run("git push"), run("--seen", "--allow", "--seen"), run("make")] == [0, 2, 0, 2]
+    left = tmp_path / seen
+    assert (left.read_bytes() if left.exists() else b"") == (b"...." if os.sep not in str(Path(seen)) else b"")

@@ -42,7 +42,9 @@ class Adapter:
     session_files: str                # where its conversations live (for usage, handoff, archive)
     context_file: str                # the instruction file it loads by itself (memory points it at the hub)
     start_hook: str | None            # how ccx shows memory at session start; None = carry memory in the brief
-    permissions: str                  # how read-only / write is given
+    permissions: str                  # how read-only / write is given. That a protection was asked for is not that it
+                                      # worked: run.json says "on" only on evidence from that very run, and "not
+                                      # confirmed" with the reason otherwise (claude_start.settle_read_guard)
     can_lead: bool                    # start hook + memory wiring: can sit in the lead's chair
     can_work: bool                    # runs a headless sub-task and returns the JSON result
     can_resume: bool                  # continues a session by id

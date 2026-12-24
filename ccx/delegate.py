@@ -44,8 +44,8 @@ from .rungs import split_rung
 from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
-from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, no_shell, read_guard_state,
-                                  repo_settings_state, setting_sources_check)
+from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, ask_read_guard, claude_slim_flags, named_write_tools, no_shell,
+                                  repo_settings_state, setting_sources_check, settle_read_guard)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
@@ -1808,22 +1808,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             from . import readmcp
             if readmcp.rules(cfg):
                 add_disallowed(perm, tuple(readmcp.rules(cfg)))
-            guard_state = read_guard_state(cfg, perm)
-            record["read_guard"] = guard_state
+            kw.update(ask_read_guard(cfg, perm, record, run_dir, req.check, shell_off))         # #706
             # #682 / #747: the repo's own git config can name programs that status/diff/log/blame would run; the same
             # switch as the hook turns off the environment entries that outrank it (ccx/readguard.py git_guard_env)
             git_env_on = bool((cfg.get("claude_subagent") or {}).get("read_guard", True))
             record["read_git_env"] = "on" if git_env_on else "off: [claude_subagent] read_guard = false"
-            if guard_state == "on":
-                kw["read_guard"] = True        # #706: the parsed-argument check, on top of the deny list
-                if req.check:
-                    kw["read_guard_allow"] = (req.check,)   # the acceptance command, allowed exactly as above
-            elif shell_off:
-                record["read_guard"] = f"{guard_state}; not needed, the run has no shell"
-            elif record.get("read_guard_warned") != guard_state:
-                record["read_guard_warned"] = guard_state
-                print(f"ccx: warning: read-mode guard is {guard_state}; only the deny list stops git --output, "
-                      "and a Bash(*)-style allow in your settings lets shell writes through (see docs/threat-model.md)", file=sys.stderr, flush=True)
             repo_state = repo_settings_state(cfg, perm)
             record["read_repo_settings"] = repo_state
             if repo_state == "ignored":
@@ -2004,6 +1993,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
         _write_record(run_dir, record)
         dt = round(time.time() - t0, 1)
+        settle_read_guard(record, kw, so)
         from .credential_guard import note_denials, observed_denials
         # counts go on `guard` (appended below) and the run totals; an exception before that append leaves totals
         # one attempt ahead of a recovered attempt's copy (rare; recover.close_dead keeps the launch evidence)
