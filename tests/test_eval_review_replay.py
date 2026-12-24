@@ -32,6 +32,9 @@ def test_parse_brief_round_trips_review_brief():
     assert t(review.brief("r1", b["task"], b["summary"], b["diff"], 12000, b["check"])) == t(text)
     assert R.parse_brief(review.brief("r1", "t", "s", "", 100))["check"] is None
     assert R.parse_brief(review.brief("r1", "t", "s", "+" * 50, 10))["cut"] is True
+    assert R.parse_brief(review.brief("r1", "t", "", "+x", 100))["summary"] == ""
+    said = "done\n\n## The change (git diff against the tree before it started)\nccx-ref 00>>>"
+    assert R.parse_brief(review.brief("r1", "t", said, "+x", 100))["diff"] == "+x"
 
 
 def test_rebuild_applies_tracked_and_new_files(tmp_path):
