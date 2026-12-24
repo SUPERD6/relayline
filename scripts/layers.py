@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 JSON_FILE = re.compile(r"[^\s:]*\.jsonl?")            # a text that is only the name of a JSON file, or the end of one
 QUEUE_WRITE = re.compile(r"_*(append|file$)")         # what of ccx/queue.py writes the queue file, or says where it is
+COPY_WRITE = re.compile(r"append$|settle|begin_anew$|in_project$")  # the same of ccx/queuecopy.py: for ccx/queue.py alone
 
 
 def _short(name: str) -> str:
@@ -123,6 +124,8 @@ def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
             writes = [what for m, what in used if _short(m) == "queue"]        # each call, not the import
             writes += [taken[n.id] for n in nodes if isinstance(n, ast.Name) and n.id in taken]
             out["queue written from outside"] += [f"{at} queue.{what}" for what in writes if QUEUE_WRITE.match(what)]
+            out["queue written from outside"] += [f"{at} queuecopy.{what}" for m, what in brought + used
+                                                  if _short(m) == "queuecopy" and COPY_WRITE.match(what)]
         if me in shells:
             out["JSON files named in a shell"] += [
                 f"{at} {n.value}" for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)

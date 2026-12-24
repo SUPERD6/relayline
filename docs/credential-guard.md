@@ -48,9 +48,10 @@ that every tool matcher is case insensitive. A warning precedes launch. Use exte
 OS isolation when these paths must be inaccessible to every process.
 
 Codex (since #289) runs under a **permission profile** instead of its legacy sandbox mode: ccx replaces its
-own `-c sandbox_mode="read-only"` / `"workspace-write"` with `-c default_permissions="ccx-credential-guard"` and
-an inline `-c permissions.ccx-credential-guard={extends=":read-only"|":workspace", filesystem={<target>="deny", ...}}`
-for the same targets as Claude (but for ssh keys on Windows, above), plus `--ignore-rules`: execpolicy `allow` rules run commands outside the sandbox, where the deny does not apply (this also drops `forbidden` rules for the run). Nothing is written to the user's Codex config; `exec resume` gets the same arguments.
+own `-c sandbox_mode="read-only"` / `"workspace-write"` with `-c default_permissions="ccx-credential-guard-<run>"` and
+an inline `-c permissions.ccx-credential-guard-<run>={extends=":read-only"|":workspace", filesystem={<target>="deny", ...}}`
+for the same targets as Claude (but for ssh keys on Windows, above), plus `--ignore-rules`: execpolicy `allow` rules run commands outside the sandbox, where the deny does not apply (this also drops `forbidden` rules for the run). ccx's own `write_reach` arguments go too: this
+profile writes in the task's folder and the temporary folder and says `network={enabled=false}`, or `true` for `write_reach = "network"`. `<run>` is new in every run. Nothing is written to the user's Codex config; `exec resume` gets the same arguments.
 Launch is refused (configuration error, no attempt) when the arguments cannot be inspected or would defeat the
 profile: `--sandbox`/`-s`, `--dangerously-bypass-approvals-and-sandbox`, `--approve-for-me`, `-p/--profile`,
 `--full-auto`, `--yolo` (also as `--flag=value` or glued `-sVALUE`), `sandbox_mode="danger-full-access"`, an existing

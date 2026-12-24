@@ -117,7 +117,7 @@ def _work(entries, reader=None):
 def _asked(asks):
     """What waits for the person and is no run or piece (ccx/waiting.py)."""
     for x in asks:
-        yield {"source": "ask", "status": x["kind"], "group": "waiting", "ask": x["id"], "title": x["title"], "why": x["why"],
+        yield {"source": "ask", "status": "only you" if x["kind"] == "big" else x["kind"], "group": "waiting", "ask": x["id"], "title": x["title"], "why": x["why"],
                "do": x["do"], "at": x["at"]}
 
 
