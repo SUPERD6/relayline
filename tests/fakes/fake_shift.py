@@ -39,11 +39,12 @@ if works and not {"--version", "login"} & set(argv):
     else:
         step = {}
         for todo in sorted(plan.glob(f"{agent}.*.json")):
-            try:
-                mine = todo.rename(todo.with_suffix(f".{os.getpid()}"))       # two calls at once never take the same one
-            except OSError:
+            try:                                         # two calls at once never take the same one. Not by renaming it:
+                todo.with_suffix(".taken").open("x").close()      # on Windows both renames can succeed, the later one wins
+            except FileExistsError:
                 continue
-            step = json.loads(mine.read_text(encoding="utf-8"))
+            step = json.loads(todo.read_text(encoding="utf-8"))
+            todo.unlink()
             break
         for name, text in (step.get("files") or {}).items():
             Path(name).write_text(text, encoding="utf-8")
