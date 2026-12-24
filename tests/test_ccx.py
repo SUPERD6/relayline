@@ -538,6 +538,86 @@ class TestSync(Env):
         again = sync_all(p, apply=True, parts=["skills", "memory", "hooks"])
         self.assertEqual(again.actions, [])
 
+    def test_what_codex_writes_inside_the_hook_block_is_kept(self):
+        """#1907: `codex mcp add` puts its table above the last comment of config.toml, which is the end of ccx's block."""
+        from ccx.sync import TOML_BEGIN, TOML_END, uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        ct.write_text('model = "gpt-6-astra"\n', encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        added = '\n# mine\n[mcp_servers.mine]\ncommand = "/bin/echo"\nargs = ["hi"]\n\n[projects."/w"]\ntrust_level = "trusted"\n'
+        ct.write_text(clean.replace(TOML_END, added + TOML_END), encoding="utf-8")
+        want = tomllib.loads(ct.read_text(encoding="utf-8"))
+        sync_all(p, apply=True, parts=["hooks"])
+        after = ct.read_text(encoding="utf-8")
+        self.assertEqual(tomllib.loads(after), want)
+        self.assertEqual(after, clean.replace(TOML_BEGIN, added.lstrip("\n") + "\n" + TOML_BEGIN))   # moved out
+        self.assertEqual(sync_all(p, apply=True, parts=["hooks"]).actions, [])
+        for inside in (True, False):
+            ct.write_text(clean.replace(TOML_END, added + TOML_END) if inside else after, encoding="utf-8")
+            uninstall(p, apply=True)
+            left = ct.read_text(encoding="utf-8")
+            self.assertNotIn("ccx", left)
+            self.assertEqual(tomllib.loads(left), {k: v for k, v in want.items() if k != "hooks"}, inside)
+            sync_all(p, apply=True, parts=["hooks"])                                       # and back
+            self.assertEqual(ct.read_text(encoding="utf-8"), after, inside)
+
+    def test_what_codex_writes_between_the_two_hooks_is_kept_and_the_hooks_stay_two(self):
+        """Where codex-cli 0.180.0 puts a new table when the person has a UserPromptSubmit hook above ccx's block."""
+        from ccx.sync import TOML_BEGIN, uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        own = '[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "echo mine"\n'
+        ct.write_text(own, encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        head, block = clean.split(TOML_BEGIN)
+        note = "# a note\n\n"                                                  # and a hook of the person's own inside the block
+        added = note + '[mcp_servers.mine]\ncommand = "/bin/echo"\n\n' + own.replace("mine", "mine too") + "\n"
+        between = block.replace("[[hooks.UserPromptSubmit]]", added + "[[hooks.UserPromptSubmit]]")
+        ct.write_text(head + TOML_BEGIN + between, encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        self.assertEqual(ct.read_text(encoding="utf-8"), head + added + TOML_BEGIN + block)
+        self.assertEqual(sync_all(p, apply=True, parts=["hooks"]).actions, [])
+        ct.write_text(head + TOML_BEGIN + between, encoding="utf-8")
+        uninstall(p, apply=True)
+        self.assertEqual(ct.read_text(encoding="utf-8").split(), (own + added).split())
+
+    def test_a_hand_edit_inside_ccx_s_own_hooks_is_replaced_and_leaves_no_half_table(self):
+        """A line of ccx's hook commented out, or a second command in it: nothing of that may end up in another table."""
+        from ccx.sync import uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        own = '[features]\nweb_search = true\n'
+        ct.write_text(own, encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        second = '[[hooks.UserPromptSubmit.hooks]]\ntype = "command"\ncommand = "echo mine"\n'
+        for edited in (clean.replace("statusMessage", "# statusMessage"), clean.replace("# <<<", second + "# <<<"),
+                       clean.replace("[[hooks.UserPromptSubmit]]", "\n  [[hooks.UserPromptSubmit]]  # each turn")):
+            self.assertNotEqual(edited, clean)
+            ct.write_text(edited, encoding="utf-8")
+            sync_all(p, apply=True, parts=["hooks"])
+            self.assertEqual(ct.read_text(encoding="utf-8"), clean)
+            ct.write_text(edited, encoding="utf-8")
+            uninstall(p, apply=True)
+            self.assertEqual(ct.read_text(encoding="utf-8").strip(), own.strip())
+
+    def test_a_hook_block_that_lost_its_end_is_one_block_again(self):
+        """`codex mcp remove` takes the comments above the table along: for a table right below ccx's block, its end."""
+        from ccx.sync import TOML_END, uninstall
+        p, ct = Paths(self.hub), self.home_codex / "config.toml"
+        ct.write_text("", encoding="utf-8")
+        sync_all(p, apply=True, parts=["hooks"])
+        clean = ct.read_text(encoding="utf-8")
+        two = '[mcp_servers.two]\ncommand = "/bin/echo"\n'
+        ct.write_text(clean.replace(TOML_END, "") + two, encoding="utf-8")
+        want = tomllib.loads(ct.read_text(encoding="utf-8"))
+        for _ in range(2):
+            sync_all(p, apply=True, parts=["hooks"])
+        self.assertEqual(tomllib.loads(ct.read_text(encoding="utf-8")), want)              # one set of hooks, and the server
+        self.assertEqual(sync_all(p, apply=True, parts=["hooks"]).actions, [])
+        uninstall(p, apply=True)
+        self.assertEqual(ct.read_text(encoding="utf-8").strip(), two.strip())
+
     def test_codex_hooks_use_the_call_operator_on_windows(self):
         """H7: Codex runs hook commands through PowerShell on Windows; a quoted path first is a string, not a call."""
         from ccx.sync import TOML_END, codex_hook_command, codex_hook_needs_call_operator, ccx_command

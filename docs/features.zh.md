@@ -158,9 +158,9 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 ## 查看当前项目的未结事项：`ccx now`（实验性）
 
 在项目里运行 `ccx now` 查看只读现状卡。先列等你的，再列卡住、在做、排队和已交付待验收的事项。
-「等你的」有五种：智能体在留言板上问你的问题；AI 经 MCP 想派、要你先同意的活（[说明](mcp-jobs.zh.md)）；ccx 停下来等你看过的仓库设置或 AI 工具设置（`ccx held`）；
+「等你的」有六种：智能体在留言板上问你的问题；AI 经 MCP 想派、要你先同意的活（[说明](mcp-jobs.zh.md)）；ccx 派出去的 AI 敲了只有你能办的命令（[说明](threat-model.zh.md)）；ccx 停下来等你看过的仓库设置或 AI 工具设置（`ccx held`）；
 放到 GitHub issue 上问你的问题（`ccx intake`，每个项目里都会显示）；
-工作队列里不是 ccx 写进去的内容（`ccx q confirm`）。后四种是同一份清单，`ccx ui` 的两个网页和开工时那句「有 N 件等你」也读它。
+工作队列里不是 ccx 写进去的内容（`ccx q confirm`）。后五种是同一份清单，`ccx ui` 的两个网页和开工时那句「有 N 件等你」也读它。
 每次都重新读取本地运行、队列、留言板和未结束的断点任务，七天前的未结事项也保留。检查通过只说明当时那一版，
 当前版本显示为未知。`incomplete` 统计读不了的工作记录条数，再加上会话列表读取不完整的工具数，每种工具只计一次。
 在跑的活，行尾写它的 AI 还没跑完的那条命令，没有就写最近做的一件事（`running pytest -q`、`read a.py`，密钥遮掉），和 `ccx show <id>` 的 `doing` 一样：
@@ -326,7 +326,8 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
 3. ccx 在后台调用 `codex exec -m gpt-6.1-sol -c model_reasoning_effort="medium" …`。会话 ID 一出现就存盘。Codex 自己读文件、改代码、跑测试，这部分 token 花的是 Codex 账号的额度。
 4. Codex 必须按 JSON schema 回报：`status / summary / files_changed / verification / …`。check 通过、审查通过或没跑、没有要主导看的东西（没有 hint、open question、next_step、审查 note、L2 合并或项目答复、弱的或覆盖未知的 check 等）时，主导只拿到一行 JSON（summary、改动文件、diffstat、check、recap；`"view": "line"`；`--worktree` 运行还带一个精简的 `commit_state`：状态、`next` 里的提交命令、前 5 个未提交文件和总数，recap 末尾加 "N files uncommitted, see commit_state.next"），而不是之后每轮都要重读的完整结果；要看完整结果用 `ccx show <run_id>`，`ccx config set output.lead full` 恢复成每次给完整结果。完整结果里不打空的字段、只是重复别处的字段和选型号的理由（#1852）；检查没过或没跑、没审过、git 里有没收尾的事、各种提示都照样写。`ccx show <run_id> --full` 打印整份记录，什么都不省；`output.lead full` 也什么都不省。Claude 只读这一小段，再自己看一眼 `git diff`，确认测试真的跑过，然后 `ccx verify <run_id> --ok 1`。check 通过时会写明它是在什么上通过的：`check passed (covers: tests/test_x.py)` 列出 pytest / unittest 命令点到的测试文件（目录会展开；别的命令写"not known"），用了过滤或节点 id 只跑其中一部分时加 `(only -k …)`；子智能体改过其中某个文件或它们上层的 `conftest.py` 时标 `basis changed`（检查依据被改动），只往里加了测试时写"tests added by the sub-agent in …"，新写的测试文件写"written by the sub-agent"或"only tests the sub-agent wrote"。结果、recap 那一行、`ccx show` 和账本里都有。check 跑到的测试文件全是子智能体这次新写或改过的，就不算普通 ok：kind 记 `ok_self_checked`（退出码仍是 0；`check.basis` 和 `needs_lead` 写"未经独立验证"，`ccx ui` 请人确认，不会被自动判对）。`[escalate] on_self_checked` 决定还做什么：`review`（默认）交给审查、对照任务原文核对，`rung` 先升一档重做，`off` 只打标记。只读运行如果什么都没答（summary 为空），不算 ok：kind 记 `no_answer`，并提示换更强的档位再问一次。
    收据的 `agent` / `model` / `effort` 表示最终执行者（紧凑输出的 `model` 仍为 `model/effort`），原始选择另存
-   `requested_agent` / `requested_model`，配额改派后的一行结果及 recap 加上 `reassigned claude→codex (quota)`，
+   `requested_agent` / `requested_model`。最后去的那家或型号和一开始派给的不一样时，紧跟在 `headline` 后面的 `who_changed`（终端里是 `Result:` 那一行）
+   写明派给了谁、去了谁那里、为什么，例如 `given to claude sonnet, went to codex gpt-6.3-astra: claude was out of quota`。配额改派后的一行结果及 recap 加上 `reassigned claude→codex (quota)`，
    没有新字段的旧记录仍可读取。
    预算停止写 `stopped: budget $X reached, review not run`（审查已跑则写修复轮未跑），审查错误写
    `review not run (<原因>)`，这些摘要使用 `stopped` / `partial` 和 `ok?`，保留原有 `ok_self_checked` 措辞及命令退出码。
@@ -1375,12 +1376,18 @@ review = "on"
 check = "python -m pytest -q tests/test_parser.py"
 ```
 
-全局写在 `<hub>/ccx/tiers.toml`；项目 `.ccx/roles.toml` 使用同样的 `[roles]` 格式，优先覆盖角色和各项默认值。
+全局写在 `<hub>/ccx/tiers.toml`；项目 `.ccx/roles.toml` 使用同样的 `[roles]` 格式，优先覆盖角色用谁；
+它写的默认值只在更严时才算（见下）。
 角色名以字母开头，可含字母、数字、`_`、`-`；`defaults` 为保留名。支持的默认值是 `mode`、`worktree`、
 `review`、`check`，没有隐式开启项。显式旗标始终优先，包括 `--no-worktree`、`--review off`、`--mode read`、
 `--check`。`--to` 显式指定另一家时，也解除原角色的模型限定；仍可用 `--model` 明确指定。
 argparse 接受的缩写（如 `--che`）具有相同优先级，`route.explicit_flags` 保存完整旗标名。
 `roles set/unset` 保持角色节之外的字节不变，包括 `[[tools]]`、`[[jobs]]` 等数组表。
+
+**项目文件只能让一次运行更严。** 它跟着仓库来，所以 `mode`、`review`、`worktree` 三项只采用不比你自己的默认值松的
+（你没设就和 ccx 不设时比）：`mode = "read"`，把审查从 `auto`、`off` 改成 `on`，`worktree = true`。更松的不采用：
+`ccx roles` 列在 `looser` 里；这次运行因此和它要的不一样时，stderr 和回执会说一句。你确实想要，就在命令里写明，或写进
+hub 的文件。角色用哪家、哪个模型仍可以由项目定。
 
 **check 的执行权限**：验收命令在 ccx 主机 shell 中执行，不在子智能体沙箱里。项目 `check` 保留在 `defaults`
 中供查看，并注明来源，但不自动采用；`effective_defaults` 只保留已配置的全局 check。CLI 提示、收据和 UI
@@ -1414,7 +1421,8 @@ ccx run --role build "实现解析器"
 并提示 `--project` 写入项目级配置。有角色时输出不变。
 
 可选模板 `.ccx/briefs/templates/build.md` 中写 `实现：{task}`，并填写明确的“只动”范围。只替换字面量
-`{task}`，JSON 和代码的其他花括号不受影响。展开后自动附项目 `AGENTS.md` 路径、范围提醒和实际 check。
+`{task}`，JSON 和代码的其他花括号不受影响；模板里没有它，任务就接在末尾。指到项目外面的模板（链接）不读，
+ccx 会说一声。简报里写明任务前后的话来自哪个文件，并说明它们不能要求任务以外的事。展开后自动附项目 `AGENTS.md` 路径、范围提醒和实际 check。
 显式 `--brief-file` 视为完整简报，不套模板；没有模板就原样传任务。路由先看原任务，模板套话不抬高难度。
 
 UI 对话框的“按角色”按钮行，每个合并后角色一个按钮。点击只预填 `ccx run --role <name>`；预览显示模板与

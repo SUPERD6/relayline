@@ -1216,6 +1216,16 @@ def test_what_is_in_the_way_is_said_on_the_command_line_and_nothing_is_half_done
         queuerules.check_run_verdict(record)                                   # before the verdict on the run is written
 
 
+def test_a_folder_made_by_someone_else_at_that_moment_is_no_link(tmp_path, monkeypatch):
+    real, odd = os.path.realpath, ["\\\\?\\"]           # what Windows puts before a path whose folder appears meanwhile
+
+    def seen(path, **kw):
+        return (odd.pop() if odd and str(path).endswith("queue") else "") + real(path, **kw)
+    monkeypatch.setattr(os.path, "realpath", seen)
+    queuecopy.own_folder(tmp_path)
+    assert not odd
+
+
 def test_a_folder_that_becomes_a_link_at_the_last_moment(begun, tmp_path, monkeypatch):
     real, other = queuecopy.own_folder, tmp_path / "other"
     calls = []

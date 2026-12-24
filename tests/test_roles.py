@@ -548,7 +548,7 @@ def test_ui_project_check_stays_inert_after_actual_confirmation(server, monkeypa
     assert code == 200
     assert preview['role']['defaults']['check'] == cmd
     assert 'check' not in preview['role']['effective_defaults']
-    assert str(canonical(source)) in preview['role']['check_notice'] and cmd not in preview['brief']
+    assert str(canonical(source)) in preview['role']['notice'] and cmd not in preview['brief']
     code, started = request(srv, '/api/chat/run', {'nonce': preview['nonce']})
     assert code == 200 and started['started']
     deadline = time.monotonic() + 15
@@ -562,7 +562,7 @@ def test_ui_project_check_stays_inert_after_actual_confirmation(server, monkeypa
     assert result['ok'], result
     rec = ledger.load_run(p, started['run_id'])
     assert rec['state'] == 'finished' and rec['check_cmd'] is None and not marker.exists()
-    assert str(canonical(source)) in rec['route']['role_check_notice']
+    assert str(canonical(source)) in rec['route']['role_notice']
 
 
 def test_ability_role_is_optional_fourth_dimension(project):
