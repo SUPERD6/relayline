@@ -275,8 +275,8 @@ def package_name_row(dists: set[str]) -> tuple[str, str] | None:
 
 def plugin_copy_versions(homes=None) -> dict[str, str]:
     """{path: version} of the ccx copies the relayo plugin (or, before the rename, relayline) put under the tools'
-    plugin folders (#661): read from each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the plugin cache layout.
-    Unreadable copies are left out; nothing here raises."""
+    plugin folders (#661): read from each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the
+    plugin cache layout. Unreadable copies are left out; nothing here raises."""
     import re
     from pathlib import Path
     out: dict[str, str] = {}
