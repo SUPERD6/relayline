@@ -765,7 +765,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`).
-    max_usd: `ccx q run --max-usd`; the piece keeps it."""
+    max_usd: `ccx q run --max-usd`; the piece keeps what `wq.named_cap` makes of it."""
     rec, live = None, None
     published = finished = False
     earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
@@ -782,7 +782,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        named = it.get("max_usd") if max_usd is None else max_usd
+        named = wq.named_cap(it, max_usd, alone="_retry_reason" in it)
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
         if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
@@ -828,7 +828,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("why") in ("stale_receipt", wq.STOPPED):
             note.update(why=None, **({"cap_hit": None} if it.get("cap_hit") else {}))
         if max_usd is not None:
-            note["max_usd"] = max_usd
+            note.update(max_usd=named, **({"cap_share": named or None} if it.get("cap_share") and "_retry_reason" in it else {}))
         again = it.get("run") or it.get("again_of")        # begun anew; else a part of a piece that ran before it was split
         if again := again or (wq.load(root)["items"].get(it.get("parent")) or {}).get("run"):
             note["again_of"] = again
@@ -1827,7 +1827,8 @@ def register(sub) -> None:
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
         r.add_argument("--max-usd", type=float, metavar="USD", help="spending cap of each piece it starts, all its runs "
-                       "together, in $ at API prices (default: [run] max_usd; 0 = no limit)")
+                       "together, in $ at API prices (default: [run] max_usd; 0 = no limit); a part of a split "
+                       "piece gets no more than its share, unless named with --retry")
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "

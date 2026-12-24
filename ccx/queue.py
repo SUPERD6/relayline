@@ -437,7 +437,7 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd"), float), "verdict": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd", "cap_share"), float), "verdict": bool, "files": [str], "uses": [str],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
        "cap_hit": {"said": str, "day?": bool, "usd?": float},
@@ -1421,6 +1421,16 @@ def parse_split(result: dict | None) -> list[dict] | None:
 LEAST_CAP = 0.000001
 
 
+def named_cap(it: dict, typed: float | None, alone: bool) -> float | None:
+    """The cap named for this piece (0: no limit), None when nobody named one. `ccx q run --max-usd` (`typed`) is for every
+    piece it starts: a part of a split piece then gets no more than its share of what that one had left (`cap_share`),
+    unless the part is started `alone`, by its ID with --retry (#1944)."""
+    share = it.get("cap_share")
+    if typed is None:
+        return it.get("max_usd")
+    return typed if alone or not share or share != LEAST_CAP and 0 < typed < share else share
+
+
 def _share(amount, spent, n: int) -> float | None:
     """What each of a piece's `n` parts gets of a budget or a cap: an equal share of what the piece has left of it."""
     if amount is None:
@@ -1457,7 +1467,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             it = _new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
-            it |= {} if cap is None else {"max_usd": cap}
+            it |= {} if cap is None else {"max_usd": cap, **({"cap_share": cap} if cap else {})}
             ids.append(it["id"])
             rows.append({"ev": "add", **it})
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
