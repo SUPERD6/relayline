@@ -298,6 +298,28 @@ class TestFullDisk(Env):
         self.assertEqual((len(n), [a["agent"] for a in rec["attempts"]]), (2, ["claude"]))
         self.assertNotIn("quota_fallback", rec)
         self.assertEqual(rec["quota_no_switch"]["from"], "claude")
+        self.assertEqual((rec["to"], rec["session_id"]), ("claude", rec["attempts"][0]["session_id"]))
+        self.assertTrue(rec["session_id"])
+        os.environ.pop("FAKE_STATUS_CLAUDE")
+        out = self.ccx_here("resume", out["run_id"], "go on")[1]
+        self.assertEqual((out["ok"], out["agent"], "--resume" in self.calls()[-1]["argv"]), (True, "claude", True), out)
+
+    def test_nobody_took_over_after_a_crash(self):
+        """The same for an agent whose program ended without a result."""
+        os.environ["FAKE_STATUS_CLAUDE"] = "vanish"
+        real, n = delegate._Heartbeat, []
+
+        def beat(*a, **k):
+            n.append(k or a)
+            if a[-1] != "claude":
+                raise OSError(errno.ENOSPC, "full")
+            return real(*a, **k)
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "true").returncode, 0)
+        with mock.patch.object(delegate, "_Heartbeat", beat):
+            out = self.go()[1]
+        rec = ledger.load_run(paths(), out["run_id"])
+        self.assertEqual((rec["to"], rec["takeover"]["to"]), ("claude", None), rec["takeover"])
+        self.assertIn("space", rec["takeover"]["not_switched"])
 
     def test_the_fix_round_s_receipt_is_given(self):
         os.environ.update(FAKE_REVIEW="issues,pass", FAKE_WRITE="b.py=y = 1\n")

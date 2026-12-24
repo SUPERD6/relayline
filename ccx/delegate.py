@@ -901,6 +901,7 @@ class _Beat(threading.Event):
         self.after = contextlib.ExitStack()
         # #1876, for _full_disk_end: the last attempt's outcome, and whether it is not among the record's attempts yet
         self.room = self.record = self.outcome = self.review = None
+        self.before: tuple = ()         # (to, session, a takeover decided on) before the attempt in preparation
         # what came of the run is decided; it claimed its end; that end is written
         self.unlisted = self.decided = self.closing = self.done = False
 
@@ -951,7 +952,11 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                                        "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
                                        "retry_after": oc and oc.retry_after,
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
-            record.update(who)
+            record.update(who, tier=cur.get("tier") or "rung")
+        elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
+            record["to"], record["session_id"], moving = beat.before
+            if moving:
+                record["takeover"] = {**moving, "to": None, "not_switched": f"nobody took over: {why}"[:300]}
         oc = _disk_stop(oc or Outcome(ok=False, kind="error"), record, why)
         record.update(state="stopped" if oc.kind == "user_stopped" else "finished", ok=False, kind=oc.kind, error=oc.error,
                       result=oc.result)
@@ -2027,6 +2032,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 before_handoff = _handoff_state(cwd)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
+        beat.before = record["to"], record.get("session_id"), moving
         record.update(to=to, session_id=session)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
