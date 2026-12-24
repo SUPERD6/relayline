@@ -29,6 +29,8 @@ def git(cwd, *args):
 def repo(path):
     path.mkdir(parents=True, exist_ok=True)
     git(path, "init", "-q")
+    git(path, "config", "maintenance.auto", "false")     # left running after a commit it deletes a worktree folder that
+    git(path, "config", "gc.auto", "0")                  # a test has made by hand and not finished (git 2.56, #1864)
     (path / "a.py").write_text("x = 1\n", encoding="utf-8")
     git(path, "add", "a.py")
     git(path, "commit", "-qm", "init")

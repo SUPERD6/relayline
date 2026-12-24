@@ -474,7 +474,8 @@ def test_unverified_handoff_content_cannot_clear_a_writer(checkout, monkeypatch,
     assert not rec.get("writer_base_reset") and rec["attempts"][0].get("contributed") is not False
     assert "writer_base_reset_check" not in rec and all("contribution_check" not in a for a in rec["attempts"])
     assert rec["review"].get("independent") is False
-    assert limits and all(0 < t <= delegate.HANDOFF_TIMEOUT for t in limits)
+    # what is left of the time is a difference of two clock readings: 10.000000000000057 on Windows (#1864)
+    assert limits and all(0 < t <= delegate.HANDOFF_TIMEOUT + 1e-6 for t in limits)
 
 
 @pytest.mark.parametrize("also_writes", [False, True])
