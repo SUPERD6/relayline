@@ -1,5 +1,6 @@
 """The level of a project belongs to its folder, whatever state the catalog is in."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -105,7 +106,8 @@ def test_a_scan_that_leaves_the_project_out_or_names_it_anew(pet, tmp_path):
         for now in (rest, renamed):
             projects.save(p, now)
             got = seen(pet)
-            assert (got["source"], got["project"]) == ("hub project", "group/desk-pet" if now is renamed else "desk-pet")
+            called = "group/desk-pet" if now is renamed else os.path.realpath(pet)
+            assert (got["source"], got["project"]) == ("hub project", called)
             assert seen(pet.parent / "notes-site") is None and seen(tmp_path) is None
 
 
@@ -162,6 +164,7 @@ def test_a_run_of_a_project_whose_name_is_not_the_only_one(pet, tmp_path):
     rename("x/pet", pet.parent / "notes-site")
     code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "read", "--project", str(pet), "x")
     assert out.get("delegated") is False and out["autonomy"]["level"] == "L0" and not calls(tmp_path), out
+    assert out["autonomy"]["project"] == os.path.realpath(pet)               # the name would not do
     autonomy.set_level(p, "L1", out["autonomy"]["project"])
     code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "read", "--project", str(pet), "x")
     assert code == 0 and len(calls(tmp_path)) == 1, out
@@ -190,12 +193,25 @@ def test_a_linked_worktree_has_the_level_of_its_repository(tmp_path):
             for name in ("tool",) if old else ("tool", "g/tool"):
                 projects.save(p, {"projects": [{**listed, "name": name}]})
                 e = autonomy._entry(p, str(wt))
-                got = autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}) if e else set_around(p, wt.resolve(), None)
+                got = autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}) if e else set_around(p, wt.resolve(), None)[0]
                 assert (got["level"], got["source"], got["project"]) == ("L1", "hub project", name), (listed, old, got)
     projects.save(p, {"projects": [entry]})
     autonomy.set_level(p, "L0", str(wt))
-    autonomy.set_level(p, "L2", "tool")                         # the repository's name is enough for all of its folders
+    autonomy.set_level(p, "L2", "tool", auto_merge=True)        # the repository's name is enough for all of its folders
     assert seen(wt) is None and seen(main) is None
+    around = {"name": "copies", "path": str(wt.parent), "aliases": []}
+    projects.save(p, {"projects": [{**entry, "worktrees": []}, around]})        # a worktree made since the scan
+    autonomy.set_level(p, "L2", "copies")
+    autonomy.set_level(p, "L1", "tool")
+    assert "L1" in [x["level"] for x in set_around(p, wt.resolve(), wt.parent.resolve())]
+    autonomy.set_level(p, "L2", "tool")
+    subprocess.run(["git", "worktree", "remove", "--force", str(wt)], cwd=main, check=True)
+    wt.mkdir()                                                  # its folder is another project now
+    projects.save(p, {"projects": [entry | {"worktrees": []}, {"name": "pet", "path": str(wt), "aliases": []}]})
+    got = autonomy.level_for("pet", p, {})
+    assert (got["source"], got["auto_merge"]) == ("config", False)
+    autonomy.set_level(p, "L0", "pet")
+    assert [autonomy.level_for(n, p, {})["level"] for n in ("pet", "tool")] == ["L0", "L2"]
 
 
 def test_the_nearest_folder_counts(tmp_path):
@@ -208,8 +224,9 @@ def test_the_nearest_folder_counts(tmp_path):
     autonomy.set_level(p, "L1", "r")
     autonomy.set_level(p, "L2", "a")
     projects.save(p, {"projects": [a]})
-    assert set_around(p, r / "a" / "b", r / "a") is None
-    assert set_around(p, r / "a" / "b", None)["level"] == "L2" and set_around(p, r, None)["project"] == "r"
+    assert set_around(p, r / "a" / "b", r / "a") == []
+    assert [x["level"] for x in set_around(p, r / "a" / "b", None)] == ["L2"]
+    assert [x["project"] for x in set_around(p, r, None)] == [os.path.realpath(r)]
 
 
 def test_a_project_that_was_moved(pet, tmp_path):
@@ -219,8 +236,39 @@ def test_a_project_that_was_moved(pet, tmp_path):
     pet.rename(there)
     projects.refresh(p, {}, roots=[str(tmp_path / "ws")])
     assert seen(there)["source"] == "hub project"
+    pet.mkdir()                                                 # something is where it was: the level stays
+    got = seen(there)
+    assert (got["level"], got["project"]) == ("L0", "desk-pet")
+    autonomy.set_level(p, "L2", "desk-pet")
+    assert seen(there) is None and autonomy.level_for("desk-pet", p, {})["level"] == "L2" and seen(pet)["level"] == "L0"
+    autonomy.store(p).unlink()
+    autonomy.set_level(p, "L0", "desk-pet")
+    there.rename(tmp_path / "ws" / "pets")
     leave(None)
-    assert seen(there)["source"] == autonomy.LOST
+    assert seen(tmp_path / "ws" / "pets")["source"] == autonomy.LOST
+
+
+def test_an_older_level_for_a_name_that_is_also_anothers(pet, tmp_path):
+    """What a refusal says to give sets the level of that folder, not of the project that has the name as an alias."""
+    p, cat, repo = paths(), projects.load(paths()), tmp_path / "ws" / "pet-repo"
+    repo.mkdir()
+    for e in cat["projects"]:
+        e["aliases"] = ["pet-repo"] if e["name"] == "desk-pet" else []
+    projects.save(p, cat)
+    older(**{"pet-repo": {"level": "L0"}})
+    got = seen(repo)
+    assert (got["level"], got["project"]) == ("L0", os.path.realpath(repo))
+    autonomy.set_level(p, "L2", got["project"])
+    assert seen(repo) is None and autonomy.level_for("desk-pet", p, {})["source"] == "config"
+
+
+def test_set_says_the_level_of_a_folder_given_from_here(pet, tmp_path, monkeypatch):
+    p, cat = paths(), projects.load(paths())
+    autonomy.set_level(p, "L0", "desk-pet")
+    projects.save(p, {**cat, "projects": [e for e in cat["projects"] if e["name"] != "desk-pet"]})
+    monkeypatch.chdir(pet.parent)
+    code, out = run_ccx(run_env(tmp_path), "autonomy", "set", "L2", "--project", "./desk-pet")
+    assert code == 0 and out["now"]["level"] == "L2" and seen(pet) is None, out
 
 
 def test_another_name_of_a_folder_that_leads_elsewhere_now(pet):

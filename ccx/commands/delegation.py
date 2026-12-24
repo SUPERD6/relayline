@@ -507,17 +507,18 @@ def plain_l0(p, cfg, cwd) -> dict | None:
                       beside=dirs.common.parent if dirs.common else None)
 
 
-def set_around(p, place: Path, home: Path | None) -> dict | None:
+def set_around(p, place: Path, home: Path | None) -> list[dict]:
     """What the hub set for the nearest folder around `place` (itself too) that is closer than `home`, the project the
-    catalog has for it; without one also for the main checkout of a linked worktree. None: nothing."""
+    catalog has for it; and for the repository when `place` is in a linked worktree of it."""
     from .. import autonomy
-    for f in dict.fromkeys((place, *place.parents, *([] if home else _git_tops(place)))):
-        if f == home:
-            break
-        here = autonomy.listed_in(p, f)
-        if autonomy.hub_level(p, here, here["name"]).get("level"):
-            return autonomy.level_for(here, p, {"autonomy": {"level": "L2"}})
-    return None
+    around = [place, *place.parents]
+    near, (top, *main) = around[:around.index(home)] if home in around else around, _git_tops(place) or [None]
+
+    def first(folders) -> list[dict]:
+        here = (autonomy.listed_in(p, f) for f in folders)
+        return [autonomy.level_for(x, p, {"autonomy": {"level": "L2"}}) for x in here
+                if autonomy.hub_level(p, x, x["name"]).get("level")][:1]
+    return first(near) + first([x for x in main if x != top] if top in near else [])
 
 
 def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, own: bool,

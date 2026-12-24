@@ -1,6 +1,7 @@
 """ccx autonomy [set|merge] — how much the project manager does without asking (ccx/autonomy.py, K4)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .. import automerge, autonomy, projects
@@ -21,8 +22,10 @@ def cmd_autonomy(a) -> int:
     if sub == "set":
         if not a.level and a.auto_merge is None:
             raise ValueError("give a level (L0, L1, L2) and/or --auto-merge on|off")
-        _out({"set": autonomy.set_level(p, a.level, a.project, _onoff(a.auto_merge)),
-              "now": autonomy.level_for(a.project, p, load_config(p))})
+        done = autonomy.set_level(p, a.level, a.project, _onoff(a.auto_merge))
+        if a.project and not autonomy._entry(p, a.project) and os.path.dirname(a.project) and os.path.isdir(a.project):
+            a.project = os.path.abspath(a.project)
+        _out({"set": done, "now": autonomy.level_for(a.project, p, load_config(p))})
         return 0
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
@@ -34,9 +37,10 @@ def cmd_autonomy(a) -> int:
                 if e := projects.find(cat, str(top)):
                     break
         # the working tree it is merged into can set a lower level itself, also when the entry is its main checkout's
-        info = min([autonomy.level_for(e, p, cfg), *(
-            [autonomy.level_for(autonomy.in_folder(e, repo), p, cfg)] if e and repo else [])],
-                   key=lambda x: autonomy.LEVELS.index(x["level"]))
+        both = [autonomy.level_for(e, p, cfg), *(
+            [autonomy.level_for(autonomy.listed_in(p, repo, e), p, cfg)] if e and repo else [])]
+        info = {**min(both, key=lambda x: autonomy.LEVELS.index(x["level"])),
+                "auto_merge": all(x["auto_merge"] for x in both)}
         out = automerge.merge(p, a.run_id, info, cfg, rules=projects.approval_rules(e) if e else None,
                              apply=a.apply)
         _out({"autonomy": {k: info[k] for k in ("level", "source", "project", "auto_merge")}, **out})

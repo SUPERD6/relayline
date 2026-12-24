@@ -429,7 +429,7 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
-            for info in (set_around(self.p, place, home), *infos, plain_l0(self.p, cfg, place)):
+            for info in (*set_around(self.p, place, home), *infos, plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
         return None
