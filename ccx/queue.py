@@ -1,8 +1,10 @@
 """A durable work queue for one project: the lead's split of a big job, shared by every agent that works on it.
 
 Stored in <project>/.ccx/queue/queue.jsonl as append-only events (add / update), so a crash loses nothing and any
-agent (or the next lead) sees the same state. Each item: id, parent, title, brief, deps, kind, minutes, mode,
-check, to/model (optional pins), status, run (last ccx run id), owner agent, cost, summary, depth.
+agent (or the next lead) sees the same state. What counts is ccx's own copy of the lines it wrote, outside the project
+(ccx/queuecopy.py); a line only the project's file has does nothing until `ccx q confirm`. Each item: id, parent, title,
+brief, deps, kind, minutes, mode, check, to/model (optional pins), status, run (last ccx run id), owner agent, cost,
+summary, depth.
 
 status: todo -> doing -> done | unverified | failed | blocked | needs_write | split (waits for its children) ; review is set by
 the lead's verdict through `ccx q done`. A run that reports status partial leaves its item blocked with
@@ -46,7 +48,11 @@ def _file(root: Path) -> Path:
     return qdir(root) / "queue.jsonl"
 
 
-journal = _file             # its public name, for who reads it a few new lines at a time (`read_event` for each)
+def journal(root: Path, p=None) -> Path:
+    """The file with the lines that count, for who reads it a few new lines at a time (`read_event` for each)."""
+    from . import queuecopy
+    from .config import paths
+    return queuecopy.read_from(p or paths(), root)
 
 
 _WINDOWS = os.name == "nt"
@@ -155,6 +161,10 @@ def _lock(root: Path, timeout: float = 10.0):
     after 2 * timeout without a turn changing hands (a thread hung holding the lock). Other processes still meet at
     the file; there the 2 * timeout counts from when this thread got its turn, and restarts whenever it sees the lock
     file change hands."""
+    from . import queuecopy
+    from .config import paths
+    _begin(root)
+    writable(root)
     d = qdir(root)
     d.mkdir(parents=True, exist_ok=True)
     lock = d / "queue.lock"
@@ -183,7 +193,13 @@ def _lock(root: Path, timeout: float = 10.0):
             except OSError:
                 return False
 
-        yield still_held
+        # The file can be taken away while this writes; the system's lock in ccx's own folder cannot.
+        try:
+            own = queuecopy.lock_for(paths(), root)
+        except OSError as exc:
+            raise _unreadable(root, exc) from exc
+        with queuecopy.hold(own, timeout / 2, lambda: LockBusy(f"another ccx is writing to the queue of {root}")):
+            yield still_held
     finally:
         try:
             os.close(fd)
@@ -258,52 +274,77 @@ def _unlink(lock: Path, token: bytes | None = None, tries: int = 100) -> None:
             return
 
 
+def _begin(root: Path) -> None:
+    """The first time, reading every known queue can take longer than a queue lock lasts: so before it is taken."""
+    from . import queuecopy
+    from .config import paths
+    try:
+        queuecopy.begin(paths(), root)
+    except OSError:
+        pass                                # the write itself asks again, and says what is wrong
+
+
+WAITS = ("ccx cannot write its own folder from here, so this waits until the person takes it over: `ccx q confirm`, "
+         "outside the sandbox")
+
+
 def _append(root: Path, ev: dict) -> None:
     _append_many(root, [ev])
 
 
-def _append_many(root: Path, events, check=None) -> None:
-    """One write and sync while the caller owns the queue lock, even for a batch of verdicts."""
+def _append_many(root: Path, events, check=None) -> bool:
+    """One write and sync while the caller owns the queue lock, even for a batch of verdicts. The one place that writes
+    to a queue. False when the pieces it adds wait for `ccx q confirm`: ccx's own folder cannot be written here."""
     # Local, as every relative import in this file: a worker launched by filename imports it as top-level "queue".
-    from .memory import append_separator
-    lines = "".join(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n" for ev in events)
-    # open_append would write a separator before the final ownership check. Keep it in this single write.
-    if lines:
-        lines = append_separator(_file(root)) + lines
-    with open(_file(root), "a", encoding="utf-8") as f:
-        if check:
-            check()
-        f.write(lines)
-        f.flush()
-        os.fsync(f.fileno())
+    from . import queuecopy
+    from .config import paths
+    events = list(events)
+    rows = [json.dumps({**ev, "ts": time.time()}, ensure_ascii=False).encode("utf-8") for ev in events]
+    return queuecopy.append(paths(), root, rows, check, may_wait=all(ev.get("ev") == "add" for ev in events))
 
 
 class QueueUnreadable(ValueError):
     """The queue file is there and could not be opened: what is in the queue is not known (#1580)."""
 
 
-def _journal_lines(root: Path, wait: float = 3.0) -> list[str]:
-    """[] only when there is no queue file. A file that is refused (Windows, another program has it open) is asked for
-    again for `wait` seconds; still refused, it is an error: taken for empty, the next piece got an id already in use."""
-    from .memory import log_lines
-    left = round(wait / 0.05)
-    while True:
-        try:
-            return log_lines(_file(root).read_text(encoding="utf-8"))
-        except (FileNotFoundError, NotADirectoryError):
-            return []
-        except OSError as exc:
-            if not isinstance(exc, PermissionError) or left <= 0:
-                raise QueueUnreadable(f"cannot read the work queue {_file(root)} ({exc.strerror or exc}), so what is in "
-                                      "it is not known. Close the program that has it open, then try again") from exc
-        left -= 1
-        time.sleep(0.05)
+def _unreadable(root: Path, exc: OSError) -> QueueUnreadable:
+    return QueueUnreadable(f"cannot read the work queue {exc.filename or _file(root)} ({exc.strerror or exc}), so what is in "
+                           "it is not known. Close the program that has it open, then try again")
+
+
+def writable(root: Path) -> None:
+    """Raises when something in the project is in the way of writing its queue: for a caller that writes something else
+    first and would then be left with half of it."""
+    from . import queuecopy
+    try:
+        queuecopy.own_folder(root)
+    except queuecopy.Blocked as exc:
+        raise QueueUnreadable(str(exc)) from exc
+
+
+def _seen(root: Path, wait: float = 3.0):
+    """queuecopy.look. A file that is refused (Windows, another program has it open) is asked for again for `wait`
+    seconds; still refused, it is an error: taken for empty, the next piece got an id already in use."""
+    from . import queuecopy
+    from .config import paths
+    try:
+        return queuecopy.look(paths(), root, wait)
+    except OSError as exc:
+        raise _unreadable(root, exc) from exc
+
+
+def _that_count(seen, *, skip_damaged=True):
+    # a byte that is not UTF-8 makes its line a damaged one, not the whole queue unreadable (memory.loads_line)
+    return _events([line.decode("utf-8", "surrogateescape") for line in seen.lines], skip_damaged=skip_damaged,
+                   file=seen.source)
 
 
 def load(root: Path, wait: float = 3.0) -> dict:
-    """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}}; QueueUnreadable when the file
-    is there and cannot be read."""
-    return from_events(root, _events(_journal_lines(root, wait)))
+    """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}, "taken": {id: its line} of pieces
+    that wait for `ccx q confirm`}; QueueUnreadable when the file is there and cannot be read."""
+    seen = _seen(root, wait)
+    return {**from_events(root, _that_count(seen)), "taken": {
+        i: add for i, found in _strays(seen).items() if (add := next((ev for _, ev in found if ev["ev"] == "add"), None))}}
 
 
 def items_or(root: Path, so: str) -> dict:
@@ -315,41 +356,244 @@ def items_or(root: Path, so: str) -> dict:
                          f"{exc}), {so}") from exc
 
 
-def _events(lines, *, skip_damaged=True):
-    # read_text normalizes CR/LF. Other splitlines() boundaries can be part of a JSON string.
-    for number, line in enumerate(lines, 1):
+def _place(file: Path | None, line: str) -> str:
+    """Where a person finds `line`: the file that was read is the one to mend."""
+    try:
+        there = [x.strip() for x in file.read_bytes().split(b"\n")] if file else []
+        return f"{file} line {there.index(line.strip().encode('utf-8', 'surrogateescape')) + 1}"
+    except (OSError, ValueError):
+        return str(file or "queue.jsonl")
+
+
+def _events(lines, *, skip_damaged=True, file: Path | None = None):
+    # The lines are split at CR/LF only. Other splitlines() boundaries can be part of a JSON string.
+    for line in lines:
         if not line.strip():
             continue
         try:
+            if not line.isascii():
+                line.encode("utf-8")
             event = json.loads(line)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeEncodeError):
             if skip_damaged:
                 continue
             raise
         except (ValueError, RecursionError):
             # Integer and nesting limits can stop the decoder even on a complete record.
-            raise ValueError(f"check queue.jsonl line {number}: cannot decode event object") from None
+            raise ValueError(f"check {_place(file, line)}: cannot decode event object") from None
         if not isinstance(event, dict):
-            raise ValueError(f"check queue.jsonl line {number}: expected an event object")
+            raise ValueError(f"check {_place(file, line)}: expected an event object")
         yield event
+
+
+def _finite(v) -> bool:
+    from .ledger import _is_finite_num
+    return _is_finite_num(v)
 
 
 def read_event(line: str) -> dict | None:
     """One queue line for a reader that shows the rest and counts what it could not read (the page, the workbench,
     `ccx now`): an event `from_events` can replay, or None. `load`, which writers trust, refuses instead (#1447)."""
-    from .ledger import _is_finite_num
     from .memory import loads_line
     try:
         ev = loads_line(line.strip())
     except json.JSONDecodeError:
         return None
-    if not isinstance(ev, dict) or not _is_finite_num(ev.get("ts")) or not _is_finite_num(ev.get("updated", 0)):
+    if not isinstance(ev, dict) or not _finite(ev.get("ts")) or not _finite(ev.get("updated", 0)):
         return None
-    if (ev.get("cost_usd") is not None and not _is_finite_num(ev["cost_usd"])
+    if (ev.get("cost_usd") is not None and not _finite(ev["cost_usd"])
             or any(not isinstance(ev.get(k), (str, type(None))) for k in ("run", "worktree"))):
         return None                     # it would stop whoever adds the costs up or looks the run or its folder up (#1667)
-    known = ev.get("ev") == "meta" or ev.get("ev") in ("add", "update") and isinstance(ev.get("id"), str)
+    known = ev.get("ev") in ("meta", "queue") or ev.get("ev") in ("add", "update") and isinstance(ev.get("id"), str)
     return ev if known else None
+
+
+ORDINARY = {"status": "todo", "failures": 0, "deps": [], "parent": None, "depth": 0}       # not worth a word in the list
+# What a queue command takes for granted about a piece: in a line ccx did not write it can be anything.
+MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": int, "depth": int}
+MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
+                        "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
+                        "request_digest"), str),
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd"), float), "verdict": bool, "files": [str], "uses": [str],
+       "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
+                                                                                    "answer?": str}],
+       "cap_hit": {"said": str, "day?": bool, "usd?": float},
+       "left_branches": [{"id": str, "status": str, "worktree": str, "run?": str}]}
+STATUSES = ("todo", "doing", "blocked", "needs_write", "dep_blocked", "split", *TERMINAL)
+
+
+def _fits(v, kind) -> bool:
+    """`kind`: a type or several, a list of one kind, or an object with these fields ("run?": it can be missing).
+    Nothing ccx counts is below 0."""
+    if isinstance(kind, list):
+        return isinstance(v, list) and all(_fits(x, kind[0]) for x in v)
+    if isinstance(kind, dict):
+        return isinstance(v, dict) and all(
+            _fits(v.get(k.rstrip("?")), x) or k.endswith("?") and v.get(k[:-1]) is None for k, x in kind.items())
+    if kind in (int, float):
+        return (type(v) is int or kind is float) and _finite(v) and v >= 0
+    return isinstance(v, kind)
+
+
+def _unsound(it: dict, items: dict, new) -> str | None:
+    """Why the piece `it`, with the fields `new` from lines ccx did not write, would stop the queue's own commands; None
+    when it is an ordinary one."""
+    for k, kind in {**MUST, **MAY}.items():
+        if k in new and not (_fits(it.get(k), kind) or k in MAY and it.get(k) is None):
+            return f"its `{k}` is missing or not of the kind it has to be"
+    if it["status"] not in STATUSES:
+        return "ccx has no such `status`"
+    near = [d for d in [*it.get("deps", []), it.get("parent")] if d]
+    if lost := [d for d in near if d not in items]:
+        return f"it names a piece that is not in the queue ({', '.join(lost)}): take that one over first, or both together"
+    if late := [d for d in near if int(d[1:]) >= int(it["id"][1:])]:             # a circle has one of these somewhere
+        return f"it waits for, or is part of, a piece that was added after it ({', '.join(late)})"
+    return None
+
+
+PIECE = re.compile(r"q\d{1,6}")                  # the numbers ccx gives
+
+
+def _nested(v, left: int = 20) -> bool:
+    """Lists or objects in each other, more than `left` deep?"""
+    if not isinstance(v, (dict, list)):
+        return False
+    return not left or any(_nested(x, left - 1) for x in (v.values() if isinstance(v, dict) else v))
+
+
+def _strays(seen) -> dict[str, list[tuple[bytes, dict]]]:
+    """The lines ccx did not write, by the piece (or "budget") they are about. A line that could not do anything if it
+    counted (damaged, or of a kind or for a number that ccx does not have) is left out."""
+    out: dict[str, list] = {}
+    for line in seen.strays:
+        ev = read_event(line.decode("utf-8", "surrogateescape"))
+        if ev is None or ev["ev"] == "queue" or ev["ev"] == "meta" and "budget_usd" not in ev:
+            continue
+        i = "budget" if ev["ev"] == "meta" else ev["id"]
+        if _nested(ev):
+            continue                                         # ccx writes nothing like it, and could not even show it
+        if b"\\u" in line and re.search("[\ud800-\udfff]", json.dumps(ev, ensure_ascii=False)):
+            continue                                         # half a character: it could not be printed or written
+        if i == "budget" and ev["ev"] == "meta" or PIECE.fullmatch(i):
+            out.setdefault(i, []).append((line, ev))
+    return out
+
+
+def _to_confirm(root: Path, seen) -> list[dict]:
+    """`to_confirm`, and for `confirm` "lines" and "pieces" (how many pieces of that number the lines have)."""
+    if seen.gone or seen.was:
+        was, lines = seen.was, seen.was.lines if seen.was else seen.lines
+        q = from_events(root, [ev for x in lines if (ev := read_event(x.decode("utf-8", "surrogateescape")))])
+        open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
+        what = "moved" if was else "deleted"
+        return [{"id": what, "what": what, "title": None, "lines": lines, "pieces": 0,
+                 "says": {**({"was": was.root, "known_by": was.by, "missing_lines": was.missing,
+                             **({"others": was.others} if was.others else {})} if was else {}),
+                          "pieces": len(q["items"]), "open": len(open_),
+                          "budget_usd": q["budget_usd"], "spent_usd": spent(q)}}]
+    events = list(_that_count(seen))
+    q = from_events(root, events)
+    rows, strays = [], _strays(seen)
+    # What there would be, from the same replay as after the yes: that is what the person says yes to.
+    would = from_events(root, [*events, *(ev for found in strays.values() for _, ev in found)])
+    for i, found in strays.items():
+        adds = sum(ev["ev"] == "add" for _, ev in found)
+        if i != "budget" and not adds and i not in q["items"]:
+            continue                                         # a change to no piece
+        was, now = (q["meta"], would["meta"]) if i == "budget" else (
+            {} if adds else q["items"][i], would["items"][i])
+        says = {k: now.get(k) for k in [*now, *(k for k in was if k not in now)]
+                if k not in ("id", "added", "updated", *(["title"] if adds else []))
+                and (adds or now.get(k) != was.get(k) or k == "budget_usd")}
+        if adds:
+            says = {k: v for k, v in says.items() if k not in ORDINARY or v != ORDINARY[k]}
+        rows.append({"id": i, "what": "budget" if i == "budget" else "piece" if adds else "change", "pieces": adds,
+                     "title": None if i == "budget" else str((now if adds else was).get("title") or ""), "says": says,
+                     "lines": [line for line, _ in found]})
+    return rows
+
+
+def _shown(rows: list[dict]) -> list[dict]:
+    """For the person's eyes: a character that cannot be seen, or turns the text around it, is written as its number."""
+    import unicodedata
+
+    def plain(v):
+        if isinstance(v, str):
+            return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) in ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp")
+                           and c not in "\n\t" else c for c in v) if not v.isascii() or "\x7f" in v or "\x1b" in v else v
+        if isinstance(v, dict):
+            return {plain(k): plain(x) for k, x in v.items()}
+        return [plain(x) for x in v] if isinstance(v, list) else v
+    return [{k: plain(v) for k, v in r.items() if k not in ("lines", "pieces")} for r in rows]
+
+
+def to_confirm(root: Path, wait: float = 3.0) -> list[dict]:
+    """What waits for the person's word (`ccx q confirm`) because ccx did not write it: [{"id": piece, "budget" or
+    "deleted" or "moved", "what": "piece" | "change" | "budget" | "deleted" | "moved", "title", "says"}]. A piece, a change
+    or a limit that is only in the project's queue file does nothing until then; "says" is what there would be.
+    "deleted": that file is gone from the project, and the queue goes on as ccx has it. "moved": this may be a
+    folder that had a queue ("was"), renamed or made anew; until the answer it has no queue and nothing is written to one."""
+    seen = _seen(root, wait)
+    return _shown(_to_confirm(root, seen)) if seen.strays or seen.gone or seen.was else []
+
+
+def confirm(root: Path, ids, ok: bool = True, code: str | None = None, by: str = "line") -> dict:
+    """Take over (or, with ok=False, set aside) what `to_confirm` lists: all of it, or what is about `ids`. For a deleted
+    queue file ok means a new, empty queue, and ok=False that the file is put back; for a folder that may have moved ok
+    means that its queue goes on here, and ok=False that this one has nothing to do with it. Nothing is written unless
+    `code` is the one for exactly these lines, which the answer without it gives: what the person looked at is what they
+    say yes to, also when somebody changes the file in between."""
+    from . import queuecopy
+    from .config import paths
+    p = paths()
+    with _lock(root) as held:
+        seen = _seen(root)
+        rows = _to_confirm(root, seen)
+        if ids:
+            ids = [norm_id(i, {r["id"]: r for r in rows}) for i in ids]
+            if unknown := [i for i in ids if i not in {r["id"] for r in rows}]:
+                raise ValueError(f"nothing to confirm about {', '.join(unknown)}")
+            rows = [r for r in rows if r["id"] in ids]
+        lines = {x for r in rows for x in r["lines"]}
+        of = seen.was.lines if seen.was else seen.lines if seen.gone else seen.strays
+        lines = [x for x in of if x in lines]                                                # in the order of the file
+        want = hashlib.sha256(b"\n".join([f"{ok} {rows and rows[0]['what']}".encode(), *lines])).hexdigest()[:32]
+        if not rows or code != want:
+            return {"to_confirm": _shown(rows), "code": want if rows else None, "changed": bool(rows and code)}
+        have = {} if seen.gone or seen.was else from_events(root, _that_count(seen))["items"]
+        if ok and (twice := [r["id"] for r in rows if r["pieces"] + (r["pieces"] and r["id"] in have) > 1]):
+            raise ValueError(f"{', '.join(twice)}: there is more than one piece of that number. Add the one you want "
+                             "again with `ccx q add`, and set these lines aside with `--ok 0`")
+        if ok and not (seen.gone or seen.was):
+            chosen = [ev for r in rows for x in r["lines"] if (ev := read_event(x.decode("utf-8")))]
+            after = from_events(root, [*_that_count(seen), *chosen])
+            for r in rows:
+                if r["id"] == "budget":
+                    b = after["budget_usd"]
+                    why = None if b is None or _finite(b) and b >= 0 else "it is not an amount"
+                else:
+                    new = MUST if r["pieces"] else {k for ev in chosen if ev.get("id") == r["id"] for k in ev}
+                    why = _unsound(after["items"][r["id"]], after["items"], {*new, *MAY} if new is MUST else new)
+                if why:
+                    raise ValueError(f"{r['id']} cannot be taken over: {why}. Nothing was changed; to set it aside: "
+                                     f"ccx q confirm {r['id']} --ok 0")
+
+        def check():
+            if not held():
+                raise RuntimeError("queue lock lost, nothing was changed: try again")
+        note = json.dumps({"ev": "meta", "confirmed": {"ids": [r["id"] for r in rows], "ok": ok, "by": by},
+                           "ts": time.time()}, ensure_ascii=False).encode("utf-8")
+        if seen.was:
+            queuecopy.settle_moved(p, root, seen.was, ok, note, check)
+        elif not seen.gone:
+            if not queuecopy.settle_strays(p, root, lines, ok, note, check):
+                return {"set_aside": _shown(rows), "note": f"another program has {_file(root)} open, so the lines are still "
+                        "in it. They do nothing, and are asked about again: close that program first"}
+        elif ok:
+            queuecopy.begin_anew(p, root, note, check)
+        else:
+            queuecopy.append(p, root, [note], check)             # any write puts the file back
+        return {"confirmed" if ok else "set_aside": _shown(rows)}
 
 
 def from_events(root: Path, events) -> dict:
@@ -418,8 +662,17 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
         it = _new_item(load(root), title, brief, deps, parent, request_id, **extra)
         if it.get("already_queued"):
             return it
-        _append(root, {"ev": "add", **it})
-        return {**it, "status": "todo"}
+        counts = _append_many(root, [{"ev": "add", **it}])
+        return {**it, "status": "todo", **({} if counts else {"to_confirm": WAITS})}
+
+
+def _waiting_twin(q: dict, want: dict) -> dict | None:
+    """The piece `want` among what waits for `ccx q confirm`: the same request was sent before from a sandbox. The whole
+    content is compared: whoever wrote another one there cannot keep a new piece out of the queue."""
+    def body(it: dict) -> dict:
+        return {k: v for k, v in it.items() if k not in ("ev", "ts", "id", "status")}
+    twin = next((ev for ev in q.get("taken", {}).values() if ev.get("request_id") and body(ev) == body(want)), None)
+    return twin and {**body(twin), "id": twin["id"], "status": "todo", "to_confirm": WAITS}
 
 
 def _new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
@@ -430,20 +683,22 @@ def _new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = Non
     `piece_of`: (the plan's request id and digest, this piece's id in the plan), given by add_plan."""
     deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
     n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
+    while f"q{n}" in q.get("taken", {}):                    # one that waits for `ccx q confirm` keeps its number
+        n += 1
     depth = (q["items"][parent]["depth"] + 1) if parent in q["items"] else 0
-    unknown = [d for d in deps if d not in q["items"]]
-    if unknown:
-        raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
     if request_id is not None or piece_of:
         if piece_of:
             request_id, digest = f"{piece_of[0]}#{piece_of[2]}", piece_of[1]
         else:
             digest = request_digest([title, brief, deps, parent, {k: v for k, v in extra.items() if v is not None}])
-        if old := _asked_before(q, request_id, digest):
-            return {**old, "already_queued": True}
         extra = {**extra, "request_id": request_id, "request_digest": digest}
     it = {"id": f"q{n}", "title": title, "brief": brief, "deps": list(deps), "parent": parent, "depth": depth,
           **{k: v for k, v in extra.items() if v is not None}}
+    if request_id is not None and (old := _asked_before(q, request_id, digest) or _waiting_twin(q, it)):
+        q["items"].setdefault(old["id"], old)              # the next piece of the plan may wait for it
+        return {**old, "already_queued": True}
+    if unknown := [d for d in deps if d not in q["items"]]:
+        raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
     q["items"][it["id"]] = {"status": "todo", **it}
     return it
 
@@ -492,9 +747,9 @@ class BudgetRaise(ValueError):
 
 def current_budget(root: Path) -> float | None:
     # load() tolerates damaged rows for display. They do not prove there is no limit.
-    lines = _journal_lines(root)
+    seen = _seen(root)
     try:
-        return from_events(root, _events(lines, skip_damaged=False))["budget_usd"]
+        return from_events(root, _that_count(seen, skip_damaged=False))["budget_usd"]
     except (AttributeError, TypeError, KeyError) as exc:
         raise ValueError("cannot read the queue budget") from exc
 
@@ -1140,6 +1395,25 @@ def parse_split(result: dict | None) -> list[dict] | None:
     return out or None
 
 
+LEAST_CAP = 0.000001
+
+
+def _share(amount, spent, n: int) -> float | None:
+    """What each of a piece's `n` parts gets of a budget or a cap: an equal share of what the piece has left of it."""
+    if amount is None:
+        return None
+    amount = Decimal(str(amount))
+    with localcontext() as ctx:
+        # Keep space for the integer digits plus six decimal places, including large finite budgets.
+        ctx.prec = max(ctx.prec, amount.adjusted() + 8)
+        ctx.rounding = ROUND_DOWN
+        per_part = max(Decimal(0), amount - Decimal(str(spent or 0))) / max(1, n)
+        each = per_part.quantize(Decimal("0.000001")) if per_part.is_finite() else per_part
+        share = float(each)
+        # The queue stores JSON numbers. Conversion to float can round a large share back up.
+        return math.nextafter(share, 0.0) if Decimal(str(share)) > each else share
+
+
 def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields) -> list[str] | None:
     """Children of `parent`, their deps given as indexes into the pieces list; the parent waits on them. Each part
     takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
@@ -1147,20 +1421,9 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
     The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
     parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
-    share = None
-    if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
-        budget = Decimal(str(parent["budget_usd"]))
-        with localcontext() as ctx:
-            # Keep space for the integer digits plus six decimal places, including large finite budgets.
-            ctx.prec = max(ctx.prec, budget.adjusted() + 8)
-            ctx.rounding = ROUND_DOWN
-            left = budget - Decimal(str(parent.get("cost_usd") or 0))
-            per_part = max(Decimal(0), left) / max(1, len(pieces))
-            cap = per_part.quantize(Decimal("0.000001")) if per_part.is_finite() else per_part
-            share = float(cap)
-            # The queue stores JSON numbers. Conversion to float can round a large share back up.
-            if Decimal(str(share)) > cap:
-                share = math.nextafter(share, 0.0)
+    share, cap = (_share(parent.get(k), parent.get("cost_usd"), len(pieces)) for k in ("budget_usd", "max_usd"))
+    if cap == 0 and parent["max_usd"]:             # all of it is used: 0 would be no limit
+        cap = LEAST_CAP
     with _lock(root):
         q = load(root)
         if still and not still(q["items"][parent["id"]]):
@@ -1171,6 +1434,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             it = _new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
+            it |= {} if cap is None else {"max_usd": cap}
             ids.append(it["id"])
             rows.append({"ev": "add", **it})
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
@@ -1290,8 +1554,8 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | 
             there.add(k)
         else:
             rows.append({"ev": "add", **it})
-    if rows:
-        _append_many(root, rows)
+    if rows and not _append_many(root, rows) or any(q["items"][i].get("to_confirm") for i in ids.values()):
+        warnings.append(WAITS)
     out = {"added": [ids[k] for k in keys if k not in there], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
     if there:
         out["already_queued"] = [ids[k] for k in keys if k in there]
@@ -1353,13 +1617,14 @@ def unfinished_line(root: Path) -> str:
     """For the session-start hook: one line when this project's queue has open work, else ''."""
     try:
         q = load(root, wait=0.2)                  # a hook has 2 s for everything
+        waits = [w for w in to_confirm(root, wait=0.2) if w["what"] != "deleted"]
     except QueueUnreadable:                       # said, not raised: a handoff is written with this line in it
         from .lang import say
         return say("hint_queue_unreadable")
     open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
     questions = [question["id"] for it in q["items"].values() if (question := open_question(it))]
-    if not open_ and not pending and not questions:
+    if not open_ and not pending and not questions and not waits:
         return ""
     from .config import paths
     from .lang import say
@@ -1369,6 +1634,8 @@ def unfinished_line(root: Path) -> str:
     hints = [say("hint_queue", n=len(open_), r=len(go))] if open_ else []
     if questions:
         hints.append(say("hint_queue_held", n=len(questions), first=questions[0]))
+    if waits:
+        hints.append(say("hint_queue_moved") if waits[0]["what"] == "moved" else say("hint_queue_confirm", n=len(waits)))
     if pending:
         hints.append(say("hint_queue_unverified", n=len(pending), ids=" ".join(pending)))
     return " ".join(hints)

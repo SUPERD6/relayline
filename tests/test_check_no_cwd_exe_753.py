@@ -24,7 +24,7 @@ def fake_windows(monkeypatch, switch):
     monkeypatch.setattr(workspace, "_check_doubt", lambda *a: {})
     monkeypatch.setattr(workspace, "load_config", lambda: {"check": {"no_cwd_exe": switch}})
     run = Mock(return_value=subprocess.CompletedProcess([], 0, "ok", ""))
-    monkeypatch.setattr(workspace, "_run_tree", run)
+    monkeypatch.setattr(workspace, "run_tree", run)
     return run
 
 
@@ -60,7 +60,7 @@ def test_switch_on_changes_nothing_off_windows(tmp_path, monkeypatch):
         monkeypatch.setattr(workspace, "os", SimpleNamespace(name="posix", environ=dict(os.environ)))
     monkeypatch.setattr(workspace, "load_config", lambda: {"check": {"no_cwd_exe": True}})
     run = Mock(return_value=subprocess.CompletedProcess([], 0, "ok", ""))
-    monkeypatch.setattr(workspace, "_run_tree", run)
+    monkeypatch.setattr(workspace, "run_tree", run)
     workspace.run_check("echo hi", tmp_path, env={"PATH": "p"})
     assert run.call_args.kwargs["env"] == {"PATH": "p"}
 

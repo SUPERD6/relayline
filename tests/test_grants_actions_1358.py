@@ -357,7 +357,7 @@ class TestNotUsedUp(GrantEnv):
         gid = self.issue(argv)
         with wq.journal(self.work).open("ab") as f:
             f.write(b"null\n")
-        self.assertIn("queue.jsonl line", self.kept(argv, gid).stdout)
+        self.assertIn(f"{wq.journal(self.work).name} line", self.kept(argv, gid).stdout)
 
     def test_only_with_the_form_that_acts_on_one_target(self):
         q1 = self.piece("piece", {"a.txt": "a\n"}, check=None)

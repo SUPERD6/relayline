@@ -24,12 +24,12 @@ TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "no
 # are open at once do not trip over a number. "JSON files" is every place such a name stands alone in the code, so also a
 # text file of the page's own and a hint for people.
 AT_MOST = {
-    "lines of delegate.run": (1809, "put the new part in a function of its own that `run` calls"),
-    "inner names of another module": (616, "use what that module offers without a `_`, or make the name one of those"),
+    "lines of delegate.run": (1785, "put the new part in a function of its own that `run` calls"),
+    "inner names of another module": (607, "use what that module offers without a `_`, or make the name one of those"),
     "JSON files named in a shell": (88, "use the module that owns the file: for ccx's own one in `records`, for another tool's "
                                         "one in `tools`"),
-    "queue written from outside": (12, "write through a function of ccx/queue.py"),
-    "settings": (95, "do without it, or take one out that nobody needs"),
+    "queue written from outside": (11, "write through a function of ccx/queue.py"),
+    "settings": (100, "do without it, or take one out that nobody needs"),
 }
 
 
@@ -95,19 +95,33 @@ class TheAmounts(unittest.TestCase):
         self.assertEqual(self.of(what, {**own, "a": text}), ["ccx/a.py queue._append"] * 3)
         text = "from .queue import _append as put, add\nput(1, 2)\nput(3, 4)\nadd(1)\n"     # each call, not the import
         self.assertEqual(self.of(what, {**own, "a": text}), ["ccx/a.py queue._append"] * 2)
+        copy, text = "def append(): ...\ndef begin(): ...\n", "from . import queuecopy\nqueuecopy.append()\nqueuecopy.begin()\n"
+        self.assertEqual(self.of(what, {"queuecopy": copy, "a": text, "queue": text}), ["ccx/a.py queuecopy.append"])
 
     def test_what_writes_the_queue_file_has_a_name_that_is_counted(self):
-        """Renamed, one of these would drop out of the count without a word. Seen here is only a write as they are now:
-        `open(_file(root), "a")`."""
-        top = ast.parse((ROOT / "ccx" / "queue.py").read_text(encoding="utf-8")).body
-        writes = [f.name for f in top if isinstance(f, ast.FunctionDef) for n in ast.walk(f)
-                  if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(("open", "open_append", "write_text", "write"))
-                  and "_file(root)" in ast.unparse(n) and "'a'" in ast.unparse(n)]
-        self.assertEqual(writes, ["_append_many"], "another function writes the queue file, or this one has a new name: "
-                         "have QUEUE_WRITE in scripts/layers.py match it, then name it here")
-        self.assertLessEqual({"_append", "_append_many", "_file"}, {f.name for f in top if isinstance(f, ast.FunctionDef)},
+        """Renamed, one of these would drop out of the count without a word. ccx/queuecopy.py writes the file, for
+        ccx/queue.py alone."""
+        def top(name):
+            return [f for f in ast.parse((ROOT / "ccx" / name).read_text(encoding="utf-8")).body if isinstance(f, ast.FunctionDef)]
+
+        def calls(f):
+            return {ast.unparse(n.func) for n in ast.walk(f) if isinstance(n, ast.Call)}
+        WRITERS = {"_add", "_mirror", "_replace", "_put", "_settle", "_rename", "_copy_for", "_mark"}
+        writes = [f.name for f in top("queuecopy.py") if f.name[0] != "_" and calls(f) & WRITERS]
+        self.assertEqual(writes, ["begin", "append", "settle_strays", "begin_anew", "settle_moved"], "another function writes "
+                         "the queue, or one has a new name: have COPY_WRITE in scripts/layers.py match it, then name it here")
+        for name in writes[1:]:                              # `begin` copies what is there and may be called by everyone
+            self.assertTrue(layers.COPY_WRITE.match(name), name)
+        self.assertEqual([ast.unparse(n) for f in top("queue.py") for n in ast.walk(f) if isinstance(n, ast.Call)
+                          and ast.unparse(n.func).endswith(("open", "open_append", "write_text", "write_bytes"))
+                          and any(x in ast.unparse(n) for x in ("_file(root)", "journal(root"))], [], "ccx/queue.py writes through "
+                         "ccx/queuecopy.py")
+        self.assertEqual([f.name for f in top("queue.py") if "queuecopy.append" in calls(f)], ["_append_many", "confirm"],
+                         "another function adds lines, or one has a new name: have QUEUE_WRITE in scripts/layers.py match it if "
+                         "it takes the lines from its caller, then name it here")
+        self.assertLessEqual({"_append", "_append_many", "_file"}, {f.name for f in top("queue.py")},
                              "renamed: have QUEUE_WRITE in scripts/layers.py match the new name, then change it here")
-        for name in (*writes, "_append", "_file"):
+        for name in ("_append", "_append_many", "_file"):
             self.assertTrue(layers.QUEUE_WRITE.match(name), name)
 
     def test_json_files_named_in_a_shell(self):

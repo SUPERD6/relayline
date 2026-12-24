@@ -38,12 +38,14 @@ def test_both_installed_matches_the_install_baseline(tmp_path, monkeypatch):
 
 
 def meant(want: dict) -> None:
-    """The two changes PR 2 makes on purpose to what the recorded file says; every other line stays as recorded.
+    """The changes made on purpose to what the recorded file says (1 and 2: PR 2); every other line stays as recorded.
     1. `ccx agents` adds `unavailable` to a tool that lacks something (Claude Code's and Codex's rows: unchanged).
     2. With dsh running inside Codex or inside Claude Code (both tools' session variables set), a caller whose own
        variable is not set (user, None, or the other tool) now gets dsh's conversation, the innermost, whom
        lead_identity already takes for the lead there; before it got Codex's or Claude Code's (an old dict's order).
-       A caller whose own variable is set gets that one, as before."""
+       A caller whose own variable is set gets that one, as before.
+    3. Agents paid with one key share one `daily_usd`: `ccx agents` says with whom (ccx/daymoney.py)."""
+    one_key = ["deepseek", "deepseek-codex", "dsh"]
     for row in want["agents"]["agents"]:
         extra = {"gemini": ["lead", "quota"], "dsh": ["quota"], "antigravity": ["lead", "quota"]}.get(row["agent"])
         if extra:
@@ -51,6 +53,8 @@ def meant(want: dict) -> None:
             daily = {"daily_usd": row["daily_usd"]} if "daily_usd" in row else {}
             row.clear()
             row.update({**keep, "unavailable": extra, **daily})
+        if row["agent"] in one_key:
+            row["daily_usd_shared_with"] = [x for x in one_key if x != row["agent"]]
     want["lead_session_id"]["codex+dsh"].update({"claude": "d", "user": "d", "None": "d"})
     want["lead_session_id"]["claude+dsh"].update({"codex": "d", "user": "d", "None": "d"})
 

@@ -78,6 +78,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {v: f"security.env_pass needs a list of variable names: security.env_pass: {bad!r} is not a variable name "
             "(no wildcards)" for v, bad in (("X*", "X*"), ("A;1B", "1B"), ("A B", "A B"), ("A,B", "A,B"))}),
     "security.credential_guard": on_off("security.credential_guard"),
+    "codex_subagent.write_reach": choice("codex_subagent.write_reach", "project, network or config", "project", "network",
+                                         "config"),
     "security.credential_dirs": folders(),
     "security.allowed_models": (
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
@@ -129,6 +131,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "routing.small_self_run": on_off("routing.small_self_run"),
     "routing.strict_escalate": on_off("routing.strict_escalate"),
     "routing.find_models": on_off("routing.find_models"),
+    "routing.self_check": on_off("routing.self_check"),
     "routing.cold_start": on_off("routing.cold_start"),
     "routing.small_self": on_off("routing.small_self"),
     "routing.small_self_files": whole("routing.small_self_files"),
@@ -167,10 +170,16 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "prompt.slim": on_off("prompt.slim"),
     "brief.slim": on_off("brief.slim"),
     "run.stall_minutes": number("run.stall_minutes"),
+    "run.offline_stop": on_off("run.offline_stop"),
+    "run.min_free_mb": number("run.min_free_mb"),
     "run.max_usd": (
         {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
         {**{v: "run.max_usd must be 0 (no limit) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
          # the range check reads float(raw) before the conversion: Python's bare message
+         **{v: f"could not convert string to float: {v!r}" for v in ("", "abc")}}),
+    "run.paid_daily_usd": (
+        {"0": 0.0, "2.5": 2.5, " 3 ": 3.0},
+        {**{v: "run.paid_daily_usd must be 0 (no total) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
          **{v: f"could not convert string to float: {v!r}" for v in ("", "abc")}}),
     "run.max_tokens": (
         {"0": 0, "200000": 200000, " 3 ": 3},
