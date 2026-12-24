@@ -10,7 +10,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import gitconfig, holds, ledger, own_files
+from . import gitconfig, holds, lead, ledger, own_files
 from .assessment import task_program
 from .config import Paths
 from .jsonfile import atomic_json, read_json
@@ -218,7 +218,7 @@ def stop(p: Paths, wid: str, wait: float = 15.0) -> dict:
             r["resume"] = out.get("resume") or f"ccx resume {wid}"
         return r
     unsure = bool((_holder(folder) or {}).get("unsure"))
-    request = {"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname()}
+    request = {"ts": time.time(), "pid": os.getpid(), "host": socket.gethostname(), **lead.behind()}
     atomic_json(folder / STOP_FILE, request)
     try:                     # read again after the request went in: a check after the docs stage that started
         _, again = read(p, wid)  # meanwhile is seen here, or it saw the request itself (#1256)
@@ -490,7 +490,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
     pipeline are checked first; `ccx stop w-...` ends that check. `max_usd`: KEEP = the cap it was started with
     (kept in its record), None = no cap, a number = that cap; what was spent already counts towards it. Busy: another
     ccx runs it now."""
-    from .recover import sweep
+    from .snapshots import sweep
     from .workspace import full_tree, run_check
     folder = _folder(p, wid)
     began = time.time()

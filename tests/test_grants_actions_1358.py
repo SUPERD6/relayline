@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import accept, autonomy, cli, grant_actions, grantcheck, grants, landing, ledger, ui_grants, workspace
+from ccx import accept, autonomy, cli, events, grant_actions, grantcheck, grants, landing, ledger, ui_grants, workspace
 from ccx import queue as wq
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -44,7 +44,7 @@ class GrantEnv(AcceptEnv):
             return ["q", "budget", "20", *here]
         if name == "undo":
             return ["undo", self.written_run(), "--apply"]
-        q1 = self.piece(f"piece for {name}", {f"{name}.txt": "a\n"})
+        q1 = self.piece(f"piece for {name}", {f"{name}.txt": "a\n"}, record={"started_by": {"who": "line"}})
         if name == "verify":
             return ["verify", wq.load(self.work)["items"][q1]["run"], "--ok", "1", "--note", "looked at it"]
         return {"done": ["q", "done", q1, "--ok", "1", *here], "accept": ["q", "accept", q1, *here]}[name]
@@ -121,6 +121,9 @@ class TestEveryCommand(GrantEnv):
                 self.assertEqual(code, 0, out)
                 self.assertNotEqual(self.state(), before)
                 self.assertEqual(self.row(gid)["state"], "done")
+                told = {r["kind"] for d in self.p.runs.iterdir() for r in events.read(d)[0] if r["data"].get("grant") == gid}
+                self.assertEqual(told, {"verify": {"verdict"}, "done": {"verdict"}, "accept": {"accept", "verdict"},
+                                        "undo": {"undo"}, "budget": set()}[name], "the run says by whose yes it was")
                 after = self.state()
                 self.refused(self.run_it(argv, gid), gid, "used", after)
 

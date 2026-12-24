@@ -19,7 +19,7 @@ from pathlib import Path
 from . import holds
 from .git_pending import guard_env
 from .runners import git_exe
-from .workspace import _record_name, run_tree
+from .workspace import record_name, run_tree
 
 TIMEOUT = 20.0          # for one look; past it nothing is claimed
 FILES_MAX = 8
@@ -138,7 +138,7 @@ class Watch:
             self.moved |= was["head"] != now["head"]
         if not (self.written or self.moved or self.known_only):
             return None
-        return {"files": [_record_name(n) for n in sorted(self.written)[:FILES_MAX]], "count": len(self.written),
+        return {"files": [record_name(n) for n in sorted(self.written)[:FILES_MAX]], "count": len(self.written),
                 **({"head": True} if self.moved else {}), **({"known_only": True} if self.known_only else {})}
 
 
