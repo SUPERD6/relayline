@@ -515,7 +515,7 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
     around = [place, *place.parents]
     near, (top, *main) = around[:around.index(home)] if home in around else around, _git_tops(place) or [None]
     out, cat = [], projects.load(p)
-    for folders in (near, [x for x in main if x != top] if top in near else []):
+    for folders in (near, [x for x in main if x != top] if top in near or top == home else []):
         for f in folders:
             e = cat and projects.find(cat, str(f)) or {"name": None, "path": str(f)}
             own = autonomy.hub_level(p, e, e["name"])
@@ -815,6 +815,9 @@ def _run_task(a, admission, held) -> int:
     from .. import autonomy
     if proj or a.autonomy:                       # a manager's dispatch: its autonomy level decides (K4)
         auto = autonomy.level_for(proj, p, cfg, flag=a.autonomy)
+        if proj and not a.autonomy:              # a linked worktree listed by itself: its repository's level too
+            at = Path(proj["path"]).resolve()
+            auto = min([auto, *set_around(p, at, at)], key=lambda x: autonomy.LEVELS.index(x["level"]))
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = plain_l0(p, cfg, a.cwd or os.getcwd())
     typed = a.check

@@ -162,3 +162,23 @@ def test_also_from_a_linked_worktree_the_catalog_does_not_list(tmp_path, capsys)
     assert cli.main(["autonomy", "merge", RUN, "--project", "other", "--apply"]) == 2
     out = json.loads(capsys.readouterr().out)
     assert out["autonomy"]["level"] == "L0" and not out["merged"], out
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_the_runs_own_project_is_asked_too_whatever_is_named(tmp_path, capsys, listed):
+    """Its rules on approval; and one that is not in the catalog has allowed nothing."""
+    a, b = _init(tmp_path / "a", "work"), _init(tmp_path / "b", "work")
+    _run(a)
+    (a / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval before merging.\n", encoding="utf-8")
+    p = paths()
+    of = {"aliases": [], "git": True, "rules": []}
+    entries = [{**of, "name": "b", "path": str(b)}]
+    if listed:
+        entries.append({**of, "name": "a", "path": str(a), "rules": [str(a / "AGENTS.md")]})
+    projects.save(p, {"projects": entries})
+    for x in entries:
+        autonomy.set_level(p, "L2", x["name"], auto_merge=True)
+    code = cli.main(["autonomy", "merge", RUN, "--project", "b", "--apply"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 2 and not out["merged"], out
+    assert any(("approval rules" if listed else "ccx projects scan") in x for x in out["why_not"]), out

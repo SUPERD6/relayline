@@ -265,6 +265,25 @@ def test_an_older_level_of_the_repository_and_one_of_its_worktree(tmp_path):
         assert autonomy.level_for(str(wt), p, {})["level"] == level
 
 
+def test_a_worktree_listed_without_its_repository_has_that_ones_level_too(tmp_path):
+    from ccx.commands.delegation import set_around
+    from test_autonomy_plain_run import repo
+    import subprocess
+    p, main, wt = paths(), repo(tmp_path / "roots" / "tool").resolve(), (tmp_path / "copies").resolve() / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=main, check=True)
+    projects.save(p, catalog_of(main, "tool"))
+    autonomy.set_level(p, "L0", "tool")
+    projects.save(p, catalog_of(wt, "wt"))
+    autonomy.set_level(p, "L2", "wt")
+    assert [x["level"] for x in set_around(p, wt, wt)] == ["L0"]                # jobs through MCP
+    code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", "wt", "x")
+    assert out.get("delegated") is False and out["autonomy"]["level"] == "L0" and not calls(tmp_path), out
+    autonomy.set_level(p, "L2", out["autonomy"]["project"])                     # what the refusal says to do helps
+    assert [x["level"] for x in set_around(p, wt, wt)] == ["L2"]
+    code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", "wt", "x")
+    assert calls(tmp_path), out
+
+
 def test_the_level_of_a_worktree_is_not_taken_over_for_its_repository(tmp_path):
     from test_autonomy_plain_run import repo
     import subprocess
