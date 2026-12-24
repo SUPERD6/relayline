@@ -26,7 +26,6 @@ from .transcript import COMMAND_SECRETS, redact
 
 AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
-OPEN = ("todo", "doing", "dep_blocked")
 TRIES = 5                                   # lines kept of what was tried
 WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing on: 10 minutes, then twice as long each time,
                                             # so often (the last after 5 h); then a person has to look
@@ -99,6 +98,8 @@ class Nod:
 
     def line(self) -> str:
         """For `ccx q ls`."""
+        if not self.covered:
+            return "the person's yes covers nothing that is in the queue now: `ccx q nod` once they agree to it as it is"
         return (f"the person said yes to {', '.join(self.covered)}: `ccx q run` goes on until each is settled "
                 "(`ccx q nod --off` ends it)")
 
@@ -127,7 +128,7 @@ def _record(q: dict) -> dict | None:
 def standing(q: dict, left_alone=lambda: False) -> Nod | None:
     """The yes this queue goes by now. It counts as long as something in the list is open: what it does not cover waits for a
     new one, and does not start by itself once the rest is settled."""
-    if not _record(q) or all(it["status"] not in OPEN for it in q["items"].values()):
+    if not _record(q) or all(it["status"] not in wq.OPEN for it in q["items"].values()):
         return None
     return Nod(q, left_alone)
 
@@ -135,12 +136,12 @@ def standing(q: dict, left_alone=lambda: False) -> Nod | None:
 def give(root: Path) -> dict:
     """The person's yes to all that is open in the queue now."""
     def make(q):
-        pieces = {i: _hash(q["items"][i]) for i in q["order"] if q["items"][i]["status"] in OPEN}
+        pieces = {i: _hash(q["items"][i]) for i in q["order"] if q["items"][i]["status"] in wq.OPEN}
         if not pieces:
             raise ValueError("there is no open piece to say yes to: `ccx q ls` shows how each stands")
         return {"at": time.time(), "pieces": pieces}
     q, rec = wq.set_meta(root, "nod", make)
-    rest = {i: it["status"] for i in q["order"] if (it := q["items"][i])["status"] not in (*OPEN, "done", "split")}
+    rest = {i: it["status"] for i in q["order"] if (it := q["items"][i])["status"] not in (*wq.OPEN, "done", "split")}
     return {"nod": list(rec["pieces"]), **({"not_covered": rest} if rest else {}), "budget_usd": q["budget_usd"]}
 
 
@@ -258,14 +259,14 @@ def given_up(q: dict) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------- when the list goes on
-def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
+def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = False) -> dict:
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`. Reads only.
     {"next": "now" | "at" (with "at", seconds) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
     brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
     right or judge) | "done", "ids": the pieces it is about}.
-    `mine`: asked by the `q run` that works on it."""
+    `left_alone`: is the project at L0? `mine`: asked by the `q run` that works on it."""
     q = wq.load(root)
-    nod = standing(q)
+    nod = standing(q, left_alone)
     if not nod:
         if not _record(q):
             return {"next": "no", "why": "no nod"}
@@ -286,8 +287,11 @@ def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
     if go:
         return {"next": "now", "why": "cut off" if cut_off else "ready", "ids": go}
     asks = [i for i in decisions.held(q) if nod.allows(q["items"][i])]
-    return {"next": "no", "why": "question" if asks else "look", "ids": asks or _left(q, nod) or [
-        i for i in q["order"] if q["items"][i]["status"] in OPEN]}
+    if asks:
+        return {"next": "no", "why": "question", "ids": asks}
+    more = [it for i in q["order"] if (it := q["items"][i])["status"] in wq.OPEN and not nod.allows(it)]
+    return {"next": "no", "why": "look", "ids": _left(q, nod) or [it["id"] for it in more],
+            **({"say": nod.ask(more)} if more else {})}
 
 
 def _left(q: dict, nod: Nod) -> list[str]:
@@ -315,14 +319,11 @@ def begins(p, root: Path, cfg: dict, gate: bool) -> str:
     return _stands(_view(p, wq.load(root), cfg))
 
 
-def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None, dated: bool = True) -> dict:
+def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str | None = None) -> dict:
     """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
-    waits: longer each time, not before a usage limit is over, and in the end for a person. `dated`: every tool that is
-    at a limit named its end; else another may be back sooner."""
-    if all(it["status"] in ("done", "split") for it in wq.load(root)["items"].values()):
-        end(root, "done")                       # what is added from now on is another list
-        return {"next": "no", "why": "done"}
-    now = due(p, root, cfg, mine=True)
+    waits: longer each time, not before a usage limit is over (when every tool that is at one named its end; else another
+    may be back sooner), and in the end for a person."""
+    now = due(p, root, cfg, yes.left_alone, mine=True)
     stands = _stands(_view(p, wq.load(root), cfg))
     if now["next"] != "now" or stands != before:
         return now
@@ -342,9 +343,9 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
         if n > IN_VAIN:
             until = named
         else:
-            until = max(now + WAIT_S * 2 ** (n - 1), named if named and dated and stop.get("kind") == "quota" else 0)
+            until = max(now + WAIT_S * 2 ** (n - 1), named if named and yes.dated and stop.get("kind") == "quota" else 0)
         why = "limit" if stop.get("kind") == "quota" else "held up"
         return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why,
                                 "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)
-    return due(p, root, cfg, mine=True)
+    return due(p, root, cfg, yes.left_alone, mine=True)

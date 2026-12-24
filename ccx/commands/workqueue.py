@@ -58,7 +58,7 @@ def cmd_q(a) -> int:
         _out(decisions.hold(root, a.id, a.question, a.options))
     elif a.q_cmd == "decide":
         said = decisions.decide(root, a.id, a.answer)
-        if nod.due(paths(), root, load_config(paths()))["next"] == "now":
+        if nod.due(paths(), root, load_config(paths()), left_alone(root))["next"] == "now":
             said["next"] = "ccx q run --bg: the person's yes to the list stands, it goes on with this answer"
         _out(said)
     elif a.q_cmd == "nod":
@@ -138,7 +138,7 @@ def cmd_q(a) -> int:
     elif a.q_cmd in ("run", "resume"):
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
         # a yes for this call is asked first; without one, the yes to the whole list, if there is one
-        yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root), _left_alone(root))
+        yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root), left_alone(root))
         return _with_nod(a, root, yes) if yes else _start(a, root)
     return 0
 
@@ -179,7 +179,8 @@ def _start(a, root: Path) -> int:
     return _run(a, root)
 
 
-def _left_alone(root: Path):
+def left_alone(root: Path):
+    """For `nod.due` and the yes itself: asks whether the project is at L0 now."""
     from .delegation import plain_l0
     return lambda: bool(plain_l0(paths(), load_config(paths()), root))
 
@@ -192,7 +193,7 @@ def _with_nod(a, root: Path, yes: nod.Nod) -> int:
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not a.ended:
-            nod.ends(p, root, load_config(p), a.before, {}, why)
+            nod.ends(p, root, load_config(p), yes, a.before, {}, why)
     try:
         code = _start(a, root)
     except Exception as e:
@@ -212,7 +213,7 @@ def _nod(a, root: Path) -> int:
         raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, not a job of ccx: {why}")
     said = nod.give(root)
     q = wq.load(root)
-    if (yes := nod.standing(q, _left_alone(root))) and (held := [it for i in said["nod"] if not yes.allows(it := q["items"][i])]):
+    if (yes := nod.standing(q, left_alone(root))) and (held := [it for i in said["nod"] if not yes.allows(it := q["items"][i])]):
         said["first"] = yes.ask(held)
     if waits := wq.to_confirm(root):
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
@@ -1574,6 +1575,9 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         if batch.retry is None:
             need.update(it["id"] for it in wq.ready(q, gate)
                         if it["id"] not in attempted and not batch.allows(it))
+            if isinstance(batch, nod.Nod):                   # left behind by a run that was cut off: it does not go on either
+                need.update(i for i, it in q["items"].items()
+                            if it["status"] == "doing" and i not in attempted and not batch.allows(it))
         else:
             i = wq.norm_id(batch.retry, q["items"])
             if i not in attempted and i in q["items"] and i not in questions and not batch.allows(q["items"][i]):
@@ -1639,7 +1643,7 @@ def _run(a, root: Path) -> int:
             if getattr(a, "nod", None):
                 if out.get("stopped") == "ccx stop":
                     nod.end(root, "ccx stop")
-                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, out.get("next") if out.get("needs_approval") else None, dated=a.nod.dated)
+                out["list"] = nod.ends(paths(), root, load_config(paths()), a.nod, a.before, out)
                 a.ended = True
     except grants.Refused as exc:
         out, code = _grant_refusal(paths(), a, exc), 0
