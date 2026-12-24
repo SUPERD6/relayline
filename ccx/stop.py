@@ -18,6 +18,7 @@ the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import socket
@@ -322,7 +323,7 @@ def _runner_gone(rec: dict) -> bool:
 
 
 def _no_more_yes(rec: dict) -> None:
-    """The runner of a queue was killed, or it is gone, and could not note the stop itself: its yes covers nothing now."""
+    """The queue is stopped: its yes covers nothing now, also when its runner was killed and cannot note that itself."""
     if rec["host"] == socket.gethostname() and rec.get("root") and Path(rec["root"]).is_dir():
         nod.stopped(Path(rec["root"]))
 
@@ -420,6 +421,9 @@ def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None =
     results = []
     selected, queues = _targets(p, root, results)
     selected = [rid for rid in selected if rid != done]
+    for rid in queues.keys() & set(selected):       # now: the computer may go down before its runner is seen to be over
+        with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):       # said below, when it still fails
+            _no_more_yes(queues[rid])
     # Let every piece close its record before waiting for the queue that owns it.
     for rid in sorted(selected, key=queues.__contains__):
         try:

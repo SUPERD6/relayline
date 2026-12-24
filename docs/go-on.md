@@ -19,8 +19,9 @@ ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is a
 **A queue goes on too, when you said yes to the whole of it** (`ccx q nod`, [docs/advanced.md](advanced.md)): at the same moments ccx starts
 `ccx q run` for that folder again, which finds out by itself what was cut off and what is left. A tool that did not say when its limit is
 back, or another reason why nothing got further: it is tried again after 10 minutes, then after twice as long each time, six times, and the
-computer is not woken for that. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
+computer is not woken for that. So it is when the list got further first and then stopped for another reason, a full disk say. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
 level L0 your yes to the list does not cover the pieces that change files: raise the level and run `ccx q run` yourself.
+Where nothing is left but pieces that build on one whose review comes later (`review.late`), nothing starts them once it has passed: run `ccx q run` yourself.
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
@@ -37,7 +38,7 @@ woken, and the work goes on once the computer is on. From the alarm until that w
 sleep, whatever `run.keep_awake` says. Without a network, or with too little room on a disk (`run.min_free_mb`), ccx also looks again every half hour.
 
 **Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
-is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a queue without that yes, or one you ended yourself (`--once`, Ctrl+C); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
+is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a queue without that yes, or one you ended yourself (`--once`, Ctrl+C, `ccx stop`, also when the computer went down before the stop was confirmed); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
 (`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is; for a queue also when `routing.auto_paid` is on); a run in a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
 All of this is looked at when the alarm rings and once more right before the work starts. A limit that is back only in more than a week
 is not waited for.

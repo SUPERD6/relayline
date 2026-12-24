@@ -11,7 +11,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import end_own
-from ccx import ledger, nod, queue as wq
+from ccx import ledger, nod, queue as wq, stop
 from ccx.commands import workqueue
 from ccx.commands.workqueue import left_alone
 from ccx.queueruns import runner as wq_runner
@@ -319,6 +319,17 @@ class TestWhatTheYesCovers(NodEnv):
             (left / f"q-{i * 32}.json").write_text(json.dumps(rec), encoding="utf-8")
         self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "012"})
         self.ccx("stop", "--lift", "--yes")
+        self.assertIn("was stopped", self.due()["say"])
+
+    def test_a_stop_counts_before_its_runner_is_seen_to_be_over(self):
+        """The computer may go down in between, and what goes on by itself afterwards goes by the yes."""
+        self.add("two")
+        self.q("nod")
+        self.assertEqual(self.due()["next"], "now")
+        batch = "q-" + "a" * 32
+        with stop.queue_runner(paths(), batch, self.work):          # this process: it does not end
+            got = json.loads(self.ccx("stop", batch, "--wait", "0").stdout)
+        self.assertEqual((got["stopped"], got["status"]), (False, "stop_unknown"))
         self.assertIn("was stopped", self.due()["say"])
 
     def test_a_piece_at_its_cap_waits_for_the_person_and_the_others_go_on(self):
