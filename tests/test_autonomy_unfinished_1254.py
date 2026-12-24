@@ -17,7 +17,8 @@ from test_accept_lock_1212 import wait_for
 from test_accept_unfinished_1229 import PASS, KilledEnv
 from test_queue_accept import git
 
-from ccx import automerge, autonomy, queue as wq
+from ccx import automerge, autonomy, queue as wq, unfinished
+from ccx.accept import _top
 from ccx.commands import autonomy as cmd
 from ccx.config import Paths
 from ccx.workspace import full_tree
@@ -105,6 +106,31 @@ class TestStopsOnTheKilledAcceptsMerge(AutoEnv):
         self.assertIn(out["unfinished"]["why"], out["why_not"])
         self.assertEqual(len(self.records()), 1)
         self.assertNotIn("unfinished_cleared", out)
+
+    def test_a_record_that_cannot_be_read_stops_it_too_and_stays(self):
+        q1, q2, prev = self.killed()
+        run_id, head = self.auto_run(q2), git(self.work, "rev-parse", "HEAD")
+        (f,) = self.records()
+        for bad in ("", '{"id": "', '{"id": "q1"}'):
+            f.write_text(bad, encoding="utf-8")
+            out = self.next_accept(q2, "--check", PASS, code=2)
+            self.assertIn("cannot be read", out["unfinished"]["why"], out)
+            self.assertIn(str(f), out["unfinished"]["next"])
+            self.assertFalse(self.merge(run_id)["merged"])
+            self.assertEqual((f.read_text(encoding="utf-8"), git(self.work, "rev-parse", "HEAD")), (bad, head))
+            items = wq.load(self.work)["items"]
+            self.assertTrue(unfinished.of_piece(Paths(self.hub), self.work, _top(self.work), items[q1]))
+        f.unlink()                                                        # the person looked: it goes on
+        self.assertEqual([x["id"] for x in self.next_accept(q2, "--check", PASS, code=0)["accepted"]], [q2])
+
+    def test_one_into_another_branch_that_cannot_be_read_is_only_said(self):
+        q1, q2, prev = self.killed()
+        (f,) = self.records()
+        f.write_text("{", encoding="utf-8")
+        git(self.work, "switch", "-qc", "other", prev)
+        out = self.next_accept(q2, "--check", PASS, code=0)
+        self.assertIn("cannot be read", out["unfinished_elsewhere"])
+        self.assertEqual(self.records(), [f])
 
     def test_an_old_record_without_root_is_judged_against_the_projects_queue(self):
         q1, q2, prev = self.killed()
