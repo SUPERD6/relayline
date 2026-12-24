@@ -15,7 +15,7 @@ from _own_procs import noted
 
 from ccx import workspace
 from ccx.runners import kill_tree, pid_alive
-from ccx.workspace import _Pipe, _run_tree, run_check
+from ccx.workspace import _Pipe, run_tree, run_check
 
 # writes each piece as it is (os.write, no newline translation) to fd 1 or 2, then hangs if asked
 WRITER = """\
@@ -74,7 +74,7 @@ def writer(tmp_path):
 
 def test_a_normal_end_gives_what_text_mode_gives(writer):
     args = [sys.executable, "w.py"]
-    r = _run_tree(args, timeout=60, cwd=writer, **KW)
+    r = run_tree(args, timeout=60, cwd=writer, **KW)
     ref = subprocess.run(args, cwd=writer, **KW)             # the standard library's communicate(), as before #963
     assert (r.returncode, r.stdout, r.stderr) == (ref.returncode, ref.stdout, ref.stderr)
     assert (r.returncode, r.stdout, r.stderr) == (3, OUT, ERR)
@@ -91,7 +91,7 @@ def test_a_normal_end_through_run_check_logs_the_same_text(writer):
 
 def test_an_ordinary_timeout_keeps_everything_written_and_does_not_give_up(writer):
     with pytest.raises(subprocess.TimeoutExpired) as caught:
-        _run_tree([sys.executable, "w.py", "hang"], timeout=10, cwd=writer, **KW)
+        run_tree([sys.executable, "w.py", "hang"], timeout=10, cwd=writer, **KW)
     e = caught.value
     assert (e.stdout, e.stderr, e.gave_up) == (OUT, ERR, False)
     assert until(lambda: not any(pid_alive(p) for p in recorded(writer / "pid-963.txt")))
@@ -172,7 +172,7 @@ def test_a_dropped_pipe_keeps_nothing_and_its_reader_closes_it():
 
 
 def test_a_reader_error_is_raised_and_the_tree_ended(writer, monkeypatch):
-    """No traceback from the thread, the pipes closed, the command killed, the error raised by _run_tree."""
+    """No traceback from the thread, the pipes closed, the command killed, the error raised by run_tree."""
     pid_file = writer / "pid-963.txt"
 
     def failing(fd):
@@ -183,7 +183,7 @@ def test_a_reader_error_is_raised_and_the_tree_ended(writer, monkeypatch):
     monkeypatch.setattr(threading, "excepthook", hooked.append)
     t0 = time.monotonic()
     with pytest.raises(OSError, match="injected read error 963"):
-        _run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
+        run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
     assert time.monotonic() - t0 < 20
     assert hooked == []
     assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the error"
@@ -199,7 +199,7 @@ def test_a_ctrl_c_while_waiting_ends_the_tree_and_is_raised(writer, monkeypatch)
     monkeypatch.setattr(workspace, "_wait", interrupted)
     t0 = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
-        _run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
+        run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
     assert time.monotonic() - t0 < 20
     assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the Ctrl-C"
     assert until(lambda: readers() <= BEFORE[0])
@@ -226,7 +226,7 @@ def test_a_reader_error_on_stderr_is_raised_while_stdout_is_still_open(writer, m
     monkeypatch.setattr(workspace, "_read_chunk", stderr_fails)
     t0 = time.monotonic()
     with pytest.raises(OSError, match="injected stderr read error 963"):
-        _run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
+        run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
     assert time.monotonic() - t0 < 20, "the error waited for a timeout"
     assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the error"
     assert until(lambda: readers() <= BEFORE[0])
@@ -245,7 +245,7 @@ def test_a_ctrl_c_before_the_readers_exist_closes_the_pipes_and_ends_the_tree(wr
     monkeypatch.setattr(workspace, "_Pipe", interrupted)
     t0 = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
-        _run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
+        run_tree([sys.executable, "w.py", "hang"], timeout=40, cwd=writer, **KW)
     assert time.monotonic() - t0 < 20
     assert len(seen) == 1 and seen[0].closed
     assert until(lambda: not any(pid_alive(p) for p in recorded(pid_file))), "the command outlived the Ctrl-C"

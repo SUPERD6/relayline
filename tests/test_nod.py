@@ -319,6 +319,22 @@ class TestWhatTheYesCovers(NodEnv):
         self.ccx("stop", "--lift", "--yes")
         self.assertIn("was stopped", self.due()["say"])
 
+    def test_a_piece_at_its_cap_waits_for_the_person_and_the_others_go_on(self):
+        self.answers(dear=[DONE], two=[DONE])
+        dear, two = self.add("dear"), self.add("two")
+        wq.update(self.work, dear, cost_usd=1.0)
+        self.q("nod")
+        self.ccx("q", "run", "--from", "claude", "--max-usd", "0.5")
+        for _ in range(2):                                  # neither a second run nor a new yes lifts it
+            it = self.item(dear)
+            self.assertEqual((it["status"], it["why"], "spending cap" in it["cap_hit"]["said"], self.asked("dear")),
+                             ("blocked", wq.STOPPED, True, []))
+            self.assertEqual((self.item(two)["status"], self.due()["next"], self.due()["ids"]), ("done", "no", [dear]))
+            self.assertNotEqual(self.ccx("q", "nod").returncode, 0)          # nothing open to say yes to
+            self.run_list()
+        self.ccx("q", "run", "--from", "claude", "--retry", dear, "--max-usd", "3")
+        self.assertEqual(self.item(dear)["status"], "done")
+
     def test_a_piece_it_does_not_cover_that_was_cut_off(self):
         self.answers(one=[DONE], late=[DONE])
         self.add("one")

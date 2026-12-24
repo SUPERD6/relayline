@@ -575,7 +575,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     # on_start writes them. That says nothing about its ccx being gone, so the heartbeat decides (the sweep's rule):
     # a recent one means it is there. Only a record nothing has touched for recover.STALE_SEC is closed as dead
     preparing = (not parent and not rec.get("ccx_pid") and not rec.get("pid")
-                 and not recover._gone(rec, run_dir, time.time()))
+                 and not recover.gone(rec, run_dir, time.time()))
     parent = parent or preparing
     maybe, maybe_pid, maybe_left = None, None, None
     if parent:

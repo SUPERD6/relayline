@@ -74,7 +74,6 @@ def test_capacity_fallback_respects_daily_budget(monkeypatch, tmp_path):
     cfg = load_config(Paths(tmp_path))
     failed = {"agent": "codex", "model": "gpt-6.1-sol", "rung": "codex:gpt-6.1-sol:medium"}
     target = {"agent": "claude", "model": "sonnet", "effort": "medium", "rung": "claude:sonnet:medium"}
-    monkeypatch.setattr(plan, "_fallback_plan", lambda *args, **kw: target)
     monkeypatch.setattr(plan, "_usable", lambda p, spec, *_: spec)
     monkeypatch.setattr(plan, "_provider_envs", lambda *args: {})
 
@@ -84,7 +83,7 @@ def test_capacity_fallback_respects_daily_budget(monkeypatch, tmp_path):
     monkeypatch.setattr(plan, "_within_budget", exhausted)
     req = Request(caller="user", to="codex", brief="read", cwd=tmp_path)
     assert capacity.next_plan(req, Paths(tmp_path), cfg, [failed], 0,
-                              [{**failed, "kind": "capacity"}], False) == ([], None, False)
+                              [{**failed, "kind": "capacity"}], lambda: (target, None, {})) == ([], None)
 
 
 class TestCapacityCommand(AdapterEnv):
@@ -129,9 +128,12 @@ class TestCapacityCommand(AdapterEnv):
     def test_switches_are_bounded(self):
         self.env["FAKE_CAPACITY_MODELS"] = "all"
         self.j("config", "set", "defaults.max_escalations", "3")
-        out, rec = self.run_capacity("--tier", "T1", code=2)
+        out, rec = self.run_capacity("--tier", "T1", "--no-fallback", code=2)
         assert [a["model"] for a in rec["attempts"]] == ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"]
         assert out["kind"] == "capacity" and out["capacity_recovery"][-1]["action"] == "stop"
+        out, rec = self.run_capacity("--tier", "T1")                       # then another vendor's agent has its turn
+        assert [a["agent"] for a in rec["attempts"]] == ["codex"] * 3 + ["claude"]
+        assert "reassigned codex→claude (its model at capacity)" in out["recap"]
 
     def test_disable_restores_legacy_retry(self):
         self.j("config", "set", "defaults.capacity_fallback", "false")

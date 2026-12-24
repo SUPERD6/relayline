@@ -485,7 +485,8 @@ class TestConcurrentDecision(RejectEnv):
                 raise PermissionError("repair busy")
             return read(path)
 
-        with mock.patch.object(ledger, "read_record", once):
+        with mock.patch.object(ledger, "read_record", once), \
+                mock.patch("ccx.nested.inside_job", return_value=None):       # it reads the records too, and before
             code = self.done(i, 1)
         self.assertEqual(missed, [fixed])
         self.assertEqual(self.rec(rejected), no)

@@ -12,6 +12,7 @@ from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words
+from .runroot import capped_piece
 from .stop import stop_check_state, stopped_hint
 from .testrules import edited_before, files_before
 from .workspace import worktree_repo
@@ -158,6 +159,7 @@ def evidence(record: dict) -> dict:
 
 def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small."""
+    from .leadview import who_changed
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
     tok, unread = ledger.sum_usage(atts), _unread(record)
@@ -191,6 +193,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     for key in ("requested_agent", "requested_model"):
         if key in record:
             out[key] = record[key]
+    if moved := who_changed(record, agent, model):
+        out["who_changed"] = moved
     if "planned_first_rung" in record:          # #379 (older records have none)
         out["planned_first_rung"] = record["planned_first_rung"]
         out["actual_first_rung"] = record.get("actual_first_rung") or actual_first_rung(atts)
@@ -202,6 +206,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["fix_round_not_started"] = record["fix_round_not_started"]
     if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
         out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
+    if record.get("offline") and record.get("kind") != "env":       # stopped by a limit meanwhile: its own hint stands
+        out["offline"] = f"{record['offline']}: go on once the network is back"
     if record.get("not_saved"):
         out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
@@ -232,6 +238,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["quota_fallback"] = record["quota_fallback"]
     if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
         out["takeover"] = record["takeover"]
+    from .takeover_run import went_through
+    if through := went_through(record):     # more than one move: everyone that had the job, in order
+        out["went_through"] = through
+    if record.get("review_void"):
+        out["review_void"] = record["review_void"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
     if record.get("quota_no_switch"):
@@ -240,11 +251,12 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):
         out["capacity_recovery"] = record["capacity_recovery"]
-    for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
+    # #1059: which step wanted what, and why not; who got none of it because this work is read-only
+    for key in ("model_allowlist", "model_allowlist_earlier", "not_read_only"):
         if record.get(key):
             out[key] = record[key]
-    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
-             if not (k and atts[k - 1].get("kind") == "policy" and atts[k - 1]["rung"] == a["rung"])]
+    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy or MCP retry stays on its rung
+             if not (k and atts[k - 1].get("kind") in ("policy", "mcp") and atts[k - 1]["rung"] == a["rung"])]
     if len(chain) > 1:
         out["escalated"] = " -> ".join(chain)
     blocked = sum(a.get("kind") == "policy" for a in atts)
@@ -402,6 +414,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         missed = unchecked(record["namecheck"])
         if missed:
             out["namecheck_not_checked"] = missed
+    if record.get("walk"):
+        from .walk import line as walked
+        if said := walked(record["walk"]):
+            out["walk"] = f"{said} (`ccx walk show {record['run_id']}`)"
     if record.get("edited_tests") and "edited_tests" not in out:
         out["edited_tests"] = record["edited_tests"]
     if before := edited_before(record):
@@ -423,21 +439,32 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["base"] = record["base_note"]
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
-    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
+    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held",    # #1215, #1217, #1216: what this resume found
+                "mcp_off", "mcp_retry"):                                               # the person's MCP servers this run went without, and
+        #                                                                                the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
+    from .takeover_run import hands, how_to_log_in, logins
+    if needs := logins(record):              # also when another agent went on and did the job
+        out["needs_login"] = needs
     if record.get("auth_problem"):
-        out["hint"] = f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
+        sure = [x["end"] for x in hands(record)[-1:]] == ["login"]
+        out["hint"] = "; ".join(needs + ([] if sure else [
+            f"{record['to']} may be logged out (what it printed has a word about logins; ccx was not sure and asked nobody "
+            f"else): if so, {how_to_log_in(record['to'])}"]))
     if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step
         m = record["max_usd"]
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
-                       "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
-                       f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`"
-                       + (f"; {out['hint']}" if out.get("hint") else ""))
+        queue = capped_piece(record)                                          # its queue goes on with it, not a run beside it
+        on = queue or f"ccx resume {record['run_id']}{env_ok} --brief-file FILE"
+        out["hint"] = ((f"{livecap.said(m)}: the {m['stopped_before']} did not run; `{on}` {livecap.GO_ON}" if m.get("day") else
+                        f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
+                        "run; check the work yourself, or go on with "
+                        f"`{on} {livecap.flag(m)} "
+                        f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`")
+                       + (f"; {out['hint']}" if out.get("hint") and not queue else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
                            # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
@@ -603,7 +630,9 @@ def _next(record: dict) -> str:
     """The recap's next command: the login after an auth failure (the hint says so; `ccx show` did not help), the fix
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
-        return f"run `{record.get('to')} login` (see hint)"
+        from .takeover_run import hands, how_to_log_in
+        sure = [x["end"] for x in hands(record)[-1:]] == ["login"]
+        return f"{'' if sure else 'if it is logged out: '}{how_to_log_in(record['to'])} (see hint)"
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":
@@ -615,11 +644,13 @@ def human_summary(record: dict, res: dict) -> list[str]:
     """Three plain lines after `ccx run`'s JSON when its stdout is a terminal (a person reading, not a lead or a
     script): what came of it, what it cost, what to run next."""
     from .coverage import reviewed_ok
-    from .leadview import receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
+    from .leadview import move_note, receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
     if words := waits_for_the_person(res):    # nothing failed: what to look at and the line to copy, and no more
         return words.splitlines()
     rid, status = record["run_id"], receipt_status(res)
     notes, outcome = receipt_notes(res), receipt_outcome(res)
+    if res.get("who_changed"):                # who it was, in full and first: not the short form as well
+        notes = [res["who_changed"], *(n for n in notes if n != move_note(res))]
     said = " ".join(str(res.get("summary") or "").split())
     said = said if len(said) <= 160 else said[:157] + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
