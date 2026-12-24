@@ -92,7 +92,8 @@ def test_who_did_it_instead_and_why(record, said):
 
 
 @pytest.mark.parametrize('damaged', [
-    {'attempts': 5}, {'attempts': ['x', None]}, *({k: v} for k in ('rung_why', 'capacity_recovery', 'quota_fallback', 'takeover', 'requested_model')
+    {'attempts': 5}, {'attempts': ['x', None]}, {'attempts': [{'agent': 'claude', 'kind': []}, {'agent': 'codex', 'model': 'gpt'}]},
+    {'hands_before': [{'agent': 'claude', 'end': {}}, {'agent': 'codex'}]}, *({k: v} for k in ('rung_why', 'capacity_recovery', 'quota_fallback', 'takeover', 'requested_model')
                                                   for v in (5, 'x', ['x', 5, None], {'changes': 5, 'to': 'codex'}, {'changes': [5]}))])
 def test_a_damaged_record_is_still_shown(damaged):
     leadview.who_changed({**tries('codex gpt'), **damaged}, 'codex', 'gpt')

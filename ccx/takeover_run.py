@@ -178,9 +178,11 @@ def hands(record: dict) -> list[dict]:
     """The agents that had this job in their hands, in order: {"agent", "end": the kind of its last attempt, "login" when its login was
     refused for sure}. A review's fix round has those of the run it fixes in `hands_before`."""
     before = record.get("hands_before")
-    out = [x for x in before if isinstance(x, dict) and x.get("agent")] if isinstance(before, list) else []
+    before = [x for x in before if isinstance(x, dict) and x.get("agent")] if isinstance(before, list) else []
+    out = [{**x, "end": x["end"] if isinstance(x.get("end"), str) else None} for x in before]
     for a in attempts_of(record):
-        now = {"agent": a.get("agent"), "end": "login" if a.get("login_refused") else a.get("kind"), "resets_at": a.get("retry_after")}
+        now = {"agent": a.get("agent"), "end": "login" if a.get("login_refused") else a.get("kind") if isinstance(a.get("kind"), str) else None,
+               "resets_at": a.get("retry_after")}
         if a.get("agent") and out and out[-1]["agent"] == a["agent"]:
             out[-1] = now
         elif a.get("agent"):
