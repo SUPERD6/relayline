@@ -192,9 +192,12 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
 
 def _in_by_hand(root: Path, ids: list[str]) -> None:
     """The rows `ccx q accept` made for a run (ccx/adopt.py) that this yes settles: written down on the run too, or its
-    own lists go on asking for it."""
+    own lists go on asking for it. That is all that is lost when the queue cannot be read now: the yes is written already."""
     from .accept import merged_by_hand
-    items = wq.load(root)["items"]
+    try:
+        items = wq.load(root)["items"]
+    except (OSError, wq.QueueUnreadable):
+        return
     for it in (items[i] for i in ids if i in items):
         if it.get("adopted") and it.get("verdict") is True and it.get("worktree") and not wq.awaiting_merge(it):
             merged_by_hand(paths(), root, it, said=True)
