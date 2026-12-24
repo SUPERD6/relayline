@@ -618,8 +618,9 @@ def _next(record: dict) -> str:
     """The recap's next command: the login after an auth failure (the hint says so; `ccx show` did not help), the fix
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
-        from .takeover_run import how_to_log_in
-        return f"{how_to_log_in(record['to'])} (see hint)"
+        from .takeover_run import hands, how_to_log_in
+        sure = [x["end"] for x in hands(record)[-1:]] == ["login"]
+        return f"{'' if sure else 'if it is logged out: '}{how_to_log_in(record['to'])} (see hint)"
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":

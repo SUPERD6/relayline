@@ -190,10 +190,11 @@ class Three(moves.Moves):
         self.assertIn("log in once with", out["hint"])
         for a in rec["attempts"]:
             self.assertTrue(a.pop("login_refused"))
-        from ccx.receipt import compact
+        from ccx.receipt import compact, recap
         out = compact(rec)
         self.assertNotIn("needs_login", out)
         self.assertIn("claude may be logged out", out["hint"])
+        self.assertIn("next: if it is logged out: log in once with `claude`", recap(rec, out))
         self.assertIn("log in once with `claude`", out["hint"])            # there is no `claude login`
         two = {**rec, "to": "codex", "attempts": [{"agent": "claude", "kind": "auth", "login_refused": True}, {"agent": "codex", "kind": "auth"}]}
         out = compact(two)
