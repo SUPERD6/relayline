@@ -2,6 +2,130 @@
 
 [English](install.md) · 中文 · 回到 [README](../README.zh.md)
 
+## 一步步装好 ccx
+
+给人看，也给替人装的 AI 看，是同一份。大约五分钟。每一步都写了敲什么、应该看到什么、没看到怎么办。这一节之后都是查阅用的细节。
+
+**如果你是替别人装的 AI：** 第 1 到第 4 步只会多一个程序和一个 ccx 自己的文件夹。第 5 步之前，把第 4 步列出的清单给本人看，等他说可以；
+第 7 步也会改项目之外的设置，做之前再问一次。登录让本人自己来，不要向他要密钥。第 2 步的 `ccx setup` 要是问你，答 `n`。不要用 `ccx setup --yes`：它替本人对每一步都答「是」，
+最后还会让每家 AI 真跑一件小活，要用掉他一点额度。
+
+**0. 要有什么。** Python 3.11 或更新、git，还有登录好的 Claude Code 或 Codex。ccx 的大部分功能要有两家不同公司的 AI 工具才用得上。
+ccx 用的就是这些工具自己的登录，不用另外注册，也不要密钥。
+
+```bash
+python --version
+```
+
+应该看到 3.11 或更高。提示找不到 `python`，试 `python3 --version`。
+版本太旧或没有装：从 [python.org](https://www.python.org/downloads/) 或系统的软件包管理器装一个新的。
+
+**1. 装程序。** 电脑上已经有用旧名字 `relayline` 装的？直接再装一份，跑的还会是旧的那份。所以这一步改成只跑
+[以前装的是 relayline？](#from-relayline)里的卸载和安装两条命令，再从第 2 步接着做，一直做到第 5 步别停：那里写的 `ccx sync --apply`
+就是第 5 步，第 4 步先给你看它要改什么。只有插件是旧名字的，这一步照常做。
+
+```bash
+pipx install relayo
+ccx --version
+```
+
+应该看到 `ccx` 和一个版本号。
+提示找不到 `pipx`：用 `uv tool install relayo` 也一样，或者用[虚拟环境](#安装)。
+提示找不到 `ccx`：运行 `pipx ensurepath`，再开一个新终端。
+第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install --force git+https://github.com/SUPERD6/relayo` 装（用 uv 的：`uv tool install --force git+https://github.com/SUPERD6/relayo`；用 pip 的：`python -m pip install --force-reinstall git+https://github.com/SUPERD6/relayo`，装在虚拟环境里的要用那个环境的 `python`）。
+它显示的版本号也是 0.8.2；敲 `ccx mcp -h` 能看到帮助，就是装对了。
+
+**2. 看这台电脑还差哪几步。** 在终端里，这条命令只问一个问题，答「是」就一口气替你做完第 3 到第 6 步。其中有一样你可能不想要：
+你在 Codex 里配好的 MCP 服务器也会加到 Claude Code 里，对所有项目生效（详见第 4 步）。想先看清每一处改动，就答 `n`，自己做第 3 到第 6 步。
+
+```bash
+ccx setup
+```
+
+答「是」之后，应该看到它改了什么和检查结果，接着看第 7 步就行。不在终端里（AI 来跑通常就是这样），它不问也不改：应该看到这台电脑要做的几步，最后一行是 `Nothing was changed.`
+看到 `NOT logged in`：本人打开那个工具登录，再跑一次。
+
+**3. 建 ccx 自己的文件夹。**
+
+```bash
+ccx init
+```
+
+只会新增文件，放在 `~/.ccx-hub`（想换地方：`ccx init --hub 文件夹`）：共享记忆、技能、每件活的记录。应该看到几行字，里面有 `"hub"` 和这个文件夹。
+看到 `this machine already uses another hub`：这台电脑已经有一个了，就用那个，接着往下做。
+
+**4. 先看它会改外面的哪些文件。**
+
+```bash
+ccx sync
+```
+
+应该看到一行行以 `[dry-run]` 开头的字，每行写着是哪个文件，最后有 `(dry run`：这时什么都没改。
+会改的有两样：
+
+- ccx 技能的链接，和你装了的 AI 工具的设置、说明文件里的一小段，让它们知道有 ccx；
+- **你在 Codex 里已经配好的 MCP 服务器。** ccx 会把它们记进自己文件夹里的一份清单，再加到 Claude Code 里，对你的所有项目都生效，这样两家用的是同一批。只抄启动命令和参数，所以写在参数里的密钥会跟着过去；`env` 里的值、超时和「只许用哪些工具」的限制都不会。
+  清单里对应的是 `import MCP servers from Codex` 和 `register registry servers missing from claude/codex` 这两行。不想动你的 MCP 服务器，就在这条命令和第 5 步的命令后面都加上
+  `--only skills,memory,hooks`。
+
+里面有你不想让它碰的文件，就停在这里：不做这一步，`ccx run` 照样能用。
+
+**5. 本人说可以之后，真的改。**
+
+```bash
+ccx sync --apply
+```
+
+应该看到同样的几行，没有了 `[dry-run]`；最后一行换成每加一个 MCP 服务器一行，没有要加的就没有。ccx 自己写的文件，改之前会在旁边留一份，名字里带 `.ccx-backup-` 和日期。
+MCP 服务器是用各家自己的命令加的（`claude mcp add-json`、`codex mcp add`），不留备份。
+
+**6. 检查一遍。**
+
+```bash
+ccx doctor
+```
+
+大多数行应该是 `ok` 或 `info`。`WARN` 可以先放着。`FAIL` 后面写着怎么办，最后还会按顺序列一遍。
+然后在你的 AI 工具里开一个新对话：已经开着的对话还不知道有 ccx。Codex 会问一次信不信任新加的钩子（`/hooks`）。
+
+**7. 可选，实验性：用 MCP 接上一个项目。** 接上以后，和你说话的 AI 就直接有了 ccx 的工具。在你的项目文件夹里：
+
+```bash
+ccx mcp add
+ccx mcp add --apply
+```
+
+第一行只列出会改什么，第二行才改，改完自己查一遍能不能用。每个装了的 AI 工具都应该显示 `works, 2 tools (ccx_note, ccx_show)`。
+这两个工具只能看活、留话。想让 AI 也能派活（派出去的活用的是干活那家的额度）：
+
+```bash
+ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply
+```
+
+应该看到 `works, 4 tools`。这只管一个项目，换一个项目要再做一次。看到 `but` 和一句原因：`ccx mcp status` 可以再查一遍，选项的意思见[说明](mcp-jobs.zh.md#接入)。
+
+**8. 派第一件活。** 在一个有 `README.md` 的 git 项目里，对你的 AI 说「让 Codex 总结一下 README」，或者自己敲：
+
+```bash
+ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
+```
+
+只有 Claude Code 的，把 `codex` 换成 `claude`。应该看到几行 JSON，里面有 `"ok": true` 和总结。它不改任何文件，会用掉一点干活那家的额度。
+
+**拆掉。**
+
+```bash
+ccx uninstall
+ccx uninstall --apply
+pipx uninstall relayo
+```
+
+第一行只列出会拆什么，第二行才从各个 AI 工具的设置里拿掉，所有项目的 MCP 接入也一起拿掉。看到 `WARN`，说有个服务器还留在某个文件里，先再跑一次，再敲第三行；还不行，就关掉那个工具，在那个文件里手工删掉这个名字的条目。
+（用 uv 装的，第三行换成 `uv tool uninstall relayo`；用 pip 装的，换成 `python -m pip uninstall relayo`；用虚拟环境装的，删掉那个文件夹。）
+看到 `note:`，说的是某个项目的文件夹现在找不到，它的条目还留着。那个文件夹还会回来的话，等它回来再敲一次第二行，然后才敲第三行。
+会留下的：`~/.ccx-hub` 里你自己的数据、`~/.ccx/config.toml` 这份设置、`.ccx-backup-` 的备份、当初由 ccx 新建而现在已经清空的文件，
+还有第 5 步加到另一家去的、你自己的 MCP 服务器（`claude mcp remove -s user 名字` 可以拿掉）。不想要就自己删。
+
 ## Windows 解压源码 ZIP 时中途报错
 
 如果解压工具报 `scripts/eval/` 深处某个文件找不到，完整路径可能超过了该工具的限制。保留原来可信的 ZIP 和
@@ -9,7 +133,7 @@
 不用改系统设置。
 
 在解压后能看到 `ccx.py` 的那一层打开 PowerShell。下面只读检查入口、程序包和
-[#1444](https://github.com/SUPERD6/relayline/issues/1444) 中没能解出的深层文件。
+[#1444](https://github.com/SUPERD6/relayo/issues/1444) 中没能解出的深层文件。
 
 ```powershell
 $files = @(
@@ -50,7 +174,7 @@ workflow `.github/workflows/walkthrough.yml` 在 ubuntu 和 macOS、Python 3.11 
 已知因产品问题失败的步骤会标成「Known issue」并带 issue 号，不会悄悄跳过。
 
 它**不证明**真实 `claude`/`codex` 的登录、额度或模型行为，也不证明从 GitHub 安装插件，也不管 Windows（tests job 覆盖 Windows）；
-人工走查仍是 [#555](https://github.com/SUPERD6/relayline/issues/555)。它是对上面 `scripts/walkthrough.py` 的补充，不是替代。
+人工走查仍是 [#555](https://github.com/SUPERD6/relayo/issues/555)。它是对上面 `scripts/walkthrough.py` 的补充，不是替代。
 
 ## 安装
 
@@ -59,12 +183,12 @@ workflow `.github/workflows/walkthrough.yml` 在 ubuntu 和 macOS、Python 3.11 
 **不克隆仓库**（技能和配置都打在包里）：
 
 ```bash
-pipx install relayline
+pipx install relayo
 ccx setup        # 向导：只问一个问题（推荐设置）；--advanced 逐步询问
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
 ```
 
-想用还没发布的最新代码，可以运行：`pipx install git+https://github.com/SUPERD6/relayline`。
+想用还没发布的最新代码，可以运行：`pipx install git+https://github.com/SUPERD6/relayo`。
 
 最后一行是第一次派活（和 README、`ccx setup` 给的是同一条）。请在带 `README.md` 的项目文件夹里运行（用 README 里带 `--check` 的版本时还要是 git 仓库）；空文件夹里它没有可读的文件。不用向导、一步步来：`ccx init --hub <你的个人hub路径>`、
 `ccx sync`、`ccx sync --apply`、`ccx doctor`。hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
@@ -74,32 +198,60 @@ ccx run --to codex --mode read "Summarise README.md in three lines for a new use
 没有 pipx？给它单独建一个虚拟环境一样能装：
 
 ```bash
-python3 -m venv ~/.relayline
-~/.relayline/bin/python -m pip install relayline
+python3 -m venv ~/.relayo
+~/.relayo/bin/python -m pip install relayo
 ```
 
 ```powershell
-python -m venv "$env:USERPROFILE\.relayline"; & "$env:USERPROFILE\.relayline\Scripts\python.exe" -m pip install relayline
+python -m venv "$env:USERPROFILE\.relayo"; & "$env:USERPROFILE\.relayo\Scripts\python.exe" -m pip install relayo
 ```
 
 然后从这个环境的 `bin`（Windows 上是 `Scripts`）文件夹运行 `ccx`，或者只把 `ccx` 一个文件链接到 PATH 里的某个文件夹
 （把整个文件夹加进 PATH，会让它的 `python`、`pip` 排到前面）。
 
-**从插件市场装**（仓库本身就是一个插件市场，名字 `relayline`）：
+**从插件市场装**（仓库本身就是一个插件市场，名字 `relayo`）：
 
 ```bash
-claude plugin install relayline --marketplace SUPERD6/relayline#v0.8.2     # Claude Code 2.1.275+，一步装好
-# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayline#v0.8.2
-# 再：claude plugin install relayline@relayline
-codex plugin marketplace add SUPERD6/relayline@v0.8.2   # Codex 0.164
-codex plugin add relayline@relayline
+claude plugin install relayo --marketplace SUPERD6/relayo#v0.8.2     # Claude Code 2.1.275+，一步装好
+# 旧版 Claude Code：claude plugin marketplace add SUPERD6/relayo#v0.8.2
+# 再：claude plugin install relayo@relayo
+codex plugin marketplace add SUPERD6/relayo@v0.8.2   # Codex 0.164
+codex plugin add relayo@relayo
 ```
 
 `#v0.8.2` / `@v0.8.2` 把市场固定在那个发布的 git tag 上，插件就停在你装的那份代码，不再跟着默认分支走
-（[#686](https://github.com/SUPERD6/relayline/issues/686)）；换成你要的版本的 tag。去掉它就跟默认分支（包括未发布的提交）。
+（[#686](https://github.com/SUPERD6/relayo/issues/686)）；换成你要的版本的 tag。去掉它就跟默认分支（包括未发布的提交）。
 `ccx setup --advanced` 会自动填上已安装 ccx 的 tag。
 
-**2026-11-28 实测（T2-3，[#543](https://github.com/SUPERD6/relayline/issues/543)）**：两条都从 GitHub 真装过，
+<a id="from-relayline"></a>
+**以前装的是 relayline？** 项目改名前叫 `relayline`（[#1384](https://github.com/SUPERD6/relayo/issues/1384)）。`ccx`
+命令、你的 hub、设置和所有记录都不变，也不用马上处理。`ccx doctor` 会认出你装的是哪种，并列出下面的命令。
+要换的时候先换 ccx 本体，再换插件：0.8.2 及更早的 ccx 不认得新名字的插件，会在插件自带的 hook 之外再加一份自己的。
+
+- **用 pipx 装的 ccx，按这个先后：** `pipx uninstall relayline`、`pipx install --force relayo`、`ccx sync --apply`，再到 Codex
+  里重新信任一次 hook（`/hooks`）。后两步不能省：ccx 写的 hook 和技能链接指向旧包的文件夹，pipx 会把它删掉。`--force`
+  是给已经先装了 `relayo` 的人的：`ccx` 命令会跟着 `relayline` 一起没，普通安装找不回来。你自己从 `ccx doctor --codex-rule`
+  或 `mcp_handoff.py config`（[MCP 派活](mcp-jobs.zh.md)）贴到别处的内容也写着那个文件夹，要重新打印一次；
+  接过 MCP 的项目里再跑一次 `ccx mcp add --apply`。用 uv 装的，把 `pipx` 换成 `uv tool`，别的一样。
+- **用 pip 装的 ccx**（`~/.relayline` 这样的虚拟环境也算），用那个环境里的 Python：`python -m pip uninstall relayline`，
+  再 `python -m pip install relayo`。环境的文件夹不动、叫什么名字都行，所以 hook 照常能用。两个包里是同一批文件，装了
+  `relayo` 再卸 `relayline`，`ccx` 会跟着没了；已经这样了就 `python -m pip uninstall relayline relayo`，再
+  `python -m pip install relayo`。
+- **从克隆装的 ccx**，`git pull` 以后照常能用，当时用哪个名字装的都行；克隆的文件夹别挪，hook 和技能链接指向它。想让
+  pipx 里也显示新名字，按这个先后：`pipx uninstall relayline`、再跑一次安装脚本、`ccx sync --apply`，
+  再到 Codex 里重新信任一次 hook；接过 MCP 的项目里再跑一次 `ccx mcp add --apply`。
+- **Claude Code 里的插件** 照常能用。没固定 tag 的还能照常更新（插件市场里留着旧名字那一条），更新后技能名变成
+  `relayo:...`；固定了 tag 的停在那个 tag。要换过来：`claude plugin marketplace remove relayline`（会卸掉插件，并删掉它存的
+  选项和数据），再跑上面的安装命令。
+- **Codex 里的插件** 照常能用，但没固定 tag 的不能再更新：插件市场的名字变了，Codex 会拒绝。要换过来：
+  `codex plugin remove relayline@relayline`、`codex plugin marketplace remove relayline`，再跑上面两条。
+
+真跑过的：Claude Code 2.1.358、codex-cli 0.180.0，没登录，Linux，隔离家目录，用本地 git 仓库代替 GitHub，
+pip 26.3，pipx 1.22.0，uv 0.11.32，2026-12-24。没跑过：Windows、macOS、登录后的会话。
+
+下面是改名前的实测记录，所以命令里写的是 `relayline`。
+
+**2026-11-28 实测（T2-3，[#543](https://github.com/SUPERD6/relayo/issues/543)）**：两条都从 GitHub 真装过，
 在隔离的家目录里（临时 `HOME`/`USERPROFILE`、`CLAUDE_CONFIG_DIR`、`CODEX_HOME`；没登录、没用任何凭据、没碰你自己的配置），
 Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
 
@@ -110,7 +262,7 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
 | `codex plugin add relayline@relayline` | 能用：`installed, enabled`，版本 0.8.0，五个技能已在 Codex 的插件缓存里。 |
 | 之后在 Codex / Claude Code 会话里真正*用*这些技能 | 需要登录，未运行。 |
 
-- **固定 tag，2026-11-30 实测（[#686](https://github.com/SUPERD6/relayline/issues/686)）**，从 GitHub 在隔离家目录里真装，
+- **固定 tag，2026-11-30 实测（[#686](https://github.com/SUPERD6/relayo/issues/686)）**，从 GitHub 在隔离家目录里真装，
   Claude Code 2.1.316、codex-cli 0.172.0（Codex 的参数也对照了 `--help`；Claude Code 的写法见其文档 "Plugin commands reference"）：
   - `claude plugin install relayline --marketplace "SUPERD6/relayline#v0.8.2" --json` 能用：`known_marketplaces.json`
     记下 `"ref": "v0.8.2"`，`installed_plugins.json` 的 `gitCommitSha` 是该 tag 指向的提交。`marketplace add`
@@ -152,7 +304,7 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
     - 插件已启用时 `ccx setup --advanced` 什么都不改，但市场固定在别的 tag 上时会打印这些命令，跟默认分支时打印一条可选的
       “要不要固定”说明；`ccx doctor` 的 `plugin version` 警告对已固定的插件给同样的 remove + add 命令（没固定的仍建议
       `plugin update`）。ccx 不会替你移除任何东西。
-- **`ccx setup` 能替你装插件吗？** 能，作为 `ccx setup --advanced` 里的一个可选步骤（[#592](https://github.com/SUPERD6/relayline/issues/592)）：
+- **`ccx setup` 能替你装插件吗？** 能，作为 `ccx setup --advanced` 里的一个可选步骤（[#592](https://github.com/SUPERD6/relayo/issues/592)）：
   `claude` / `codex` 在 PATH 上且插件还没启用时，先把上面的命令列出来，回答 yes 才运行（默认 no；会从 GitHub 下载，不需要登录）。
   只问一个问题的默认路径和 `--yes` 都不会做这一步；不在终端里时 `ccx setup` 只列出命令。命令失败时 setup 打印
   让你手动运行的命令，然后继续 `ccx sync` 接线，接线不依赖插件市场。参数已对照 `claude plugin install --help`
@@ -169,28 +321,28 @@ Claude Code 2.1.316，codex-cli 0.164.0，Windows 11：
   `ccx run` 是主路径，所以放宽一些：只有 `.cmd` 垫片时照常运行，只有某个参数（比如 `-C` 的项目路径）含 `&`、`|`、`%`、`^`、`<`、`>` 或换行时才拒绝（垫片自己的路径也算），同样点名变量。命令行超过 7500 字符也拒绝（cmd.exe 约 8100 字符就停；这条路径上 ccx 会更早把较长的 `--settings` 写成文件），参数含 `!` 只在注册表里打开了 cmd 延迟展开时才拒绝。出路一样：把 `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` 设成原生可执行文件（`.exe`），不要设成 `.cmd` 垫片。被拒的运行按环境问题结束（`kind: env`），不会升到别的模型或别家 agent。
 - `CODEX_HOME` 在系统临时目录下时，Codex 会打印一条关于 PATH 别名的无害警告。
 
-- **Claude Code** 得到五个技能（名字是 `relayline:agent-delegate`、`relayline:task-routing`、`relayline:task-split`、
-  `relayline:task-checkpoint`、`relayline:project-manager`）和 ccx 的两个 hook：开局的共享记忆增量、每轮的留言板/共享
+- **Claude Code** 得到五个技能（名字是 `relayo:agent-delegate`、`relayo:task-routing`、`relayo:task-split`、
+  `relayo:task-checkpoint`、`relayo:project-manager`）和 ccx 的两个 hook：开局的共享记忆增量、每轮的留言板/共享
   文档提示。hook 运行插件里自带的 ccx（`bin/ccx`，经 `sh` 运行；Windows 上就是 Claude Code 跑 hook 用的 Git Bash），所以要有 Python 3.11+，但不用另装。
   没 `ccx init` 之前它们什么都不输出。
 - **Codex** 只得到五个技能。它的 hook 仍由 `ccx sync` 写（Codex 的插件 hook 要用户手动信任，这里不提供）。
 - **DeepSeek Harness（`dsh`）** 目前没有插件市场或技能安装方式（看的是它的 README，2026-10-25）；`dsh` 在 PATH 上时，主导说明照旧由
   `ccx sync` 写。只在已安装的桌面应用里找到的 `dsh` 默认不接入；sync 只提一次，说明是可选的（把它加到 PATH 后再跑 `ccx sync`）。
-- **ccx 本体仍要装**（`pipx install relayline`，再 `ccx init` 或 `ccx setup`），才能在
+- **ccx 本体仍要装**（`pipx install relayo`，再 `ccx init` 或 `ccx setup`），才能在
   终端或 Codex 里派活。插件已启用、但 ccx 没单独装时，`ccx doctor` 会提示。
-- **两份副本、两个版本：** 插件跟的是仓库默认分支（除非你按上面的命令固定到某个 tag；`ccx setup` 在该 tag 存在时固定到自己的版本），`pipx install relayline` 装的是 PyPI 发布版，两者版本可能不同。
+- **两份副本、两个版本：** 插件跟的是仓库默认分支（除非你按上面的命令固定到某个 tag；`ccx setup` 在该 tag 存在时固定到自己的版本），`pipx install relayo` 装的是 PyPI 发布版，两者版本可能不同。
   hook 和 Claude Code 的 Bash 工具跑插件那份，终端和 Codex 跑 pipx 那份，两份写的是同一个 hub。两者版本不同时 `ccx doctor`
   会给出 `plugin version` 警告，两个方向都查（在终端里跑，读插件那份的版本；在 Claude Code 的 Bash 工具里跑，那就是插件那份，
-  会对 PATH 上单独装的 ccx 执行 `ccx --version` 来比，找不到就如实说明）：请一起更新（`pipx upgrade relayline` 和 `claude plugin update relayline`；`claude plugin --help` 在 Claude Code 2.1.316 里列有 `update` 子命令）。
-  这个检查只比版本号，看不到默认分支上版本号没变的未发布提交；固定到 tag 的插件没有这个缺口（[#686](https://github.com/SUPERD6/relayline/issues/686)，是 [#661](https://github.com/SUPERD6/relayline/issues/661) 的剩余部分）。
+  会对 PATH 上单独装的 ccx 执行 `ccx --version` 来比，找不到就如实说明）：请一起更新（`pipx upgrade relayo` 和 `claude plugin update relayo`；`claude plugin --help` 在 Claude Code 2.1.316 里列有 `update` 子命令）。
+  这个检查只比版本号，看不到默认分支上版本号没变的未发布提交；固定到 tag 的插件没有这个缺口（[#686](https://github.com/SUPERD6/relayo/issues/686)，是 [#661](https://github.com/SUPERD6/relayo/issues/661) 的剩余部分）。
 - **不会接两遍：** 插件启用的工具里，`ccx sync` 把 Claude 的 hook 和这五个技能交给插件，并删掉它以前写的那份
   （`settings.json` 里 ccx 的 hook、各工具 `skills/` 里的链接）；Codex 的 hook 块不动。hook 仍有两份时 `ccx doctor` 会警告。
 
 **从克隆的仓库装**（要改代码，或者想让 `git pull` 直接升级接进 hub 的技能）：
 
 ```powershell
-git clone https://github.com/SUPERD6/relayline
-cd relayline
+git clone https://github.com/SUPERD6/relayo
+cd relayo
 .\install.ps1 -Hub <你的个人hub路径>     # Windows；macOS/Linux（实验性，只在 CI 里跑过）：./install.sh <hub路径>
 ```
 

@@ -291,15 +291,23 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
 
 def cmd_uninstall(a) -> int:
     from ..sync import uninstall
-    plan = uninstall(paths(), apply=a.apply)
-    for x in plan.actions:
+    from ..mcp_connect import remove
+    p = paths()
+    mcp = remove(p, None, apply=a.apply)                 # first: its commands need the tools' settings as they are
+    plan = uninstall(p, apply=a.apply)
+    for x in mcp.actions + [x for x in plan.actions if not (mcp.actions and x == "nothing to remove")]:
         print(x)
+    for w in mcp.warnings:
+        print("WARN", w)
+    for n in mcp.notes:
+        print("note:", n)
     if not a.apply:
         print("\n(dry run — re-run with --apply to remove; your hub data is kept)")
     else:
-        print("\nTo put it back: `ccx sync --apply` (hooks, memory, MCP), then `ccx skills install --replace --apply` "
+        print("\nTo put it back: `ccx sync --apply` (hooks, memory, MCP), `ccx mcp add --apply` in each project you had "
+              "connected, then `ccx skills install --replace --apply` "
               "(the ccx skills; your own copies restored above are backed up again), then `ccx doctor`.")
-    return 0
+    return 1 if a.apply and mcp.warnings else 0
 
 
 def cmd_doctor(a) -> int:

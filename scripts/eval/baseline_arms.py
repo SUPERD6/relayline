@@ -28,7 +28,7 @@ ROUTE_SETTINGS = "[lead]\nroute_map = true\n"         # the one setting ccxroute
 SETTINGS_PLACEHOLDER = "<lead-settings-file>"
 SESSION_PLACEHOLDER = "<session-id>"
 # a fresh home that ccx's install did not touch must hold nothing of these names
-CCX_TRACE = re.compile(r"ccx|relayline", re.I)
+CCX_TRACE = re.compile(r"ccx|relayline|relayo", re.I)
 
 
 def in_baseline(a) -> bool:

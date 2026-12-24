@@ -220,25 +220,25 @@ why = "the measured tokens of one discuss turn per tool; a tool not measured get
 file = "ccx/doctor.py"
 code = ''''claude' in pins'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/doctor.py"
 code = ''''claude' in plugged'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/doctor.py"
 code = ''''claude' not in pinned'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/doctor.py"
 code = '''(('claude', claude_home() / 'skills'), ('codex', codex_home() / 'skills'))'''
 kind = "own"
-why = "the relayline plugin and the skill links exist for Claude Code and Codex only"
+why = "the relayo plugin and the skill links exist for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/leadmodel.py"
@@ -391,14 +391,14 @@ why = "where each tool's npm package keeps its entry file"
 file = "ccx/setup.py"
 code = ''''codex' in agents'''
 kind = "own"
-why = "the relayline plugin is published for Claude Code and Codex only"
+why = "the relayo plugin is published for Claude Code and Codex only"
 
 [[allow]]
 file = "ccx/plugintag.py"
 code = '''dict keys 'claude', 'codex''''
 kind = "own"
-why = "the relayline plugin is published for Claude Code and Codex only"
-count = 3
+why = "the relayo plugin is published for Claude Code and Codex only"
+count = 4
 
 [[allow]]
 file = "ccx/sync.py"
@@ -417,6 +417,24 @@ file = "ccx/sync.py"
 code = ''''codex' in targets'''
 kind = "own"
 why = "plugin, skill and MCP wiring is written for Claude Code and Codex only (`claude mcp add`, Codex's config.toml); other tools are skipped"
+
+[[allow]]
+file = "ccx/sync.py"
+code = '''dict keys 'claude', 'codex''''
+kind = "own"
+why = "the relayo plugin is published for Claude Code and Codex only"
+
+[[allow]]
+file = "ccx/sync.py"
+code = '''tool == 'claude''''
+kind = "own"
+why = "only Claude Code records the installed plugin's version (installed_plugins.json)"
+
+[[allow]]
+file = "ccx/sync.py"
+code = '''tool == 'codex''''
+kind = "own"
+why = "only Codex can have the plugin enabled with its marketplace record gone; Claude Code uninstalls it with the marketplace"
 
 [[allow]]
 file = "ccx/sync.py"

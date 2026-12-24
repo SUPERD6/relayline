@@ -48,7 +48,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--workbench` opens the [workbench](workbench.md) instead, where a reply, an accept or a return is previewed, then written on a second click (experimental) | Shipped (`--workbench`: experimental) |
 | `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
 | `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--skip-session`, `--no-model`, `--max-chars`), `--unfinished` (read-only: lists every piece of work that stopped mid-task in this folder in the last 72 h), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
-| `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
+| `demo` | a short run in the terminal (two pretend AIs, one runs out of quota half way; `--page-only` leaves it out), then `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
 
 ### Memory and context
 
@@ -89,7 +89,8 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `intake` | not recommended (give the lead session the issue link instead): tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
 | `sync` | link skills, memory, hooks and MCP into both tools; dry run unless `--apply`; `--only skills,memory,hooks,mcp` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
-| `uninstall` | remove ccx hooks, blocks and links; dry run unless `--apply` | Shipped |
+| `mcp add`, `mcp status`, `mcp remove` | connect the project of this folder to the Claude Code, Codex and Antigravity installed here over MCP, through each tool's own command, and look whether it works; dry run unless `--apply`; `--jobs look` (default), `read` or `write`, `--check NAME=COMMAND`, `--max-usd` ([guide](mcp-jobs.md#connect-it)) | Experimental |
+| `uninstall` | remove ccx hooks, blocks, links and MCP connections; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
 | `models` | which model each tool runs; `use MODEL --for OLD` (`--agent`), `back` (`--agent`), `--check` (ask the tools for new ones), `--json`: [details](features.md#tiers-configtierstoml-override-in-hubccxtierstoml) | Experimental (engineering checks only) |

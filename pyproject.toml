@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]      # 77: license as an SPDX string + license-fil
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "relayline"
+name = "relayo"
 version = "0.8.2"
 description = "Claude Code, Codex and DeepSeek as each other's lead or sub-agent (Gemini CLI: sub-agent adapter, not run for real): routing, shared skills/MCP/incremental memory, resumable runs, token accounting"
 readme = "README.md"
@@ -26,10 +26,10 @@ classifiers = [
 dependencies = []            # stdlib only
 
 [project.urls]
-Homepage = "https://superd6.github.io/relayline/"
-Repository = "https://github.com/SUPERD6/relayline"
-Issues = "https://github.com/SUPERD6/relayline/issues"
-Changelog = "https://github.com/SUPERD6/relayline/blob/main/CHANGELOG.md"
+Homepage = "https://superd6.github.io/relayo/"
+Repository = "https://github.com/SUPERD6/relayo"
+Issues = "https://github.com/SUPERD6/relayo/issues"
+Changelog = "https://github.com/SUPERD6/relayo/blob/main/CHANGELOG.md"
 
 [project.scripts]
 ccx = "ccx.cli:main"
@@ -52,5 +52,5 @@ package-dir = { "ccx" = "ccx", "ccx.commands" = "ccx/commands", "ccx.agents" = "
 "ccx._hubseed" = ["**/*.md", "**/*.json"]
 "ccx._hubseed.mcp" = ["*.json"]
 
-# Install:   pipx install relayline   (or from a clone: pipx install .)
+# Install:   pipx install relayo   (or from a clone: pipx install .)
 # Develop:   python -m pip install -e <path-to-clone>   — a clone keeps using config/ and skills/ in place

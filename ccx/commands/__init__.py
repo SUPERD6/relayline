@@ -26,6 +26,7 @@ BY_MODULE = {
     "relay": ("relay",),
     "models": ("models",),
     "held": ("held",),
+    "mcp": ("mcp",),
 }
 NAMES = tuple(BY_MODULE)
 COMMANDS = {cmd: mod for mod, cmds in BY_MODULE.items() for cmd in cmds}

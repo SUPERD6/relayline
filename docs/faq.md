@@ -2,7 +2,7 @@
 
 English · [中文](faq.zh.md) · back to the [README](../README.md)
 
-**Not the similarly named projects:** relayline was called `claude-codex-bridge`, but it is not
+**Not the similarly named projects:** relayo was called `claude-codex-bridge`, then `relayline`; it is not
 [CCB](https://github.com/SeemSeam/claude_codex_bridge) (`SeemSeam/claude_codex_bridge`, a visible terminal workspace
 for watching and steering many agents) and not OpenAI's official [codex-plugin-cc](https://github.com/openai/codex-plugin-cc)
 (sends work from Claude Code to Codex only). See [Similar projects](#similar-projects).

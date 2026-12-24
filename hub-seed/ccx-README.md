@@ -1,6 +1,6 @@
 # ccx 状态目录
 
-relayline（原名 claude-codex-bridge，命令 ccx）的运行状态，两边共用：
+relayo（原名 claude-codex-bridge，后来叫 relayline，命令 ccx）的运行状态，两边共用：
 
 - `runs/<run_id>/`：每次子任务的简报、完整事件日志、结果（主导只读压缩结果）
 - `ledger.jsonl`：每次子任务的 token / 时间 / 成本账本（`ccx stats` 读它）

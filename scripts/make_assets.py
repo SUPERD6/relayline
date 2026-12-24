@@ -29,11 +29,11 @@ def banner(c: dict) -> str:
         f'<text x="{x + w / 2}" y="{y + 27}" font-size="19" font-weight="600" fill="{c["on"]}" '
         f'text-anchor="middle">{label}</text>')
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="t d">
-  <title id="t">relayline (ccx): coding agents take turns as each other's lead and sub-agent</title>
+  <title id="t">relayo (ccx): coding agents take turns as each other's lead and sub-agent</title>
   <desc id="d">Claude Code, Codex and DeepSeek each can lead or work. ccx picks a cheap model likely to finish, reruns the check, has another vendor review the diff, and records the cost. Example from a real run: Codex gpt-6-luna low, one attempt, $0.0023.</desc>
   <rect width="1200" height="340" rx="16" fill="{c['bg']}"/>
   <g font-family="{SANS}">
-    <text x="64" y="118" font-size="76" font-weight="700" fill="{c['ink']}">relayline</text>
+    <text x="64" y="118" font-size="76" font-weight="700" fill="{c['ink']}">relayo</text>
     <text x="68" y="160" font-size="22" fill="{c['muted']}" font-family="{MONO}">command: ccx</text>
     <text x="64" y="214" font-size="28" font-weight="600" fill="{c['ink']}">Coding agents as each other's</text>
     <text x="64" y="250" font-size="28" font-weight="600" fill="{c['ink']}">lead and sub-agent</text>
@@ -163,7 +163,7 @@ def social_preview(path: Path) -> bool:
             x += d.textlength(text, font=f)
     img = Image.new("RGB", (1280, 640), c["bg"])
     d = ImageDraw.Draw(img)
-    d.text((80, 90), "relayline", font=sans_b(120), fill=c["ink"])
+    d.text((80, 90), "relayo", font=sans_b(120), fill=c["ink"])
     d.text((86, 246), "command: ccx", font=mono(34), fill=c["muted"])
     d.text((84, 330), "Coding agents as each other's", font=sans_b(52), fill=c["ink"])
     d.text((84, 396), "lead and sub-agent", font=sans_b(52), fill=c["ink"])

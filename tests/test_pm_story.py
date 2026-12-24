@@ -144,7 +144,7 @@ class TestUiWording(unittest.TestCase):
         self.assertIn('m.kind !== "measured"', saving)
         self.assertLess(saving.index("month_unmeasured"), saving.index("usd(Math.abs(m.saving))"))
         for lang in ("en", "zh"):
-            self.assertTrue(self.strings[lang]["measured_url"].endswith("relayline/blob/main/docs/measured.md"))
+            self.assertTrue(self.strings[lang]["measured_url"].endswith("relayo/blob/main/docs/measured.md"))
         self.assertIn('t("measured_url")', self.js)
 
     def test_spend_comes_first_and_the_estimate_is_not_bold(self):
@@ -173,7 +173,7 @@ class TestDocsAgree(unittest.TestCase):
         market = json.loads(self.read(".claude-plugin/marketplace.json"))["plugins"][0]["description"]
         codex = json.loads(self.read(".codex-plugin/plugin.json"))["description"]
         for text in (market, codex):
-            self.assertIn(f"The {word} relayline skills", text)
+            self.assertIn(f"The {word} relayo skills", text)
 
     def test_readme_leads_with_the_job_and_the_honest_comparison(self):
         for name, hold in (("README.md", ("Hold-out set (hc1", "default usage", "$0.063", "2026-10-29-hc1-holdout.md")),
@@ -191,7 +191,7 @@ class TestDocsAgree(unittest.TestCase):
                 self.assertIn(must, s, (name, must))
             self.assertNotIn("Four pillars", s)
             self.assertNotIn("四根柱子", s)
-            quick = s.split("```bash", 2)[2]
+            quick = s.split("\n## Quick start" if name == "README.md" else "\n## 快速开始", 1)[1].split("```bash", 1)[1]
             self.assertIn("--check", quick.split("```", 1)[0], name)
 
     def test_best_case_numbers_live_in_measured(self):

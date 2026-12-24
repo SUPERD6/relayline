@@ -17,7 +17,7 @@ from .runners import git_exe, which
 MARK = "ccx-practice.txt"
 LOCK = "setup.lock"
 ROOM = "practice"
-PLAYED = ("claude", "codex")                               # the AIs practice_ai.py pretends to be
+PLAYED = ("claude", "codex")                               # the AIs practice_ai.py pretends to be: who gives the job, who starts it
 # what could lead to a real AI, its login, this machine's own ccx or a repository of the person's
 OWN = re.compile(r"(CCX|CLAUDE|CODEX|ANTHROPIC|OPENAI|GEMINI|GOOGLE|DSH|ANTIGRAVITY|GIT|XDG)_|CLAUDECODE$|.*_(API_KEY|TOKEN|BASE_URL)$",
                  re.I)

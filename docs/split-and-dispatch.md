@@ -1,8 +1,8 @@
 # Split it up and get it done
 
-English · [中文](split-and-dispatch.zh.md) · [#1200](https://github.com/SUPERD6/relayline/issues/1200)
+English · [中文](split-and-dispatch.zh.md) · [#1200](https://github.com/SUPERD6/relayo/issues/1200)
 
-Once relayline is installed you can ask for split work in one sentence, without naming ccx or any command. The
+Once relayo is installed you can ask for split work in one sentence, without naming ccx or any command. The
 assistant in Claude Code or Codex uses the bundled `project-manager` skill: it splits the job into pieces, picks who
 does each piece, works out which pieces can run side by side, shows you a split table, then
 dispatches the pieces, collects them, checks them and reports.

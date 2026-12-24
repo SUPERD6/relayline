@@ -14,6 +14,7 @@ left to you, see the [threat model](docs/threat-model.md).
 |---|---|---|
 | Session-start hook (`ccx sync --apply`) | Claude Code and Codex run `ccx mem delta` at session start. It prints new shared-memory lines, an unread handoff and unfinished tasks into the session | Local command only, no network. Installed only after the dry run and your `--apply`; Codex also asks you to trust it once in `/hooks`. `ccx uninstall --apply` removes it |
 | Config files | ccx adds a marked block to Codex's `config.toml` and one hook entry to Claude's `settings.json` | Nothing outside its own block/entry is edited; each changed file is backed up first |
+| MCP connection (`ccx mcp add --apply`, experimental) | Adds one entry for the project to Claude Code, Codex and Antigravity through each tool's own `mcp add` command. By default an AI can only look at jobs and leave notes with it; `--jobs read` or `write` lets it start jobs | Shown first, done only with `--apply`. An entry ccx did not make is left alone. `ccx mcp remove --apply` or `ccx uninstall --apply` removes it |
 | Sub-agents, write mode (default) | Codex runs with `sandbox_mode="workspace-write"`; Claude with `acceptEdits` and an allow-list of tools (`config/tiers.toml`) | Codex: edits stay inside the workspace sandbox. Claude: the allow-list is not a sandbox, and its `git`, `python`, `npm` and `node` commands can write outside the folder (see the [threat model](docs/threat-model.md)); use `--worktree` or a Codex sub-agent on a repo you do not trust (Claude's `--mode read` is not a write barrier). Before a write run ccx snapshots the tree: `ccx undo <run_id> --apply` puts it back (new files are moved aside, not deleted); the snapshot covers only the task folder, not anything Claude wrote outside it. `--worktree` isolates Codex's edits (and Claude's Edit/Write) on a branch; Claude's shell commands can still reach other folders, so read the diff |
 | Sub-agents, read mode (`--mode read`) | Codex `read-only` sandbox; Claude with a read-only tool list (an allow-list with at most partial deny rules (#672)) | For review and analysis. Codex's is a sandbox; Claude's is not a write barrier (measured 2026-11-30 on Claude Code 2.1.316: `git diff --output=<file>` spellings wrote a file, #650), so for code you do not trust use `--worktree` or a Codex sub-agent |
 | Nesting | A sub-agent cannot delegate again (`max_depth = 1`) | Stops runaway chains and their cost |
@@ -36,7 +37,7 @@ left to you, see the [threat model](docs/threat-model.md).
   address into a provider run); `security.env_scrub = false` restores the old inheritance. The new lead that
   `ccx relay continue --launch` starts gets the same cleanup as a native sub-agent of its CLI, and a custom provider
   with no `env` table the same as any provider run, as far as environment variables go: it is not started with
-  `--bare` on the Claude CLI, so a login Claude keeps on disk is not covered by this ([#954](https://github.com/SUPERD6/relayline/issues/954)).
+  `--bare` on the Claude CLI, so a login Claude keeps on disk is not covered by this ([#954](https://github.com/SUPERD6/relayo/issues/954)).
 - It sends nothing anywhere itself. The agent CLIs talk to their own services as they always do.
 - It keeps your personal data (memory, ledger, learned parameters) in your hub folder, never in this repository.
 

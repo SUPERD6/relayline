@@ -13,7 +13,11 @@ if __name__ == "__main__":                                 # run as a file: the 
     sys.path[:] = [str(HERE.parent), *(p for p in sys.path if os.path.realpath(p) != str(HERE))]
 from ccx.agents.codex_log import TURN_DONE, TURN_FAILED  # noqa: E402
 
-WORDS = ("partial", "blocked", "failed", "no-quota", "slow", "issues", "issues-stay")
+WORDS = ("partial", "blocked", "failed", "no-quota", "half", "slow", "issues", "issues-stay")
+# `practice: half`: codex writes the first file and has no quota left, whoever goes on writes the second (demo_story.py)
+HALVES = (("slug.py", 'import re\n\n\ndef slugify(s):\n    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")\n'),
+          ("test_slug.py", 'import unittest\n\nfrom slug import slugify\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n'
+                           '        self.assertEqual(slugify("Hello, World!"), "hello-world")\n'))
 CORRECTED = "pretend: corrected"           # what the reviewer looks for in the change
 
 
@@ -41,13 +45,18 @@ def main() -> int:
         for left in range(int(asked["slow"] or 20), 0, -1):
             command(codex, session, f"pretend work, {left} s left")
             time.sleep(1)
-    if codex and not review and "no-quota" in asked:
+    half = HALVES[0 if codex else 1] if write and "half" in asked else None
+    if half:
+        Path(half[0]).write_text(half[1], encoding="utf-8", newline="")
+    if codex and not review and ("no-quota" in asked or half):
         return refuse(codex, session, "usage limit reached, try again at 18:00")
     if not review and "failed" in asked:
         return refuse(codex, session, "pretend: it ended with an error")
     status = "done" if review else next((s for s in ("partial", "blocked") if s in asked), "done")
     files, questions = [], ["pretend: what is missing?"] if status == "blocked" else []
-    if write and status != "blocked":
+    if half:
+        files = [half[0]]
+    elif write and status != "blocked":
         name = f"practice-{session[:8]}.txt"
         fixing = Path(name).exists()
         Path(name).write_text(f"{'codex' if codex else 'claude'} (practice)\n{CORRECTED if fixing else 'first try'}\n", encoding="utf-8")

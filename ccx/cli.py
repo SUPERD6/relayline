@@ -25,7 +25,7 @@ GROUPS = (
     ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
     ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
-    ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
+    ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "mcp", "config", "uninstall", "repair", "agents",
                   "models", "ability", "roles", "relay", "notify", "ask", "now", "held")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),

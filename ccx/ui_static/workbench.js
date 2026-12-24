@@ -197,7 +197,7 @@
   }
   function shell() {
     root.lang = lang; root.dataset.theme = dark ? "dark" : "light";
-    document.title = "relayline · " + t("协作工作台","Workbench");
+    document.title = "relayo · " + t("协作工作台","Workbench");
     $("name").textContent = t("协作工作台","Workbench");
     $("skip").textContent = t("跳到任务","Skip to tasks");
     $("myWork").textContent = t("我的工作","My work");

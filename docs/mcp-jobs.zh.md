@@ -15,14 +15,40 @@
 
 ## 接入
 
-在可信的源码目录里运行，`../private-state` 要放在项目外面：
+先[装好 ccx](install.zh.md)（要比 0.8.2 新的版本），然后在你的项目文件夹里：
+
+```sh
+ccx mcp add            # 只列出会改什么
+ccx mcp add --apply    # 真的改，改完把每一份接入都启动一次，看能不能用
+```
+
+它找到这台电脑上的 Claude Code、Codex 和 Antigravity，用各家自己的 `mcp add` 命令把这个项目接上，再逐家告诉你 `works, 2 tools (ccx_note, ccx_show)`，或者哪里不对。
+全程不调模型。接好以后在这个文件夹里开一个新对话，就能看到工具。
+
+| 命令 | 做什么 |
+|---|---|
+| `ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply` | 让 AI 也能派活。不写 `--jobs`，它只能看活、留话。想改已有的接入，换个选项再跑一次；没写到的选项保持原样 |
+| `ccx mcp add --only codex --apply` | 只接这一家（`claude`、`codex`、`antigravity`） |
+| `ccx mcp status` | 再查一遍这个项目的接入能不能用 |
+| `ccx mcp remove --apply` | 拆掉。`ccx uninstall --apply` 会把所有项目的都拆掉 |
+
+- **一次只管一个项目。** 换一个项目要再做一次。Claude Code 只在这个文件夹里显示这些工具。Codex 和 Antigravity 所有文件夹共用一份清单，
+  所以在哪儿开对话都看得见，名字里带着项目名；不过它们仍然只能管这一个项目。
+- **你自己在那个工具的设置文件里写过的同名条目**它不动，`add` 会告诉你。
+- **等待。** Claude Code 一次最多等 10 分钟，另外两家 50 秒，因为它们的 `mcp add` 设不了更长的超时。想在那两家也等得久，用下面的 `config`。
+
+### 手工接
+
+给别的 MCP 客户端，或者[你自己的程序](#接入你自己的程序)用。在可信的源码目录里运行，`../private-state` 要放在项目外面：
 
 ```sh
 python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../private-state --room work --members claude codex
 python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work --actor claude --jobs write --check "tests=python -m pytest -q"
 ```
 
-`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者[你自己的程序](#接入你自己的程序)。
+`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者你自己程序的名字。
+
+### 选项
 
 | 选项 | 意思 |
 |---|---|
@@ -121,6 +147,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 | `practice: issues` | 审查找出一个问题，改掉以后第二次审查通过 |
 | `practice: issues-stay` | 审查一直说有问题：`review found problems` |
 | `practice: no-quota` | `codex` 没额度了，换 `claude` 接着做（`moved`） |
+| `practice: half` | 两个文件 `codex` 写完一个就没额度了，换 `claude` 接手写另一个（`moved`） |
 
 可以点名的验收有两个：`passes` 一定过，`fails` 一定不过。加 `--ask`，会改文件的活先回答 `needs the person`；再用同一条命令加 `--agree` 运行一次，
 就等于你本人同意了。这两样对这个文件夹一直有效，下次不加选项也一样；想从头试，换个新文件夹。显示的花费是编的。它能看出你的程序会不会处理这些回答，看不出真 AI 的活做得好不好。
@@ -157,3 +184,6 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 
 用假的 AI 程序走真实的标准输入输出测过：完整的一件活、同一个请求发两遍、一边等一边叫停、取消、客户端中途退出、ccx 进程死掉、同一家和换一家接着做、
 两件同时改文件的活，以及上面那些拒绝。还没用真模型或桌面客户端试过。各家客户端对长时间等待怎么处理，还不知道。
+
+`ccx mcp add`、`status`、`remove`：2026-12-24 在 Linux 上用真的 Claude Code 2.1.358、Codex 0.180.0、Antigravity 1.6.4 试过，用的是专门新建的用户文件夹，没有登录。
+三家都能列出工具，`remove` 之后设置里没有留下 ccx 的东西。Windows、macOS 和真模型的对话里都没试过。

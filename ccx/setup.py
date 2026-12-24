@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from .config import hub_dir, paths, user_config_file
-from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_pin_note,  # noqa: F401
+from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_name_note, plugin_pin_note,  # noqa: F401
                         plugin_switch_manual, release_tag, tag_problem, unpinned_reason)     # (moved there, #1589)
 from .agents import bin_argv, find_bin
 
@@ -144,7 +144,7 @@ def _login_ok(agent: str) -> bool | None:
 
 
 def _install_plugin(agent: str) -> tuple[str, str]:
-    """-> (error, note). Install pinned to this version's tag; if that fails (no such tag on GitHub, or a relayline
+    """-> (error, note). Install pinned to this version's tag; if that fails (no such tag on GitHub, or a relayo
     marketplace added earlier without a tag, which both tools refuse to re-add from another source), run the unpinned
     commands once and say so in `note`. error is "" on success."""
     pinned, plain = plugin_commands(agent), plugin_commands(agent, pinned=False)
@@ -156,13 +156,13 @@ def _install_plugin(agent: str) -> tuple[str, str]:
         # the plugin installed, but the pinned marketplace add was refused: the marketplace stays as it was (whatever
         # it was: unpinned, or another tag). Only the fact is stated; a same-source repeat is not refused (checked).
         return "", (f"not pinned to {tag} (the pinned marketplace add was refused: {soft}); the marketplace is as it "
-                    f"was before. To pin it, remove it first ({agent} plugin marketplace remove relayline), then "
+                    f"was before. To pin it, remove it first ({agent} plugin marketplace remove relayo), then "
                     "run the commands above") if soft else ""
     err2, _ = _run_plugin_cmds(agent, plain)
     if err2:
         return err2, ""
-    return "", (f"not pinned to {tag} ({err}); installed from the default branch. To pin it, remove the relayline "
-                f"marketplace first ({agent} plugin marketplace remove relayline), then run the commands above")
+    return "", (f"not pinned to {tag} ({err}); installed from the default branch. To pin it, remove the relayo "
+                f"marketplace first ({agent} plugin marketplace remove relayo), then run the commands above")
 
 
 def _run_plugin_cmds(agent: str, cmds: list[list[str]]) -> tuple[str, str]:
@@ -195,7 +195,7 @@ def _run_plugin_cmds(agent: str, cmds: list[list[str]]) -> tuple[str, str]:
 
 
 def install_plugins(w: "Wizard", agents: list[str]) -> None:
-    """Optional, `--advanced` only: install the relayline plugin where `claude` / `codex` is on PATH. It goes over the
+    """Optional, `--advanced` only: install the relayo plugin where `claude` / `codex` is on PATH. It goes over the
     network (git clone from GitHub), so it is never part of the one-question path or --yes. Any failure only prints
     the command to run by hand; setup goes on (wiring with `ccx sync` needs nothing from the marketplace)."""
     from .agents import get
@@ -204,18 +204,18 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
     todo = [a for a in PLUGIN_COMMANDS if a in agents and a not in have]
     for a in agents:
         if a not in PLUGIN_COMMANDS:
-            w.say(f"  {get(a).display()}: the relayline plugin is not supported there")
+            w.say(f"  {get(a).display()}: the relayo plugin is not supported there")
     for a in PLUGIN_COMMANDS:
         if a in have:
-            w.say(f"  {a}: the relayline plugin is already enabled")
-            note = plugin_pin_note(a)
+            w.say(f"  {a}: the relayo plugin is already enabled")
+            note = plugin_name_note(a) or plugin_pin_note(a)
             if note:
                 w.say("  " + note.replace("\n", "\n  "))
     if todo and (why := unpinned_reason()):
         w.say(f"  the plugin will not be pinned to a tag: {why}")
     if not todo:
         return
-    w.say("  The relayline plugin (skills, and in Claude Code the hooks) can also come from the plugin marketplace:")
+    w.say("  The relayo plugin (skills, and in Claude Code the hooks) can also come from the plugin marketplace:")
     for a in todo:
         for line in plugin_manual(a):
             w.say(f"    {line}")

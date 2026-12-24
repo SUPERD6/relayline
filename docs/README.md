@@ -10,8 +10,8 @@ bilingual in one file. This page moves, renames and removes nothing; it only poi
 
 | Page | What it is |
 |---|---|
-| [install](install.md) | Install, the first commands, and a credential-free walkthrough from a clone |
-| [faq](faq.md) | Common questions, and how relayline differs from similarly named projects |
+| [install](install.md) | Install step by step (what to type, what you should see), take it out again, the first commands, and a credential-free walkthrough from a clone |
+| [faq](faq.md) | Common questions, and how relayo differs from similarly named projects |
 | [advanced](advanced.md) | Every command, option and config key on one page, each labelled Shipped, Experimental or Measured |
 | [features](features.md) | What ccx does and how, feature by feature, with the limits of each |
 | [pipeline](pipeline.md) | A fixed pipeline from one sentence (`ccx way --preset`, experimental): set up your own lineup, preview, stop and go on, a spending cap, put it back |
@@ -60,5 +60,6 @@ For maintainers and contributors. They describe the project's state, plans and e
 | [engineering-regressions](engineering-regressions.md) | Which paths the fake-CLI regression tests cover |
 | [maintenance](maintenance.md) | Picking ccx up again after a pause: where the state is written, what is unverified, and how to run an evaluation honestly |
 | [map](map.md) | The trade-off map: when handing work to another agent pays off and when it does not |
+| [mcp-jobs](mcp-jobs.md) | `ccx mcp add` (experimental): your AI gets ccx's tools and gives work to other AIs over MCP; also for a program of your own |
 | [measured](measured.md) | Published measurements, with their limits, plus the [research reports](research/README.md) |
 | [threat-model](threat-model.md) | Where text that can steer an agent comes from, what ccx does about it, and what is left to you |

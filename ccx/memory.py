@@ -797,7 +797,7 @@ def scenes(p: Paths, names: list[str] | None = None, budget: int = SCENE_CHARS) 
     have = {e["text"] for e in notes}
     notes += [{"seq": None, "text": t} for t in _snapshot_notes(p) if t not in have]
     out: dict[str, list[str]] = {}
-    for n in sorted(names, key=len, reverse=True):          # `relayline-site` before `relayline`
+    for n in sorted(names, key=len, reverse=True):          # `relayo-site` before `relayo`
         lines, used, left = [], 0, 0
         for e in notes:
             if e.get("_scene") or not relevant(e, n):
