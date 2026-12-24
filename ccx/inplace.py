@@ -33,11 +33,14 @@ def _put(f, at: int, data: bytes) -> None:
         view = view[f.write(view):]
 
 
-def _keep(path: Path, old: bytes) -> Path:
-    """The old bytes in a file next to `path`, on the disk before the first byte of `path` changes. It gets its name
-    only when it is whole, so a file of that name can be trusted."""
-    kept, part = path.with_name(path.name + KEPT), path.with_name(path.name + KEPT + ".part")
-    if kept.exists() and kept.read_bytes() != old:
+def _keep(path: Path, kept: Path, old: bytes) -> bool:
+    """Put the old bytes in `kept`, on the disk before the first byte of `path` changes. It gets its name only when it is
+    whole, so a file of that name can be trusted. False: it was there already with the same bytes. That the name is on
+    the disk too is asked for where the system can do it (not on Windows; a power cut there was not tried)."""
+    part = kept.with_name(f"{kept.name}.{os.getpid()}.part")
+    if kept.exists():
+        if kept.read_bytes() == old:
+            return False                            # an earlier rewrite that had not changed anything yet
         raise NotRewritten(f"{path} was not changed: an earlier rewrite of it was cut off, or another one is running. "
                            f"The text from before that is in {kept}. Compare the two, put back what is missing, "
                            f"delete {kept.name} and try again")
@@ -47,7 +50,7 @@ def _keep(path: Path, old: bytes) -> Path:
                        "wb", buffering=0) as f:     # only for this user: the original may be private
             _put(f, 0, old)
             os.fsync(f.fileno())
-        os.replace(part, kept)                      # one that is there holds the same bytes: that rewrite changed nothing
+        os.replace(part, kept)
     except OSError as e:
         raise NotRewritten(f"{path} was not changed: no copy of it could be made first ({e})") from e
     finally:
@@ -64,7 +67,7 @@ def _keep(path: Path, old: bytes) -> Path:
                 os.close(d)
         except OSError:                             # some network disks cannot do that for a folder
             pass
-    return kept
+    return True
 
 
 def rewrite(path: Path, new: bytes, was: bytes | None) -> None:
@@ -73,15 +76,28 @@ def rewrite(path: Path, new: bytes, was: bytes | None) -> None:
     the old text is still there: in the file itself, or whole in the copy the error names. A file somebody else saved
     in the meantime is left alone; only a save in the moment of the write itself can still be missed."""
     if was is None:
-        with open(path, "xb") as f:                 # not over a file that came in the meantime
-            f.write(new)
+        try:
+            with open(path, "xb") as f:             # not over a file that came in the meantime
+                f.write(new)
+        except FileExistsError as e:
+            raise NotRewritten(f"{path} was not written: it is there now (or a link to a file that is not). "
+                               "Look at it and try again") from e
         return
     if new == was:
         return
+    kept = path.with_name(path.name + KEPT)
     with open(path, "r+b", buffering=0) as f:       # opened first: a file that may not be written needs no copy
-        kept = _keep(path, was)
-        if _all(f) != was:
-            _drop(kept)
+        mine = _keep(path, kept, was)
+        same = False
+        try:                                        # by its name, not through `f`: most editors save by replacing the file
+            same = read(path) == was and (os.name == "nt"             # Windows does not replace a file that is open
+                                          or os.path.samestat(os.fstat(f.fileno()), os.stat(path)))
+        except FileNotFoundError:
+            pass                                    # deleted or moved away
+        finally:
+            if mine and not same:
+                _drop(kept)
+        if not same:
             raise NotRewritten(f"{path} was not changed: somebody else saved it just now. Try again")
         try:
             # What goes past the old end first: it is the part that needs new space on the disk, and it changes no old byte
@@ -104,11 +120,6 @@ def rewrite(path: Path, new: bytes, was: bytes | None) -> None:
                 raise NotRewritten(f"{path} is as it was before: writing it failed ({e})") from e
             raise
     _drop(kept)
-
-
-def _all(f) -> bytes:
-    f.seek(0)
-    return f.readall()
 
 
 def _drop(kept: Path) -> None:

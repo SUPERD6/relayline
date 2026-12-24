@@ -68,7 +68,7 @@ class EveryPlace(unittest.TestCase):
                 yield room, f, said
                 self.assertTrue(os.path.samefile(f, other))
                 now, kept = f.read_bytes(), f.with_name(f.name + inplace.KEPT)
-                self.assertFalse(f.with_name(kept.name + ".part").exists())
+                self.assertEqual(list(f.parent.glob("*.part")), [])
                 if said is None:
                     self.assertEqual((now, kept.exists()), (new, False))
                 elif kept.exists():
@@ -132,7 +132,7 @@ class AfterACut(unittest.TestCase):
         inplace.rewrite(self.f, b"one", None)
         inplace.rewrite(self.f, b"one", b"one")
         self.assertEqual((self.f.read_bytes(), self.kept.exists()), (b"one", False))
-        with self.assertRaises(FileExistsError):                    # it came after the caller had looked
+        with self.assertRaises(inplace.NotRewritten):                # it came after the caller had looked
             inplace.rewrite(self.f, b"two", None)
         self.assertEqual(self.f.read_bytes(), b"one")
 
@@ -143,7 +143,23 @@ class AfterACut(unittest.TestCase):
         def saves(a, b):
             real(a, b)
             self.f.write_bytes(b"mine, and one more line")
-        for hook in (saves, real):                                  # while the copy is made; before `rewrite` began
+
+        def saves_by_replacing(a, b):                               # as most editors do
+            real(a, b)
+            other = self.f.with_name("editor.tmp")
+            other.write_bytes(b"mine, and one more line")
+            real(other, self.f)
+
+        def saves_the_same(a, b):                                   # same words, but another file now
+            saves_by_replacing(a, b)
+            self.f.write_bytes(b"mine")
+        if os.name != "nt":                                         # Windows does not replace a file that is open
+            with mock.patch.object(inplace.os, "replace", saves_the_same), self.assertRaises(inplace.NotRewritten):
+                inplace.rewrite(self.f, b"new", b"mine")
+            self.assertEqual((self.f.read_bytes(), self.kept.exists()), (b"mine", False))
+        hooks = [saves, saves_by_replacing, real] if os.name != "nt" else [saves, real]
+        for hook in hooks:                                          # while the copy is made; before `rewrite` began
+            self.f.write_bytes(b"mine, and one more line" if hook is real else b"mine")
             with mock.patch.object(inplace.os, "replace", hook), self.assertRaises(inplace.NotRewritten) as e:
                 inplace.rewrite(self.f, b"new", b"mine")
             self.assertIn("somebody else", str(e.exception))
