@@ -82,10 +82,9 @@ def _word(x: str) -> str:
 
 
 def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
-    text = " · ".join(["ccx: " + " / ".join(SAYS.get(what, (what,))), " ".join(["ccx", *map(_word, argv)]),
-                       _word(place)])
-    answer: "off" (not switched on), "ok" (the person agreed), "no" (they did not), "unavailable" (nobody could be asked, or
-    nobody answered). Only "off" and "ok" may go on."""
+    """(answer, why) for the command line `ccx *argv` typed in `folder`, which would do `what` (a word of onlyperson.WORDS).
+    The answer: "off" (not switched on), "ok" (the person agreed), "no" (they did not), "unavailable" (nobody could be asked,
+    or nobody answered). Only "off" and "ok" may go on."""
     try:
         if not _on():
             return "off", ""
