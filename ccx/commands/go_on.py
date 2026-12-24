@@ -66,7 +66,7 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import folderhold, recover, standby, waitlist
+    from ccx import folderhold, snapshots, standby, waitlist
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
     broke: list[str] = []
@@ -79,7 +79,7 @@ def go(p) -> None:
         except Exception:  # noqa: BLE001 — kept in a file, as in `main`
             _keep(p)
             broke.append(rid)
-    recover.sweep(p)
+    snapshots.sweep(p)
     works, later, looked = {}, [], 0.0       # run id -> (its working tree, the id of the run that goes on with it, process)
     while True:
         for rid, (_, new, proc) in list(works.items()):

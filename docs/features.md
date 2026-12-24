@@ -2420,7 +2420,7 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   which commits came in meanwhile and which of them were made there. In a folder the run shares with you, that is what
   changed *while* it ran, not proof of who did it. Experimental, off.
 - `ccx show RUN --full` ends with what happened in the whole job, from the first run to the last: who started it (you at the
-  command line, you on the page, an AI and which, or ccx itself for a review or a fix round), each attempt and by whom, each
+  command line, you on the page, an AI and which, or ccx itself for a review, a fix round or work it went on with by itself), each attempt and by whom, each
   check, the review, who had it stopped, who judged it, who put it into the project and who took it back. Used with an
   approval of yours, the line names that approval. `not known who` means just that: ccx saw neither a person's terminal nor an AI around
   the command. It is a note for later, not proof: an AI can type in a terminal too. When a run's record is damaged, `ccx show RUN` still tells this,
