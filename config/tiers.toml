@@ -665,6 +665,12 @@ also = ["claude:sonnet:medium", "codex:gpt-6-luna:high"]
 read  = ["--approval-mode", "plan"]
 write = ["--approval-mode", "auto_edit"]
 
+[modules]
+# More agents, each described in <hub>/modules/<name>/plugin.json (docs/agent-modules.md); off until named here. Turn one on
+# with `ccx config set modules.on "name;name"`, which shows what it starts; a name written here by hand does not.
+# 多接的智能体，一家一个文件（见 docs/agent-modules.zh.md），点名才打开；请用上面那条命令打开，它会给你看启动命令。
+on = []
+
 [acp]
 # Agents driven over ACP (Agent Client Protocol, docs/acp.md) instead of their own headless flags. Experimental. Only
 # antigravity can be named today. [] (shipped) = none. Over ACP every permission request is refused, never approved.

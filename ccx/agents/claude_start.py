@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ..config import loads_deep_safe
 from ..logfile import log_lines
+from ..osproc import ask
 
 
 def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool: bool = False) -> list[str]:
@@ -38,14 +39,14 @@ def _claude_version() -> str:
     """`claude --version` for the binary this run would start, cached per binary (agents.cli_version caches per
     agent name, which goes stale when CCX_CLAUDE_BIN changes within one process)."""
     from . import bin_argv
+    from ..childenv import for_questions
     try:
         argv = tuple(bin_argv("claude"))
     except FileNotFoundError:
         return ""
     if argv not in _CLAUDE_VERSIONS:
         try:
-            r = subprocess.run([*argv, "--version"], capture_output=True, text=True, timeout=20,
-                               stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+            r = ask([*argv, "--version"], env=for_questions("claude"))
             _CLAUDE_VERSIONS[argv] = (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
         except (OSError, subprocess.SubprocessError):
             _CLAUDE_VERSIONS[argv] = ""

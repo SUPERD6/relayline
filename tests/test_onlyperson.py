@@ -390,7 +390,7 @@ def test_other_commands_load_none_of_it():
 
 @pytest.mark.parametrize("key, what", [
     ("quota.paid_overflow", "cap"), ("quota.avoid_above", "cap"), ("run.max_usd", "cap"), ("routing.auto_paid", "cap"),
-    ("check.plan_commands", "write"), ("acp.agents", "write"), ("wake.trust_socket", "write"), ("board.github", "write"),
+    ("check.plan_commands", "write"), ("acp.agents", "write"), ("modules.on", "write"), ("wake.trust_socket", "write"), ("board.github", "write"),
     ("ui.lang", "settings"), ("quota.probe_timeout", "settings")])
 def test_which_settings_are_a_yes_of_the_person(key, what):
     a = SimpleNamespace(cmd="config", config_cmd="set", key=key, value="x")          # one of them is still in a pull request

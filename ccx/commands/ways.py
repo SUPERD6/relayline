@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .. import ways
 from ..config import load_config, paths
-from .common import _caller, _out, human_tail, read_user_text
+from .common import _caller, _out, auto_agents, human_tail, read_user_text
 
 
 CAP_FROM = "--max-usd on ccx way"          # kept in the pipeline's record, for `ccx resume` to say where its cap came from
@@ -16,10 +16,12 @@ def _candidates(cfg: dict, caller: str, wanted: str | None) -> list[str]:
     if wanted:
         return [w.strip() for w in wanted.split(",") if w.strip()]
     found = agents.installed()
-    inst = [a for a in found if agents.has_model(a, cfg)]
+    inst = auto_agents(cfg, found)
     if found and not inst:
-        raise ValueError("no installed agent has a model to pick from"
-                         + "".join(f"; {a}{agents.model_hint(a)}" for a in found))
+        raise ValueError("no installed agent that ccx may pick by itself" + "".join(
+            f"; {a} is billed per token, so name it: --with {a}" if agents.get(a).pay_per_token else
+            f"; {a} was never tried with an account, so name it: --with {a}" if agents.not_proven(a) else
+            f"; {a} has no model yet{agents.model_hint(a)}" for a in found))
     # another vendor than the lead first: the lead already has its own view of the work
     return [a for a in inst if not agents.same_vendor(a, caller, cfg)] + \
         [a for a in inst if agents.same_vendor(a, caller, cfg)]

@@ -1037,7 +1037,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         res = compact(as_judged(rec), cfg)
         row = {"stage": name, "run_id": rid, "who": s.rung, "pinned_model": s.model,
                "actual_model": rec.get("actual_model"), "headline": receipt_headline(res), "ok": res.get("ok"),
-               "status": res.get("status"), "usd": round(usd, 6), **({"missing_cost_n": unknown} if unknown else {})}
+               "status": res.get("status"), "usd": round(usd, 6), **({"missing_cost_n": unknown} if unknown else {}),
+               **({"agent_not_proven": res["agent_not_proven"]} if res.get("agent_not_proven") else {})}
         if prior:
             row["continued_from"] = prior
         if how:

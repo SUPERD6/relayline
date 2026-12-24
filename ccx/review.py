@@ -749,12 +749,13 @@ def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: 
     on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
     Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies: with
     `p`, a T1 model it does not list makes way for the cheapest one it does, as in `reviewers`."""
-    from .agents import NAMES, get, unsafe_to_read, vendor
+    from .agents import NAMES, get, not_proven, unsafe_to_read, vendor
     from .rungs import split_rung
     worker_vendor = worker.vendor if isinstance(worker, Writer) else vendor(worker, cfg)
     rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
-        if vendor(agent, cfg) == worker_vendor and installed(agent) and not (p and unsafe_to_read(p, cfg, agent)):
+        if vendor(agent, cfg) == worker_vendor and installed(agent) and not not_proven(agent) \
+                and not (p and unsafe_to_read(p, cfg, agent)):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
                 if p is not None and allow is not None and not allow(agent, t1["model"]):

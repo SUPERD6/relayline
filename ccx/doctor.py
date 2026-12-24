@@ -9,7 +9,7 @@ import sys
 from . import memory
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
 from .config import Paths, claude_home, codex_home, codex_write_reach, load_config, worktree_location
-from .osproc import run_text as _run
+from .osproc import ask_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
 from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools

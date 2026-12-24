@@ -15,7 +15,7 @@ from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost,
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
-from ..delegate import NotInstalled, Request, not_installed, require_space, run
+from ..delegate import ModuleHeld, NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
 from ..plan import DayUsedUp, NoRungLeft
@@ -697,9 +697,10 @@ def _no_day_money(it: dict, why: str) -> dict:
 
 
 def _none_here(a, p, root: Path) -> dict | None:
-    """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), or
-    would go on for money, so a one-time yes would be used up for nothing. None once one may, or when there is nothing to
-    start."""
+    """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), a module
+    that is off, or one that would go on for money, so a one-time yes would be used up for nothing. None once one may, or
+    when there is nothing to start."""
+    from ..agents import gone
     from ..available import why_not_paid
     cfg = load_config(p)
     q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
@@ -717,7 +718,7 @@ def _none_here(a, p, root: Path) -> dict | None:
             return None
         if (key := (agent, it.get("model"))) not in seen:
             seen[key] = next(((kind, why) for kind, ask in (
-                ("not_installed", lambda: not_installed(cfg, agent)),
+                ("not_installed", lambda: not_installed(cfg, agent)), ("module", lambda: gone(agent, cfg)),
                 ("no_quota", lambda: why_not_paid(p, cfg, *key))) if (why := ask())), None)
         if not seen[key]:
             return None
@@ -905,8 +906,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
         if login := (rec.get("check") or {}).get("login_hint"):
             out["login_hint"] = login
-        if res.get("for_the_person"):
-            out["for_the_person"] = res["for_the_person"]
+        for k in ("for_the_person", "agent_not_proven"):
+            if res.get(k):
+                out[k] = res[k]
+        if unseen := (res.get("review") or {}).get("reviewer_not_proven"):
+            out["reviewer_not_proven"] = unseen
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
@@ -962,7 +966,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if isinstance(e, DayUsedUp):
                 return {**_no_day_money(it, why), **left}
             if isinstance(e, NoRungLeft):            # no budget or quota left for it: the pieces for others still run
-                return {**_not_here(it, why, "no_quota"), **left}
+                return {**_not_here(it, why, "module" if isinstance(e, ModuleHeld) else "no_quota"), **left}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}

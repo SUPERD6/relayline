@@ -21,7 +21,8 @@ FIELDS = ("own_files_changed", "own_files_longer")
 
 def fixed(p: Paths) -> list[Path]:
     """Files only a person's own command writes: where the hub is, its settings, and what each project allows."""
-    return [user_config_file(), p.settings, p.user_tiers, p.state / "layout.toml", p.state / "autonomy.json"]
+    return [user_config_file(), p.settings, p.user_tiers, p.state / "layout.toml", p.state / "autonomy.json",
+            p.state / "modules.json"]
 
 
 def growing(p: Paths) -> list[Path]:

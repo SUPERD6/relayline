@@ -1283,6 +1283,7 @@ class Jobs:
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
+            "not_proven": res.get("agent_not_proven"), "reviewer_not_proven": review.get("reviewer_not_proven"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],

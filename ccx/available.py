@@ -34,6 +34,7 @@ import json
 import os
 import re
 import time
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 
@@ -99,7 +100,10 @@ def ask_cli(agent: str, run) -> dict:
     (exit code, output), -1 when it did not start or timed out. Saves nothing (`remember` does), so several tools
     can be asked at once."""
     from .agents import bin_argv
-    argv = bin_argv(agent)
+    from .childenv import for_questions
+    argv, env = bin_argv(agent), for_questions(agent)
+    if env is not None:                 # only then: `run` may be a caller's own that takes nothing else
+        run = partial(run, env=env)
     rc, out = run([*argv, "--version"])
     got = {"rc": rc, "version": out.splitlines()[0] if out else "", "logged_in": None, "said": ""}
     login = agents.get(agent).login_argv
@@ -286,9 +290,9 @@ def version_number(text: str) -> str | None:
 _binary = agents.program
 
 
-def _run(argv):
-    from .osproc import run_text
-    return run_text(argv, timeout=10)
+def _run(argv, env=None):
+    from .osproc import ask_text
+    return ask_text(argv, timeout=10, env=env)
 
 
 # ---------------------------------------------------------------- what ccx already has on record

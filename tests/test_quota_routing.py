@@ -95,7 +95,7 @@ class TestQuotaRouting(Env):
         self.codex()
         out = self.j("route", "--b", "4")
         self.assertEqual(out["quota_routing"]["tight"], {})
-        self.assertEqual(set(out["quota_routing"]["eligible"]), {"claude", "codex", "gemini", "dsh"})
+        self.assertEqual(set(out["quota_routing"]["eligible"]), {"claude", "codex", "gemini"})          # dsh is billed per token: only when named
         self.assertNotIn("quota_note", out)
 
     def test_route_all_tight_names_the_reset(self):
@@ -408,7 +408,7 @@ class TestQuotaRouting(Env):
         # Quota off still requires a model for automatic routing. Exercise that case even on a bare CI host.
         self.env["CCX_ANTIGRAVITY_BIN"] = os.environ["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
         self.assertIn("antigravity", installed_agents())
-        candidates = ["codex", "claude", "gemini", "dsh"]
+        candidates = ["codex", "claude", "gemini"]
         expected = learn.pick(self.p, 4, candidates, "save")
         out = self.j("route", "--b", "4")
         self.assertEqual(out["rung"], expected["rung"])

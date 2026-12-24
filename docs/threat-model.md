@@ -396,6 +396,7 @@ programs and a stand-in model; each place held a command that only writes a mark
 | Antigravity 1.6.2 | hooks, MCP servers and plugins under `.agents/`, `.agent/` and `_agents/` started, trusted folder or not | not started until you have looked |
 | Gemini CLI 0.65.0 | not run; by its documentation it loads `.gemini/settings.json` and extensions | not started until you have looked |
 | DeepSeek Harness 0.3.0-rc.4 | not run; by its source it takes instructions, skills (text) and a `.env` from the repository, no hooks or tool servers; it does not start when that `.env` names another DeepSeek address or a proxy, and hands most of its other variables to the commands it runs | as before |
+| [Modules](agent-modules.md) | not in ccx before; which files count is in each module's file (`repo_files`) | not started until you have looked, a write run neither: the same files can undo the permissions; ended as soon as it says that it changes such a file; not started when your own settings of that program "always allow" it more than reading |
 
 **Allowing it.** The refusal names the files and what they start, and ends the run before anything starts, with
 `kind: refused`. A few lines are meant for you (`for_the_person` in the result, the last thing in a terminal; in the
@@ -408,9 +409,9 @@ Gemini, only the missing terminal gives it away. This stops a mistake, not a too
 included), that tool and the files as they were shown, with the repository's own files that a command in them names. A
 changed or a new file asks again. ccx does not go on by itself afterwards: have the task started again. When you are asked, the files are listed as they are at that moment, with what they
 start. What ccx cannot look through (a link to another folder, more than 500 files in one place, a file over 8 MB or one
-it may not read) cannot be allowed for a read run: ccx could not tell when it changes.
+it may not read) cannot be allowed for a read run, or for any run of a module: ccx could not tell when it changes.
 
-**Write runs** are not stopped: your own repositories work with their hooks. ccx prints one line with what the settings
+**Write runs** are not stopped, except those of a module: your own repositories work with their hooks. ccx prints one line with what the settings
 name (`repo_settings_note` in run.json). One exception: settings that a write run of ccx added or changed, anywhere in
 the repository, are held for the tool that loads them, in this run's next attempt too, until a person has looked
 (`repo_settings_changed`). Editing such a file yourself is not enough, type the `--ok`; putting it back as it was before

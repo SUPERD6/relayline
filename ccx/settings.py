@@ -10,9 +10,10 @@ import tomllib
 from functools import partial
 from pathlib import Path
 
-from . import overflow
+from . import modules, overflow
 from .agents import NAMES, acp
-from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, worktree_fetch_timeout
+from .config import (WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, load_config, modules_agreed, modules_on,
+                     read_modules, worktree_fetch_timeout)
 from .rungs import parse_list
 
 
@@ -101,6 +102,30 @@ def _paid_overflow(raw: str) -> list[str]:
 _paid_overflow.__name__ = "list of agent=on|off|ok|YYYY-MM-DD"
 
 
+def _turn_on_modules(p: Paths, names: list[str], before: list[str]) -> dict:
+    """The rest of `ccx config set modules.on`: keep what each of them starts, as it was shown, and say what the new list means.
+    The list is replaced as a whole, so what it turned off is said as well."""
+    if not names and not before and not any(modules_agreed(p).values()):
+        return {}
+    now = read_modules(names, p)
+    agreed = {**dict.fromkeys((*modules_agreed(p), *names), ""), **{m["name"]: modules.fingerprint(m) for m in now}}
+    _write_settings(p.state / "modules.json", json.dumps(agreed, indent=1) + "\n")
+    theirs = load_config(p).get("permissions") or {}      # what the person set for it, and the program they named
+    now = [{**m, "permissions": {**m["permissions"], **(theirs.get(m["name"]) or {})},
+            "command": os.environ.get(f"CCX_{m['name'].upper()}_BIN") or m["command"]} for m in now]
+    return {"turned_on": [n for n in names if n not in before], "turned_off": [n for n in before if n not in names],
+            "modules": {m["name"]: modules.shown(m) for m in now}}
+
+
+def _module_names(raw: str) -> list[str]:
+    names = list(dict.fromkeys(path_list(raw)))
+    read_modules(names)
+    return names
+
+
+_module_names.__name__ = "list of module names"
+
+
 class Setting(tuple):
     """A SETTINGS entry that checks its value. It is still the pair (converter, help) that callers read; a key with
     nothing to check beyond its converter is written as that plain pair. The rest of the declaration:
@@ -185,6 +210,8 @@ SETTINGS = {
                                                  "started (#1081)"),
     "acp.agents": (_acp_agents, "agents driven over ACP instead of their own headless flags, separated by ';' (only "
                                 "antigravity can be; experimental); empty = none (docs/acp.md)"),
+    "modules.on": (_module_names, "modules that are on, separated by ';' (replaces the whole list): more agents, each "
+                                  "used only when you name it; empty (default) = none (docs/agent-modules.md)"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),
@@ -337,7 +364,7 @@ SETTINGS = {
                                   "subscription does not charge (0 = no limit, the default; for `ccx way --preset` the whole "
                                   "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
-    "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh) may cost together "
+    "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh, such modules) may cost together "
                                          "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
                                          "each account's own daily_usd holds as well)",
                                   before=partial(_not_negative, float, "0 (no total) or a positive amount")),
@@ -470,6 +497,7 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
     # put this change back. Busy after the wait: nothing written.
     with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
+        before = list(modules_on(p)) if key == "modules.on" else []
         cur = {}
         if p.settings.exists():
             cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
@@ -480,4 +508,4 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
             lines.append(f"\n[{s}]")
             lines += [f"{k} = {toml_value(v)}" for k, v in vals.items()]
         _write_settings(p.settings, "\n".join(lines) + "\n")
-    return {key: val}
+        return {key: val, **(_turn_on_modules(p, val, before) if key == "modules.on" else {})}

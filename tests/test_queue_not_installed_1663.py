@@ -104,6 +104,9 @@ class TestNotHere(DispatchEnv):
         argv = self.batch()
         self.assertEqual([x["status"] for x in self.run_it(argv, self.issue(argv))["results"]], ["done"])
 
+    def test_nor_for_a_module_that_is_off(self):
+        self.not_used_up("demo", "module", "modules.on")
+
     def test_a_yes_for_the_batch_is_not_used_up_on_a_nearly_full_disk(self):
         self.piece("ok", to="codex")
         argv = self.batch()

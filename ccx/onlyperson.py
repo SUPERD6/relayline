@@ -30,7 +30,8 @@ CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow
         "defaults.max_escalations", "board.max_machine_turns")
 # What an AI may do or start, and what leaves this machine for GitHub.
 RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe",
-          "check.skip_new_programs", "acp.agents", "wake.trust_socket", "board.github", "intake.github", "report.publish_dir")
+          "check.skip_new_programs", "acp.agents", "modules.on", "wake.trust_socket",
+          "board.github", "intake.github", "report.publish_dir")
 
 
 def _setting(a) -> str:
