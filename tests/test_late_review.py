@@ -285,7 +285,7 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(self.pay()[0]["review"], "pass")                  # asked for, it is made
         bare = {"run_id": rid, "review": owed.mark("on", "x", [])}
         with mock.patch("ccx.workspace.full_tree", return_value=None):
-            owed.keep(self.p, bare, self.repo, None)
+            owed.keep(self.p, bare, self.repo)
         self.assertIn("cannot review it later", owed.left_to_you(bare))
 
     def test_one_that_cannot_be_written_down_does_not_hold_up_the_others(self):
@@ -433,6 +433,34 @@ class TestOneCompanyWroteIt(Late):
         asked = self.reviews()[0]["prompt"]
         self.assertIn("write one.py and two.py", asked)
         self.assertIn("and say more in two.py", asked)
+
+    def test_what_a_review_found_is_no_part_of_the_task(self):
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass")
+        self.steps("claude", {"files": {"one.py": ONE}}, {"files": {"one.py": ONE + "# fixed\n"}}, {"files": {"two.py": TWO}})
+        self.write("--new", to="claude")
+        fix = next(r for r in map(self.rec, sorted(os.listdir(self.p.runs))) if r.get("review_round"))
+        self.quota("codex", 1.0)
+        rec = self.rec(self.j("resume", fix["run_id"], "--review", "on", "and now two.py")["run_id"])
+        self.assertTrue(owed.is_owed(rec), rec["review"])
+        self.quota("codex", 0.1)
+        self.assertEqual(self.pay()[0]["review"], "pass")
+        asked = self.reviews()[-1]["prompt"]
+        self.assertIn("write one.py and two.py", asked)
+        self.assertIn("and now two.py", asked)
+        self.assertNotIn("An independent review of your change found problems", asked)
+
+    def test_the_run_before_points_to_the_one_that_is_left_to_the_person(self):
+        _, first = self.one_vendor()
+        self.steps("claude", {"files": {"two.py": TWO + "# more\n"}})
+        later = self.j("resume", first["run_id"], "--review", "on", "one more line")["run_id"]
+        owed.write(self.p, later, {**owed.read(self.p, later), "tries": latereview.MAX_TRIES})
+        latereview._still_owed(self.p, later, "stopped", [])
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            latereview.pay_all(self.p, load_config(self.p), only=first["run_id"])
+        said = owed.left_to_you(self.rec(first["run_id"]))
+        self.assertIn(f"ccx owed --run {later}", said)
+        self.assertNotIn("nobody", said)
 
     def test_a_new_task_in_the_same_session_settles_nothing_for_the_one_before(self):
         self.env["CCX_LEAD_SESSION"] = "one-conversation"
@@ -604,7 +632,8 @@ class TestOneCompanyWroteIt(Late):
                 raise PermissionError("in use")
             unlink(path, *a, **kw)
         with mock.patch.object(Path, "unlink", in_use):
-            latereview._settle(self.p, rid, {"verdict": "pass", "by": "codex:x", "independent": True, "usd_unknown": 1}, None)
+            with mock.patch.object(ledger, "append_event", side_effect=OSError(28, "No space left on device")):
+                latereview._settle(self.p, rid, {"verdict": "pass", "by": "codex:x", "independent": True, "usd_unknown": 1}, None)
             self.assertEqual((owed.owing(self.p), note.exists()), ([], True))       # nor the next look
         self.assertEqual((it()["status"], it()["cost_unknown"], self.rec(rid)["review"]["usd_unknown"]), ("done", True, 1))
         self.assertEqual((owed.owing(self.p), owed.read(self.p, rid)), ([], {}))
@@ -879,6 +908,39 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertIsNone(latereview._went_on(self.p, a, whole=True))
         run(c, b)
         self.assertEqual(latereview._went_on(self.p, a, whole=True)["run_id"], c)
+
+    def test_who_wrote_what_is_not_guessed_after_a_run_that_was_cut_off(self):
+        self.quota("codex", 0.1)
+        self.says("codex", "pass")
+        self.steps("claude", {"files": {"one.py": ONE}})
+        first = self.write("--new", to="claude")[1]
+        undo = self.p.runs / first["run_id"] / "undo.json"
+        snap = json.loads(undo.read_text(encoding="utf-8"))
+        self.assertTrue(snap.pop("after"))
+        undo.write_text(json.dumps(snap), encoding="utf-8")              # as `recover` closes a run whose process is gone
+        (self.repo / "one.py").write_text(ONE + "# somebody else's\n", encoding="utf-8")
+        self.steps("codex", {"files": {"two.py": TWO}})
+        self.quota("claude", 1.0)
+        second = self.rec(self.j("run", "--after", first["run_id"], "--to", "codex", "--review", "on", "write two.py")["run_id"])
+        self.assertTrue(json.loads((self.p.runs / second["run_id"] / "undo.json").read_text(encoding="utf-8"))["chain_from"])
+        self.assertEqual((owed.is_owed(second), second["written"]), (True, None))
+
+    def test_a_record_that_is_gone_is_no_part_of_the_next_one(self):
+        rec = {"run_id": "b", "prior_writers": ["claude"], "prior_writer_vendors": {"claude": ["anthropic"]},
+               "attempts": [{"agent": "codex", "vendor": "openai", "ok": True, "handover_tree": "t"}]}
+        self.assertIsNone(owed.parts(self.p, rec, None, "end"))
+        with mock.patch.object(owed, "_untouched", return_value=True), mock.patch.object(owed, "_before", return_value=[
+                {"agent": "codex", "vendor": "openai", "from": None, "to": None}]):
+            self.assertIsNone(owed.parts(self.p, rec, {}, "end"))        # the writer it knows of is in no part
+
+    def test_a_third_one_that_waits_for_its_quota_is_named(self):
+        third = [{"who": "gemini", "why": "gemini: used up"}]
+        with self.assertRaises(latereview.NotNow) as no:
+            latereview._each_other(self.p, {}, {"run_id": "x"}, None, [], [{}], third)
+        self.assertEqual((no.exception.waiting, no.exception.by_hand), (third, ""))
+        with self.assertRaises(latereview.NotNow) as no:
+            latereview._each_other(self.p, {}, {"run_id": "x"}, None, [], [{}], [])
+        self.assertIn("nobody here can review it", no.exception.by_hand)
 
     def test_nobody_here_can_ever_review_it_and_it_says_so(self):
         _, rec = self.two_vendors()

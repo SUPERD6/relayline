@@ -47,12 +47,17 @@ MUTUAL_NOTE = ("two companies wrote this change and no third one could review it
                "wrote. Nobody without a hand in it has seen the whole")
 
 
+NEVER = "it cannot be reviewed any more: look at the change yourself"
+NOBODY = ("nobody here can review it, now or later: look at the change yourself (an agent of a third company could, once it is "
+          "installed)")
+
+
 class NotNow(Exception):
-    """No review of this run now; the text says why. `waiting`: as from owed.able. `nobody`: nor later, as things are
-    here: it is left to the person."""
-    def __init__(self, why: str, waiting: list[dict] = (), nobody: bool = False):
+    """No review of this run now; the text says why. `waiting`: as from owed.able. `by_hand`: nor later, as things are
+    here; what the person is told to do (owed.left_to_you)."""
+    def __init__(self, why: str, waiting: list[dict] = (), by_hand: str = ""):
         super().__init__(why)
-        self.waiting, self.nobody = list(waiting), nobody
+        self.waiting, self.by_hand = list(waiting), "" if waiting else by_hand
 
 
 class Stopped(Exception):
@@ -156,7 +161,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
     try:
         review, kind = _review(p, cfg, rec, note, cost)
     except NotNow as e:
-        _still_owed(p, rid, str(e), e.waiting, nobody=e.nobody)
+        _still_owed(p, rid, str(e), e.waiting, by_hand=e.by_hand)
         return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
     except Stopped as e:
         owed.write(p, rid, {**(owed.read(p, rid) or note), "tries": MAX_TRIES})
@@ -189,9 +194,9 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
 
 # --- who can review what -------------------------------------------------------------------------------------------
 
-def _plan(p: Paths, cfg: dict, rec: dict) -> list[dict] | None:
-    """None: somebody without a hand in the change can review all of it. Else its parts, each with who reviews it
-    (`rung`). NotNow when neither can be."""
+def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]]:
+    """(None, []): somebody without a hand in the change can review all of it. Else (its parts, each with who reviews it,
+    `rung`; the third ones that could but have no quota now). NotNow when neither can be."""
     from .agents import find_bin
     from .review import at_full_effort, named_reviewer, reviewers
     seen = dict(rec)                                     # reading who wrote may add a mark to it
@@ -202,20 +207,22 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> list[dict] | None:
         except ValueError as e:
             raise NotNow(str(e), done_for_today(p, cfg, {rec["reviewer"]: str(e)}, writers)) from None
         if can:
-            return None
+            return None, []
         raise NotNow(waiting[0]["why"], waiting)
     unusable: dict[str, str] = {}
     can, waiting = owed.able(p, cfg, reviewers(cfg, writers[0], find_bin, p, coauthors=writers[1:], unusable=unusable))
     if can:
-        return None
+        return None, []
     waiting += done_for_today(p, cfg, unusable, writers)
-    third = "; ".join(x["why"] for x in waiting) or "no third company's agent is installed here"
+    third = "; ".join([*(x["why"] for x in waiting)] or [f"{rung}: {no}" for rung, no in unusable.items()]
+                      or ["no third company's agent is installed here"])
+    nobody = "" if unusable else NOBODY                   # one the person wrote in [review] may lack a key just here
     if len({w.vendor for w in writers}) < 2:
-        raise NotNow(third, waiting, nobody=not waiting)
+        raise NotNow(third, waiting, nobody)
     parts = rec.get("written")
     if not isinstance(parts, list) or len(parts) < 2 or seen.get("writer_history_incomplete"):
         raise NotNow(f"{third}; which company wrote which part is not known here, so they cannot review each other: it "
-                     "waits for a third one or for you", waiting, nobody=not waiting)
+                     "waits for a third one or for you", waiting, nobody)
     out, short = [], []
     for part in parts:
         cands = reviewers(cfg, Writer(part["agent"], part["vendor"]), find_bin, p, cheapest=True)
@@ -226,7 +233,7 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> list[dict] | None:
     if short:
         both = {x["who"]: x for x in [*waiting, *short]}
         raise NotNow("; ".join(x["why"] for x in both.values()), [x for a, x in both.items() if a != "?"])
-    return out
+    return out, waiting
 
 
 def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tuple[dict, str | None]:
@@ -235,11 +242,11 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     if (later := _went_on(p, rec["run_id"], whole=True)) and (said := _said_there(p, later)):
         said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
-    parts = _plan(p, cfg, rec)
+    parts, third = _plan(p, cfg, rec)
     snap = run_snapshot(p, rec)
     if not snap or not note.get("tree"):
         raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself",
-                     nobody=True)
+                     by_hand=NEVER)
     with _copy(note, snap) as at:
         if parts is None:
             at.show(note["tree"])
@@ -249,7 +256,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         for part in parts:
             part["change"] = at.change(part["from"], part["to"])
         at.show(note["tree"])
-        return _each_other(p, cfg, rec, at, cost, [x for x in parts if x["change"][0]])
+        return _each_other(p, cfg, rec, at, cost, [x for x in parts if x["change"][0]], third)
 
 
 def _said_there(p: Paths, later: dict) -> dict | None:
@@ -264,7 +271,7 @@ def _said_there(p: Paths, later: dict) -> dict | None:
             (later.get("verdict") or {}).get("ok") is not None
             or time.time() - (p.runs / rid / "run.json").stat().st_mtime > AGAIN_S):         # its fix may be starting
         raise NotNow(f"run {rid} went on with this work, and the review of that one is of all of it",
-                     nobody=bool(owed.left_to_you(later)))
+                     by_hand=owed.left_to_you(later))
     return {**{k: said[k] for k in ("verdict", "by", "summary", "independent", "mutual", "note", "parts", "run_id") if k in said},
             "issues": said.get("issues") or [], "in_run": rid}
 
@@ -303,7 +310,7 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     chain = rec.get("max_usd_chain") or (0.0, 0)           # when the note was lost, the record still has this cap
     caps = {k: v for k, v in (_again(p, rec) or {"max_usd": rec.get("max_usd_cap"), "chain_usd": chain[0],
                                                  "chain_unknown": chain[1]}).items() if k.startswith(("max_", "chain_"))}
-    task = (_task_text(p, rec) or rec.get("user_task") or "") + _since_then(p, rec, report=False)
+    task = (_task_text(p, rec) or rec.get("user_task") or "") + _since_then(p, rec, report=False, fixes=False)
     req = Request(to=rec["to"], brief=task, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
                   review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
                   reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
@@ -331,14 +338,14 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     return review, kind
 
 
-def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict], parts: list[dict]) -> tuple[dict, str | None]:
+def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, cost: list[dict], parts: list[dict],
+                third: list[dict]) -> tuple[dict, str | None]:
     """Every part reviewed by a company that did not write it, put together into one review. Finished parts are kept in
     the note while another is still owed, and not made twice."""
     rid, note = rec["run_id"], owed.read(p, rec["run_id"])
     done, kind = dict(note.get("parts_done") or {}), None
     if len(parts) < 2:                                    # what is left of the change is one company's alone
-        raise NotNow("one company's part changed nothing in the end: it waits for a third company, or for you",
-                     nobody=True)
+        raise NotNow("one company's part changed nothing in the end: it waits for a third company, or for you", third, NOBODY)
     for i, part in enumerate(parts):
         key = f"{part['from'] or 'start'}..{part['to']}"
         if key in done:
@@ -385,7 +392,7 @@ class _Copy:
         source = Path(note.get("git") or (dirs[1] if dirs else ""))
         if not (source / "objects").is_dir():
             raise NotNow("the repository this work was done in is not there any more: look at the change yourself",
-                         nobody=True)
+                         by_hand=NEVER)
         self.top = folder / (os.path.basename(repo) or "project")
         self.top.mkdir()
         sha = "sha256" if len(str(note["tree"])) == 64 else "sha1"
@@ -471,7 +478,7 @@ def _failed(p: Paths, rid: str, note: dict, *, quota: bool) -> None:
 
 
 def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict | None = None, *,
-                nobody: bool = False) -> None:
+                by_hand: str = "") -> None:
     """Say in the record what it waits for now, when that is not what it says already."""
     with ledger.verdict_lock(p, rid):
         rec = ledger.load_run(p, rid)
@@ -480,8 +487,10 @@ def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict |
         old = rec["review"]
         new = {k: v for k, v in old.items() if k not in ("until", "waiting_for", "quota", "by_hand")}
         new.update({k: v for k, v in owed.mark(old.get("reason"), why, waiting).items() if k != "since"})
-        if nobody or owed.read(p, rid).get("tries", 0) >= MAX_TRIES:
-            new["by_hand"] = "nobody" if nobody else "tries"
+        if not by_hand and owed.read(p, rid).get("tries", 0) >= MAX_TRIES:
+            by_hand = f"ccx does not try again by itself: `ccx owed --run {rid}` does, or look at the change yourself"
+        if by_hand:
+            new["by_hand"] = by_hand
         if tried:                                         # what it cost is not lost
             new.update(_together([old, tried]))
         if new != old:

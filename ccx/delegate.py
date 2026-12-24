@@ -1013,15 +1013,17 @@ class NothingToResume(ValueError):
     or another run already did that). Refused before anything is prepared; the text says what to do instead."""
 
 
-def _since_then(p: Paths, prev: dict, report: bool = True) -> str:
+def _since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True) -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
-    asked (follow-up.md) and (`report`) what the last run reported. "" when there is nothing."""
+    asked (follow-up.md; `fixes`: also what a review found, given to a fix round) and (`report`) what the last run
+    reported. "" when there is nothing."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
         try:
             f = p.runs / str(rec["run_id"]) / "follow-up.md"
-            asked.append((f.read_text(encoding="utf-8").strip(), f))
+            if fixes or not rec.get("review_round"):
+                asked.append((f.read_text(encoding="utf-8").strip(), f))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
         if rec.get("went_on_from"):
@@ -2944,7 +2946,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if ed:
                 record["edited_tests"] = ed
         if owed.is_owed(record) or (owed.on(cfg) and record.get("kind") == "review_issues"):
-            owed.keep(p, record, cwd, snap, prev, req)
+            owed.keep(p, record, cwd, prev, req)
     record.pop("current", None)
     beat.decided = True
     if not ledger.claim_final(run_dir, "run"):
