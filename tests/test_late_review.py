@@ -726,6 +726,99 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("not known whether the run changed settings", got["fix"])
         self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
 
+    def test_no_fix_by_itself_where_the_project_only_allows_proposals_now(self):
+        at = self.hub / "ccx"
+        entry = {"name": "it", "path": str(self.repo), "aliases": []}
+
+        def level(what):
+            for name in ("projects.json", "autonomy.json"):
+                (at / name).unlink(missing_ok=True)
+            low = what == "no project here"
+            (at / "tiers.toml").write_text("[review]\nlate = true\n" + '[autonomy]\nlevel = "L0"\n' * low, encoding="utf-8")
+            if what == "the catalog cannot be read":
+                (at / "projects.json").write_text('{"projects": [', encoding="utf-8")
+            elif not low:
+                (at / "projects.json").write_text(json.dumps({"projects": [entry]}), encoding="utf-8")
+                (at / "autonomy.json").write_text("{" if what == "the levels cannot be read" else json.dumps(
+                    {"projects": {"it": {"level": "L0"}}}), encoding="utf-8")
+        for what, said in (("no project here", "autonomy level L0"), ("a project", "autonomy level L0"),
+                           ("the catalog cannot be read", "cannot be read"), ("the levels cannot be read", "cannot be read")):
+            with self.subTest(what):
+                (at / "tiers.toml").write_text("[review]\nlate = true\n", encoding="utf-8")
+                for name in ("projects.json", "autonomy.json"):
+                    (at / name).unlink(missing_ok=True)
+                with mock.patch.object(self, "quota", lambda *a, quota=self.quota: (quota(*a), level(what))):      # set while it waits
+                    got, rec = self.problems()
+                self.assertEqual((rec["review"]["verdict"], got["fix"][:12]), ("issues", "not started:"))
+                self.assertIn(said, rec["fix_round_not_started"])
+                self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
+                self.assertEqual(_act(rec, None, time.time(), None)["what"], "a_late_issues")          # it is for the person
+                self.assertIn(said, compact(rec, self.p.runs / rec["run_id"])["needs_lead"])
+                self.assertEqual([r for r in map(self.rec, os.listdir(self.p.runs)) if r.get("resumed_from")], [])
+
+    def test_no_fix_when_the_work_was_given_out_in_a_folder_that_only_allows_proposals_now(self):
+        part = self.repo / "part"
+        part.mkdir()
+        (part / "a.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "part")
+        self.git("commit", "-qm", "a part")
+        self.steps("codex", {"quota": True})
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": "fixed = 1\n"}})
+        rec = self.write("--worktree", "--cwd", str(part))[1]         # the worktree is of the whole repository
+        (self.hub / "ccx" / "projects.json").write_text(json.dumps(
+            {"projects": [{"name": "part", "path": str(part), "aliases": []}]}), encoding="utf-8")
+        (self.hub / "ccx" / "autonomy.json").write_text('{"projects": {"part": {"level": "L0"}}}', encoding="utf-8")
+        self.quota("codex", 0.1)
+        self.says("codex", "issues")
+        self.assertIn("autonomy level L0", self.pay(rec["run_id"])[0]["fix"])
+        self.assertIn("return 2", (Path(rec["cwd"]) / "two.py").read_text(encoding="utf-8"))
+
+    def test_no_fix_when_the_level_is_lowered_at_the_last_moment(self):
+        _, rec = self.one_vendor(more=({"files": {"two.py": "fixed = 1\n"}},))
+        rid, note = rec["run_id"], owed.read(self.p, rec["run_id"])
+
+        def looked(*_):
+            (self.hub / "ccx" / "tiers.toml").write_text('[autonomy]\nlevel = "L0"\n', encoding="utf-8")
+        found = latereview._settle(self.p, rid, {"verdict": "issues", "issues": ["[must] x"], "by": "codex:x"}, "review_issues")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(latereview, "_why_no_fix", looked):
+            got = latereview._fix(self.p, load_config(self.p), found, note)
+        self.assertIn("autonomy level L0", got)
+        self.assertIn("autonomy level L0", self.rec(rid)["fix_round_not_started"])
+        self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
+
+    def test_a_note_that_cannot_be_read_is_made_anew_from_the_record(self):
+        for broken in ("{", "[]"):
+            with self.subTest(broken):
+                _, rec = self.one_vendor()
+                rid, note = rec["run_id"], owed.read(self.p, rec["run_id"])
+                owed.file_of(self.p, rid).write_text(broken, encoding="utf-8")
+                self.quota("codex", 1.0)
+                self.assertIn("used up", self.pay(rid)[0]["why"])
+                now = owed.read(self.p, rid)
+                self.assertEqual([now[k] for k in ("run_id", "cwd", "tree")], [note[k] for k in ("run_id", "cwd", "tree")])
+                self.assertEqual((owed.restore(self.p), "making" in now), (0, False))
+                self.quota("codex", 0.1)
+                self.assertEqual(self.pay(rid), [{"run_id": rid, "review": "pass"}])
+
+    def test_a_note_that_breaks_while_the_review_is_made_loses_nothing(self):
+        _, rec = self.one_vendor()
+        rid = rec["run_id"]
+        (_, note), = owed.owing(self.p)
+        owed.file_of(self.p, rid).write_text("", encoding="utf-8")
+        latereview._failed(self.p, rid, note)
+        now = owed.read(self.p, rid)
+        self.assertEqual((now["tries"], now["tree"], now["again"]), (1, note["tree"], note["again"]))
+        self.assertIsNotNone(note["again"])
+
+    def test_restore_does_not_write_over_a_note_written_since_it_looked(self):
+        _, rec = self.one_vendor()
+        note = owed.read(self.p, rec["run_id"])
+        with mock.patch.object(owed, "ids", return_value=[]):             # the run ended right after the look into the folder
+            self.assertEqual(owed.restore(self.p), 0)
+        self.assertEqual(owed.read(self.p, rec["run_id"]), note)
+        owed.drop(self.p, rec["run_id"])
+        self.assertEqual((owed.restore(self.p), owed.read(self.p, rec["run_id"])["tree"]), (1, note["tree"]))
+
     def test_cut_off_right_after_the_review_the_person_is_told(self):
         _, rec = self.one_vendor()
         self.j("verify", rec["run_id"], "--ok", "1")
@@ -743,7 +836,7 @@ class TestOneCompanyWroteIt(Late):
         def looked(*_):                                       # `ccx owed` or a page looks, then the stop comes after the last of the ordinary checks
             self.assertEqual(owed.owing(self.p), [])
             self.assertTrue(owed.ask_to_stop(self.p, rid))
-        with mock.patch.dict(os.environ, self.env), owed.making(self.p, rid, me), \
+        with mock.patch.dict(os.environ, self.env), owed.making(self.p, rid, me, note), \
                 mock.patch.object(latereview, "_why_no_fix", looked):
             got = latereview._fix(self.p, load_config(self.p), latereview._settle(self.p, rid, found, "review_issues"), note)
         self.assertIn("it was stopped", got)
@@ -757,7 +850,7 @@ class TestOneCompanyWroteIt(Late):
 
         def said(rows=(), **one):
             one = {"run_id": rid, "stopped": False, "why": "not running: nothing to stop", **one}
-            with owed.making(self.p, rid, me), mock.patch.object(stop, "_stop_members", return_value=list(rows)), \
+            with owed.making(self.p, rid, me, {}), mock.patch.object(stop, "_stop_members", return_value=list(rows)), \
                     mock.patch.object(stop, "_single", return_value=one):
                 return stop.stop_for_cli(self.p, rid, 0)
         queue = {"run_id": "q-" + "0" * 32, "stopped": True}                # one that this run had started
