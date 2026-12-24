@@ -214,6 +214,14 @@ def _more(was, now) -> bool:
     return was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
 
 
+def _asks_whose(root: Path) -> bool:
+    """Is the question whose queue this folder has still open? Also when that cannot be read."""
+    try:
+        return any(w["what"] == "moved" for w in wq.to_confirm(root, wait=0.2))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return True
+
+
 def _confirm(a, root: Path) -> int:
     """`ccx q confirm`: shown first, then done with the code for exactly what was shown. Not for a sub-agent: its own
     lines are what this is about."""
@@ -223,11 +231,11 @@ def _confirm(a, root: Path) -> int:
         raise ValueError(f"only the person or the lead can confirm this, not a job of ccx: {why}")
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
-    was = _money(root)
+    was, moved = _money(root), bool(a.code) and _asks_whose(root)
     try:
         out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
-    except Exception:                                       # it can have been written already
-        if was and _more(was, _money(root)):
+    except BaseException:                                   # it can have been written already
+        if was and _more(was, _money(root)) or moved and not _asks_whose(root):
             onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
         raise
     if "to_confirm" not in out:

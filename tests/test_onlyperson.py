@@ -398,7 +398,12 @@ def test_a_limit_that_is_no_amount_is_refused_and_one_written_before_an_error_is
     assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [("ccx q confirm --ok 1", False)]
 
 
-def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys):
+@pytest.mark.parametrize("stopped", [False, True])
+def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys, stopped):
+    from ccx import queuecopy
+
+    def stop():
+        raise KeyboardInterrupt
     monkeypatch.setenv("CCX_LEAD", "claude")
     queue.add(repo, "one", "one")
     queue.set_budget(repo, 10.0)
@@ -408,9 +413,17 @@ def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys):
     f = away / ".ccx" / "queue" / "queue.jsonl"
     f.write_bytes(b"".join(f.read_bytes().splitlines(True)[:1]))               # a line of it is missing: ccx asks
     monkeypatch.chdir(away)
-    out = json.loads(ask(capsys, "q", "confirm", "--ok", "0")[1])
-    assert out["to_confirm"][0]["what"] == "moved" and ask(capsys, *out["next"].split()[1:])[0] == 0
-    assert [x["line"] for x in onlyperson.to_tell(paths())] == ["ccx q confirm moved --ok 0"]
+    out = json.loads(ask(capsys, "q", "confirm", "--ok", str(int(stopped)))[1])
+    assert out["to_confirm"][0]["what"] == "moved" and onlyperson.to_tell(paths()) == []
+    if stopped:
+        monkeypatch.setattr(queuecopy, "settle_moved", lambda *a, real=queuecopy.settle_moved: real(*a) and None or stop())
+        with pytest.raises(KeyboardInterrupt):
+            ask(capsys, *out["next"].split()[1:])
+        assert queue.load(away)["budget_usd"] == 10
+    else:
+        assert ask(capsys, *out["next"].split()[1:])[0] == 0
+    line = "ccx q confirm --ok 1" if stopped else "ccx q confirm moved --ok 0"
+    assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [(line, not stopped)]
 
 
 def test_what_waits_in_the_queue_and_a_request_are_two(repo, inside, monkeypatch, capsys):
