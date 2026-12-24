@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 import pytest
 
@@ -407,23 +408,51 @@ class TestItNeverStallsOrSpins(NodEnv):
 
 
 class TestTheNextStart(NodEnv):
-    def test_a_far_reset_of_one_tool_does_not_hide_that_another_may_be_back(self):
+    """A waker that starts the list whenever `due` says so, and every start is in vain."""
+
+    def setUp(self):
+        super().setUp()
         self.answers(one=[DONE])
         self.add("one")
         self.q("nod")
-        cfg, far = load_config(paths()), time.time() + 3 * 86400
-        stop = {"stopped": "backpressure", "kind": "quota", "resets_at": far}
+        self.now = self.start = time.time()
+        clock = mock.patch.object(nod.time, "time", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
 
-        def end(**k):
+    def starts(self, stop, asks=True, most=30, **k):
+        """Hours from the first start to each later one, until it wants a person. asks=False: somebody starts it at once again."""
+        cfg, at = load_config(paths()), []
+        for _ in range(most):
             before = nod.begins(paths(), self.work, cfg, False)
-            return nod.ends(paths(), self.work, cfg, before, stop, **k)
-        for n in range(nod.IN_VAIN):
-            got = end(dated=False)
-            self.assertEqual(round((got["at"] - time.time()) / nod.WAIT_S), 2 ** n)
-        self.assertEqual(end(dated=False)["at"], far)               # and the known end is not forgotten
-        self.assertEqual(end(dated=True)["at"], far)
-        stop["resets_at"] = time.time() + 5
-        self.assertEqual(end(dated=True)["why"], "look")
+            got = nod.ends(paths(), self.work, cfg, before, {"stopped": "backpressure", **stop(self.now)}, **k)
+            if got["next"] != "at":
+                self.assertEqual((got["next"], got["why"]), ("no", "look"))
+                return at
+            at.append(round((got["at"] - self.start) / 3600, 1))
+            self.now = got["at"] if asks else self.now + 1
+        self.fail(f"it never ends: {at}")
+
+    def test_one_tool_named_its_end_and_another_did_not(self):
+        for hours in (72, 12):
+            for later in ({"kind": "quota", "resets_at": self.start + hours * 3600}, {"kind": "auth"}):      # the first is met again, or not
+                with self.subTest(hours=hours, later=later["kind"]):
+                    self.now = self.start
+                    self.q("nod")
+                    first = {"kind": "quota", "resets_at": self.start + hours * 3600}
+                    at = self.starts(lambda now: first if now == self.start else later, dated=False)
+                    self.assertEqual(at, [0.2, 0.5, 1.2, 2.5, 5.2, 10.5, hours])
+
+    def test_an_end_that_is_named_anew_each_time_does_not_go_on_for_ever(self):
+        for seconds in (5, 6 * 3600):
+            with self.subTest(seconds=seconds):
+                self.q("nod")
+                self.assertEqual(len(self.starts(lambda now: {"kind": "quota", "resets_at": now + seconds})), nod.IN_VAIN)
+
+    def test_starts_by_hand_do_not_use_up_a_named_end(self):
+        end = self.start + 5 * 3600
+        with self.assertRaisesRegex(AssertionError, "never ends"):
+            self.starts(lambda now: {"kind": "quota", "resets_at": end}, asks=False)
 
 
 class TestWhatATryLeaves(unittest.TestCase):

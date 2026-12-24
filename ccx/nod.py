@@ -313,14 +313,17 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
         if not (rec := _record(q)):
             return None
         last = rec.get("wait") or {}
-        n = last.get("n", 0) + 1 if last.get("seen") == stands else 1
-        named = stop.get("resets_at") if stop.get("kind") == "quota" else None
-        later = time.time() + WAIT_S * 2 ** (min(n, IN_VAIN) - 1)
-        if n <= IN_VAIN:
-            until = max(later, named or 0) if dated else later
+        again, now = last.get("seen") == stands, time.time()
+        n = last.get("n", 0) + 1 if again else 1
+        # the end a tool named is kept, also when a later start does not meet that tool; past the tries only that one counts
+        named = [x for x in (last.get("named") if again else None,
+                             stop.get("resets_at") if stop.get("kind") == "quota" and n <= IN_VAIN else None) if x and x > now]
+        named = min(named, default=None)
+        if n > IN_VAIN:
+            until = named
         else:
-            until = named if named and named > later else None
-        return {**rec, "wait": {"seen": stands, "n": n, "until": until, "why": "limit" if stop.get("kind") == "quota" else "held up",
-                                "say": one_line(_safe(say or "it could not be started"), 300)}}
+            until = max(now + WAIT_S * 2 ** (n - 1), named or 0) if dated else now + WAIT_S * 2 ** (n - 1)
+        why = "limit" if stop.get("kind") == "quota" else "held up"
+        return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why, "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)
     return due(p, root, cfg, mine=True)
