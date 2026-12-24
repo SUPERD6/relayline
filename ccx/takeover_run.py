@@ -216,7 +216,7 @@ def crowded(p, record: dict, why: str) -> dict:
 def crowd_not_left(record: dict, why: str) -> None:
     """A model was at capacity and another was to go on, and never started: the entry says so, not that it moved."""
     moves, had = record.get("capacity_recovery"), attempts_of(record)
-    if moves and had and had[-1].get("kind") == "capacity" and moves[-1].get("to"):
+    if moves and had and had[-1].get("kind") == "capacity" and moves[-1].get("to") and moves[-1].get("from") == had[-1].get("rung"):
         moves[-1].update(to=None, action="stop", why=f"{moves[-1]['to']} was not started: {why}"[:300])
 
 
@@ -247,9 +247,9 @@ def reviewers(prev: dict | None) -> tuple[str, ...]:
 
 def review_void(record: dict, req, cfg: dict) -> str | None:
     """Why the review that asked for this fix round counts for nothing: whoever wrote it went on to write the job itself.
-    None: it was somebody else's. The fix has a review of its own, by one that wrote nothing, or it counts as not reviewed."""
+    None: it was somebody else's. An answer that stood counts also when it changed no file (ccx/writers.py). The fix has a review of its own, by one that wrote nothing, or it counts as not reviewed."""
     from .agents import same_vendor
-    for agent in dict.fromkeys(a["agent"] for a in attempts_of(record) if a.get("agent") and a.get("contributed") is not False):
+    for agent in dict.fromkeys(a["agent"] for a in attempts_of(record) if a.get("agent") and (a.get("ok") or a.get("contributed") is not False)):
         if same_vendor(agent, req.fix_writer or req.to, cfg):
             continue
         if any(same_vendor(agent, x, cfg) for x in req.reviewed_by if x != NOT_KNOWN):

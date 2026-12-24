@@ -624,11 +624,22 @@ def test_the_earliest_reset_is_one_still_to_come():
 
 def test_a_crowd_that_was_not_left_is_not_a_move():
     from ccx import leadview, mcp_jobs
-    rec = {"agent": "claude", "attempts": [{"agent": "claude", "kind": "capacity"}],
+    rec = {"agent": "claude", "attempts": [{"agent": "claude", "kind": "capacity", "rung": "claude:a:high"}],
            "capacity_recovery": [{"from": "claude:a:high", "to": "codex:b:high", "action": "switch", "same_vendor": False}]}
     assert "reassigned" not in " ".join(leadview.receipt_notes(rec)) and mcp_jobs._moved(rec) == {}     # ended before it could be put right
     takeover_run.crowd_not_left(rec, "a disk is full")
     assert (rec["capacity_recovery"][0]["to"], rec["capacity_recovery"][0]["action"]) == (None, "stop")
+
+
+def test_one_that_did_start_and_was_at_capacity_itself_stays_a_move():
+    """The run ended (a disk is full, git's settings held) before the second stop had an entry of its own."""
+    from ccx import leadview
+    move = {"from": "claude:a:high", "to": "codex:b:high", "action": "switch", "same_vendor": False}
+    rec = {"agent": "codex", "capacity_recovery": [dict(move)], "attempts": [
+        {"agent": a, "kind": "capacity", "rung": r} for a, r in (("claude", "claude:a:high"), ("codex", "codex:b:high"))]}
+    takeover_run.crowd_not_left(rec, "a disk is full")
+    assert rec["capacity_recovery"] == [move]
+    assert "reassigned claude→codex" in " ".join(leadview.receipt_notes(rec))
 
 
 @pytest.mark.parametrize("kinds,now,move", [
@@ -653,6 +664,8 @@ def test_when_the_earlier_review_counts_no_more(wrote, reviewed, says):
     assert says in said if says else said is None
     refused = [{"agent": a, **({"contributed": False} if a != "codex" else {})} for a in wrote]
     assert takeover_run.review_void({"attempts": refused}, req, {}) is None        # it wrote nothing
+    argued = [{**a, "ok": True} for a in refused]          # it changed no file and answered the review: that is its answer
+    assert bool(takeover_run.review_void({"attempts": argued}, req, {})) == bool(says)
 
 
 def test_what_the_one_before_said_is_kept_when_the_next_is_refused_at_once():
