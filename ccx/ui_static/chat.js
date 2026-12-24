@@ -317,7 +317,8 @@
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
       h("span.side", [j.by && name(j.by.agent), place(j.project), j.changed_at && ago(j.changed_at)].filter(Boolean).join(" · ")), h("span.sub", sub)));
   }
-  const loose = n => h("li.card.ask", h("p.line", n.ask), n.why && h("p.small", n.why), n.yourself && h("p.small", n.yourself), h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key})))));
+  const asks = n => [h("p.line", n.ask), n.why && h("p.small", n.why), n.kind === "only_you" && h("p.small", t("only_you")), n.yourself && h("p.small", n.yourself)];
+  const loose = n => h("li.card.ask", asks(n), h("div.opts", (n.options || []).map((o, i) => option(o, n.id + i, () => act("answer", {need: n.id, option: o.key})))));
   function list() {
     const running = data.jobs.filter(j => j.state === "running"), places = [...new Set(running.map(j => j.project))], alone = data.needs.filter(n => !data.jobs.some(j => j.need === n.id));
     const odd = data.unread?.length > 0 && h("p.note", t("unread"));
@@ -325,7 +326,7 @@
     return [odd, [...LANES, ["", "unsure"]].map(([l, g]) => {
       const rows = data.jobs.filter(j => lane(j) === g), own = g === "needs" ? alone : [];
       const first = rows.length && g === (running.some(j => lane(j) === "doing") ? "doing" : "reviewing") && running.length;
-      return rows.length + own.length > 0 && h("section", {class: g}, h("div.grouphead", h("h2", t("g_" + g)), h("span.count", String((data.counts?.[l] ?? rows.length) + own.length)),
+      return rows.length + own.length > 0 && h("section", {class: g}, h("div.grouphead", h("h2", t("g_" + g)), h("span.count", String(g === "needs" ? rows.length + own.length : data.counts?.[l] ?? rows.length)),
         first && places.length > 1 && places.map(p => h("button.quiet", {"data-f": "stop" + p, onclick: () => stopMany({project: p})}, t("stop_project", {p: place(p)}))),
         first && h("button.quiet", {"data-f": "stopall", onclick: () => stopMany({all: true})}, t("stop_all"))), h("ul.jobs", own.map(loose), rows.map(row)));
     }), data.more && limit < 200 && h("button.quiet", {"data-f": "older", onclick: () => { limit = Math.min(limit + 30, 200); load(); }}, t("older"))];
@@ -415,7 +416,7 @@
       j.undone ? h("p", t("undone_line")) : j.taken ? h("p", closed(j) + (zh() ? "。" : ".")) : j.in_folder === "no" && h("p", t("in_copy"))];
   }
   function needCard(n, j) {
-    return h("section.card.ask", h("p.line", n.ask), n.why && h("p.small", n.why), n.yourself && h("p.small", n.yourself),
+    return h("section.card.ask", asks(n),
       j.can.includes("answer") && !form && h("div.opts", (n.options || []).map((o, i) => option(o, i, () => act("answer", {need: n.id, option: o.key}))), h("button.quiet", {"data-f": "own", onclick: () => openForm(job, "answer")}, t("answer_own"))),
       n.meanwhile && h("p.small", t("meanwhile", {t: n.meanwhile})));
   }

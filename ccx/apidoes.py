@@ -246,7 +246,7 @@ class Does:
         ids = [f.rec["run_id"] for f in jobs]
         if whole:
             ids = [*dict.fromkeys(q for f in jobs if str(q := f.rec.get("parent_run") or "").startswith("q-")
-                                  and stop.queue_request(self.p, q).with_suffix(".json").exists()), *ids]
+                                  and stop.queue_runs(self.p, q)), *ids]
 
         def one(rid):
             try:
@@ -305,8 +305,8 @@ class Does:
         self.reads.seen.note_came(f.job.id, "accept", source(caller))
         try:
             got = self._ccx(f, caller, "verify", rec["run_id"], "--ok", "1" if ok else "0", *([f"--note={a['say']}"] if a.get("say") else []))
-            if got.get("error"):
-                raise Refused("cannot", clean(got["error"]))
+            if got.get("error") or got.get("refused"):
+                raise Refused("cannot", clean(got.get("error") or got.get("why") or got["refused"]))
         except Refused as exc:
             if key != "taken_in":
                 raise
@@ -468,7 +468,7 @@ class Does:
             return
         rid = f.work["run_id"]
         try:
-            repo = Path(json.loads((self.p.runs / rid / "undo.json").read_text(encoding="utf-8"))["repo"])
+            repo = Path((workspace.run_snapshot(self.p, f.work) or {})["repo"])
             out = workspace.undo(self.p, rid, apply=True, authorize=lambda not_locked, _: workspace._undo(self.p, rid, True, check_plan=same))
             if not out.get("applied"):
                 raise Refused("cannot", clean(out.get("refused") or out.get("nothing_to_undo") or out.get("git_error")) or "nothing was undone")

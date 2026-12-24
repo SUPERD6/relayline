@@ -218,7 +218,7 @@ class TestData(Env):
             put_run(self.hub, rid, folder, caller="codex", to="deepseek")
         for folder in (self.work, linked):
             wq.add(folder, "queued", "do it")
-        main, pid = self.work.resolve(), ui._pid(self.work)
+        main, pid = self.work.resolve(), ui.project_key(self.work)
         for scope in (None, self.work, linked):                       # --project names any folder of the repository
             data = ui.collect(self.p, project=scope, quota_wait=False)
             self.assertEqual([(x["id"], x["name"], x["path"]) for x in data["projects"]],
@@ -240,13 +240,13 @@ class TestData(Env):
         put_run(self.hub, "r1", linked, caller="codex", to="deepseek")
         ui.board.post_run(linked.resolve(), {"run_id": "r1", "caller": "codex", "to": "deepseek", "label": "x"},
                           "started")
-        main, pid = self.work.resolve(), ui._pid(self.work)
+        main, pid = self.work.resolve(), ui.project_key(self.work)
         data = ui.collect(self.p, quota_wait=False)
         self.assertEqual([(x["id"], x["path"]) for x in data["projects"]], [(pid, str(main))])
         self.assertEqual(data["projects"][0]["folders"], [str(linked.resolve())])
         conv, = data["conversations"]
         self.assertEqual((conv["id"], conv["group"], conv["name"]),
-                         (ui._pid(linked), pid, f"{self.work.name} · feature"))
+                         (ui.project_key(linked), pid, f"{self.work.name} · feature"))
         srv = ui.UI(self.p)
         self.addCleanup(srv.httpd.server_close)
         self.assertEqual(srv.chat_root(pid), main)
@@ -264,7 +264,7 @@ class TestData(Env):
         put_run(self.hub, "r-main", self.work, caller="codex", to="deepseek")
         srv = ui.UI(self.p)
         self.addCleanup(srv.httpd.server_close)
-        main, pid = self.work.resolve(), ui._pid(self.work)
+        main, pid = self.work.resolve(), ui.project_key(self.work)
 
         def said(text="look around", at=srv, project=pid):
             return at.prepare_chat({"project": project, "text": text}).get("main_repo")
@@ -590,7 +590,7 @@ class TestLang(Env):
         out = self.ccx("mem", "delta", "--as", "claude", "--peek").stdout
         self.assertIn("`ccx ui`", out)
         self.ccx("config", "set", "ui.lang", "zh")
-        self.assertIn("件派出去的活等你处理", self.ccx("mem", "delta", "--as", "claude", "--peek").stdout)
+        self.assertIn("件事等你处理", self.ccx("mem", "delta", "--as", "claude", "--peek").stdout)
 
 
 class TestRealRuns(Env):

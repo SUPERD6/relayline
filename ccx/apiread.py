@@ -16,7 +16,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, ledger, projects, queue, review_tests, viewdata
+from . import agents, available, ledger, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -25,6 +25,7 @@ from .metering import cost_unknown
 from .viewreader import Reader
 
 PARTS = ("projects", "agents", "spend", "jobs", "needs")
+KINDS = {"job": "only_you", "big": "only_you", "held": "look", "queue": "look", "issue": "question"}        # what waiting.asks lists
 LIMIT, MOST, NEWS = 30, 200, 100
 TEXT = 20000
 DAMAGED = (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error)
@@ -149,7 +150,7 @@ class Caller:
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
         self.kind, self.name = kind, name
-        self.project = viewdata._pid(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
+        self.project = viewdata.project_key(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:
         """The one project an answer is about; None: all."""
@@ -199,7 +200,7 @@ class Reads:
             return {}
         if got and not all(isinstance(e, dict) and e.get("path") for e in got.get("projects") or []):
             self.unread.add("projects")
-        return self._try("projects", lambda: viewdata._catalog(self.rd), {})
+        return self._try("projects", lambda: viewdata.catalog_of(self.rd), {})
 
     def _ledger(self) -> list[dict]:
         rows = self.rd.ledger_rows()
@@ -232,8 +233,8 @@ class Reads:
         out = {}
         for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
-                q = queue.from_events(root, self.rd.records(queue.journal(root), queue.read_event))
-                if any(n and f == queue.journal(root) for f, n in self.rd.skipped.items()):
+                q = queue.from_events(root, self.rd.records(queue.journal(root, self.p), queue.read_event))
+                if any(n and f == queue.journal(root, self.p) for f, n in self.rd.skipped.items()):
                     self.unread.add("needs")
             except DAMAGED:
                 self.unread.add("needs")
@@ -291,7 +292,7 @@ class Reads:
         named = {}
         for folder, e in self.catalog().items():
             root = viewdata.shown_project(folder)
-            pid = viewdata._pid(root)
+            pid = viewdata.project_key(root)
             roots.setdefault(pid, root)
             last[pid] = max(last.get(pid, 0), when(e.get("last_active")) or 0)
             if root == folder or pid not in named:
@@ -356,7 +357,7 @@ class Reads:
                 self.unread.add("spend")
                 by, n = {}, 1
             for x in by.values():
-                if ledger._is_finite_num(x) and x >= 0:
+                if ledger.is_finite_num(x) and x >= 0:
                     usd = (usd or 0) + x
                 else:
                     self.unread.add("spend")
@@ -367,7 +368,7 @@ class Reads:
                 if rec.get("state") == "running" and (when(rec.get("ts")) or day.timestamp()) >= day.timestamp():
                     for a in ledger.attempts_of(rec):
                         x = a.get("ae_usd")
-                        if ledger._is_finite_num(x) and x >= 0 and not cost_unknown(a):
+                        if ledger.is_finite_num(x) and x >= 0 and not cost_unknown(a):
                             usd = (usd or 0) + x
                         elif x is not None or cost_unknown(a):
                             unpriced += 1
@@ -413,9 +414,19 @@ class Reads:
             for it in q["items"].values():
                 if held := queue.open_question(it):
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
-                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata._pid(viewdata.shown_project(root)),
+                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=f'ccx q decide {held["id"]} --answer "..."')
+        # what is no run and no piece: `ccx now` and the workbench list the same
+        asks, lost = waiting.asks(self.p, scratch=viewdata.scratch_roots(self.p))
+        for x in asks:
+            if not x["test"]:
+                job = of_run.get(x["id"]) if x["kind"] == "held" else None
+                need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
+                     project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
+                     job=job if job and not good[job].running else None, yourself=clean(x["cmd"] or x["do"]))
+        if lost:
+            self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
 
     # ---- for one caller ----

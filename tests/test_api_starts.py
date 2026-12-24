@@ -36,7 +36,7 @@ class Calls(AdapterEnv):
         cat.setdefault("projects", []).append({"name": name or Path(folder).name, "path": str(folder), "aliases": [], "last_active": time.time(), **more})
         projects.save(self.p, cat)
         from ccx import viewdata
-        return viewdata._pid(viewdata.shown_project(Path(folder)))
+        return viewdata.project_key(viewdata.shown_project(Path(folder)))
 
     def ask(self, name, caller=ME, **args):
         answer = self.api.call(name, args, caller)

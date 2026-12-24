@@ -37,7 +37,7 @@ def decision(p, cfg: dict, spec: dict, caller: str) -> dict | None:
     tight = any(quota.is_tight(w, limit) for w in known)
     queue_request = spec.get("_self_first_request_source") == "queue"
     explicit = (queue_request or spec.get("to") not in (None, "", "auto") or
-                bool(spec.get("model") or spec.get("provider") or spec.get("role")))
+                bool(spec.get("model") or spec.get("provider") or spec.get("role") or spec.get("goes_on")))
     checks = {"quota_tight": tight if known else "Unknown",
               "quota_missing": missing,
               "large_context": ctx >= ctx_limit if ctx is not None else "Unknown",

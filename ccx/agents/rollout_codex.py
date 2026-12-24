@@ -17,6 +17,13 @@ def _ts(s: str | None) -> float | None:
         return None
 
 
+def codex_headless(meta: dict) -> bool:
+    """A `codex exec` run (ccx's own sub-agents among them), not a person's session. The header says
+    `originator: codex_exec`, unless the run was started from inside the Codex desktop app: it inherits the app's
+    originator ("Codex Desktop") and only `source: exec` tells it apart (#1537)."""
+    return meta.get("originator") == "codex_exec" or meta.get("source") == "exec"
+
+
 def codex_parent(meta: dict) -> str | None:
     """The thread that spawned this Codex session as a sub-agent (multi_agent), else None."""
     src = meta.get("source")
@@ -72,7 +79,7 @@ class RolloutFolder:
         elif typ == "event_msg" and (count := codex_log.token_count(pl)):
             cur, last = count
             if t is not None and (self.quota_since is None or t >= self.quota_since):
-                from ..metering import _is_finite_num as known
+                from ..metering import is_finite_num as known
                 for win, used, minutes, resets in codex_log.rate_windows(pl) or ():
                     if known(used):                        # a percent in another form is not one (quota.py counts it)
                         self.quota.append((t, win, minutes if known(minutes) else None, used, resets if known(resets) else None))

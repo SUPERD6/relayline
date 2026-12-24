@@ -152,7 +152,7 @@
   function renderSide(route) {
     const all = [];
     for (const pr of (D && D.projects) || []) for (const tk of pr.tasks) all.push(...acts(tk.pieces));
-    all.push(...convTodos());
+    all.push(...convTodos(), ...asks());
     let state = SNAP ? `<span class="dot snap"></span>${t("snapshot")}` : OFFLINE ? `<span class="dot off"></span>${t("offline")}` :
       `<span class="dot"></span>${D ? t("updated", {a: raw(ago(D.generated))}) : "…"}`;
     let h = `<div class="brand"><b>ccx</b><span style="color:var(--muted)">${t("now")}</span>${D && D.demo ? `<span class="demo-tag">${t("demo_tag")}</span>` : ""}<span class="live">${state}</span></div>
@@ -219,22 +219,22 @@
       tasks++;
       walk(tk.pieces, (p, ch) => { if (p.status === "run") running++; if (p.act) todos.push({pr, tk, p, ch}); });
     }
-    const ct = convTodos();
+    const ct = convTodos(), as = asks();
     let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML() + unreadHTML();
     if (!tasks) {
-      h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length ? `<h2>${t("todo_all")}</h2><div class="todo">${convTodoHTML(ct)}</div>` : "")
+      h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length + as.length ? `<h2>${t("todo_all")}</h2><div class="todo">${askHTML(as)}${convTodoHTML(ct)}</div>` : "")
         + sugHTML() + leadsHTML() + discRecentHTML() + othersHTML() + weekHTML();
       return h;
     }
     const parts = [t("ov_running", {n: running})], nsug = (D && D.suggestions_total) || ((D && D.suggestions) || []).length;
-    const nwait = todos.length + ct.length;
+    const nwait = todos.length + ct.length + as.length;
     parts.push(nwait ? `<span class="warn">${t("ov_waiting", {n: nwait})}</span>` : `<span class="good">${t("ov_nothing")}</span>`);
     if (nsug) parts.push(`<span class="warn">${t("ov_sug", {n: nsug})}</span>`);
     const qw = quotaWarn(); if (qw) parts.push(qw);
     if (D.inbox) parts.push(`<span class="warn">${t("ov_inbox", {n: D.inbox})}</span>`);
     h += `<p class="lead">${parts.join(" · ")}</p>`;
     if (nwait) {
-      h += `<h2>${t("todo_all")}</h2><div class="todo">` + convTodoHTML(ct);
+      h += `<h2>${t("todo_all")}</h2><div class="todo">` + askHTML(as) + convTodoHTML(ct);
       todos.sort((a, b) => (a.p.act.kind === "review") - (b.p.act.kind === "review"));
       for (const x of todos) h += todoRow(x.p.act.kind === "review" ? "review" : "decide", href([x.pr.id, x.tk.id].concat(x.ch.map(c => c.id)), x.p.id),
         t(x.p.act.what), esc(x.p.title), esc(x.pr.name) + " › " + esc(cut(taskTitle(x.tk), 40)));
@@ -258,6 +258,19 @@
   function todoRow(kind, link, action, said, place) {
     return `<a class="${KCLS[kind]}" href="${link}"><span class="kchip k-${kind}">${t("k_" + kind)}</span><b>${action}</b>`
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
+  }
+  /* what waits for the person and is no piece or message (ccx/waiting.py): a job an AI wants to start, what only they may
+     decide, a stop until they have looked, a question on a GitHub issue, a line in a work queue that ccx did not write.
+     Nothing here can be answered on the page, so each says what to do or type */
+  function asks() { return ((D && D.asks) || []).filter(a => TESTS || !a.test); }
+  function askHTML(list) {
+    return list.map(a => {
+      const p = {w: agentName(a.who), look: a.look_at || "", do: a.do, path: a.path || ""};
+      return `<div class="askrow"><span class="kchip k-decide">${t("k_decide")}</span><b>${t("ask_t_" + a.kind, p)}</b><span class="where">${esc(a.project)}</span>`
+        + `<span class="said">${esc(a.title)}</span><span class="do">${t("ask_" + a.need, p)}${a.cmd ? ` <code class="mono">${esc(a.cmd)}</code>` : ""}`
+        + (a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.id)}</a>` : "")
+        + `${a.kind === "job" && !["job_other", "job_again"].includes(a.need) ? " " + t("ask_again", p) : ""}${a.kind === "big" ? " " + t("ask_leave") : ""}</span></div>`;
+    }).join("");
   }
   /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */
   function unreadHTML() { return D.unreadable_lines ? `<p class="stat"><span class="warn">${t("unreadable_lines", {n: D.unreadable_lines})}</span></p>` : ""; }
@@ -403,7 +416,7 @@
   }
   /* what waits for the person anywhere, and what runs: the overview keeps the buttons */
   function mapWaitHTML() {
-    let n = convTodos().length, running = 0;
+    let n = convTodos().length + asks().length, running = 0;
     for (const pr of D.projects) for (const tk of pr.tasks) walk(tk.pieces, p => { if (p.act) n++; if (p.status === "run") running++; });
     return `<p class="stat">${n ? `<span class="warn">${t("map_wait", {n})}</span>` : `<span class="good">${t("ov_nothing")}</span>`} · ${t("map_running", {n: running})} · <a href="#/all">${t("map_all")}</a></p>`;
   }
@@ -520,7 +533,7 @@
     const m = D && D.month;
     if (!m) return `<p class="stat">${t("month_wait")}</p>`;
     const since = new Date(m.since * 1000), day = t("date_md", {m: since.getMonth() + 1, d: since.getDate()});
-    return `<p class="stat">${t("month_spent", {d: day, u: cost({usd: m.sub_usd, usd_unknown: m.usd_unknown}), n: m.runs || 0})}</p>`;
+    return `<p class="stat">${t("month_spent", {d: day, u: cost({usd: m.sub_usd, usd_unknown: m.usd_unknown}), n: m.runs || 0})}${m.left_out ? " " + t("month_left_out", {n: m.left_out}) : ""}</p>`;
   }
   /* secondary, never bold: only a saving `ccx trial` measured is shown as a number; until then spend only (P1-4) */
   function monthSavingHTML() {
@@ -643,7 +656,7 @@
     if (b.cmd.includes("{usd}")) {
       const tk = findTask(findProject(where(key).project), where(key).task) || {};
       const base0 = holder === tk ? Math.max(tk.budget || 0, tk.spent || 0) : 0;
-      ACT = {key, btn: id, b, label: b.label, stage: "usd", usd: (Math.ceil(base0) + 5).toFixed(2)}; paintAct(); return;
+      ACT = {key, btn: id, b, label: b.label, stage: "usd", usd: b.usd || (Math.ceil(base0) + 5).toFixed(2)}; paintAct(); return;
     }
     prepare(key, id, b, {});
   }
@@ -1214,6 +1227,7 @@
       if (c.broken) h += `<p class="warn">${esc(c.broken)}</p>`;
       if (c.unchanged_tree) h += `<p class="warn">${t("j_unchanged")}</p>`;
       if (c.weak) h += `<p class="warn">${esc(c.weak)}</p>`;
+      if (c.login_hint) h += `<p class="warn">${esc(c.login_hint)}</p>`;
       h += c.tail ? `<div class="k">${t("j_tail")}</div><pre class="tail mono">${esc(c.tail)}</pre>` : `<p class="cost">${t("j_no_tail")}</p>`;
     } else h += `<p class="cost">${t("j_no_check")}</p>`;
     h += `</div></div>`;
@@ -1342,7 +1356,7 @@
     let h = banner() + `<p><a href="/runs">${t("runs_nav")}</a> › ${esc(rid)}</p><h1>${esc(r.task || rid)}</h1><p>${esc(r.from)} → ${esc(r.rung || r.to)} · ${runStatus(r)}</p>`;
     h += `<section class="card run-section" id="run-dispatch"><h2>${t("runs_dispatch")}</h2>${runText(r.dispatch.brief)}<h3>${t("runs_context")}</h3>${runText(r.dispatch.context)}<details><summary>${t("runs_prompt")}</summary>${runText(r.dispatch.prompt)}</details></section>`;
     h += `<section class="card run-section" id="run-activity"><h2>${t("runs_activity")}</h2><p class="cost">${t("runs_event_note")}</p><ol class="run-events">${r.activity.events.map(e => `<li><span class="cost">${esc(e.ts || t("runs_unknown"))} · ${esc(e.kind)} · ${esc(e.phase || "")}</span><pre>${esc(e.text)}</pre>${e.kind === "command" ? `<small>${t("runs_exit")}: ${esc(runValue(e.exit_code))}</small>` : ""}${e.output ? `<details><summary>${t("runs_output")}</summary><pre>${esc(e.output)}</pre></details>` : ""}</li>`).join("")}</ol></section>`;
-    h += `<section class="card run-section" id="run-checks"><h2>${t("runs_checks")}</h2><pre>${esc(c.cmd || t("runs_unknown"))}</pre><p>${t("runs_exit")}: ${esc(runValue(c.exit))}</p><h3>${t("runs_covers")}</h3><pre>${esc(runValue(c.covers))}</pre><p>basis_changed: ${esc(runValue(c.basis_changed))} · added_to: ${esc(runValue(c.added_to))}</p><pre>${esc(c.tail || "")}</pre></section>`;
+    h += `<section class="card run-section" id="run-checks"><h2>${t("runs_checks")}</h2><pre>${esc(c.cmd || t("runs_unknown"))}</pre><p>${t("runs_exit")}: ${esc(runValue(c.exit))}</p><h3>${t("runs_covers")}</h3><pre>${esc(runValue(c.covers))}</pre><p>basis_changed: ${esc(runValue(c.basis_changed))} · added_to: ${esc(runValue(c.added_to))}</p>${c.broken ? `<p class="warn">${esc(c.broken)}</p>` : ""}${c.login_hint ? `<p class="warn">${esc(c.login_hint)}</p>` : ""}<pre>${esc(c.tail || "")}</pre></section>`;
     h += `<section class="card run-section" id="run-review"><h2>${t("runs_review")}</h2><p>${rv.error ? t("runs_review_error", {e: rv.error}) : rv.verdict === "skipped" ? t("rv_skipped") + (rv.skipped ? " · " + esc(rv.skipped) : "") : esc(rv.by || t("runs_unknown")) + " · " + (rv.verdict === "not-independent" ? t("rv_not-independent") : esc(rv.verdict || t("runs_unknown")))}</p><pre>${esc(rv.summary || "")}</pre>${rv.issues.map(i => `<pre>${esc(runValue(i))}</pre>`).join("")}${(rv.notes || []).map(n => `<pre>${esc(runValue(n))}</pre>`).join("")}<h3>${t("runs_fixes")}</h3><p>${t("runs_round")}: ${esc(runValue(rv.round))}</p>${rv.fixes.map(f => `<p>${f.run_id ? `<a href="${runHref(f.run_id)}">${esc(f.run_id)}</a>` : t("runs_round") + " " + esc(runValue(f.round))} · ${esc(f.kind)}<br>${esc(f.summary)}</p>`).join("")}</section>`;
     h += `<section class="card run-section" id="run-receipt"><h2>${t("runs_receipt")}</h2><p>${t("runs_cost")}: ${cost(receipt)} · ${t("runs_wall")}: ${dur(receipt.seconds)}</p><pre>${esc(JSON.stringify(receipt, null, 2))}</pre><button class="btn" data-run-diff="${esc(rid)}">${t("runs_diff")}</button> <a href="${judgeHref(rid)}">${t("runs_decide")}</a>${RUNDIFF && RUNDIFF.run_id === rid ? `<pre>${esc(RUNDIFF.diff || t(RUNDIFF.note || "runs_unknown"))}</pre>` : ""}</section>`;
     return h;
@@ -1405,7 +1419,7 @@
     if (!CHATPROJECT && projects.length) selectChatProject(projects[0].id);
     const roleButtons = CHATROLES.length ? `<div class="chat-roles" role="group" aria-label="${t("chat_roles")}"><span>${t("chat_roles")}</span> ${CHATROLES.map(r => `<button class="btn" data-chat-role="${esc(r.name)}" title="${esc(r.spec)}">${esc(r.name)}</button>`).join(" ")}</div>` : "";
     return `<section class="card ui-chat"><h2>${t("chat_title")}</h2><p>${t("chat_rule")}</p><label for="chat-project">${t("runs_project")}</label><select id="chat-project">${projects.map(p => `<option value="${esc(p.id)}"${p.id === CHATPROJECT ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select>${roleButtons}<label for="chat-input">${t("chat_input")}</label><textarea id="chat-input" maxlength="4000" rows="4">${esc(CHATDRAFT)}</textarea><button class="btn" data-chat="preview">${t("chat_preview")}</button>`
-      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.check_notice ? `<p role="note">${esc(CHATPREP.role.check_notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")}</button></div>` : "")
+      + (CHATPREP ? `<div class="cmd"><p>${t("chat_will")}</p><pre>${esc(CHATPREP.cmd)}</pre>${CHATPREP.main_repo ? `<p role="note">${t("chat_in_main", {name: CHATPREP.main_repo})}</p>` : ""}${CHATPREP.role ? `<p>${esc(CHATPREP.role.spec)}</p><pre>${esc(JSON.stringify(CHATPREP.role.effective_defaults))}</pre>${CHATPREP.role.notice ? `<p role="note">${esc(CHATPREP.role.notice)}</p>` : ""}<pre>${esc(CHATPREP.brief)}</pre>${chatModeHTML()}` : ""}<p>${t("chat_estimate")}: ${CHATPREP.estimate === "unknown" ? t("runs_unknown") : usd(CHATPREP.estimate)} · ${t("chat_ttl")}</p><button class="btn primary" data-chat="confirm">${t("chat_confirm")}</button></div>` : "")
       + chatOutcome() + `</section>`;
   }
   function repaintChat() {

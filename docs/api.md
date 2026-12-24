@@ -84,7 +84,8 @@ them to it: only `ccx/api.py` may use what is behind, and what is in front may u
   not. `plan`, `start` and `go_on` answer an AI `not_built` here.
 - Pieces of a queue that have not begun are not in the list; what they ask you is.
 - A job done in a copy comes into your project folder as uncommitted changes when you take it: committing them is up to you.
-- `undo` takes back the last round of a job that has several, or everything it brought in from a copy; its question says what stays.
+- `undo` takes back a job as a whole, over all its rounds and AIs, or everything it brought in from a copy. When somebody committed or
+  edited in between, it takes back what came after that; its question says what stays.
 - `back` brings back only what was undone from here, not what `ccx undo` undid, and does not stage the files again. If ccx is killed
   just as an undo ends, `back` is not offered either; killed while `back` puts files into the folder it worked in, the row does not tell; the files are then still under `.ccx/undo/`.
 - What git ignores, and a repository inside the project, is not brought in from a copy: a repository inside is named and turned down,
@@ -909,6 +910,7 @@ What waits for you. Words may be added.
 | `out_of_quota` | nobody who could go on has quota left |
 | `sign_in` | an AI needs you to sign in or set it up |
 | `cap` | a job reached its spending cap |
+| `only_you` | an AI asked for something only you may do. `yourself` is what to type in a terminal if you agree |
 | `unclear` | only in an answer of `plan`: it cannot be done as you want it, or the project is not clear |
 
 ### `word:action`

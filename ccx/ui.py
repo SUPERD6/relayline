@@ -91,7 +91,7 @@ from . import uiactions
 from . import queue as wq
 from .assessment import receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
-from .metering import _is_finite_num, cost_unknown
+from .metering import is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -102,9 +102,9 @@ from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the wo
 from .uiactions import ACT_TTL_S, SAY_MAX
 from .viewdata import (
     CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
-    _board_ts, _brief_of, _catalog, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
-    _max_machine, month_start, _pid, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
-    _short, shown_project, shown_root, ui_lang, _undo_state, _waits,
+    _board_ts, brief_of, catalog_of, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
+    _max_machine, month_start, project_key, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
+    _short, shown_project, shown_root, ui_lang, undo_state, _waits,
 )
 from .viewreader import Reader, _later, board_entries
 from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
@@ -499,7 +499,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "act": act,
         "ctl": [_btn("b_stop", ["ccx", "stop", rec["run_id"]], "bad")] if running and not act else [],
     }
-    can_undo, undo_note = _undo_state(rd, rec)
+    can_undo, undo_note = undo_state(rd, rec)
     if can_undo:                                     # shown beside the change on the card (U1), two steps as always
         piece["ctl"].append({**_btn("b_undo", ["ccx", "undo", rec["run_id"], "--apply"], "bad"),
                              "note": "act_undo_note"})
@@ -529,6 +529,8 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
         key = ("h_" + k) if k in ("needs_write", "check_failed", "check_broken", "review_failed", "quota", "capacity", "timeout",
                                   "over_budget", "no_changes", "env", "ok_self_checked") \
             else "h_done" if rec.get("ok") and st in ("done", "partial") else "h_failed"
+        if key == "h_check_broken" and (rec.get("check") or {}).get("own_files_changed"):
+            key = "h_own_files"
         if key == "h_timeout" and rec.get("stalled"):
             key = "h_stalled"
         out.append({"ts": t, "k": key, "p": {"t": title},
@@ -623,6 +625,7 @@ def _last_model(f: Path) -> str:
 
 
 def _codex_leads(since: float, mine: set[str]) -> list[dict]:
+    from .usage import codex_children, codex_headless
     root = codex_home() / "sessions"
     days = {time.strftime("%Y/%m/%d", time.localtime(t)) for t in (since, time.time())}
     out = []
@@ -635,12 +638,11 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             except (OSError, ValueError):
                 continue
             sid = meta.get("id") or f.stem
-            if mt < since or sid in mine or meta.get("originator") == "codex_exec":
+            if mt < since or sid in mine or codex_headless(meta):
                 continue
             src = meta.get("source")
             if isinstance(src, dict) and src.get("subagent"):
                 continue
-            from .usage import codex_children
             unread: list = []
             kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
             out.append({"agent": "codex", "model": agents.codex_log.last_model(_tail_lines(f)), "session": sid,
@@ -729,7 +731,7 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
         with display_snapshot(rd.p, cfg):  # make can run on a background thread
             s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
         t = s["totals"]
-        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"],
+        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"], "left_out": s.get("ledger_rows_left_out", 0),
                 **({"usd_unknown": t["runs_cost_open"]} if t.get("runs_cost_open") else {}), "saving": t["saving"],
                 "quota_units": t.get("sub_quota_units", 0), "billing": s.get("billing", {"mode": "api"}),
                 "kind": t["saving_kind"], "ci95": t["saving_ci95"], "n": t["saving_n"]}
@@ -1165,9 +1167,9 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
 
     for r in shown.values():
         roots.setdefault(root_of(r), {})
-    catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
+    catalog = catalog_of(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and wq.journal(root).exists():
+        if root not in roots and wq.journal(root, p).exists():
             roots[root] = {}
     tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
 
@@ -1182,7 +1184,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
     for root in roots:
-        q = wq.from_events(root, rd.records(wq.journal(root), wq.read_event))
+        q = wq.from_events(root, rd.records(wq.journal(root, p), wq.read_event))
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -1203,12 +1205,12 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             hist += hist_of_run(r, it.get("title") or "")
         aside = top_of(root) != root                 # each linked worktree keeps its own queue and buttons
         tasks_by_root[root].append({
-            "id": f"queue-{_pid(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
+            "id": f"queue-{project_key(root)}" if aside else "queue", **({"folder": root.name} if aside else {}),
             "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
             "spent": wq.spent(q), "spent_unknown": wq.cost_open(q),
-            "budget": q["budget_usd"] if _is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
+            "budget": q["budget_usd"] if is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
@@ -1240,7 +1242,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             latest = shown[runs[-1]]
             piece_run.update({x: latest["run_id"] for x in runs})     # P2-10: a receipt opens its piece
             title = (shown[head].get("label") if shown[head].get("label") and not str(shown[head]["label"]).startswith("q:")
-                     else "") or _short(_brief_of(p.runs / head, rd)) or head
+                     else "") or _short(brief_of(p.runs / head, rd)) or head
             pc = piece_of_run(rd, latest, verdicts.get(latest["run_id"]), now, title)
             pc["id"] = _sid(head)
             pc["test"] = any(is_test(shown[x], scratch) for x in runs)
@@ -1291,7 +1293,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             extra = lead_hist(sw, t)
             if extra:
                 t["hist"] = sorted(t["hist"] + extra, key=lambda h: h.get("ts") or 0)[-40:]
-        projects.append({"id": _pid(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
+        projects.append({"id": project_key(top), "name": (e or {}).get("name") or top.name or str(top), "path": str(top),
                          "folders": [str(r) for r in homes if r != top],
                          "tasks": tasks[:30], "test": is_scratch(top, scratch) or all(t["test"] for t in tasks),
                          "rules": _rules(rd, e) if e else [], "level": _level(rd, e), "lead_switch": sw})
@@ -1325,7 +1327,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if c:
             top = top_of(root)
             if top != root:                   # its own board and replies, listed under its repository (#1174)
-                c.update(group=_pid(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
+                c.update(group=project_key(top), name=f"{(catalog.get(top) or {}).get('name') or top.name} · {c['name']}")
                 linked.setdefault(c["group"], []).append((root, c))
             convs.append(c)
     convs.sort(key=lambda c: -(c["last"] or 0))
@@ -1336,14 +1338,19 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not is_test(r, scratch):
             real_by_root.setdefault(top_of(root_of(r)), []).append(r)
     for pr in projects:
-        root = Path(pr["path"]).resolve()
+        root = _resolved(pr["path"])
         try:
             maps.append(project_map(rd, p, pr, real_by_root.get(root, []), verdicts,
                                     piece_run, conv_of.get(pr["id"]), talks, now - 7 * 86400, since,
                                     linked.get(pr["id"], [])))
         except Exception:  # noqa: BLE001 — the page still shows the rest
             continue
-    from . import memsuggest
+    from . import holds, memsuggest, waiting as asked
+    asks, unread = asked.asks(p, proj, scratch, rd.shut & rd.skipped.keys())               # jobs, stops and questions that are no run or piece
+    at_run = {pc.get("run_id") for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
+              if str((pc.get("act") or {}).get("what")).startswith("a_git_held") and not pc.get("test")}
+    asks = [{"project": holds.plain(top_of(root).name) if (root := x.pop("root")) else "", **x}
+            for x in asks if not asked.told(x, at_run)]       # the run's own row has its button
     try:                                                      # H5: notes that wait for the person's yes or no
         ranked = memsuggest.ranked(p)              # the first few only: the rules sift, the person judges
         sugs = [{k: s.get(k) for k in ("id", "kind", "text", "by", "source", "ts")} for s in ranked[:memsuggest.SHOW]]
@@ -1352,7 +1359,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         sugs, n_sugs = [], 0
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
-        "unreadable_lines": sum(rd.skipped.values()),
+        "unreadable_lines": sum(rd.skipped.values()) + unread,
+        "asks": asks,
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
@@ -1547,7 +1555,7 @@ def _run_row(rd: Reader, rec: dict) -> dict:
             display_status = "review_error"
     d = rd.p.runs / rec["run_id"]
     task = _visible_brief(d)
-    return {"run_id": rec["run_id"], "ts": ts, "project": _pid(root) if root else None,
+    return {"run_id": rec["run_id"], "ts": ts, "project": project_key(root) if root else None,
             "headline": leadview.record_headline(rec),
             "project_name": root.name if root else "", "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"),
             "rung": last.get("rung") or rec.get("first_rung"), "task": _short(task or rec.get("label") or ""),
@@ -1849,9 +1857,9 @@ def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, P
     """The projects whose board the page reads: the ones it shows and the `ccx projects` catalog (with --project only
     that one and its linked worktrees shown), each with a board file. Nothing else is ever opened."""
     out: dict[str, Path] = {}
-    for r in ([proj, *roots] if proj else [*roots, *_catalog(rd)]):
+    for r in ([proj, *roots] if proj else [*roots, *catalog_of(rd)]):
         if r is not None and board.journal(r).exists():
-            out.setdefault(_pid(r), r)
+            out.setdefault(project_key(r), r)
     return out
 
 
@@ -1873,7 +1881,7 @@ def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | 
                       "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or "")),
                       "reply_version": rd.draft_version(e)})
     todos.sort(key=lambda x: -x["id"])
-    return {"id": _pid(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
+    return {"id": project_key(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
             "threads": len({str(e.get("thread")) for e in es}), "messages": len(es),
             "last": _board_ts(es[-1].get("ts")), "todos": todos[:CONV_TODOS_MAX],
             "test": is_scratch(root, scratch)}
@@ -1947,7 +1955,8 @@ def handoff_argv(p: Paths, argv: list[str], by: str) -> tuple[list[str], str | N
 
 def handoff_result(argv: list[str], out: str) -> dict | None:
     """What the page shows after the handoff ran: the file and the one line to give the incoming lead (`paste`, from
-    `ccx handoff`'s JSON; else the project's newest handoff file and the same line)."""
+    `ccx handoff`'s JSON or, when that says nothing has to be pasted, made here for who wants it; else the project's newest
+    handoff file and the same line)."""
     to = argv[argv.index("--to") + 1] if "--to" in argv else ""
     root = Path(argv[argv.index("--cwd") + 1]) if "--cwd" in argv else None
     try:
@@ -1956,8 +1965,11 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
         got = None
     from .handoff_files import SHOWN_AT_START, paste_line
     if isinstance(got, dict) and got.get("handoff"):
+        file = Path(str(got["handoff"]))
+        inside = root is not None and file.is_relative_to(root)
         # `note` is set when no text went in: a blank template the person must fill in before giving the line
-        return {"file": str(got["handoff"]), "paste": str(got.get("paste") or ""), "to": to,
+        return {"file": str(got["handoff"]), "to": to,
+                "paste": str(got.get("paste") or paste_line(to, (file.relative_to(root) if inside else file).as_posix())),
                 "root": str(root or ""), "from_transcript": got.get("from_transcript"),
                 "blank": bool(got.get("note")), "shown_at_start": to in SHOWN_AT_START}
     if root is None:
@@ -2057,7 +2069,7 @@ def role_chat_argv(want: dict, root: Path, rd: Reader) -> list[str]:
 
 def _role_mode(role: dict, task: str) -> dict:
     from .modes import resolve_mode
-    configured = (role.get("effective_defaults") or role.get("defaults") or {}).get("mode")
+    configured = role.get("effective_defaults", role.get("defaults") or {}).get("mode")
     if configured:
         return {"mode": configured, "source": "role", "why": "role default", "evidence": ""}
     inferred = resolve_mode(None, task)
@@ -3115,20 +3127,20 @@ class UI:
         """Select a server-known project, including one that has no board yet."""
         if pid and not _PID.fullmatch(pid):
             raise ValueError("bad project id")
-        roots = { _pid(r): r for r in _catalog(self.reader) }
+        roots = { project_key(r): r for r in catalog_of(self.reader) }
         for f in self.p.runs.glob("*/run.json"):
             rec = self.reader.json_file(f)
             root = project_root(rec.get("cwd")) if isinstance(rec, dict) else None
             if root:
-                roots[_pid(root)] = root
+                roots[project_key(root)] = root
         # the page names a repository for its linked worktrees (#1174): picking it runs commands in the repository
         for root in list(roots.values()):
             top = shown_project(root)
-            roots.setdefault(_pid(top), top)
+            roots.setdefault(project_key(top), top)
         if self.project:                              # --project: its own folder, also under the repository's id
             root = project_root(str(self.project)) or self.project
-            roots[_pid(root)] = roots[_pid(shown_project(root))] = root
-        tops = {_pid(shown_project(root)) for root in roots.values()}
+            roots[project_key(root)] = roots[project_key(shown_project(root))] = root
+        tops = {project_key(shown_project(root)) for root in roots.values()}
         if not pid and len(tops) == 1:
             return roots[tops.pop()]
         if pid not in roots:
@@ -3196,6 +3208,8 @@ class UI:
         selected = argv[argv.index("--mode") + 1]
         if selected != hint["mode"]:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
+        given = {k: argv[argv.index("--" + k) + 1] for k in ("mode", "review") if "--" + k in argv[:argv.index("--")]}
+        role["notice"] = roles.notice(role, {**role["effective_defaults"], **given})
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
     def _bind_folders(self, argv):
@@ -3252,7 +3266,7 @@ class UI:
                            max_machine=_max_machine(self.reader.cfg()))
             ledger.append_event(self.p, {"type": "ui_command", "via": "ui", "ts": time.time(), "command": "say",
                                          "board_id": e["id"], "cwd": str(root)})
-            return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
+            return {"ok": True, "posted": e["id"], "href": f"/#/conv/{project_key(root)}"}
         with self._confirmed(job, gate, "/api/chat/run") as command:
             out = execute_chat(self.p, command, root)
             if job.get("gid"):
@@ -3433,7 +3447,7 @@ class UI:
         elif project is not None and not _PID.fullmatch(project):
             raise ValueError("bad project id")
         elif project is None and self.project:
-            project = _pid(shown_root(str(self.project)) or self.project)
+            project = project_key(shown_root(str(self.project)) or self.project)
         rows = self._ledger_rows()
         now = time.time()
         with self.flow_lock:
@@ -3447,7 +3461,7 @@ class UI:
                     and (r.get("ts") or 0) >= since
                     and (tests or not (ledger.is_eval(r) or is_scratch(r.get("cwd"), scratch)))
                     and (not out["project"] or (shown_root(r.get("cwd")) is not None
-                         and _pid(shown_root(r.get("cwd"))) == out["project"]))]
+                         and project_key(shown_root(r.get("cwd"))) == out["project"]))]
         out["totals"]["quota_units"] = round(sum(ledger.row_quota(r) for r in selected), 6)
         by_id = {r["run_id"]: r for r in selected}
         for task in out["tasks"]:

@@ -110,7 +110,8 @@ def put_settings(inv: Invocation, data: dict) -> None:
 def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                       run_dir: Path, resume_id: str | None = None, lean: bool = False,
                       cache_ttl: str | None = None, clean: bool = False, read_guard: bool = False,
-                      read_guard_allow: tuple[str, ...] = (), repo_settings: bool = True) -> Invocation:
+                      read_guard_allow: tuple[str, ...] = (), read_guard_seen: Path | None = None,
+                      repo_settings: bool = True) -> Invocation:
     """cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
     one-shot reviewer, when `[review] cache_ttl` is set; None = Claude Code's own choice). Checked 2026-10-26 against
     code.claude.com/docs/en/prompt-caching ("Choose the TTL yourself": `promptCacheTtl` takes 5m or 1h, applies to
@@ -155,7 +156,7 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
             # the guard off; managed settings still can (Claude Code settings docs, "Settings precedence")
             from ..readguard import hook_settings
             hooks = dict(settings.get("hooks") or {})
-            for event, entries in hook_settings(read_guard_allow).items():
+            for event, entries in hook_settings(read_guard_allow, read_guard_seen).items():
                 hooks[event] = [*(hooks.get(event) or []), *entries]
             settings["hooks"] = hooks
             settings["disableAllHooks"] = False
@@ -351,8 +352,9 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
     live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
-    model_args=MODEL_ARGS, model_limit=model_limit,
+    model_args=MODEL_ARGS, model_limit=model_limit, stand_in="ccx.agents.standin_claude:TOOL",
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
+    services=("https://api.anthropic.com",),
     label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
     login_files=(".credentials.json",), login_how=("claude", "/login"),
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs

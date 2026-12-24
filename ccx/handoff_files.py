@@ -48,9 +48,12 @@ def is_first_heading(heading: str) -> bool:
     return bool(_FIRST_EN.search(heading)) or any(k in heading for k in _FIRST_ZH)
 
 
-FRESH_PROMPT = "Continue the work described in the handoff at {file} (it was shown at start-up)."
+FRESH_PROMPT = "Continue the work described in the handoff at {file} (it was shown at start-up). "\
+               "Say first in one line how far it got and what is next."
 # a tool with no session-start hook from ccx (dsh, gemini) does not see the handoff when it starts: it is told to read it
-READ_PROMPT = "Read the handoff at {file} and continue the work it describes."
+READ_PROMPT = "Read the handoff at {file}, say in one line how far it got and what is next, and continue the work it describes."
+# what whoever goes on with a handoff is asked to do before anything else: the person sees at once whether it was understood
+SAY_FIRST = "Before you go on with this work, say in one line how far it got and what is next."
 
 
 class _StartHooked(tuple):
@@ -68,3 +71,16 @@ SHOWN_AT_START = _StartHooked()
 def paste_line(to: str, file: str) -> str:
     """The one line to give the incoming lead `to` about the handoff `file` (relative to the project)."""
     return (FRESH_PROMPT if to in SHOWN_AT_START else READ_PROMPT).format(file=file)
+
+
+def arrival(to: str, file: str, hook_ran: bool = False) -> dict:
+    """How the handoff `file` gets to `to`, for the one who wrote it to tell the person: {"reaches": ...}, nothing to paste,
+    when a new conversation is shown it, else {"paste": the line that makes `to` read it}. `hook_ran`: a start hook that shows
+    only notices (Antigravity's, off unless it was turned on) ran on this machine lately. Whether a hook is on now, or is
+    trusted, cannot be told from here, and that one passes over an old conversation: `reaches` says what to do then."""
+    if to not in SHOWN_AT_START and not hook_ran:
+        return {"paste": paste_line(to, file)}
+    who = "another tool" if to == "any" else to
+    return {"reaches": f"a new conversation of {who} in this folder is shown it at its start: nothing to paste, the person only says to "
+                       "go on. Only if it does not speak of the handoff (an old conversation, or ccx's start hook is off there), "
+                       f'the person says: "{READ_PROMPT.format(file=file)}"'}

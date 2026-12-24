@@ -6,6 +6,8 @@ CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inher
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import os
 import shutil
+import sys
+import tempfile
 
 import pytest
 
@@ -13,6 +15,10 @@ os.environ["CCX_NO_LOCATE"] = "1"
 # #1689: no session start in a test leaves the start summary's detached process behind; the upkeep runs in the hook,
 # as without it. Tests of the process switch it back on (tests/test_start_summary_1689.py pops this).
 os.environ["CCX_NO_START_SUMMARY"] = "1"
+# nor a self-check of the tools (routing.self_check, on as shipped); tests/test_selfcheck.py takes this away
+os.environ["CCX_NO_SELF_CHECK"] = "1"
+# and no test asks the real services whether this computer is online (ccx/netlook.py)
+os.environ["CCX_NO_NET_LOOK"] = "1"
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo
@@ -33,6 +39,66 @@ try:    # the eval scripts copy this file alone into a task's repo (scripts/eval
 except ModuleNotFoundError as e:
     if e.name != "_ccx_repo_outputs":     # a broken helper must not switch the guard off unseen
         raise
+
+
+# The temp folders of tests that passed go when the run ends. Before, a full run left hundreds from
+# tempfile.mkdtemp(), and with a new --basetemp for each run (pytest clears its own place only) every tmp_path as
+# well: thousands on a machine. Not after each test: pytest 9.1 would give a later test the same path, and ccx keeps
+# things by path while it runs.
+# Kept: what a test that failed made in its own setup or body. Not kept: what was made while a file was imported or for
+# a whole class, and by a test cut short with Ctrl-C.
+_made: list = []        # by mkdtemp since this file was loaded, and each tmp_path
+_mkdtemp = tempfile.mkdtemp
+_FAILED = pytest.StashKey[bool]()
+
+
+def _noted_mkdtemp(*args, **kwargs):
+    d = _mkdtemp(*args, **kwargs)
+    _made.append(d)
+    return d
+
+
+tempfile.mkdtemp = _noted_mkdtemp       # here, not in a fixture: some files call it while they are imported
+
+
+def _remove(folder):
+    def again(call, path, _why):        # read-only: a file on Windows (git's objects are), its folder on POSIX
+        if call in (os.unlink, os.rmdir):
+            try:
+                if os.fspath(path) != os.fspath(folder):       # never the place it is in, e.g. /tmp
+                    os.chmod(os.path.dirname(path), 0o700)
+                if not os.path.islink(path):
+                    os.chmod(path, 0o700)
+                call(path)
+            except OSError:
+                pass                    # in use: left there
+    if os.path.lexists(folder):
+        shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": again})
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item):
+    outcome = yield
+    if outcome.get_result().failed:
+        item.stash[_FAILED] = True
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _remove_what_mkdtemp_made():
+    yield
+    for d in _made:
+        _remove(d)
+
+
+@pytest.fixture(autouse=True)
+def _a_failed_test_keeps_its_folders(request, tmp_path):
+    """Named to be set up before the other fixtures here, so it ends after them: nothing uses the folders any more. One
+    that fails while its fixtures end is not known to have failed yet."""
+    before = len(_made)
+    _made.append(tmp_path)
+    yield
+    if request.node.stash.get(_FAILED, False):
+        del _made[before:]
 
 
 def pytest_configure(config):

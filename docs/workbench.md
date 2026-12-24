@@ -32,7 +32,9 @@ overview does), so on your own hub it writes only what you confirm. `ccx demo --
 into the temporary demo folder, as `ccx demo` does, with two more pieces to practise accepting on; what you confirm
 there is written in that folder too. The server stops on its own after the page closes.
 
-- **Left: projects.** Filter by Needs me, Running, Messages, Awaiting review or Accepted. A long project list gets a
+- **Left: projects.** Filter by Needs me, Running, Messages, Awaiting review or Accepted. What needs your decision and
+  is no task (a job an AI wants to start, a stop until you have looked, a question on an issue) stands above the
+  tasks, with what to do or type. A long project list gets a
   name and path filter; projects with no recent task fold into one line until you open it (the filter still finds
   them). A linked Git worktree (made by `git worktree add`) shows under its repository, not as a project of its own;
   its queue and board stay its own, and replies and verdicts are written there. A broken `.git` file keeps that

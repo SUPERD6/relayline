@@ -523,6 +523,33 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
         b.close()
 
 
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+def test_what_waits_for_the_person_without_a_job_is_shown_and_counted_once(served, tmp_path, monkeypatch):
+    look, more = chatdesk_sample.Sample._look, [
+        {"id": "n-own", "kind": "only_you", "ask": "Codex wants a higher cap", "options": [], "yourself": "ccx config set run.max_usd 5"},
+        {"id": "n-new", "kind": "never_heard_of", "ask": "Something new", "options": [], "yourself": "ccx held"}]
+
+    def with_more(self, asked):
+        out = look(self, asked)
+        # the job of the first one is among those further down that were not sent: counted in `counts`, and a need of its own
+        gone = next(j for j in out["jobs"] if j.get("need"))
+        return {**out, "jobs": [j for j in out["jobs"] if j is not gone], "needs": [*out["needs"], *more]}
+    monkeypatch.setattr(chatdesk_sample.Sample, "_look", with_more)
+    b = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path.parent / (tmp_path.name + "-browser"))
+    try:
+        b.call("Page.navigate", {"url": served.url})
+        b.wait_for("!!document.querySelector('.needs')")
+        b.evaluate("document.documentElement.lang === 'en' || document.getElementById('lang').click()")
+        b.wait_for("document.documentElement.lang === 'en' && !!document.querySelector('.needs')")
+        text = b.evaluate("document.querySelector('.needs').innerText")
+        shown = b.evaluate("document.querySelectorAll('.needs .jobs > li').length")
+        assert str(shown) == b.evaluate("document.querySelector('.needs .count').innerText") and shown >= 3, text
+        assert "Only you can decide this" in text and "ccx config set run.max_usd 5" in text and "ccx held" in text
+        assert text.count("Only you can decide") == 1
+    finally:
+        b.close()
+
+
 def test_the_real_command_serves_it(tmp_path):
     env = {**os.environ, "CCX_HUB": str(tmp_path / "their-hub"), "PYTHONUTF8": "1"}
     p = subprocess.Popen([sys.executable, str(Path(ui.__file__).parents[1] / "ccx.py"), "ui", "--chat", "--demo", "--no-open"],

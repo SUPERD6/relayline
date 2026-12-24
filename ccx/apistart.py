@@ -53,7 +53,7 @@ def request(a: dict) -> str:
 
 def in_folder(p, root: Path, checks: dict, cap: float) -> dict:
     """{place: Starts} for one project. Its room is made when it is first needed."""
-    state, room = p.state / "api-jobs", viewdata._pid(root)
+    state, room = p.state / "api-jobs", viewdata.project_key(root)
     handoff_store.init(state, room, root, PLACES)
     return {x: Starts(state, room, x, "write", checks=checks, max_usd=cap, rules_ok=True) for x in PLACES}
 
@@ -206,7 +206,7 @@ class Plans:
 
     def _which(self, text: str, open_: str | None, rows: dict) -> str | None:
         """The project the task names, else the one the page has open, else the one the text is clearly about."""
-        catalog = {viewdata._pid(viewdata.shown_project(f)): e for f, e in self.reads.catalog().items()}
+        catalog = {viewdata.project_key(viewdata.shown_project(f)): e for f, e in self.reads.catalog().items()}
         spots = [(i, j, pid) for pid, x in rows.items() for name in {x["name"], *((catalog.get(pid) or {}).get("aliases") or [])}
                  for i, j in projects._said_at(str(name), text)]
         said = {pid for i, j, pid in spots                 # "shop" inside "old shop" is not said on its own

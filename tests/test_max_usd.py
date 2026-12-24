@@ -151,7 +151,9 @@ class TestRun(Env):
         out = self.go("--review", "on")
         self.assertEqual(out["max_usd"]["stopped_before"], "review")
         self.assertEqual(self.ccx("config", "set", "run.max_usd", "0").returncode, 0)
-        r = self.ccx("resume", out["run_id"], "go on", "--max-usd", TINY, "--review", "on",
+        self.assertIn("this job has used $", self.ccx("resume", out["run_id"], "go on", "--max-usd", TINY).stdout)
+        used = sum(json.loads(x).get("ae_usd") or 0 for x in Paths(self.hub).ledger.read_text(encoding="utf-8").splitlines())
+        r = self.ccx("resume", out["run_id"], "go on", "--max-usd", str(used + float(TINY)), "--review", "on",
                      env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 3\n", "FAKE_REVIEW": "pass"})
         res = json.loads(r.stdout)
         self.assertEqual(res["max_usd"]["stopped_before"], "review", res)

@@ -182,8 +182,12 @@ provides the same data for UI work; this change adds no page or frontend control
 
 ## Open work in this project: `ccx now` (experimental)
 
-Run `ccx now` inside a project for a short, read-only card. It puts questions for you first, then stuck,
-running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
+Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
+running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
+asked for over MCP that need your yes ([docs](mcp-jobs.md)); commands only you may give that a sub-agent typed
+([docs](threat-model.md)); a repository or an AI tool's settings ccx stopped at until you have
+looked (`ccx held`); questions put on a GitHub issue (`ccx intake`; shown in every project); and what ccx did not write in the
+work queue (`ccx q confirm`). The last five are one list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -239,7 +243,7 @@ when no snapshot can be shown. A cached snapshot must be a JSON object with a `p
 `--refresh` bypasses both the five-minute cache and the retry delay.
 
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items (merged PRs within the cap above)
-with their group and evidence (board messages have no run evidence). No model or read receipts.
+with their group and evidence (board messages have no run evidence). A run that ccx stopped at git settings has `"told": true` there: the item with what to type says the same thing. No model or read receipts.
 Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` queries were also run read-only against a real repository with gh 2.106.1 (2026-12-19).
 
 `ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).
@@ -313,7 +317,8 @@ judged. Every page below stays where it was: the overview with every to-do and b
 
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
-`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you),
+`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
+jobs, stops, issues and queue entries that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
 hint and `ccx doctor` instead of "Try again"; an empty hub says what to run first). It is also the manager's board: every project in the `ccx projects`
@@ -353,16 +358,16 @@ Its **Measured & where tokens go** page (read only) has three parts. (1) The pub
 handoff records in `.ccx/handoffs/`), and "Continue with Codex" / "Continue with Claude" (and DeepSeek where `dsh` is
 installed). The button runs `ccx handoff --to <other> --by <current> --cwd <project>` through the same second click,
 adding `--from-transcript <current> --no-model` when the current lead's conversation file for that folder exists (by
-code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
-(Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
+code, never a model); the answer is the handoff file and one line for the other tool. A new
+conversation of Claude Code or Codex there is shown the handoff at its start, so saying "go on" is enough; DeepSeek is not, and needs the line, which tells it to read the file.
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
 first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
 Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
 addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
 Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
-conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
-Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
-to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek
+and Gemini CLI have no start hook, nor has Antigravity while `hooks.antigravity_start` is off: they are not shown these, and
+never mark one as shown, so one written to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
@@ -549,7 +554,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    rung redo it first, `off` only labels it. A read run that answers nothing (an empty summary) is
    not ok: kind `no_answer`, with a hint to ask again on a stronger tier.
    Receipts use `agent` / `model` / `effort` for the final executor (`model` remains `model/effort` in compact output),
-   retain the initial pick as `requested_agent` / `requested_model`, and add `reassigned claude→codex (quota)` to the
+   retain the initial pick as `requested_agent` / `requested_model`. When the job went to another agent or model than the one
+   it was given to, `who_changed` right after `headline` (and the `Result:` line in a terminal) says so and why, as in
+   `given to claude sonnet, went to codex gpt-6.3-astra: claude was out of quota`. They also add `reassigned claude→codex (quota)` to the
    one-line result and recap after a quota reassignment; old records without the new fields remain readable.
    Budget stops say `stopped: budget $X reached, review not run` (or name the fix round when review already ran),
    review errors say `review not run (<reason>)`, and these summaries use `stopped` / `partial` and `ok?` instead
@@ -580,6 +587,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      nothing: the run fails (exit code 2, kind `model`) and says which model, what the CLI answered and which models
      of that agent it rates (#841). Where the price table rates no model under the agent's name at all (`dsh`), nothing
      is swapped either, and the run ends with the CLI's own error. Tested with stand-ins only.
+   - Another agent (or the same one in another mode) should go on with a job ccx ran: `ccx run --after <run_id> --to codex "what to do
+     now"` (experimental, fake CLIs only). It gets the task as first given, what was asked since and a page on what is there now,
+     and works in the same folder. It stays the same job: label, check, review and mode go on unless you name others, and the review
+     and `ccx undo` cover the work of all its runs, as with a resume. A named reviewer that now does the work itself is
+     replaced. For a conversation ccx did not start, see `--carry-on`.
    - A timeout or crash: `ccx resume <run_id>` continues (as does `ccx task resume` for a checkpointed task),
      keeping the run's label, acceptance check and review setting (`ccx resume` takes `--check` / `--review` to
      change them; `ccx task resume` always keeps them). When somebody committed or edited in the folder since, its review
@@ -775,13 +787,19 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
      merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
      the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
-     undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
+     undone, and `ccx resume` goes on in its session once it is given a higher cap (below). So the total can go over by the requests that were under way. How the usage
      of finished requests is read: Claude Code and Codex, their session files, those of
      their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
      price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. The cost of an attempt that ended by itself is counted the same way (#1650).
+     The cap counts the whole job: what `ccx resume`, `ccx run --after`, a hand-over and a later review spent on it, too, whichever
+     AI did it. The cap named last with `--max-usd` or `--max-tokens` stays with the job, so a resume need not name it again; one that
+     comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
+     how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
+     named for the step it goes on with. Another task given to a session that had finished
+     (without `--new`), a message (`ccx send`) and the pieces of a queue start at zero.
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
@@ -921,7 +939,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
 | learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
-| work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
+| work queue | `<project>/.ccx/queue/`; what counts is ccx's own copy in `<hub>/ccx/queues/` ([threat model](threat-model.md)) | `ccx q tree`; open work is shown at session start |
 
 **Which memory for what.** A standing rule the user states ("always commit each change") belongs in the user's
 shared instructions file, added only once the user agrees. A fact about a project goes into `ccx mem add --project`
@@ -1458,7 +1476,7 @@ same-vendor, different-model fallback. Its `why` says `reviewer vendor claude: n
 (with the corresponding vendor). A role's model from the old vendor (e.g. `other:haiku:auto` falling back to Codex)
 is replaced by a model from the fallback vendor's tier table, with the actual model and tier explained in `why`.
 Explicit CLI/model choices remain explicit.
-Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`) and `why`, without
+Route's added readiness rows expose only `state` (`ready`, `unknown`, `not_logged_in`, `broken`) and `why`, without
 cache timestamps, file paths or probe metadata. Existing quota fields and decisions retain main's live
 projections and expiry checks; unchanged evidence does not imply identical quota values at different times.
 Readiness checks only file existence: `CODEX_HOME/auth.json`, `CLAUDE_CONFIG_DIR/.credentials.json`,
@@ -1878,6 +1896,41 @@ not delegations: they create no run directory or ledger row, and do not enter le
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
 
+### Self-check after an update (experimental)
+
+An update of Claude Code or Codex can drop an option ccx uses, print its answers in another form, or change what
+read-only means. `ccx doctor --self-check` finds that out before real work does: it runs each of the two twice (once
+allowed to write, once read-only), started by `ccx run` with your permission settings, but with a folder and a home of
+their own, a made-up key and a pretend service on this computer. No login is read and no quota is used; the service is
+also set as the proxy, and refuses whatever the tool tries to reach through it. About 2 to 3 seconds per tool on
+Linux, 7 to 15 on Windows. Looked at with the real Claude Code 2.1.358, Codex 0.164.0 and 0.180.0, none of them logged
+in, on Linux, on GitHub's Windows machines and, Codex only, on its macOS ones; not on a person's own Windows machine.
+
+- It happens by itself (`routing.self_check`, on as shipped; `ccx config set routing.self_check off`): at session start
+  and at `ccx run`, ccx looks at the program files (nobody waits) and, when one changed or was last looked at a day ago,
+  checks it in the background (a day later, the same version that passed is only asked for its version;
+  the whole check runs again when its version could not be read, now or last time, or its read-only limit could have been looked
+  at and was not). `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
+- A tool that clearly failed, twice in a row (a file written in read-only work counts at once), gets no new work: `--to auto`, a takeover and the choice of a reviewer go to
+  the others, and the receipt, `ccx agents --now` and the next session start say why. One you name (`--to codex`) still
+  runs, with a warning; only when its read-only limit did not hold is read-only work refused, named or not. When all
+  that could take the work failed, it is handed out as before. (With `routing.require_ready` off, only that refusal stays.)
+- That refusal does not depend on the switch: a check you ran by hand counts too. It holds for a resume, a takeover, a later
+  step of the same run, a question, a discussion and a named reviewer as well. When nothing starts, the error says it; when
+  a run went on without that tool, the receipt does, in `not_read_only` or, when nobody took over, `quota_no_switch`.
+- It ends by itself: another version of the program counts as not checked, and a failed one is looked at again each day or
+  with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason, a
+  full disk or another problem of this computer, or a pretend service the tool does not understand is "not checked" and
+  changes nothing: it does not clear what an earlier check of the same version
+  found, and only a check that saw the read-only limit hold clears that it did not.
+- An option the tool calls deprecated is noted in `ccx doctor`; the work goes on.
+- It looks at one way of starting each tool: the model of your highest tier, without MCP servers and sub-agents. What
+  changed only elsewhere (the lean start of Codex's lowest tier, say) it does not see.
+- Not checked: Gemini CLI, Antigravity and dsh (no pretend service), Claude Code on macOS (it may look into the keychain),
+  and on Windows Codex's read-only limit (setting up its sandbox may ask for an administrator). It cannot see whether the
+  real service, your login or your quota works.
+- What it found is kept in `<hub>/ccx/cli-check.json`.
+
 ### Which AI can take work now (`ccx agents --now`)
 
 One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
@@ -1987,7 +2040,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 ## Safety
 
 - Sub-agents **may edit files** by default:
-  - Codex: `workspace-write` sandbox.
+  - Codex: `workspace-write` sandbox, for the task's folder (and the temporary folder) without network, whatever your
+    own `~/.codex/config.toml` opens. For a task that installs or downloads something:
+    `ccx config set codex_subagent.write_reach network` ([more](threat-model.md)).
   - Claude: `acceptEdits` plus a tool allow-list; only git/python/pytest/npm/node commands are allowed.
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
@@ -2112,6 +2167,19 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When a part of the piece was merged before and reverted since, it is not merged either: the files are named, and the
   way on is to revert that revert and accept again. A part that somebody took out
   again on purpose, with a later piece say, reads the same: then merge the rest by hand.
+  When ccx commits a piece's worktree (`ccx q run`, batch lanes, `ccx autonomy merge --apply`, `ccx q accept`), it
+  leaves out new files whose name looks like a key or a password file (`.env`, `*.pem`, `id_rsa`,
+  `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
+  them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, add it there
+  yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
+  also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
+  counts as new (the commit then has the old place deleted and not the new one).
+  When such a file is in a commit of the piece's branch all the same, made by the sub-agent or by hand, `ccx q accept` and
+  `ccx autonomy merge` do not merge the branch: they name the file, for you to look at first. One that a later commit took
+  out again counts too, since a merge brings the history along. The answer has both ways on: put the work back to
+  uncommitted and accept again, which leaves the file out, or merge by hand when it does belong in the project.
+  Only names are looked at: a key written into an ordinary file is not noticed. When a piece cannot be committed,
+  `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.
   The merge must be what git computed for it beforehand; when `branch.<name>.mergeOptions` or a merge hook made it
   something else, it is taken back; the row then names it in `project_moved`, though the project did not move. This
@@ -2238,7 +2306,20 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   does nothing, since nothing is withheld then beyond what was before). A provider run, and Claude
   under a provider lead, never get a Claude or OpenAI login or address this way. A task or an MCP server inside a
   sub-agent that needs another vendor's key (say, tests that call OpenAI from a Claude sub-agent) needs it here; such
-  tests may otherwise skip silently inside the sub-agent while ccx's own `--check` sees your full environment.
+  tests may otherwise skip silently.
+- The acceptance command (`--check`) gets no AI login at all, the sub-agent's own neither: it runs code the sub-agent
+  wrote. Addresses, `GH_TOKEN` and everything else not on the list stay. When a check fails and its output is about a
+  login, or passes and names one of these variables, the receipt says so and how to pass one (`check.login_hint`), so
+  that it is not taken for a fault in the code; the check's record names what was taken out (`env_withheld`), and
+  output that names one is kept with a line that ccx took it out. A check that really calls an AI service needs its
+  variable in `security.env_pass`; tests that skip without a key now skip here too, and the check can pass without
+  them. Checked on made-up keys only.
+- The check runs with your rights. When ccx's own settings, holds or approvals are not as they were before it
+  (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
+  the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
+  out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
+  For a check that is not pytest / unittest the receipt names the files the sub-agent wrote or changed that it may
+  have run: those the command names, a `Makefile` or `package.json` behind it, and tests.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
   `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
   provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile
@@ -2271,12 +2352,18 @@ check = "python -m pytest -q tests/test_parser.py"
 ```
 
 Put global assignments in `<hub>/ccx/tiers.toml`; `.ccx/roles.toml` uses the same `[roles]` format and overrides
-individual assignments and defaults per key for this checkout. Names use letters, digits, `_` or `-`, starting
+individual assignments for this checkout; its defaults count only where they are stricter (below). Names use letters, digits, `_` or `-`, starting
 with a letter. `defaults` is reserved. Supported defaults: `mode`, `worktree`, `review`, `check`; none are enabled
 implicitly. Explicit CLI flags win, including `--no-worktree`, `--review off`, `--mode read`, and `--check`.
 `--to` naming another agent also releases the role's old model assignment unless `--model` is given.
 Argparse's accepted abbreviations (such as `--che`) have the same precedence; `route.explicit_flags` records
 their full option names. `roles set/unset` preserve every byte outside role sections, including array tables.
+
+**A project's file can only make a run stricter.** It comes with the repository, so of `mode`, `review` and `worktree` it
+adds only what is at least as strict as your own default, or as ccx without one: `mode = "read"`, a review that is `on`
+instead of `auto` or `off`, `worktree = true`. Anything looser is not taken: `ccx roles` lists it under `looser`, and a run
+that would have been different says so on stderr and in its receipt. If you do want it, give the option on the command
+line or put the default into the hub's file. Which agent and model a role uses may still come from the project.
 
 **Check authority:** a check executes in ccx's host shell, outside the worker's sandbox. Project `check` values
 remain visible with their source in `defaults`, but are not adopted automatically. `effective_defaults` keeps
@@ -2314,7 +2401,9 @@ When the merged role table is empty, JSON stays on stdout; stderr adds three cop
 examples and a reminder that `--project` saves project-level assignments. Nonempty tables keep their output.
 
 An optional `.ccx/briefs/templates/build.md` can contain `Implement: {task}` and an explicit “Only change” scope.
-Only literal `{task}` is substituted, so JSON/code braces survive. The expanded brief includes the project's
+Only literal `{task}` is substituted, so JSON/code braces survive; a template without it gets the task at its end. A
+template that leads out of the project (a link) is not read, and ccx says so. The expanded brief says which file the words
+around the task come from and that they cannot ask for more than the task. It includes the project's
 `AGENTS.md` path, a scope reminder and the effective check. Explicit `--brief-file` supplies a complete brief and
 skips templating. With no template the task is passed unchanged. Templates are sized after the original task is
 routed, so their boilerplate does not inflate difficulty.

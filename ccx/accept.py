@@ -23,7 +23,8 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, check_programs, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
+from . import (autonomy, check_programs, gitconfig, landing, ledger, own_files, plan_check, queue as wq, staging,
+               unfinished)
 from .assessment import assess
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
@@ -35,7 +36,7 @@ FAILED_WHY = {
     "review_failed": "its review failed: fix it (`ccx resume <run>`) and run it again",
     "review_issues": "its review found issues: fix them (`ccx resume <run>`) and run it again",
     "check_failed": "its check failed",
-    "check_broken": "its check tested nothing (fix the check)",
+    "check_broken": "its check tested nothing or does not count (`ccx show <run>` says why)",
 }
 
 
@@ -182,7 +183,7 @@ def off_branch(p, it: dict, why: str | None) -> str:
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
     back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
-    return f"{why}: {back}merge it by hand and `ccx q done {it['id']} --ok 1`"
+    return f"{why}: {back}merge it by hand and `ccx q done {it['id']} --ok 1`; look first that its commits add no file with keys"
 
 
 def _meet(root: Path, a: str, b: str) -> set[str] | None:
@@ -321,10 +322,13 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
         return (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
                 f"`ccx q done {it['id']} --ok 1`")
 
+    keys = autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)
     other = _piece_before(p, root, chain, tip, landing=bool(sha))
     if other:
         return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
-                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}")
+                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}" + (f". Also, {keys[0]}" if keys else ""))
+    if keys:
+        return f"{'. '.join(keys)}. After that, `ccx q done {it['id']} --ok 1`"
     meet = _meet(root, tip, own)
     if meet == set() or (start and meet and meet == _meet(root, tip, start)):
         return None                             # nothing in common: `git merge` refuses that by itself
@@ -364,7 +368,8 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
 
 def worktree_clean(it: dict) -> bool:
-    return autonomy._git(Path(it["worktree"]), "status", "--porcelain", "--untracked-files=normal") == (0, "")
+    """Nothing uncommitted in it, besides the files ccx leaves out of its commits."""
+    return staging.dirty(Path(it["worktree"])) is False
 
 
 def landed_head(root: Path, it: dict) -> str | None:
@@ -697,6 +702,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if branch and not held:
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
                     **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
+            if keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
+                step["left_out"] = keys
             if pinned is not None and not check and step.get("check") != pinned["pieces"][i].get("check"):
                 from .grants import Refused
                 raise Refused("changed", detail=f"the inherited check for {i} changed")
@@ -749,6 +756,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 if chk.get("git_held"):              # #1656
                     halt = f"stopped: {gitconfig.said_held(chk['git_held'])}"
+                if chk.get("own_files_changed"):
+                    halt = f"{halt}; {chk['broken']}" if halt else f"stopped: {chk['broken']}"
                 not_landed.add(i)
                 continue
             skipped = []
@@ -778,10 +787,12 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if kept:
             halt = halt or (f"stopped: {i}, whose earlier accept was cut off, is not settled: look at what it says "
                             "before accepting the rest")
+        if (own := (row.get("check") or {}).get("own_files_changed")) and not halt:
+            halt = f"stopped: {own_files.said(own)}"
         if row.get("merged"):
             tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
-                                                        "learn_skipped")
+                                                        "learn_skipped", "left_out")
                                     if row.get(k) is not None})
         else:
             not_landed.add(i)
@@ -789,7 +800,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out.setdefault(key, []).append({k: v for k, v in row.items()
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
                                                      "into", "project_moved", "warning", "check_from",
-                                                     "check_not_run")})
+                                                     "check_not_run", "left_out")})
             if key == "rollback_failed" and not halt:
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [] if halt else [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines()
@@ -1204,7 +1215,10 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     row: dict = {"id": it["id"], "run": run_id}
     if pin is not None and (branch != pin.get("branch") or _look(root, ref) != (True, tip)):
         return {**row, "key": "refused", "why": "the approved branch moved before landing"}
-    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True, approved=pin)
+    left: list[str] = []
+    sha, err = autonomy.commit_sha(wt, f"ccx run {run_id}: q:{it['id']}", ident=True, approved=pin, out=left)
+    if left:
+        row["left_out"] = staging.said(left)
     event = {"type": "q_accept", "id": it["id"], "run_id": run_id, "repo": str(root), "into": target,
              "branch": branch}
     if err or not sha:
@@ -1227,7 +1241,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         same = sha == pin["head"]
         if not same and pin["dirty"]:
             same = autonomy._git(wt, "rev-list", "--parents", "-n1", sha) == (0, f"{sha} {pin['head']}")
-        if not same or not autonomy.committed_matches(wt, sha, pin["tree"]):
+        if not same or not autonomy.committed_matches(wt, sha, pin["tree"], left):
             kept = f"; commit {sha[:12]} remains on the piece's branch {branch}" if sha != pin["head"] else ""
             return refused(f"the commit or its contents changed after approval{kept}")
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
@@ -1322,7 +1336,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         said, mine = gitconfig.said_held(chk["git_held"]), new or again
         what = "the joint check changed git's settings" if chk.get("git_config_changed") else (
             "git was held while the joint check ran")
-        brief = {"cmd": cmd, "exit": chk["exit"], "git_held": chk["git_held"]}
+        if chk.get("own_files_changed"):             # said here: the next check starts from the files as they are now
+            said += f"; {own_files.said(chk['own_files_changed'], '')}"
+        brief = {"cmd": cmd, "exit": chk["exit"], "git_held": chk["git_held"], **own_files.kept(chk)}
         ledger.append_event(p, {**event, "result": "rollback_failed", "head": at if mine else None, "check": brief,
                                 "rollback_error": "git is held"})
         return {**row, "key": "rollback_failed", "head": at, "prev": tip, "check": brief, "keep_record": True,
@@ -1335,7 +1351,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                     else " (看过放行后再验收一次：会重新检查)")}
     if chk:
         moved = _moved(root, target, ref, at)
-    why = "the joint check failed on the merged tree" if chk and not chk["passed"] else None
+    why = None if not chk or chk["passed"] else (
+        f"the joint check does not count: {chk['broken']}" if chk.get("own_files_changed") else
+        "the joint check failed on the merged tree")
     if not moved and not why:
         note = f"ccx q accept: merged {branch} into {target} at {at[:12]}"
         if chk:
@@ -1369,7 +1387,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
             if kept:
                 row["warning"] += (f"; still with this merge in it, made on top of it: {_few(kept)} "
                                    "(这些分支是在合并之后建的，里面还有这一块)")
-        brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:]} if chk else None
+        brief = {"cmd": cmd, "exit": chk["exit"], "tail": chk["tail"][-400:], **own_files.kept(chk),
+                 **({"login_hint": chk["login_hint"]} if chk.get("login_hint") else {})} if chk else None
         # #959: the pids a check left running go only into the ledger; the row is printed for the lead agent,
         # whose tail keeps only how many
         logged = {**brief, **({"tree_job": chk["tree_job"]} if chk.get("tree_job") else {})} if chk else None
@@ -1403,7 +1422,8 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                        f"{f'still in {target}' if still else f'not cleanly out of {target}'}, not accepted"}
     head = at
     brief = {"cmd": cmd, "passed": True, "seconds": chk["seconds"],
-             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over") if k in chk}} if chk else None
+             **{k: chk[k] for k in ("program_from_task_dir", "programs_passed_over", "login_hint") if k in chk},
+             **own_files.kept(chk)} if chk else None
     rowl = {**event, "result": "merged", "head": head, "check": brief}
     ledger.append_event(p, rowl)
     if run_id:

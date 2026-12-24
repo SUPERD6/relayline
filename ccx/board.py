@@ -474,8 +474,9 @@ def turn_text(root: Path, reader: str, budget: int = TURN_CHARS) -> str:
             out.append(ln)
             used += len(ln)
         parts.append("\n".join(out))
-    for name, step in (("shared document", lambda: context_changes(root, reader)),
-                       ("project notes", lambda: project.delta_text(root, vendor_of(reader)))):
+    # the notes first: a handoff is named in them, and what comes last is cut
+    for name, step in (("project notes", lambda: project.delta_text(root, vendor_of(reader), in_a_turn=True)),
+                       ("shared document", lambda: context_changes(root, reader))):
         try:
             extra = step()
         except Busy as e:       # #1526: the project journal was busy: its lines come at a later turn (cursor kept)

@@ -25,6 +25,7 @@ from .rungs import split_spec
 from .transcript import COMMAND_SECRETS, redact
 from .usage import _ts
 from .workbench_history import is_side, parent
+from .workspace import run_snapshot
 
 UNFINISHED = ("partial", "blocked", "failed", "stopped", "interrupted")
 NOT_BEGUN = ("needs_the_person", "not_started")
@@ -55,7 +56,7 @@ def when(value) -> int | None:
     """Seconds since 1970 of a time in a record: a number, or as text with its zone."""
     if isinstance(value, str):
         value = _ts(value)
-    return round(value) if ledger._is_finite_num(value) and 0 < value < 1e12 else None
+    return round(value) if ledger.is_finite_num(value) and 0 < value < 1e12 else None
 
 
 def worker(rung) -> dict | None:
@@ -94,7 +95,7 @@ class Job:
 
     @property
     def project(self) -> str | None:
-        return viewdata._pid(self.root) if self.root else None
+        return viewdata.project_key(self.root) if self.root else None
 
 
 def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
@@ -144,6 +145,31 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
     return jobs
 
 
+def last_of_each_chain(p, runs: list[dict]) -> list[dict]:
+    """Of the rounds that could change files, those whose record of files no later one goes on with. An undo takes a whole
+    chain (workspace.py), also through a round that only read; what somebody committed or edited in between begins another."""
+    wrote = [r for r in runs if r.get("mode") == "write"]
+    if len(wrote) < 2:
+        return wrote
+    by = {r["run_id"]: r for r in runs}
+    snaps = {i: s if isinstance(s := run_snapshot(p, r), dict) else {} for i, r in by.items()}
+
+    def begins(i: str) -> str:
+        """The first run of its chain: named by its snapshot, or the one it goes on from when it has only that one's."""
+        been = set()
+        while i in by and i not in been:
+            been.add(i)
+            before = by[i].get("resumed_from")
+            i = snaps[i].get("chain_from") or (before if snaps[i] and snaps[i] == snaps.get(before) else i)
+        return i
+    last = {}
+    for r in wrote:
+        root = begins(r["run_id"])
+        last.pop(root, None)
+        last[root] = r
+    return list(last.values())
+
+
 class Facts:
     """What the records say about one job, before anybody asks for it."""
 
@@ -153,8 +179,7 @@ class Facts:
         self.came = came or {}                             # {call: [(when, page | line | ai)]} of what was asked for this job here
         wrote = [r for r in job.runs if r.get("mode") == "write"]
         self.work = wrote[-1] if wrote else rec            # the files are this round's, also when a later one only read
-        on = {r.get("resumed_from") for r in wrote}
-        self.parts = [r for r in wrote if r["run_id"] not in on]        # rounds whose record of files holds no earlier one's
+        self.parts = last_of_each_chain(self.p, [*job.asides, *job.runs])
         self.apart = bool(self.work.get("cwd") and worktree_repo(self.work["cwd"]))          # it worked in a copy of its own
         self.copy = filemoves.taken(self.p, self.work) if self.apart else {}
         self.cut_off = "to" in self.copy                   # ccx was killed while its files were moved: `accept` or `undo` finishes that
@@ -165,7 +190,7 @@ class Facts:
         self.review = self._review(review_on)
         self.verdict = next((v for v in (rec.get("verdict"), verdicts.get(rec["run_id"]))
                              if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")), None)
-        self.can_undo, self.undo = viewdata._undo_state(rd, self.work)
+        self.can_undo, self.undo = viewdata.undo_state(rd, self.work)
         if self.apart:                                     # `ccx undo` would work in the copy; here the project folder counts
             out = self.copy.get("moved") and not self.copy["in"] and not self.cut_off
             self.can_undo = bool(self.copy.get("in") and self.copy["files"]) and not self.copy["again"] or self.cut_off
@@ -336,12 +361,12 @@ class Facts:
             for a in ledger.attempts_of(rec):
                 if cost_unknown(a):
                     unknown += 1
-                elif ledger._is_finite_num(a.get("ae_usd")):
+                elif ledger.is_finite_num(a.get("ae_usd")):
                     usd, priced = usd + a["ae_usd"], True
                 elif a.get("ae_usd") is not None:          # no number: it cost something
                     unknown += 1
             review = _dict(rec.get("review"))
-            if ledger._is_finite_num(review.get("usd")):
+            if ledger.is_finite_num(review.get("usd")):
                 usd, priced = usd + review["usd"], True
             unknown += review.get("usd_unknown") if type(review.get("usd_unknown")) is int else 0
             if rec.get("state") == "running" and _dict(rec.get("current")).get("n", -1) == len(ledger.attempts_of(rec)):
@@ -372,7 +397,7 @@ class Facts:
         times = [when(_dict(self.rec.get("review")).get("ended_at"))]
         for a in ledger.attempts_of(self.rec):
             for began, took in (("started_at", "seconds"), ("check_started_at", "check_seconds")):
-                if (at := when(a.get(began))) and ledger._is_finite_num(a.get(took)):
+                if (at := when(a.get(began))) and ledger.is_finite_num(a.get(took)):
                     times.append(when(at + a[took]))
         if known := [t for t in times if t]:
             return max(known)
@@ -411,7 +436,7 @@ class Facts:
             "id": self.job.id, "rev": self.rev(), "project": self.job.project, "title": self.title(), "state": self.state,
             "lane": self.lane(need), "proof": self.proof, "proof_why": self.proof_why(), "by": self.by(), "reviewer": self.reviewer(),
             "asked_by": line(by, 60) if by else None, "mode": rec.get("mode") if rec.get("mode") in ("read", "write") else None,
-            "check": self.check, "review": self.review, "spent": self.spent(), "cap": cap if ledger._is_finite_num(cap) and cap > 0 else None,
+            "check": self.check, "review": self.review, "spent": self.spent(), "cap": cap if ledger.is_finite_num(cap) and cap > 0 else None,
             "started_at": when(first.get("ts")), "ended_at": self.ended_at(), "step": self.step(),
             "stopping": True if self.running and (self.p.runs / rec["run_id"] / "stop.request").exists() else None,
             "moved": self.moved(), "need": need, "files": self.files(), "in_folder": self.in_folder(), "taken": self.taken,
@@ -420,7 +445,7 @@ class Facts:
     def title(self) -> str:
         first = self.job.runs[0]
         label = str(first.get("label") or "")
-        said = label if label and not label.startswith("q:") else projects.without_header(viewdata._brief_of(self.p.runs / first["run_id"], self.rd))
+        said = label if label and not label.startswith("q:") else projects.without_header(viewdata.brief_of(self.p.runs / first["run_id"], self.rd))
         return line(next((x for x in said.splitlines() if x.strip()), ""), 80) or self.job.id
 
     # ---- one job in full ----
@@ -431,7 +456,7 @@ class Facts:
         try:
             return clean(projects.without_header((d / "brief.md").read_text(encoding="utf-8", errors="replace")))
         except OSError:
-            return clean(projects.without_header(viewdata._brief_of(d, self.rd)))
+            return clean(projects.without_header(viewdata.brief_of(d, self.rd)))
 
     def why_review(self) -> str | None:
         rec, review = self.rec, _dict(self.rec.get("review"))
@@ -544,7 +569,6 @@ class Facts:
             return clean("\n\n".join("\n".join(map(str, x)) for x in rounds))
         from . import holds
         from .review import changes
-        from .workspace import run_snapshot
         cwd = Path(self.work["cwd"])
         first = next((r for r in self.parts if r.get("cwd") == self.work["cwd"]), self.work)          # all rounds that worked there
         if not cwd.is_dir():

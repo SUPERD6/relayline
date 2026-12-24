@@ -77,7 +77,7 @@ def _dated(ts) -> bool:
     """Whether a ledger row's `ts` is a number `_day` can turn into a date. `inf` (it passed `>= since`), a huge integer
     or float, a string: the row cannot be placed in a day and is left out of the report (#1151), as a missing `ts`
     and a `NaN` always were."""
-    if not ledger._is_finite_num(ts):       # not a number (a bool is not one), `inf` / `NaN`, or an integer no float can hold
+    if not ledger.is_finite_num(ts):       # not a number (a bool is not one), `inf` / `NaN`, or an integer no float can hold
         return False
     try:
         time.localtime(ts)
@@ -94,7 +94,7 @@ def _difficulty(b):
     """A row's difficulty `b`; None ("not known") when it is not a finite number (a damaged ledger row) (#1172). A
     finite one is not known either when `b * 1e9` is not finite: the 1e9 is headroom for pricing it, as the token
     figure worked out from it (1000 * b) is then multiplied by a price, and that product can overflow."""
-    return b if ledger._is_finite_num(b) and ledger._is_finite_num(b * 1e9) else None
+    return b if ledger.is_finite_num(b) and ledger.is_finite_num(b * 1e9) else None
 
 
 def _soft_note(st: dict | None) -> str:
@@ -132,16 +132,20 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     since = time.time() - days * 86400
     cfg = load_config(p)
     billing = ledger.billing_config(cfg)
-    rows = [r for r in ledger.rows(p) if _dated(r.get("ts")) and r["ts"] >= since]
-    runs = [r for r in rows if not r.get("type")]
-    verdicts = {r["run_id"]: r["ok"] for r in rows if r.get("type") == "verify"}      # the last one wins
-    soft = {r["run_id"]: bool(r.get("soft")) for r in rows if r.get("type") == "verify"}
+    every = ledger.rows(p)
+    rows = [r for r in every if _dated(r.get("ts")) and r["ts"] >= since]
+    runs = [r for r in rows if not r.get("type") and r.get("run_id")
+            and ledger.countable(r, r.get("usage4") or r.get("usage"))]
+    left_out = sum(not r.get("type") and (not _dated(r.get("ts")) or r["ts"] >= since) for r in every) - len(runs)
+    judged = [r for r in rows if r.get("type") == "verify" and r.get("run_id")]
+    verdicts = {r["run_id"]: r.get("ok") for r in judged}                             # the last one wins
+    soft = {r["run_id"]: bool(r.get("soft")) for r in judged}
     reasons: dict[str, int] = {}
     for r in rows:
         if r.get("type") == "verify" and not r.get("ok") and r.get("reason"):
             reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
     selfruns = [r for r in rows if r.get("type") == "selfrun"]
-    sub_sessions = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
+    sub_sessions = ledger.run_sessions(every)
     unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
     failed: list = []          # (tool, why): a tool whose reader failed, left out of the lead usage (#1199)
     lead_ev, quota = (usage.lead_events(since, sub_sessions, cfg, unread, compressed=compressed, failed=failed)
@@ -187,7 +191,8 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
             "relay_usage": [r for r in rows if r.get("type") == "relay_usage"],
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
             "lead_seen": include_lead, "billing": {"mode": billing["mode"]},
-            **usage.unread_fields(unread),
+            **usage.unread_fields(unread), **({"ledger_rows_left_out": left_out} if left_out else {}),
+            **({"ledger_lines_damaged": bad} if (bad := ledger.unreadable_lines(p)) else {}),
             "lead_not_read": [{"agent": a, "why": w} for a, w in failed]}
 
 
@@ -453,7 +458,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
-        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread") if data.get(k)},
+        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread", "ledger_rows_left_out",
+                              "ledger_lines_damaged") if data.get(k)},
         **({"lead_not_read": data["lead_not_read"]} if data.get("lead_not_read") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
         "accuracy": accuracy.summary(p, include_evals=bool(data.get("include_evals"))),
@@ -815,6 +821,11 @@ def render_html(s: dict) -> str:
     if n := s.get("codex_format_unread"):
         lead_note += (f'<p class="note">{n:,} Codex session file(s) in this window record {UNKNOWN_FORM} (a newer Codex?): '
                       "lead and built-in sub-agent usage is missing here.</p>")
+    if n := s.get("ledger_rows_left_out"):
+        lead_note += (f'<p class="note">{n:,} run(s) in the ledger lack something every run has (its agent, tokens, id or date): '
+                      "they are not counted here, so runs and spend may be higher.</p>")
+    if n := s.get("ledger_lines_damaged"):
+        lead_note += f'<p class="note">{n:,} damaged line(s) of the ledger cannot be read and are not counted here.</p>'
     for x in s.get("lead_not_read") or []:      # a tool whose reader failed: its lead usage is left out (#1199)
         lead_note += (f'<p class="note">{_esc(x["agent"])} lead usage could not be read ({_esc(x["why"])}): '
                       "it is left out here.</p>")
@@ -862,6 +873,8 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
     for key in ("relay",         # #524: only when a relay was launched in the window
                 "codex_compressed_unread",           # #904: only when there are such files
                 "codex_format_unread",               # #1564: the same
+                "ledger_rows_left_out",              # #1895: only when a run's row lacks something
+                "ledger_lines_damaged",              # the same: only when a line of the ledger cannot be read
                 "lead_not_read"):                    # #1199: only when a tool's reader failed
         if key in s:
             result[key] = s[key]

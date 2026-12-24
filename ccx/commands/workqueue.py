@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -10,14 +11,15 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, onlyperson, own_files, plan_check, \
+    printed, queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
-from ..delegate import NotInstalled, Request, not_installed, run
+from ..delegate import NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
+from ..queuerules import _check_retry, _check_retry_options, _mode, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
 from ..stop import DispatchStopped, asked, queue_runner, stop_check_state, stopped_hint
@@ -31,7 +33,7 @@ def cmd_q(a) -> int:
     if a.q_cmd in ("budget", "done", "accept") and a.grant is not None:
         from ..grant_actions import run_action
         return run_action(paths(), a)
-    root = _root(a)
+    root = root_of(a)
     if a.q_cmd == "add":
         if a.plan:
             with user_file(a.plan, "--plan"):
@@ -44,12 +46,13 @@ def cmd_q(a) -> int:
             _out(out)
             return 0
         # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
-        # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
+        # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed). Not while the piece
+        # waits for `ccx q confirm`: nobody can tell then who typed it, so its check is held to the rules for a plan's
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
                     request_id=a.request_id)
-        if a.check:
+        if a.check and not it.get("to_confirm"):
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
     elif a.q_cmd == "hold":
@@ -60,16 +63,19 @@ def cmd_q(a) -> int:
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
+        strange = _strange(root)
         if a.q_cmd == "tree":
-            print("\n".join(wq.tree(q)) or "(queue empty)")
+            print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
-            print(compact_ls(root, q, bool(getattr(a, "gate", False))))
+            print("\n".join([compact_ls(root, q, bool(getattr(a, "gate", False))), *strange]))
         else:
             gate = bool(getattr(a, "gate", False))
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
                 out["held"] = questions
+            if waits := wq.to_confirm(root):
+                out["to_confirm"] = {"items": waits, "next": "ccx q confirm"}
             held = runner(root)
             if held:
                 out["runner"] = held                 # a `q run` (--bg or not) is working on it now
@@ -82,6 +88,8 @@ def cmd_q(a) -> int:
             except (OSError, ValueError):
                 pass
             _out(out)
+    elif a.q_cmd == "confirm":
+        return _confirm(a, root)
     elif a.q_cmd == "budget":
         try:
             wq.set_budget(root, a.usd, lower_only=a.lower_only)
@@ -136,6 +144,11 @@ def cmd_q(a) -> int:
                 return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
                                       os.environ.get(BG))
             try:
+                require_space(load_config(p), p, root)
+            except diskroom.DiskFull as e:
+                return _refused_batch(a, root, {"delegated": False, "refused": "disk_full", "why": str(e)},
+                                      os.environ.get(BG))
+            try:
                 a.admission = prepare(p, a) if a.grant is not None else None
                 refusal = None if a.admission else dispatch_grant(p, a, dispatch_op(a, root))
             except grants.Refused as exc:
@@ -156,6 +169,106 @@ def cmd_q(a) -> int:
                 return 0
         return _run(a, root)
     return 0
+
+
+def _strange(root: Path) -> list[str]:
+    """One line for `q ls` and `q tree` when the queue file in the project holds what ccx did not write."""
+    waits = wq.to_confirm(root)
+    if not waits:
+        return []
+    if waits[0]["what"] == "deleted":
+        return ["the queue file is gone from the project; the queue goes on as ccx has it, and the next change puts the "
+                "file back. For a new, empty queue: ccx q confirm deleted"]
+    if waits[0]["what"] == "moved":
+        says = waits[0]["says"]
+        which = (f"the folder that was at {says['was']} before" if says["known_by"] == "name" else
+                 f"this folder may be {says['was']} under a new name, and that one")
+        return [f"{which} has a queue; until you say so nothing goes on here: ccx q confirm"]
+    names = ", ".join(w["id"] for w in waits[:8]) + (f" and {len(waits) - 8} more" if len(waits) > 8 else "")
+    return [f"to confirm: {names} (in the project's queue file, but not written by ccx here, so it does nothing yet): "
+            "ccx q confirm"]
+
+
+def _moved_words(says: dict, ok) -> tuple[str, str]:
+    """Why ccx asks whether a queue is the one of this folder, and what the other answer means."""
+    was, by, missing = says.get("was"), says.get("known_by"), says.get("missing_lines")
+    why = {"number": f"this folder has the number on the disk that {was} had",
+           "name": f"the folder that was at {was} had a queue, and by its number on the disk ccx cannot tell that this "
+                   "is still that one (it can have been made anew, or put back from a copy)"
+           }.get(by, f"there is no folder at {was} now, and the queue file here begins like the one it had")
+    return (why + (f"; {missing} lines that ccx wrote to its queue are missing here" if missing else "") + ". "
+            + ("A disk can give the number of a deleted folder to a new one: if this is a new project, say --ok 0. "
+               if by == "number" and missing else "")
+            + (f"Queues it could be besides this one: {says['others']}; --ok 0 leads to the next. "
+               if says.get("others") else "")
+            + ("With this its queue goes on here, and no longer there" if ok else
+               "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
+
+
+def _money(root: Path) -> tuple[float, float] | None:
+    """(what the queue may spend, what it has spent); None: that cannot be read."""
+    try:
+        q = wq.load(root)
+        return math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+        return None
+
+
+def _more(was, now) -> bool:
+    """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
+    return was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
+
+
+def _asks_whose(root: Path) -> bool:
+    """Is the question whose queue this folder has still open? Also when that cannot be read."""
+    try:
+        return any(w["what"] == "moved" for w in wq.to_confirm(root, wait=0.2))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return True
+
+
+def _confirm(a, root: Path) -> int:
+    """`ccx q confirm`: shown first, then done with the code for exactly what was shown. Not for a sub-agent: its own
+    lines are what this is about."""
+    from ..lead import a_person
+    from ..nested import inside_job
+    if (why := inside_job(paths())) and not (why.startswith("ccx cannot tell") and a_person()):
+        raise ValueError(f"only the person or the lead can confirm this, not a job of ccx: {why}")
+    if a.all and a.ids:
+        raise ValueError("name the pieces or give --all, not both")
+    was, moved = _money(root), bool(a.code) and _asks_whose(root)
+    try:
+        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    except BaseException:                                   # it can have been written already
+        if was and _more(was, _money(root)) or moved and not _asks_whose(root):
+            onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
+        raise
+    if "to_confirm" not in out:
+        rows = out.get("confirmed") or out.get("set_aside")
+        if rows[0]["what"] == "moved" or _more(was, _money(root)):
+            ids = sorted((r["id"] for r in rows), key=lambda i: i != "budget")
+            onlyperson.did(" ".join(["ccx q confirm", *ids[:8], *["…"][:len(ids) > 8], "--ok", str(int(a.ok))]))
+        waitcount.outdated(paths())
+        _out({**out, **wq.settle(root)} if a.ok else out)
+        return 0
+    if not out["to_confirm"]:
+        _out({"to_confirm": []})
+        return 0
+    ask = " ".join(["ccx q confirm", *([f'--cwd "{root}"'] if a.cwd else []), *(a.ids or ["--all"])])
+    what = out["to_confirm"][0]["what"]
+    why, no = {
+        "deleted": ("the queue file is gone from the project, and ccx has its own copy. " + (
+            "With this the queue is empty and has no spending limit; the old content is kept in ccx's folder" if a.ok else
+            "With this the file is put back"), "to put the file back"),
+        "moved": what == "moved" and _moved_words(out["to_confirm"][0]["says"], a.ok),
+    }.get(what, ("these lines are in the project's queue file, but this ccx did not write them (an AI at work there, a "
+                 "clone, an older ccx or another ccx folder did). They do nothing until you take them over: look at each "
+                 "first", "not yours"))
+    _out({"to_confirm": out["to_confirm"], "why": why,
+          **({"changed": "the lines are not the ones that code was for: look again"} if out["changed"] else {}),
+          "next": f"{ask} --ok {int(a.ok)} --code {out['code']}",
+          **({"else": f"{no}: {ask} --ok 0"} if a.ok else {})})
+    return 1 if a.code else 0
 
 
 def _grant_refusal(p, a, exc):
@@ -322,17 +435,33 @@ def _settle(rec: dict, stopped: bool = False) -> tuple[str, str | None]:
     stopped: somebody ended the run (stop.asked). Unless it was done all the same, that is no failure of the piece, and
     nothing but its name starts it again (queue.is_stopped). A split it had proposed is not carried out either."""
     status, why = _how_it_ended(rec)
-    if stopped and (status == "failed" or status == "blocked" and wq.parse_split(rec.get("result"))):
+    if stopped and (status == "failed" or _no_result(rec) or status == "blocked" and wq.parse_split(rec.get("result"))):
         return "blocked", wq.STOPPED
     return status, why
+
+
+def _no_result(rec: dict) -> bool:
+    """Its check does not count: ccx's own files changed meanwhile."""
+    return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
+
+
+def _look_first(it: dict, rec: dict) -> dict:
+    """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
+    out: dict = {}
+    own_files.note(out, own_files.of_run(rec))
+    if _no_result(rec):
+        out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
+                       f"`ccx q done {it['id']} --ok 1`" + (
+                           f", then `ccx q accept {it['id']}`" if it.get("worktree") else ""))
+    return out
 
 
 def _how_it_ended(rec: dict) -> tuple[str, str | None]:
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
-    if rec.get("kind") == "check_baseline_failed":
-        return "blocked", None
+    if rec.get("kind") == "check_baseline_failed" or _no_result(rec):
+        return "blocked", None          # the check has no result: a person looks, nothing does the work again
     if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
                            "no_changes", "no_answer") or not rec["ok"] or status == "failed":
         return "failed", None
@@ -564,9 +693,10 @@ def _retry_hint(fields: dict, cfg: dict) -> dict:
     return {}
 
 
-def _not_here(it: dict, why: str) -> dict:
-    """The answer for a piece whose AI has no program on this machine: it stays as it was, the other pieces run."""
-    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": "not_installed"}
+def _not_here(it: dict, why: str, refused: str = NotInstalled.refused) -> dict:
+    """The answer for a piece whose AI has no program on this machine, or cannot be kept to reading: it stays as it was,
+    the other pieces run."""
+    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": refused}
 
 
 def _none_here(a, p, root: Path) -> str | None:
@@ -605,7 +735,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         earlier["why"] = it["why"]
 
     def stale():
-        return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
+        return {"id": it["id"], "status": "ignored", "why": "stale_receipt", **lanes.commit_said(rec or {})}
 
     try:
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
@@ -733,7 +863,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            out = {"id": it["id"], "split_into": kids}
+            out = {"id": it["id"], "split_into": kids, **lanes.commit_said(rec)}
             gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
             return out
         attempt, why = _settle(rec, stopped)
@@ -744,11 +874,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
+        if login := (rec.get("check") or {}).get("login_hint"):
+            out["login_hint"] = login
         if res.get("for_the_person"):
             out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
+        if seen := _look_first({**it, **fields}, rec):
+            seen["needs_lead"] = "; ".join(x["needs_lead"] for x in (out, seen) if x.get("needs_lead"))
+            out.update(seen)
         if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
             out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):
@@ -759,6 +894,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             out.update(worktree=fields["worktree"], branch=fields.get("branch"))
             if sha:
                 out["commit"] = sha
+            out.update(lanes.commit_said(rec))
         if resume:
             out["restored"] = restored(resume, rec)
         return out
@@ -793,7 +929,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             except OUT_OF_REACH as e2:
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
-                return {**_not_here(it, why), **left}
+                return {**_not_here(it, why, e.refused), **left}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
@@ -878,6 +1014,8 @@ def _pressure(rec: dict | None) -> str | None:
     for x in (rec or {}).get("attempts") or []:
         if x.get("kind") in PRESSURE_KINDS:
             return x["kind"]
+    if (rec or {}).get("offline"):             # whatever ended it (Codex waits for the network until its time limit)
+        return "env"
     return (rec or {}).get("kind") if (rec or {}).get("kind") in PRESSURE_KINDS else None
 
 
@@ -914,6 +1052,10 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
     if (rec or {}).get("git_held"):
         return {"stopped": "backpressure", "kind": kind, "run": rid, "ask": said_held(rec["git_held"])}
+    if (rec or {}).get("offline"):
+        return {"stopped": "backpressure", "kind": kind, "run": rid,
+                "ask": f"this computer has no network (see `ccx show {rid}`): nothing new was started; once it is back run "
+                       "`ccx q run`"}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "
@@ -1294,6 +1436,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     questions = decisions.held(q)
     if questions:
         out["held"] = questions
+    if waits := wq.to_confirm(root):
+        out["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm"}
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
     if pending:
         out["unverified"] = pending
@@ -1484,7 +1628,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 stopped = asked(p, last or {"run_id": it.get("live")})
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
-                        or last and stopped):
+                        or last and stopped or last.get("state") == "finished" and _no_result(last)):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
@@ -1497,13 +1641,14 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **({"why": why} if why else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if why else "finished", **unk, "assessment": assess(last),
-                           **_retry_hint(fields, cfg)}
+                           "restored": "decide" if why or _no_result(last) else "finished", **unk, "assessment": assess(last),
+                           **_retry_hint(fields, cfg), **_look_first({**it, **where}, last)}
                     if why:
                         row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **where}),
                                    **(_stop_words(last) if why == wq.STOPPED else {}))
                     if where["worktree"]:
-                        row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}))
+                        row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}),
+                                   **lanes.commit_said(last))
                     done.append(row)
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on
@@ -1572,6 +1717,12 @@ def register(sub) -> None:
             ls.add_argument("--gate", action="store_true", help="list as ready what `q run --gate` would start")
             ls.add_argument("--long", action="store_true", help="every field of every item as JSON (the default is "
                             "one line per piece: id, state, agent, seconds, $)")
+    cf = qs.add_parser("confirm", help="take over what the project's queue file holds that ccx did not write: it lists "
+                       "it, with the command that does it")
+    cf.add_argument("ids", nargs="*", help="piece ids (q1 or 1), `budget`, `deleted` or `moved`")
+    cf.add_argument("--all", action="store_true", help="everything that is listed")
+    cf.add_argument("--ok", type=int, choices=[0, 1], default=1, help="1 = it counts from now on, 0 = set it aside")
+    cf.add_argument("--code", help="the code the list gave: only exactly those lines are taken over")
     bu = qs.add_parser("budget", help="stop `q run` when the queue has spent this much (API-equivalent USD)")
     bu.add_argument("usd", type=float)
     bu.add_argument("--lower-only", action="store_true", help="set a limit or lower it, never raise an existing limit")

@@ -292,7 +292,7 @@ def test_invalid_queue_times_skip_only_bad_events(project):
             {"ev": "add", "id": "q3", "ts": True},
             {"ev": "add", "id": "q4", "ts": float("inf")},
             {"ev": "add", "id": "q5", "ts": 1, "updated": float("nan")}]
-    with (queue.qdir(project) / "queue.jsonl").open("a", encoding="utf-8") as f:
+    with queue.journal(project).open("a", encoding="utf-8") as f:
         for row in rows:
             f.write(json.dumps(row) + "\n")
     card = now(project, "--json")
@@ -329,7 +329,7 @@ def test_corrupt_record_keeps_the_rest(project, source):
     folder = task(project, "broken", "todo")
     (p.runs / "bad").mkdir()
     file = {"run": p.runs / "bad" / "run.json", "checkpoint": folder / "plan.json",
-            "board": project / ".ccx" / "board.jsonl", "queue": queue.qdir(project) / "queue.jsonl",
+            "board": project / ".ccx" / "board.jsonl", "queue": queue.journal(project),
             "ledger": p.ledger, "catalog": p.state / "projects.json", "end": p.runs / "good" / "end.json"}[source]
     with file.open("ab") as f:
         f.write(b"{bad\n")
@@ -421,6 +421,7 @@ def test_sessions_exclude_delegations_and_spawned_agents(project):
     _codex(project, "booked")
     _claude(project, "retry")
     _codex(project, "headless", originator="codex_exec")
+    _codex(project, "desktop-exec", originator="Codex Desktop", source="exec")      # #1537
     _codex(project, "child", source={"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}})
     _claude(project, "delegated", ask="[ccx sub-task] private-brief")
     _claude(project, "main", {"type": "assistant", "isSidechain": True, "message": {"content": [

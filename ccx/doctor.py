@@ -8,7 +8,7 @@ import sys
 
 from . import memory
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
-from .config import Paths, claude_home, codex_home, load_config, worktree_location
+from .config import Paths, claude_home, codex_home, codex_write_reach, load_config, worktree_location
 from .osproc import run_text as _run
 from .agents import bin_argv, find_bin
 from .runners import which as runners_which
@@ -22,6 +22,33 @@ def _absent(agent: str) -> str:
 
 
 HUB_FORMAT = 2   # bump when the hub's on-disk layout changes; `ccx init` migrates
+
+
+def hub_format(p) -> int | OSError | None:
+    """The format of the hub, as `hub_format_note` takes it; 1 when nothing says (before there was a number)."""
+    import json
+    try:
+        return json.loads((p.state / "version.json").read_text(encoding="utf-8")).get("hub_format", 1)
+    except FileNotFoundError:
+        return 1
+    except OSError as e:
+        return e
+    except (ValueError, AttributeError):
+        return None
+
+
+def hub_format_note(found) -> str:
+    """What to do about a hub (<hub>/ccx/version.json) that is not in this ccx's format; an OSError: the file cannot be
+    opened; None: it holds no format number."""
+    if isinstance(found, OSError):
+        return f"not known (<hub>/ccx/version.json cannot be opened: {found.strerror or found}): left as it is"
+    if type(found) is not int:
+        return ("not known (<hub>/ccx/version.json is damaged): left as it is. Delete that file and run `ccx init`, "
+                "unless a newer ccx uses this hub: then upgrade this one")
+    if found > HUB_FORMAT:
+        return (f"{found}, from a newer ccx (this one knows {HUB_FORMAT}): left as it is. Upgrade this ccx "
+                "(`pip install -U relayline`, or `git pull` in its checkout)")
+    return f"{found} (this ccx writes {HUB_FORMAT}: run `ccx init` to migrate)"
 
 
 def login_cmd(agent: str) -> str:
@@ -81,14 +108,15 @@ def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
         return ["", todo[0] + "."]                 # the one line it always was
     return ["", "To do, in this order:"] + [f"  {i}. {t}" for i, t in enumerate(todo, 1)]
 
-# what to add to ~/.codex/config.toml so a Codex lead can run `ccx run` (codex-cli 0.164 `exec --help`, 2026-10-24)
-CODEX_LEAD_FIX = ('[sandbox_workspace_write]\nwritable_roots = ["{hub}"]\nnetwork_access = true\n'
-                  '(or start Codex with --add-dir "{hub}")')
+# how to start a Codex lead that can run `ccx run`, for that session alone: the same in config.toml would open the hub and
+# the network to every Codex session (tried with codex-cli 0.180.0 and a stand-in model, Linux, 2026-12-24)
+CODEX_LEAD_FIX = ('codex -s workspace-write --add-dir "{hub}" -c sandbox_workspace_write.network_access=true')
 # on Windows that is not enough: workspace-write runs commands as a separate sandbox account (CodexSandboxOnline), and a
 # Claude sub-agent started there refused every edit ("sensitive file") and saved no session, even with the hub and
 # ~/.claude as writable roots and the network on (real runs, codex-cli 0.164 + Claude Code, 2026-10-24)
-CODEX_LEAD_FIX_WIN = ('on Windows, give lead sessions full access, e.g. a profile:\n[profiles.lead]\n'
-                      'sandbox_mode = "danger-full-access"\nthen start the lead with `codex -p lead`')
+# A `[profiles.lead]` table in config.toml, as this said before, makes codex-cli 0.180.0 refuse `-p lead`.
+CODEX_LEAD_FIX_WIN = ('on Windows, give lead sessions, and only those, full access: start the lead with '
+                      '`codex -s danger-full-access`')
 
 
 # Safer than full access, not yet checked on a real run: keep workspace-write and let only ccx's hand-out commands run
@@ -156,7 +184,7 @@ def codex_lead_sandbox(config_text: str, hub, windows: bool | None = None, rule:
                         "checked on a real run: keep the sandbox and add the rule `ccx doctor --codex-rule` prints")
     fix = CODEX_LEAD_FIX.format(hub=Path(hub).as_posix())
     if mode == "read-only":
-        return "WARN", f"sandbox_mode = read-only: a Codex lead cannot run `ccx run`; use workspace-write and add\n{fix}"
+        return "WARN", f"sandbox_mode = read-only: a Codex lead cannot run `ccx run`; start the lead with\n{fix}"
     ws = cfg.get("sandbox_workspace_write") or {}
 
     def norm(x) -> str:
@@ -167,9 +195,11 @@ def codex_lead_sandbox(config_text: str, hub, windows: bool | None = None, rule:
     missing = [w for w, ok in (("the hub is not a writable root", hub_ok),
                                ("network_access is off", ws.get("network_access") is True)) if not ok]
     if not missing:
-        return "ok", f"sandbox_mode = {mode}, hub writable, network on (not checked on a real run outside Windows)"
-    return "WARN", (f"sandbox_mode = {mode} ({'; '.join(missing)}): a Codex lead's `ccx run` will fail. "
-                    f"Add to config.toml (profiles may override it; not checked on a real run outside Windows):\n{fix}")
+        return "ok", (f"sandbox_mode = {mode}, hub writable, network on (not checked on a real run outside Windows). "
+                      "config.toml opens this to every Codex session you start; to keep it to the lead, take it out there "
+                      f"and start the lead with\n{fix}")
+    return "WARN", (f"sandbox_mode = {mode} ({'; '.join(missing)}): a Codex lead's `ccx run` will fail, "
+                    f"unless you start the lead with (not checked on a real run outside Windows):\n{fix}")
 
 
 def version_drift(version_out: str, tested: str, official: bool) -> tuple[str, str] | None:
@@ -509,7 +539,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters, can_ask
+    from .agents import all_adapters, can_ask, program, self_checks
+    from .selfcheck import line as selfcheck_line
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
     # each official one is a FAIL to install, as before, and a tool that is installed but not picked by itself says
@@ -533,6 +564,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             f"{ver} (flags checked against {ad.tested_version}; {ad.support}; {ad.vendor}; {can})")
         if rc == 0 and (drift := version_drift(ver, ad.tested_version, official)):
             add(f"{agent} version", *drift)
+        if checked := self_checks(p).get(agent):
+            if checked.get("program") == program(agent):
+                add(f"{agent} self-check", *selfcheck_line(checked))
+            else:
+                add(f"{agent} self-check", "info", f"it changed since; `ccx doctor --self-check {agent}` looks again")
         if ad.locate and find_bin(agent) == ad.locate():        # not on PATH: say where ccx found it
             add(f"{agent} location", "ok", f"{find_bin(agent)} (found from the installed app, not on PATH)")
         if not ad.login_argv or not can_ask(agent, ver):
@@ -548,10 +584,8 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     add("hub", "ok" if p.hub.exists() else "FAIL", str(p.hub))
     vf = p.state / "version.json"
     if vf.exists():
-        import json as _json
-        hv = _json.loads(vf.read_text(encoding="utf-8")).get("hub_format")
-        add("hub format", "ok" if hv == HUB_FORMAT else "WARN",
-            f"{hv}" + ("" if hv == HUB_FORMAT else f" (this ccx writes {HUB_FORMAT}: run `ccx init` to migrate)"))
+        hv = hub_format(p)
+        add("hub format", "ok" if hv == HUB_FORMAT else "WARN", str(hv) if hv == HUB_FORMAT else hub_format_note(hv))
     if lay is None:
         pass                               # the snapshot's path is in the layout: its FAIL row says why
     elif p.memory_index.exists():
@@ -628,6 +662,16 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             lead = ("info", "only matters if Codex leads (hands work to Claude): `ccx doctor --codex-lead` shows "
                     "whether its sandbox lets it and how to set it up")
         add("Codex as lead (sandbox)", *lead)
+        from .agents.codex import own_write_args, reach_note
+        try:
+            reach = codex_write_reach(cfg := load_config(p))
+            if own_write_args(cfg):
+                add("Codex sub-agents (reach)", "info", f"write_reach = {reach}, but your own [permissions.codex] write in "
+                    "tiers.toml comes after it and can open more")
+            elif note := reach_note(reach):
+                add("Codex sub-agents (reach)", "info", note)
+        except ValueError as e:
+            add("Codex sub-agents (reach)", "WARN", str(e))
 
     skill = "agent-delegate"
     for tool, d in (("claude", claude_home() / "skills"), ("codex", codex_home() / "skills")):

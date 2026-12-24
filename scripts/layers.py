@@ -1,4 +1,5 @@
-"""Check which module of ccx may import which: `python scripts/layers.py` (`--stats` adds the numbers).
+"""Check which module of ccx may import which: `python scripts/layers.py` (`--stats` adds the numbers,
+`--amounts` what may only go down, see tests/test_layers.py; with the name of one of them, its places too).
 
 scripts/layers.toml puts every module in one layer. A module may import its own layer and the ones before it, never a
 later one. Imports written inside a function count too: they only hide the direction. The wrong-way imports that existed
@@ -14,46 +15,122 @@ loaded by a name in a string (importlib, an adapter's "module:NAME" fields) or r
 from __future__ import annotations
 
 import ast
+import re
 import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+JSON_FILE = re.compile(r"[^\s:]*\.jsonl?")            # a text that is only the name of a JSON file, or the end of one
+QUEUE_WRITE = re.compile(r"_*(append|file$)")         # what of ccx/queue.py writes the queue file, or says where it is
+COPY_WRITE = re.compile(r"append$|settle|begin_anew$|in_project$")  # the same of ccx/queuecopy.py: for ccx/queue.py alone
 
 
-def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
-    """The modules of ccx/ (without the `ccx.` in front) and {(from, to): "file:line" of the first such import}."""
-    def short(name: str) -> str:
-        return name[4:] or "__init__"
+def _short(name: str) -> str:
+    return name[4:] or "__init__"
+
+
+def _files(root: Path) -> dict[str, Path]:
     files = {}
     for f in sorted((root / "ccx").rglob("*.py")):
         parts = f.relative_to(root).with_suffix("").parts
         files[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = f
+    return files
+
+
+def _nodes(f: Path):
+    """Every node of the file that can run: not what is for the type checker only."""
+    todo = [ast.parse(f.read_text(encoding="utf-8"))]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING"):
+            todo += node.orelse
+            continue
+        todo += ast.iter_child_nodes(node)
+        yield node
+
+
+def _base(name: str, f: Path, node: ast.ImportFrom) -> str:
+    """The module x of `from x import ...` in the file `f`, in full."""
+    package = name.split(".") if f.name == "__init__.py" else name.split(".")[:-1]
+    return ".".join([*(package[:len(package) - node.level + 1] if node.level else []), *([node.module] if node.module else [])])
+
+
+def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
+    """The modules of ccx/ (without the `ccx.` in front) and {(from, to): "file:line" of the first such import}."""
+    files = _files(root)
     found: dict[tuple[str, str], str] = {}
     for name, f in files.items():
-        package = name.split(".") if f.name == "__init__.py" else name.split(".")[:-1]
-        todo = [ast.parse(f.read_text(encoding="utf-8"))]
-        while todo:
-            node = todo.pop()
-            if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING"):
-                todo += node.orelse                     # for the type checker only: never run
-                continue
-            todo += ast.iter_child_nodes(node)
+        for node in _nodes(f):
             if isinstance(node, ast.Import):
                 wanted = [(a.name, a.name) for a in node.names]
             elif isinstance(node, ast.ImportFrom):
-                base = ".".join([*(package[:len(package) - node.level + 1] if node.level else []),
-                                 *([node.module] if node.module else [])])
+                base = _base(name, f, node)
                 wanted = [(f"{base}.{a.name}", base) for a in node.names]
             else:
                 continue
             for full, base in wanted:
                 to = full if full in files else base    # `from .x import name`: a module of that name, else x itself
                 if to in files and to not in ("ccx", name):
-                    key = (short(name), short(to))
+                    key = (_short(name), _short(to))
                     at = f"{f.relative_to(root).as_posix()}:{node.lineno}"
                     found[key] = min(found.get(key, at), at, key=lambda x: int(x.rpartition(":")[2]))
-    return {short(n) for n in files}, found
+    return {_short(n) for n in files}, found
+
+
+def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
+    """What may only go down (tests/test_layers.py), one "file what" for each place; for `delegate.run`, for each line.
+    An inner name counts once for each import of it and once for each `module._x`. A lower bound: a name fetched in another
+    way (getattr, a text put together) is not seen, nor what takes the path of the queue file from `queue.journal`, its name
+    for readers."""
+    out: dict[str, list[str]] = {n: [] for n in ("lines of delegate.run", "inner names of another module",
+                                                 "JSON files named in a shell", "queue written from outside", "settings")}
+    files = _files(root)
+    shells = set(table["layers"].get("shells", ()))
+    for name, f in files.items():
+        at, me, nodes = f.relative_to(root).as_posix(), _short(name), list(_nodes(f))
+        called: dict[str, str] = {}                     # what another module goes by in this file -> that module
+        taken: dict[str, str] = {}                      # what a name of ccx/queue.py goes by here -> that name
+        brought, used, ends = [], [], []                # (module, name) imported, used as `module.name`; ends of a text
+        for n in nodes:
+            if isinstance(n, ast.ImportFrom):
+                base = _base(name, f, n)
+                for a in n.names:
+                    if (full := f"{base}.{a.name}") in files:
+                        called[a.asname or a.name] = full
+                    elif base in files:
+                        brought.append((base, a.name))
+                        if _short(base) == "queue":
+                            taken[a.asname or a.name] = a.name
+            elif isinstance(n, ast.Import):
+                called.update({a.asname: a.name for a in n.names if a.asname and a.name in files})
+            elif isinstance(n, ast.FunctionDef) and (me, n.name, n.col_offset) == ("delegate", "run", 0):
+                out["lines of delegate.run"] += [f"{at} run"] * (n.end_lineno - n.lineno + 1)
+            elif isinstance(n, ast.Assign) and me == "settings" and isinstance(n.value, ast.Dict) \
+                    and [ast.unparse(t) for t in n.targets] == ["SETTINGS"]:
+                out["settings"] += [f"{at} {ast.unparse(k) if k else '**'}" for k in n.value.keys]
+            elif isinstance(n, ast.JoinedStr):
+                ends += n.values
+            elif isinstance(n, (ast.BinOp, ast.AugAssign)):
+                ends.append(n.right if isinstance(n, ast.BinOp) else n.value)
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "with_suffix":
+                ends += n.args
+        used += [(called[n.value.id], n.attr) for n in nodes
+                 if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in called]
+        out["inner names of another module"] += [f"{at} {_short(m)}.{what}" for m, what in brought + used
+                                                 if m != name and what.startswith("_") and not what.startswith("__")]
+        if me != "queue":
+            writes = [what for m, what in used if _short(m) == "queue"]        # each call, not the import
+            writes += [taken[n.id] for n in nodes if isinstance(n, ast.Name) and n.id in taken]
+            out["queue written from outside"] += [f"{at} queue.{what}" for what in writes if QUEUE_WRITE.match(what)]
+            out["queue written from outside"] += [f"{at} queuecopy.{what}" for m, what in brought + used
+                                                  if _short(m) == "queuecopy" and COPY_WRITE.match(what)]
+        if me in shells:
+            out["JSON files named in a shell"] += [
+                f"{at} {n.value}" for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and JSON_FILE.fullmatch(n.value) and (not n.value.startswith(".json") or n in ends)]
+    return {what: sorted(places) for what, places in out.items()}
 
 
 def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], set[tuple[str, str]]]:
@@ -156,6 +233,11 @@ def main(argv: list[str]) -> int:
         there = {f"{a} -> {b}" for a, b in back}
         print("under `moving`, not there now:", *sorted(set(table["moving"]) - there), sep="\n  ")
         print("in the table, no such file:", *sorted({n for v in table["layers"].values() for n in v} - modules))
+    if "--amounts" in argv:
+        for what, places in amounts(table).items():
+            print(f"{what}: {len(places)}")
+            if what in argv:
+                print(*(f"  {n:4} {place}" for place, n in Counter(places).items()), sep="\n")
     for line in wrong:
         print(line, file=sys.stderr)
     return 1 if wrong else 0

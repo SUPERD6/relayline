@@ -5,6 +5,7 @@ desk events and the token panel all show these, so they read them here instead o
 `rd` is the page's reader (`viewreader.Reader`): it keeps what was read from a growing file, so nothing is read twice."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -81,7 +82,7 @@ def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
 def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
     try:
         return Path(path).resolve()
-    except OSError:
+    except (OSError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
         return Path(path)
 
 
@@ -91,15 +92,16 @@ def _work_folder(path: str) -> Path:
     <repo>/.ccx too (#1198)."""
     c = _resolved(path)
     if ".ccx" in c.parts:                           # only then: this runs for every record at session start
-        c = worktree_repo(c) or c
+        with contextlib.suppress(RuntimeError):     # a symlink loop
+            c = worktree_repo(c) or c
     return c
 
 
-def _pid(root: Path) -> str:
+def project_key(root: Path) -> str:
     return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
 
 
-def _brief_of(run_dir: Path, rd: Reader | None = None) -> str:
+def brief_of(run_dir: Path, rd: Reader | None = None) -> str:
     f = run_dir / "prompt.md"
     try:
         st = f.stat()
@@ -147,7 +149,7 @@ def _q(s: str) -> str:
     return '"' + s + "\\" * tail + '"'
 
 
-def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
+def undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
     can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
     `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
@@ -177,7 +179,7 @@ def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
     return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
 
 
-def _catalog(rd: Reader) -> dict[Path, dict]:
+def catalog_of(rd: Reader) -> dict[Path, dict]:
     """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
     cat = rd.json_file(projects.store(rd.p)) or {}
     return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
@@ -345,7 +347,7 @@ def check_view(c: dict | None) -> dict | None:
             "tail": str(c.get("tail") or "")[-TAIL_MAX:], "broken": c.get("broken") or None,
             "weak": c.get("weak") or task_program(c) or None, "unchanged_tree": bool(c.get("unchanged_tree")),
             "reason": c.get("reason") or None,
-            **{k: c[k] for k in ("stopped", "started") if k in c}}
+            **{k: c[k] for k in ("stopped", "started", "login_hint") if k in c}}
 
 
 def _humans(rd: Reader, root: Path) -> dict:

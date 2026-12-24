@@ -9,6 +9,8 @@ FAKE_FIRST_TURN (hang / vanish): it does so in a second turn: a `result` with th
 (FAKE_FIRST_COST: its total_cost_usd).
 FAKE_CHILD_OUT (hang / vanish): one request of a sub-agent of its own, with this output count, in the child's own file
 (FAKE_CHILD_MODEL: its model; "unreadable": a folder in its place).
+FAKE_BASH: shell commands it asks for, split by ";;". As Claude Code does, it calls the hooks of its --settings that match
+Bash first (exit 2 refuses); it runs nothing. FAKE_HOOKS=0: it passes them over, as a start without hooks does.
 real_quota replays the scrubbed Claude Code 2.1.316 refusal, then exits normally (code 0).
 """
 import json
@@ -78,6 +80,21 @@ if stream:
             "unifiedWindows": json.loads(os.environ["FAKE_QUOTA_CLAUDE"])}}))
     for raw in filter(None, os.environ.get("FAKE_RAW_LINES_CLAUDE", "").split("\n")):   # lines printed as they are
         print(raw, flush=True)
+for n, cmd in enumerate(filter(None, os.environ.get("FAKE_BASH", "").split(";;"))):
+    import subprocess
+    call = {"name": "Bash", "input": {"command": cmd}}
+    print(json.dumps({"type": "assistant", "session_id": sid, "message": {"id": f"msg_b{n}", "content": [
+        {"type": "tool_use", "id": f"toolu_{n}", **call}]}}), flush=True)
+    given = argv[argv.index("--settings") + 1] if "--settings" in argv else "{}"
+    given = json.loads(given if given.startswith("{") else Path(given).read_text(encoding="utf-8"))
+    refused = ""
+    for entry in given.get("hooks", {}).get("PreToolUse", []) if os.environ.get("FAKE_HOOKS") != "0" else []:
+        for hook in entry["hooks"] if entry["matcher"] == "Bash" else []:
+            r = subprocess.run([hook["command"], *hook["args"]], capture_output=True, encoding="utf-8",
+                               input=json.dumps({"tool_name": call["name"], "tool_input": call["input"]}))
+            refused = r.stderr if r.returncode == 2 else refused
+    print(json.dumps({"type": "user", "session_id": sid, "message": {"content": [{
+        "type": "tool_result", "tool_use_id": f"toolu_{n}", "is_error": bool(refused), "content": refused or "ok"}]}}), flush=True)
 if mode == "real_quota":
     sys.stdout.reconfigure(encoding="utf-8")
     fixture = Path(__file__).resolve().parents[1] / "data/real_signals/claude_rate_limit_20261031.jsonl"
@@ -85,6 +102,12 @@ if mode == "real_quota":
         if line and not line.startswith("#"):
             print(line, flush=True)
     sys.exit(0)
+if mode == "offline":      # as Claude Code 2.1.358 ended with no network (2026-12-24), after about 3 minutes
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": sid, "num_turns": 1,
+                      "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}, "terminal_reason": "api_error",
+                      "api_error": "connection_failed",
+                      "result": "API Error: No internet route: check your connection or VPN (ENETUNREACH)"}), flush=True)
+    sys.exit(1)
 if "[ccx review" in prompt and os.environ.get("FAKE_REVIEW_HANG"):
     mode = "hang"
 if mode in ("hang", "vanish"):

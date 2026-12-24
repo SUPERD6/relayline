@@ -517,16 +517,35 @@ class TestUndo(Writes):
         self.assertEqual(((self.work / "keep.txt").exists(), (self.work / "new.py").read_text()), (False, "n = 1"))
 
     def test_after_somebody_took_over(self):
+        """It is one job over its AIs: an undo takes all of it. What was committed in between is no longer its to take."""
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                row = self.made(f"a.py=x = {1 + committed}")
+                if committed:
+                    subprocess.run(["git", "commit", "-qam", "the person"], cwd=self.work, check=True, capture_output=True)
+                with writes("b.py=y = 1"):
+                    self.ask("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, request_id=f"g{committed}")
+                ask, yes = self.undone(self.ended(row["id"]), f"u{committed}")
+                self.assertEqual("rounds before" in ask["confirm"]["say"], committed, ask["confirm"]["say"])
+                done = yes()
+                self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text().strip()), (False, "x = 2" if committed else "x = 0"))
+                self.assertEqual(("undone" in done["job"], done["job"]["in_folder"], "bring_back" in done["job"]["can"]),
+                                 (not committed, "yes" if committed else "no", True))
+                self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id=f"b{committed}")
+                self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text()), (True, f"x = {1 + committed}"))
+                (self.work / "b.py").unlink()
+
+    def test_a_round_that_only_read_breaks_no_chain(self):
         row = self.made("a.py=x = 1")
+        self.ask("go_on", job=row["id"], seen=row["rev"], mode="read", say="look", request_id="g1")
+        row = self.ended(row["id"])
         with writes("b.py=y = 1"):
-            self.ask("go_on", job=row["id"], seen=row["rev"], to={"agent": "claude"}, request_id="g")
-        ask, yes = self.undone(self.ended(row["id"]))
-        self.assertIn("rounds before", ask["confirm"]["say"])
-        done = yes()
-        self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text()), (False, "x = 1"))
-        self.assertEqual(("undone" in done["job"], done["job"]["in_folder"], "bring_back" in done["job"]["can"]), (False, "yes", True))
-        self.ask("undo", job=row["id"], seen=done["job"]["rev"], back=True, request_id="b")
-        self.assertTrue((self.work / "b.py").exists())
+            self.ask("go_on", job=row["id"], seen=row["rev"], mode="write", say="more", request_id="g2")
+        ask, yes = self.undone(self.ended(row["id"]), "u")
+        self.assertNotIn("rounds before", ask["confirm"]["say"])
+        done = yes()["job"]
+        self.assertEqual(((self.work / "b.py").exists(), (self.work / "a.py").read_text().strip(), "undone" in done, done["in_folder"]),
+                         (False, "x = 0", True, "no"))
 
     def test_a_yes_is_for_what_was_shown(self):
         row = self.made("a.py=x = 1")

@@ -161,7 +161,8 @@ ccx run --to codex --brief-file task.md
 
 ## Safety boundary
 
-- Codex sub-agents run in Codex's sandbox (`workspace-write` or `read-only`); Claude sub-agents get an allow-list of
+- Codex sub-agents run in Codex's sandbox (`workspace-write`, which writes in the project's folder and has no network
+  unless you open it, or `read-only`); Claude sub-agents get an allow-list of
   tools, which is not a sandbox (in write mode it includes python, node and git). A sub-agent cannot delegate again
   through ccx (its own CLI's sub-agents stay within `--budget`).
 - Text from outside (board messages, other sessions, files the person passes in, issues `ccx intake` takes) is
@@ -297,8 +298,8 @@ Each layer's commands and options in detail: [docs/features.md](https://github.c
 **Switching leads.** Claude Code did the first half and Codex should do the rest (or the other way round)? On a
 project's page in `ccx ui`, "Continue with Codex" / "Continue with Claude" runs `ccx handoff` for that project
 after a second click: it writes what is done, the decisions and what comes next into the project (from the current
-lead's own conversation file when it is there) and gives you the one line to paste when you open the other tool
-there. The task timeline shows which lead worked when.
+lead's own conversation file when it is there). A new Claude
+Code or Codex conversation there is shown it: just say to go on (for the others the page has a line to paste). The task timeline shows which lead worked when.
 
 ## Who works with whom
 

@@ -29,8 +29,9 @@ class Request:
     task: str | None = None         # task-checkpoint task id ...
     step: int | None = None         # ... and step this run belongs to
     provider: str | None = None     # e.g. deepseek: same agent CLI, another model API
-    mcp: bool | None = None         # Claude sub-agent: load MCP tool definitions (default from config)
+    mcp: bool | None = None         # load MCP tools (Claude: their schemas; Codex: ~/.codex servers); default from config
     continued: bool = False         # resume_run is a finished earlier task: reuse its session for a NEW task
+    handover: bool = False          # resume_run is the leg before this one: the same job, a conversation of its own (handover.py)
     side_message: bool = False      # resume_run's session answers a board message: not a follow-up of its task
     fork_lead: str | None = None    # Claude lead session id: the sub-agent starts as a fork of it (same tool only)
     ephemeral: bool = False         # one-shot (ask/selftest): nothing saved to the tools' session history
@@ -59,14 +60,17 @@ class Request:
     progress: bool = False          # a foreground `ccx run`/`resume`: one stderr line every ~30 s while it waits
     finish_note: str | None = None  # `ccx batch --merge`: the merged run's own Finish text (ccx/merge.py FINISH)
     merge_of: str | None = None     # a follow-up / spun-off run of a merged run (`ccx batch --merge`): that run's id
-    max_usd: float | None = None    # P0-15 --max-usd: cap on this whole delegation (attempts, review, fix round)
-    chain_usd: float = 0.0          # what the chain spent before this run (a fix round: its first run + review)
+    max_usd: float | None = None    # P0-15 --max-usd: cap on the whole job (attempts, reviews, whatever goes on with it: jobcost.py)
+    chain_usd: float = 0.0          # what the job cost before this run (a fix round: its first run + review)
     max_tokens: int | None = None   # #1616 --max-tokens: the same cap counted in tokens (livecap.tokens)
     chain_tokens: int = 0           # as chain_usd, in tokens
     chain_cache_reads: int = 0      # how many of those were cache reads (for the receipt)
     chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
+    caps_given: tuple[str, ...] = ()    # of max_usd, max_tokens: said by whoever gave the job (0 too), not from the settings
+    caps_named: tuple[str, ...] = ()    # those of them this very command named; the others are kept from the run before
     chain_unread: int = 0           # #1769: those (and reviews) whose tokens are not all in chain_tokens
     git_config_before: dict | None = field(default=None, repr=False)     # #1656: before the first run (gitconfig.State)
+    walk_setup: dict | None = field(default=None, repr=False)     # #1903: how the first run found `ccx walk` set ({}: not; "cannot": why)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -74,6 +78,7 @@ class Request:
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
+    not_read_only: str | None = None          # set by first_plan: why later rungs were left out of read-only work
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume

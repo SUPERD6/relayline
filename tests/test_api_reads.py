@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, apiread, apispec, available, ledger, projects, queue, viewdata
+from ccx import apijobs, apiread, apispec, available, ledger, projects, queue, queuecopy, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -266,6 +266,33 @@ class TestReads(AdapterEnv):
         self.ccx("verify", asks, "--ok", "0", "--reason", "other")
         self.assertNotIn(asks, {n.get("job") for n in self.ask("look")["needs"]})
 
+    def test_what_is_no_run_waits_too(self):
+        r = self.ccx("config", "set", "autonomy.level", "L4", env={"CCX_DEPTH": "1", "CCX_PARENT_RUN": self.record()})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        item = json.loads(self.ccx("q", "add", "mine", "--brief", "b").stdout)["id"]
+        with queuecopy.in_project(self.work.resolve()).open("a", encoding="utf-8") as f:
+            print(json.dumps({"ev": "update", "id": item, "ts": time.time(), "status": "held", "held": [{"id": "h1", "question": "Forged?"}]}), file=f)
+        needs = self.ask("look")["needs"]
+        self.assertEqual(sorted(n["kind"] for n in needs), ["look", "only_you"], needs)
+        by = {n["kind"]: n for n in needs}
+        self.assertIn("config set", by["only_you"]["yourself"])
+        self.assertIn("ccx q confirm", by["look"]["yourself"])
+        self.assertEqual(self.no("cannot", "answer", {"need": by["only_you"]["id"], "say": "yes", "request_id": "a"}) != "", True)
+
+    def test_a_stop_for_git_settings_is_told_once_with_its_job(self):
+        config = self.work / ".git" / "config"
+        self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "x",
+                 env={"FAKE_WRITE": f"{config}={config.read_text(encoding='utf-8')}[core]\n\tpager = other\n"})
+        look = self.ask("look")
+        need, = look["needs"]
+        self.assertEqual((need["kind"], need["job"], look["jobs"][0]["need"], look["jobs"][0]["lane"]), ("look", look["jobs"][0]["id"], need["id"], "needs_you"))
+        self.assertIn("ccx held", need["yourself"])
+        self.assertIn(need["project"], [x["id"] for x in look["projects"]])
+        rec = ledger.load_run(self.p, look["jobs"][0]["id"])            # it ended with a question of its own: both are told
+        ledger.write_record(self.p.runs / rec["run_id"], {**rec, "result": {"status": "blocked", "open_questions": ["Which zone?"]}})
+        needs = self.ask("look", api=Api(self.p))["needs"]
+        self.assertEqual((sorted(n["kind"] for n in needs), {n["job"] for n in needs}), (["look", "question"], {rec["run_id"]}))
+
     # ---- who asks ----
 
     def test_an_ai_sees_its_own_project_only(self):
@@ -278,11 +305,11 @@ class TestReads(AdapterEnv):
         self.assertNotIn(theirs, json.dumps(look))
         self.assertEqual(self.no("not_found", "job", {"id": theirs}, ai), self.no("not_found", "job", {"id": "20200101-000000-aaaa"}, ai))
         self.no("not_found", "text", {"id": theirs, "what": "answer"}, ai)
-        self.no("not_allowed", "look", {"project": viewdata._pid(other)}, ai)
+        self.no("not_allowed", "look", {"project": viewdata.project_key(other)}, ai)
         news = self.ask("changes", {"since": "x.0"}, ai)
         self.assertNotIn(theirs, json.dumps(news))
         self.assertEqual({j["id"] for j in self.ask("look")["jobs"]}, {mine, theirs})
-        self.assertEqual([j["id"] for j in self.ask("look", project=viewdata._pid(other))["jobs"]], [theirs])
+        self.assertEqual([j["id"] for j in self.ask("look", project=viewdata.project_key(other))["jobs"]], [theirs])
         self.no("not_found", "look", {"project": "p-none"})
 
     def test_no_button_that_does_not_work_yet(self):
@@ -398,7 +425,7 @@ class TestReads(AdapterEnv):
                     self.assertEqual((got.get("unread"), len(got["jobs"])), ([part], 1))
                     if text and text.endswith("}}\n"):
                         self.assertNotEqual(got["spend"]["spent"].get("usd"), 0)
-                self.assertEqual(len(self.ask("look", api=it, project=viewdata._pid(self.work))["jobs"]), 1)
+                self.assertEqual(len(self.ask("look", api=it, project=viewdata.project_key(self.work))["jobs"]), 1)
                 file.rmdir() if text is None else file.unlink()
                 if before is not None:
                     file.write_bytes(before)
@@ -414,7 +441,7 @@ class TestReads(AdapterEnv):
         (self.p.runs / bad / "run.json").write_text('{"state": "runn', encoding="utf-8")
         got = self.ask("look")
         self.assertEqual({j["id"]: j["state"] for j in got["jobs"]}, {good: "said_done", bad: "unreadable"})
-        for caller, more in ((Caller("ai", "claude", self.work), {}), (ME, {"project": viewdata._pid(self.work)})):
+        for caller, more in ((Caller("ai", "claude", self.work), {}), (ME, {"project": viewdata.project_key(self.work)})):
             mine = self.ask("look", caller=caller, **more)
             self.assertEqual(([j["id"] for j in mine["jobs"]], mine["unread"]), ([good], ["jobs"]))     # whose it is nobody can tell
             news = self.ask("changes", caller=caller, since=upto, **more)

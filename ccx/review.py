@@ -508,7 +508,9 @@ def _cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
         agent, model, _ = split_rung(rung)
     except ValueError:
         return "not written as agent:model:effort"
-    return _not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+    from .agents import unsafe_to_read
+    return (_not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
+            or p is not None and unsafe_to_read(p, cfg, agent) or "")
 
 
 def _not_here(cfg: dict, agent: str, installed) -> str:
@@ -653,7 +655,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also, routing's pick),
     those outside security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
-    from .agents import NAMES
+    from .agents import NAMES, unsafe_to_read
     from .config import paths
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
@@ -662,7 +664,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     if agent not in NAMES and not pv:
         names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
         raise ValueError(f"{say}no such tool; one of {names}, optionally AGENT:MODEL[:EFFORT]")
-    if why := _not_here(cfg, agent, installed):
+    if why := _not_here(cfg, agent, installed) or unsafe_to_read(paths(), cfg, agent):
         raise ValueError(f"{say}{why}")
     rc = cfg.get("review") or {}
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
@@ -743,12 +745,12 @@ def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: 
     on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
     Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies: with
     `p`, a T1 model it does not list makes way for the cheapest one it does, as in `reviewers`."""
-    from .agents import NAMES, get, vendor
+    from .agents import NAMES, get, unsafe_to_read, vendor
     from .rungs import split_rung
     worker_vendor = worker.vendor if isinstance(worker, Writer) else vendor(worker, cfg)
     rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
-        if vendor(agent, cfg) == worker_vendor and installed(agent):
+        if vendor(agent, cfg) == worker_vendor and installed(agent) and not (p and unsafe_to_read(p, cfg, agent)):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
                 if p is not None and allow is not None and not allow(agent, t1["model"]):
@@ -783,7 +785,9 @@ def _covers_line(covers: dict | None) -> str:
     if not covers:
         return ""
     if covers.get("unknown"):
-        return "\nWhich tests that command runs is not known (it is not pytest / unittest)."
+        touched = covers.get("touched") or []
+        return "\nWhich tests that command runs is not known (it is not pytest / unittest)." + (
+            f" Files the agent wrote or changed that it may run: {_named(touched)}." if touched else "")
     files = covers.get("files") or []
     n = covers.get("n_files", len(files))
     if not files:
@@ -810,7 +814,7 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
         from . import coverage
         return coverage.summarize(check["cmd"], cwd, Path((snap or {}).get("repo") or cwd), edited,
                                   coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                  coverage.rewritten_tests(diff))
+                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff))
     except Exception:  # noqa: BLE001 — weak evidence; never stops the review
         return None
 
@@ -1243,6 +1247,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if not why:
         return
     if rv.skip_when_clean(rc):        # #427, default off: a clean run's automatic review is not started
+        from . import walk
         from .workspace import commit_state
         try:
             cs = commit_state(cwd, snap)
@@ -1258,6 +1263,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                          committed=committed, claimed=res.get("files_changed") or [],
                                          unread=rv.unreadable((snap or {}).get("repo"), actual, diff),
                                          status=rv.name_status(cwd, snap, actual))
+        if not walk.clean(record.get("walk")):
+            miss.append("going through the page left something to look into")
         record["review_skip"] = {"unmet": miss}
         if not miss:
             record["review"] = {"verdict": "skipped", "reason": why, "skipped": clean_text}
@@ -1333,7 +1340,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             record["review"]["edited_tests"] = edited
     if not cands:
         return not_run(nobody)
-    from . import namecheck as nck
+    from . import namecheck as nck, walk
     nc = record.get("namecheck")
     if nc is None and nck.mode(req, cfg) != "off":      # a review started before the run's own namecheck
         try:
@@ -1358,7 +1365,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         task = f"[ccx: {task_unread}]\n\n{task}"
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
-                    nck.brief_note(nc) + _before_note(before) + _left_note(files_before(record)),
+                    nck.brief_note(nc) + walk.brief_note(record.get("walk")) + _before_note(before)
+                    + _left_note(files_before(record)),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
@@ -1398,7 +1406,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
         if v["verdict"] != "not-run":
             break
-        if rev.get("git_held") or rev.get("disk_full"):      # #1656, #1876: no other reviewer can start here; what this one said and cost stays
+        if rev.get("git_held") or rev.get("disk_full") or rev.get("offline"):      # #1656, #1876: no other reviewer can start here; what this one said and cost stays
             break
         if rev.get("kind") == "quota":
             spent.append((agent, model))
@@ -1455,6 +1463,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     mark_independence(record["review"], writers, reviewed, bool(record.get("writer_history_incomplete")), unlisted)
     if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
         record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
+    if unseen := reviewed.get("read_guard_unchecked"):
+        from .agents.claude_start import not_checked
+        record["review"]["notes"] = [f"[ccx] the reviewer: {not_checked(unseen)}", *(record["review"].get("notes") or [])]
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:
