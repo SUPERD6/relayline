@@ -172,7 +172,9 @@ def receipt_notes(res: dict) -> list[str]:
     if res.get("mcp_off"):                          # not left to the sub-agent to say
         notes.append("started without MCP servers: " + ", ".join(res["mcp_off"]) + " (--mcp keeps them)")
     if (res.get("mcp_retry") or {}).get("servers"):     # it asked for one of them: ccx went on once with them on
-        notes.append("went on with MCP servers on after the sub-agent asked for: " + ", ".join(res["mcp_retry"]["servers"]))
+        r = res["mcp_retry"]
+        notes.append("started without MCP servers: " + ", ".join(r.get("off") or r["servers"])
+                     + "; went on with them on after the sub-agent asked for: " + ", ".join(r["servers"]))
     planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged
     if planted:
         notes.append(planted)

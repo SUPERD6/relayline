@@ -1,6 +1,7 @@
 """A Codex sub-agent starts without the MCP servers of the person's ~/.codex/config.toml unless asked (--mcp or
 [codex_subagent] mcp = true), as a Claude one already does. Only the servers that config defines are named: an
 override for one no loaded config defines stops Codex ("invalid transport", codex-cli 0.177.3)."""
+import json
 import os
 from pathlib import Path
 
@@ -140,8 +141,20 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.assertEqual(out["mcp_retry"]["servers"], ["research-literature"])
         self.assertEqual(out["mcp_retry"]["off"], ["node_repl", "research-literature"])
         self.assertNotIn("mcp_off", out)
-        self.assertIn("went on with MCP servers on after the sub-agent asked for: research-literature",
-                      self.ccx("show", out["run_id"]).stdout)
+        self.assertIn("started without MCP servers: node_repl, research-literature; went on with them on after the "
+                      "sub-agent asked for: research-literature", self.ccx("show", out["run_id"]).stdout)
+        self.j("resume", out["run_id"], "and the next one")              # the session keeps them: not off, not asked
+        self.assertEqual(_off(self.calls()[-1]["argv"]), [])
+
+    def test_the_asked_attempt_is_not_the_models_failure(self):
+        from ccx import learn, ways
+        self.assertIn("mcp", learn.NOT_ABILITY)
+        self.assertIn("mcp", ways.NOT_THE_AGENTS)
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "check x",
+                     env={"FAKE_STATUS_CODEX": "blocked_then_done", "FAKE_QUESTION": "need node_repl"})
+        rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual([a.get("kind") for a in rec["attempts"]][0], "mcp")
+        self.assertTrue(rec["mcp_asked"])
 
     def test_only_once_and_only_for_a_server_it_went_without(self):
         n = len(self.calls())

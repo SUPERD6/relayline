@@ -2241,11 +2241,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
-        wanted = [] if mcp_back or status == "done" else mcp_asked_for(record.get("mcp_off"), oc.result)
+        # quota, capacity: their own way on first; with mcp_back the attempts after it have no mcp_off to name
+        wanted = ([] if status == "done" or oc.kind in ("quota", "capacity")
+                  else mcp_asked_for(record.get("mcp_off"), oc.result))
         if wanted and not stop_file.exists():
             # it said in open_questions that it needs a server this attempt went without (mcp_off_note asks it to):
             # once a run, the same rung goes on with the person's MCP servers, in its session when it has one
             mcp_back = True
+            record["mcp_asked"] = True        # as --mcp from here on: a resume of this run keeps them and asks no more
+            record["attempts"][-1]["kind"] = "mcp"            # a missing tool, not the model's ability (learn, ways)
             record["mcp_retry"] = {"servers": wanted, "off": list(record["mcp_off"]), "from": spec["rung"],
                                  "attempt": len(record["attempts"])}
             _write_record(run_dir, record)
