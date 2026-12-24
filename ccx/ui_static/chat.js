@@ -159,7 +159,7 @@
     plan({...sent, ...more});
     if (Object.keys(kept).length) later.unshift(() => choose(kept));
   }
-  function reset() { seq++; answer = sent = null; pick = {}; own = open.pick = false; busy = acting; later = []; }
+  function reset() { seq++; answer = sent = null; pick = {}; own = open.pick = false; busy = acting; later = []; beside = {}; }
   async function start(first) {
     const mine = seq;
     let p = answer;
@@ -412,7 +412,7 @@
   $("box").addEventListener("submit", e => { e.preventDefault(); if (!busy) again(); });
   $("say").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("box").requestSubmit(); } });
   /* Another sentence: what was planned and clicked for the last one is over. */
-  $("say").addEventListener("input", () => { if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; draw(); } });
+  $("say").addEventListener("input", () => { if (answer || busy) { seq++; answer = sent = null; pick = {}; busy = acting; later = []; beside = {}; draw(); } });
   const project = id => { if (busy) return later.push(() => project(id)); $("project").value = id; own = true; if (answer?.secret) sent = {...sent, ...where()}; else if (answer) again(where()); };
   $("project").addEventListener("change", () => project($("project").value));
   $("who").addEventListener("click", () => openPick(!open.pick));

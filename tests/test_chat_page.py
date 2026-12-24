@@ -427,6 +427,12 @@ def test_a_lost_answer_and_a_job_under_review_in_a_browser(served, tmp_path):
             b.evaluate("document.querySelector('#reply [data-f=o0]').click()")
             b.wait_for(free)
         assert "Claude sonnet reviews" in b.evaluate(text) and "without Claude" not in b.evaluate(text)
+        # a click beside a question is over with the text it was about
+        b.evaluate(say % "'Codex or Claude, fix the footer'")
+        b.wait_for(f"({text}).includes('What for') && {free}")
+        b.evaluate(click % "to-codex" + ";" + say % "'Claude writes. Fix the title'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {free}")
+        assert b.evaluate("document.querySelector('#reply .line').innerText").startswith("Claude")
         # picked after a text was refused for what looks like a key
         b.evaluate(say % json.dumps("Codex writes. Fix the header " + KEY))
         b.wait_for(f"!!document.querySelector('[data-f=notsecret]') && {free}")

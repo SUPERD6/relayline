@@ -360,6 +360,7 @@ class Sample:
                  "unknown": _w(f"{zh} 在这里用不上。换谁？", f"{en} cannot be used here. Who instead?"), "both": _w(f"{zh} 到底用不用？", f"Should {en} be used or not?"),
                  "nobody": _w("你说哪家都不用。那让谁做？", "You ruled out every AI. Who should do it?"),
                  "no_review": _w("「不用审」是说这件活不用审，还是活里的一句话？", "“No review”: is that for this job, or a part of the task?"),
+                 "changed": _w(f"你先点了 {zh}，后面像是又改口了。还用吗？", f"You named {en} and then seem to take it back. Still use?"),
                  "who": _w(f"{zh} 只审不做。那谁来做？", f"{en} is only to review. Who does it, then?"),
                  "task": _w("听到了谁来做，还没听到要做什么。要做什么？", "I heard who, but not what. What needs doing?")}
         if ask["about"] == "unclear" and ask.get("part") == "review":
@@ -376,7 +377,7 @@ class Sample:
             return {"key": key, "say": {
                 "do": _w(f"改让 {who} 做", f"{who} does it instead") if wish.get("to") else _w(f"让 {who} 做", f"{who} does it"),
                 "review": _w(f"改让 {who} 审", f"{who} reviews instead") if wish.get("reviewer") else _w(f"让 {who} 审", f"{who} reviews"), "not": _w(f"不用 {who}", f"Leave {who} out"),
-                "as_said": _w("只是活里的一句话", "It is only a part of the task"), "any": _w("就按现在的来", "Leave it as it is") if kept else _w("你帮我挑", "Choose for me"),
+                "as_said": _w("没改口，照先前说的", "Yes, as I said first") if ask["about"] == "changed" else _w("只是活里的一句话", "It is only a part of the task"), "any": _w("就按现在的来", "Leave it as it is") if kept else _w("你帮我挑", "Choose for me"),
                 "no_review": _w("不另请人审", "No separate review")}[what]}
         return {"ask": words[ask["about"]], "options": [option(k) for k in keys]}
 

@@ -70,7 +70,7 @@ def test_an_order_is_heard_and_the_rest_is_the_task(text, heard, task):
 ])
 def test_words_of_the_task_are_not_orders(text):
     got = hear(text)
-    assert got["wish"] == {"task": text} and got["asks"] == [] and bool(got.get("in_task")) == any(n in text for n in ("Codex 的日志", "Claude 适", "Codex 写的那段", "Claude 别名", "Codex wrote"))
+    assert got["wish"] == {"task": text} and got["asks"] == [] and bool(got.get("in_task")) == any(n in text for n in ("codex_log", "haiku", "Codex 的日志", "Claude 适", "Codex 写的那段", "Claude 别名", "Codex wrote"))
 
 
 @pytest.mark.parametrize("text", [
@@ -119,10 +119,19 @@ def test_a_model_that_was_named_is_kept():
     assert _said("别用 Opus，修登录") == {"ask": ["unclear"]}                                # that is not all of Claude
 
 
+def test_the_reviewer_is_not_made_the_doer():
+    for text in ("让 Claude 把代码审一遍，改首页标题", "让 Claude 把好关，改首页标题", "Codex 写，让 Claude 把代码审一遍，修登录", "Have Claude review the result. Fix the footer."):
+        got = understand(text)
+        assert got["wish"].get("to") != {"agent": "claude"} and "0/review:claude" in choices(got["wish"], got["ask"], AGENTS), text
+    assert _said("让 Claude 把代码审一遍") == {"to": "claude"}                                 # nothing else to do: that is the job
+
+
 def test_a_change_of_mind_can_be_followed():
+    for text in ("修登录，Codex 写，Claude 审，让它支持手机号", "让 Codex 把首页标题改短，换个颜色"):       # "it" is the page
+        assert not hear(text)["asks"], text
     for text in ("让 Codex 把登录页改了，算了别用它了", "Have Codex fix the footer. Actually use another one."):
         got = understand(text)
-        assert got["ask"]["agents"] == ["codex"] and "0/not:codex" in choices(got["wish"], got["ask"], AGENTS), text
+        assert got["ask"]["about"] == "changed" and choices(got["wish"], got["ask"], AGENTS) == ["0/not:codex", "0/as_said"], text
     assert _said("Claude 审，改首页标题，不用审了") == {"reviewer": "claude", "ask": ["no_review"]}
     text = "Claude 审，改首页标题，算了不用 Claude 审了"
     got = understand(text)
@@ -148,7 +157,8 @@ _BAN = ("别用 {}，改首页标题", "改首页标题，别用 {}", "改首页
         "用 {0} 改首页标题，算了别用 {0} 了", "让 {0} 把首页标题改了，还是别让 {0} 来了", "Have {0} fix the footer. Actually don't use {0}.", "别再让 {} 碰了，改首页标题", "千万别用 {}，改首页标题", "please avoid using {}, fix the footer", "never let {} touch it, fix the footer")
 _ELSE = ("{} 额度快用完了，改首页标题", "省点 {} 的额度，改首页标题", "{} quota is almost gone, fix the footer", "{} 登录失效了，改首页标题", "{}先别用，改首页标题", "{} 的就别用了，改首页标题", "avoid {} models, fix the footer",
          "Fix the footer with the {}", "I want the {}, fix the footer", "Let the {} do it, fix the footer", "改首页标题，要 {}", "改首页标题，{}就行", "换个 {} 来改首页标题", "Use a {} for this, fix the header", "修一下 {} 的日志", "看看 {} 写的那段代码",
-         "{} 审的时候看仔细点，改首页标题", "{} is slow today, fix the footer", "What {} wrote is broken, fix it", "Codex 写，Claude 审，{} 忙着呢，修登录", "Add a switch to disable {}")
+         "{} 审的时候看仔细点，改首页标题", "{} is slow today, fix the footer", "What {} wrote is broken, fix it", "Codex 写，Claude 审，{} 忙着呢，修登录", "Add a switch to disable {}",
+         "改首页标题 Codex 写 {} 审", "Fix it, Codex to write {} to review", "让 {} 把代码审一遍，改首页标题", "让 {} 给改动做个检查，改首页标题", "把标题改成「你好」{}写", "修登录.{} 写", "看看 src/{}/log.py", "别用 Kimi/{}，改标题")
 
 
 def _mentions(got, agent, model):
@@ -173,7 +183,7 @@ def test_whoever_is_named_is_heard_or_asked_about(called):
 
 
 def test_two_that_are_ruled_out_at_once():
-    for text in ("别用 Claude 和 Codex，改首页标题", "别用 Claude/Codex，改首页标题", "Don't use Claude or Codex, fix the footer"):
+    for text in ("别用 Claude 和 Codex，改首页标题", "别用 Claude/Codex，改首页标题", "别用 Claude Code/GPT，改首页标题", "别用 CC/Codex，改首页标题", "Don't use Claude or Codex, fix the footer"):
         assert hear(text)["wish"]["not_these"] == ["claude", "codex"] and not hear(text)["asks"]
     got = understand("Claude 和 Codex 都别碰，改首页标题")
     assert "0/not:claude,codex" in choices(got["wish"], got["ask"], AGENTS)
