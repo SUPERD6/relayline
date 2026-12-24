@@ -550,8 +550,8 @@ def _wait(proc, pipes, end: float) -> None:
     proc.wait(max(0.0, end - time.monotonic()))
 
 
-class _Stopped(Exception):
-    """`ccx stop` ended the command `_run_tree` was running (what it had written), or came before it was started."""
+class Stopped(Exception):
+    """`ccx stop` ended the command `run_tree` was running (what it had written), or came before it was started."""
 
     def __init__(self, stdout=None, stderr=None, started: bool = True):
         super().__init__("stopped by `ccx stop`")
@@ -581,13 +581,13 @@ def _end_tree(proc, job, pipes) -> bool:
         return True
 
 
-def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_file: Path | None = None,
+def run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_file: Path | None = None,
               awake: Awake | None = None, **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run that, on timeout, kills the whole process tree (#571). subprocess.run kills only the child; with
     shell=True on Windows that is cmd.exe, and communicate() then waits for the real command to end by itself.
     The child gets its own process group (runners.group_flags) so kill_tree can stop it and everything under it.
     Raises TimeoutExpired carrying the output collected so far, like subprocess.run. With `stop_file` (#828), the file
-    appearing ends the same tree and raises _Stopped; if it is there already, nothing is started. A command that ended
+    appearing ends the same tree and raises Stopped; if it is there already, nothing is started. A command that ended
     by itself keeps its result. Output is read by ccx's own threads (_Pipe, #963), as text mode gives it; no `input`
     and no stdin pipe.
     Windows (#911): the child is also put in a Job Object right after it starts, so ending the tree also ends an orphan
@@ -612,7 +612,7 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
 
     assert capture_output and "input" not in kwargs and kwargs.get("stdin") is not subprocess.PIPE
     if stop_file is not None and stop_file.exists():
-        raise _Stopped(started=False)
+        raise Stopped(started=False)
     job, why = _tree_job_new()                     # before Popen: only the join is left between the start and the job
     env = _tree_job_env(job, kwargs.get("env"))    # Linux (#959): a copy carrying the check's token, else None
     if env is not None:
@@ -682,7 +682,7 @@ def _run_tree(*popen_args, timeout: float, capture_output: bool = True, stop_fil
             e.tree_job, e.gave_up, e.tree_left = note, gave_up, left
             raise e from None
         if stopped:
-            e = _Stopped(out, err)
+            e = Stopped(out, err)
             e.tree_job, e.gave_up, e.tree_left = note, gave_up, left
             raise e
         r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
@@ -702,7 +702,7 @@ STOP_POLL_SEC = 0.5       # how often a running check looks for `ccx stop`'s fil
 NO_CWD_EXE_VAR = "NoDefaultCurrentDirectoryInExePath"
 
 
-def _no_cwd_exe_env(env: dict[str, str]) -> dict[str, str]:
+def no_cwd_exe_env(env: dict[str, str]) -> dict[str, str]:
     """`[check] no_cwd_exe` (#753): a copy of `env` that makes cmd.exe skip the current directory (the task repo)
     when it looks up a bare program name. cmd.exe reads the variable from the environment it was started with
     (the `env=` we pass), not from ccx's own."""
@@ -862,7 +862,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     check_env, withheld = childenv.for_check(check_env, cfg)
     no_cwd_exe = os.name == "nt" and check_no_cwd_exe(cfg)
     if no_cwd_exe:
-        check_env = _no_cwd_exe_env(check_env)
+        check_env = no_cwd_exe_env(check_env)
     hub = Paths(hub_dir())
     own = own_files.look(hub)
     bash_required = os.name == "nt" and needs_bash(ran)
@@ -878,7 +878,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         planted = check_programs.look(ran, cwd, check_env, _git, start, skip=check_skip_new_programs(cfg),
                                       cmd_exe=not bash_required)
         if planted.skip:
-            no_cwd_exe, check_env = True, _no_cwd_exe_env(check_env)
+            no_cwd_exe, check_env = True, no_cwd_exe_env(check_env)
     unresolved = "" if bash else _unresolved_program(ran, cwd, check_env, os.name != "nt")
     broken = ""
     missing_bash = ("check requires Bash syntax, but Git Bash/bash was not found. "
@@ -896,7 +896,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
             code, tail, stderr = -1, broken[-tail_chars:], broken
         else:
             invocation = [bash, "--noprofile", "--norc", "-c", ran] if bash else ran
-            r = _run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            r = run_tree(invocation, shell=not bool(bash), cwd=cwd, capture_output=True, text=True, timeout=timeout,
                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env, awake=awake,
                           **({} if stop_file is None else {"stop_file": stop_file}))
             stdout, stderr = r.stdout, r.stderr
@@ -924,7 +924,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         stderr = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr
         code, tail = -1, f"timed out after {timeout}s"
         tail += _left_hint(e)
-    except _Stopped as e:
+    except Stopped as e:
         stopped = e
         tree_job = getattr(e, "tree_job", None)
         stdout, stderr, code = e.stdout or "", e.stderr or "", -1
@@ -1022,7 +1022,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
 
 
 def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
-    run = subprocess.run if timeout is None else _run_tree
+    run = subprocess.run if timeout is None else run_tree
     r = run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
@@ -1307,7 +1307,7 @@ def _untracked_record(repo: Path, timeout: float | None = None) -> tuple[int, li
     as bytes: no whitespace trimmed off the first name, no name cut at a character `splitlines` takes for a line end
     (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
     form of every non-ASCII name; compare through `_known`, which reads both."""
-    run = subprocess.run if timeout is None else _run_tree
+    run = subprocess.run if timeout is None else run_tree
     r = run([git_exe(repo), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
             capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
@@ -1363,7 +1363,7 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
     by it. `tracked_only`: the files the index has, as they are on disk now (no untracked file is added).
     `include_ccx`: match the unrestricted git add -A used to commit a piece, even when .ccx/ isn't ignored.
 
-    `timeout` (seconds, for all of its git calls together): each git then runs through _run_tree, so past it the
+    `timeout` (seconds, for all of its git calls together): each git then runs through run_tree, so past it the
     whole process tree is ended (on Windows `git.exe` in Git's cmd folder is a launcher and the real git, with any
     filter it starts, runs under it holding the pipes), ccx waits at most about 5 s more, the throwaway index is
     removed and the answer is None. Without it the calls are as they always were and wait as long as git takes."""
@@ -1382,7 +1382,7 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
         return rest
 
     def bounded(where: Path, env: dict | None, *args: str) -> tuple[int, str]:
-        r = _run_tree([git_exe(where), *args], timeout=left(), cwd=where, text=True, encoding="utf-8",
+        r = run_tree([git_exe(where), *args], timeout=left(), cwd=where, text=True, encoding="utf-8",
                       errors="replace", stdin=subprocess.DEVNULL, env=env)
         return r.returncode, r.stdout.strip()
 
@@ -1674,7 +1674,7 @@ def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: boo
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return False
-                result = _run_tree([*git, *args], cwd=cwd, timeout=left, stdin=subprocess.DEVNULL, env=env)
+                result = run_tree([*git, *args], cwd=cwd, timeout=left, stdin=subprocess.DEVNULL, env=env)
                 if result.returncode or result.stderr:
                     return False
             return True
@@ -1714,7 +1714,7 @@ def handoff_visible(cwd: Path, timeout: float, ignored: list[str] | None = None)
 
     def listing(*args: str, module: Path | None = None) -> bytes | None:
         git, env = _handoff_git(module is not None, module or cwd)
-        r = _run_tree([*git, *args], cwd=module or cwd, timeout=left(), stdin=subprocess.DEVNULL, env=env)
+        r = run_tree([*git, *args], cwd=module or cwd, timeout=left(), stdin=subprocess.DEVNULL, env=env)
         return r.stdout if not r.returncode and not r.stderr else None
 
     def index(module: Path | None = None) -> list[str] | None:
@@ -1779,8 +1779,8 @@ def handover_border(cwd: Path, timeout: float) -> dict:
         with tempfile.TemporaryDirectory(prefix="ccx-border-") as d:
             f = Path(d) / "ignored"
             f.write_bytes("\0".join(names).encode("utf-8", "surrogateescape"))
-            r = _run_tree([git_exe(cwd), "hash-object", "-w", "--no-filters", str(f)], cwd=cwd, timeout=timeout,
-                          stdin=subprocess.DEVNULL, env=real_objects())
+            r = run_tree([git_exe(cwd), "hash-object", "-w", "--no-filters", str(f)], cwd=cwd, timeout=timeout,
+                         stdin=subprocess.DEVNULL, env=real_objects())
         blob = r.stdout.decode().strip()
         return {"handover_tree": tree, "handover_ignored": blob} if r.returncode == 0 and blob else {}
     except Exception:  # noqa: BLE001 — not known, so not guessed; the run goes on
@@ -1820,7 +1820,7 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
             return None
         if snap.get("head") and head != snap["head"]:
             return False
-        run = subprocess.run if timeout is None else _run_tree
+        run = subprocess.run if timeout is None else run_tree
         git = [git_exe(repo), "--no-optional-locks"] if require_content else [git_exe(repo)]
         r = run([*git, "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
                 capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)

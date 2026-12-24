@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -10,8 +11,8 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, ledger, livecap, own_files, plan_check, printed, \
-    queue as wq, resources, verdicts, waitcount
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, jobcost, lanes, ledger, livecap, onlyperson, own_files, \
+    plan_check, printed, queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, late_problems, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -206,16 +207,55 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
+def _money(root: Path) -> tuple[float, float, dict, float] | None:
+    """(what the queue may spend, what it has spent, {piece: (what it may by its two limits, what it has spent)}, what a piece
+    without its own cap may); None: that cannot be read. An ended piece too: it can be put back to be done."""
+    try:
+        q, usual = wq.load(root), jobcost.from_settings(load_config(paths())) or math.inf
+        return (math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q),
+                {i: (usual if it.get("max_usd") is None else float(it["max_usd"]) or math.inf,
+                     math.inf if it.get("budget_usd") is None else float(it["budget_usd"]), float(it.get("cost_usd") or 0))
+                 for i, it in q["items"].items()}, usual)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+        return None
+
+
+def _more(was, now) -> bool:
+    """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
+    return (was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
+            or any(cap > (had := was[2].get(i, (was[3], math.inf, 0)))[0] or own > had[1]
+                   or min(cap, own) < math.inf and cost < had[2] for i, (cap, own, cost) in now[2].items()))
+
+
+def _asks_whose(root: Path) -> bool:
+    """Is the question whose queue this folder has still open? Also when that cannot be read."""
+    try:
+        return any(w["what"] == "moved" for w in wq.to_confirm(root, wait=0.2))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return True
+
+
 def _confirm(a, root: Path) -> int:
     """`ccx q confirm`: shown first, then done with the code for exactly what was shown. Not for a sub-agent: its own
     lines are what this is about."""
+    from ..lead import a_person
     from ..nested import inside_job
-    if why := inside_job(paths()):
+    if (why := inside_job(paths())) and not (why.startswith("ccx cannot tell") and a_person()):
         raise ValueError(f"only the person or the lead can confirm this, not a job of ccx: {why}")
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
-    out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    was, moved = _money(root), bool(a.code) and _asks_whose(root)
+    try:
+        out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    except BaseException:                                   # it can have been written already
+        if was and _more(was, _money(root)) or moved and not _asks_whose(root):
+            onlyperson.did(f"ccx q confirm --ok {int(a.ok)}", ok=False)
+        raise
     if "to_confirm" not in out:
+        rows = out.get("confirmed") or out.get("set_aside")
+        if rows[0]["what"] == "moved" or _more(was, _money(root)):
+            ids = sorted((r["id"] for r in rows), key=lambda i: i != "budget")
+            onlyperson.did(" ".join(["ccx q confirm", *ids[:8], *["…"][:len(ids) > 8], "--ok", str(int(a.ok))]))
         waitcount.outdated(paths())
         _out({**out, **wq.settle(root)} if a.ok else out)
         return 0

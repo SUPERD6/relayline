@@ -143,9 +143,9 @@ class TestReviewerRun(AdapterEnv):
         self.assertEqual(self.rec(json.loads(again.stdout)["run_id"])["reviewer"], "claude")
 
     def test_naming_one_wins_over_a_role_that_is_not_reviewed(self):
-        (self.repo / ".ccx").mkdir()
-        (self.repo / ".ccx" / "roles.toml").write_text(
-            '[roles]\nbuilder = "codex:gpt-6-luna:low"\n[roles.defaults.builder]\nreview = "off"\n', encoding="utf-8")
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        with (self.hub / "ccx" / "tiers.toml").open("a", encoding="utf-8", newline="") as f:     # a project's cannot turn it off
+            f.write('\n[roles]\nbuilder = "codex:gpt-6-luna:low"\n[roles.defaults.builder]\nreview = "off"\n')
         unnamed = json.loads(self.write("--role", "builder").stdout)
         self.assertEqual(self.rec(unnamed["run_id"])["review_mode"], "off")
         r = self.write("--role", "builder", "--reviewer", "claude:opus:high", FAKE_WRITE="other.py=x = 2")

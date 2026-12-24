@@ -789,8 +789,6 @@ def _run_task(a, admission, held) -> int:
         if admission:
             role_settings["effective_defaults"] = admission.op["payload"]["effective_defaults"]
         roles.apply_defaults(a, role_settings)
-        if role_settings.get("check_notice"):
-            print(f"ccx: {role_settings['check_notice']}", file=sys.stderr, flush=True)
         if getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
             return 0
     auto = None
@@ -799,6 +797,7 @@ def _run_task(a, admission, held) -> int:
         auto = autonomy.level_for(proj["name"] if proj else None, p, cfg, flag=a.autonomy)
     elif not dry_run_flag(a):                    # a plain run: only L0 (propose only) applies; L1 and L2 leave it as it was
         auto = plain_l0(p, cfg, a.cwd or os.getcwd())
+    typed = a.check
     if a.check:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
     if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
@@ -826,6 +825,10 @@ def _run_task(a, admission, held) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    # what the project's role files ask for and this run does not do: said here, before --bg detaches
+    runs_with = {**vars(a), "check": typed, "mode": apply_mode(_run_spec(a, text))["mode"]} if role else {}
+    if not_taken := role and roles.notice(role_settings, runs_with):
+        print(f"ccx: {not_taken}", file=sys.stderr, flush=True)
     own_id = None
     if not dry_run:
         going, own_id = _still_going(p, a, held)
@@ -924,8 +927,8 @@ def _run_task(a, admission, held) -> int:
         if role:
             from ..plan import resolve_role
             kw, route = resolve_role(spec, caller, p, cfg, resolve=resolve)
-            if role_settings.get("check_notice"):
-                route["role_check_notice"] = role_settings["check_notice"]
+            if not_taken:
+                route["role_notice"] = not_taken
         else:
             kw, route = resolve(spec, caller, p, cfg)
     except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
@@ -1320,7 +1323,10 @@ def _same_job(p, last: dict) -> dict:
     except (OSError, ValueError):
         return {"mode": last.get("mode") or "write"}
     there = rec.get("cwd") and Path(rec["cwd"]).is_dir()
-    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {})}
+    # the same step goes on: the MCP tools it was given, or asked for, come with it (a hand-over leg does not inherit
+    # them by itself, ccx/delegate.py)
+    return {"mode": rec.get("mode") or "write", **({"resume_run": last["run_id"], "handover": True} if there else {}),
+            **({"mcp": rec["mcp_asked"]} if rec.get("mcp_asked") else {})}
 
 
 def _run_step(req, p, before: dict) -> dict:
@@ -2089,7 +2095,7 @@ def _route_pick(a) -> dict:
         spec = {"role": a.role, "to": a.to, "brief": " ".join(a.text or []), "files": a.files,
                 "b": a.b, "coupling": a.coupling, "clarity": a.clarity, "risk": a.risk,
                 "novelty": a.novelty, "minutes": a.minutes, "tradeoff": a.tradeoff, "force": True,
-                "mode": getattr(a, "mode", None) or row["defaults"].get("mode"),
+                "mode": getattr(a, "mode", None) or row["effective_defaults"].get("mode"),
                 "cwd": a.cwd, "kind": a.kind, "quota": parse_quota(a.quota),
                 "explicit": getattr(a, "_explicit", set()), "_self_first_advisory": True}
         mode = apply_mode(spec)
@@ -2497,7 +2503,7 @@ def register(sub) -> None:
     adv.add_argument("--force", action="store_true", help="delegate even when routing says do it yourself/split, or routing.mode is off")
     adv.add_argument("--no-ab", action="store_true", help="never pick this task as an A/B self-run sample")
     adv.add_argument("--proposal", help="the `ccx propose` id the person said yes to (H12)")
-    adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
+    adv.add_argument("--mcp", action="store_true", help="also load MCP tools (bigger start-up): a Claude sub-agent gets its MCP schemas, a Codex one keeps the MCP servers of ~/.codex/config.toml. Add it when the work needs a tool only an MCP server gives (looking up papers, reverse engineering a program, driving a browser or the desktop), not because the code mentions one")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
     adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going, or "

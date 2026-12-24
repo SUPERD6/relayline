@@ -125,7 +125,8 @@ NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "ne
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
                   "check_broken", "check_baseline_failed", "no_changes", "no_answer",
                   "refused",        # #1130: security.allowed_models stopped it before any attempt: the settings' doing
-                  "stale_receipt")  # #1338: the receipt named an earlier dispatch: nothing to judge the agent on
+                  "stale_receipt",  # #1338: the receipt named an earlier dispatch: nothing to judge the agent on
+                  "mcp")            # it named an MCP server it went without (learn.NOT_ABILITY)
 
 
 def opening_failed(r: dict) -> bool:

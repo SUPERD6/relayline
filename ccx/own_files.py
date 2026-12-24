@@ -19,7 +19,8 @@ FIELDS = ("own_files_changed", "own_files_longer")
 
 def fixed(p: Paths) -> list[Path]:
     """Files only a person's own command writes: where the hub is, its settings, and what each project allows."""
-    return [user_config_file(), p.settings, p.user_tiers, p.state / "layout.toml", p.state / "autonomy.json"]
+    return [user_config_file(), p.settings, p.user_tiers, p.state / "layout.toml", p.state / "autonomy.json",
+            p.state / "walk.json"]
 
 
 def growing(p: Paths) -> list[Path]:
@@ -121,7 +122,8 @@ def said_longer(names: list[str]) -> str:
 
 def spoil(check: dict, changed: list[str]) -> None:
     """Make `check` a result that does not count, and say why."""
-    check.update(own_files_changed=changed, passed=False, status="check_broken", broken=said(changed))
+    check.update(own_files_changed=changed, passed=False, status="check_broken",
+                 broken=said(changed) if check.get("cmd") else said(changed, "; then look over the change"))
     if check.get("exit") == 0:
         check.pop("login_hint", None)                       # it says "this check passed"
 
@@ -148,8 +150,9 @@ def accept_with(rec: dict) -> list[str]:
 def then(rec: dict) -> str:
     """How to go on: the work of the run `rec` need not be done again."""
     c, ok = rec["check"], accept_with(rec)
-    return (f"{c.get('broken') or said(c['own_files_changed'])}: `{c.get('cmd')}` in the run's folder, and when it "
-            f"passes " + " and ".join(f"`{x}`" for x in ok) + (", both in the project's folder" if ok[1:] else ""))
+    again = f"`{c['cmd']}` in the run's folder, and when it passes" if c.get("cmd") else "when it is right"
+    return (f"{c.get('broken') or said(c['own_files_changed'])}: {again} " + " and ".join(f"`{x}`" for x in ok)
+            + (", both in the project's folder" if ok[1:] else ""))
 
 
 def note(out: dict, seen: dict) -> None:
