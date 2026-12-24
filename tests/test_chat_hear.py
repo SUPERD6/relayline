@@ -1,11 +1,11 @@
-"""ccx/hear.py: what a sentence asks for besides the task. A clause that says nothing else is an order; a name
+"""ccx/chatdesk_hear.py: what a sentence asks for besides the task. A clause that says nothing else is an order; a name
 anywhere else is asked about, and the task keeps the person's own words."""
 import itertools
 import time
 
 import pytest
 
-from ccx.hear import choices, hear, pick, understand
+from ccx.chatdesk_hear import choices, hear, pick, understand
 
 AGENTS = ["claude", "codex", "antigravity"]
 
@@ -110,7 +110,7 @@ def test_a_model_that_was_named_is_kept():
     wish = hear("Codex 写，Opus 审，改登录")["wish"]
     assert wish["reviewer"] == {"agent": "claude", "model": "opus"}
     got = understand("Opus 写，Sonnet 审，重构登录")
-    assert got["wish"]["to"] == {"agent": "claude", "model": "opus"} and got["ask"]["about"] == "same"
+    assert got == {"wish": {"task": "重构登录", "to": {"agent": "claude", "model": "opus"}, "reviewer": {"agent": "claude", "model": "sonnet"}}, "ask": None}    # ccx asks about that
     assert "0/do:claude/opus" in choices({}, understand("I'd like Opus for this, fix the header")["ask"], AGENTS)
     for text in ("让 Claude 改登录页，最好用 Opus", "Have Claude fix the login page with opus"):
         got = understand(text)
@@ -219,7 +219,7 @@ def test_every_question_is_asked_one_after_the_other():
 
 
 def test_every_offered_answer_leads_on():
-    for text in ("Codex 写，别用 Claude，Claude 审，改登录", "菜单加三项：发布，撤回，不用审查", "Codex 或者 Claude 都行，修导出按钮", "Claude 来写 Claude 审，修登录", "让 Kimi 写个脚本", "Codex 审，Claude 也审，修登录", "不用 Claude 审了，直接改导航栏",
+    for text in ("Codex 写，别用 Claude，Claude 审，改登录", "菜单加三项：发布，撤回，不用审查", "Codex 或者 Claude 都行，修导出按钮", "让 Kimi 写个脚本", "Codex 审，Claude 也审，修登录", "不用 Claude 审了，直接改导航栏",
                  "别让 Codex 写，用 Codex，修登录"):
         got = understand(text)
         for i in range(len(choices(got["wish"], got["ask"], AGENTS))):
@@ -252,13 +252,6 @@ def test_what_was_clicked_wins_and_answers_only_what_it_is_about():
     got = understand("让 Kimi 写，修登录", {"task": "修登录", "to": {"agent": "claude"}}, "0/do:codex")       # the answer is the last word
     assert got["wish"]["to"] == {"agent": "codex"}
     assert understand("让 Kimi 写，修登录", {"to": {"agent": "claude"}})["ask"] is None                       # clicked before: nothing left to ask
-
-
-def test_the_one_who_reviews_is_never_dropped_in_silence():
-    whole = {"task": "修登录", "to": {"agent": "claude"}, "reviewer": {"agent": "claude"}}
-    got = understand("修登录，Codex 写，Claude 审", whole)
-    assert got["ask"]["about"] == "same" and "no_review" not in got["wish"]
-    assert choices(got["wish"], got["ask"], AGENTS) == ["same/review:codex", "same/review:antigravity", "same/no_review"]
 
 
 def test_a_long_text_does_not_hold_the_page_up():

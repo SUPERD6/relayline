@@ -18,7 +18,7 @@ ccx ui --chat --demo
 
 - **Say it in your own words.** "Fix the export button, Codex writes, Claude reviews", "这次要快"
   (fast this time), "tell me the plan first". Who, which model, who reviews, and fast or cheap are read by a few set
-  phrases (`ccx/hear.py`), with no model call. They count when they are a clause of their own ("Claude reviews", "not Codex"),
+  phrases (`ccx/chatdesk_hear.py`), with no model call. They count when they are a clause of their own ("Claude reviews", "not Codex"),
   or begin the text ("Have Codex fix the …"). A name or model anywhere else is asked about, one question after the other,
   unless it plainly belongs to the task ("the Codex log"); then the plan says that it was taken for that. ("Cursor", "cc", "o3" and "astra"
   count only behind a word like "use"; what stands in quotes never does.) Nothing starts meanwhile. What is not said is left to ccx.
@@ -52,7 +52,9 @@ out or say that it is none. Only the usual shapes are known: a password that loo
 ## Behind it
 
 The page asks and acts only through `POST /api/v1/<call>`, the shared interface that the command line and the job tools are to
-use as well (being written, on trial). It uses eleven calls: `look`, `changes`, `job`, `plan`, `start`, `go_on`, `stop`, `accept`,
+use as well (being written, on trial). What you say is turned into a plain request here, on the page's side
+(`ccx/chatdesk_hear.py`), and what is unclear is asked here; ccx itself gets "this task, by that AI" and hears no sentences.
+It uses eleven calls: `look`, `changes`, `job`, `plan`, `start`, `go_on`, `stop`, `accept`,
 `undo`, `answer`, `confirm`. It shows only the buttons a job's `can` allows, and shows a word it does not know as "cannot tell".
 
 `chatdesk.Page` takes one object with `call(name, asked)`, which answers in the interface's envelope. The made-up one is

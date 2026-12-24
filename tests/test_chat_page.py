@@ -1,5 +1,5 @@
 """`ccx ui --chat` (docs/chat-page.md): what the page may ask for, its made-up data, its words, and one click through in a real
-browser. No AI, no hub, no cost. How a sentence is heard: tests/test_hear.py."""
+browser. No AI, no hub, no cost. How a sentence is heard: tests/test_chat_hear.py."""
 import json
 import os
 import re
@@ -37,8 +37,48 @@ class Source:
 
 def test_a_call_goes_through_as_it_is():
     src = Source()
-    ask = {"text": "fix it", "wish": {"to": {"agent": "codex"}}, "open": "p-1", "lang": "zh"}
-    assert chatdesk.Page(src).call("plan", ask)["ok"] and src.asked == [("plan", ask)]
+    for name, ask in (("go_on", {"job": "a", "seen": "r1", "say": "Codex 写，再短一点"}), ("plan", {"wish": {"task": "fix it", "to": {"agent": "codex"}}, "open": "p-1", "lang": "zh"})):
+        assert chatdesk.Page(src).call(name, ask)["ok"] and src.asked.pop() == (name, ask)
+
+
+def test_ccx_is_told_what_was_meant_and_never_hears_the_sentence():
+    src = Source()
+    page = chatdesk.Page(src)
+    assert page.call("plan", {"text": "修登录，Codex 写，Claude 审", "open": "p-1", "lang": "zh"})["ok"]
+    whole = {"task": "修登录", "to": {"agent": "codex"}, "reviewer": {"agent": "claude"}}
+    assert src.asked.pop() == ("plan", {"open": "p-1", "lang": "zh", "wish": whole})
+    # its own questions get their answers; those about the sentence stay here
+    assert page.call("plan", {"text": "修登录，Codex 写，Claude 审", "wish": whole, "picked": "p-2"})["ok"]
+    assert src.asked.pop() == ("plan", {"wish": whole, "picked": "p-2"})
+    demo = Demo()
+    calls, real = [], demo.page.api.call
+    demo.page.api.call = lambda name, asked: calls.append((name, asked)) or real(name, asked)
+    got = demo("plan", text="Codex 或者 Claude 都行，修导出按钮", project="p-shop", lang="zh")
+    assert got["ask"]["ask"] == "你提到了 Codex、Claude，要谁做什么？" and got["project"] == "p-shop" and [c[0] for c in calls] == ["look"]
+    assert demo("plan", text="Codex 或者 Claude 都行，修导出按钮", project="p-shop", wish=got["wish"], picked="0/do:codex")["plan"]["by"]["agent"] == "codex"
+    assert calls[-1] == ("plan", {"project": "p-shop", "wish": {"task": "Codex 或者 Claude 都行，修导出按钮", "to": {"agent": "codex"}}})
+
+
+@pytest.mark.parametrize("ask", [{"text": " "}, {"text": "x", "wish": {"to": "codex"}}, {"text": "x", "wish": {"reviewer": {}}}, {"text": "x", "wish": {"to": {"agent": "codex", "model": 5}}},
+                                 {"text": "x", "wish": {"not_these": "codex"}}, {"text": "x", "wish": {"not_these": [["codex"]]}}, {"text": "x", "wish": ["to"]}, {"text": "x", "picked": "0/delete"}])
+def test_a_wish_that_cannot_be_read_is_said_so(ask):
+    src = Source()
+    assert chatdesk.Page(src).call("plan", ask)["error"]["code"] == "bad_request" and not src.asked
+
+
+def test_one_that_is_not_on_this_computer_can_be_named_all_the_same():
+    class Two(Source):
+        def call(self, name, asked):
+            return {"version": 1, "ok": True, "data": {"agents": [{"agent": "claude"}, {"agent": "codex"}]}}
+    ask = chatdesk.Page(Two()).call("plan", {"text": "Codex 和 Gemini 都别碰，改首页标题"})["data"]["ask"]
+    assert {"key": "0/not:codex,antigravity", "say": "Leave Codex and Antigravity out"} in ask["options"]
+
+
+def test_ccx_not_answering_is_passed_on():
+    class Down(Source):
+        def call(self, name, asked):
+            return chatdesk.problem("not_found", "gone")
+    assert chatdesk.Page(Down()).call("plan", {"text": "Codex 或者 Claude 都行，修导出按钮"})["error"]["code"] == "not_found"
 
 
 def test_what_looks_like_a_key_is_refused_until_the_person_says_it_is_none():
@@ -47,7 +87,7 @@ def test_what_looks_like_a_key_is_refused_until_the_person_says_it_is_none():
     for name, ask in (("plan", {"text": f"log in with {KEY}"}), ("plan", {"text": "x", "wish": {"task": KEY}}), ("go_on", {"job": "a", "seen": "r1", "say": KEY}),
                       ("answer", {"need": "a", "say": KEY}), ("plan", {"text": "curl -u admin:hunter2pass https://example.com"})):
         assert page.call(name, ask)["error"]["code"] == "secret" and not src.asked
-    assert page.call("plan", {"text": KEY, "not_secret": True})["ok"] and src.asked == [("plan", {"text": KEY, "not_secret": True})]
+    assert page.call("plan", {"text": KEY, "not_secret": True})["ok"] and src.asked == [("plan", {"wish": {"task": KEY}, "not_secret": True})]
 
 
 @pytest.mark.parametrize("name, ask", [
@@ -153,6 +193,22 @@ def test_the_doer_is_never_made_its_own_reviewer():
     got = demo("plan", text="改登录，Codex 写，Claude 审", open="p-shop")
     got = demo("plan", text="x", open="p-shop", wish={**got["wish"], "to": {"agent": "claude"}})
     assert "plan" not in got and "same/review:codex" in [o["key"] for o in got["ask"]["options"]]
+
+
+def test_every_offered_answer_leads_to_a_plan():
+    for text in ("Codex 写，别用 Claude，Claude 审，改登录", "Codex 或者 Claude 都行，修导出按钮", "Claude 来写 Claude 审，修登录", "Opus 写，Sonnet 审，重构登录", "让 Kimi 写个脚本", "Codex 审，Claude 也审，修登录",
+                 "不用 Claude 审了，直接改导航栏", "Fable 写，Codex 审，改登录", "让 Codex 把登录页改了，算了别用它了"):
+        demo = Demo()
+        first = demo("plan", text=text, open="p-shop")
+        assert first["ask"]["options"], text
+        for option in first["ask"]["options"]:
+            got, picked, n = first, option["key"], 0
+            while "plan" not in got:
+                got = demo("plan", text=text, open="p-shop", wish=got["wish"], picked=picked)
+                picked, n = got.get("ask", {}).get("options", [{}])[0].get("key"), n + 1
+                assert n < 6, text
+            plan = got["plan"]
+            assert plan["by"]["agent"] != plan.get("reviewer", {}).get("agent") and not {plan["by"]["agent"], plan.get("reviewer", {}).get("agent")} & set(got["wish"].get("not_these", [])), (text, option)
 
 
 def test_the_text_names_the_project_unless_one_was_picked():

@@ -13,7 +13,7 @@ import pytest
 from test_mcp_jobs import Client
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ("ui.py", "ui_grants.py", "chatdesk.py", "chatdesk_sample.py", "workbench_actions.py", "workbench_stream.py")
+PAGES = ("ui.py", "ui_grants.py", "chatdesk.py", "chatdesk_hear.py", "chatdesk_sample.py", "workbench_actions.py", "workbench_stream.py")
 
 
 @pytest.fixture

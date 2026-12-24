@@ -6,7 +6,9 @@ left out of the task; everything else stays in it letter by letter ("no review" 
 longer forms count too, at the beginning: "让 Codex 把…", "have Codex fix the …" says who does it (and stays in the task). Every
 other name or model is asked about, unless it plainly is a part of the task ("the Codex log", "what Codex wrote", a name in
 quotes). Whatever word of an AI is neither heard nor asked about is told of (`in_task`), but for what stands in quotes and for
-"cursor", "cc", "o3" and "astra", which mostly mean something else. When in doubt: ask."""
+"cursor", "cc", "o3" and "astra", which mostly mean something else. When in doubt: ask.
+
+A part of the chat page, not of ccx: whoever works through the command line or the job tools says who does what outright."""
 from __future__ import annotations
 
 import re
@@ -324,15 +326,6 @@ def _settled(ask: dict, wish: dict, heard: dict) -> bool:
             "task": bool(wish.get("task"))}[ask["about"]]
 
 
-def _same(wish: dict) -> dict | None:
-    """The same one to do it and to review it: taken out of `wish`, to be asked about."""
-    reviewer = (wish.get("reviewer") or {}).get("agent")
-    if not reviewer or reviewer != (wish.get("to") or {}).get("agent"):
-        return None
-    del wish["reviewer"]
-    return {"about": "same", "agents": [reviewer]}
-
-
 def understand(text: str, wish: dict | None = None, picked: str | None = None) -> dict:
     """{wish, ask} (and in_task, see `hear`) of a sentence and what was clicked beside it, which wins. ask: None, or the first question left.
     A wish that holds the task is whole (it came from an earlier answer): the sentence is not heard again, only the questions
@@ -341,7 +334,7 @@ def understand(text: str, wish: dict | None = None, picked: str | None = None) -
     if picked:
         n, _, key = picked.partition("/")
         wish = pick(wish, key)
-        left = [] if n == "same" else list(enumerate(got["asks"]))[int(n) + 1:]
+        left = list(enumerate(got["asks"]))[int(n) + 1:]
     elif not wish.get("task"):
         clicked, wish = wish, {**got["wish"], **wish}
         left = list(enumerate(got["asks"]))
@@ -354,10 +347,8 @@ def understand(text: str, wish: dict | None = None, picked: str | None = None) -
         else:
             wish.pop("not_these", None)
     ask = next(({**a, "n": str(n)} for n, a in left if not _settled(a, wish, got["wish"])), None)
-    if not ask and (same := _same(wish)):
-        ask = {**same, "n": "same"}
     if not ask and not wish.get("task"):
-        ask = {"about": "task", "agents": [], "n": "same"}
+        ask = {"about": "task", "agents": [], "n": str(len(got["asks"]))}
     return {"wish": wish, "ask": ask, **({"in_task": True} if got.get("in_task") else {})}
 
 
@@ -387,6 +378,7 @@ def choices(wish: dict, ask: dict, agents) -> list[str]:
             "reviewer": lambda: review(named) or [*review(others), "no_review"],
             "same": lambda: [*review(others), "no_review"],
             "who": lambda: do(others) or do([a for a in agents if a not in named]),
+            "nobody": lambda: do(agents),
             "unknown": lambda: [*review(others), "any" if reviewer else "no_review"] if ask.get("part") == "review" else [*do(others), "any"],
             "both": lambda: [*do(named), *review(named), *no]}.get(about, list)()
     return [f"{ask['n']}/{k}" for k in keys]
@@ -410,3 +402,40 @@ def pick(wish: dict, key: str) -> dict:
     if key in ("as_said", "any"):
         return dict(wish)
     raise ValueError(key)
+
+
+def _w(zh: str, en: str) -> dict:
+    return {"zh": zh, "en": en}
+
+
+def question(wish: dict, ask: dict, agents) -> dict:
+    """`ask` in words, with what can be answered: {ask, options: [{key, say}]}, each text as {"zh": ..., "en": ...}. Besides
+    what `hear` asks: same (one is to do it and to review it), nobody (all are ruled out)."""
+    about, part, named = ask["about"], ask.get("part"), ask["agents"]
+    label = {a: a.capitalize() for a in (*NAMES, *agents)}
+    zh, en = (sep.join(label.get(a, a) for a in named) for sep in ("、", ", "))
+    words = {"several": _w(f"你说了 {zh}，让哪个做？", f"You named {en}. Who should do it?"),
+             "unclear": _w(f"不要 {zh} 审。换谁审，还是不另请人审？", f"{en} is not to review. Who does, or no separate review?") if part == "review" else
+             _w(f"你提到了 {zh}，要{'谁' if len(named) > 1 else '它'}做什么？", f"You mentioned {en}. What for?"),
+             "reviewer": _w(f"你点了不止一个来审：{zh}。要哪个？", f"You named more than one reviewer: {en}. Which one?"),
+             "same": _w(f"{zh} 不能审自己写的。换谁审？", f"{en} should not review its own work. Who reviews?"),
+             "unknown": _w(f"{zh} 在这里用不上。换谁？", f"{en} cannot be used here. Who instead?"), "both": _w(f"{zh} 到底用不用？", f"Should {en} be used or not?"),
+             "nobody": _w("你说哪家都不用。那让谁做？", "You ruled out every AI. Who should do it?"),
+             "no_review": _w("「不用审」是说这件活不用审，还是活里的一句话？", "“No review”: is that for this job, or a part of the task?"),
+             "changed": _w(f"你先点了 {zh}，后面像是又改口了。还用吗？", f"You named {en} and then seem to take it back. Still use?"),
+             "who": _w(f"{zh} 只审不做。那谁来做？", f"{en} is only to review. Who does it, then?"),
+             "task": _w("听到了谁来做，还没听到要做什么。要做什么？", "I heard who, but not what. What needs doing?")}
+    kept = about == "unknown" and wish.get("reviewer" if part == "review" else "to")
+
+    def option(key: str) -> dict:
+        what, _, agent = key.partition("/")[2].partition(":")
+        agent, _, model = agent.partition("/")
+        both = [label[a] for a in agent.split(",")] if "," in agent else []
+        zh, en = ("、".join(both), " and ".join(both)) if both else [" ".join(x for x in (label.get(agent, ""), model) if x)] * 2
+        return {"key": key, "say": {
+            "do": _w(f"改让 {zh} 做", f"{en} does it instead") if wish.get("to") else _w(f"让 {zh} 做", f"{en} does it"),
+            "review": _w(f"改让 {zh} 审", f"{en} reviews instead") if wish.get("reviewer") else _w(f"让 {zh} 审", f"{en} reviews"), "not": _w(f"不用 {zh}", f"Leave {en} out"),
+            "as_said": _w("没改口，照先前说的", "Yes, as I said first") if about == "changed" else _w("只是活里的一句话", "It is only a part of the task"),
+            "any": _w("就按现在的来", "Leave it as it is") if kept else _w("你帮我挑", "Choose for me"),
+            "no_review": _w("不另请人审", "No separate review")}[what]}
+    return {"ask": words[about], "options": [option(k) for k in choices(wish, ask, agents)]}

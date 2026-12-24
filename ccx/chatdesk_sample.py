@@ -7,7 +7,7 @@ import secrets
 import threading
 import time
 
-from . import hear, modes
+from . import chatdesk_hear as hear, modes
 
 
 def _w(zh: str, en: str) -> dict:
@@ -18,7 +18,6 @@ def _w(zh: str, en: str) -> dict:
 MODELS = {"claude": [("sonnet", .12, .62), ("opus", .28, 1.4), ("haiku", .04, .2)],
           "codex": [("gpt-6.3-astra", .1, .55)],
           "antigravity": [("gemini-pro", .09, .5)]}
-LABEL = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 STEPS = (("does", 0), ("check", 9), ("reviews", 13), ("done", 21))       # seconds after the start
 PLAN_TTL_S, KEEP = 900, 200
 PROJECTS = [{"id": "p-shop", "name": "shop-api", "git": True}, {"id": "p-docs", "name": "docs-site", "git": True},
@@ -273,35 +272,41 @@ class Sample:
     # -- a plan and its start
 
     def _plan(self, asked: dict) -> dict:
-        text, clicked, key, now = asked.get("text"), asked.get("wish") or {}, asked.get("picked"), self.now()
-        if clicked and isinstance(clicked, dict) and clicked.get("task") and text is None:
-            text = clicked["task"]
-        if not isinstance(text, str) or not text.strip() or not isinstance(clicked, dict) or not isinstance(key, (str, type(None))):
+        """From a wish that says what is to be done. What a sentence means was settled before (chatdesk.py)."""
+        wish, key, now = asked.get("wish"), asked.get("picked"), self.now()
+        if not isinstance(wish, dict) or not isinstance(wish.get("task"), str) or not wish["task"].strip() or not isinstance(key, (str, type(None))):
             raise BAD
-        self._known(clicked)
+        self._known(wish)
         if key in [p["id"] for p in PROJECTS]:
             asked = {**asked, "project": key}
-            key = None
-        try:
-            got = hear.understand(text, clicked, key)
-        except ValueError:
-            raise BAD from None
-        in_task = got.get("in_task")
-        got = got if got["ask"] else self._no_such_model(got["wish"]) or self._nobody_left(got["wish"])
-        wish, project = got["wish"], self._which(text, asked)
+        elif key:
+            try:
+                wish = hear.pick(wish, key.removeprefix("same/"))
+            except ValueError:
+                raise BAD from None
+        wish = dict(wish)
+        got = self._same(wish) or self._no_such_model(wish) or self._nobody_left(wish)
+        wish, project = got["wish"], self._which(wish["task"], asked)
         out = {"wish": wish, **({"project": project["id"]} if project else {})}
-        ask = self._ask(wish, got["ask"]) if got["ask"] else None if project else self._ask_project()
+        ask = hear.question(wish, got["ask"], list(MODELS)) if got["ask"] else None if project else self._ask_project()
         if ask:
             return {**out, "ask": {"id": "ask-" + secrets.token_hex(3), "kind": "unclear", **ask}}
         plan = {"id": "plan-" + secrets.token_urlsafe(9), "project": project, "title": wish["task"][:80], "until": now + PLAN_TTL_S}
         who, reviewer, why_review = self._who(wish, project)
         plan |= who
-        plan["notes"] += ["names_in_task"] * bool(in_task)
         self.plans = {k: p for k, p in self.plans.items() if p["plan"]["until"] > now}
         while len(self.plans) >= 20:
             del self.plans[next(iter(self.plans))]
-        self.plans[plan["id"]] = {"plan": plan, "wish": wish, "asked": text, "reviewer": reviewer, "why_review": why_review}
+        self.plans[plan["id"]] = {"plan": plan, "wish": wish, "asked": wish["task"], "reviewer": reviewer, "why_review": why_review}
         return {**out, "plan": plan}
+
+    @staticmethod
+    def _same(wish: dict) -> dict | None:
+        """The same one to do it and to review it."""
+        reviewer = (wish.get("reviewer") or {}).get("agent")
+        if not reviewer or reviewer != (wish.get("to") or {}).get("agent"):
+            return None
+        return {"wish": {k: v for k, v in wish.items() if k != "reviewer"}, "ask": {"about": "same", "agents": [reviewer], "n": "same"}}
 
     @staticmethod
     def _no_such_model(wish: dict) -> dict | None:
@@ -311,8 +316,8 @@ class Sample:
             if model := who.get("model"):
                 full = next((m[0] for m in MODELS[who["agent"]] if m[0] == model or m[0].endswith("-" + model)), None)
                 if not full:
-                    return {"wish": {n: v for n, v in wish.items() if n != k}, "ask": {"about": "unknown", "agents": [f"{LABEL[who['agent']]} {model}"], "part": part, "n": "same"}}
-                who["model"] = full
+                    return {"wish": {n: v for n, v in wish.items() if n != k}, "ask": {"about": "unknown", "agents": [f"{who['agent'].capitalize()} {model}"], "part": part, "n": "same"}}
+                wish[k] = {**who, "model": full}
         return None
 
     @staticmethod
@@ -349,37 +354,6 @@ class Sample:
     @staticmethod
     def _ask_project() -> dict:
         return {"ask": _w("这是哪个项目的活？", "Which project is this for?"), "options": [{"key": p["id"], "say": p["name"]} for p in PROJECTS]}
-
-    @staticmethod
-    def _ask(wish: dict, ask: dict) -> dict:
-        zh, en = (sep.join(LABEL.get(a, a) for a in ask["agents"]) for sep in ("、", ", "))
-        words = {"several": _w(f"你说了 {zh}，让哪个做？", f"You named {en}. Who should do it?"),
-                 "unclear": _w(f"你提到了 {zh}，要{'谁' if len(ask['agents']) > 1 else '它'}做什么？", f"You mentioned {en}. What for?"),
-                 "reviewer": _w(f"你点了不止一个来审：{zh}。要哪个？", f"You named more than one reviewer: {en}. Which one?"),
-                 "same": _w(f"{zh} 不能审自己写的。换谁审？", f"{en} should not review its own work. Who reviews?"),
-                 "unknown": _w(f"{zh} 在这里用不上。换谁？", f"{en} cannot be used here. Who instead?"), "both": _w(f"{zh} 到底用不用？", f"Should {en} be used or not?"),
-                 "nobody": _w("你说哪家都不用。那让谁做？", "You ruled out every AI. Who should do it?"),
-                 "no_review": _w("「不用审」是说这件活不用审，还是活里的一句话？", "“No review”: is that for this job, or a part of the task?"),
-                 "changed": _w(f"你先点了 {zh}，后面像是又改口了。还用吗？", f"You named {en} and then seem to take it back. Still use?"),
-                 "who": _w(f"{zh} 只审不做。那谁来做？", f"{en} is only to review. Who does it, then?"),
-                 "task": _w("听到了谁来做，还没听到要做什么。要做什么？", "I heard who, but not what. What needs doing?")}
-        if ask["about"] == "unclear" and ask.get("part") == "review":
-            words["unclear"] = _w(f"不要 {zh} 审。换谁审，还是不另请人审？", f"{en} is not to review. Who does, or no separate review?")
-        keys = hear.choices(wish, ask, list(MODELS)) if ask["about"] != "nobody" else [f"{ask['n']}/do:{a}" for a in MODELS if a != (wish.get("reviewer") or {}).get("agent")]
-
-        kept = ask["about"] == "unknown" and wish.get("reviewer" if ask.get("part") == "review" else "to")
-
-        def option(key: str) -> dict:
-            what, _, agent = key.partition("/")[2].partition(":")
-            agent, _, model = agent.partition("/")
-            both = [LABEL[a] for a in agent.split(",")] if "," in agent else []
-            who = _w("、".join(both), " and ".join(both)) if both else " ".join(x for x in (LABEL.get(agent, ""), model) if x)
-            return {"key": key, "say": {
-                "do": _w(f"改让 {who} 做", f"{who} does it instead") if wish.get("to") else _w(f"让 {who} 做", f"{who} does it"),
-                "review": _w(f"改让 {who} 审", f"{who} reviews instead") if wish.get("reviewer") else _w(f"让 {who} 审", f"{who} reviews"), "not": _w(f"不用 {who}", f"Leave {who} out"),
-                "as_said": _w("没改口，照先前说的", "Yes, as I said first") if ask["about"] == "changed" else _w("只是活里的一句话", "It is only a part of the task"), "any": _w("就按现在的来", "Leave it as it is") if kept else _w("你帮我挑", "Choose for me"),
-                "no_review": _w("不另请人审", "No separate review")}[what]}
-        return {"ask": words[ask["about"]], "options": [option(k) for k in keys]}
 
     @staticmethod
     def _who(wish: dict, project: dict) -> tuple[dict, dict | None, str]:

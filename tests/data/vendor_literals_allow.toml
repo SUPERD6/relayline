@@ -698,7 +698,7 @@ kind = "own"
 why = "Claude Code reports one permission prompt through two hooks (PermissionRequest and Notification); only its pair is folded"
 
 [[allow]]
-file = "ccx/hear.py"
+file = "ccx/chatdesk_hear.py"
 code = '''dict keys 'claude', 'codex', 'antigravity''''
 kind = "later"
 why = "the words people use for each AI in a sentence; an adapter could carry its own"
@@ -706,7 +706,6 @@ why = "the words people use for each AI in a sentence; an adapter could carry it
 [[allow]]
 file = "ccx/chatdesk_sample.py"
 code = '''dict keys 'claude', 'codex', 'antigravity''''
-count = 2
 kind = "demo"
 why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
 
