@@ -896,6 +896,29 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual((look()[0], look()[2]["next"]), ("done", "now"))
 
+    def test_no_fix_where_the_person_said_no_more(self):
+        """Its list was stopped, or a budget is used up: the problems go to the person."""
+        def stopped(root):
+            self.j("q", "--cwd", str(root), "add", "later", "--brief", "look", "--mode", "read")
+            self.j("q", "--cwd", str(root), "nod")
+            nod.stopped(root)
+        for say, now, more in (("list was stopped", stopped, ()), ("budget of its piece", lambda root: None, ("--budget", "0.0001")),
+                               ("budget of its list", lambda root: self.ccx("q", "--cwd", str(root), "budget", "0.000001"), ())):
+            with self.subTest(say=say):
+                self.tearDown()
+                self.setUp()
+                self.steps("codex", {"quota": True})
+                self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": "fixed = 1\n"}})
+                _, it = self.queued(*more)
+                first = it()["run"]
+                now(self.repo)
+                self.quota("codex", 0.1)
+                self.says("codex", "issues", "pass")
+                self.assertIn(say, self.pay()[0]["fix"])
+                if now is stopped:
+                    self.assertEqual(nod.due(self.p, self.repo, load_config(self.p))["why"], "look")       # not "done": one piece is not
+                self.assertEqual(((self.repo / "two.py").read_text(encoding="utf-8"), it()["run"], it()["status"]), (TWO, first, "unverified"))
+
     def two_places(self):
         """With two pieces at once each has its worktree."""
         self.j("q", "--cwd", str(self.repo), "add", "other", "--brief", "write one.py and two.py too", "--minutes", "5",

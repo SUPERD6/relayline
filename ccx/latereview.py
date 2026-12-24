@@ -609,7 +609,7 @@ def _as_the_whole(p: Paths, rec: dict, review: dict) -> dict:
 
 def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
     from .workspace import full_tree
-    from .queuerules import piece_of
+    from .queuerules import piece_of, why_no_more
     v, piece = rec.get("verdict") or {}, piece_of(rec)
     if piece.get("merged") or piece.get("verdict") is not None:
         v = {"ok": piece.get("verdict") is not False}
@@ -630,13 +630,14 @@ def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
     if full_tree(Path(note["cwd"])) != note["tree"]:
         return "the files were changed since, so what the review says may not fit them any more"
     later = _went_on(p, rec["run_id"])
-    return f"run {later['run_id']} went on with this work since" if later else None
+    return f"run {later['run_id']} went on with this work since" if later else why_no_more(rec)
 
 
 def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     """Hand the problems back to the agent that wrote the change, once, as after any review. What came of it."""
     from . import delegate, folderhold
     from .livecap import flag
+    from .queuerules import why_no_more
     from .request import Request
     from .review import fix_rereview
     from .workspace import write_end_tree
@@ -645,6 +646,8 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
     def last_look(*_) -> None:
         if owed.asked_to_stop(p, rid):
             raise RuntimeError("it was stopped (`ccx stop`)")
+        if why := why_no_more(rec):
+            raise RuntimeError(why)
     try:
         try:
             release = folderhold.hold(p, Path(note["cwd"]), "a fix after a late review")
