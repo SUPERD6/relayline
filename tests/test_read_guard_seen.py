@@ -51,6 +51,7 @@ class TestRun(Env):
                      "add a.py", env={"FAKE_WRITE_CODEX": f"{self.work}{os.sep}a.py=x = 1", "FAKE_BASH": "git status", "FAKE_HOOKS": "0"})
         out = json.loads(r.stdout)
         self.assertIn(f"[ccx] the reviewer: 1 shell command was asked for {NOT_SEEN} it", (out["review"].get("notes") or [""])[0], r.stderr)
+        self.assertEqual((out["ok"], out["review"]["verdict"]), (True, "pass"))          # a note: the verdict is the reviewer's
 
     def test_a_write_run_has_none_and_says_nothing(self):
         out, rec, err = self.look("--no-fallback", mode="write", FAKE_BASH="git status")
@@ -117,7 +118,7 @@ def test_fewer_checks_than_answered_calls_is_not_on_and_brings_no_warning(tmp_pa
     record["attempts"].append({})
     kw = asked(tmp_path, record, monkeypatch)
     kw["read_guard_seen"].write_bytes(b".")
-    claude_start.settle_read_guard(record, kw, bash("d") + answers("d").replace("ok", "\\u2028ok".encode().decode("unicode_escape")))
+    claude_start.settle_read_guard(record, kw, bash("d") + answers("d"))
     assert record["read_guard"] == said                        # the next attempt does not make up for it
     assert not capsys.readouterr().err
 
@@ -177,6 +178,8 @@ def test_commands_are_counted_once_and_only_when_asked_for():
     said = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": 'the "Bash" tool'}]}})
     odd = ['{"tool_use"', '["tool_use"]', '{"message": "tool_use"}', '{"message": {"content": "tool_use"}}',
            '{"message": {"content": ["tool_use"]}}']
+    cut = answers("b").replace("ok", "ok\u2028ok")               # a line for some splitters, not for JSON lines
+    assert "\u2028" in cut and claude_start.shell_calls(bash("b") + cut) == (1, 1)
     assert claude_start.shell_calls("\n".join([bash("a", "a", "b"), bash("c", name="Read"), answers("b", "c"), said, *odd])) == (2, 1)
 
 
