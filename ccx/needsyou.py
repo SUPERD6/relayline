@@ -50,14 +50,14 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None,
     return act
 
 
-def _accept(rec: dict, project: Path) -> dict:
-    """The one button that puts the change of a run in a copy of its own into the project (ccx/accept.py)."""
-    return _btn("b_q_merge", ["ccx", "q", "accept", rec["run_id"], "--cwd", str(project)], "primary")
+def accept_btn(name: str, project: Path) -> dict:
+    """The one button that puts the change of a piece, or of a run in a copy of its own, into the project (ccx/accept.py)."""
+    return {**_btn("b_q_merge", ["ccx", "q", "accept", name, "--cwd", str(project)], "primary"), "note": "act_merge_note"}
 
 
 def _waits(rec: dict, verdict: dict | None, runs: Path) -> dict | None:
     project = notin.waits(runs / rec["run_id"], rec, verdict)
-    return not_in(rec, runs, _accept(rec, project)) if project else None
+    return not_in(rec, runs, accept_btn(rec["run_id"], project)) if project else None
 
 
 def not_in(rec: dict, runs: Path, accept: dict) -> dict:
@@ -183,13 +183,15 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                     res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
     if res.get("status") in ("done", "partial"):
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
-        project = notin.project_of(rec)
+        ok = _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good")
+        # a run in a copy of its own: accepting it is putting it into the project. A piece of a queue has its own order
+        apart = None if str(rec.get("label") or "").startswith("q:") else notin.project_of(rec)
         return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
                 "reasons": True,
-                "buttons": [_accept(rec, project) if project else _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
+                "buttons": [accept_btn(rid, apart) if apart else ok,
                             _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",
                                            "{note}"], "bad"),
-                            _btn("b_see_change", _diff_cmd(rec))]}
+                            *([{**ok, "style": ""}] if apart else []), _btn("b_see_change", _diff_cmd(rec))]}
     return None
 
 

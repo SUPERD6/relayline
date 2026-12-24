@@ -1,8 +1,11 @@
 """A run judged right whose change is not in the project yet: every list keeps it and names the one command, until it is in,
 merged by hand or left out. And each try to put it in is written down in its events.jsonl. Real git, a fake sub-agent."""
 import json
+import threading
 
+from test_accept_lock_1212 import wait_for
 from test_accept_run import Project, proj  # noqa: F401 (the fixture)
+from test_demo import get, post
 
 from ccx import events, notin, ui
 from ccx.config import Paths
@@ -169,3 +172,30 @@ def test_a_broken_record_is_nothing_to_wait_for(tmp_path):
         assert notin.waits(tmp_path, rec) is None
     (tmp_path / events.NAME).write_text("not json\n", encoding="utf-8")
     assert notin.last_try(tmp_path) == {}
+
+
+def test_the_pages_button_lands_it_in_the_background(proj, monkeypatch):  # noqa: F811
+    run = proj.give(TWO, "change a")["run_id"]
+    for k, v in proj.env.items():
+        monkeypatch.setenv(k, v)
+    (piece,) = page(proj)
+    labels = [b["label"] for b in piece["act"]["buttons"]]
+    assert labels[:3] == ["b_q_merge", "b_bad", "b_ok"] and piece["act"]["buttons"][0]["bg"]
+    srv = ui.UI(Paths(proj.hub), proj.work, idle_s=60)
+    t = threading.Thread(target=srv.serve, daemon=True)
+    t.start()
+    try:
+        data = json.loads(get(srv, "/api/data")[2])
+        pr = next(x for x in data["projects"] if x["tasks"])
+        where = {"project": pr["id"], "task": pr["tasks"][0]["id"], "piece": piece["id"], "btn": "a0"}
+        before = proj.state()
+        code, ready = post(srv, "/api/act/prepare", where)
+        assert code == 200 and run in ready["cmd"] and not ready["spends"] and proj.state() == before, ready
+        code, went = post(srv, "/api/act/run", {"nonce": ready["nonce"]})
+        assert code == 200 and went["started"], went
+        assert wait_for(lambda: accepts(proj, run))
+    finally:
+        srv.stop()
+        t.join(5)
+    assert (proj.work / "a.txt").read_text() == "two\n" and accepts(proj, run)[0]["who"] == "page"
+    assert not waits(proj)

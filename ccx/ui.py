@@ -92,7 +92,7 @@ from . import queue as wq
 from .assessment import receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .metering import _is_finite_num, cost_unknown
-from .needsyou import _act, _who_rung, is_test, not_in, waiting
+from .needsyou import _act, _who_rung, accept_btn, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
@@ -842,7 +842,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif st == "doing" and pc["status"] not in ("run", "decide"):
             pc["status"] = "run"
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
-            go = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
+            go = accept_btn(it["id"], root)
             pc.update(status="review", step=STEP["verdict"],
                       act=(not_in(rec, rd.p.runs, go) if rec and it.get("adopted") else None) or
                       {"kind": "review", "what": "a_review", "why": None, "buttons": [go]})
@@ -850,8 +850,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="done" if it["verdict"] else "fail", step=STEP["done"], act=None)
             if it["verdict"] is True and _unmerged(it):
                 # one order in the CLI (`ccx q ls`) and here: the verdict first, then the merge (`ccx q accept`)
-                pc["ctl"] = [{**_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary"),
-                              "note": "act_merge_note"}, *pc.get("ctl", [])]
+                pc["ctl"] = [accept_btn(it["id"], root), *pc.get("ctl", [])]
         elif st == "unverified" and not rec:
             pc.update(status="review", step=STEP["verdict"],
                       act={"kind": "review", "what": "a_review", "why": None,
@@ -860,7 +859,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             b = pc["act"]["buttons"]
             land = st == "unverified" and it.get("worktree") and not it.get("merged")
             if land:
-                b[0] = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
+                b[0] = accept_btn(it["id"], root)
             elif not (_unmerged(it) and it.get("run")):
                 # else it stays the verdict on its run, as `ccx q ls` says (#1219)
                 b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
