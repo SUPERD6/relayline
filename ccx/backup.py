@@ -461,7 +461,7 @@ def restore(p: Paths, path: Path, a_yes=lambda key: False) -> dict:
             _made(folder(p))
             comes.mkdir()
             made = unpacked(p, path, comes)
-            rows = _join(p.ledger, comes / LEDGER)
+            rows = _join(p.hub / LEDGER, comes / LEDGER)
             held = _no_yes_from_before(p, comes, a_yes)
             names = sorted(Path(at, n).relative_to(comes).as_posix() for at, _, some in os.walk(comes) for n in some)
             old = []
