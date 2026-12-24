@@ -18,11 +18,12 @@ import time
 from pathlib import Path
 
 from . import decisions, queue as wq
+from .config import paths
 from .fence import block
 from .ledger import midnight
 from .printed import one_line
 from .queuerules import mode_of
-from .queueruns import runner
+from .queueruns import asked_to_stop, runner
 from .transcript import COMMAND_SECRETS, redact
 
 AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
@@ -142,7 +143,9 @@ def give(root: Path) -> dict:
         if not pieces:
             raise ValueError("there is no open piece to say yes to: `ccx q ls` shows how each stands")
         return {"at": time.time(), "pieces": pieces}
+    note_stop(root)                                         # the one before this yes, not one for later
     q, rec = wq.set_meta(root, "nod", make)
+    given_out(root)
     rest = {i: it["status"] for i in q["order"] if (it := q["items"][i])["status"] not in (*OPEN, "done", "split")}
     return {"nod": list(rec["pieces"]), **({"not_covered": rest} if rest else {}), "budget_usd": q["budget_usd"]}
 
@@ -157,8 +160,27 @@ def stopped(root: Path) -> None:
     def make(q):
         rec = _record(q)
         return {**rec, "pieces": {}, "stopped": True} if rec and not rec.get("stopped") else None
-    if make(wq.load(root)):                                 # nothing to write: no lock to wait for
-        wq.set_meta(root, "nod", make)
+    # with a yes or without: a fix after a late review does not begin either (queuerules.why_no_more)
+    for key, new in (("stopped", lambda q: None if q["meta"].get("stopped") else True), ("nod", make)):
+        if new(wq.load(root)):                              # nothing to write: no lock to wait for
+            wq.set_meta(root, key, new)
+
+
+def given_out(root: Path) -> None:
+    """The list is given out anew after a stop. One whose yes was stopped waits for a new yes."""
+    def make(q):
+        return False if q["meta"].get("stopped") and not (_record(q) or {}).get("stopped") else None
+    if make(wq.load(root)) is not None:
+        wq.set_meta(root, "stopped", make)
+
+
+def note_stop(root: Path) -> None:
+    """A runner that was killed after `ccx stop` had asked it to end could not note that: done now."""
+    if (asked := asked_to_stop(paths(), root)) and "unknown" not in (now := runner(root) or {}):
+        for request, pid in asked:
+            if pid != now.get("pid"):
+                stopped(root)
+                request.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- a try that came to nothing
@@ -276,6 +298,8 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
     brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
     right or judge) | "done", "ids": the pieces it is about}.
     `left_alone`: is the project at L0? `mine`: asked by the `q run` that works on it."""
+    if not mine:
+        note_stop(root)
     q = wq.load(root)
     nod = standing(q, left_alone)
     if not nod:

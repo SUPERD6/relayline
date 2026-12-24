@@ -336,17 +336,6 @@ class TestWhatTheYesCovers(NodEnv):
         self.assertEqual((got["stopped"], got["status"]), (False, "stop_unknown"))
         self.assertNotIn("yes", got["why"])
 
-    def test_a_stop_that_cannot_take_the_yes_back_says_so(self):
-        self.add("two")
-        self.q("nod")
-        batch = "q-" + "a" * 32
-        with stop.queue_runner(paths(), batch, self.work), mock.patch.object(nod, "stopped", side_effect=wq.LockBusy("busy")), \
-                mock.patch.object(stop.threading, "Thread", side_effect=RuntimeError("can't start new thread")):
-            got, = stop._stop_members(paths(), batch, 0)
-        self.assertEqual((got["status"], f"PID {os.getpid()} on" in got["hint"]), ("stop_unknown", True))
-        self.assertIn("unconfirmed", got["why"])
-        self.assertIn("`ccx q nod --off` in its folder (busy)", got["why"])
-
     def test_a_piece_at_its_cap_waits_for_the_person_and_the_others_go_on(self):
         self.answers(dear=[DONE], two=[DONE])
         dear, two = self.add("dear"), self.add("two")

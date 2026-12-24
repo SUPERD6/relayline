@@ -18,12 +18,10 @@ the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import socket
 import sys
-import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -324,18 +322,9 @@ def _runner_gone(rec: dict) -> bool:
 
 
 def _no_more_yes(rec: dict) -> None:
-    """The queue is stopped: its yes covers nothing now, also when its runner was killed and cannot note that itself."""
+    """The runner of a queue was killed, or it is gone, and could not note the stop itself: its yes covers nothing now."""
     if rec["host"] == socket.gethostname() and rec.get("root") and Path(rec["root"]).is_dir():
         nod.stopped(Path(rec["root"]))
-
-
-def _yes_left(rec: dict) -> str | None:
-    """`_no_more_yes`; in words, when the yes could not be taken back."""
-    try:
-        return _no_more_yes(rec)
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
-        return ("The person's yes to its list could not be taken back, so the list may go on by itself later: run this again, or "
-                f"`ccx q nod --off` in its folder ({e}).")
 
 
 def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
@@ -349,7 +338,7 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
             return {"run_id": rid, "stopped": True, "pid": pid, "host": rec["host"],
                     "closed_by": "queue runner exited" if local else "remote queue runner released the queue"}
         if not time.monotonic() < deadline:
-            out = _unknown(rid, rec, " ".join(filter(None, ("Queue stop requested. Runner exit is unconfirmed.", _yes_left(rec)))))
+            out = _unknown(rid, rec, "Queue stop requested. Runner exit is unconfirmed.")
             out["hint"] = f"Check `ccx q ls --long` in the queue project and inspect PID {pid} on {rec['host']}."
             return out
         time.sleep(0.05)
@@ -431,10 +420,6 @@ def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None =
     results = []
     selected, queues = _targets(p, root, results)
     selected = [rid for rid in selected if rid != done]
-    # now: the computer may go down before a runner is seen to be over. Beside the rest, which does not wait for a busy queue file
-    for rid in queues.keys() & set(selected):
-        with contextlib.suppress(RuntimeError):         # no thread to be had: `_queue_result` does it too
-            threading.Thread(target=_yes_left, args=(queues[rid],), name="ccx-stop-yes").start()
     # Let every piece close its record before waiting for the queue that owns it.
     for rid in sorted(selected, key=queues.__contains__):
         try:
