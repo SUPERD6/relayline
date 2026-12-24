@@ -2258,6 +2258,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "effort": spec["effort"], "ok": oc.ok, "kind": oc.kind, "seconds": dt, "usage": oc.usage,
             **({"timeout_context": timeout_detail} if timeout_detail is not None else {}),
             **({"stalled": True} if oc.stalled else {}),
+            **({"tree_job": oc.tree_job} if oc.tree_job else {}),       # #1885
             # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
             **({"started_at": oc.started_at, "first_event_at": oc.first_event_at,
                 "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
