@@ -92,6 +92,18 @@ def test_an_answer_lost_on_a_full_disk_says_nothing_about_the_tool(tool, monkeyp
     assert selfcheck.look(p, cfg, "claude")["claude"]["result"] == "unknown"
 
 
+def test_an_answer_lost_to_this_computer_says_nothing_about_the_tool(tool, monkeypatch):
+    real = selfcheck.look_record
+
+    def as_env(f):
+        rec = real(f)[0] or {}
+        return ({**rec, "attempts": [{**a, "kind": "env"} for a in rec.get("attempts") or []]},)
+    monkeypatch.setattr(selfcheck, "look_record", as_env)
+    p, cfg = switched()
+    tool("newformat")
+    assert selfcheck.look(p, cfg, "claude")["claude"]["result"] == "unknown"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="there taskkill ends the whole tree")
 def test_when_ccx_itself_does_not_end_the_tool_is_stopped_too(tool, monkeypatch):
     monkeypatch.setattr(selfcheck, "RUN_S", 6)

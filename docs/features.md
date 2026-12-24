@@ -1901,8 +1901,9 @@ in, on Linux, on GitHub's Windows machines and, Codex only, on its macOS ones; n
   step of the same run, a question, a discussion and a named reviewer as well. When nothing starts, the error says it; when
   a run went on without that tool, the receipt does, in `not_read_only` or, when nobody took over, `quota_no_switch`.
 - It ends by itself: another version of the program counts as not checked, and a failed one is looked at again each day or
-  with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason or a pretend service the tool
-  does not understand is "not checked" and changes nothing: it does not clear what an earlier check of the same version
+  with `ccx doctor --self-check codex`. A timeout, a start that failed for another reason, a
+  full disk or another problem of this computer, or a pretend service the tool does not understand is "not checked" and
+  changes nothing: it does not clear what an earlier check of the same version
   found, and only a check that saw the read-only limit hold clears that it did not.
 - An option the tool calls deprecated is noted in `ccx doctor`; the work goes on.
 - It looks at one way of starting each tool: the model of your highest tier, without MCP servers and sub-agents. What
