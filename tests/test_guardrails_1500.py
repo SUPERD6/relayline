@@ -465,7 +465,7 @@ def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project
 
     # 3. Project root itself being a reparse point (e.g. OneDrive root) must NOT cause false positives,
     #    while a dangling symlink at `.ccx/handoffs` or `.ccx/archives` must still error in dry-run.
-    real_is_link = gitpaths._is_link_or_reparse
+    real_is_link = gitpaths.is_link_or_reparse
     repo_norm = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo)))))
     dangling_hdir = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo) / ".ccx" / "handoffs"))))
 
@@ -477,8 +477,8 @@ def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project
             return True  # simulate dangling symlink on non-existent .ccx/handoffs
         return real_is_link(pth)
 
-    with mock.patch.object(gitpaths, "_is_link_or_reparse", side_effect=_fake_is_link):
-        assert gitpaths._path_stays_inside(workspace.canonical(repo) / ".ccx" / "reports", workspace.canonical(repo))
+    with mock.patch.object(gitpaths, "is_link_or_reparse", side_effect=_fake_is_link):
+        assert gitpaths.path_stays_inside(workspace.canonical(repo) / ".ccx" / "reports", workspace.canonical(repo))
         res_reparse = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=False, prune_worktrees=False)
     assert res_reparse["reports"]["errors"] == []
     assert [c["rel"] for c in res_reparse["reports"]["candidates"]] == ["old.log"]

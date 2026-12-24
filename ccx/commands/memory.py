@@ -113,7 +113,7 @@ def cmd_handoff(a) -> int:
         from .. import gitpaths, start_notice, workspace
         root_can = workspace.canonical(root)
         hpath = Path(out["handoff"])
-        if gitpaths._path_stays_inside(hpath, root_can):
+        if gitpaths.path_stays_inside(hpath, root_can):
             out.update(arrival(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix(), start_notice.has_run(p, a.to)))
     if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])

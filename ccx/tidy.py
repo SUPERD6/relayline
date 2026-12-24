@@ -31,11 +31,11 @@ def folder(root: Path) -> Path:
 def _ready(root: Path) -> Path:
     """The archives folder, for the person only and never in git: a pack may hold what a handoff or a report says."""
     d = folder(root)
-    if not gitpaths._path_stays_inside(d, root):
+    if not gitpaths.path_stays_inside(d, root):
         raise OSError("unsafe_symlink_or_reparse")
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     ignore = d / ".gitignore"
-    if gitpaths._is_link_or_reparse(ignore):
+    if gitpaths.is_link_or_reparse(ignore):
         raise OSError("unsafe_symlink_or_reparse")
     said = ignore.read_text(encoding="utf-8", errors="replace") if ignore.exists() else ""
     if said.splitlines()[-1:] != ["*"]:         # last, so that no line after it takes a pack back in
@@ -87,7 +87,7 @@ def _unready(root: Path, name: str) -> str | None:
     f = root / name
     if not f.is_file():
         return "gone"                           # another run may have put it away while we looked
-    if not gitpaths._path_stays_inside(f, root):
+    if not gitpaths.path_stays_inside(f, root):
         return "unsafe"
     try:
         with f.open("rb") as fh:
@@ -100,7 +100,7 @@ def _unready(root: Path, name: str) -> str | None:
 def _sweep(root: Path, names: list[str]) -> None:
     """What a run cut off left half written, beside the packs and where files were being brought back."""
     for d in {folder(root), *((root / n).parent for n in names)}:
-        if gitpaths._path_stays_inside(d, root):
+        if gitpaths.path_stays_inside(d, root):
             packs.sweep(d)
 
 
@@ -135,7 +135,7 @@ def _drop(root: Path, made: dict, still: Callable[[], set[str]] | None = None) -
 def raw_files(run_dir: Path) -> list[Path]:
     try:
         return sorted(f for f in run_dir.iterdir()
-                      if _RAW.fullmatch(f.name) and not gitpaths._is_link_or_reparse(f) and f.is_file())
+                      if _RAW.fullmatch(f.name) and not gitpaths.is_link_or_reparse(f) and f.is_file())
     except OSError:
         return []
 
@@ -174,7 +174,7 @@ def put_run_away(runs: Path, row: dict) -> dict:
     run_id = row["run_id"]
     d = runs / run_id
     out: dict = {"run_id": run_id, "pack": None, "bytes": 0, "removed": [], "kept": []}
-    if not gitpaths._path_stays_inside(d, runs):
+    if not gitpaths.path_stays_inside(d, runs):
         return out
     with oslock.hold(d / "tidy.os.lock", 0.0, f"the output of {run_id}"):
         rec = ledger.read_record(d / "run.json")
@@ -200,7 +200,7 @@ def _raw_packs(run_dir: Path) -> list[Path]:
     stem = RAW_PACK.removesuffix(".zip")
     try:
         return sorted(f for f in run_dir.glob(f"{stem}*.zip")
-                      if re.fullmatch(rf"{stem}(-\d+)?\.zip", f.name) and not gitpaths._is_link_or_reparse(f))
+                      if re.fullmatch(rf"{stem}(-\d+)?\.zip", f.name) and not gitpaths.is_link_or_reparse(f))
     except OSError:
         return []
 
@@ -232,7 +232,7 @@ def packs_of(root: Path, limit: int) -> dict:
     out: list[dict] = []
     d = folder(root)
     found = sorted((f for f in d.glob("tidy-*.zip") if _PACK.fullmatch(f.name)), reverse=True) \
-        if gitpaths._path_stays_inside(d, root) and d.is_dir() else []
+        if gitpaths.path_stays_inside(d, root) and d.is_dir() else []
     for f in found[:limit]:
         try:
             made = _checked(packs.listing(f), _OURS)
@@ -266,10 +266,10 @@ def bring_back(root: Path | None, runs: Path, what: str) -> dict:
     name = what if what.endswith(".zip") else what + ".zip"
     if root and _PACK.fullmatch(name):
         f = folder(root) / name
-        if gitpaths._path_stays_inside(f, root) and f.is_file():
+        if gitpaths.path_stays_inside(f, root) and f.is_file():
             return _bring_pack_back(root, f)
     d = runs / what
-    if _RUN_ID.fullmatch(what) and gitpaths._path_stays_inside(d, runs) and (found := _raw_packs(d)):
+    if _RUN_ID.fullmatch(what) and gitpaths.path_stays_inside(d, runs) and (found := _raw_packs(d)):
         return _bring_output_back(d, found)
     if not root:
         raise ValueError(f"no output of a run {what!r} was put away, and no project here: for a pack of a project run "
