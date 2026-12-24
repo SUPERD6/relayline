@@ -390,9 +390,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         for key in ("stale", "not_considered"):
             if pk.get(key):
                 route[key] = pk[key]
-        if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
+        if pk.get("advice") and not spec.get("force") and (spec.get("person_to") or spec.get("goes_on")) \
                 and pk["advice"].startswith("do-it-yourself"):
-            route["cheaper_self"] = PERSON_TO_NOTE
+            if spec.get("person_to"):
+                route["cheaper_self"] = PERSON_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
             route["advice"] = pk["advice"]
             if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
@@ -403,7 +404,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # only the run of a proposal the person's picked tier pre-authorised skips the random A/B self-run and the
         # trial (the tier decided who does it). A plain --tradeoff (project-manager passes --tradeoff save) is a
         # model pick and keeps A/B and the H11 trial exactly as before
-        explicit = bool(spec.get("tier_preauth"))
+        explicit = bool(spec.get("tier_preauth") or spec.get("goes_on"))         # nor does a job that is under way
         tr = (trial.active(p) if reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
               and not explicit else None)
         if tr:                                # H11: a formal comparison is running: balanced halves
@@ -431,7 +432,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     route.update(source="tier" if named_tier or spec.get("tier", "auto") != "auto" else "keywords", tier=tier)
     if why:
         route["why"] = why
-    if tier == "T0" and not spec.get("force"):
+    if tier == "T0" and not spec.get("force") and not spec.get("goes_on"):
         if spec.get("person_to"):
             route["cheaper_self"] = PERSON_TO_NOTE
         else:

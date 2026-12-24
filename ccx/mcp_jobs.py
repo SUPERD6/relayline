@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 
 from . import config, gitconfig, handdown, holds, ledger, nested, runners
+from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -30,7 +31,6 @@ WHO = r"^[A-Za-z0-9][\w./@+-]*(:([A-Za-z0-9][\w./@+-]*)?){0,3}$"
 TASK = 24000                # characters of a task: a line of the protocol is at most 256 KiB (mcp_handoff.serve)
 LIVE = 4                    # jobs of one room at the same time
 STARTING = 120              # seconds a start may take before it leaves a trace (`ccx run --bg` itself is given 90)
-NOTHING_RAN = ("refused", "not_delegated", "never_began")
 DAMAGED = (*nested.UNREADABLE, KeyError, TypeError, AttributeError)             # also a record without what a record has
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
           "stopped", "interrupted", "not started")         # of a job; docs/mcp-jobs.md says what each means. Add, never rename
@@ -323,6 +323,15 @@ class Jobs:
         from .delegate import not_installed
         if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
             raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work")
+        if last:
+            from . import jobcost
+            try:
+                jobcost.look(self.p, last, {"max_usd": self._cap_for(last), "caps_given": ("max_usd",)})
+            except jobcost.JobSpent as exc:
+                how = ("--max-usd of this connection" if exc.flag == "--max-usd" and self._cap_for(last) == self.max_usd
+                       else f"`ccx resume {last['run_id']} {exc.flag} N` in a terminal")
+                raise Rejected(f"{exc.used} Only the person can raise it ({how}): tell them what is done and what is "
+                               "left") from None
         refusal = self._consent(mode, last)
         if a.get("plan_only"):                             # also when the person has to agree: this is what to tell them
             plan = self._plan(a, mode, why, last)
@@ -758,12 +767,7 @@ class Jobs:
             argv = ["resume", last["run_id"]]
         else:
             argv = ["run", "--to", agent or "auto", "--new", "--mode", mode]
-            if last:
-                from . import relaypack
-                task += "\n\n" + relaypack.render(relaypack.build(self.p, last, last["cwd"]))
-                argv += ["--cwd", last["cwd"]]
-            else:
-                argv += self._place()
+            argv += ["--after", last["run_id"]] if last else self._place()
             if apart:
                 argv += ["--worktree"]
         for flag, value in (("--model", model), ("--effort", effort), ("--reviewer", a.get("reviewer")),
@@ -780,7 +784,14 @@ class Jobs:
                 pass
         brief = folder / f"{uuid.uuid4().hex}.md"
         brief.write_text(task, encoding="utf-8", newline="")
-        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(self.max_usd), "--brief-file", str(brief)]
+        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(self._cap_for(last)), "--brief-file", str(brief)]
+
+    def _cap_for(self, last: dict | None) -> float:
+        """The cap of the whole job: this connection's, or the lower one last given to it outside of here."""
+        from . import jobcost
+        found = jobcost.runs(self.p, last)[0] if last else {}
+        theirs = jobcost.named_last({rid: r for rid, r in found.items() if not self._started_here(rid)}, "max_usd") or {}
+        return min(self.max_usd, theirs.get("max_usd_cap") or self.max_usd)
 
     def _place(self) -> list[str]:
         """The bound project: by its catalog entry when it has one, so that the job is told about it."""
@@ -1205,8 +1216,9 @@ class Jobs:
         from .receipt import compact
         state = self._state(rec, running)
         if running:
-            began = self._rounds(rec)[0].get("ts")
-            chain = (rec.get("max_usd_chain") or [0])[0]                       # of the job and review before a fix round
+            first = self._rounds(rec)[0]
+            began, was = first.get("ts"), self._earlier(rec)
+            chain = (rec.get("max_usd_chain") or [0])[0] - was[0]              # of the job and review before a fix round
             usd, unknown = round(chain + self._usd(rec), 4), self._no_price(rec)
             now = rec.get("current") or {}                 # after a takeover: who is at work, not who began
             moved = _moved(rec)
@@ -1215,6 +1227,7 @@ class Jobs:
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
                           "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
                           "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
+                          "usd_whole_job": self._whole(rec) if was[0] else None,
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
         look = _to_look_at(rec, ledger.load_run(self.p, rid) if rec.get("run_id") != rid else None)
         if state == "needs the person":
@@ -1248,9 +1261,28 @@ class Jobs:
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
+            "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
+            "usd_whole_job": self._whole(rec),
             "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cost_cap": _cap(res), "views": self._views(rec)})
+
+    @staticmethod
+    def _before(res: dict) -> str | None:
+        """What the runs this one goes on from left, that its own review and `ccx undo` do not have."""
+        if err := res.get("files_before_error"):
+            return _cut(err, 300)
+        left = res.get("files_before") or {}
+        names = list(left.get("files") or [])
+        n = len(names) - 5 + int(left.get("more") or 0)
+        return (f"NOT in this review: {', '.join(names[:5])}{f' and {n} more' if n > 0 else ''}, changed before this job took "
+                f"over (since {left.get('run')}). Look at them yourself" if names else None)
+
+    def _whole(self, rec: dict) -> float | None:
+        """What the job cost with the runs it went on from, when that is more than this one with its review and fix round."""
+        from .receipt import _spent
+        all_of_it = ((rec.get("cap_chain") or {}).get("usd") or 0) + _spent(rec)
+        return round(all_of_it, 4) if all_of_it > self._usd(rec) + 0.00005 else None
 
     def _later_edits(self, rec: dict) -> str:
         """What to say above a diff made now: is the folder still as the job left it?"""
@@ -1277,10 +1309,14 @@ class Jobs:
         return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + (
             (rec.get("review") or {}).get("usd") or 0)
 
-    @staticmethod
-    def _no_price(rec: dict) -> int | None:
+    def _no_price(self, rec: dict) -> int | None:
         from .delegate import _unknown
-        return (rec.get("max_usd_chain") or [0, 0])[1] + _unknown(rec) or None
+        return (rec.get("max_usd_chain") or [0, 0])[1] - self._earlier(rec)[1] + _unknown(rec) or None
+
+    def _earlier(self, rec: dict) -> list:
+        """[$, steps without a price] of the job before this part of it (a part has its review's fix rounds in it)."""
+        first = self._rounds(rec)[0]
+        return not first.get("review_round") and first.get("max_usd_chain") or [0, 0]
 
     def _part(self, rid: str, rec: dict, part: str):
         from .assessment import review_word
