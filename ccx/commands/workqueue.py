@@ -330,7 +330,7 @@ def _settle(rec: dict, stopped: bool = False) -> tuple[str, str | None]:
 
 def _no_result(rec: dict) -> bool:
     """Its check does not count: ccx's own files changed meanwhile."""
-    return rec.get("kind") == "check_broken" and bool((rec.get("check") or {}).get("own_files_changed"))
+    return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
 
 
 def _look_first(it: dict, rec: dict) -> dict:
@@ -1512,7 +1512,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                                        **({"why": why} if why else {}), **where, **unk):
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
-                           "restored": "decide" if why else "finished", **unk, "assessment": assess(last),
+                           "restored": "decide" if why or _no_result(last) else "finished", **unk, "assessment": assess(last),
                            **_retry_hint(fields, cfg), **_look_first({**it, **where}, last)}
                     if why:
                         row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **where}),

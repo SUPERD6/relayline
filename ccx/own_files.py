@@ -133,10 +133,19 @@ def of_run(rec: dict) -> dict:
     return kept({**c, "own_files_longer": rec.get("own_files_longer") or c.get("own_files_longer")})
 
 
+def accept_with(rec: dict) -> str:
+    """The command that takes the run's work once its check passed. A queue's piece waits for the queue's own word."""
+    label = str(rec.get("label") or "")
+    if label.startswith("q:") and str(rec.get("parent_run") or "").startswith("q-"):
+        return f"ccx q done {label[2:]} --ok 1"
+    return f"ccx verify {rec['run_id']} --ok 1"
+
+
 def then(rec: dict) -> str:
     """How to go on: the work of the run `rec` need not be done again."""
-    return (f"{rec['check'].get('broken') or said(rec['check']['own_files_changed'])}: `{rec['check'].get('cmd')}` in the "
-            f"run's folder, and when it passes `ccx verify {rec['run_id']} --ok 1`")
+    c = rec["check"]
+    return (f"{c.get('broken') or said(c['own_files_changed'])}: `{c.get('cmd')}` in the run's folder, and when it "
+            f"passes `{accept_with(rec)}`")
 
 
 def note(out: dict, seen: dict) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import leadview, ledger
+from . import leadview, ledger, own_files
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -82,7 +82,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         c = rec.get("check") or {}
         if c.get("own_files_changed"):
             return {"kind": "decide", "what": "a_own_files", "buttons": [show],
-                    "why": ["w_own_files", {"files": ", ".join(c["own_files_changed"]), "rid": rid,
+                    "why": ["w_own_files", {"files": ", ".join(c["own_files_changed"]), "ok": own_files.accept_with(rec),
                                               "cmd": c.get("cmd") or ""}]}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
                                                                                          "why": c.get("broken") or ""}],

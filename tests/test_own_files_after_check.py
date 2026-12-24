@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import coverage, needsyou, own_files, queue as wq, review  # noqa: E402
 from ccx.check_baseline import Checks  # noqa: E402
+from ccx.commands.workqueue import _settle  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.receipt import compact  # noqa: E402
 from ccx.workspace import run_check  # noqa: E402
@@ -189,7 +190,7 @@ def test_a_check_that_was_stopped_says_it_without_a_verdict():
 
 def test_the_page_does_not_ask_for_another_check():
     act = needsyou._act({**rec("R1", "check_broken"), "check": spoilt()}, None, 0.0, None)
-    assert act["what"] == "a_own_files" and act["why"][1] == {"files": "settings.toml", "rid": "R1", "cmd": "c1"} and len(act["buttons"]) == 1
+    assert act["what"] == "a_own_files" and act["why"][1] == {"files": "settings.toml", "cmd": "c1", "ok": "ccx verify R1 --ok 1"} and len(act["buttons"]) == 1
     strings = json.loads((Path(needsyou.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
     assert all({"a_own_files", "w_own_files", "h_own_files"} <= set(x) for x in strings.values() if "a_check_broken" in x)
 
@@ -239,6 +240,9 @@ class TestQueue(QEnv):
         self.assertEqual(row["status"], "blocked", row)
         self.assertIn("settings.toml", row["needs_lead"])
         self.assertIn(f"ccx q done {row['id']} --ok 1", row["next"])
+        self.assertIn(f"ccx q done {row['id']} --ok 1", self.j("show", row["run"])["hint"])
+        stopped = _settle({**rec("R1", "check_broken"), "check": spoilt()}, True)
+        self.assertEqual(stopped, ("blocked", wq.STOPPED))
         n = len(self.calls())
         self.q("run")
         # the same when ccx was closed before it wrote that into the queue
