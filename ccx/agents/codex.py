@@ -97,13 +97,45 @@ def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
     return ["-c", f"projects={{ {table} }}", *policy]
 
 
+def user_mcp_servers() -> list[str]:
+    """The MCP servers ~/.codex/config.toml starts (an `enabled = false` one is left out). Only these: `-c
+    mcp_servers.<name>.enabled=false` for a server no loaded config defines stops Codex with "invalid transport"
+    (codex-cli 0.177.3 with a stand-in model, 2026-12-24), and a repository's own .codex/config.toml is loaded only in
+    a folder the person trusted, which ccx does not decide."""
+    try:
+        cfg = tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    servers = cfg.get("mcp_servers")
+    return [n for n, v in servers.items() if isinstance(v, dict) and v.get("enabled", True) is not False] \
+        if isinstance(servers, dict) else []
+
+
+def mcp_off_args(names: list[str]) -> list[str]:
+    out = []
+    for n in names:
+        key = n if re.fullmatch(r"[A-Za-z0-9_-]+", n) else json.dumps(n, ensure_ascii=False)
+        out += ["-c", f"mcp_servers.{key}.enabled=false"]
+    return out
+
+
+def mcp_off_note(names: list[str]) -> str:
+    return ("[ccx note: tools] This run starts without the MCP servers of the machine's Codex settings ("
+            + ", ".join(names) + "). If the task cannot be done well without one of them (looking up papers, "
+            "reverse engineering a program, driving a browser or the desktop, reading this machine's processes), "
+            "do not make up for it some other way: say so in open_questions, naming the server, so the lead can "
+            "run it again with --mcp.\n\n")
+
+
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                     memories: bool = True, repo_settings: bool = True) -> Invocation:
+                     memories: bool = True, repo_settings: bool = True, mcp: bool = True) -> Invocation:
     """memories=False ([subagent] codex_memories = false): Codex memories off with the same three settings the
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
     provider and sandbox settings.
-    repo_settings=False (a read run): see without_repo_settings."""
+    repo_settings=False (a read run): see without_repo_settings.
+    mcp=False ([codex_subagent] mcp = false and no --mcp): the MCP servers of ~/.codex/config.toml are turned off
+    for this run and the prompt says which; nothing changes when the user config is not loaded (lean, isolate)."""
     last = run_dir / "last_message.json"
     common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
@@ -118,7 +150,9 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
         common += ["--ignore-rules", *ISOLATE_SETTINGS]
     elif not memories:
         common += list(MEMORIES_OFF)
-    prompt = EXEC_NOTE + prompt                  # every system, fresh exec and exec resume alike
+    off = [] if mcp or lean or isolate else user_mcp_servers()
+    common += mcp_off_args(off)
+    prompt = EXEC_NOTE + (mcp_off_note(off) if off and not resume_id else "") + prompt   # every system, fresh exec and resume alike
     if resume_id:
         argv = [*bin_argv("codex"), "exec", "resume", resume_id, *common, "-"]
     else:

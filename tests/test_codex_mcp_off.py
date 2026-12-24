@@ -1,0 +1,97 @@
+"""A Codex sub-agent starts without the MCP servers of the person's ~/.codex/config.toml unless asked (--mcp or
+[codex_subagent] mcp = true), as a Claude one already does. Only the servers that config defines are named: an
+override for one no loaded config defines stops Codex ("invalid transport", codex-cli 0.177.3)."""
+import os
+from pathlib import Path
+
+from test_adapters import AdapterEnv
+
+from ccx.agents import codex as cx
+
+CONFIG = """model = "m"
+
+[mcp_servers.node_repl]
+command = "node"
+
+[mcp_servers.research-literature]
+command = "python"
+
+[mcp_servers."odd.name"]
+command = "x"
+
+[mcp_servers.already_off]
+command = "y"
+enabled = false
+"""
+
+
+def _home(tmp_path, monkeypatch, text=CONFIG):
+    home = tmp_path / "codex-home"
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(home))
+    monkeypatch.setenv("CCX_CODEX_BIN", str(Path(__file__).parent / "fakes" / "fake_codex.py"))
+    monkeypatch.delenv("CCX_CODEX_ISOLATE", raising=False)
+
+
+def _off(argv):
+    return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-c" and argv[i + 1].startswith("mcp_servers.")]
+
+
+def _run(tmp_path, **kw):
+    return cx.codex_invocation(model="m", effort="low", perm=[], cwd=tmp_path, prompt="do x", run_dir=tmp_path, **kw)
+
+
+def test_only_the_servers_the_config_starts_are_turned_off(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    assert cx.user_mcp_servers() == ["node_repl", "research-literature", "odd.name"]
+    inv = _run(tmp_path, mcp=False)
+    assert _off(inv.argv) == ["mcp_servers.node_repl.enabled=false", "mcp_servers.research-literature.enabled=false",
+                              'mcp_servers."odd.name".enabled=false']
+    assert "node_repl, research-literature, odd.name" in inv.stdin and "open_questions" in inv.stdin
+    assert "--mcp" in inv.stdin and inv.stdin.endswith("do x")
+
+
+def test_mcp_on_lean_and_isolate_leave_argv_and_prompt_as_before(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    before = _run(tmp_path)                                  # mcp=True: the default of the function
+    assert _off(before.argv) == [] and "[ccx note: tools]" not in before.stdin
+    lean = _run(tmp_path, mcp=False, lean=True)              # --ignore-user-config: those servers are not loaded
+    assert _off(lean.argv) == [] and "[ccx note: tools]" not in lean.stdin
+    monkeypatch.setenv("CCX_CODEX_ISOLATE", "1")
+    iso = _run(tmp_path, mcp=False)
+    assert _off(iso.argv) == [] and "[ccx note: tools]" not in iso.stdin
+
+
+def test_a_resumed_run_keeps_them_off_without_saying_it_again(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch)
+    again = _run(tmp_path, mcp=False, resume_id="s1")
+    assert len(_off(again.argv)) == 3 and "[ccx note: tools]" not in again.stdin
+
+
+def test_no_config_or_no_servers_changes_nothing(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch, 'model = "m"\n')
+    inv = _run(tmp_path, mcp=False)
+    assert _off(inv.argv) == [] and "[ccx note: tools]" not in inv.stdin
+    _home(tmp_path, monkeypatch, "not = [toml")
+    assert cx.user_mcp_servers() == []
+
+
+class TestDelegatedCodexRun(AdapterEnv):
+    def setUp(self):
+        super().setUp()
+        home = Path(self.env.get("CODEX_HOME") or os.environ["CODEX_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.toml").write_text(CONFIG, encoding="utf-8")
+        self.env["CODEX_HOME"] = str(home)
+        self.env["CODEX_SQLITE_HOME"] = str(home)
+
+    def test_off_by_default_on_with_mcp(self):
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x")
+        self.assertEqual(len(_off(self.calls()[-1]["argv"])), 3)
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "--mcp",
+               "look up the papers this cites")
+        c = self.calls()[-1]
+        self.assertEqual(_off(c["argv"]), [])
+        self.assertNotIn("[ccx note: tools]", c["prompt"])
