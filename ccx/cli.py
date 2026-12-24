@@ -26,7 +26,8 @@ GROUPS = (
     ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held")),
+                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held",
+                  "owed")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),
@@ -227,6 +228,23 @@ def _say_left_outside(a) -> None:
         pass
 
 
+def _with_late_reviews(a) -> int:
+    """Run the command. A review ccx still owes is looked at in the background, before it (it may run for hours: `ccx
+    ui`) and after it (it may have left one). Nothing owed: one look into a folder."""
+    from .config import paths
+    from .owed import ids
+
+    def look() -> None:
+        if a.cmd != "owed" and ids(p := paths()):
+            from .latereview import kick
+            kick(p)
+    look()
+    try:
+        return a.fn(a)
+    finally:
+        look()
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -248,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
         _say_left_outside(a)
-        return a.fn(a)
+        return _with_late_reviews(a)
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}

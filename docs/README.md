@@ -34,6 +34,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [review-contract-diag](review-contract-diag.md) | `review.contract_diag`: an offline contract diagnostic before review that never changes a verdict |
 | [self-first](self-first.md) | `routing.default self_first`: prefer doing the task in the current conversation |
 | [small-tasks](small-tasks.md) | `routing.small_self_run`: a small task is not delegated; `routing.strict_escalate`: an unchecked write skips the cheapest rung |
+| [late-review](late-review.md) | `review.late`: work nobody can review now is marked and reviewed later (experimental) |
 | [test-review](test-review.md) | `review.mode tests`: an independent reviewer writes tests from the task |
 | [timeouts](timeouts.md) | `defaults.timeout_sec` per attempt, and what a timed-out run leaves behind |
 | [user-words](user-words.md) | Carry the user's original wording to sub-agents |

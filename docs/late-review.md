@@ -1,0 +1,56 @@
+# Late review (experimental, off)
+
+English · [中文](late-review.zh.md)
+
+Work that is due an independent review can end when nobody from another company is able to give one: their quota is used
+up. As shipped, such work ends with no review, or with one by a fresh session of the company that wrote it, which counts
+as not reviewed. With
+
+```bash
+ccx config set review.late true
+```
+
+it is marked **not reviewed yet** instead, and ccx reviews it by itself once somebody can. Tested with stand-in agents
+only, never with the real ones.
+
+| What it says | When | What it means |
+|---|---|---|
+| `not reviewed yet` | a review was due and nobody without a hand in the work could give it | Not finished. `ccx autonomy` and `ccx q accept --all-ready` leave it alone. You may still accept it: that is recorded as accepted unreviewed, and the review still comes |
+| `pass` | an agent of a company that wrote none of it reviewed the whole change, now or later | The same as any independent review |
+| `reviewed by each other` | two companies wrote the change, one after the other, there is no third one that can review it, and each found no problem in the part the other wrote | Finished, but nobody without a hand in it has seen the whole. An automatic merge refuses it: it goes in on your word |
+
+Work that is not due a review (a small change with a check that covers it) is never marked.
+
+**When it happens.** ccx keeps no program running for this. A command of ccx, the start of a session that has the ccx
+hooks, and an open `ccx ui` each look whether a review is owed, at most every two minutes, and then make it in the
+background. If you do none of these, nothing happens until you do. It asks no company for its quota: it goes by what is
+on record on this machine, and after a refusal it waits at least ten minutes. One that fails five times for another
+reason waits for you.
+
+```bash
+ccx owed              # what is not reviewed yet, why, and whom it waits for
+ccx owed --run [ID]   # make the reviews that can be made now
+```
+
+**What is reviewed.** The files as the run left them, in a temporary copy: work that goes on in the folder is neither
+stopped nor mixed in. The mark, the files, the run's record, its session and its worktree are kept until then, over a
+restart too.
+
+**When it finds problems.** They go back to the agent that wrote the change, once, as after any review, and the fix is
+reviewed again. ccx asks you instead, and starts nothing, when the files were changed since, when you already accepted or
+rejected the work, or when it had its round of fixes before.
+
+**When two companies wrote it.** Any third company that can work reviews the whole. If there is none, or it has no quota
+either, whoever comes back first decides: the third one reviews the whole, or, once both writers can work, each reviews
+the part of the other. ccx keeps the state of the files at the moment of the hand-over for this. If that is missing it
+does not guess who wrote what: the work stays `not reviewed yet` until a third company can look, or you do.
+
+**Limits**
+
+- With only one company's agent installed nothing changes: there is nobody to wait for.
+- The kept files are objects in the repository that no branch names, and git removes those after about two weeks (`git
+  gc`). A review that comes later than that cannot be made; the work stays marked. Outside git nothing can be kept.
+- `review.mode tests` is not covered.
+- A late review uses quota like any other, without asking again. It counts against the run's own `--max-usd`.
+- Nobody clicks through a user interface as a user would: only the change is read.
+- To switch it off for one command, set `CCX_NO_LATE_REVIEW=1`. Work already marked stays listed in `ccx owed`.

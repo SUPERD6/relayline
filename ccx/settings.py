@@ -182,6 +182,8 @@ SETTINGS = {
                                 "valid", choices=("read", "tests", "auto", "on", "off")),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
     "review.tests_effort": (str, "task-derived test reviewer effort; empty keeps the selected candidate's effort"),
+    "review.late": (_bool, "experimental: when nobody from another company can review now, say 'not reviewed yet' and "
+                           "review later, once their quota is back (`ccx owed`); default false"),
     "review.contract_diag": (_bool, "experimental offline contract diagnostic; default false; never changes verdicts"),
     "review.skip_when_clean": (_bool, "experimental (#427, effect Unknown): skip an automatic review when the run is "
                                       "clean (check passed and sensitive, small, no edited tests); default false"),

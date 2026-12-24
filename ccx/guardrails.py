@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import gitpaths, ledger, project, runners, workspace
+from . import gitpaths, ledger, owed, project, runners, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -493,6 +493,7 @@ def _prune_worktrees(
         wt_inside = workspace.canonical(root / ".ccx" / "worktrees")
         base = _base_ref(root)
 
+        owed_in = owed.folders(p)
         parsed = _parse_worktrees(listed.stdout)
         all_wt_paths: list[Path] = []
         for entry in parsed:
@@ -543,6 +544,9 @@ def _prune_worktrees(
                     or wt_path.name in protected_run_ids
                     or (run_id_hint and run_id_hint in protected_run_ids)):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
+                continue
+            if any(_same_or_inside(Path(x), wt_path) for x in owed_in):
+                kept.append({"path": wt_str, "branch": short_branch, "reason": "review_owed"})
                 continue
             if not wt_path.exists():
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "missing_path"})

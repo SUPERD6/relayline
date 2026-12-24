@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from . import leadview, ledger
+from .assessment import review_shown
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -31,6 +32,28 @@ def _who_rung(rung: str | None) -> str:
     return " · ".join(b for b in bits[:2] if b)
 
 
+def _late_issues(rec: dict, verdict: dict | None) -> dict | None:
+    """A review that came later (ccx/latereview.py) found problems and no fix round took them: the person is told, also
+    when they had accepted the work before. Their word after the review ends it."""
+    review = rec.get("review") or {}
+    if not review.get("late") or not rec.get("fix_round_not_started") or review_shown(review) != "issues" \
+            or rec.get("dismissed"):
+        return None
+    said = [v for v in (rec.get("verdict"), verdict) if isinstance(v, dict) and v.get("ok") is not None]
+    if any((v.get("ts") or 0) > (review.get("at") or 0) or v.get("ok") is False for v in said):
+        return None
+    rid, found = rec["run_id"], "; ".join(review.get("issues") or [])[:300]
+    return {"kind": "decide", "what": "a_late_issues", "issues": review.get("issues") or [],
+            "why": ["w_late_issues_accepted" if said else "w_late_issues",
+                    {"by": _who_rung(review.get("by")), "s": rec["fix_round_not_started"]}],
+            "buttons": [_btn("b_see", f"ccx show {rid} --full"),
+                        _btn("b_one_more", ["ccx", "resume", rid, "A later review finds: " + found], "primary"),
+                        _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
+                                                 "review overruled: the person accepted it"], "good"),
+                        _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
+                                          "handled by hand"])]}
+
+
 def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
     rid = rec["run_id"]
@@ -42,6 +65,8 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             return {"kind": "decide", "what": "a_stale", "why": ["w_stale", {"m": int((now - beat) // 60)}],
                     "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
         return None
+    if late := _late_issues(rec, verdict):
+        return late
     if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
         return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
     from . import gitconfig
@@ -138,7 +163,11 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                     res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
     if res.get("status") in ("done", "partial"):
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
-        return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
+        review = rec.get("review") or {}
+        seen = review_shown(review)
+        why = (["w_owed", {"s": str(review.get("error") or "").removeprefix("not reviewed yet: ")}] if seen == "owed" else
+               ["w_mutual", {}] if seen == "mutual" else ["w_self_checked", {}] if kind == "ok_self_checked" else None)
+        return {"kind": "review", "what": "a_review", "why": why,
                 "reasons": True,
                 "buttons": [_btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
                             _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",

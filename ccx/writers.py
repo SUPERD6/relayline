@@ -113,6 +113,16 @@ def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool 
     return rows
 
 
+def own_attempts(record: dict) -> list[dict]:
+    """This run's own attempts that may have changed the files, oldest first: {agent, vendor, handover_tree}, the last
+    one the files as they were when it took over from another company's agent (None: not known)."""
+    out = []
+    for a in reversed(_contributing_attempts(record, record)):
+        if w := _writer(a, record, record.get("provider")):
+            out.append({"agent": w.agent, "vendor": w.vendor, "handover_tree": a.get("handover_tree")})
+    return out
+
+
 def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
     """Collect the attempts covered by the review base, including links predating prior_writers."""
     from .autonomy import _resumed

@@ -576,6 +576,12 @@ mode = "read"
 # Empty = preserve the existing candidate. These do not enable test review or affect read review.
 tests_model = ""
 tests_effort = ""
+# Experimental, off. true: work that is due a review when nobody from another company can give one (out of quota) is
+# marked "not reviewed yet" and reviewed later by itself (see `ccx owed`), instead of by the company that wrote it.
+# When two companies wrote it and there is no third, each reviews the other's part: "reviewed by each other".
+# 实验性，默认关：该另请一家审、可别家都没额度时，标「还没审」，等额度回来自动补审，不拿写的那家自己审当审过。
+# 两家都写过、又没有第三家时，互相审对方写的那段，标「互审」。见 docs/late-review.zh.md。
+late = false
 # Experimental, offline-only contract extraction in a source-free process. No model calls;
 # citations/hash and evidence labels only; does not change review/acceptance verdicts.
 # 实验性离线契约诊断；默认关，不调用模型、不改变验收判定。见 docs/review-contract-diag.zh.md。

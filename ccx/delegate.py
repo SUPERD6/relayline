@@ -31,7 +31,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import metering, owed, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -55,7 +55,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
-from .fixrounds import FIX_ROUND_STEP
+from .fixrounds import FIX_ROUND_STEP, fix_brief
 from .relaypack import _task_text
 from .request import Request
 from .review import review_run as _review
@@ -1082,6 +1082,46 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
                       + (held[0].read_text(encoding="utf-8", errors="replace")[:200]))
     board_run(closed, "finished")
     return closed
+
+
+def fix_request(req: Request, record: dict, git_config: dict | None = None) -> Request:
+    """The request that hands a review's problems back to the sub-session that wrote the change (`record`, run on `req`)."""
+    return Request(to=req.to, brief=fix_brief(record["review"], bool(req.check)) + (REVIEW_LINE if req.finish_note else ""),
+                   resume_run=record["run_id"], caller=req.caller, cwd=req.cwd, review="on", reviewer=req.reviewer, risk=req.risk,
+                   review_round=req.review_round + 1, check=req.check, fallback=req.fallback, stays=req.stays, task=req.task,
+                   check_not_run=req.check_not_run, check_origin=req.check_origin,
+                   check_spec=req.check_spec,
+                   escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
+                   # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
+                   # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
+                   allow_subagents=req.allow_subagents, subagents=req.subagents,
+                   budget_usd=req.budget_usd, mcp=req.mcp,
+                   step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
+                   queue_run=req.queue_run,
+                   prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
+                                     or []),
+                   merge_of=req.merge_of or (record["run_id"] if req.finish_note else None),
+                   finish_note=req.finish_note, max_usd=req.max_usd,
+                   chain_usd=req.chain_usd + _spent(record),
+                   max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
+                   chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
+                   chain_unknown=req.chain_unknown + _unknown(record),
+                   chain_unread=(req.chain_unread + _unread(record)
+                                 + int((record.get("review") or {}).get("used_unknown") or 0)),
+                   git_config_before=git_config)
+
+
+def link_fix(p: Paths, record: dict, fix: dict) -> dict:
+    """Write on the fix round `fix` which run it belongs to and what the two cost together."""
+    run_id = record["run_id"]
+    fix["review_of"], fix["first_review"] = run_id, record["review"]
+    try:                               # the lead sees what the whole chain cost, not only its last run
+        fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")
+                                                             or [fix["run_id"]])])
+    except Exception as e:  # noqa: BLE001 — accounting only; never fails the run, but says why it is missing
+        fix["cost_chain_error"] = repr(e)[:300]
+    _write_record(p.runs / fix["run_id"], fix)
+    return fix
 
 
 @quota.reading_scope()
@@ -2169,6 +2209,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                                                    t0), fresh_session=not resume_id))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
+        if before_handoff and oc.started_at:       # who wrote which part, for a review of the parts (ccx/owed.py)
+            record["attempts"][-1]["handover_tree"] = before_handoff[1]
         record["session_id"] = session
         record["tier"] = spec.get("tier", "rung")
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
@@ -2720,6 +2762,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     record["kind"] = SELF_CHECKED
             if ed:
                 record["edited_tests"] = ed
+        if owed.is_owed(record) or (owed.on(cfg) and record.get("kind") == "review_issues"):
+            owed.keep(p, record, cwd, snap, prev, req)
     record.pop("current", None)
     if not ledger.claim_final(run_dir, "run"):
         # `ccx stop` found this process gone and closed the run already: its record and ledger row stand.
@@ -2756,41 +2800,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # hand the problems back to the same sub-session once; its fix is reviewed again, against the same task
         # the reviewer's own text, up to review.ISSUE_FULL_CHARS an item: its fix and test notes reach the fixer
         # (r5: about 2 in 3 [must] items were cut at 300 characters here); compact / needs_lead keep the short form
-        rv = record["review"]
-        issues = ("\n".join(f"- {x}" for x in (rv.get("issues_full") or rv["issues"]))
-                  or rv.get("summary_full") or rv["summary"])
         from .review import fix_rereview
         if fix_rereview(cfg.get("review") or {}) == "focus":
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:
-            fix = run(Request(to=req.to, brief=f"An independent review of your change found problems:\n{issues}\n"
-                              "Fix the real ones (say which you think are wrong and why), then re-run only the tests touching "
-                              "your fix (-k NAME / one test id)"
-                              + ("; not the whole check, ccx runs that itself. " if req.check else ". ") +
-                              "Change only what the task needs; do not add checks or hardening it did not ask for."
-                              + (REVIEW_LINE if req.finish_note else ""),
-                              resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", reviewer=req.reviewer, risk=req.risk,
-                              review_round=req.review_round + 1, check=req.check, fallback=req.fallback, stays=req.stays, task=req.task,
-                              check_not_run=req.check_not_run, check_origin=req.check_origin,
-                              check_spec=req.check_spec,
-                              escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
-                              # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
-                              # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
-                              allow_subagents=req.allow_subagents, subagents=req.subagents,
-                              budget_usd=req.budget_usd, mcp=req.mcp,
-                              step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
-                              queue_run=req.queue_run,
-                              prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
-                                                or []),
-                              merge_of=req.merge_of or (run_id if req.finish_note else None),
-                              finish_note=req.finish_note, max_usd=req.max_usd,
-                              chain_usd=req.chain_usd + _spent(record),
-                              max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
-                              chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
-                              chain_unknown=req.chain_unknown + _unknown(record),
-                              chain_unread=(req.chain_unread + _unread(record)
-                                            + int((record.get("review") or {}).get("used_unknown") or 0)),
-                              git_config_before=git_config), p)
+            fix = run(fix_request(req, record, git_config), p)
         except DispatchStopped:
             record["stop_requested"] = True
             _write_record(run_dir, record)
@@ -2809,14 +2823,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
             return record
-        fix["review_of"], fix["first_review"] = run_id, record["review"]
-        try:                               # the lead sees what the whole chain cost, not only its last run
-            fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")
-                                                                 or [fix["run_id"]])])
-        except Exception as e:  # noqa: BLE001 — accounting only; never fails the run, but says why it is missing
-            fix["cost_chain_error"] = repr(e)[:300]
-        _write_record(p.runs / fix["run_id"], fix)
-        return fix
+        return link_fix(p, record, fix)
     return record
 
 

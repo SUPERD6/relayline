@@ -93,3 +93,13 @@ def fix_rounds(rc: dict) -> int:
         return max(0, min(1, int(rc.get("fix_rounds", 1))))
     except (TypeError, ValueError):
         return 1
+
+
+def fix_brief(review: dict, check: bool) -> str:
+    """What the agent that wrote a change is told when its review found problems. `check`: ccx runs one itself."""
+    issues = ("\n".join(f"- {x}" for x in (review.get("issues_full") or review["issues"]))
+              or review.get("summary_full") or review["summary"])
+    return (f"An independent review of your change found problems:\n{issues}\n"
+            "Fix the real ones (say which you think are wrong and why), then re-run only the tests touching "
+            "your fix (-k NAME / one test id)" + ("; not the whole check, ccx runs that itself. " if check else ". ") +
+            "Change only what the task needs; do not add checks or hardening it did not ask for.")

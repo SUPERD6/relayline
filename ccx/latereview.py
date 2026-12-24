@@ -1,0 +1,469 @@
+"""The reviews ccx owes (ccx/owed.py), made once somebody can make them: `[review] late`, off as shipped.
+
+`kick` is what other commands call: a look into one folder, and when something is owed, `ccx owed --run` in the
+background. Nothing stays running and nobody is asked about their quota; what is on record here decides.
+
+`pay` makes the review of one run on a copy of its files as it left them, so it neither waits for nor disturbs whoever
+works in the folder now:
+  - a company that wrote none of the change can work again: it reviews the whole change;
+  - else, when two companies wrote it and it is known which wrote what: each reviews the part the other wrote, once both
+    can. That is "mutual", which finishes the work but is not an independent review;
+  - else the review stays owed.
+Problems go back to the agent that wrote the change, as after any review, if the files are still as it left them and
+nobody has decided about the work. Otherwise the person is told."""
+from __future__ import annotations
+
+import copy
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+from . import holds, ledger, oslock, owed
+from .assessment import review_shown, review_status, review_word
+from .check_baseline import _remove_tree
+from .config import Paths
+from .jsonfile import utc_now
+from .runners import git_exe, real_objects, without_launcher_vars
+from .writers import Writer, implementation_writers, review_overlap
+
+LOOK_EVERY_S = 120              # `kick` starts the background look at most this often, sooner for a new debt
+AGAIN_S = 600                   # after a refusal; the quota on record says when it is worth asking before that
+MAX_TRIES = 5                   # failures that are no quota: then only `ccx owed --run` tries again
+OFF = "CCX_NO_LATE_REVIEW"      # set for what the background process starts, and by whoever wants none
+
+PART_NOTE = ("\nTwo companies' agents wrote this change one after the other. The diff above is only the part {writer} "
+             "wrote ({where}); another reviewer has the rest. The files you can open are as the whole change left them: "
+             "a problem of this part that the other part has already put right is none.")
+MUTUAL_NOTE = ("two companies wrote this change and no third one could review it: each reviewed the part the other "
+               "wrote. Nobody without a hand in it has seen the whole")
+
+
+class NotNow(Exception):
+    """No review of this run now; the text says why. `waiting`: as from owed.able."""
+    def __init__(self, why: str, waiting: list[dict] = ()):
+        super().__init__(why)
+        self.waiting = list(waiting)
+
+
+def _agent_around() -> bool:
+    return os.environ.get("CCX_ROLE") == "subagent" or int(os.environ.get("CCX_DEPTH") or 0) > 0
+
+
+def _looked(p: Paths) -> Path:
+    return p.state / owed.FOLDER / "looked"
+
+
+def kick(p: Paths) -> bool:
+    """Start the background look when something is owed and the last look is not just now. Never raises."""
+    try:
+        have = owed.ids(p)
+        if not have or os.environ.get(OFF) or _agent_around():
+            return False
+        try:
+            last = _looked(p).stat().st_mtime
+        except OSError:
+            last = 0.0
+        newest = max((owed.file_of(p, rid).stat().st_mtime for rid in have), default=0.0)
+        if 0 <= time.time() - last < LOOK_EVERY_S and newest <= last:
+            return False
+        from .config import load_config
+        if not owed.on(load_config(p)):
+            return False
+        _looked(p).touch()
+        from .childenv import INBOX
+        from .config import ccx_argv
+        from .winproc import BACKGROUND
+        env = without_launcher_vars(os.environ)
+        for key in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_PARENT_RUN", "CCX_RUN_ID", "CCX_LEAD", *INBOX):
+            env.pop(key, None)
+        with open(p.state / owed.FOLDER / "last.log", "w", encoding="utf-8") as log:
+            subprocess.Popen([*ccx_argv(), "owed", "--due"], stdin=subprocess.DEVNULL, stdout=log,
+                             stderr=subprocess.STDOUT, cwd=p.state, close_fds=True, env={**env, OFF: "1"}, **BACKGROUND)
+        return True
+    except Exception:  # noqa: BLE001 — a review that waits must not break the command that looked for it
+        return False
+
+
+def pay_all(p: Paths, cfg: dict, only: str | None = None, due: bool = False) -> list[dict]:
+    """Make what can be made now, one after the other: [{run_id, review, why}]. One process at a time (oslock.Busy).
+    `due`: leave out those that were refused moments ago or failed too often."""
+    owed.restore(p)
+    out = []
+    with oslock.hold(p.state / owed.FOLDER / "pay.lock", 0, "the late review"):
+        for rec, note in owed.owing(p):
+            if only and rec["run_id"] != only:
+                continue
+            if due and (note.get("tries", 0) >= MAX_TRIES or note.get("next_try", 0) > time.time()):
+                continue
+            out.append(pay(p, cfg, rec, note))
+    return out
+
+
+def _went_on(p: Paths, rid: str) -> dict | None:
+    """The newest run that went on with this work and changed files or may do so now, None when there is none."""
+    after: dict = {}
+    for name in sorted(os.listdir(p.runs)):
+        if name[:15] >= rid[:15] and name != rid:
+            later, _ = ledger.look_record(p.runs / name / "run.json")
+            if later and later.get("mode") == "write" and later.get("resumed_from"):
+                after[later["resumed_from"]] = later
+    found = None
+    while (later := after.pop(found["run_id"] if found else rid, None)):
+        found = later
+    return found
+
+
+def pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
+    """Review one run now, if somebody can. {run_id, review: the word for it, why: when it is still owed}."""
+    rid = rec["run_id"]
+    try:
+        review, kind = _review(p, cfg, rec, note)
+    except NotNow as e:
+        _still_owed(p, rid, str(e), e.waiting)
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": str(e)}
+    except Exception as e:  # noqa: BLE001 — one that cannot be made leaves the debt, and the others their turn
+        why = f"{type(e).__name__}: {e}"[:300]
+        _failed(p, rid, note, quota=False)
+        _still_owed(p, rid, why, [])
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": why}
+    if review.get("owed"):
+        _failed(p, rid, note, quota=bool(review.get("quota")))
+        why = str(review.get("error") or "").removeprefix("not reviewed yet: ")
+        _still_owed(p, rid, why, [{"who": a} for a in review.get("waiting_for") or []], review)
+        return {"run_id": rid, "review": review_word(rec["review"]), "why": why}
+    done = _settle(p, rid, review, kind)
+    out = {"run_id": rid, "review": review_word(review)}
+    if done and done.get("kind") in ("review_issues", "review_failed"):
+        out["fix"] = _fix(p, cfg, done, note)
+    return out
+
+
+# --- who can review what -------------------------------------------------------------------------------------------
+
+def _plan(p: Paths, cfg: dict, rec: dict) -> list[dict] | None:
+    """None: somebody without a hand in the change can review all of it. Else its parts, each with who reviews it
+    (`rung`). NotNow when neither can be."""
+    from .agents import find_bin
+    from .review import at_full_effort, named_reviewer, reviewers
+    seen = dict(rec)                                     # reading who wrote may add a mark to it
+    writers = implementation_writers(None, seen, cfg)
+    if rec.get("reviewer"):
+        try:
+            can, waiting = owed.able(p, cfg, [named_reviewer(cfg, rec["reviewer"], find_bin)])
+        except ValueError as e:
+            raise NotNow(str(e)) from None
+        if can:
+            return None
+        raise NotNow(waiting[0]["why"], waiting)
+    can, waiting = owed.able(p, cfg, reviewers(cfg, writers[0], find_bin, p, coauthors=writers[1:]))
+    if can:
+        return None
+    third = "; ".join(x["why"] for x in waiting) or "no third company's agent is installed here"
+    if len({w.vendor for w in writers}) < 2:
+        raise NotNow(third, waiting)
+    parts = rec.get("written")
+    if not isinstance(parts, list) or len(parts) < 2 or seen.get("writer_history_incomplete"):
+        raise NotNow(f"{third}; which company wrote which part is not known here, so they cannot review each other: it "
+                     "waits for a third one or for you", waiting)
+    out, short = [], []
+    for part in parts:
+        cands = reviewers(cfg, Writer(part["agent"], part["vendor"]), find_bin, p, cheapest=True)
+        ok, busy = owed.able(p, cfg, at_full_effort(p, cfg, cands))
+        if ok:
+            out.append({**part, "rung": ":".join(ok[0])})
+        short += [] if ok else busy or [{"who": "?", "why": f"nobody can review the part {part['agent']} wrote"}]
+    if short:
+        both = {x["who"]: x for x in [*waiting, *short]}
+        raise NotNow("; ".join(x["why"] for x in both.values()), [x for a, x in both.items() if a != "?"])
+    return out
+
+
+def _review(p: Paths, cfg: dict, rec: dict, note: dict) -> tuple[dict, str | None]:
+    """(the review, the run's kind when it found problems)."""
+    from .workspace import run_snapshot
+    later = _went_on(p, rec["run_id"])
+    if later:                                             # its review is of the whole change, this one's part included
+        said = later.get("review") or {}
+        if review_status(later) == "passed":
+            return {**{k: said[k] for k in ("verdict", "by", "summary", "independent") if k in said}, "issues": [],
+                    "run_id": said.get("run_id"), "in_run": later["run_id"]}, None
+        if later.get("state") == "running" or owed.is_owed(later) or review_status(later) in ("issues", "mutual"):
+            raise NotNow(f"run {later['run_id']} went on with this work, and the review of that one is of all of it")
+    parts = _plan(p, cfg, rec)
+    snap = run_snapshot(p, rec)
+    if not snap or not note.get("tree"):
+        raise NotNow("the change was not kept (no git snapshot of it), so it cannot be reviewed later: look at it yourself")
+    with _copy(note, snap) as at:
+        if parts is None:
+            at.show(note["tree"])
+            return _ask(p, cfg, rec, at, None)
+        for part in parts:
+            part["change"] = at.change(part["from"], part["to"])
+        at.show(note["tree"])
+        return _each_other(p, cfg, rec, at, [x for x in parts if x["change"][0]])
+
+
+def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None) -> tuple[dict, str | None]:
+    """One review through the ordinary path (review.review_run), on the copy."""
+    from .delegate import run
+    from .request import Request
+    from .review import Saved, review_run
+    shadow = {k: v for k, v in copy.deepcopy(rec).items() if k not in ("review", "review_skip", "max_usd")}
+    shadow["kind"] = None
+    fix_of = rec.get("resumed_from") if rec.get("review_round") and not rec.get("continued") else None
+    caps = {k: v for k, v in (_again(p, rec) or {}).items() if k.startswith(("max_", "chain_"))}
+    try:
+        task = (p.runs / rec["run_id"] / "brief.md").read_text(encoding="utf-8")
+    except OSError:
+        task = rec.get("user_task") or ""
+    req = Request(to=rec["to"], brief=task, cwd=at.cwd, review="on", risk=rec.get("risk"), resume_run=fix_of,
+                  review_round=int(rec.get("review_round") or 0), user_task=rec.get("user_task"),
+                  reviewer=part["rung"] if part else rec.get("reviewer"), **caps)
+    started, t0 = utc_now(), time.perf_counter()
+    review_run(req, p, cfg, shadow, at.cwd, p.runs / rec["run_id"], run_agent=run, saved=Saved(
+        at.snap, part and part["change"], part and PART_NOTE.format(writer=part["agent"], where=part["where"]) or ""))
+    review = shadow.get("review") or {"verdict": "not-run", "error": "no review was made"}
+    if review["verdict"] == "not-run" and not review.get("owed"):
+        raise RuntimeError("the cost cap of the run is reached" if shadow.get("max_usd") else
+                           review.get("error") or "no review was made")
+    review.update(started_at=started, ended_at=utc_now(), seconds=round(time.perf_counter() - t0, 3))
+    kind = shadow.get("kind") if shadow.get("kind") in ("review_issues", "review_failed") else None
+    return review, kind
+
+
+def _each_other(p: Paths, cfg: dict, rec: dict, at: _Copy, parts: list[dict]) -> tuple[dict, str | None]:
+    """Every part reviewed by a company that did not write it, put together into one review. Finished parts are kept in
+    the note while another is still owed, and not made twice."""
+    rid, note = rec["run_id"], owed.read(p, rec["run_id"])
+    done, kind = dict(note.get("parts_done") or {}), None
+    if len(parts) < 2:                                    # what is left of the change is one company's alone
+        raise NotNow("one company's part changed nothing in the end: it waits for a third company, or for you")
+    for i, part in enumerate(parts):
+        key = f"{part['from'] or 'start'}..{part['to']}"
+        if key in done:
+            continue
+        part["where"] = f"part {i + 1} of {len(parts)}"
+        review, _ = _ask(p, cfg, rec, at, part)
+        if review.get("owed") or review["verdict"] == "not-run":
+            return review, None
+        by = ledger.load_run(p, review["run_id"])
+        if any(review_overlap((Writer(part["agent"], part["vendor"]),), by, wrote_tests=False)):
+            raise RuntimeError(f"the part {part['agent']} wrote was not reviewed by another company")
+        done[key] = {**review, "wrote": part["agent"], "from": part["from"], "to": part["to"]}
+        owed.write(p, rid, {**note, "parts_done": done})
+    said = [done[f"{x['from'] or 'start'}..{x['to']}"] for x in parts]
+    words = {r["verdict"] for r in said}
+    verdict = "issues" if "issues" in words else "pass" if words == {"pass"} else next(iter(words - {"pass"}))
+    out = {"verdict": verdict, "reason": rec["review"].get("reason"), "by": " + ".join(dict.fromkeys(r["by"] for r in said)),
+           "mutual": True, "independent": False, "note": MUTUAL_NOTE, "run_id": said[-1]["run_id"],
+           "issues": [x for r in said for x in r.get("issues") or []],
+           "issues_full": [x for r in said for x in r.get("issues_full") or r.get("issues") or []],
+           "notes": [x for r in said for x in r.get("notes") or []],
+           "summary": " / ".join(r.get("summary") or "" for r in said)[:400],
+           "usd": round(sum(r.get("usd") or 0 for r in said), 4),
+           "parts": [{k: r.get(k) for k in ("wrote", "by", "verdict", "run_id", "from", "to")} for r in said]}
+    if any(r.get("status", "done") != "done" for r in said):
+        out["status"] = "partial"
+    if verdict == "issues":
+        from .fixrounds import fix_rounds
+        kind = "review_issues" if int(rec.get("review_round") or 0) < fix_rounds(cfg.get("review") or {}) else "review_failed"
+    return {k: v for k, v in out.items() if v not in (None, [])} | {"issues": out["issues"]}, kind
+
+
+# --- the copy ------------------------------------------------------------------------------------------------------
+
+class _Copy:
+    """A repository of its own that reads the objects of the run's one: nothing is written there, and neither its hooks
+    nor its settings come along."""
+
+    def __init__(self, folder: Path, note: dict, snap: dict):
+        repo, cwd = os.path.realpath(snap["repo"]), os.path.realpath(note["cwd"])
+        if os.path.isdir(cwd) and holds.held(cwd, "git"):
+            raise NotNow("this repository's git settings wait for a person to look at them (`ccx held`)")
+        dirs = holds.repo_dirs(repo) if os.path.isdir(repo) else None
+        source = Path(note.get("git") or (dirs[1] if dirs else ""))
+        if not (source / "objects").is_dir():
+            raise NotNow("the repository this work was done in is not there any more: look at the change yourself")
+        self.top = folder / (os.path.basename(repo) or "project")
+        self.top.mkdir()
+        sha = "sha256" if len(str(note["tree"])) == 64 else "sha1"
+        self.git("init", "-q", "--template=", f"--object-format={sha}")
+        info = self.top / ".git" / "objects" / "info"
+        info.mkdir(parents=True, exist_ok=True)
+        (info / "alternates").write_text((source / "objects").as_posix() + "\n", encoding="utf-8", newline="")
+        if (source / "shallow").is_file():
+            shutil.copy(source / "shallow", self.top / ".git" / "shallow")
+        for key in ("core.autocrlf", "core.eol", "core.symlinks", "core.filemode", "core.ignorecase"):
+            r = subprocess.run([git_exe(self.top), f"--git-dir={source}", "config", "--get", key], cwd=self.top, text=True,
+                               capture_output=True, stdin=subprocess.DEVNULL, env=self._env())
+            if r.returncode == 0 and r.stdout.strip():
+                self.git("config", key, r.stdout.strip())
+        if len(str(snap.get("head") or "")) in (40, 64):
+            self.git("update-ref", "HEAD", snap["head"])
+        inside = os.path.relpath(cwd, repo)
+        self.cwd = self.top if inside.startswith("..") or os.path.isabs(inside) else self.top / inside
+        marks = snap.get("untracked_marks") or {}
+        # a mark by write time says nothing about a copy
+        self.snap = {**snap, "repo": str(self.top), "untracked_marks": {
+            n: marks.get(n) if isinstance(marks.get(n), str) else None for n in snap.get("untracked") or []}}
+        from .changed import diff_base
+        self.git("read-tree", diff_base(self.top, self.snap))
+
+    @staticmethod
+    def _env(**more) -> dict:
+        return {**real_objects(without_launcher_vars(os.environ)), **more}
+
+    def git(self, *args: str, **env) -> str:
+        r = subprocess.run([git_exe(self.top), *args], cwd=self.top, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, env=self._env(**env))
+        if r.returncode != 0:
+            said = r.stderr.strip()[:200]
+            raise RuntimeError(f"the kept change cannot be read (git {args[0]}: {said or f'exit {r.returncode}'})")
+        return r.stdout
+
+    def show(self, tree: str) -> None:
+        """The files of `tree` in the folder; what a diff counts from (the index) stays the start of the change."""
+        for f in self.top.iterdir():
+            if f.name != ".git":
+                shutil.rmtree(f) if f.is_dir() and not f.is_symlink() else f.unlink()
+        index = str(self.top / ".git" / "shown.index")
+        self.git("read-tree", tree, GIT_INDEX_FILE=index)
+        self.git("checkout-index", "-a", "-f", "-q", GIT_INDEX_FILE=index)
+        self.cwd.mkdir(parents=True, exist_ok=True)
+
+    def change(self, start: str | None, end: str) -> tuple[list[str], str]:
+        """(files, diff) from one tree to another; `start` None: from where the run began."""
+        if start is None:
+            from .changed import changes
+            self.show(end)
+            failed: list[str] = []
+            got = changes(self.cwd, self.snap, failed)
+            if failed:
+                raise RuntimeError(f"the kept change cannot be read ({failed[0]})")
+            return got
+        names = [n for n in self.git("diff", "--name-only", "-z", "--no-renames", start, end).split("\0") if n]
+        return names, self.git("-c", "core.quotepath=off", "diff", start, end)
+
+
+@contextmanager
+def _copy(note: dict, snap: dict):
+    folder = Path(tempfile.mkdtemp(prefix="ccx-late-review-"))
+    try:
+        yield _Copy(folder, note, snap)
+    finally:
+        with suppress(OSError):
+            _remove_tree(folder)
+
+
+# --- what comes of it ----------------------------------------------------------------------------------------------
+
+def _again(p: Paths, rec: dict) -> dict | None:
+    again = owed.read(p, rec["run_id"]).get("again")
+    return again if isinstance(again, dict) else None
+
+
+def _failed(p: Paths, rid: str, note: dict, *, quota: bool) -> None:
+    now = owed.read(p, rid) or note
+    tries = now.get("tries", 0) + (not quota)
+    owed.write(p, rid, {**now, "tries": tries, "next_try": time.time() + AGAIN_S * (1 if quota else 2 ** min(tries, 5))})
+
+
+def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict | None = None) -> None:
+    """Say in the record what it waits for now, when that is not what it says already."""
+    with ledger.verdict_lock(p, rid):
+        rec = ledger.load_run(p, rid)
+        if not owed.is_owed(rec):
+            return
+        old = rec["review"]
+        new = {k: v for k, v in old.items() if k not in ("until", "waiting_for", "quota")}
+        new.update({k: v for k, v in owed.mark(old.get("reason"), why, waiting).items() if k != "since"})
+        if tried:                                         # what it cost is not lost
+            new["usd"] = round((old.get("usd") or 0) + (tried.get("usd") or 0), 4)
+        if new != old:
+            rec["review"] = new
+            ledger.write_record(p.runs / rid, rec)
+
+
+def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
+    """Write the review into the run's record; None when somebody else did meanwhile."""
+    with ledger.verdict_lock(p, rid):
+        rec = ledger.load_run(p, rid)
+        if not owed.is_owed(rec):
+            owed.drop(p, rid)
+            return None
+        old = rec["review"]
+        rec["review"] = {**review, "reason": old.get("reason"), "late": True, "since": old.get("since"), "at": time.time(),
+                         "usd": round((old.get("usd") or 0) + (review.get("usd") or 0), 4)}
+        if kind:
+            rec["kind"] = kind
+        ledger.write_record(p.runs / rid, rec)
+    ledger.append_event(p, {"type": "late_review", "run_id": rid, "review": review_shown(rec["review"]),
+                            "by": review.get("by"), "usd": review.get("usd"), "ts": time.time()})
+    if not kind:
+        owed.drop(p, rid)
+        try:
+            from . import archive, queuerules
+            queuerules.late_review(rec)
+            archive.after_run(p, rec)
+        except Exception:  # noqa: BLE001 — housekeeping: the review stands
+            pass
+    return rec
+
+
+def _why_no_fix(p: Paths, rec: dict, note: dict) -> str | None:
+    from .workspace import full_tree
+    from .queuerules import piece_of
+    v, piece = rec.get("verdict") or {}, piece_of(rec)
+    if piece.get("merged") or piece.get("verdict") is not None:
+        v = {"ok": piece.get("verdict") is not False}
+    if v and not v.get("soft") or rec.get("dismissed"):
+        return "the work was already " + ("accepted" if v.get("ok") else "rejected or put aside") + " before this review"
+    if rec.get("kind") != "review_issues":
+        return "it had its fix round already"
+    if not rec.get("session_id") or not isinstance(note.get("again"), dict):
+        return "the session it was written in was not kept"
+    if rec.get("stop_requested"):
+        return "it was stopped (`ccx stop`)"
+    if not os.path.isdir(note["cwd"]):
+        return "its folder is not there any more"
+    if full_tree(Path(note["cwd"])) != note["tree"]:
+        return "the files were changed since, so what the review says may not fit them any more"
+    later = _went_on(p, rec["run_id"])
+    return f"run {later['run_id']} went on with this work since" if later else None
+
+
+def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
+    """Hand the problems back to the agent that wrote the change, once, as after any review. What came of it."""
+    from . import delegate, folderhold
+    from .request import Request
+    rid, release = rec["run_id"], None
+    try:
+        try:
+            release = folderhold.hold(p, Path(note["cwd"]), "a fix after a late review")
+            why = _why_no_fix(p, rec, note)
+        except (folderhold.InUse, OSError, ValueError) as e:
+            why = str(e)
+        if not why:
+            req = Request(to=rec["to"], brief="", cwd=Path(note["cwd"]), mode="write", reviewer=rec.get("reviewer"),
+                          risk=rec.get("risk"), task=rec.get("task"), label=rec.get("label") or "",
+                          check_origin=rec.get("check_origin") or "flag", namecheck=rec.get("namecheck_mode"),
+                          **{k: v for k, v in note["again"].items() if k in owed.AGAIN})
+            owed.drop(p, rid)
+            try:
+                fix = delegate.link_fix(p, rec, delegate.run(delegate.fix_request(req, rec), p))
+                return f"fixed in run {fix['run_id']}" if fix.get("ok") else f"run {fix['run_id']} did not fix it"
+            except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
+                why = f"{type(e).__name__}: {e}"[:300]
+    finally:
+        if release:
+            release()
+    with ledger.verdict_lock(p, rid):
+        rec = ledger.load_run(p, rid)
+        rec["fix_round_not_started"] = why
+        ledger.write_record(p.runs / rid, rec)
+    owed.drop(p, rid)
+    return f"not started: {why}"

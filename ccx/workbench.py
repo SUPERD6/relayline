@@ -142,7 +142,7 @@ def _state(rec, item, facts, now, beat, conflict, undone):
         return "unverified", ["reject"] if item.get("worktree") else ["accept", "reject"]
     if item and (item.get("status") != "done" or item.get("worktree") and not item.get("merged")):
         return "blocked", ["reject"]  # do not release a dependency whose files are still on a branch
-    if facts["check"] != "passed":
+    if facts["check"] != "passed" or facts["review"] == "owed":
         return "unverified", ["accept", "reject"]
     return "review", ["accept", "reject"]
 

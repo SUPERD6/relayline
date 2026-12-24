@@ -49,6 +49,7 @@
     passed:["通过","Passed"], pending:["待判断","Pending"], provisional:["暂时推断","Provisional"],
     unconfirmed:["回执待核对","Receipt unconfirmed"],
     "not-independent":["不是别家审的，不算审过","Not independent, counts as not reviewed"],
+    owed:["还没审","Not reviewed yet"], mutual:["互审：放进主线前要你点头","Reviewed by each other: your word before it goes in"],
     skipped:["已跳过","Skipped"], "not-run":["未执行","Not run"], weak:["证据不足","Weak evidence"],
     self_checked:["自编检查","Self-authored check"], issues:["有问题","Issues"],
     accepted:["已验收","Accepted"], rejected:["已退回","Returned"], read:["只读","Read"], write:["可写","Write"]

@@ -206,6 +206,30 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     return [(root, label[2:]) for root in roots if root is not None and wq._file(root).is_file()]
 
 
+def piece_of(record: dict) -> dict:
+    """The queue item whose run this is, {} when there is none."""
+    for root, item_id in _verdict_queues(record):
+        it = wq.load(root)["items"].get(item_id, {})
+        if it.get("run") == record.get("run_id"):
+            return it
+    return {}
+
+
+def late_review(record: dict) -> None:
+    """A piece that waited only for its review (ccx/latereview.py) is done once an independent one passed. One that two
+    companies reviewed for each other goes on waiting for the person."""
+    from .assessment import check_status, review_status
+    if (review_status(record) != "passed" or check_status(record) in ("failed", "broken")
+            or (record.get("result") or {}).get("status") != "done"):
+        return
+    for root, item_id in _verdict_queues(record):
+        with wq._lock(root):
+            it = wq.load(root)["items"].get(item_id, {})
+            if it.get("run") == record["run_id"] and it.get("status") == "unverified":
+                wq._append(root, {"ev": "update", "id": item_id, "status": "done"})
+        wq.settle(root)
+
+
 def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
     """(is this run a resume of `first`, directly or through other resumes (a fix round is one too)?, why that cannot
     be told). Not one that only goes on in the same session with a new piece (`continued`)."""

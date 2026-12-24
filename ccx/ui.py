@@ -460,7 +460,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         skip.append(STEP["check"])
     rv = rec.get("review") or {}
     seen = review_shown(rv)                         # never `verdict` alone: a pass that does not count says so (#1796)
-    if seen in ("none", "not-run", "skipped", "not-independent"):
+    if seen in ("none", "not-run", "skipped", "not-independent", "owed", "mutual"):
         skip.append(STEP["review"])
     if running:
         status, step = "run", STEP["working"]
@@ -990,7 +990,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             "headline": leadview.record_headline(rec),
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
-            "review": review_shown(rv) if rv.get("verdict") not in (None, "not-run") else None,
+            "review": None if (seen := review_shown(rv)) in ("none", "not-run") else seen,
             "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
             "verdict": v.get("ok") if v else None, "outcome": _outcome(rec, verdict),
             "notes": brief_notes(rd, p.runs / rec["run_id"])}
@@ -3465,7 +3465,8 @@ class UI:
         return self.idle_for(now) > limit
 
     def _watch(self):
-        observed = 0.0
+        from .latereview import kick
+        observed, looked = 0.0, time.time()
         while not self._done.wait(1.0):
             with self.lock:
                 self._drop_expired(time.time())
@@ -3475,6 +3476,9 @@ class UI:
                 except (OSError, ValueError):          # run.json may be replaced while a process finishes
                     pass
                 observed = time.time()
+            if time.time() - looked >= 30:             # a review that is owed (`ccx owed`), made in the background
+                kick(self.p)
+                looked = time.time()
             if self.should_stop():
                 self.why_stopped = "page closed" if self.last_beat else "page never opened"
                 self.httpd.shutdown()

@@ -198,6 +198,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 |---|---|---|
 | `review.mode` (`read`) | `tests`: independent task-derived tests; legacy `auto`, `on`, `off` still valid | `read`: Shipped; `tests`: Measured, not recommended (Fail: 0/15 confirmed catches; [test review](test-review.md)) |
 | `review.tests_model`, `review.tests_effort` (empty) | model and effort of the test reviewer; only with `mode = "tests"` | Measured, not recommended (as `tests`) |
+| `review.late` (`false`) | work due a review that nobody from another company can give now is "not reviewed yet" and reviewed later (`ccx owed`, [late review](late-review.md)) | Experimental (stand-in agents only) |
 | `review.contract_diag` (`false`) | offline contract diagnostic; never changes verdicts ([diag](review-contract-diag.md)) | Experimental |
 | `review.skip_when_clean` (`false`), `review.skip_max_files` (3), `review.skip_max_lines` (49) | skip an automatic review when the run is clean | Experimental (effect Unknown, [#427](features.md#experimental-skip-the-review-when-the-run-is-clean-review-skip_when_clean-off-until-measured)) |
 | `escalate.on_self_checked` (`review`) | when `--check` passed only on tests the sub-agent wrote: `review`, `rung` or `off` | Shipped. `review` is the default because in pg1 the check passed in all 18 hidden-test failures; a later pg3b replay shows review did not catch them ([Measured](measured.md)), so it is not proof the default works |

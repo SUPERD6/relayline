@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import autonomy, landing, ledger
+from . import autonomy, landing, ledger, owed
 from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import shown
@@ -120,6 +120,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         note = rec["review"].get("note") or (
             "the review was done by the same vendor as the sub-agent, not an independent one")
         no.append(f"{note}: merge it yourself, or have another vendor review it")
+    elif owed.is_owed(rec):
+        no.append("it is not reviewed yet: ccx reviews it once another company's agent can (`ccx owed`)")
     elif rv != "pass":
         no.append(f"the independent review did not pass ({rv or 'none ran'}): use --review on")
     if (rec.get("result") or {}).get("status") == "partial":

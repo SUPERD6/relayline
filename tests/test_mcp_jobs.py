@@ -495,6 +495,29 @@ class TestJobs(AdapterEnv):
         self._record_of(state="finished", ok=True, kind="ok", review_round=1, resumed_from=rid, review_of=rid, session_id="s1")
         self.assertEqual(self._told(jobs), [(rid, "done")])
 
+    def test_a_job_not_reviewed_yet_is_told_again_when_its_review_comes(self):
+        jobs = self._jobs()
+        done = {"state": "finished", "ok": True, "kind": "ok", "session_id": "s1", "result": {"status": "done"}}
+        owed = {"verdict": "not-run", "owed": True, "since": 5, "waiting_for": ["codex"], "until": 9, "error": "not reviewed yet: x"}
+        rid = self._record_of(**done, review=owed)
+        self.assertEqual(self._told(jobs), [(rid, "not reviewed yet")])
+        began = time.monotonic()
+        said = jobs.show({"id": rid, "wait": 30}, threading.Event())                # nothing to wait for now
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual({k: said[k] for k in ("state", "review", "since", "waiting_for", "until")},
+                         {"state": "not reviewed yet", "review": "not reviewed yet", "since": 5, "waiting_for": ["codex"],
+                          "until": 9})
+        for review, kind, state in (({"verdict": "issues", "issues": ["x"], "by": "codex", "late": True}, "review_issues",
+                                     "review found problems"),
+                                    ({"verdict": "pass", "mutual": True, "independent": False, "by": "codex"}, "ok", "done")):
+            rid, upto = self._record_of(**done, review=owed), jobs._news()["upto"]
+            self.assertEqual(self._told(jobs, upto), [(rid, "not reviewed yet")])
+            upto, rec = jobs._news()["upto"], ledger.load_run(jobs.p, rid)
+            ledger.write_record(jobs.p.runs / rid, {**rec, "kind": kind, "review": review})
+            os.utime(jobs.p.runs / rid / "run.json", (time.time() - 40,) * 2)
+            self.assertEqual(self._told(jobs, upto), [(rid, state)])
+        self.assertEqual(jobs.show({"id": rid}, threading.Event())["review"], "reviewed by each other")
+
     def test_a_job_of_a_project_inside_this_one_is_told_to_both(self):
         inner = self.repo / "sub"
         inner.mkdir()

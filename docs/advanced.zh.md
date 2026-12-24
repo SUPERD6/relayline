@@ -196,6 +196,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `review.mode`（`read`） | `tests`：独立写任务衍生的测试；旧的 `auto`、`on`、`off` 仍有效 | `read`：普通功能；`tests`：已测不推荐（Fail：确认抓到 0/15；[测试审查](test-review.zh.md)） |
 | `review.tests_model`、`review.tests_effort`（空） | 测试审查员的模型和强度；只在 `mode = "tests"` 时有用 | 已测不推荐（同 `tests`） |
+| `review.late`（`false`） | 该审、但别家现在都审不了的活标「还没审」，之后自动补审（`ccx owed`，[补审](late-review.zh.md)） | 实验性（只用假 AI 测过） |
 | `review.contract_diag`（`false`） | 离线契约诊断；不改任何判定（[诊断](review-contract-diag.zh.md)） | 实验性 |
 | `review.skip_when_clean`（`false`）、`review.skip_max_files`（3）、`review.skip_max_lines`（49） | 运行干净时跳过自动审查 | 实验性（效果 Unknown，#427，见[功能详解](features.zh.md)） |
 | `escalate.on_self_checked`（`review`） | `--check` 只在子智能体自己写的测试上通过时：`review`、`rung` 或 `off` | 普通功能。默认 `review` 的理由是 pg1 里 check 在全部 18 个隐藏测试失败里都通过；之后 pg3b 回放显示 review 没抓住这些（见[实测](measured.zh.md)），所以不能证明默认值有效 |

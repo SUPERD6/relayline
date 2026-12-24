@@ -1,0 +1,190 @@
+"""Reviews ccx still owes: work that was due an independent review when nobody could give one (`[review] late`, off as
+shipped). This file marks the work and keeps what a later review needs; ccx/latereview.py makes the review.
+
+The mark that counts is in the run's own record: review = {"verdict": "not-run", "owed": true, ...}. One small file per
+run under <state>/owed-reviews/ says the same and holds the rest (where the files are, who wrote which part), so asking
+"is there anything to do?" costs one look into a folder. A file without the mark is a leftover and is dropped; a mark
+whose file is gone is found again by `restore`.
+
+What is kept is a git tree of the files as the run left them, not the folder: somebody may go on working there."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+from . import ledger
+from .config import Paths
+from .jsonfile import atomic_json
+from .writers import own_attempts
+
+FOLDER = "owed-reviews"
+# what a fix round after a late review needs of the request the run was given and its record does not say
+AGAIN = ("caller", "review_round", "fallback", "stays", "escalate", "allow_subagents", "subagents", "budget_usd", "mcp",
+         "step", "finish_note", "merge_of", "max_usd", "chain_usd", "max_tokens", "chain_tokens", "chain_cache_reads",
+         "chain_unknown", "chain_unread")
+
+
+def on(cfg: dict) -> bool:
+    return (cfg.get("review") or {}).get("late") is True
+
+
+def is_owed(record: object) -> bool:
+    from .assessment import review_status
+    return review_status(record) == "owed"
+
+
+def given_up(record: dict) -> bool:
+    """The work was rejected or put aside: nobody needs its review any more."""
+    v = record.get("verdict") or {}
+    return bool(v.get("ok") is False and not v.get("soft") or record.get("dismissed"))
+
+
+def _waits(p: Paths, record: dict) -> bool:
+    return is_owed(record) and not given_up(record) and not (p.runs / record["run_id"] / "undone.json").exists()
+
+
+def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[dict]]:
+    """(those of `cands` that can work now as far as is known here, the others as [{who, why, until}]). Asks no company
+    for a reading; `until` (seconds) only when it is known."""
+    from . import available
+    can, out = [], {}
+    for agent, model, effort in cands:
+        try:
+            row = available.row_for(p, cfg, agent, model)
+        except Exception:  # noqa: BLE001 — a file it cannot read: ask, the tool's own answer tells
+            row = {}
+        if row.get("usable") != "no":
+            can.append((agent, model, effort))
+            continue
+        ends = [q["resets_at"] for q in row.get("quota") or [] if (q.get("used") or 0) >= 1 and q.get("resets_at")]
+        out.setdefault(agent, {"who": agent, "why": f"{agent}: {row.get('why')}", **({"until": max(ends)} if ends else {})})
+    return can, [x for a, x in out.items() if a not in {c[0] for c in can}]
+
+
+def mark(why: str | None, said: str, waiting: list[dict], **more) -> dict:
+    """The review of a run that has none yet. `said`: why nobody could, in words. `waiting`: from `able`."""
+    ends = [x["until"] for x in waiting if x.get("until")]
+    return {"verdict": "not-run", "owed": True, "reason": why, "error": f"not reviewed yet: {said}"[:400],
+            "since": int(time.time()), "waiting_for": [x["who"] for x in waiting],
+            **({"until": int(min(ends))} if ends else {}), **more}
+
+
+def file_of(p: Paths, run_id: str) -> Path:
+    return p.state / FOLDER / f"{run_id}.json"
+
+
+def ids(p: Paths) -> list[str]:
+    """Runs with a file here, oldest first. Reads no file."""
+    try:
+        return sorted(n[:-5] for n in os.listdir(p.state / FOLDER) if n.endswith(".json"))
+    except OSError:
+        return []
+
+
+def read(p: Paths, run_id: str) -> dict:
+    try:
+        d = json.loads(file_of(p, run_id).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write(p: Paths, run_id: str, note: dict) -> None:
+    atomic_json(file_of(p, run_id), note)
+
+
+def drop(p: Paths, run_id: str) -> None:
+    file_of(p, run_id).unlink(missing_ok=True)
+
+
+def parts(record: dict, prev: dict | None, unbroken: bool, end: str) -> list[dict] | None:
+    """Who wrote which stretch of the change, in order: [{agent, vendor, from, to}], `from` None = where the change
+    begins, from / to = git trees. None when a border between two companies is not known, which is never guessed.
+    `prev`: the run this one goes on from (its `written`); `unbroken`: nobody touched the files between the two."""
+    out: list[dict] = []
+    if prev is not None and (record.get("prior_writers") or record.get("writer_history_incomplete")):
+        before = prev.get("written")
+        if not unbroken or not isinstance(before, list) or not before:
+            return None
+        out = [dict(x) for x in before]
+    if record.get("writer_history_incomplete"):
+        return None
+    for a in own_attempts(record):
+        if out and out[-1]["vendor"] == a["vendor"]:
+            out[-1]["to"] = None
+            continue
+        border = a.get("handover_tree")
+        if out:
+            if not border or out[-1]["to"] not in (None, border):
+                return None
+            out[-1]["to"] = border
+        out.append({"agent": a["agent"], "vendor": a["vendor"], "from": border if out else None, "to": None})
+    if not out:
+        return None
+    if out[-1]["to"] is None:
+        out[-1]["to"] = end
+    return out if out[-1]["to"] == end else None
+
+
+def keep(p: Paths, record: dict, cwd: Path, snap: dict | None, prev: dict | None = None, req=None) -> None:
+    """Called when a run ends, before its record is written: keep the files as they are now for a review that comes
+    later. Never raises: without the files the run still says that it was not reviewed."""
+    from .holds import repo_dirs
+    from .workspace import full_tree
+    rid = record["run_id"]
+    try:
+        end = full_tree(cwd, timeout=60)
+        if end:
+            record["written_end"] = end
+            record["written"] = parts(record, prev, bool((snap or {}).get("chain_from")), end)
+        if not is_owed(record):
+            return
+        dirs = repo_dirs(cwd)
+        write(p, rid, {"run_id": rid, "cwd": str(cwd), "tree": end, "git": str(dirs[1]) if dirs else None,
+                       "tries": 0, "next_try": 0, "again": {k: getattr(req, k) for k in AGAIN} if req else None})
+    except Exception as e:  # noqa: BLE001 — the mark in the record stands without it
+        record.setdefault("review", {})["not_kept"] = f"{type(e).__name__}: {e}"[:200]
+
+
+def owing(p: Paths) -> list[tuple[dict, dict]]:
+    """(record, note) of every run whose review is still owed. Drops the files of those that are not, and of work that
+    was rejected, put aside or taken back (`ccx undo`)."""
+    out = []
+    for rid in ids(p):
+        rec, why = ledger.look_record(p.runs / rid / "run.json")
+        if rec is None:
+            if why == ledger.MISSING:
+                drop(p, rid)
+            continue                                    # it cannot be read now: the debt stays
+        if rec.get("state") == "running":
+            continue                                    # it is just being closed
+        if _waits(p, rec):
+            out.append((rec, read(p, rid)))
+        else:
+            drop(p, rid)
+    return out
+
+
+def restore(p: Paths, days: float = 60) -> int:
+    """Write the missing files of recent runs that say they are owed a review; how many."""
+    since, have, n = time.strftime("%Y%m%d", time.localtime(time.time() - days * 86400)), set(ids(p)), 0
+    try:
+        names = os.listdir(p.runs)
+    except OSError:
+        return 0
+    for name in names:
+        if name in have or not name[:8].isdigit() or name[:8] < since:
+            continue
+        rec, _ = ledger.look_record(p.runs / name / "run.json")
+        if rec and rec.get("run_id") == name and rec.get("state") != "running" and _waits(p, rec):
+            write(p, name, {"run_id": name, "cwd": rec.get("cwd"), "tree": rec.get("written_end"), "git": None,
+                            "tries": 0, "next_try": 0, "again": None})
+            n += 1
+    return n
+
+
+def folders(p: Paths) -> set[str]:
+    """Where the work of those runs is: a worktree there is not to be cleaned away."""
+    return {str(rec.get("cwd")) for rec, _ in owing(p)} if ids(p) else set()

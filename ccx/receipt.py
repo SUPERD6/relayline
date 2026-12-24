@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap
+from . import childenv, gitconfig, learn, ledger, livecap, owed
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -325,6 +325,15 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                                                or rv.get("error") == "no reviewer from another vendor installed"):
             note = "no independent review was completed. Check this change yourself."
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
+        if owed.is_owed(record):
+            out["review"].update({k: rv[k] for k in ("owed", "since", "waiting_for", "until") if rv.get(k)})
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + (
+                "not reviewed yet, so not finished: ccx reviews it by itself once another company's agent can "
+                "(`ccx owed`). Say so; do not review it yourself in its place")
+        elif rv.get("mutual"):
+            out["review"].update({k: rv[k] for k in ("mutual", "parts") if rv.get(k)})
+        if rv.get("late"):
+            out["review"]["late"] = True
         if rv.get("review_mode") == "tests":
             out["review_mode"] = "tests"
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
@@ -345,6 +354,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
         first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
         out["needs_lead"] = f"review_failed: {first}"[:300]
+    elif record.get("kind") == "review_issues" and (record.get("review") or {}).get("late") and record.get("fix_round_not_started"):
+        out["needs_lead"] = (f"a later review found problems (review.issues) and nobody was sent to fix them: "
+                             f"{record['fix_round_not_started']}. The person decides")[:300]
     if record.get("check_not_run"):                # a check from a plan or an agent that ccx did not run
         out["check_not_run"] = record["check_not_run"]
     if "check_baseline" in record:

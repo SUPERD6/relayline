@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, gitconfig, handdown, holds, ledger, nested, runners
+from . import config, gitconfig, handdown, holds, ledger, nested, owed, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -33,7 +33,8 @@ STARTING = 120              # seconds a start may take before it leaves a trace 
 NOTHING_RAN = ("refused", "not_delegated", "never_began")
 DAMAGED = (*nested.UNREADABLE, KeyError, TypeError, AttributeError)             # also a record without what a record has
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
-          "stopped", "interrupted", "not started")         # of a job; docs/mcp-jobs.md says what each means. Add, never rename
+          "stopped", "interrupted", "not started", "not reviewed yet")
+# of a job; docs/mcp-jobs.md says what each means. Add at the end, never rename
 ENDED = STATES[2:10]                                        # these do not change any more
 OURS = ("user", "ccx", "ccx-review", "unknown")           # what records call the person and ccx itself
 AGAIN = "tell the person; when they have done it, send the same call again"
@@ -1188,6 +1189,8 @@ class Jobs:
             return "stopped"
         if rec.get("git_held") and rec.get("kind") == "env":       # #1656: whatever its AI said, it was not checked
             return "failed"
+        if owed.is_owed(rec) and (rec.get("result") or {}).get("status") == "done":
+            return "not reviewed yet"                      # changes by itself once somebody could review it
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
@@ -1232,6 +1235,8 @@ class Jobs:
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
+            **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} if owed.is_owed(rec) else {}),
+            "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
