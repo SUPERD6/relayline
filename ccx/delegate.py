@@ -1192,7 +1192,7 @@ def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, wo
         try:
             f = p.runs / str(rec["run_id"]) / "follow-up.md"
             said = f.read_text(encoding="utf-8").strip()
-            if said != words and (fixes or not rec.get("review_round")):
+            if said != words and (fixes or not rec.get("review_round")) and not rec.get("went_on"):     # there ccx itself said it
                 asked.append((said, f, rec.get("review_round")))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
@@ -1798,6 +1798,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     }
     if prev:
         takeover.take_along(record, prev, req.review_round)
+        if record.get("went_on"):                           # its words are ccx's: they say nothing of the task
+            req.whole_task = (first := task_text(p, prev) or "") and first + since_then(p, prev, report=False, fixes=False)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.

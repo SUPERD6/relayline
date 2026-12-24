@@ -921,11 +921,48 @@ class GoesOn(Env):
             rec = self.rec(got["run_id"])
             self.assertTrue(owed.is_owed(rec), rec["review"])
             self.assertEqual((self.waits(), self.windows.none(), rec.get("go_on")), ({}, True, None))
-            for review, again in (rec["review"], []), (None, [1]):
-                self.went_down(rec["run_id"], review=review)
-                with self.subTest(review), self.boots():
+            as_it_ended = {k: rec.get(k) for k in ("state", "kind", "ok", "result")}
+            for what, again in (as_it_ended, []), ({"review": None}, [1]):          # the second: cut off before its review
+                self.went_down(rec["run_id"], **what)
+                with self.subTest(what), self.boots():
                     go_on.main(str(self.hub))
                     self.assertEqual((self.waits(), self.windows.none(), [1 for _ in self.resumed]), ({}, True, again))
+
+    def test_a_review_that_comes_later_waits_for_the_run_that_goes_on_with_the_work(self):
+        self.ccx("config", "set", "review.late", "true")
+        with mock.patch.dict(os.environ, FAKE_WRITE="b.py=b = 1", CCX_NO_LATE_REVIEW="1"):
+            with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="done", FAKE_STATUS_CODEX="quota"):
+                first = self.ccx("run", "--from", "user", "--to", "claude", "--mode", "write", "--review", "on", "--no-worktree",
+                                 "add b.py")[1]["run_id"]
+            with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
+                then = self.ccx("resume", first, "and c.py")[1]["run_id"]
+            self.assertEqual(set(self.waits()), {then})
+            self.assertIn(f"run {then} took this work on", self.ccx("owed", "--run", first)[1]["reviewed"][0]["why"])
+            self.assertTrue(owed.is_owed(self.rec(first)))
+            self.rings()
+            self.assertEqual(self.last()["resumed_from"], then)
+            self.assertIn(f"run {self.last()['run_id']} went on with this work", self.ccx("owed", "--run", first)[1]["reviewed"][0]["why"])
+
+    def test_its_review_goes_by_the_task_and_not_by_the_words_that_started_it_again(self):
+        def reviewed():
+            return {r["run_id"] for r in map(self.rec, os.listdir(self.p.runs)) if str(r.get("label")).startswith("review:")}
+        for starts_over, unread in (False, False), (True, False), (False, True):
+            with self.subTest(starts_over=starts_over, unread=unread):
+                rid, _ = self.stopped("--review", "on")
+                with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
+                    more = self.ccx("resume", rid, "and name it exactly c.py")[1]["run_id"]
+                self.assertEqual(set(self.waits()), {more})
+                if starts_over:
+                    ledger.write_record(self.p.runs / more, {**self.rec(more), "session_id": None})
+                if unread:
+                    (self.p.runs / rid / "brief.md").unlink()
+                before = reviewed()
+                with mock.patch.dict(os.environ, FAKE_WRITE=f"b.py=b = {len(before)}"):
+                    self.rings()
+                (its,) = reviewed() - before
+                said = (self.p.runs / its / "brief.md").read_text(encoding="utf-8").split("## The task it was given")[1]
+                self.assertEqual("add b.py" in said and "and name it exactly c.py" in said, not unread, said[:900])
+                self.assertEqual(("Go on with this task" in said, "the task cannot be read" in said), (unread, unread))
 
     def test_what_waits_for_an_answer_or_a_yes_is_not_touched(self):
         """A piece of a queue has the queue's own states; ccx's own runs and those billed per token do not come back either."""

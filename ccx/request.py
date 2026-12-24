@@ -87,6 +87,7 @@ class Request:
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # task_so_far as checked for a granted resume without a session
+    whole_task: str | None = None       # what a review goes by when `brief` was written by ccx (go_on.py), "" = not to be read
     reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
     fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
