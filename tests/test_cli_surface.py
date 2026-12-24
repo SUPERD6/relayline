@@ -1,18 +1,27 @@
-"""No command or option is ever removed: tests/data/cli_surface.json froze every command path, option and
-positional of `ccx` before the help was regrouped (B2). Each must still be there and still parse; `ccx advanced`
+"""No command or option goes quietly: tests/data/cli_surface.json froze every command path, option and positional of
+`ccx` before the help was regrouped (B2), and scripts/freeze_cli.py adds what a release brings. Each must still be there
+and still parse, unless tests/data/cli_deprecated.toml and CHANGELOG.md say that a release called it not recommended and
+that the maintainer agreed to it going afterwards; `ccx advanced`
 lists every group and `ccx dev <command>` runs a developer command as `ccx <command>` does."""
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
+import tomllib
+from datetime import date
 from pathlib import Path
 
 import pytest
 
+import ccx
 from ccx import cli
 
 FROZEN = json.loads((Path(__file__).parent / "data" / "cli_surface.json").read_text(encoding="utf-8"))
+_LISTED = tomllib.loads((Path(__file__).parent / "data" / "cli_deprecated.toml").read_text(encoding="utf-8"))
+GOING, EARLIER = _LISTED.get("going", []), _LISTED.get("earlier", [])
+CHANGELOG = (Path(__file__).parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
 NL = "\n"
 
 
@@ -60,19 +69,186 @@ def _surface() -> dict[str, dict]:
     return out
 
 
-def test_every_frozen_command_option_and_positional_is_still_there():
-    now = _surface()
-    missing = {k for k in FROZEN if k not in now}
-    assert not missing, f"commands gone: {sorted(missing)}"
-    for k, v in FROZEN.items():
-        gone = set(v["options"]) - now[k]["options"]
-        assert not gone, f"`ccx {k}` lost {sorted(gone)}"
+def _releases(changelog: str) -> dict[str, tuple[str, str]]:
+    """Version -> the day it was released and what CHANGELOG.md says of it, in one line."""
+    parts = re.split(r"^## (\d+\.\d+\.\d+) — (\d{4}-\d{2}-\d{2})", re.sub(r"^## Unreleased", "", changelog, flags=re.M),
+                     flags=re.M)
+    return {parts[i]: (parts[i + 1], " ".join(parts[i + 2].split())) for i in range(1, len(parts), 3)}
+
+
+def _said_so(e: dict, releases: dict) -> bool:
+    """Does CHANGELOG.md say, under that release, that this command or option is not recommended? The help of a past
+    release cannot be read here, so the entry alone would prove nothing."""
+    return f"`ccx {e.get('what')}` is not recommended" in releases.get(e.get("marked_in"), ("", ""))[1]
+
+
+def _may_go(what: str, going: list[dict], releases: dict, now=()) -> bool:
+    """Has this command, or option of a command ("run --x"), gone through the steps before the last one? A command on
+    the list takes along what it holds, but only when it goes itself (it is not in `now`)."""
+    return any((what == e.get("what") or what.startswith(f"{e.get('what')} ") and e.get("what") not in now)
+               and _said_so(e, releases) and e.get("approved", "") >= releases[e["marked_in"]][0] for e in going)
+
+
+def _is_day(text: str) -> bool:
+    try:
+        return date.fromisoformat(text).isoformat() == text
+    except ValueError:
+        return False
+
+
+def _wrong(going: list[dict], now: dict[str, dict], helps: dict[str, str], releases: dict) -> list[str]:
+    """What is wrong with the list of what is going. `helps`: what the help says of each command and option there is."""
+    out = []
+    names = [e.get("what") for e in going]
+    known = {f"{k} {o}".strip() for t in (FROZEN, now) for k in t for o in ("", *t[k]["options"])} | set(EARLIER)
+    for e in going:
+        w = e.get("what")
+        if set(e) != {"what", "instead", "marked_in", "approved"} or not all(isinstance(x, str) for x in e.values()):
+            out.append(f"{w}: an entry has what, instead, marked_in and approved, each a text")
+            continue
+        if names.count(w) > 1 or not w or w not in known:
+            out.append(f"{w}: listed twice, or no command or option of ccx")
+        if not e["instead"].strip():
+            out.append(f"{w}: say what to use instead")
+        if e["marked_in"] != "Unreleased" and not _said_so(e, releases):
+            out.append(f"{w}: CHANGELOG.md does not say under {e['marked_in']} that `ccx {w}` is not recommended")
+        if e["approved"] and not _is_day(e["approved"]):
+            out.append(f"{w}: approved is a day (2030-01-31), or empty")
+        said = " ".join(helps.get(w, "").split())
+        if w in helps and not ("not recommended" in said and e["instead"] in said):
+            out.append(f"{w}: its help must say \"not recommended\" and {e['instead']}")
+    return out
+
+
+def _helps() -> dict[str, str]:
+    """What `-h` prints for a command, and the help line of an option. (The one line a command gives its group is not
+    enough: the maintenance commands are listed by name only.)"""
+    out: dict[str, str] = {}
+
+    def walk(p: argparse.ArgumentParser, path: str) -> None:
+        out[path] = p.format_help()
+        for a in p._actions:
+            out.update({f"{path} {o}".strip(): a.help or "" for o in a.option_strings})
+            if isinstance(a, argparse._SubParsersAction):
+                for n, sp in a.choices.items():
+                    walk(sp, f"{path} {n}".strip())
+    walk(cli.build_parser(), "")
+    return out
+
+
+HOW = '(the steps to remove one: CONTRIBUTING.md, "Keep the core")'
+
+
+def _check_surface(now: dict[str, dict], going: list[dict], releases: dict) -> None:
+    missing = {k for k in FROZEN if k not in now and not _may_go(k, going, releases, now)}
+    assert not missing, f"commands gone: {sorted(missing)} {HOW}"
+    for k in FROZEN.keys() & now.keys():
+        v = FROZEN[k]
+        gone = {o for o in set(v["options"]) - now[k]["options"] if not _may_go(f"{k} {o}".strip(), going, releases, now)}
+        assert not gone, f"`ccx {k}` lost {sorted(gone)} {HOW}"
         for o, shape in v.get("actions", {}).items():          # moving an option to a help group changes none of it
-            assert _same_or_a_new_tool(now[k]["actions"][o], shape), (k, o)
+            assert o not in now[k]["actions"] or _same_or_a_new_tool(now[k]["actions"][o], shape), (k, o)
         assert v["positionals"] == now[k]["positionals"][:len(v["positionals"])], k
 
 
-@pytest.mark.parametrize("path", sorted(k for k in FROZEN if k))
+def test_every_frozen_command_option_and_positional_is_still_there():
+    _check_surface(_surface(), GOING, _releases(CHANGELOG))
+
+
+def test_the_list_of_what_is_going_is_in_order():
+    assert not _wrong(GOING, _surface(), _helps(), _releases(CHANGELOG))
+
+
+LOG = """## Unreleased
+
+- `ccx trial` is not recommended: use `ccx way`.
+
+## 0.9.0 — 2030-01-10 (x)
+
+- `ccx ab` is not
+  recommended: use `ccx trial`. It works as before.
+- `ccx run --no-ab` is not recommended: leave it out.
+- `ccx sum` lists more. Another thing is not recommended.
+
+## 0.8.2 — 2029-12-01
+"""
+
+
+def _entry(what: str = "ab", **kw) -> dict:
+    return {"what": what, "instead": "`ccx trial`", "marked_in": "0.9.0", "approved": "2030-01-10"} | kw
+
+
+def test_a_command_goes_only_after_a_release_that_said_so_and_a_yes_after_it():
+    out = _releases(LOG)
+    assert {k: v[0] for k, v in out.items()} == {"0.9.0": "2030-01-10", "0.8.2": "2029-12-01"}
+    ab, no_ab = _entry(), _entry("run --no-ab")
+    assert _may_go("ab", [ab], out) and _may_go("ab done", [ab], out) and _may_go("ab done --ok", [ab], out)
+    assert _may_go("run --no-ab", [no_ab], out)
+    for what, e in (("ability", ab), ("run --no-ab", ab), ("run", no_ab), ("run --no-ab-x", no_ab),
+                    ("ab", _entry(marked_in="Unreleased")),            # no release has said so yet
+                    ("ab", _entry(marked_in="0.8.2")), ("ab", _entry(marked_in="0.9.1")),      # that one did not
+                    ("trial", _entry("trial")), ("sum", _entry("sum")),
+                    ("ab", _entry(approved="")), ("ab", _entry(approved="2030-01-09")),        # a yes before it was out
+                    ("ab", {"what": "ab"})):
+        assert not _may_go(what, [e], out), (what, e)
+    assert not _may_go("ab", [], out)
+    # a command and one it holds, both listed: either order, the one that is through its steps counts
+    waiting = _entry("ab done", approved="")
+    assert _may_go("ab done", [waiting, ab], out) and _may_go("ab done", [ab, waiting], out)
+    # still there itself: nothing of it goes ahead of it
+    assert not _may_go("ab done", [ab], out, now={"ab": {}}) and _may_go("ab", [ab], out, now={"run": {}})
+
+
+def test_one_change_cannot_list_and_remove_a_command():
+    now = {k: v for k, v in _surface().items() if k != "sum"}
+    for e in ([], [_entry("sum", marked_in="0.8.2", approved="2026-12-24")]):
+        with pytest.raises(AssertionError, match="commands gone: .'sum'"):
+            _check_surface(now, e, _releases(CHANGELOG))
+    said = CHANGELOG.replace("\n## ", "\n## 99.0.0 — 2030-01-10\n\n- `ccx sum` is not recommended.\n\n## ", 1)
+    _check_surface(now, [_entry("sum", marked_in="99.0.0")], _releases(said))
+
+
+def test_the_list_says_what_is_wrong_with_an_entry():
+    now = {"ab": {"options": {"--ok"}}}
+    good, out = _entry(), _releases(LOG)
+    helps = {"ab": "usage: ccx ab\n\nnot\nrecommended (use `ccx trial`): a comparison", "ab --ok": "it went well"}
+    assert not _wrong([good], now, helps, out) and not _wrong([good | {"marked_in": "Unreleased"}], now, helps, out)
+    assert not _wrong([good], {}, {}, out)                            # gone: its help is no more, the entry stays
+    for bad in ({"what": "no-such"}, {"instead": " "}, {"instead": "`ccx other`"}, {"marked_in": "0.8.2"},
+                {"approved": "yes"}, {"approved": "2030-13-01"}, {"approved": 20300110}, {"what": "ab --ok"},
+                {"why": "x"}):
+        assert _wrong([good | bad], now, helps, out), bad
+    assert _wrong([good, good], now, helps, out)
+    assert _wrong([{"what": "ab"}], now, helps, out)
+
+
+def test_the_help_read_for_a_command_is_what_its_h_prints():
+    helps = _helps()
+    assert helps["sum"].startswith("usage: ccx sum") and helps["mem add"].startswith("usage: ccx mem add")
+    assert "not recommended" in helps["way --risk"] and set(FROZEN) <= set(helps)
+
+
+def test_the_list_has_what_the_last_release_brought():
+    assert _LISTED["frozen_for"] == ccx.__version__, "run python scripts/freeze_cli.py --apply (docs/maintenance.md, 5)"
+
+
+def test_a_release_adds_what_it_brings_and_changes_nothing_that_is_there():
+    spec = importlib.util.spec_from_file_location("freeze_cli", Path(__file__).parents[1] / "scripts" / "freeze_cli.py")
+    f = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(f)
+    one = lambda *o, pos=(): {"options": set(o), "positionals": list(pos), "actions": {x: [x] for x in o}}   # noqa: E731
+    old = {"b": {"options": ["--gone", "--x"], "positionals": ["p"], "actions": {"--gone": [1], "--x": [1]}},
+           "z": {"options": [], "positionals": [], "actions": {}}}
+    out, new = f.added(old, {"b": one("--x", "--new", "--mine", pos=("p", "q")), "a": one("--y"), "own": one()},
+                       ["own", "b --mine"])
+    assert new == ["b --new", "b q", "a"] and list(out) == ["a", "b", "z"]
+    assert out["b"] == {"options": ["--gone", "--new", "--x"], "positionals": ["p", "q"],
+                        "actions": {"--gone": [1], "--new": ["--new"], "--x": [1]}}
+    assert f.stamped('x = 1\nfrozen_for = "0.1.0"\n# end\n', "0.2.0") == 'x = 1\nfrozen_for = "0.2.0"\n# end\n'
+    assert f.text(FROZEN) == (Path(__file__).parent / "data" / "cli_surface.json").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", sorted(k for k in FROZEN.keys() & _surface().keys() if k))
 def test_every_frozen_command_still_parses_its_help(path, capsys):
     argv = path.split() + ["-h"]
     with pytest.raises(SystemExit) as e:
@@ -201,7 +377,7 @@ def test_help_lists_the_common_options_first_and_the_rest_under_advanced(name):
 
 
 def test_regrouped_options_the_frozen_list_lacks_still_parse_as_before():
-    # tests/data/cli_surface.json predates these; their full shape (_shape, as the frozen list has it) is pinned here
+    # tests/data/cli_surface.json lacked these when they moved; their full shape (_shape, as that list has it)
     flag = lambda dest: [dest, "_StoreTrueAction", 0, None, False, None]                       # noqa: E731
     value = lambda dest, kind=None: [dest, "_StoreAction", None, None, None, kind]             # noqa: E731
     pinned = {"--cwd": value("cwd"), "--role": value("role", "role_name"), "--requests": value("requests", "float"),
