@@ -312,6 +312,12 @@ def _single(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -> dic
     return out
 
 
+def _no_more_yes(rec: dict) -> None:
+    """The runner of a queue was killed, or it is gone, and could not note the stop itself: its yes covers nothing now."""
+    if rec["host"] == socket.gethostname() and rec.get("root") and Path(rec["root"]).is_dir():
+        nod.stopped(Path(rec["root"]))
+
+
 def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
     """Never kill a queue by PID. Its workers own their records and the runner stops refilling."""
     rid, pid = rec["run_id"], rec["pid"]
@@ -319,8 +325,7 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
     deadline = time.monotonic() + wait
     while True:
         if (_exited(pid, rec.get("pid_start")) if local else not queue_request(p, rid).with_suffix(".json").exists()):
-            if local and rec.get("root") and Path(rec["root"]).is_dir():
-                nod.stopped(Path(rec["root"]))              # a runner that was killed could not note it itself
+            _no_more_yes(rec)
             return {"run_id": rid, "stopped": True, "pid": pid, "host": rec["host"],
                     "closed_by": "queue runner exited" if local else "remote queue runner released the queue"}
         if not time.monotonic() < deadline:
@@ -426,6 +431,16 @@ def stop_all(p: Paths, wait: float) -> dict:
     except OSError as e:
         raise RuntimeError(f"Dispatch mark not written, nothing was stopped: {e}") from e
     rows = _stop_members(p, None, wait)
+    for f in (p.state / "queue-runs").glob("q-*.json"):     # left behind by runners that were killed
+        try:
+            rec = ledger.read_record(f)
+            if rec["host"] == socket.gethostname() and _exited(rec["pid"], rec.get("pid_start")):
+                _no_more_yes(rec)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, OverflowError) as e:
+            if f.stem not in {r["run_id"] for r in rows}:
+                rows.append(_unknown(f.stem, {}, f"Its runner is gone; whether its list still has a yes is not known: {e}"))
     return {"dispatch_paused": True, "lift": "ccx stop --lift",
             "stopped": [r for r in rows if r["stopped"]],
             "stop_unknown": [r for r in rows if not r["stopped"]],
@@ -560,7 +575,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     # on_start writes them. That says nothing about its ccx being gone, so the heartbeat decides (the sweep's rule):
     # a recent one means it is there. Only a record nothing has touched for recover.STALE_SEC is closed as dead
     preparing = (not parent and not rec.get("ccx_pid") and not rec.get("pid")
-                 and not recover._gone(rec, run_dir, time.time()))
+                 and not recover.gone(rec, run_dir, time.time()))
     parent = parent or preparing
     maybe, maybe_pid, maybe_left = None, None, None
     if parent:

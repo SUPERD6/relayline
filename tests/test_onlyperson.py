@@ -1,5 +1,6 @@
 """What only the person decides (ccx/onlyperson.py): not done for a sub-agent, kept for the person; a leading AI's is told."""
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -10,8 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import cli, nested, now, onlyperson, queue, waitcount, waiting
+from ccx import cli, jobcost, nested, now, onlyperson, queue, waitcount, waiting
 from ccx.config import load_config, paths
+from ccx.request import Request
 
 ROOT = Path(__file__).resolve().parents[1]
 # Every other command, by why a sub-agent may give it. A new command goes here or into onlyperson.TABLE.
@@ -20,17 +22,16 @@ MAY = {
         task status | fresh | handoff | mem add | mem verify | mem search | mem stale | mem delta | mem show | mem status
         mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
-        improve list | doctor | sum | agents | lead | show | stats | config get | config list | q add
-        q hold | q decide | q ls | q tree | q done | verify | ab done | notify | now | ui | demo | peek | turn | say | reply
+        improve list | doctor | sum | agents | lead | show | stats | config get | config list
+        q hold | q ls | q tree | ab done | notify | now | ui | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
-    "refused to a sub-agent in its own code (_nod); a lead types it once the person agreed": "q nod",
     "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "run | task resume | resume | batch | route | bench | q run | q resume | way | stop",
+        "task resume | batch | route | bench | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
-    "asks for a person at a terminal itself": "held",
+    "asks for a person at a terminal itself": "walk",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
         "sync | roles set | roles unset | ability set | models use | models back",
 }
@@ -81,6 +82,8 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("write", "relay continue r1 --to codex --budget-seconds 60 --launch"), ("publish", "report --publish"),
        ("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
        ("merge", "q accept q1"), ("merge", "q accept --all-ready --into-protected"), ("cap", "q budget 50"),
+       ("cap", "q run --max-usd 50"), ("cap", "q run --retry q1 --max-usd 0"), ("cap", "q resume --max-usd 50"),
+       ("cap", "resume w-1 --max-usd 50"),
        ("cap", "config set run.max_usd 50"), ("write", "config set autonomy.level L2"),
        ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
        ("delete", "project prune --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
@@ -109,7 +112,8 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
 
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "repair", "uninstall",
-                                  "init", "undo r1", "skills install"])
+                                  "init", "undo r1", "skills install", "q run", "q resume", "resume r1 more",
+                                  "resume r1 more --max-usd 1", "run --after r1 --max-usd 1 more"])        # refused where the work starts
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None
 
@@ -192,6 +196,62 @@ def test_a_flood_does_not_push_the_first_ones_out(repo, inside, capsys):
     code, out = ask(capsys, "q", "accept", "q999")
     assert code == 2 and json.loads(out)["kept_for_the_person"] is False
     assert len(onlyperson.waiting(paths())[0]) == onlyperson.MOST
+
+
+def test_a_sub_agents_try_leaves_the_cap_of_a_piece(repo, inside, capsys):
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=0.5)
+    for line in ("q run --max-usd 1000", "q run --retry q1 --max-usd 0"):
+        assert ask(capsys, *line.split())[0] == 2
+    it = queue.load(repo)["items"]["q1"]
+    assert (it["max_usd"], it["status"], it["failures"]) == (0.5, "todo", 0)
+
+
+def test_a_higher_cap_for_a_piece_is_told_and_a_lower_or_a_first_one_is_not(repo):
+    queue.add(repo, "one", "one")
+    queue.add(repo, "two", "two")
+    queue.update(repo, "q1", max_usd=2)
+    for line, tell in (("q run --retry q1 --max-usd 3", True), ("q run --retry 1 --max-usd 0", True), ("q run --max-usd 3", True),
+                       ("q run --retry q1 --max-usd 2", False), ("q resume --max-usd 1", False), ("q run --retry q2 --max-usd 3", False),
+                       ("resume w-1 --max-usd 3", True)):
+        assert onlyperson.asked(cli.parse(line.split())) == ("cap", tell), line
+    assert cli.main(["config", "set", "run.max_usd", "1"]) == 0                              # the usual cap is one as well
+    assert onlyperson.asked(cli.parse("q run --retry q2 --max-usd 3".split())) == ("cap", True)
+    queue.update(repo, "q1", status="done", verdict=True)
+    queue.update(repo, "q2", max_usd=5)
+    assert onlyperson.asked(cli.parse("q run --max-usd 3".split())) == ("cap", False)        # a finished piece has no say
+
+
+def test_the_detached_half_of_a_batch_is_not_held_back_or_told_again(repo, monkeypatch, capsys):
+    """`q run --bg` types the line again in a process whose parent is gone: ccx cannot tell then, while any other job runs."""
+    monkeypatch.setattr(nested, "ancestors", lambda *a: None)
+    argv = ["q", "run", "--max-usd", "50"]
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
+    monkeypatch.setenv("CCX_QUEUE_BG", "1")
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0 and onlyperson.to_tell(paths()) == []
+    monkeypatch.setenv("CCX_DEPTH", "1")                                                     # for certain a sub-agent's
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
+
+
+@pytest.mark.parametrize("new, more, told", [
+    ({"max_usd": 3.5}, {}, ["ccx resume r1 --max-usd 3.5"]), ({"max_usd": None}, {}, ["ccx resume r1 --max-usd 0"]),
+    ({"max_usd": 3}, {"handover": True}, ["ccx run --after r1 --max-usd 3"]), ({"max_usd": 3}, {"resume_run": None}, ["ccx run --carry-on --max-usd 3"]),
+    ({"max_tokens": 200}, {}, ["ccx resume r1 --max-tokens 200"]), ({"max_usd": 1.5}, {}, []), ({}, {}, []),
+    ({"max_usd": 3}, {"usual_cap": True}, []), ({"max_usd": 3}, {"to": ""}, []),
+    ({"max_usd": 3, "max_tokens": 200}, {"usual_cap": True}, ["ccx resume r1 --max-tokens 200"]),
+    ({"max_usd": 3}, {"label": "q:q1"}, ["ccx resume r1 --max-usd 3"])])      # typed by hand: `ccx q run` tells of its own
+def test_a_higher_cap_for_a_job_that_goes_on_is_told(repo, monkeypatch, new, more, told):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    prev = {"run_id": "r1", "state": "finished", "agent": "codex", "to": "codex", "caps_given": ["max_usd", "max_tokens"], "caps_named": [
+        "max_usd", "max_tokens"], "max_usd_cap": 2, "max_tokens_cap": 100, "usual_cap": True}
+    (paths().runs / "r1").mkdir(parents=True)
+    (paths().runs / "r1" / "run.json").write_text(json.dumps(prev), encoding="utf-8")
+    req = Request(**{"to": "codex", "brief": "x", "resume_run": "r1", "caps_given": tuple(new), "caps_named": tuple(new), **new, **more})
+    jobcost.take_over(paths(), req, prev)
+    assert [x["line"] for x in onlyperson.to_tell(paths())] == told
 
 
 def test_an_old_request_is_gone_and_a_damaged_one_is_counted(repo, inside, monkeypatch, capsys):
@@ -320,6 +380,187 @@ def test_only_a_raise_of_the_lists_limit_is_told(repo, monkeypatch, capsys):
     for usd, told in (("5", 0), ("3", 0), ("8", 1)):
         assert ask(capsys, "q", "budget", usd)[0] == 0
         assert len(onlyperson.to_tell(paths())) == told
+
+
+def test_what_is_taken_over_is_told_when_more_can_be_spent(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    queue.update(repo, "q1", cost_usd=9.5)
+    f = repo / ".ccx" / "queue" / "queue.jsonl"
+
+    def take(*ids, **line):
+        if line:
+            with f.open("a", encoding="utf-8", newline="") as out:
+                out.write(json.dumps({"ev": "update", "id": "q1", **line, "ts": 1}) + "\n")
+        out = json.loads(ask(capsys, "q", "confirm", *ids)[1])
+        assert ask(capsys, *out["next"].split()[1:])[0] == 0
+        return [x["line"] for x in onlyperson.to_tell(paths())]
+    assert take("--all", ev="add", id="q2", title="two", brief="b", depth=0, deps=[]) == []
+    assert take("budget", ev="meta", budget_usd=9.8) == []                    # less than before
+    queue.update(repo, "q2", max_usd=2)
+    assert take("q2", id="q2", max_usd=1) == []
+    assert take(cost_usd=0.1) == ["ccx q confirm q1 --ok 1"]                  # the same limit, and 9.4 of it free again
+    assert take(" budget", ev="meta", budget_usd=50)[1:] == ["ccx q confirm budget --ok 1"]
+    with f.open("a", encoding="utf-8", newline="") as out:                     # more to spend, and as much spent
+        out.write('{"ev": "meta", "budget_usd": 1000, "ts": 1}\n')
+    assert take("--all", cost_usd=990)[2:] == ["ccx q confirm budget q1 --ok 1"]
+    with f.open("a", encoding="utf-8", newline="") as out:
+        out.write("".join(json.dumps({"ev": "add", "id": f"q{i}", "title": "t", "brief": "b", "depth": 0, "deps": [], "ts": 1})
+                          + "\n" for i in range(3, 13)))
+    assert take("--all", ev="meta", budget_usd=2000)[3:] == [
+        "ccx q confirm budget q3 q4 q5 q6 q7 q8 q9 … --ok 1"]
+    f.unlink()
+    assert take("deleted")[4:] == ["ccx q confirm deleted --ok 1"] and queue.load(repo)["budget_usd"] is None
+
+
+def test_a_higher_cap_of_a_piece_that_is_taken_over_is_told(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    for x in ("one", "two"):
+        queue.add(repo, x, x)
+    queue.update(repo, "q1", max_usd=2)
+    f = repo / ".ccx" / "queue" / "queue.jsonl"
+
+    def take(**line):
+        with f.open("a", encoding="utf-8", newline="") as out:
+            out.write(json.dumps({"ev": "update", **line, "ts": 1}) + "\n")
+        out = json.loads(ask(capsys, "q", "confirm", line["id"])[1])
+        assert ask(capsys, *out["next"].split()[1:])[0] == 0
+        return len(onlyperson.to_tell(paths()))
+    assert take(id="q1", max_usd=1.5) == 0 and take(id="q2", max_usd=9) == 0              # lower, and a first one
+    assert take(id="q1", max_usd=1000) == 1 and take(id="q1", max_usd=0) == 2             # 0: no limit
+    assert take(id="q2", cost_usd=3) == 2 and take(id="q2", cost_usd=0.5) == 3            # it may spend that part again
+    queue.update(repo, "q2", status="failed")
+    assert take(id="q2", max_usd=20, status="todo") == 4 and take(id="q2", status="failed") == 4
+    assert take(id="q2", max_usd=30) == 5                                                 # and can be put back later
+    queue.add(repo, "own", "own", budget_usd=1)                                           # its other limit
+    queue.update(repo, "q3", cost_usd=1)
+    assert take(id="q3", budget_usd=0.5) == 5 and take(id="q3", budget_usd=100) == 6
+    assert take(id="q3", cost_usd=0) == 7 and take(id="q3", budget_usd=None) == 8
+    assert cli.main(["config", "set", "run.max_usd", "1"]) == 0
+    had = len(onlyperson.to_tell(paths()))
+    assert take(ev="add", id="q4", title="t", brief="b", depth=0, deps=[], max_usd=1) == had
+    assert take(ev="add", id="q5", title="t", brief="b", depth=0, deps=[], max_usd=50) == had + 1   # more than the usual cap
+
+
+@pytest.mark.parametrize("sub", ["run", "resume"])
+def test_a_cap_and_a_yes_in_one_line(repo, monkeypatch, capsys, sub):
+    """A lead's higher cap is told, whatever else it says; a sub-agent's line with a yes in it never waits for the person."""
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    argv = ["q", sub, "--approved", "--max-usd", "50"]
+    assert onlyperson.asked(cli.parse(argv)) == ("cap", True)
+    assert onlyperson.asked(cli.parse(argv[:3])) == ("yes", False)
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0 and len(onlyperson.to_tell(paths())) == 1
+    monkeypatch.setenv("CCX_DEPTH", "1")
+    code, out = ask(capsys, *argv)
+    assert code == 2 and "say yes to work" in json.loads(out)["why"] and onlyperson.waiting(paths())[0] == []
+
+
+def test_a_queue_that_cannot_be_read_can_be_begun_anew_and_that_is_told(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    (repo / ".ccx" / "queue" / "queue.jsonl").unlink()
+    real, bad = queue.load, [KeyError("ts"), TypeError("str - float"), ValueError("no object")]
+
+    def load(root, *a, **k):
+        if bad:
+            raise bad[-1]
+        return real(root, *a, **k)
+    monkeypatch.setattr(queue, "load", load)
+    while bad:
+        out = json.loads(ask(capsys, "q", "confirm", "deleted")[1])
+        bad.pop()
+    assert onlyperson.to_tell(paths()) == []
+    bad.append(KeyError("ts"))
+    monkeypatch.setattr(queue, "settle", lambda root: {})
+    assert ask(capsys, *out["next"].split()[1:])[0] == 0
+    assert [x["line"] for x in onlyperson.to_tell(paths())] == ["ccx q confirm deleted --ok 1"]
+
+
+def test_a_limit_that_is_no_amount_is_refused_and_one_written_before_an_error_is_told(repo, monkeypatch, capsys):
+    from ccx import queuecopy
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+
+    def take(usd):
+        with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+            out.write('{"ev": "meta", "budget_usd": %d, "ts": 1}\n' % usd)
+        out = json.loads(ask(capsys, "q", "confirm", "budget")[1])
+        return ask(capsys, *out["next"].split()[1:])
+    code, said = take(10 ** 400)
+    assert code == 3 and "it is not an amount" in said and onlyperson.to_tell(paths()) == []
+    assert ask(capsys, "q", "confirm", "budget", "--ok", "0")[0] == 0 and queue.load(repo)["budget_usd"] == 10
+    real = queuecopy.settle_strays
+
+    def settle(*a, **k):
+        real(*a, **k)
+        raise OSError("held")
+    monkeypatch.setattr(queuecopy, "settle_strays", settle)
+    with contextlib.suppress(OSError):
+        take(50)
+    assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [("ccx q confirm --ok 1", False)]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys, stopped):
+    from ccx import queuecopy
+
+    def stop():
+        raise KeyboardInterrupt
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    away = repo.parent / "away"
+    monkeypatch.chdir(repo.parent)
+    repo.rename(away)
+    f = away / ".ccx" / "queue" / "queue.jsonl"
+    f.write_bytes(b"".join(f.read_bytes().splitlines(True)[:1]))               # a line of it is missing: ccx asks
+    monkeypatch.chdir(away)
+    out = json.loads(ask(capsys, "q", "confirm", "--ok", str(int(stopped)))[1])
+    assert out["to_confirm"][0]["what"] == "moved" and onlyperson.to_tell(paths()) == []
+    if stopped:
+        monkeypatch.setattr(queuecopy, "settle_moved", lambda *a, real=queuecopy.settle_moved: real(*a) and None or stop())
+        with pytest.raises(KeyboardInterrupt):
+            ask(capsys, *out["next"].split()[1:])
+        assert queue.load(away)["budget_usd"] == 10
+    else:
+        assert ask(capsys, *out["next"].split()[1:])[0] == 0
+    line = "ccx q confirm --ok 1" if stopped else "ccx q confirm moved --ok 0"
+    assert [(x["line"], x["ok"]) for x in onlyperson.to_tell(paths())] == [(line, not stopped)]
+
+
+def test_what_waits_in_the_queue_and_a_request_are_two(repo, inside, monkeypatch, capsys):
+    queue.add(repo, "one", "one")
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write('{"ev": "add", "id": "q2", "title": "two", "brief": "b", "ts": 1}\n')
+    before = waitcount.recount(paths())[0]
+    code, said = ask(capsys, "q", "confirm")
+    assert code and "only the person or the lead" in said and onlyperson.waiting(paths()) == ([], 0)
+    ask(capsys, "q", "accept", "q1")
+    assert sorted(x["kind"] for x in waiting.asks(paths(), repo)[0]) == ["big", "queue"]
+    assert waitcount.recount(paths())[0] == before + 1
+
+
+def test_a_sub_agents_word_about_the_queue_is_not_kept_with_its_code(repo, inside, capsys):
+    queue.add(repo, "one", "one")
+    with (repo / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as out:
+        out.write('{"ev": "meta", "budget_usd": 50, "ts": 1}\n')
+    code = queue.confirm(repo, ())["code"]
+    assert ask(capsys, "q", "confirm", "--all", "--code", code)[0] == 3 and queue.load(repo)["budget_usd"] is None
+    [row] = waiting.asks(paths(), repo)[0]
+    assert row["kind"] == "queue" and "--code" not in row["cmd"]
+
+
+def test_the_person_can_look_at_the_queue_when_ccx_cannot_tell_who_types(repo, monkeypatch, capsys):
+    queue.add(repo, "one", "one")
+    monkeypatch.setattr(nested, "inside_job", lambda p, **k: "ccx cannot tell here")
+    assert ask(capsys, "q", "confirm")[0] != 0
+    monkeypatch.setattr("ccx.lead.a_person", lambda: True)
+    assert ask(capsys, "q", "confirm")[0] == 0
 
 
 def test_other_commands_load_none_of_it():

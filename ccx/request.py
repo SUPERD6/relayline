@@ -23,13 +23,13 @@ class Request:
     model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);
     effort: str | None = None       # when set, the escalation path comes from the routing ladder
     route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
-    fallback: bool = True           # on quota/rate limit, retry once on the other agent
+    fallback: bool = True           # on quota/rate limit, go on with the other agents
     stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
     model_named: bool = False       # the model was named, now or for the run this one goes on from (plan._model_named)
     task: str | None = None         # task-checkpoint task id ...
     step: int | None = None         # ... and step this run belongs to
     provider: str | None = None     # e.g. deepseek: same agent CLI, another model API
-    mcp: bool | None = None         # Claude sub-agent: load MCP tool definitions (default from config)
+    mcp: bool | str | None = None   # load MCP tools (Claude: their schemas; Codex: ~/.codex servers), or who asked; default from config
     continued: bool = False         # resume_run is a finished earlier task: reuse its session for a NEW task
     handover: bool = False          # resume_run is the leg before this one: the same job, a conversation of its own (handover.py)
     side_message: bool = False      # resume_run's session answers a board message: not a follow-up of its task
@@ -61,6 +61,7 @@ class Request:
     finish_note: str | None = None  # `ccx batch --merge`: the merged run's own Finish text (ccx/merge.py FINISH)
     merge_of: str | None = None     # a follow-up / spun-off run of a merged run (`ccx batch --merge`): that run's id
     max_usd: float | None = None    # P0-15 --max-usd: cap on the whole job (attempts, reviews, whatever goes on with it: jobcost.py)
+    usual_cap: bool = False         # max_usd is what the caller gives every job (an MCP connection), not this one: daymoney.py
     chain_usd: float = 0.0          # what the job cost before this run (a fix round: its first run + review)
     max_tokens: int | None = None   # #1616 --max-tokens: the same cap counted in tokens (livecap.tokens)
     chain_tokens: int = 0           # as chain_usd, in tokens
@@ -70,6 +71,7 @@ class Request:
     caps_named: tuple[str, ...] = ()    # those of them this very command named; the others are kept from the run before
     chain_unread: int = 0           # #1769: those (and reviews) whose tokens are not all in chain_tokens
     git_config_before: dict | None = field(default=None, repr=False)     # #1656: before the first run (gitconfig.State)
+    walk_setup: dict | None = field(default=None, repr=False)     # #1903: how the first run found `ccx walk` set ({}: not; "cannot": why)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -77,6 +79,7 @@ class Request:
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
     rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
+    not_read_only: str | None = None          # set by first_plan: why later rungs were left out of read-only work
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume

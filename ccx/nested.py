@@ -260,9 +260,11 @@ def _starter(by: dict, ups: dict, mine: str | None, here: str) -> str | None:
     return None if runners.ccx_alive({"ccx_pid": pid, "ccx_start": start, "host": here}) else "gone"
 
 
-def inside_job(p, *, lasting: bool = False) -> str | None:
+def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
     """Why this process counts as part of a sub-agent's job, in words, or None when it does not. `lasting`: only what
-    stays so as long as this process lives; a record that cannot be read just now is then left to the next look."""
+    stays so as long as this process lives; a record that cannot be read just now is then left to the next look.
+    `sure`: never "ccx cannot tell", for what a person or a lead does all the time."""
+    lasting = lasting or sure
     try:
         deep = int(os.environ.get("CCX_DEPTH", "0") or 0) > 0
     except ValueError:
@@ -271,11 +273,12 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
         return "this AI is doing a job ccx gave it"
     ups = ancestors()
     if ups is None:
-        return "ccx cannot tell here whether this AI is itself doing a ccx job (the process list is not readable)"
+        return None if sure else ("ccx cannot tell here whether this AI is itself doing a ccx job (the process list is "
+                                  "not readable)")
     mine, here = runners.proc_start(os.getpid()), socket.gethostname()
     sessions = {_session(n) for n in (os.getpid(), *ups)} - {None}
     jobs, unread = look(p)
-    unclear = None
+    unclear = far = None
     for rec in jobs:
         by = rec.get("started_by")
         if not rec.get("ccx_pid") and isinstance(by, dict):
@@ -287,10 +290,11 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
                 if where:
                     unread.append(f"the sub-agent of job {rec.get('run_id')}, whose ccx process is {where},")
                 elif not (lasting or unclear) and _unclear(rec):
-                    unclear = rec.get("run_id")
+                    unclear = str(rec.get("run_id"))
             continue
         if _elsewhere(mine, rec.get("pid_start")):         # before the host name: a container has one of its own
-            return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
+            far = far or str(rec.get("run_id"))                 # a later record may say for certain
+            continue
         if rec.get("host") not in (None, here):
             continue
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
@@ -304,7 +308,9 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
         if LINUX and not at_work and not _own_proc():       # the record's numbers mean nothing here: ask its folder
             at_work = moving(p.runs / str(rec.get("run_id")))
         if at_work and not (lasting or unclear) and _unclear(rec):
-            unclear = rec.get("run_id")
+            unclear = str(rec.get("run_id"))
+    if far and not sure:
+        return f"ccx cannot tell here whether this AI is itself doing the ccx job {far} (another container)"
     if unclear:
         return (f"ccx cannot tell here whether this AI is itself doing the ccx job {unclear} (it cannot see "
                 f"whether that job started this program); ask again when that job is over, or the person ends it: "

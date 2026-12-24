@@ -285,7 +285,8 @@ class TestWhatTheYesCovers(NodEnv):
 
     def test_a_stop_holds_for_all_of_it_however_it_was_started(self):
         self.answers(slow=[{**DONE, "hang": 30}], two=[DONE])
-        for args, killed in ((["--once", "--max", "1"], False), (["--max", "1", "--approved"], False), (["--max", "1"], True)):
+        for args, killed, all_ in ((["--once", "--max", "1"], False, False), (["--max", "1", "--approved"], False, False),
+                                   (["--max", "1"], True, False), (["--max", "1"], True, True)):
             slow, two = self.add("slow"), self.add("two")
             self.q("nod")
             before = len(self.asked("slow"))
@@ -297,8 +298,10 @@ class TestWhatTheYesCovers(NodEnv):
                 if killed:
                     run.kill()
                     run.wait()
-                self.assertEqual(self.ccx("stop", batch).returncode, 0)
+                self.assertEqual(self.ccx("stop", "--all" if all_ else batch).returncode, 0)
                 run.wait(60)
+                if all_:
+                    self.ccx("stop", "--lift", "--yes")
             finally:
                 if run.poll() is None:
                     run.kill()
@@ -306,6 +309,31 @@ class TestWhatTheYesCovers(NodEnv):
             self.assertEqual((self.due()["why"], self.run_list()["needs_approval"], self.asked("two")), ("look", [slow, two] if killed else [two], []), args)
             for i in (slow, two):
                 wq.update(self.work, i, status="done")
+        self.add("two")
+        self.q("nod")                                       # beside a record that makes no sense, the others are still held
+        left = paths().state / "queue-runs"
+        good = json.loads(next(left.glob("q-*.json")).read_text(encoding="utf-8"))
+        for i, pid in ("0", 2 ** 70), ("1", "x"):
+            (left / f"q-{i * 32}.json").write_text(json.dumps({**good, "run_id": f"q-{i * 32}", "pid": pid}), encoding="utf-8")
+        self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "01"})
+        self.ccx("stop", "--lift", "--yes")
+        self.assertIn("was stopped", self.due()["say"])
+
+    def test_a_piece_at_its_cap_waits_for_the_person_and_the_others_go_on(self):
+        self.answers(dear=[DONE], two=[DONE])
+        dear, two = self.add("dear"), self.add("two")
+        wq.update(self.work, dear, cost_usd=1.0)
+        self.q("nod")
+        self.ccx("q", "run", "--from", "claude", "--max-usd", "0.5")
+        for _ in range(2):                                  # neither a second run nor a new yes lifts it
+            it = self.item(dear)
+            self.assertEqual((it["status"], it["why"], "spending cap" in it["cap_hit"]["said"], self.asked("dear")),
+                             ("blocked", wq.STOPPED, True, []))
+            self.assertEqual((self.item(two)["status"], self.due()["next"], self.due()["ids"]), ("done", "no", [dear]))
+            self.assertNotEqual(self.ccx("q", "nod").returncode, 0)          # nothing open to say yes to
+            self.run_list()
+        self.ccx("q", "run", "--from", "claude", "--retry", dear, "--max-usd", "3")
+        self.assertEqual(self.item(dear)["status"], "done")
 
     def test_a_piece_it_does_not_cover_that_was_cut_off(self):
         self.answers(one=[DONE], late=[DONE])
