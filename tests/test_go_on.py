@@ -146,7 +146,7 @@ class Alarmed(Env):
 
     def last(self):
         self.assertIsNone(self.refused)
-        return max((self.rec(d.name) for d in self.p.runs.iterdir()), key=lambda r: r["ts"])
+        return max((self.rec(f.parent.name) for f in self.p.runs.glob("*/run.json")), key=lambda r: r["ts"])
 
     def boots(self, up=HOUR, down=99 * HOUR):
         now = time.time()
