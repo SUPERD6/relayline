@@ -736,7 +736,7 @@ def test_a_sub_agent_does_not_replace_the_data(hub, monkeypatch, capsys):
 
 
 # what is below <hub>/ccx and not in a pack: at work, a reading or cache, made again by itself, or what a person allowed
-LEFT = set("""go-on.json go-on.lock go-on-error.txt archived.jsonl runs backups backup.json backup.lock ledger.lock settings.lock autonomy.lock takeover.lock autonomy.json grants.jsonl
+LEFT = set("""go-on.json go-on.lock go-on-work.lock go-on-error.txt archived.jsonl runs backups backup.json backup.lock ledger.lock settings.lock autonomy.lock takeover.lock autonomy.json grants.jsonl
     held held.more codex-zst-usage takeover-seen.json quota-refresh.json quota-refresh.jsonl quota.jsonl quota-stops.jsonl
     codex-quota-cache.json queue-runs projects.json projects.scanning now-readers now-reader-locks desk-readers models-told.stamp
     models-check.stamp startup-upkeep.stamp start-notice-seen.json agent-readiness.json agents-asked.jsonl agent-home wake

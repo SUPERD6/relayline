@@ -710,7 +710,10 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
             if both != b:
                 settings.write_value(its.settings, key, both)
                 out.append((key, b))
-        here = {k: v for f in (p.user_tiers, p.settings) if f.exists() for k, v in _flat(tomllib.loads(f.read_text(encoding="utf-8"))).items()}
+        here = {}
+        for f in (p.user_tiers, p.settings):
+            with suppress(OSError, ValueError):             # damaged: maybe why somebody restores
+                here |= _flat(tomllib.loads(f.read_text(encoding="utf-8")))
         for key, v in here.items():
             if key not in YES and key.count(".") == 1 and a_yes(key) and v != then.get(key):
                 settings.write_value(its.settings, key, v)
