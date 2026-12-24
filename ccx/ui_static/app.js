@@ -259,16 +259,17 @@
     return `<a class="${KCLS[kind]}" href="${link}"><span class="kchip k-${kind}">${t("k_" + kind)}</span><b>${action}</b>`
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
   }
-  /* what waits for the person and is no piece or message (ccx/waiting.py): a job an AI wants to start, a stop until they
-     have looked, a question on a GitHub issue. Nothing here can be answered on the page, so each says what to do or type */
+  /* what waits for the person and is no piece or message (ccx/waiting.py): a job an AI wants to start, what only they may
+     decide, a stop until they have looked, a question on a GitHub issue, a line in a work queue that ccx did not write.
+     Nothing here can be answered on the page, so each says what to do or type */
   function asks() { return ((D && D.asks) || []).filter(a => TESTS || !a.test); }
   function askHTML(list) {
     return list.map(a => {
-      const p = {w: agentName(a.who), look: a.look_at || "", do: a.do};
+      const p = {w: agentName(a.who), look: a.look_at || "", do: a.do, path: a.path || ""};
       return `<div class="askrow"><span class="kchip k-decide">${t("k_decide")}</span><b>${t("ask_t_" + a.kind, p)}</b><span class="where">${esc(a.project)}</span>`
         + `<span class="said">${esc(a.title)}</span><span class="do">${t("ask_" + a.need, p)}${a.cmd ? ` <code class="mono">${esc(a.cmd)}</code>` : ""}`
         + (a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.id)}</a>` : "")
-        + `${a.kind === "job" && !["job_other", "job_again"].includes(a.need) ? " " + t("ask_again", p) : ""}</span></div>`;
+        + `${a.kind === "job" && !["job_other", "job_again"].includes(a.need) ? " " + t("ask_again", p) : ""}${a.kind === "big" ? " " + t("ask_leave") : ""}</span></div>`;
     }).join("");
   }
   /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */

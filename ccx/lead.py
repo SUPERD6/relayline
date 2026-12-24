@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 
 def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
@@ -56,6 +57,14 @@ def lead_identity(env=None, cfg: dict | None = None) -> str:
         if any(env.get(k) for k in ad.lead_env):
             return _provider_lead(ad.name, env, cfg) or ad.name
     return "user"
+
+
+def a_person() -> bool:
+    """At a terminal, with no agent around it. CCX_LEAD can say an agent is there, not that none is."""
+    env = {k: v for k, v in os.environ.items() if k != "CCX_LEAD"}
+    return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
+            and "CCX_PARENT_RUN" not in env and env.get("CCX_ROLE") != "subagent"
+            and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
 
 
 def lead_session_id(caller: str | None = None) -> str | None:

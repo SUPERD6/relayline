@@ -18,8 +18,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import ability, archive, board, ledger, queue, queuerules, uiactions, verdicts, viewdata, viewreader, workbench
-from . import workspace
+from . import ability, archive, board, ledger, queue, queuecopy, queuerules, uiactions, verdicts, viewdata, viewreader
+from . import workbench, workspace
 
 ACTIONS = ("reply", "accept", "reject")
 PENDING_MAX = 20
@@ -152,9 +152,9 @@ class Clerk:
         index, entries = workbench.collect(rd, self.project, self.days)
         entry = entries.get(key)
         # Without its queue a piece is not listed, or its run stands alone: "changed" would be the wrong reason.
-        held = {root for f in rd.shut for root in f.parents if queue.journal(root) == f}
+        held = [f for f in rd.shut if queuecopy.is_journal(self.p, f)]
         piece = entry and (entry.item or str((entry.record or {}).get("label") or "").startswith("q:"))
-        if action != "reply" and (piece and entry.root in held if entry else held):
+        if action != "reply" and (piece and queue.journal(entry.root, self.p) in held if entry else held):
             raise Refused("queue_unreadable")
         if entry is None:
             raise Refused("changed", now=None)
@@ -162,6 +162,7 @@ class Clerk:
             # The page also shows a queue with lines no queue command accepts: refuse here, before the first write.
             try:
                 now = queue.load(entry.root)["items"].get(entry.item["id"]) or {}
+                queue.writable(entry.root)
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise Refused("queue_unreadable") from None
             if _moved(now, entry.item):

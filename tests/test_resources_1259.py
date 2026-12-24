@@ -134,6 +134,7 @@ class TestInOneQueue(Holder):
 
     def test_a_failed_or_blocked_piece_holds_nothing(self):
         for st in ("failed", "blocked", "done", "dep_blocked"):
+            wq.journal(self.work).unlink(missing_ok=True)         # ccx's own copy, then the project's file
             wq._file(self.work).unlink(missing_ok=True)
             q = self.q((["port:3000"], None), (["port:3000"], None))
             a, b = q["order"]
@@ -614,6 +615,7 @@ class TestRunLoop(Loop):
                  ("run finished but its process is still there", "finished", "finished", True)]
         for how, start, end, knows in cases:
             with self.subTest(how=how):
+                wq.journal(self.work).unlink(missing_ok=True)         # ccx's own copy, then the project's file
                 wq._file(self.work).unlink(missing_ok=True)
                 self.order.clear()
                 (b,) = self.add((["port:3000"], None))
