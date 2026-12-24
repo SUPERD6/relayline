@@ -665,12 +665,14 @@ small = "direct"
 """
     hub.user_tiers.write_text(pack_has, encoding="utf-8")
     pack = backup.make(hub, "test")["pack"]
-    hub.user_tiers.write_text(pack_has.replace("10", "1").replace("direct", "lead"), encoding="utf-8")
+    hub.user_tiers.write_text("daily_usd = 3\n" + pack_has.replace("10", "1").replace("direct", "lead")
+                              + "[providers.mine]\ndaily_usd = 1\n", encoding="utf-8")
     for _ in range(2):                                          # and once more over what the first one wrote
         assert cli.main(["setup", "--restore", pack, "--yes"]) == 0
         cfg, out = load_config(hub), capsys.readouterr().out
         assert (cfg["pay_per_token"]["dsh"]["daily_usd"], cfg["providers"]["my.own"], cfg["policy"]["save"]["small"]) == (
             1, {"daily_usd": 1, "note": "from the pack"}, "lead")
+        assert "mine" not in cfg["providers"], "half of one: the pack does not say where it is"
         assert "providers.my.own.daily_usd would be 10" in out
         settings.set_setting(hub, "defaults.tradeoff", "save")
 

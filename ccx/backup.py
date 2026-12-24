@@ -714,7 +714,7 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
             its.state.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p.state / f, its.state / f)
     try:
-        now, then = _flat(_config(p)), _flat(load_config(its))
+        now, then = _flat(_config(p)), _flat(comes_with := load_config(its))
         out = []
         for key in YES:
             a, b = now.get(key), then.get(key)
@@ -729,6 +729,8 @@ def _no_yes_from_before(p: Paths, comes: Path, a_yes) -> list[tuple[str, object]
             with suppress(OSError, ValueError):             # damaged: maybe why somebody restores
                 here |= _parts(tomllib.loads(f.read_text(encoding="utf-8")))
         for parts, v in here.items():
+            if len(parts) < 2 or parts[0] == "providers" and parts[1] not in (comes_with.get("providers") or {}):
+                continue                    # says nothing there; a provider the pack does not have goes with its file
             if (key := ".".join(parts)) not in YES and a_yes(key) and v != then.get(key):
                 settings.write_value(its.settings, parts, v)
                 out.append((key, then.get(key)))

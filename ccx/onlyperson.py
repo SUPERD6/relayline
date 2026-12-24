@@ -15,7 +15,6 @@ import contextlib
 import json
 import os
 import re
-import sys
 import time
 from pathlib import Path
 
@@ -24,6 +23,7 @@ from .tailread import write_json
 
 FOLDER = "only-person"
 DAYS = 3                    # an answer that did not come in this time is a no, as for a job put off (putoff.DAYS)
+LOOKED = -1                 # what a command of TABLE returns that only showed something: nothing is done, and it ends with 0
 MOST = 50                   # requests kept: an AI that asks without end does not fill the list
 WORDS = {"merge": "land work in the project's branch", "cap": "change what may be spent",
          "write": "change what AIs may do in a project", "settings": "change ccx's settings",
@@ -50,11 +50,6 @@ def _hub(a) -> bool:
     return bool(a.hub or a.snapshot or a.external_sync or a.force)
 
 
-def _only_shows(a) -> bool:
-    """`ccx setup --restore PACK` with nobody there to ask says what is in the pack, and stops."""
-    return bool(a.restore) and not a.yes and not sys.stdin.isatty()
-
-
 def _yes(*flags):
     return lambda a: any(getattr(a, x, None) for x in flags) and "yes"
 
@@ -78,7 +73,7 @@ TABLE = {
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
-    ("setup", None): (lambda a: not _only_shows(a) and "settings", lambda a: a.hub or a.restore),
+    ("setup", None): (lambda a: "settings", lambda a: a.hub or a.restore),
     ("init", None): (lambda a: _hub(a) and "settings", True),
     ("skills", "install"): (lambda a: a.apply and "settings", False),
     ("undo", None): (lambda a: a.apply and "delete", False),                # it is never the sub-agent's own run
@@ -180,12 +175,12 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and not again and (who := lead_identity()) != "user":
+        if tell and not again and code != LOOKED and (who := lead_identity()) != "user":
             with contextlib.suppress(OSError, ValueError):
                 p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
             if p:
                 _note(p, row, who, code == 0)
-    return code
+    return 0 if code == LOOKED else code
 
 
 def did(line: str, ok: bool = True) -> None:

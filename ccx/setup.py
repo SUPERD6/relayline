@@ -470,7 +470,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
             w.say(f"    {what}: " + _plain(", ".join(some[:12]) + (f" and {len(some) - 12} more" if len(some) > 12 else "")))
     if not w.ask("Put it back?"):
         w.say("  Nothing was changed.")
-        return 0
+        return onlyperson.LOOKED
     got = backup.restore(p, path, onlyperson.a_yes)
     w.say(f"  done: {got['restored']} files" + (f"; {got['ledger_rows_kept']} later rows of the ledger kept" if got["ledger_rows_kept"] else ""))
     if got["aside"]:
