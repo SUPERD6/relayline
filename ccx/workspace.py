@@ -6,7 +6,6 @@ import codecs
 import difflib
 import errno
 import glob
-import hashlib
 import json
 import os
 import queue
@@ -1359,18 +1358,11 @@ def keep_snapshot(run_dir: Path, snap: dict) -> None:
 
 
 def files_id(cwd: Path) -> str | None:
-    """One id for HEAD and every file git would commit here as it is now, new ones included: what it says and, where files
-    have it, the bit that makes it runnable. Two that are the same: nothing changed in between. None when one is not known."""
-    snap = undo_snapshot(cwd, marks=False)
-    if not snap or snap.get("big"):
-        return None
-    repo, base = Path(str(snap["repo"])), git_base(snap)
-    rc, tree = _git(cwd, "rev-parse", base + "^{tree}")
-    new = blobs(repo, snap["untracked"])
-    if rc != 0 or not tree or len(new) != len(snap["untracked"]):
-        return None
-    rows = sorted((n, i, os.name == "posix" and os.access(undo_path(repo / n), os.X_OK)) for n, i in new.items())
-    return hashlib.sha256(json.dumps([snap.get("head"), tree, rows]).encode()).hexdigest()
+    """HEAD and what committing everything here would put into it, as one text: two that are the same, and nothing that
+    `ccx q accept` would take in changed in between. None when git cannot tell (in a minute)."""
+    rc, head = _git(cwd, "rev-parse", "HEAD")
+    tree = full_tree(cwd, timeout=60, include_ccx=True) if rc == 0 else None
+    return f"{head} {tree}" if tree else None
 
 
 def keep_start(run_dir: Path, snap: dict, cwd: Path) -> None:
@@ -2800,6 +2792,7 @@ def _missing_with_staged_edits(repo: Path, base: str, start: str | None,
 
 def _working_version(handles: ExitStack, repo: Path, rel: str) -> bytes | str | None:
     """Some new entries rely entirely on a working file. A timestamp does not identify its contents."""
+    import hashlib
     import stat
 
     try:

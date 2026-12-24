@@ -189,6 +189,15 @@ def test_the_bit_that_makes_a_new_file_runnable_counts(proj, then):  # noqa: F81
         assert last in why(proj.accept(good, code=2))
 
 
+def test_a_file_only_taken_out_of_git_later_is_a_change(proj):  # noqa: F811
+    """It stays on the disk and is ignored, so nothing shows it, but the merge would delete it from the project."""
+    proj.commit({"debug.log": "x\n"})
+    good = proj.give("open('.gitignore','a').write('debug.log\\n')", "ignore the log")["run_id"]
+    verify(proj, good, "--ok", "1")
+    last = go_on(proj, good, "import subprocess; subprocess.run(['git', 'rm', '-q', '--cached', 'debug.log'], check=True)")
+    assert last in why(proj.accept(good, code=2)) and (proj.work / "debug.log").exists()
+
+
 def test_what_the_person_did_in_the_copy_is_not_the_later_runs(proj):  # noqa: F811
     """A resume that changed nothing; then a conflict, which the person settles in the copy as accept says to."""
     rec = proj.give(TWO, "change a")
