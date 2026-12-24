@@ -493,6 +493,11 @@ trust_socket = true
 # 跨客户端交接定向唤醒默认关闭（#1499，ccx/handoff_receipt.py）：true 仅在目标端有钩子支持且非广播/非自唤醒/非回执时写入下一轮定向唤醒提示，不启常驻守护
 auto_wake = false
 
+[tidy]
+# 自动收旧文件（docs/tidy.zh.md）：true = 打开 AI 开工后，后台每个项目一天最多一次，把旧交接、旧报告和旧运行打印的东西收进压缩包。
+# 界限和手动收一样：最新 50 份交接、30 天内的报告和打印的东西不收。只收不删，`ccx project prune` 看清单，`--restore` 取回。默认关。
+auto = false
+
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的
 # 花费和 `ccx show <id>`）；line = 默认，full = 每次都给完整结果（以前的样子）。`ccx show <id>` 永远是完整结果。
