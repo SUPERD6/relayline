@@ -1,0 +1,26 @@
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-one-write"]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install pytest
+      - name: how long one write takes
+        run: python try_time.py
+      - run: python -m pytest -q tests/test_one_way_to_write.py tests/test_autonomy.py tests/test_bad_file_not_overwritten_1391.py tests/test_desk_seen.py --durations=5
+      - name: again, ten times
+        run: |
+          foreach ($i in 1..10) { python -m pytest -q tests/test_one_way_to_write.py -k "killed or same_time or reader"; if ($LASTEXITCODE) { exit 1 } }
