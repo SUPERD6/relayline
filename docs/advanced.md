@@ -140,7 +140,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 
 | Group | Options | Label |
 |---|---|---|
-| Task | `brief ...` (or `--brief-file`, stdin), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok`, `--carry-on TOOL[:SESSION]`, `--old-stopped`, `--not-agent PID` (go on with a conversation that stopped here, [features](features.md)) | Shipped; these three Experimental (fake CLIs only) |
+| Task | `brief ...` (or `--brief-file`, stdin), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok`, `--carry-on TOOL[:SESSION]`, `--old-stopped`, `--not-agent PID` (go on with a conversation that stopped here, [features](features.md)) | Shipped; these three Experimental (`--carry-on` run for real once, Claude Code to Antigravity; the rest fake CLIs only) |
 | What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped; `--seat` Experimental (seats: fake CLIs only) |
 | Acceptance | `--check CMD`, `--review auto\|on\|off`, `--reviewer AGENT[:MODEL[:EFFORT]]`, `--namecheck warn\|fail\|off`, `--strict-brief` | `--reviewer` (fake CLIs only so far) and `--strict-brief` Experimental; the rest Shipped |
 | Background | `--bg`, `--wait SECONDS` | Shipped |

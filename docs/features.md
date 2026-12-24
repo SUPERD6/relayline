@@ -1041,6 +1041,7 @@ person; under 6 ms a session. The notice reaching the model and the model acting
 session. A terminal opened from inside the other tool's own session (a window its shell started) counts as started
 by it, so no notice.
 
+<a id="carry-on"></a>
 **Another AI goes on with it as a run (experimental).** `ccx run --carry-on claude --to codex` gives Codex, as its task,
 the conversation of Claude Code's that stopped midway in this folder. The task is put together by code: what you asked for
 there (secrets masked; over about 24,000 characters the middle is left out and it says so), then, as information only, the
@@ -1087,7 +1088,9 @@ when:
 Ordinary `ccx run`s do not take the folder (several at once stay the lead's choice), and a window you open yourself is
 not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
-`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
+`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Run for real once, on Windows on 2026-12-23: Claude Code cut off on purpose, Antigravity went on.
+The other way round (Antigravity cut off, Claude Code goes on) stopped at finding the folder; that is fixed, but not run for real again. Everything else, Codex on either side included,
+and a quota that really ran out in your own conversation: fake CLIs only.
 
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
