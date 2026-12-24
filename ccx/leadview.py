@@ -210,8 +210,16 @@ def receipt_notes(res: dict) -> list[str]:
         n = missed.get("count")
         notes.append(f"namecheck: {n} file{'s' if n != 1 else ''} not checked" if n else
                      "namecheck: the changed files were not checked")
+    if res.get("walk"):                             # #1903: how far the changed page was clicked through, or why not
+        notes.append("page: " + res["walk"])
     if res.get("subagent_tools") == "told only":    # #1880
         notes.append("own sub-agents: only told not to start any (their tools could not be removed on this run)")
+    if res.get("mcp_off"):                          # not left to the sub-agent to say
+        notes.append("started without MCP servers: " + ", ".join(res["mcp_off"]) + " (--mcp keeps them)")
+    if (res.get("mcp_retry") or {}).get("servers"):     # it asked for one of them: ccx went on once with them on
+        r = res["mcp_retry"]
+        notes.append("started without MCP servers: " + ", ".join(r.get("off") or r["servers"])
+                     + "; went on with them on after the sub-agent asked for: " + ", ".join(r["servers"]))
     planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged
     if planted:
         notes.append(planted)
@@ -359,7 +367,8 @@ def line(res: dict) -> dict:
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("who_changed", "files_changed_more", "effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
-              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
+              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
+              "not_read_only"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

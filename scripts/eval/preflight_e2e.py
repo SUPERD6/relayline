@@ -57,7 +57,8 @@ class Preflight:
         self.work, self.cap, self.review = work, cap, review
         self.hub = work / "hub"
         self.hub.mkdir(parents=True, exist_ok=True)
-        self.env = {**lead_env(), "CCX_HUB": str(self.hub), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1"}
+        self.env = {**lead_env(), "CCX_HUB": str(self.hub), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1",
+                    "CCX_NO_SELF_CHECK": "1"}
         self.state: dict = {}
         self.exit_wait = 60.0                             # how long the stop step waits for the run's ccx to exit
 

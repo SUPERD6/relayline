@@ -205,6 +205,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["fix_round_not_started"] = record["fix_round_not_started"]
     if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
         out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
+    if record.get("offline") and record.get("kind") != "env":       # stopped by a limit meanwhile: its own hint stands
+        out["offline"] = f"{record['offline']}: go on once the network is back"
     if record.get("not_saved"):
         out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
@@ -243,11 +245,12 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):
         out["capacity_recovery"] = record["capacity_recovery"]
-    for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
+    # #1059: which step wanted what, and why not; who got none of it because this work is read-only
+    for key in ("model_allowlist", "model_allowlist_earlier", "not_read_only"):
         if record.get(key):
             out[key] = record[key]
-    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
-             if not (k and atts[k - 1].get("kind") == "policy" and atts[k - 1]["rung"] == a["rung"])]
+    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy or MCP retry stays on its rung
+             if not (k and atts[k - 1].get("kind") in ("policy", "mcp") and atts[k - 1]["rung"] == a["rung"])]
     if len(chain) > 1:
         out["escalated"] = " -> ".join(chain)
     blocked = sum(a.get("kind") == "policy" for a in atts)
@@ -405,6 +408,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         missed = unchecked(record["namecheck"])
         if missed:
             out["namecheck_not_checked"] = missed
+    if record.get("walk"):
+        from .walk import line as walked
+        if said := walked(record["walk"]):
+            out["walk"] = f"{said} (`ccx walk show {record['run_id']}`)"
     if record.get("edited_tests") and "edited_tests" not in out:
         out["edited_tests"] = record["edited_tests"]
     if before := edited_before(record):
@@ -426,7 +433,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["base"] = record["base_note"]
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
-    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
+    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held",    # #1215, #1217, #1216: what this resume found
+                "mcp_off", "mcp_retry"):                                               # the person's MCP servers this run went without, and
+        #                                                                                the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):
