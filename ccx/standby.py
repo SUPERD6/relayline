@@ -31,6 +31,7 @@ TRIES = 3                       # in a row, with next to nothing done: then a pe
 NOTHING_DONE = 1000             # tokens: a run the limit stopped again at once used none
 MARGIN_S = 120.0                # after the limit is said to be back
 KEEP_S = 7.5 * 86400            # a weekly limit comes back within 7 days
+ALARM_DAYS = alarm.DAYS - 1      # an alarm cannot be set for later: Windows deletes it by then
 DIED_S = 180.0                  # a run that worked shows a sign of life every minute (delegate's heartbeat)
 LOOK_AT_MOST = 20000            # files of a folder without git
 WENT_ON = "CCX_WENT_ON"         # set for the `ccx resume` that go_on.py starts: {"at", "why", "n"} (`came`)
@@ -63,16 +64,25 @@ def _look(p, got: dict) -> None:
 
 
 # ---------------------------------------------------------------- a run begins and ends
-def own(rec: dict, cfg: dict) -> bool:
+def own(rec: dict) -> bool:
     """Work somebody gave ccx, that ccx alone goes on with: not a question, a review, a piece of a queue (`ccx q run` goes
-    on with those), a run inside another one, or one billed per token."""
+    on with those), or a run inside another one."""
     label = str(rec.get("label") or "")
-    if any(paidreview.per_token(cfg, a) for a in {rec.get("agent"), rec.get("to"), *(a.get("agent") for a in
-                                                  ledger.attempts_of(rec))} if a):
-        return False
-    return not (rec.get("ephemeral") or rec.get("parent_run") or rec.get("pipeline") or rec.get("provider")
+    return not (rec.get("ephemeral") or rec.get("parent_run") or rec.get("pipeline")
                 or rec.get("queue_dispatch_id") or label.startswith((*ledger.OWN_LABELS, "q:"))
                 or str(rec.get("caller") or "").startswith("ccx"))
+
+
+def _paid(rec: dict, cfg: dict) -> str | None:
+    """Who in it is, or may be, billed per token, as the reason why it does not go on with nobody there."""
+    agents = [rec.get("agent"), rec.get("to"), *(a.get("agent") for a in ledger.attempts_of(rec))]
+    if rec.get("mode") == "write" and rec.get("review_mode") != "off":
+        rc = cfg.get("review") or {}
+        also = rc.get("also") or []
+        agents += [rec.get("reviewer"), *(rc.get("by") or {}).values(), *([also] if isinstance(also, str) else also)]
+    who = rec.get("to") if rec.get("provider") else next(
+        (a for a in (str(x).split(":")[0] for x in agents if x) if paidreview.per_token(cfg, a)), None)
+    return f"{who}, which does or may review this work, is billed per token" if who else None
 
 
 def came() -> dict:
@@ -112,7 +122,7 @@ class Watch:
             if self.over.wait(0.2):
                 return
         rec = self.beat.record
-        if not own(rec, self.cfg):
+        if not own(rec) or _paid(rec, self.cfg):
             return
         try:
             with waitlist.lock(self.p):
@@ -140,14 +150,14 @@ class Watch:
             if not on(self.p, cfg):
                 waitlist.clear(self.p, why="it was switched off")
                 return
-            if rec is None or not own(rec, cfg):
+            if rec is None or not own(rec):
                 return
             run_dir = self.p.runs / rec["run_id"]
             by = ledger.final_holder(run_dir)
             if by and by[1].get("pid") != os.getpid():
                 waitlist.clear(self.p, rec["run_id"])            # `ccx stop --abandon`, say: that record stands
                 return
-            self._settle(rec)
+            self._settle(rec, cfg)
             return
         except Exception as e:  # noqa: BLE001 — the work is done; the receipt says it
             said = {"at": None, "why": str(e)[:300]}
@@ -158,8 +168,12 @@ class Watch:
         rec["go_on"] = said                             # for its receipt
         waitlist.put(self.p, rec["run_id"], said)
 
-    def _settle(self, rec: dict) -> None:
+    def _settle(self, rec: dict, cfg: dict) -> None:
         at, why = back_at(rec)
+        if at and (self.p.runs / rec["run_id"] / "stop.request").exists():
+            at, why = None, "it was stopped"
+        if at and (why := _paid(rec, cfg)):
+            at = None
         with waitlist.lock(self.p):
             got = waitlist.read(self.p)
             mine = got["runs"].pop(rec["run_id"], {})
@@ -178,8 +192,8 @@ class Watch:
                     waitlist.arm(self.p, got)
             finally:
                 waitlist.write(self.p, got)
-            if at or why or self.why:
-                self._say(rec, {"at": at} if at else {"at": None, "why": why or self.why})
+        if at or why or self.why:                       # outside: whoever judges the run holds its lock and wants the list
+            self._say(rec, {"at": at} if at else {"at": None, "why": why or self.why})
 
 
 def _cut(p, rid: str, e: dict) -> float | None:
@@ -202,53 +216,70 @@ def back_at(rec: dict) -> tuple[float | None, str | None]:
         return None, "the tool did not say when its limit is back"
     if not rec.get("session_id"):
         return None, "it had no conversation to go on with"
+    if at > time.time() + ALARM_DAYS * 86400:
+        return None, "its limit is back only in more than a week"
     return at + MARGIN_S, None
 
 
 # ---------------------------------------------------------------- the alarm rang
-def due(p, cfg: dict, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
+def due(p, cfg: dict, failed, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
     """([{"rec", "why", "cut"}] of what goes on now, {run id: why not, for those that never will}). Everything is looked at
-    anew: hours or days have passed."""
+    anew: hours or days have passed. `failed(run id)`: a context that keeps what goes wrong with one from the others."""
     now, go, never = now or time.time(), [], {}
     verdicts = ledger.read_verdicts(p)
     for rid, e in waitlist.listed(p).items():
-        try:
-            rec = ledger.load_run(p, rid)
-        except (OSError, ValueError):
-            never[rid] = ""
-            continue
-        if rec.get("state") == "running":
-            continue                                    # at work, or its ccx cannot be asked: the next sweep closes it
-        at = e.get("at") or back_at(rec)[0]               # none kept: its ccx ended before it could, or was cut off again
-        if at and at > now:
-            continue
-        since = _ended(p.runs / rid)
-        cut = _cut(p, rid, e) if rec.get("kind") == "interrupted" else None
-        why, since, no = ("restart", cut, None) if cut else ("quota", since, None if back_at(rec)[0] else "")
-        no = no if no is not None else _not_any_more(p, cfg, rec, verdicts, since, now)
-        if no is None and e.get("idle", 0) >= TRIES:
-            no = f"it went on by itself {e['idle']} times in a row and got nowhere"
-        if no is None:
-            go.append({"rec": rec, "why": why, "cut": cut})
-        else:
-            never[rid] = no
+        with failed(rid):
+            one = _due(p, cfg, rid, e, verdicts, now)
+            if isinstance(one, str):
+                never[rid] = one
+            elif one:
+                go.append(one)
     return go, never
 
 
-def _not_any_more(p, cfg: dict, rec: dict, verdicts: dict, since: float, now: float) -> str | None:
-    """Why a run that waited is not gone on with, "" when somebody has settled it; None: go on."""
+def _due(p, cfg: dict, rid: str, e: dict, verdicts: dict, now: float) -> dict | str | None:
+    """One of them: what goes on, why it never will, or None: it waits."""
+    try:
+        rec = ledger.load_run(p, rid)
+    except (FileNotFoundError, ValueError):
+        return ""
+    if rec.get("state") == "running":
+        return None                                     # at work, or its ccx cannot be asked: the next sweep closes it
+    at, _ = back_at(rec)
+    if (when := e.get("at") or at) and when > now:       # none kept: its ccx ended before it could, or was cut off again
+        return None
+    cut = _cut(p, rid, e) if rec.get("kind") == "interrupted" else None
+    if not cut and not at:
+        return ""
+    if _settled(p, rec, verdicts):
+        return ""
+    if (no := _not_any_more(p, cfg, rec, cut or _ended(p.runs / rid), now)) is not None:
+        return no
+    if e.get("idle", 0) >= TRIES:
+        return f"it went on by itself {e['idle']} times in a row and got nowhere"
+    return {"rec": rec, "why": "restart" if cut else "quota", "cut": cut}
+
+
+def _settled(p, rec: dict, verdicts: dict) -> bool:
+    """Has somebody stopped, judged or dismissed it?"""
+    return bool(rec.get("dismissed") or rec["run_id"] in verdicts or (rec.get("verdict") or {}).get("ok") is not None
+                or (p.runs / rec["run_id"] / "stop.request").exists())
+
+
+def _not_any_more(p, cfg: dict, rec: dict, since: float, now: float) -> str | None:
+    """Why a run that waited is not gone on with, "" when that needs no words; None: go on."""
     rid = rec["run_id"]
-    if not own(rec, cfg) or rec.get("host") not in (None, socket.gethostname()):
-        return ""
-    if rec.get("dismissed") or rid in verdicts or (rec.get("verdict") or {}).get("ok") is not None:
-        return ""
-    if (p.runs / rid / "stop.request").exists():
+    if not own(rec) or rec.get("host") not in (None, socket.gethostname()):
         return ""
     if now - since > KEEP_S:
         return "it waited for more than a week"
+    if who := _paid(rec, cfg):
+        return who
     if any(jobcost._when(r) > jobcost._when(rec) and r.get("kind") not in NOTHING_RAN for r in jobcost.runs(p, rec)[0].values()):
         return ""                                       # another run went on with it
     cwd = Path(rec.get("cwd") or "")
+    if rec.get("cwd") and cwd.anchor and not os.path.exists(cwd.anchor):
+        return None                                     # a drive that is not there yet after a restart: go_on.py waits
     if not rec.get("cwd") or not cwd.is_dir():
         return f"its folder {cwd} is not there"
     if rec.get("mode") != "read" and (what := _changed(p, rid, cwd, since)):
@@ -351,20 +382,20 @@ def _all(cwd: Path) -> list[Path] | None:
     return out
 
 
-def starts(p, one: dict, new: str) -> bool:
+def starts(p, cfg: dict, one: dict, new: str) -> bool:
     """May it start now, as the run `new`? Looked at once more: minutes may have passed since `due`, and a person may have
-    stopped, judged or changed something. Counted before it starts: a run that takes the computer down with it must not do
-    so for ever."""
+    stopped, judged or changed something. When not, `due` says why the next time it looks. Counted before it starts: a run
+    that takes the computer down with it must not do so for ever."""
     rid = one["rec"]["run_id"]
-    with waitlist.lock(p):
-        got, cfg, now = waitlist.read(p), load_config(p), time.time()
+    if _not_any_more(p, cfg, ledger.load_run(p, rid), one["cut"] or _ended(p.runs / rid), time.time()) is not None:
+        return False
+    with waitlist.lock(p):                              # last, and nothing slow in it: a stop meanwhile waits for it
+        got = waitlist.read(p)
         e = got["runs"].get(rid)
-        if not e or not on(p, cfg) or dispatch_mark(p).exists():
+        if (not e or not on(p, load_config(p)) or dispatch_mark(p).exists()
+                or _settled(p, ledger.load_run(p, rid), ledger.read_verdicts(p))):
             return False
-        since = one["cut"] or _ended(p.runs / rid)
-        if _not_any_more(p, cfg, ledger.load_run(p, rid), ledger.read_verdicts(p), since, now) is not None:
-            return False                                # `due` says why the next time it looks
-        got["runs"][rid] = {"at": None, "idle": e.get("idle", 0) + 1, "cut": one["cut"], "new": new}
+        got["runs"][rid] = {**e, "at": None, "idle": e.get("idle", 0) + 1, "cut": one["cut"], "new": new}
         waitlist.write(p, got)
     return True
 
@@ -382,13 +413,14 @@ def settle(p, drop=(), later=(), again: float | None = None) -> None:
         _set_anew(p, got)
 
 
-def stumbled(p, again: float) -> None:
-    """ccx itself failed when the alarm rang: what was due is looked at `again`, but not for ever."""
+def stumbled(p, again: float, only: list[str] | None = None) -> None:
+    """ccx itself failed when the alarm rang, at those or before it came to any (`only` None: all that were due): looked at
+    `again`, but not for ever."""
     given_up = []
     with waitlist.lock(p):
         got = waitlist.read(p)
         for rid, e in list(got["runs"].items()):
-            if e.get("at") and e["at"] <= time.time():
+            if rid in only if only is not None else (e.get("at") or 0) <= time.time():
                 e.update(at=again, quiet=True, errors=e.get("errors", 0) + 1)
                 if e["errors"] >= TRIES:
                     given_up.append(rid)

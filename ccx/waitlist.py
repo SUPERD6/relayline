@@ -27,19 +27,29 @@ def lock(p, wait: float = 10.0):
 
 
 def read(p) -> dict:
+    """OSError: it is there and cannot be read, which does not mean that nothing waits."""
     try:
-        got = json.loads(_file(p).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        got = json.loads(_patiently(_file(p).read_text, encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
         return {"runs": {}}
     runs = got.get("runs") if isinstance(got, dict) and got.get("fmt") == FMT else None
     return {**got, "runs": {k: v for k, v in runs.items() if isinstance(v, dict)}} if isinstance(runs, dict) else {"runs": {}}
+
+
+def _patiently(what, **more):
+    """Windows refuses what another program has open for a moment."""
+    for _ in range(20):
+        with contextlib.suppress(PermissionError):
+            return what(**more)
+        time.sleep(0.05)
+    return what(**more)
 
 
 def write(p, got: dict) -> None:
     if got["runs"] or got.get("set"):
         atomic_json(_file(p), {"fmt": FMT, **got})
     else:
-        _file(p).unlink(missing_ok=True)
+        _patiently(_file(p).unlink, missing_ok=True)
 
 
 def arm(p, got: dict) -> None:
@@ -66,31 +76,29 @@ def arm(p, got: dict) -> None:
     got["set"] = {"at": at, "wake": wake, "made": time.time(), **({} if gone else {"left": True})}
 
 
-def clear(p, run_id: str | None = None, why: str = "it was called off", wait: float = 10.0) -> bool:
-    """A person wants nothing (more) to go on by itself, or not this run. Was there anything? OSError, oslock.Busy: it could
-    not be written down."""
-    if not _file(p).exists():
-        return False
+def clear(p, run_id: str | None = None, why: str = "it was called off", wait: float = 10.0,
+          judging: bool = False) -> dict[str, dict]:
+    """A person wants nothing (more) to go on by itself, or not this run. What was on the list. OSError, oslock.Busy: it
+    could not be written down. `judging`: its verdict's lock is held by this process."""
+    if not _file(p).exists() or run_id and run_id not in listed(p):         # nor is Windows asked anything then
+        return {}
     with lock(p, wait):
         got = read(p)
-        gone = [run_id] if run_id in got["runs"] else [] if run_id else [*got["runs"]]
-        some = bool(gone or not run_id and got.get("set"))
-        for rid in gone:
-            del got["runs"][rid]
+        gone = {k: got["runs"].pop(k) for k in ([run_id] if run_id else [*got["runs"]]) if k in got["runs"]}
         try:
             arm(p, got)
         finally:
             write(p, got)
-            for rid in gone:
-                tell(p, rid, why, waiting=True)
-    return some
+    for rid in gone:                                    # outside: whoever judges a run holds its lock and wants the list
+        tell(p, rid, why, waiting=True, judging=judging)
+    return gone
 
 
-def settled(p, run_id: str) -> None:
+def settled(p, run_id: str, judging: bool = False) -> None:
     """Somebody judged that run, or took its changes back. Never raises, never waits long (the queue's lock may
     be held): when the alarm rings all of it is looked at anew."""
     with contextlib.suppress(OSError, ValueError, oslock.Busy):
-        clear(p, run_id, "it was settled", wait=1.0)
+        clear(p, run_id, "it was settled", wait=1.0, judging=judging)
 
 
 def left(p) -> dict:
@@ -102,17 +110,19 @@ def listed(p) -> dict[str, dict]:
     return read(p)["runs"]
 
 
-def tell(p, rid: str, why: str, waiting: bool = False) -> None:
+def tell(p, rid: str, why: str, waiting: bool = False, judging: bool = False) -> None:
     """Write in a run's record why it does not go on by itself, for its receipt and the list of what waits. `waiting`: only
-    where the record says that it will."""
-    put(p, rid, {"at": None, "why": why}, waiting)
+    where the record says that it will. `judging`: as in `clear`."""
+    put(p, rid, {"at": None, "why": why}, waiting, judging)
 
 
-def put(p, rid: str, said: dict, waiting: bool = False) -> None:
-    """Read anew and written at once: somebody may have judged it meanwhile."""
-    with contextlib.suppress(OSError, ValueError):
+def put(p, rid: str, said: dict, waiting: bool = False, judging: bool = False) -> None:
+    """Under the lock of its verdict: somebody may judge it at this moment."""
+    with contextlib.suppress(OSError, ValueError), contextlib.nullcontext() if judging else ledger.verdict_lock(p, rid):
         rec = ledger.load_run(p, rid)
         if rec.get("state") == "running" or waiting and not (rec.get("go_on") or {}).get("at"):
             return
+        if said["at"] and rid not in listed(p):         # called off just now
+            said.update(at=None, why="it was called off")
         rec["go_on"] = said
         ledger.write_record(p.runs / rid, rec)
