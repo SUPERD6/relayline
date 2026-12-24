@@ -1265,6 +1265,7 @@ class Jobs:
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
+            "stay_in_folder": _cut(res.get("stay_in_folder"), 300),
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
             "usd_whole_job": self._whole(rec),

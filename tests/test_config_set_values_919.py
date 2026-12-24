@@ -79,6 +79,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
             "(no wildcards)" for v, bad in (("X*", "X*"), ("A;1B", "1B"), ("A B", "A B"), ("A,B", "A,B"))}),
     "security.credential_guard": on_off("security.credential_guard"),
     "security.credential_dirs": folders(),
+    "claude_subagent.stay_in_folder": on_off("claude_subagent.stay_in_folder"),
     "security.allowed_models": (
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
         {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "

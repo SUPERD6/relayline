@@ -218,6 +218,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["changed_meanwhile"] = record["changed_meanwhile"]
     if record.get("read_guard_unchecked"):              # ... whose shell commands ccx's check was not seen to look at
         out["read_guard_unchecked"] = record["read_guard_unchecked"]
+    if record.get("stay_in_folder", "on") != "on":      # asked for, and not held in full
+        out["stay_in_folder"] = record["stay_in_folder"]
     if last.get("substituted_for"):
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):

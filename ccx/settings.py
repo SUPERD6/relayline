@@ -153,6 +153,8 @@ SETTINGS = {
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
+    "claude_subagent.stay_in_folder": (_bool, "experimental: a Claude sub-agent's file tools keep to the repository; default false. "
+                                      "also_read, folders that stay readable, is set in tiers.toml only"),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
                                                  "named is not limited; empty (default) = no limit; no effort part; "
