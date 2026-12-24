@@ -37,7 +37,7 @@ Claude Code 和 Codex 每轮开始前都会跑 `UserPromptSubmit` hook（Claude 
 `ccx turn --as <工具>`，每轮最多约 300 token：
 
 1. 给这个读者的新留言（短的全文，长的给第一行加 `ccx board` 提示）；
-2. 自上次以来 `.ccx/context.md` 改了哪几行（只给改动行，绝不推全文），以及别人新加的项目日志；
+2. 别人新加的项目日志（里面有交接给这个读者的，先说一句：用户要它接着做的话，先读哪份文件），以及自上次以来 `.ccx/context.md` 改了哪几行（只给改动行，绝不推全文）；
 3. 原来 H10 的“对话太长”一行提示。
 
 没有新东西就什么也不打印、不花 token。`dsh` 没有开局或每轮 hook（0.2.1-rc.3，用 `dsh --profile headless --dump-config`

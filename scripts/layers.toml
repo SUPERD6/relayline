@@ -83,6 +83,7 @@ tools = [
     "handoff_files",
     "lead",
     "metering",
+    "own_files",
     "pickable",
     "quota_signals",
     "readguard",

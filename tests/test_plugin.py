@@ -229,6 +229,7 @@ class TestPluginVersionDrift(Env):
             self.assertIn("does not match a release tag", msg)
         msg = plugin_version_row("0.8.3", copies, "/e/ccx/doctor.py", pins=pins, checkout=True)[1]
         self.assertIn("source checkout", msg)
+        self.assertIn("`git pull`", msg)                              # no package of either name to upgrade
 
     def test_a_branch_ref_keeps_the_update_hint(self):
         msg = plugin_version_row("0.8.3", {"/p/0.8.2": "0.8.2"}, "/e/ccx/doctor.py", checkout=False,

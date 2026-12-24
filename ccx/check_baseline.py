@@ -11,6 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from . import own_files
 from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
@@ -164,7 +165,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
     """An independent local clone: no source worktree registration, index, branch or checkout is changed."""
     began = time.monotonic()
     out = {"status": "Unknown", "reason": start.get("reason", "baseline unavailable")}
-    temporary = None
+    temporary, check = None, {}
     try:
         if start.get("status") != "ready":
             return out
@@ -219,7 +220,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
                 Path(p).resolve().is_relative_to(Path(start["repo"]).resolve()) for p in origins)):
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
     except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
-        out = {"status": "Unknown", "reason": "baseline checkout or command could not run"}
+        out = {"status": "Unknown", "reason": "baseline checkout or command could not run",
+               **({"check": check} if own_files.kept(check) else {})}
     finally:
         if temporary is not None and temporary.parent == run_dir.resolve():
             try:
@@ -285,6 +287,12 @@ class Checks:
         if self.start is not None:
             record["check_baseline_start"] = self.start
 
+    def _added(self, check: dict) -> None:
+        """Approvals that came in during any check of this run: the receipt shows only the last check."""
+        if check.get("own_files_longer"):
+            self.record["own_files_longer"] = sorted({*check["own_files_longer"],
+                                                      *(self.record.get("own_files_longer") or [])})
+
     def __call__(self, cmd: str, **kwargs) -> dict:
         checks = self.record.setdefault("checks", [])
         if self.stop_file is not None:
@@ -294,6 +302,7 @@ class Checks:
         for k in ("git_config_changed", "git_held"):
             if check.get(k):                 # from run_check itself, where no run compares
                 self.record[k] = sorted({*check[k], *(self.record.get(k) or [])})
+        self._added(check)
         if self.record.get("git_held"):      # #1656: the check changed git's settings: no git here from now on
             checks.append(check)
             return check
@@ -319,6 +328,11 @@ class Checks:
             self.record["check_baselines"] = list(self.baselines.values())
             self.record["check_baseline_seconds"] = round(sum(b["seconds"] for b in self.baselines.values()), 3)
             extra_seconds = baseline["seconds"]
+            seen = baseline.get("check") or {}      # it runs the project's code too: what it did to ccx's files counts
+            self._added(seen)
+            if seen.get("own_files_changed"):
+                own_files.spoil(check, seen["own_files_changed"])
+                return check
         baseline = self.baselines[cmd]
         if self.sensitivity != "off":
             evidence = baseline
@@ -353,4 +367,5 @@ def log_fields(check: dict) -> dict:
     return {k: check[k] for k in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                                 "baseline_comparison", "new_failures", "sensitivity", "fixed_cases",
                                 "sensitivity_seconds", "sensitivity_hint",
-                                "program_from_task_dir", "programs_passed_over") if k in check}
+                                "program_from_task_dir", "programs_passed_over", "login_hint",
+                                "own_files_changed", "own_files_longer") if k in check}
