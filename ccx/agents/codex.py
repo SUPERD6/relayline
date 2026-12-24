@@ -112,8 +112,10 @@ def no_subagent_catalog(model: str, folder: Path, why: list | None = None) -> li
         installed = re.search(r"\d+\.\d+\.\d+", getattr(cli_version, "__wrapped__", cli_version)("codex"))
         if not installed:
             return no("the installed Codex's version is unknown")
-        if str(cache.get("client_version") or "") != installed.group():
-            return no(f"models_cache.json was written by Codex {cache.get('client_version')}, "
+        if not cache.get("client_version"):
+            return no("models_cache.json has no client_version")
+        if str(cache["client_version"]) != installed.group():
+            return no(f"models_cache.json was written by Codex {cache['client_version']}, "
                       f"not the installed {installed.group()}")
         models = cache["models"]
         if not isinstance(models, list):
@@ -123,19 +125,24 @@ def no_subagent_catalog(model: str, folder: Path, why: list | None = None) -> li
         out = [{k: v for k, v in m.items() if k not in SUBAGENT_CATALOG_KEYS} for m in models if isinstance(m, dict)]
         text = json.dumps({"models": out}, ensure_ascii=False, sort_keys=True)
         f = folder / SUBAGENT_CATALOG_FILE.format(hashlib.sha256(text.encode("utf-8")).hexdigest()[:16])
-        if not f.is_file():
-            _write_catalog(folder, f, text)
     except FileNotFoundError:
         return no("no models_cache.json")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return no(f"models_cache.json could not be used ({type(e).__name__})")
+    try:
+        if f.is_file():
+            os.utime(f)                     # its time is when it was last used: the clean-up keeps what is in use
+        else:
+            _write_catalog(folder, f, text)
+    except OSError as e:
+        return no(f"the catalog file in {folder} could not be written ({type(e).__name__})")
     return ["-c", f"model_catalog_json={json.dumps(str(f.resolve()))}"]
 
 
 def _write_catalog(folder: Path, f: Path, text: str) -> None:
     """Writes `f` whole: runs at once (other processes, or threads of one `ccx batch`) each write a temp file of their
-    own and swap it in; one that loses the swap uses the file the other wrote. Then drops other catalogs over a day
-    old."""
+    own and swap it in; one that loses the swap uses the file the other wrote. Then drops other catalogs not used for
+    a day (each use touches its file), and temp files a killed run left."""
     folder.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=f.name + ".", suffix=".tmp")
     try:
@@ -147,10 +154,13 @@ def _write_catalog(folder: Path, f: Path, text: str) -> None:
             if not f.is_file():             # Windows refuses a swap onto a file still open; theirs is the same text
                 raise
     finally:
-        if os.path.exists(tmp):
+        try:
             os.unlink(tmp)
+        except OSError:
+            pass                            # swapped in, or left for the clean-up below
     old = time.time() - 86_400
-    for g in folder.glob(SUBAGENT_CATALOG_FILE.format("*")):
+    pattern = SUBAGENT_CATALOG_FILE.format("*")
+    for g in [*folder.glob(pattern), *folder.glob(pattern + ".*.tmp")]:
         try:
             if g != f and g.stat().st_mtime < old:
                 g.unlink()

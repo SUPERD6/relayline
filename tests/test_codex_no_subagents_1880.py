@@ -62,7 +62,9 @@ def test_nothing_where_the_catalog_cannot_be_used(tmp_path, monkeypatch):
     assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path, why) == []  # written by another Codex
     assert why == ["models_cache.json was written by Codex 0.162.0, not the installed 0.163.0"]
     _home(tmp_path, monkeypatch, {k: v for k, v in CACHE.items() if k != "client_version"})
-    assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path) == []
+    why = []
+    assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path, why) == []
+    assert why == ["models_cache.json has no client_version"]
     _home(tmp_path, monkeypatch, CACHE)
     monkeypatch.setattr(cx, "cli_version", lambda agent: "")            # the version is unknown
     assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path) == []
@@ -82,6 +84,14 @@ def test_threads_at_once_each_get_the_whole_file(tmp_path, monkeypatch):
     assert len(json.loads(f.read_text(encoding="utf-8"))["models"]) == 3
 
 
+def test_a_folder_that_cannot_be_written_says_so(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch, CACHE)
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    why = []
+    assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path / "file" / "catalogs", why) == []
+    assert why[0].startswith("the catalog file in ")
+
+
 def test_files_of_earlier_catalogs_go_after_a_day(tmp_path, monkeypatch):
     folder = tmp_path / "catalogs"
     folder.mkdir()
@@ -92,6 +102,15 @@ def test_files_of_earlier_catalogs_go_after_a_day(tmp_path, monkeypatch):
     _home(tmp_path, monkeypatch, CACHE)
     assert cx.no_subagent_catalog("gpt-6.3-astra", folder)
     assert not stale.exists() and fresh.exists() and len(list(folder.iterdir())) == 2
+    (used,) = [g for g in folder.iterdir() if g != fresh]
+    os.utime(used, (time.time() - 2 * 86_400,) * 2)                      # made two days ago, used again now
+    assert cx.no_subagent_catalog("gpt-6.3-astra", folder) and used.stat().st_mtime > time.time() - 60
+    left = folder / (cx.SUBAGENT_CATALOG_FILE.format("2" * 16) + ".abc.tmp")   # a killed run's temp file
+    left.write_text("{", encoding="utf-8")
+    os.utime(left, (time.time() - 2 * 86_400,) * 2)
+    _home(tmp_path, monkeypatch, {**CACHE, "models": CACHE["models"][:1]})  # a new catalog: the clean-up runs
+    assert cx.no_subagent_catalog("gpt-6.3-astra", folder)
+    assert used.exists() and not left.exists()
 
 
 class TestNoSubagentsRun(Env):
