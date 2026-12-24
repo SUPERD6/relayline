@@ -110,6 +110,15 @@ class TestReads(AdapterEnv):
         self.assertEqual(row["id"], rid)
         self.assertEqual(self.row(again)["id"], rid)
 
+    def test_rounds_that_began_in_the_same_second(self):
+        for n in range(6):                                              # an id says nothing about which came first
+            ts = 1798000000 + n * 60
+            rids = [self.record(ts=ts)]
+            for _ in range(3):
+                rids.append(self.record(ts=ts, resumed_from=rids[-1], result={"status": "done", "summary": f"round of {rids[-1]}"}))
+            job = self.ask("job", {"id": rids[-1]})
+            self.assertEqual((job["job"]["id"], job["said"]), (rids[0], f"round of {rids[2]}"))
+
     def test_a_question_only_reads(self):
         rid = self.go("what is here?", mode="read")
         row = self.row(rid)

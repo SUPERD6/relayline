@@ -120,6 +120,7 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
         except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             broken.append(rid)
     jobs: dict[str, Job] = {}
+    depth: dict[str, int] = {}
     for rid, (root, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
         first, aside, path = rid, False, {rid}
         while True:
@@ -132,10 +133,13 @@ def collect(rd, went_on: dict | None = None) -> dict[str, Job]:
             first = before
         job = jobs.setdefault(first, Job(first, seen[first][0]))
         (job.asides if aside and first != rid else job.runs).append(rec)
+        depth[rid] = len(path)
         if rid in reviews:
             job.reviewer = reviews[rid]
     for job in [j for j in jobs.values() if not j.runs]:      # what it began with has a later start than what followed: a clock set back
         job.runs = [job.asides.pop(0)]
+    for job in jobs.values():                                 # begun in the same second: what goes on from a run comes after it
+        job.runs.sort(key=lambda r: (when(r.get("ts")) or 0, depth[r["run_id"]]))
     jobs.update({rid: Job(rid, None, unreadable=True) for rid in broken})
     return jobs
 
