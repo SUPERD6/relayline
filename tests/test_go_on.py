@@ -111,6 +111,7 @@ class GoesOn(Env):
         with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE=status):
             got = self.ccx("run", "--from", "codex", "--to", "claude", "--mode", "write", "--no-fallback", "--review", "off",
                            *more, "add b.py")[1]
+        self.assertIn("run_id", got, self.err)
         return got["run_id"], got
 
     def rings(self, status="done"):
@@ -254,6 +255,23 @@ class GoesOn(Env):
         self.assertIn("did not say when", got["go_on"])
         self.assertIsNone(self.windows.entry)
 
+    def test_a_run_inside_another_one_leaves_its_entry_alone(self):
+        rid, _ = self.stopped()
+        with mock.patch.dict(os.environ, CCX_PARENT_RUN=rid):
+            self.stopped()
+        self.assertEqual(list(self.waits()), [rid])
+        self.assertIsNotNone(self.windows.entry)
+
+    def test_one_that_waits_a_little_longer_does_not_hold_up_the_next_alarm(self):
+        self.mains = False
+        first, _ = self.stopped()
+        self.rings()
+        soon = time.time() + 600
+        with mock.patch.dict(os.environ, FAKE_RESETS=str(int(soon))):
+            self.stopped()
+        self.assertEqual(self.windows.entry["at"], int(soon) + standby.MARGIN_S)
+        self.assertEqual(self.waits()[first]["quiet"], True)
+
     # ------------------------------------------------------------ the switch
     def test_off_as_shipped_and_off_removes_the_alarm_at_once(self):
         self.stopped()
@@ -307,6 +325,18 @@ class GoesOn(Env):
         new = self.last()
         self.assertEqual((new["resumed_from"], new["went_on"]["why"], new["ok"]), (rid, "restart", True))
         self.assertIsNone(self.windows.entry)
+
+    def test_it_goes_on_although_the_computer_went_down_once_more_before(self):
+        rid = self.cut()
+        self.mains = False
+        with self.boots():
+            go_on.main(str(self.hub))
+        self.assertEqual((self.resumed, len(self.waits())), ([], 1))
+        self.wait_for(rid, time.time() - 5)
+        self.mains = True
+        with self.boots(up=-60):                                # after its record was closed
+            go_on.main(str(self.hub))
+        self.assertEqual(self.last()["resumed_from"], rid)
 
     def test_a_run_whose_window_was_closed_does_not_come_back(self):
         rid = self.cut()
