@@ -2241,8 +2241,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 policy_retried = True
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
-        # quota, capacity: their own way on first; with mcp_back the attempts after it have no mcp_off to name
-        wanted = ([] if status == "done" or oc.kind in ("quota", "capacity")
+        # one that ended early (quota, capacity, login, model, timeout, a spend cap, a stop) takes its own way; with
+        # mcp_back the attempts after it have no mcp_off to name
+        wanted = ([] if status == "done" or ended_early
                   else mcp_asked_for(record.get("mcp_off"), oc.result))
         if wanted and not stop_file.exists():
             # it said in open_questions that it needs a server this attempt went without (mcp_off_note asks it to):
