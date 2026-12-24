@@ -312,7 +312,7 @@
   const closed = j => j.undone ? t("undone") : word("taken_", j.taken);
   function row(j) {
     const g = lane(j), need = data.needs.find(n => n.id === j.need);
-    const sub = g === "needs" ? need?.ask : g === "doing" ? (j.stopping ? t("stopping") : j.step) : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
+    const sub = g === "needs" ? need?.ask : j.stopping ? t("stopping") : g === "doing" ? j.step : g === "reviewing" && j.state === "running" ? [inReview(j) && t("rev_by", {who: name(j.reviewer.agent)}), j.step].filter(Boolean).join(colon())
       : [j.state === "stopped" ? h("span.tag", t("stopped")) : j.undone || j.taken ? h("span", closed(j)) : ODD.includes(j.state) ? h("span.tag.warm", word("state_", j.state)) : h("span.tag", {class: j.proof === "checked" ? "good" : sure(j) ? "" : j.proof === "failed" ? "bad" : "warm"}, word("proof_", proof(j))), j.moved && h("span", moved(j))];
     return h("li", h("button.item", {class: j.taken || j.undone ? "closed" : "", "data-f": j.id, "aria-current": String(j.id === jobId), onclick: () => show(j.id)}, dot(j), h("b", j.title),
       h("span.side", [j.by && name(j.by.agent), place(j.project), j.changed_at && ago(j.changed_at)].filter(Boolean).join(" · ")), h("span.sub", sub)));
@@ -394,7 +394,7 @@
   }
   function way(j) {
     const read = j.mode === "read", steps = [t(read ? "w_look" : "w_do", {who: name(j.by?.agent)}), j.reviewer && t("w_review", {who: name(j.reviewer.agent)}), t("w_done")].filter(Boolean), here = inReview(j) ? 1 : 0;
-    return h("ol.way", steps.map((label, i) => h("li", {class: i === here ? "now" : "", "aria-current": i === here ? "step" : null}, h("span.dot", {class: i < here ? "done" : i === here ? "doing" : "", "aria-hidden": "true"}), label, i === here && j.step && h("small", j.step))));
+    return h("ol.way", steps.map((label, i) => h("li", {class: i === here ? "now" : "", "aria-current": i === here ? "step" : null}, h("span.dot", {class: i < here ? "done" : i === here ? "doing" : "", "aria-hidden": "true"}), label, i === here && (j.stopping || j.step) && h("small", j.stopping ? t("stopping") : j.step))));
   }
   function buttons(j) {
     const id = j.id, can = a => j.can.includes(a), b = (f, label, click, cls = "") => h("button" + cls, {"data-f": f, "data-busy": "", onclick: click}, t(label));

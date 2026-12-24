@@ -3,6 +3,7 @@ clicked there is done. What the page itself does with odd answers: tests/test_ch
 import os
 import threading
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -142,6 +143,20 @@ class TestFromASentenceToAResult(Writes):
         self.assertEqual((kept, b.evaluate("document.querySelectorAll('#files li').length")), (["image.png", "需求.txt"], 0))
         self.assertIn("image.png", b.evaluate("document.querySelector('#job .mine').innerText"))
         self.shot(b, "files-job")
+
+    @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+    def test_a_stop_during_the_review_is_seen_until_it_has_stopped(self):
+        b = self.page()
+        item, panel = "document.querySelector('.item').innerText", "document.getElementById('job').innerText"
+        b.evaluate(SAY % "Codex 写，Claude 审。在 a.py 里加上 x")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        with writes("a.py=x = 1"), mock.patch.dict(os.environ, {"FAKE_REVIEW_HANG": "1", "FAKE_HANG_S": "8"}):
+            b.evaluate("document.querySelector('[data-f=start]').click()")
+            b.wait_for(f"({item}).includes('Claude 在审') && !!document.querySelector('#job [data-f=stop]') && {FREE}")
+            b.evaluate("document.querySelector('#job [data-f=stop]').click()")
+            b.wait_for(f"({item}).includes('正在停') && ({panel}).includes('正在停')")
+            self.shot(b, "stopping")
+            b.wait_for(f"({panel}).includes('停下了')")
 
     def shot(self, b, name):
         if folder := os.environ.get("CHAT_SHOTS"):
