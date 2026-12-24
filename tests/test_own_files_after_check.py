@@ -1,5 +1,6 @@
 """The acceptance command runs what a sub-agent wrote, with the person's rights. When ccx's own settings, holds or
 approvals are not as they were afterwards, its result does not count, and the receipt names the file."""
+import errno
 import json
 import sys
 from pathlib import Path
@@ -8,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import coverage, needsyou, own_files, queue as wq, review  # noqa: E402
+from ccx import check_baseline, coverage, gitconfig, needsyou, own_files, queue as wq, review  # noqa: E402
 from ccx.check_baseline import Checks  # noqa: E402
 from ccx.commands.workqueue import _settle  # noqa: E402
 from ccx.config import Paths  # noqa: E402
@@ -122,6 +123,22 @@ def test_a_result_that_does_not_count_is_not_called_passed(place, monkeypatch, c
     assert ("login_hint" in check) == hinted
 
 
+def test_nor_is_one_after_which_git_is_held(place, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key")
+    monkeypatch.setattr(gitconfig, "settle", lambda a, b, c, out, by="": bool(by) and not out.update(git_held=["core.x"]))
+    out = place("settings.toml", "print('no DEEPSEEK_API_KEY')", watch_git=True)
+    assert out["passed"] is False and out["env_withheld"] and "login_hint" not in out
+
+
+def test_it_is_said_also_when_the_disk_has_no_room_for_the_logs(place, monkeypatch, tmp_path):
+    def full(*a):
+        raise OSError(errno.ENOSPC, "full")
+    monkeypatch.setattr(check_baseline, "save_logs", full)
+    assert place("settings.toml", "f.unlink()", log_dir=tmp_path)["own_files_changed"]
+    with pytest.raises(OSError):                                    # nothing to say: the run ends as for any full disk
+        place("settings.toml", "", log_dir=tmp_path)
+
+
 def test_a_run_says_it_and_does_not_try_a_stronger_model(box):  # noqa: F811
     (box.work / "c.py").write_text(WRITE.format(name="settings.toml") + "f.write_text('[defaults]\\n')", encoding="utf-8")
     r = box.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--mode", "write", "--review", "off", "--check",
@@ -181,7 +198,6 @@ def test_pieces_merged_into_one_run_start_nothing_after_it(monkeypatch):
 
 
 def test_the_baseline_run_of_a_check_counts_too_and_added_approvals_are_kept(monkeypatch, tmp_path):
-    from ccx import check_baseline
     seen = iter([{"passed": True, "exit": 0, "own_files_longer": ["grants.jsonl"]}, {"passed": True, "exit": 0}])
     monkeypatch.setattr(check_baseline, "capture", lambda *a: {"status": "ready"})
     monkeypatch.setattr(check_baseline, "run_baseline", lambda *a: {"status": "Pass", "seconds": 0, "check": spoilt()})

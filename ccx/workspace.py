@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, holds, ledger, own_files, printed
+from . import childenv, diskroom, holds, ledger, own_files, printed
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
 from .newname import rename_new
@@ -951,11 +951,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         out["own_files_longer"] = own_longer
     if own_changed:
         out["own_files_changed"] = own_changed
-        if code == 0:
-            login_hint = ""             # it says "this check passed"; this one does not count
         if not stopped:
             broken = own_files.said(own_changed)
             out.update(passed=False, tail=f"{broken}\n{out['tail']}")
+    if code == 0 and not out["passed"]:
+        login_hint = ""                 # it says "this check passed"; this one does not count
     if tree_job:
         out["tree_job"] = tree_job
     if stopped:                         # neither passed nor failed, and none of the judgements below apply
@@ -968,7 +968,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     if log_dir is not None:
         from .check_baseline import failed_cases, save_logs
         out["failed_cases"] = failed_cases(stdout + "\n" + stderr, code)
-        save_logs(out, stdout, stderr, log_dir, log_name)
+        try:
+            save_logs(out, stdout, stderr, log_dir, log_name)
+        except OSError as e:                        # what was found is said, also with no room left for the logs
+            if not (own_changed and diskroom.is_full(e)):
+                raise
     if check_env.get("CCX_CHECK_ARTIFACTS") and not stopped:
         from .check_artifacts import save
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)

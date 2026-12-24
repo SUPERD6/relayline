@@ -749,8 +749,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 if chk.get("git_held"):              # #1656
                     halt = f"stopped: {gitconfig.said_held(chk['git_held'])}"
-                elif chk.get("own_files_changed"):
-                    halt = f"stopped: {chk['broken']}"
+                if chk.get("own_files_changed"):
+                    halt = f"{halt}; {chk['broken']}" if halt else f"stopped: {chk['broken']}"
                 not_landed.add(i)
                 continue
             skipped = []
@@ -1327,7 +1327,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         what = "the joint check changed git's settings" if chk.get("git_config_changed") else (
             "git was held while the joint check ran")
         if chk.get("own_files_changed"):             # said here: the next check starts from the files as they are now
-            said += f"; {own_files.said(chk['own_files_changed'])}"
+            said += f"; {own_files.said(chk['own_files_changed'], '')}"
         brief = {"cmd": cmd, "exit": chk["exit"], "git_held": chk["git_held"], **own_files.kept(chk)}
         ledger.append_event(p, {**event, "result": "rollback_failed", "head": at if mine else None, "check": brief,
                                 "rollback_error": "git is held"})

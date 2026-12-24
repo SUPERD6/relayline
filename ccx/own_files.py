@@ -108,10 +108,10 @@ def compare(p: Paths, before: dict) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(map(str, changed))), longer
 
 
-def said(changed: list[str]) -> str:
+def said(changed: list[str], then: str = ", then run only the check again") -> str:
     return (f"ccx's own files changed while the check ran ({', '.join(changed)}), by the check or by somebody else "
             "at that moment: this result does not count, which says nothing about the work; look at them, put back "
-            "what you did not change yourself, then run only the check again")
+            f"what you did not change yourself{then}")
 
 
 def said_longer(names: list[str]) -> str:
