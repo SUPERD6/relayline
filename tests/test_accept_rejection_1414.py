@@ -274,10 +274,10 @@ class TestConcurrentDecision(RejectEnv):
         read = ledger.read_record
         denied = set()
 
-        def read_record(path):
+        def read_record(path, *how):
             if path.parent.name in denied:
                 raise PermissionError("cannot read the run")
-            return read(path)
+            return read(path, *how)
 
         def reject_dependency():
             self.reject(a, run=run)
@@ -412,10 +412,10 @@ class TestConcurrentDecision(RejectEnv):
         before, no = self.item(i), self.rec(rejected)
         read = ledger.read_record
 
-        def deny(path):
+        def deny(path, *how):
             if path.parent.name == fixed:
                 raise PermissionError("repair busy")
-            return read(path)
+            return read(path, *how)
 
         with mock.patch.object(ledger, "read_record", deny):
             code = self.done(i, 1)
@@ -526,10 +526,10 @@ class TestConcurrentDecision(RejectEnv):
         other = self.piece("independent", {"other": "ok"})
         read, before = ledger.read_record, self.item(i)
 
-        def deny(path):
+        def deny(path, *how):
             if path.parent.name == rejected:
                 raise PermissionError("record busy")
-            return read(path)
+            return read(path, *how)
 
         with mock.patch.object(ledger, "read_record", deny):
             out, code = accept.accept(self.p, load_config(self.p), self.work, [i, other])
