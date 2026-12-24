@@ -126,6 +126,26 @@ class TestGitWaitsForAPerson(unittest.TestCase):
             self.assertNotIn("git worktree", out["next"])
 
 
+class TestFixNotStarted(unittest.TestCase):
+    def test_the_build_and_what_the_planner_found_stay(self):
+        import tempfile
+        from ccx import diskroom, ways
+        from ccx.plan import DayUsedUp
+        for why in (diskroom.DiskFull("not started: 60 MB more"), DayUsedUp("not started: nothing left today")):
+            with self.subTest(why=type(why).__name__), tempfile.TemporaryDirectory() as t:
+                def runner(**kw):
+                    if kw.get("resume_run"):
+                        raise why
+                    return {"run_id": "acc" if kw["mode"] == "read" else "bld", "to": kw["to"], "cwd": t,
+                            "ok": True, "attempts": [], "kind": "ok", "session_id": "s",
+                            "result": {"status": "done", "summary": "REVIEW: issues", "open_questions": ["[must] a.py:1 wrong"]}}
+                out = ways.run(Paths(Path(t) / "hub"), "task", {"way": "plan_build", "roles": {"builder": "codex", "planner": "claude"}},
+                               cwd=Path(t), runner=runner, yes=True)
+                self.assertEqual((out["state"], out["run_id"], out["acceptance"]["verdict"]), ("failed", "bld", "issues"), out)
+                self.assertIn(str(why), out["error"])
+                self.assertEqual(out["next"], "ccx resume bld --brief-file FILE")
+
+
 class TestTrack(unittest.TestCase):
     def test_first_right_and_rework(self):
         import tempfile

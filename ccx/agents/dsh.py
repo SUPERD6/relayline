@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..cliparts import Invocation, Outcome, _json_from_text, classify, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, login_refused, usage_dict
 from . import bin_argv
 from .base import Adapter, ends_with
 from .modelargs import finder
@@ -103,6 +103,9 @@ def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> O
             (f"turn ended: {reason}" if reason and reason != "completed" else f"exit code {rc}")
         out.kind = classify(" ".join(errors + tail))
         out.auth_problem = out.kind == "auth"
+        said = re.sub(r"^dsh:\s*(?:LLM_ERROR:\s*)?", "", out.error)      # its own lines on stderr begin so
+        if login_refused(said) and (rc != 0 or not out.raw_text):
+            out.logged_out()
     return out
 
 
