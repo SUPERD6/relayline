@@ -346,7 +346,7 @@ nothing, and is not a verdict by itself; while the run, or a run that goes on fr
 put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
 run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files left in place, not put back because their copy failed, new files of the run that were left because they were added to git after it ended, or not moved aside, or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
-page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Merge into the project** (`ccx q accept`, in
+page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Accept into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
 and refuses a detached or moved worktree, see [Safety](#safety)). After a verdict the side panel moves on to the next piece that waits for you (also j / k). Each
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
@@ -2199,6 +2199,15 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   this longer). No commit is dropped in either. One commit that a `post-merge` hook makes is part of the merge, as it
   is there before the check (when the hook makes more than one, ccx does not know them as the hook's, and the piece is
   `rollback_failed`); when that check fails the merge stays, under the hook's commit, with the steps to revert it.
+  `ccx q accept <run id>` takes a run nobody queued (`ccx run --worktree`) into the project the same way, with the check the
+  run was given: it gets a row in the project's queue (one per worktree) when it is really merged, and a look or a refusal
+  leaves none. It is refused when it was given from another folder, when a run is still writing in its worktree, or when a
+  later one there has not been looked at. `ccx verify <run id> --ok 1` on such a run records that it is right and moves no
+  file: its answer has `not_in_project` with the accept to type, and `ccx now` and the page keep it under what waits for you
+  until it is in, with what stood in the way of the last try. Merged it yourself: the verdict notices (its commits are in
+  the branch), or accept it once more. Not wanted after all: `ccx verify <run id> --dismiss` takes it off the list, the
+  verdict stays. Runs of an older ccx are not brought up. Each try of `ccx q accept` is a line `accept` in the run's
+  `events.jsonl`: by whom (`page`, `line`, `ai`, `ccx` for an automatic merge, `unknown`), into which branch, from which commit, or what stood in the way.
   After a `git revert` of a merge git still counts the piece as merged: when you run `q accept` again on a piece with
   no new commits, it refuses it when its changes are gone (revert the revert first) or when ccx cannot tell (see for
   yourself, then `ccx q done <id> --ok 1`; git before 2.40 cannot tell once one of its files was changed later). A

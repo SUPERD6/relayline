@@ -12,6 +12,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 
 from ccx import queue as wq  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+from test_accept_lock_1212 import gated_check, wait_for  # noqa: E402
 from test_folders_no_git import AGENT, Home  # noqa: E402
 
 
@@ -236,3 +237,42 @@ def test_the_queue_cannot_be_written(proj):
     wq._file(proj.work).mkdir()
     r = proj.ccx("q", "accept", run)
     assert r.returncode and (proj.work / "a.txt").read_text() == "one\n", r.stdout
+
+
+def held(e, run):
+    """`ccx q accept <run>` in its own process, inside the joint check -> (process, the file that lets the check end)."""
+    gate, check = gated_check(e.work.parent, 0, "a")
+    p = subprocess.Popen([sys.executable, str(e.ccx_entrypoint), "q", "accept", run, "--check", check], cwd=e.work, env=e.env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    assert wait_for(lambda: Path(f"{gate}.held").exists() or p.poll() is not None)
+    assert p.poll() is None, p.communicate()
+    return p, gate
+
+
+def test_cut_off_in_the_middle_it_goes_on_from_there(proj):
+    run = proj.give("open('a.txt','w').write('two\\n')", "change a")["run_id"]
+    p, gate = held(proj, run)
+    p.kill()                                               # the process this test started
+    p.communicate(timeout=60)
+    gate.write_text("go")
+    merge = proj.git("rev-parse", "HEAD")
+    ok = f'"{sys.executable}" -c "pass"'
+    assert wait_for(lambda: "busy" not in proj.ccx("q", "accept", run, "--check", ok).stdout)
+    (row,) = proj.items().values()
+    assert row["merged"] == merge == proj.git("rev-parse", "HEAD") and row["run"] == run
+
+
+def test_a_queue_at_work_meanwhile_does_not_start_it_again(proj):
+    proj.ccx("q", "budget", "5")
+    run = proj.give("open('a.txt','w').write('two\\n')", "change a")["run_id"]
+    before = len(list(proj.runs.iterdir()))
+    p, gate = held(proj, run)
+    try:
+        r = proj.ccx("q", "run", "--once")
+        assert r.returncode == 0, r.stdout + r.stderr
+    finally:
+        gate.write_text("go")
+        out = p.communicate(timeout=60)[0]
+    assert json.loads(out)["accepted"], out
+    q = wq.load(proj.work)
+    assert len(q["items"]) == 1 and wq.spent(q) == 0 and len(list(proj.runs.iterdir())) == before

@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
-from ccx import automerge, autonomy, cli, delegate, jsonfile, ledger, oslock  # noqa: E402
+from ccx import automerge, autonomy, cli, delegate, events, jsonfile, ledger, oslock  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from ccx.settings import set_setting  # noqa: E402
 from ccx.workspace import full_tree, make_worktree, undo_snapshot  # noqa: E402
@@ -286,6 +286,8 @@ def test_l2_merges_a_small_checked_reviewed_branch_into_a_working_branch(tmp_pat
     assert git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "work"
     assert git(repo, "log", "-1", "--format=%s").startswith("Merge ccx/")
     assert any(json.loads(l).get("type") == "auto_merge" for l in p.ledger.read_text(encoding="utf-8").splitlines())
+    (line,) = events.read(p.runs / run_id)[0]
+    assert (line["kind"], line["who"], line["data"]["into"]) == ("accept", "ccx", "work")
 
 
 @pytest.mark.parametrize("kw, info, why", [

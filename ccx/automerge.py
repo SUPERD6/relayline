@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import autonomy, landing, ledger, staging
+from . import autonomy, landing, ledger, notin, staging
 from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import shown
@@ -291,6 +291,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         row.update(confirmed_into=target, off_target=True)
     ledger.append_event(p, row)
     autonomy.keep_merge(p, run_id, row)
+    notin.tried(p.runs / run_id, "ccx", {"result": "merged", "into": where["into"], "was": where["from"], "head": where["head"]})
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
     if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent
         return {**out, "merged": True, "head": where["head"],

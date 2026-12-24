@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import (adopt, autonomy, check_programs, events, folderhold, gitconfig, landing, lead, ledger, own_files, plan_check,
+from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, lead, ledger, notin, own_files, plan_check,
                queue as wq, staging, unfinished)
 from .assessment import assess
 from .config import paths
@@ -1496,12 +1496,8 @@ def _write_down(p, row: dict, target: str, was: str | None = None) -> None:
     data = {"result": "merged" if row.get("merged") else row["key"], "into": row.get("into") or target,
             **({"was": was} if was else {}), **{k: row[k] for k in ("head", "why", "conflicts") if row.get(k)},
             **({"by": lead.lead_identity()} if who == "ai" else {})}
-    if row.get("run"):
-        try:
-            events.append(p.runs / row["run"], "accept", who, events.capped(data))
-        except (OSError, events.Refused) as e:            # the ledger and merge.json have it too
-            why = f"not written down in the run's {events.NAME}: {e}"
-            row["warning"] = f"{row['warning']}; {why}" if row.get("warning") else why
+    if row.get("run") and (why := notin.tried(p.runs / row["run"], who, data)):
+        row["warning"] = f"{row['warning']}; {why}" if row.get("warning") else why
 
 
 def _elsewhere(p, root: Path, row: dict, event: dict, where: dict, target: str, tip: str, patterns: list[str],

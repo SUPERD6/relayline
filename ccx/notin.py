@@ -28,6 +28,15 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) else project
 
 
+def tried(run_dir: Path, who: str, data: dict) -> str | None:
+    """Write down what became of a try to put it into the project. -> why it could not be written, None when it is."""
+    try:
+        events.append(run_dir, "accept", who, events.capped(data))
+    except (OSError, events.Refused) as e:                  # the ledger and merge.json have it too
+        return f"not written down in the run's {events.NAME}: {e}"
+    return None
+
+
 def last_try(run_dir: Path) -> dict:
     """What became of the last try to put it into the project: the data of the `accept` line, {} when there was none."""
     return next((r["data"] for r in reversed(events.read(run_dir)[0])
