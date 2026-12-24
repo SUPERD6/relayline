@@ -42,7 +42,7 @@ _KEY = "token|credentials?|authorization|cookie"
 _NAMED = re.compile(rf"(?:^|[_\W])(?:api|access|auth|private|client)?(?:key|pat|{_KEY}|{_PASS})\d*(?![A-Za-z])"
                     rf"|(?:(?<!mon)(?<!hot)(?<!tur)(?<!don)key|{_KEY}|(?<!by)(?<!com)(?:{_PASS}))[_-]?\d*$", re.I)
 _ABOUT = re.compile(r"[_\W](?:dirs?|paths?|files?|url|uri|prefix|name|type|id|count|limit|env)$", re.I)       # `credential_dirs`, `KEY_FILE`
-_PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|(?:password|passwd|pwd)$", re.I)      # digits count there
+_PASSWORD = re.compile(rf"(?:^|[_\W])(?:{_PASS})\d*(?![A-Za-z])|(?<!by)(?<!com)(?:{_PASS})\d*$", re.I)      # digits count there
 _SCHEME = re.compile(r"(?:bearer|basic|token|oauth)\s+", re.I)
 # "$TOKEN", "%TOKEN%", "MY_API_KEY", "~/.ssh/id_rsa", "C:\\keys\\x.json": where the key is, not the key
 _POINTS = re.compile(r"\$|%[^%]+%$|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|\[redacted\]|(?:~|\.\.?|[A-Za-z]:)[\\/]|/(?:[\w.@ -]+/)+[\w.@ -]*$"
@@ -346,7 +346,8 @@ def unpacked(p: Paths, path: Path, into: Path) -> dict:
         raise ValueError(f"{path.name} holds settings ccx cannot read: {e}") from e
     lay = (Paths(into) if (into / "ccx" / "layout.toml").exists() else p).layout
     if bad := [r["name"] for r in made["files"] if not _belongs(r["name"], *(lay[k] for k in PLACES))]:
-        raise ValueError(f"{path.name} holds files that do not belong into ccx's data: {', '.join(bad[:5])}")
+        raise ValueError(f"{path.name} holds files that do not belong into ccx's data: {', '.join(bad[:5])}"
+                         + "".join(f". Its {k} was {a}: say so in {p.state / 'layout.toml'} first, if that is right" for k, a in elsewhere))
     return {**made, "elsewhere": elsewhere}
 
 
@@ -361,10 +362,10 @@ def _own_places(p: Paths, into: Path) -> list[tuple[str, str]]:
     if (at := into / "ccx" / "layout.toml").exists():
         tomllib.loads(at.read_text(encoding="utf-8"))   # `layout` reads a damaged one as none
         its = Paths(into).layout
+        if bad := [k for k in (*PLACES, "external_sync") if not isinstance(its[k], str)]:
+            raise ValueError(f"layout.{bad[0]} is no text")
         for k in PLACES:
-            if not isinstance(a := its[k], str):
-                raise ValueError(f"layout.{k} is no text")
-            if a != p.layout[k] and (not packs.packable(a) or a.startswith(".") or a.casefold().partition("/")[0] == "ccx"):
+            if (a := its[k]) != p.layout[k] and (not packs.packable(a) or a.startswith(".") or a.casefold().partition("/")[0] == "ccx"):
                 settings.write_value(at, f"layout.{k}", p.layout[k])
                 out.append((f"layout.{k}", a))
     return out
@@ -474,7 +475,12 @@ def restore(p: Paths, path: Path) -> dict:
             shutil.rmtree(aside, ignore_errors=True)
             shutil.rmtree(_later(aside), ignore_errors=True)
             raise
-        _go_through(p, mark, again=False)
+        try:
+            _go_through(p, mark, again=False)
+        except (OSError, RuntimeError) as e:
+            if _later(aside).exists():
+                raise RuntimeError(f"{e}. Copies of what had changed meanwhile: {_later(aside)}") from e
+            raise
     return {"restored": len(names), "from": str(path), "made_at": made["made_at"], "ledger_rows_kept": rows,
             "before": before and before["pack"], "aside": str(aside) if old else None, "notes_changed": notes,
             "later": str(_later(aside)) if _later(aside).exists() else None, "yes_not_taken": held,
@@ -543,25 +549,22 @@ def _put_back(p: Paths, mark: Path, job: dict, aside: Path, comes: Path, why: Ba
 
 
 def _keep_later(p: Paths, job: dict, aside: Path, comes: Path) -> None:
-    """What was written after the copies were made, by a hook or by hand while a restore was cut off: rows of the ledger go
-    into both copies of it, so they are there whichever way it goes; of anything else there is a copy beside `aside`."""
+    """Of a restore that was cut off. Rows a hook wrote into the ledger since go into both copies of it, so they are there
+    whichever way it goes, and the old text of a rewrite that was cut off goes away or beside `aside`."""
     for n in job["names"]:
         at, was, new = p.hub / n, aside / n, comes / n
-        if (kept := at.with_name(at.name + inplace.KEPT)).exists():     # of a rewrite cut off: this one's, or an earlier one's
+        if (kept := at.with_name(at.name + inplace.KEPT)).exists():     # of this one's rewrite, or of an earlier one's
             if not _same(kept, was) and not _same(kept, new):
                 _keep(kept, _later(aside) / (n + inplace.KEPT))
             kept.unlink()
-        if n == LEDGER and at.exists() and was.exists():
-            known = {_row(x) for x in [*_rows(was), *_rows(new)]}
-            later = [x for x in _rows(at) if _row(x) not in known]
-            cut = {_row(x) for x in later if _reads(x) is None}
-            if good := [x for x in later if _row(x) not in cut]:
-                _write(was, [*_rows(was), *good])       # first: the next line would make them known
-            _join(at, new, cut)
-            if not cut:
-                continue
-        if at.exists() and not _same(at, was) and not _same(at, new):
-            _keep(at, _later(aside) / n)
+        if n == LEDGER and at.exists():
+            rows, known, own = _rows(at), {_row(x) for x in _rows(was)}, {_row(x) for x in _rows(new)}
+            good = [x for x in rows if _reads(x) is not None]
+            if any(_row(x) not in known | own for x in (rows if not was.exists() else [x for x in rows if _reads(x) is None])):
+                _keep(at, _later(aside) / n)            # half a row, or no ledger it could be put back into
+            if was.exists():                            # first: once they are in `new`, they would pass for the pack's
+                _add(was, [x for x in good if _row(x) not in own])
+            _add(new, good)
 
 
 def _same(a: Path, b: Path) -> bool:
@@ -592,6 +595,8 @@ def _put(p: Paths, n: str, of: Path | None, aside: Path, comes: Path) -> None:
     """`n` of the hub becomes what it is in `of` (None: it was not there). A file that has a second name (a hard link, by
     which another tool may read it) is written in place."""
     at, was, new = p.hub / n, aside / n, of and of / n
+    if n != LEDGER and at.exists() and not _same(at, was) and not _same(at, comes / n):
+        _keep(at, _later(aside) / n)                    # an editor, or another ccx, wrote it since the copies were made
     if new is None:
         return at.unlink(missing_ok=True)
     if _same(at, new):
@@ -634,16 +639,27 @@ def _rows(f: Path) -> list[bytes]:
 def _write(f: Path, rows: list[bytes]) -> None:
     """`f` stays whole: a cut-off restore begins from it again."""
     tmp = f.with_name("ledger.tmp")
-    tmp.write_bytes(b"".join(x if x.endswith(b"\n") else x + b"\n" for x in rows))
+    with open(tmp, "wb") as g:
+        g.write(b"".join(x if x.endswith(b"\n") else x + b"\n" for x in rows))
+        g.flush()
+        os.fsync(g.fileno())
+    shutil.copymode(f, tmp)
     os.replace(tmp, f)
 
 
-def _join(now: Path, comes: Path, but=()) -> int:
+def _add(f: Path, rows: list[bytes]) -> None:
+    there = _rows(f)
+    have = {_row(x) for x in there}
+    if more := [x for x in rows if _row(x) not in have]:
+        _write(f, [*there, *more])
+
+
+def _join(now: Path, comes: Path) -> int:
     """The ledger that takes the place of `now`: its own rows, as they are (`ccx repair` may have put a cost right since),
     after those only the pack has. What was spent stays counted, once. How many of its own the pack did not have."""
     if not now.exists() or not comes.exists():
         return 0
-    was, own = _rows(comes), [x for x in _rows(now) if _row(x) not in but]
+    was, own = _rows(comes), _rows(now)
     have, had = {_row(x) for x in own}, {_row(x) for x in was}
     _write(comes, [*(x for x in was if _row(x) not in have), *own])
     return sum(_row(x) not in had for x in own)

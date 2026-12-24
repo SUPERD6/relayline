@@ -157,7 +157,7 @@ A = "abcd1234efgh"
     ({"env": {"SECRETKEY": A, "x": "y"}}, True), ({"env": {"OPENAIKEY": A}}, True), ({"env": {"DBPASS": A}}, True), ({"dbPwd": 20241234}, True),
     ({"credential_dirs": ["private"], "token_url": "https://host/oauth/token", "USE_TOKEN": "false", "CACHE_KEY_PREFIX": "myapp",
       "hotkey": "ctrl+shift+k"}, False),
-    ({"password": 20241234}, True), ({"max_tokens": 200000, "key": 12345678, "path": "/usr/bin/python", "PATH_SEP": "abcdef"}, False),
+    ({"password": 20241234}, True), ({"env": {"DBPASS": "20241234"}}, True), ({"max_tokens": 200000, "key": 12345678, "path": "/usr/bin/python", "PATH_SEP": "abcdef"}, False),
     ({"model": "Qwen3-Coder-480B-A35B-Instruct", "other": "Kimi-K2-Instruct-0905-preview"}, False),
     ({"env": {"GOOGLE_APPLICATION_CREDENTIALS": "/home/me/gcp.json", "SSH_KEY": "~/.ssh/id_rsa", "KEY_FILE": "C:\\keys\\a.pem"}}, False),
     ({"headers": {"Authorization": "Bearer ${MY_TOKEN}"}, "args": ["--api-key", "$MY_KEY", "--max-tokens", "4096"]}, False),
@@ -398,11 +398,11 @@ def test_a_row_written_after_the_cut_is_kept_when_it_fails_then(hub, packed, mon
     assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(cut), "0"], cwd=ROOT).returncode == 9
     ledger.append_event(hub, {"type": "test", "note": "by a hook"})
     if after == "the first copy":
-        real = backup._join
-        monkeypatch.setattr(backup, "_join", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+        real, n = backup._add, iter(range(2))
+        monkeypatch.setattr(backup, "_add", lambda *a: real(*a) if next(n) == 0 else (_ for _ in ()).throw(KeyboardInterrupt()))
         with pytest.raises(KeyboardInterrupt):
             backup.go_through(hub)
-        monkeypatch.setattr(backup, "_join", real)
+        monkeypatch.setattr(backup, "_add", real)
     left = {"a file": 1, "two files": 2}.get(after, 0)
     back = in_use(monkeypatch, lambda n: n == left)
     said = backup.go_through(hub)
@@ -485,7 +485,7 @@ def test_skills_kept_elsewhere(hub, where, capsys):
     (hub.state / "layout.toml").unlink()                # another computer
     assert cli.main(["setup", "--restore", pack, "--yes"]) == (3 if inside else 0)
     out = capsys.readouterr().out
-    assert ("do not belong" if inside else f'layout.skills was "{where}"') in out and hub.layout["skills"] == "skills"
+    assert ("Its layout.skills was .agents/skills: say so in" if inside else f'layout.skills was "{where}"') in out and hub.layout["skills"] == "skills"
 
 
 @pytest.mark.parametrize("which", ["memory", "mcp"])
@@ -506,6 +506,36 @@ def test_what_nobody_would_hear_is_left_to_the_next_command(hub, monkeypatch):
     assert cli.main(["config", "get", "defaults.tradeoff"]) == 0 and not found(hub)
     monkeypatch.delenv(backup.UNHEARD)
     assert cli.main(["config", "get", "defaults.tradeoff"]) == 0 and len(found(hub)) == 1
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_what_another_program_saves_meanwhile_is_kept(hub, packed, monkeypatch, fails):
+    skill, settings_, n, real = hub.skills / "mine" / "SKILL.md", hub.settings, iter(range(1, 99)), os.replace
+
+    def replace(a, b):
+        if "incoming-" in str(a) and "incoming-" not in str(b) and next(n) == 1:
+            settings_.write_text("saved in an editor", encoding="utf-8")
+            skill.write_text("saved too", encoding="utf-8")
+            if fails:
+                raise OSError("in use")
+        return real(a, b)
+    monkeypatch.setattr(backup.os, "replace", replace)
+    if fails:
+        with pytest.raises(RuntimeError, match="in use.*-later"):
+            backup.restore(hub, packed)
+    else:
+        assert backup.restore(hub, packed)["later"].endswith("-later")
+    later, = backup.folder(hub).glob("replaced-*-later")
+    assert (later / "skills/mine/SKILL.md").read_text(encoding="utf-8") == "saved too"
+    assert "editor" in (later / "ccx/settings.toml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("cut", range(1, 6))
+def test_a_row_written_after_the_cut_where_there_was_no_ledger(hub, packed, cut):
+    hub.ledger.unlink()
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(cut), "0"], cwd=ROOT).returncode == 9
+    ledger.append_event(hub, {"type": "test", "note": "by a hook"})
+    assert "finished now" in backup.go_through(hub) and notes(hub) == [None, "by a hook", "only in the pack"]
 
 
 def test_a_file_with_a_second_name_keeps_it(hub, packed, tmp_path):
@@ -592,6 +622,7 @@ def test_a_pack_with_what_does_not_belong_is_refused_whole(hub, tmp_path, name):
 @pytest.mark.parametrize("files, why", [
     ({"ccx/layout.toml": '[layout]\nskills = "."\n', "hooks/x.py": ""}, "do not belong"),
     ({"ccx/settings.toml": "autonomy = true"}, "cannot read"), ({"ccx/layout.toml": "[layout]\nskills = 3\n"}, "cannot read"),
+    ({"ccx/layout.toml": "[layout]\nexternal_sync = 3\n"}, "cannot read"),
     ({"ccx/layout.toml": '[layout]\nskills = ".claude"\n', ".claude/settings.json": ""}, "do not belong"),
     ({"ccx/settings.toml": "damaged ["}, "cannot read"), ({"memory/big.md": "x" * 99}, "too big")])
 def test_a_pack_that_would_do_harm_is_refused_whole(hub, tmp_path, monkeypatch, files, why):

@@ -57,7 +57,8 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
 5. Four settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`.
    They come back only as far as the pack and this computer both allow, and it names each one it did not take. So it does
    with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack. One that was in
-   a hidden folder of the hub (`.agents/skills`) is only put back where the layout says the same.
+   a hidden folder of the hub (`.agents/skills`) is only taken where `ccx/layout.toml` says the same: say so there first,
+   the whole pack is refused otherwise.
 6. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer.
 

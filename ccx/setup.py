@@ -478,7 +478,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     if got["aside"]:
         w.say(f"  what was there: {got['aside']}")
     if got["later"]:
-        w.say(f"  the old text of a file whose rewriting was once cut off: {got['later']}")
+        w.say(f"  copies of what had changed meanwhile, or of a rewriting once cut off: {got['later']}")
     if got["notes_changed"]:
         w.say(f"  notes added since then are only there: {', '.join(got['notes_changed'])}")
     todo = [f"{_plain(x['name'])} was not in the backup: " + _NOT_IN.get(x["why"], x["why"]) for x in got["fill_in"]]
