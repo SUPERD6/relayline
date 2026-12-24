@@ -1,6 +1,7 @@
 """What only the person decides (ccx/onlyperson.py): not done for a sub-agent, kept for the person; a leading AI's is told."""
 import argparse
 import contextlib
+import itertools
 import json
 import os
 import shutil
@@ -252,7 +253,14 @@ def test_the_detached_half_of_a_batch_is_not_held_back_or_told_again(repo, monke
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
 
 
-def test_what_is_stopped_by_force_is_told_as_well(repo, monkeypatch, capsys):
+@pytest.fixture
+def ticks(monkeypatch):
+    """A clock that has moved on at every look: the one of Windows stands still for some milliseconds."""
+    n = itertools.count(1)
+    monkeypatch.setattr(onlyperson, "time", SimpleNamespace(time=lambda: time.time() + next(n) / 10))
+
+
+def test_what_is_stopped_by_force_is_told_as_well(repo, monkeypatch, capsys, ticks):
     """And what goes on while another session starts is told then, once."""
     queue.add(repo, "one", "one")
     queue.update(repo, "q1", max_usd=2)
@@ -281,7 +289,7 @@ def test_what_is_stopped_by_force_is_told_as_well(repo, monkeypatch, capsys):
             onlyperson.told(paths(), rows)
 
 
-def test_a_line_that_cannot_be_added_for_a_moment(repo, monkeypatch):
+def test_a_line_that_cannot_be_added_for_a_moment(repo, monkeypatch, ticks):
     queue.add(repo, "one", "one")
     queue.update(repo, "q1", max_usd=2)
     monkeypatch.setattr(nested, "inside_job", lambda *a, **k: None)
