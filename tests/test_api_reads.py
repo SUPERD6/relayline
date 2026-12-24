@@ -134,7 +134,7 @@ class TestReads(AdapterEnv):
         before = len(self.calls())
         self.ask("look")
         with mock.patch.object(available.quotaprobe, "refresh", side_effect=AssertionError("asks a model")):
-            self.ask("look", fresh=True)
+            self.ask("look")
         self.assertFalse([c for c in self.calls()[before:] if c.get("prompt")])
 
     # ---- how sure ----

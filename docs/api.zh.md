@@ -108,7 +108,6 @@
 | `lane` | `word:lane`, 可能没有 | 清单只看这一栏 |
 | `before` | `text`, 可能没有 | 清单往后翻 |
 | `limit` | `number`, 可能没有 | 最多几件活，不写是 30，最多 200 |
-| `fresh` | `flag`, 可能没有 | 让各家自己的命令再报一次额度 |
 
 回什么：
 
@@ -477,7 +476,6 @@ ccx 认识的一个项目。
 | `models` | `text`, 可能没有 | 只管这一组模型 |
 | `left_pct` | `number`, 可能没有 | 还剩百分之几；没有就是不知道，读完之后又重置过也算不知道 |
 | `resets_at` | `time`, 可能没有 | 几点重置 |
-| `read_at` | `time` | 几点读的 |
 | `old` | `flag` | 读数太旧，不能当准 |
 
 ### `agent`
@@ -490,14 +488,12 @@ ccx 认识的一个项目。
 | `installed` | `flag` | 装了没有 |
 | `version` | `text`, 可能没有 | 版本 |
 | `signed_in` | `word:yes_no` | 它自己答了、或后来真跑成过才是 yes；只看到登录文件算 unknown |
-| `checked_at` | `time`, 可能没有 | signed_in 是什么时候看到的。有活因为没登录或额度用完而停，马上算进去 |
 | `usable` | `word:yes_no` | 现在能不能接活 |
 | `last` | `flag` | 没别家能干时才用它：额度不多，或用得太快 |
 | `why` | `text` | 一句话说为什么 |
 | `fix` | `text`, 可能没有 | 你可以怎么办 |
 | `back_at` | `time`, 可能没有 | 几点恢复 |
 | `quota` | `list:quota` | 空的是「不知道」，不是「没额度」 |
-| `no_new_work_below` | `number`, 可能没有 | 剩百分之几就不再派新活给它 |
 | `models` | `list:text` | ccx 会用它的哪些模型 |
 | `doing` | `list:at_work` | 手上的活，含在审的 |
 | `handed_to` | `handover`, 可能没有 | 它停着的时候：最近一件转出去的活给了谁 |
@@ -618,10 +614,8 @@ ccx 认识的一个项目。
 | `reviewer` | `worker`, 可能没有 | 谁审；没有就看 why_review |
 | `why_review` | `word:why_review` | 为什么由它审，或为什么不审 |
 | `cost` | `money` | 大概花多少 |
-| `cost_from` | `word:cost_from` | 估价的依据 |
 | `can_undo` | `word:yes_no` | 做完能不能撤回 |
 | `notes` | `list:word:note` | 开工前要知道的 |
-| `others` | `list:worker` | 还能换成谁 |
 | `until` | `time` | 过了这个时间要重新算 |
 
 ### `spending`
@@ -632,17 +626,6 @@ ccx 认识的一个项目。
 |---|---|---|
 | `day` | `text` | 哪天，按那台电脑的时间 |
 | `spent` | `money` | 今天 ccx 派出去的全部 |
-| `job_cap` | `usd`, 可能没有 | 一件的上限 |
-| `by_agent` | `list:share` | 各家各花多少 |
-
-### `share`
-
-一家花了多少。
-
-| 字段 | 类型 | 意思 |
-|---|---|---|
-| `agent` | `text` | 哪家 |
-| `spent` | `money` | 多少 |
 
 ### `counts`
 
@@ -968,16 +951,6 @@ ccx 自己跑的检查。以后可能加词。
 | `answer` | 完整回答 |
 | `check` | 检查打印的 |
 | `review` | 完整审查 |
-
-### `word:cost_from`
-
-估价的依据。以后可能加词。
-
-| 词 | 意思 |
-|---|---|
-| `records` | 这台电脑的记录 |
-| `defaults` | 自带的估计数 |
-| `unknown` | 估不出 |
 
 ### `word:list`
 

@@ -155,7 +155,7 @@ ADDS = {
 BREAKS = {
     "a field gone": lambda s: s["objects"]["job"]["fields"].pop("proof"),
     "a field renamed in a call": lambda s: s["calls"]["look"]["out"].update(rows=s["calls"]["look"]["out"].pop("jobs")),
-    "another type": lambda s: s["objects"]["quota"]["fields"]["read_at"].update(type="text"),
+    "another type": lambda s: s["objects"]["quota"]["fields"]["resets_at"].update(type="text"),
     "may be missing now": lambda s: s["objects"]["job"]["fields"]["state"].update(optional=True),
     "a word gone": lambda s: s["words"]["proof"]["words"].pop("own_word"),
     "one more argument asked for": lambda s: s["calls"]["look"]["in"].update(sort=MUST),

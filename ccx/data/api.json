@@ -216,15 +216,6 @@
     "review": {"en": "the full review", "zh": "完整审查"}
    }
   },
-  "cost_from": {
-   "en": "What an estimate rests on",
-   "zh": "估价的依据",
-   "words": {
-    "records": {"en": "this computer's own records", "zh": "这台电脑的记录"},
-    "defaults": {"en": "built-in numbers", "zh": "自带的估计数"},
-    "unknown": {"en": "there is none", "zh": "估不出"}
-   }
-  },
   "list": {
    "en": "Parts of the first page",
    "zh": "第一屏的几块",
@@ -360,7 +351,6 @@
     "models": {"type": "text", "optional": true, "en": "Only for this group of models", "zh": "只管这一组模型"},
     "left_pct": {"type": "number", "optional": true, "en": "0 to 100; missing: not known, also when it has started again since it was read", "zh": "还剩百分之几；没有就是不知道，读完之后又重置过也算不知道"},
     "resets_at": {"type": "time", "optional": true, "en": "When it starts again", "zh": "几点重置"},
-    "read_at": {"type": "time", "en": "When this was read", "zh": "几点读的"},
     "old": {"type": "flag", "en": "Too old to go by", "zh": "读数太旧，不能当准"}
    }
   },
@@ -372,14 +362,12 @@
     "installed": {"type": "flag", "en": "Installed", "zh": "装了没有"},
     "version": {"type": "text", "optional": true, "en": "Its version", "zh": "版本"},
     "signed_in": {"type": "word:yes_no", "en": "`yes` only when it answered itself or a job of it worked since; a login file alone is `unknown`", "zh": "它自己答了、或后来真跑成过才是 yes；只看到登录文件算 unknown"},
-    "checked_at": {"type": "time", "optional": true, "en": "When `signed_in` was last seen to be so. A job that ends signed out or out of quota counts at once", "zh": "signed_in 是什么时候看到的。有活因为没登录或额度用完而停，马上算进去"},
     "usable": {"type": "word:yes_no", "en": "Can it take work now", "zh": "现在能不能接活"},
     "last": {"type": "flag", "en": "Used only when nobody else can: little quota left, or running out too fast", "zh": "没别家能干时才用它：额度不多，或用得太快"},
     "why": {"type": "text", "en": "Why, in one sentence", "zh": "一句话说为什么"},
     "fix": {"type": "text", "optional": true, "en": "What you can do about it", "zh": "你可以怎么办"},
     "back_at": {"type": "time", "optional": true, "en": "When it can work again", "zh": "几点恢复"},
     "quota": {"type": "list:quota", "en": "Empty: nothing is known, not nothing left", "zh": "空的是「不知道」，不是「没额度」"},
-    "no_new_work_below": {"type": "number", "optional": true, "en": "Percent left under which new work goes elsewhere", "zh": "剩百分之几就不再派新活给它"},
     "models": {"type": "list:text", "en": "Models ccx would use", "zh": "ccx 会用它的哪些模型"},
     "doing": {"type": "list:at_work", "en": "What it is at now, reviews too", "zh": "手上的活，含在审的"},
     "handed_to": {"type": "handover", "optional": true, "en": "While it cannot work: the last job that went to another AI", "zh": "它停着的时候：最近一件转出去的活给了谁"}
@@ -493,10 +481,8 @@
     "reviewer": {"type": "worker", "optional": true, "en": "Who reviews; missing: nobody, `why_review` says why", "zh": "谁审；没有就看 why_review"},
     "why_review": {"type": "word:why_review", "en": "Why this one, or why nobody", "zh": "为什么由它审，或为什么不审"},
     "cost": {"type": "money", "en": "Expected cost", "zh": "大概花多少"},
-    "cost_from": {"type": "word:cost_from", "en": "What the estimate rests on", "zh": "估价的依据"},
     "can_undo": {"type": "word:yes_no", "en": "Can it be taken back afterwards", "zh": "做完能不能撤回"},
     "notes": {"type": "list:word:note", "en": "What you should know first", "zh": "开工前要知道的"},
-    "others": {"type": "list:worker", "en": "Who else could do it now", "zh": "还能换成谁"},
     "until": {"type": "time", "en": "Not valid after this", "zh": "过了这个时间要重新算"}
    }
   },
@@ -505,17 +491,7 @@
    "zh": "今天花了多少，那台电脑上所有项目加起来",
    "fields": {
     "day": {"type": "text", "en": "YYYY-MM-DD, on that computer's clock", "zh": "哪天，按那台电脑的时间"},
-    "spent": {"type": "money", "en": "Everything ccx started today", "zh": "今天 ccx 派出去的全部"},
-    "job_cap": {"type": "usd", "optional": true, "en": "For one job", "zh": "一件的上限"},
-    "by_agent": {"type": "list:share", "en": "By AI", "zh": "各家各花多少"}
-   }
-  },
-  "share": {
-   "en": "What one AI cost",
-   "zh": "一家花了多少",
-   "fields": {
-    "agent": {"type": "text", "en": "Which", "zh": "哪家"},
-    "spent": {"type": "money", "en": "How much", "zh": "多少"}
+    "spent": {"type": "money", "en": "Everything ccx started today", "zh": "今天 ccx 派出去的全部"}
    }
   },
   "counts": {
@@ -619,8 +595,7 @@
     "project": {"type": "id", "optional": true, "en": "Jobs and needs of this one only; quota and spending stay for all", "zh": "清单和等你的事只看这个项目；额度和花费还是全部的"},
     "lane": {"type": "word:lane", "optional": true, "en": "Jobs of this lane only", "zh": "清单只看这一栏"},
     "before": {"type": "text", "optional": true, "en": "The `more` of the last answer", "zh": "清单往后翻"},
-    "limit": {"type": "number", "optional": true, "en": "Jobs at most: 30 when missing, 200 is the most", "zh": "最多几件活，不写是 30，最多 200"},
-    "fresh": {"type": "flag", "optional": true, "en": "Have the tools' own commands say their quota again", "zh": "让各家自己的命令再报一次额度"}
+    "limit": {"type": "number", "optional": true, "en": "Jobs at most: 30 when missing, 200 is the most", "zh": "最多几件活，不写是 30，最多 200"}
    },
    "out": {
     "projects": {"type": "list:project", "optional": true, "en": "Last used first", "zh": "项目，最近用的在前"},
