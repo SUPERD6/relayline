@@ -200,10 +200,16 @@ def amount(v) -> float:
 
 def day_part(record) -> dict:
     """The part of the day's money a run took (ccx/daymoney.py): `usd` for the agents `with`, `base`: what its attempts had
-    cost before, `n`: how many there were, `held` while an attempt works, `till`: when that ended, `lost`: see day_lost."""
+    cost before, `n`: how many there were, `held` while an attempt works, `till`: when that ended, `lost`: see day_lost,
+    `lost_with`: whose money that was, when the run went on with another account since."""
     part = record.get("day_part") if isinstance(record, dict) else None
     ok = isinstance(part, dict) and isinstance(part.get("with"), list) and all(isinstance(x, str) for x in part["with"])
     return part if ok else {}
+
+
+def lost_with(part: dict) -> list:
+    """The agents whose day `lost` counts for."""
+    return part["lost_with"] if isinstance(part.get("lost_with"), list) else part["with"]
 
 
 def day_known(record: dict, names) -> float:

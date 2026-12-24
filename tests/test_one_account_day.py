@@ -162,7 +162,7 @@ class TestTogether(Day):
                 self.assertIn(f"ccx resume {out['run_id']}", out["hint"])
                 rec = self.rec(out["run_id"])
                 self.assertEqual((len(rec["attempts"]), rec["day_part"]["usd"], rec.get("max_usd_cap")), (1, 0.0001, None))
-                self.assertEqual(needsyou._act(rec, None, time.time(), None)["why"], ["w_day_money", {}])
+                self.assertEqual(needsyou._act(rec, None, time.time(), None)["why"], ["w_day_money", {"cap": "daily_usd = 0.0002"}])
                 self.cap(1)                          # the next day, or more money: the old part does not hold it
                 on = self.go("resume", out["run_id"], "go on")
                 self.assertTrue(on["ok"], on)

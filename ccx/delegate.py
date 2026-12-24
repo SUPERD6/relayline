@@ -793,7 +793,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     except NoRungLeft as e:
         if not req.reviewer_rungs:
             raise
-        raise NoRungLeft(f"{e}; {_reviewer_rungs_text(req)}") from None
+        raise type(e)(f"{e}; {_reviewer_rungs_text(req)}") from None
     # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
     gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
     req.rungs_not_installed = [x["rung"] for x in gone]

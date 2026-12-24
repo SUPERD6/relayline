@@ -18,6 +18,7 @@ from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
+from ..plan import DayUsedUp
 from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
@@ -340,9 +341,10 @@ def _capped(rec: dict) -> dict:
 
 
 def _cap_hit(hit: dict) -> dict:
-    return {"said": livecap.said(hit) if hit.get("day") else
-            f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})",
-            "day": bool(hit.get("day"))}
+    if hit.get("day"):
+        return {"said": livecap.said(hit), "day": True}
+    return {"said": f"its spending cap is used up ({livecap.amount(hit, 'spent', '.4f')} of {livecap.amount(hit)})", "day": False,
+            **({} if hit.get("unit") else {"usd": jobcost.more(hit["spent"], hit["cap"])})}
 
 
 def _no_result(rec: dict) -> bool:
@@ -452,9 +454,10 @@ def _go_on(it: dict) -> str:
     if it.get("why") != wq.STOPPED:
         return _partial_next(it["id"], it.get("run") or "<run>", it.get("worktree"))
     if hit := it.get("cap_hit"):
-        return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}`"
-                + (f" {livecap.GO_ON}" if hit.get("day") else
-                   " --max-usd N goes on with it; N counts the whole piece, what is spent included (0 = no limit)")
+        return (f"{hit['said']}: it does not start again by itself. `ccx q run --retry {it['id']}"
+                + (f"` {livecap.GO_ON}" if hit.get("day") else
+                   f" --max-usd {hit.get('usd') or 'N'}` goes on with it; the amount counts the whole piece, what is spent included "
+                   "(0 = no limit)")
                 + f". If you finished it by hand, `ccx q done {it['id']} --ok 1`")
     if left_of(it) == 0:
         return (f"stopped by `ccx stop`, and its own budget is used up: finish it by hand, then `ccx q done {it['id']} "
@@ -608,6 +611,12 @@ def _not_here(it: dict, why: str) -> dict:
     return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": "not_installed"}
 
 
+def _no_day_money(it: dict, why: str) -> dict:
+    """The answer for a piece whose account has no money left today: it stays as it was, the other pieces run."""
+    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": f"{why}. A later `ccx q run` tries it again"
+            if not wq.is_stopped(it) else why, "refused": "day_money"}
+
+
 def _none_here(a, p, root: Path) -> str | None:
     """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), so a
     one-time yes would be used up for nothing. None once one may, or when there is nothing to start."""
@@ -642,7 +651,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         earlier |= {"worktree": it["worktree"], "branch": it.get("branch"), "left_branches": it.get("left_branches", [])}
 
     if wq.is_stopped(it):
-        earlier["why"] = it["why"]
+        earlier |= {k: it[k] for k in ("why", "cap_hit") if it.get(k)}
 
     def stale():
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
@@ -653,7 +662,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return {"id": it["id"], "status": "blocked", "why": "budget"}
         named = it.get("max_usd") if max_usd is None else max_usd
         cap, spent = jobcost.from_settings(cfg) if named is None else jobcost.usd(named), float(it.get("cost_usd") or 0)
-        if cap and spent >= cap:            # every run of the piece counts, also those that failed
+        if cap and (spent >= cap or named == wq.LEAST_CAP):      # every run of the piece counts, also those that failed
             stop = {"status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit({"cap": cap, "spent": spent})}
             wq.update(root, it["id"], **stop)
             return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
@@ -734,7 +743,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, max_usd=cap, chain_usd=spent,
                           chain_unknown=int(bool(it.get("cost_unknown"))),
-                          caps_given=() if named is None else ("max_usd",), **kw), p)
+                          # one of several side by side, whoever named the amount: of a day's money it takes no more than
+                          # half of what is left, unless the person started just this one
+                          usual_cap="_retry_reason" not in it,
+                          **({} if named is None else {"caps_given": ("max_usd",), "caps_named": ("max_usd",)}), **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
@@ -750,6 +762,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if got is not None:
                 got["stop"] = {"stopped": stop, "ask": why}
             return {"id": it["id"], "skipped": why, "run": rec["run_id"]}
+        if (hit := rec.get("max_usd") or {}).get("day") and not rec.get("attempts") and not rec.get("review_of"):
+            # what was left today went to others after it was planned: it waits, that is no failure of it
+            if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None,
+                                                       summary=livecap.said(hit), **earlier)):
+                return stale()
+            return {**_no_day_money(it, livecap.said(hit)), "run": rec["run_id"]}
         if rec.get("kind") == "stale_receipt":
             # Our worker finished without a usable result. A plain q run can resume it next time.
             # Charge this dispatch's work, but never write back over a newer dispatch.
@@ -776,7 +794,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" and not stopped else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
             kids = _until_in_reach(lambda: wq.add_split(
-                root, {**it, "cost_usd": fields["cost_usd"]}, pieces, still=lambda now: _still_live(p, now, live), **fields))
+                root, {**it, "cost_usd": fields["cost_usd"], "max_usd": named}, pieces, still=lambda now: _still_live(p, now, live), **fields))
             if kids is None:
                 return stale()
             finished = False                         # written: nothing below is about the queue any more
@@ -834,7 +852,13 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if (isinstance(e, (holds.Held, NotInstalled, diskroom.DiskFull)) and not isinstance(rec, dict)
+        if isinstance(e, jobcost.JobSpent) and not isinstance(rec, dict):
+            _dropped_empty_run(p, live)
+            stop = {**earlier, "status": "blocked", "why": wq.STOPPED, "cap_hit": _cap_hit(e.hit), "resume": bool(it.get("resume"))}
+            if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, live=None, **stop)):
+                return stale()
+            return {"id": it["id"], "status": "blocked", "why": wq.STOPPED, "next": _go_on({**it, **stop})}
+        if (isinstance(e, (holds.Held, NotInstalled, DayUsedUp, diskroom.DiskFull)) and not isinstance(rec, dict)
                 and (not live or _dropped_empty_run(p, live)
                      # the prompt is written before a stand-in turns out not to be here; the record is not
                      or not isinstance(e, holds.Held) and not (Path(p.runs) / live / "run.json").exists())):
@@ -849,6 +873,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
                 return {**_not_here(it, why), **left}
+            if isinstance(e, DayUsedUp):
+                return {**_no_day_money(it, why), **left}
             if got is not None:
                 got["stop"] = {"stopped": "disk full" if isinstance(e, diskroom.DiskFull) else "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}

@@ -881,6 +881,8 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
                                                                                              {"s": hit.get("said") or it.get("summary") or ""}],
                                             "buttons": [show, _btn("b_q_resume", ["ccx", "q", "--cwd", str(root),
                                                                                   *go], "primary")]})
+            if hit.get("usd"):
+                pc["act"]["buttons"][1]["usd"] = str(hit["usd"])            # what the form starts with
         act = pc.get("act")
         if act and act.get("what") == "a_review_failed" and it.get("verdict") is None:
             # overruling the review, or handling it by hand, is a verdict on the queue piece (`ccx q done`, which

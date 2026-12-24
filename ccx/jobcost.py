@@ -16,10 +16,10 @@ NEXT = "give a higher cap for the whole job, or do the rest yourself"
 
 class JobSpent(ValueError):
     """The job has used up its cap: nothing is started. The text says how much and how to go on; `used` is that without
-    the way on, for a caller with another one, `flag` the cap's."""
-    def __init__(self, used: str, flag: str):
+    the way on, for a caller with another one, `flag` the cap's, `hit` what livecap.reached says of it."""
+    def __init__(self, used: str, flag: str, hit: dict):
         super().__init__(f"{used} To go on, give more than it has used: {flag} N (0 = no limit)")
-        self.used, self.flag = used, flag
+        self.used, self.flag, self.hit = used, flag, hit
 
 
 def usual(req, cfg: dict) -> None:
@@ -214,7 +214,12 @@ def take_over(p, req, prev: dict | None) -> None:
         raise JobSpent(
             f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
-            "on it.", name)
+            "on it.", name, hit)
+
+
+def more(spent: float, cap: float) -> float:
+    """What to name so that a job at its cap can go on: as much again on top."""
+    return math.ceil(round((spent + cap) * 100, 6)) / 100
 
 
 def raised(rec: dict) -> list[str]:
@@ -226,5 +231,5 @@ def raised(rec: dict) -> list[str]:
     out = []
     for flag, cap, spent in (("--max-usd", rec.get("max_usd_cap"), usd), ("--max-tokens", rec.get("max_tokens_cap"), tokens)):
         if cap and spent >= cap:
-            out += [flag, str(math.ceil(round((spent + cap) * 100, 6)) / 100 if flag == "--max-usd" else spent + cap)]
+            out += [flag, str(more(spent, cap) if flag == "--max-usd" else spent + cap)]
     return out

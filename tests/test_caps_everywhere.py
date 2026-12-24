@@ -8,7 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, jobcost, mcp_jobs, needsyou, queue as wq, receipt  # noqa: E402
+from ccx import daymoney, jobcost, ledger, mcp_jobs, metering, needsyou, queue as wq, receipt  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.request import Request  # noqa: E402
 from test_one_account_day import HANG, Day  # noqa: E402
@@ -46,7 +46,7 @@ class TestQueue(QEnv):
         return wq.load(self.work)["items"][i]
 
     def one(self, out, i):
-        return next(x for x in out["ran"] if x["id"] == i)
+        return next(x for x in out["results"] if x["id"] == i)
 
     def set(self, usd):
         self.assertEqual(self.ccx("config", "set", "run.max_usd", usd).returncode, 0)
@@ -61,7 +61,7 @@ class TestQueue(QEnv):
         n = len(self.calls())
         self.q("run", "--from", "claude")                                # not by itself
         said = json.dumps(self.q("run", "--from", "claude", "--retry", i))      # nor by its name alone: nothing is left
-        self.assertIn(f"`ccx q run --retry {i}` --max-usd N goes on with it", said)
+        self.assertIn(f"`ccx q run --retry {i} --max-usd 0.01` goes on with it", said)
         self.assertEqual((len(self.calls()), self.item(i)["status"]), (n, "blocked"))
         self.q("run", "--from", "claude", "--retry", i, "--max-usd", "5")
         self.assertGreater(len(self.calls()), n)
@@ -78,6 +78,39 @@ class TestQueue(QEnv):
             got = [b["cmd"] for b in needsyou._asks(rec, None, 0, None)["buttons"]]
             self.assertTrue(got[-1].endswith(f"run --retry q1{more}"), got)
             self.assertIn("run --retry q1", receipt.compact(rec)["hint"])
+        rec.update(ok=True, kind="ok", result={"status": "done"})      # only its review did not run: the queue is done with it
+        self.assertIn("`ccx resume r ", receipt.compact(rec)["hint"])
+
+    def test_the_page_says_what_was_spent_and_what_goes_on(self):
+        rec = {"run_id": "r", "kind": "max_usd", "to": "codex", "state": "finished", "mode": "read", "ok": False, "max_usd_cap": 10,
+               "max_usd": {"cap": 10, "spent": 10.42, "stopped_before": "review"}, "attempts": [{"agent": "codex", "ae_usd": 10.42}]}
+        act = needsyou._act(rec, None, 0, None)
+        self.assertEqual((act["why"], act["buttons"][1]["usd"]), (["w_max_usd", {"used": "$10.42", "cap": "$10"}], "20.42"))
+        rec.update(label="q:q1", parent_run="q-1")
+        self.assertIn("ccx q run --retry q1 --max-usd 20.42", needsyou._act(rec, None, 0, None)["buttons"][1]["cmd"])
+
+    def test_the_parts_of_a_piece_share_its_cap(self):
+        parts = json.dumps([{"title": "p1", "brief": "small one"}, {"title": "p2", "brief": "small two"}])
+        for named, want in (("0.5", 0.25), ("0", 0), (TINY, wq.LEAST_CAP)):
+            i = self.q("add", "one", "--brief", "look at BIG", "--to", "claude", "--mode", "read")["id"]
+            out = self.ccx("q", "run", "--from", "codex", "--once", "--max-usd", named,
+                           env={**self.env, "FAKE_SPLIT_IF": "BIG", "FAKE_NEXT_STEP": parts})
+            kids = self.one(json.loads(out.stdout), i)["split_into"]
+            for k in kids:
+                self.assertAlmostEqual(self.item(k)["max_usd"], want, places=2 if want else 7, msg=named)
+            n = len(list(self.p.runs.iterdir()))
+            self.q("run", "--from", "codex")
+            self.assertEqual([self.item(k)["status"] for k in kids], ["blocked" if named == TINY else "done"] * 2, named)
+            self.assertEqual(len(list(self.p.runs.iterdir())) - n, 0 if named == TINY else 2)
+
+    def test_a_cap_named_in_the_queue_holds_over_mcp(self):
+        self.set("10")
+        i = self.add()
+        self.q("run", "--from", "claude", "--max-usd", "0.5")
+        last = {**ledger.load_run(self.p, self.item(i)["run"]), "run_id": self.item(i)["run"]}
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p, jobs._max_usd, jobs._started_here = self.p, None, lambda rid: False
+        self.assertEqual(jobs._cap_for(last), 0.5)
 
     def test_every_run_of_a_piece_counts(self):
         i = self.add("--check", FAILS)
@@ -93,6 +126,135 @@ class TestQueue(QEnv):
         r = self.ccx("q", "run", "--from", "claude", "--max-usd", "-1")
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(self.item(i)["status"], "todo")
+
+
+class TestFinishedWorkIsKept(QEnv):
+    """A follow-up that may not start any more takes nothing away from the work before it."""
+    def setUp(self):
+        super().setUp()
+        self.p = Paths(self.hub)
+        self.assertEqual(self.ccx("config", "set", "run.max_usd", TINY).returncode, 0)
+
+    def run_on(self, *argv, **env):
+        return json.loads(self.ccx(*argv, env={**self.env, **env}).stdout)
+
+    def test_way(self):
+        out = self.run_on("way", "--risk", "visible", "--from", "claude", "--with", "codex,claude", "--cwd", str(self.work),
+                          "change a.py", FAKE_REVIEW="issues")
+        self.assertEqual(([s["step"] for s in out["steps"]], out["acceptance"]["verdict"]), (["plan", "build", "accept"], "issues"))
+        self.assertEqual((out["state"], out["next"]), ("failed", f"ccx resume {out['run_id']} --max-usd 0.01 --brief-file FILE"))
+        self.assertEqual(ledger.load_run(self.p, out["run_id"])["max_usd"]["stopped_before"], "fix round")
+
+    def test_batch_merge(self):
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"brief": f"look at {x}.py", "mode": "write", "minutes": 5, "to": "codex", "review": "off"}
+                                              for x in "ab"]}), encoding="utf-8")
+        out = self.run_on("batch", str(plan), "--merge", "--from", "claude")
+        (merged,), rows = out["merged"], out["results"]
+        self.assertEqual((merged["stopped"], merged["fix_run"]), ("max_usd", None))
+        for x in rows:
+            self.assertEqual((x["merged_run"], x["kind"]), (merged["run_id"], "max_usd"))
+            self.assertIn(f"ccx resume {merged['run_id']} --max-usd 0.01", x["hint"])
+
+
+class TestQueueDay(Day):
+    def setUp(self):
+        super().setUp()
+        self.cap(100)
+
+    def q(self, *argv, **env):
+        return self.go("q", *argv, **env)
+
+    def add(self, name):
+        return self.q("add", name, "--brief", f"look at a.py {name}", "--to", "deepseek", "--mode", "read")["id"]
+
+    def item(self, i):
+        return wq.load(self.work)["items"][i]
+
+    def total(self, usd):
+        self.assertEqual(self.ccx("config", "set", "run.paid_daily_usd", usd).returncode, 0)
+
+    def test_a_used_up_day_is_no_failure_of_a_piece(self):
+        self.total("0.0001")
+        i = self.add("one")
+        self.q("run", "--from", "claude", **HANG)
+        stopped = self.item(i)
+        self.assertEqual((stopped["status"], stopped["why"], stopped["cap_hit"]["day"]), ("blocked", "stopped", True))
+        self.q("run", "--from", "claude", "--retry", i)                                  # nothing is left today
+        self.assertEqual({k: self.item(i).get(k) for k in ("status", "why", "cap_hit", "run")},
+                         {k: stopped.get(k) for k in ("status", "why", "cap_hit", "run")})
+        two = self.add("two")
+        for _ in range(4):
+            row = self.q("run", "--from", "claude")["results"][0]
+            self.assertIn("run.paid_daily_usd = 0.0001", row["skipped"])
+        self.assertEqual((self.item(two)["status"], self.item(two).get("failures") or 0), ("todo", 0))
+        self.total("50")
+        self.q("run", "--from", "claude")
+        self.assertEqual(self.item(two)["status"], "done")
+
+    def test_a_cap_for_every_piece_leaves_room_for_the_next(self):
+        self.total("2")
+        both = [self.add("one"), self.add("two")]
+        self.q("run", "--from", "claude", "--max", "2", "--max-usd", "5", FAKE_STATUS="hang", FAKE_HANG_S="3")
+        self.assertEqual([self.item(i)["status"] for i in both], ["done", "done"])
+        parts = [self.rec(self.item(i)["run"])["day_part"]["usd"] for i in both]
+        self.assertLessEqual(max(parts), 1)
+
+
+class TestAccounts(Day):
+    """An agent whose account has no `daily_usd` of its own, beside one that has."""
+    CFG = {"providers": {"a": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$A"}, "daily_usd": 1.0},
+                         "c": {"agent": "claude", "env": {"ANTHROPIC_API_KEY": "$C"}}}, "run": {"paid_daily_usd": 2.0}}
+
+    def begin(self, n):
+        from time import strftime, time
+        rec = {"run_id": strftime("%Y%m%d-%H%M%S-") + n, "state": "running", "ts": time(), "attempts": [], "to": "c"}
+        (self.p.runs / rec["run_id"]).mkdir(parents=True)
+        self.put(rec)
+        return rec
+
+    def take(self, who, rec, **kw):
+        with mock.patch("ccx.daymoney._died", return_value=False):
+            return daymoney.take(self.p, self.CFG, who, rec, lambda: self.put(rec), **kw)[0]
+
+    def rest(self, who):
+        with mock.patch("ccx.daymoney._died", return_value=False):
+            return round(daymoney.left(self.p, self.CFG, who)[0], 4)
+
+    def ended(self, rec, who, usd):
+        rec["attempts"].append({"agent": who, "ok": usd is not None, "kind": "ok" if usd else "error", "ae_usd": usd,
+                                "usage": {"input_tokens": 5, "output_tokens": 5}})
+        daymoney.give(rec)
+        self.put(rec)
+
+    def setUp(self):
+        super().setUp()
+        self.p.state.mkdir(parents=True, exist_ok=True)
+
+    def test_its_part_is_only_its_own_accounts(self):
+        rec = self.begin("0001")
+        self.assertEqual(self.take("c", rec)["cap"], 1)
+        self.assertEqual(self.rest("a"), 1)
+        self.ended(rec, "c", None)                                       # all it was given counts, for c and the total
+        self.assertEqual((self.rest("a"), self.rest("c")), (1, 1))
+
+    def test_a_run_that_changes_accounts_keeps_the_total(self):
+        rec = self.begin("0001")
+        self.take("c", rec)
+        self.ended(rec, "c", 0.95)
+        first = self.take("a", rec)["cap"]
+        second = self.take("c", self.begin("0002"), most=2, named=True)["cap"]
+        self.assertAlmostEqual(0.95 + first + second, 2)
+
+    def test_an_unknown_cost_stays_with_the_account_it_was_of(self):
+        rec = self.begin("0001")
+        self.take("c", rec)
+        self.ended(rec, "c", None)
+        self.take("a", rec)
+        self.assertEqual(metering.lost_with(rec["day_part"]), ["a", "c"])
+        cfg = {**self.CFG, "providers": {**self.CFG["providers"], "c": {**self.CFG["providers"]["c"], "daily_usd": 1.0}}}
+        with mock.patch("ccx.daymoney._died", return_value=False):
+            self.assertLessEqual(daymoney.left(self.p, cfg, "c")[0], 0)
 
 
 class TestTotal(Day):

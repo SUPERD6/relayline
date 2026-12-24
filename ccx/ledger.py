@@ -24,7 +24,7 @@ from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
-                       attempts_of, billing_config, cost_unknown, day_lost, day_part, quota_units, usage_unread)
+                       attempts_of, billing_config, cost_unknown, day_lost, day_part, lost_with, quota_units, usage_unread)
 from .rungs import model_of
 
 
@@ -533,7 +533,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     if part := day_part(record):          # ccx/daymoney.py: the day it counts for, and what counts beside `ae_by_agent`
         slim["day_ts"] = part.get("till") or part.get("since")
         if lost := day_lost(record):
-            slim["day_lost"] = {"with": part["with"], "usd": round(lost, 6)}
+            slim["day_lost"] = {"with": lost_with(part), "usd": round(lost, 6)}
     if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
         slim["usage_unread"] = unread
     by: dict[str, float] = {}

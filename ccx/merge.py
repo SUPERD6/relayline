@@ -32,7 +32,7 @@ import dataclasses
 import re
 from pathlib import Path
 
-from . import gitconfig, plan_check
+from . import gitconfig, jobcost, plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 
@@ -302,7 +302,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     stop_run = rec["run_id"]
     if rec.get("result") is None and not stop_kind and not held:
         stop_kind = kind or "error"                      # it ended without a result: nothing was reported done
-    fix_id, fix_runs = None, []
+    fix_id, fix_runs, fix = None, [], None
     todo = [] if _own_files(pieces) else [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
     told = {x["id"]: plan_check.shown(r) for x, r in zip(pieces, reqs)}      # a plan's check in words (plan_check)
     if todo and not (stop_kind or held) and rec.get("session_id"):
@@ -316,10 +316,14 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 lines.append(f"- [{x['id']}] your summary had no line for it: do it if it is not done, then report it")
             else:
                 lines.append(f"- [{x['id']}] you reported it as {x['state']}")
-        fix = run(Request(to=rec["to"], brief=FIX.format(failed="\n".join(lines)), resume_run=rec["run_id"],
-                          caller=reqs[0].caller, cwd=cwd, check=None, escalate=False, allow_subagents=False,
-                          review=_review_of(reqs), risk=_risk_of(reqs), fallback=False, label=rec.get("label") or "",
-                          progress=reqs[0].progress, merge_of=first, finish_note=FINISH), p)
+        try:
+            fix = run(Request(to=rec["to"], brief=FIX.format(failed="\n".join(lines)), resume_run=rec["run_id"],
+                              caller=reqs[0].caller, cwd=cwd, check=None, escalate=False, allow_subagents=False,
+                              review=_review_of(reqs), risk=_risk_of(reqs), fallback=False, label=rec.get("label") or "",
+                              progress=reqs[0].progress, merge_of=first, finish_note=FINISH), p)
+        except jobcost.JobSpent as e:           # what is done stands; only the follow-up does not start
+            stop_kind, rec["max_usd"] = "max_usd", {**e.hit, "stopped_before": "fix round"}
+    if fix:
         fix_id = fix["run_id"]
         if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
             gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
@@ -397,7 +401,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
             d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds",
-                                        "git_config_changed", "git_held", "own_files_longer") if k in rec})
+                                        "git_config_changed", "git_held", "own_files_longer", "max_usd") if k in rec})
             ledger.write_record(p.runs / rid, d)
         except Exception:  # noqa: BLE001 — bookkeeping; the results below still say everything
             pass
@@ -455,7 +459,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 out["recap"] = "check_baseline_failed: baseline already fails; no check repair or escalation"
             elif x["state"] == "not_run":
                 out["kind"] = stop_kind
-                out["hint"] = f"the merged run stopped ({stop_kind}); continue with `ccx resume {stop_run}`"
+                out["hint"] = f"the merged run stopped ({stop_kind}); continue with `{' '.join(['ccx resume', stop_run, *jobcost.raised(fix or rec)])}`"
             elif held:
                 out["kind"] = held
                 out["hint"] = (f"ccx or its review turned down the merged run as a whole ({held}): its pieces are not "

@@ -5,6 +5,13 @@
   account's `daily_usd`. A run at work is stopped when it is used up, its changes kept. `ccx agents` shows it.
 - **Added:** `ccx q run --max-usd USD`, the cap of each piece it starts.
 - **Changed:** a queue piece that has used up its cap is `blocked` and waits for a person instead of being tried again with the full
-  amount; all its runs count. `ccx q run --retry ID --max-usd N` goes on with it.
+  amount; all its runs count. `ccx q run --retry ID --max-usd N` goes on with it. The parts of a split piece share what is left of a
+  cap named for it.
+- **Changed:** a queue piece that cannot start because today's money is used up stays as it was and is tried by a later `ccx q run`;
+  that no longer counts as a failure of the piece.
+- **Changed:** what is waiting for the person (page and `ccx q`) says how much a job at its cap has used and which amount goes on.
 - **Changed:** an MCP entry without `--max-usd` uses `[run] max_usd`, or $2 while that is 0; `config` no longer writes the 2 into the
   entry. Entries that have a number keep it.
+- **When you upgrade with `[run] max_usd` set:** jobs from `batch`, `q run`, `task resume`, `way` and `discuss` start to stop at it, too;
+  a queue piece at its cap waits for you; and an MCP entry that has `--max-usd 2.0` written in it keeps 2 until you remove that part or
+  print the entry again.

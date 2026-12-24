@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from . import ledger, oslock
 from .childenv import CLAUDE_LOGIN, GEMINI_LOGIN, OPENAI_LOGIN, args_key_names, override_values
 from .config import _warn_once, daily_cap
-from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle
+from .metering import amount, day_known, day_lost, day_part, day_rest, day_settle, lost_with
 from .runners import ccx_alive
 
 LOCK = "day-money.lock"
@@ -86,6 +86,10 @@ def _shares(x, names: list[str]) -> bool:
     return isinstance(x, dict) and isinstance(x.get("with"), list) and any(a in names for a in x["with"])
 
 
+def _lost_here(rec: dict, names: list[str]) -> bool:
+    return bool(part := day_part(rec)) and _shares({"with": lost_with(part)}, names)
+
+
 def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, float], list[str], list]:
     """(USD spent today, {run at work: what it holds}, runs with a cost nobody knows, folders of dead ones not closed)."""
     from .recover import seen_last
@@ -99,7 +103,7 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
             unknown.append(r["run_id"])
     done, own = {r.get("run_id") for r in rows}, (mine or {}).get("run_id")
     if mine and own not in done:
-        lost = day_lost(mine) if _shares(day_part(mine), names) else 0.0
+        lost = day_lost(mine) if _lost_here(mine, names) else 0.0
         spent += day_known(mine, names) + lost
         unknown += [own or "this run"] if lost else []
     first = time.strftime("%Y%m%d", time.localtime(midnight - 2 * 86400))
@@ -111,9 +115,9 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
         if rec is None and why != ledger.MISSING:
             _warn_once(f"{ledger.cannot_read(rid)}: if it works for {', '.join(names)}, its cost is not in today's")
         rec = rec or {}
-        part = day_part(rec)
+        part, lost_here = day_part(rec), _lost_here(rec, names)
         part = part if _shares(part, names) else {}
-        if not part and not any(a.get("agent") in names for a in ledger.attempts_of(rec)):
+        if not part and not lost_here and not any(a.get("agent") in names for a in ledger.attempts_of(rec)):
             continue
         working, when = rec.get("state") == "running", ledger.day_of({"day_ts": part.get("till") or part.get("since"), "ts": rec.get("ts")})
         cut = working and _died(rec, f.parent)
@@ -123,7 +127,7 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
         holds = working and part.get("held")
         if not holds and when < midnight:
             continue
-        lost = day_lost(rec, at_work=cut and bool(rec.get("ccx_pid"))) if part else 0.0
+        lost = day_lost(rec, at_work=cut and bool(rec.get("ccx_pid"))) if lost_here else 0.0
         spent += day_known(rec, names) + lost
         if lost:
             unknown.append(rid)
@@ -179,7 +183,7 @@ def take(p, cfg: dict, agent: str, record: dict, write, most: float | None = Non
     held_to = limits(cfg, agent)
     if not held_to:
         return None, None
-    names = held_to[0][1]
+    names = account(cfg, agent)                   # the part is this account's, also when only the total holds it
     left(p, cfg, agent, record)                   # closes what died, which can take a while: not under the lock
     try:
         with oslock.hold(p.state / LOCK, WAIT, "today's spending"):
@@ -191,7 +195,8 @@ def take(p, cfg: dict, agent: str, record: dict, write, most: float | None = Non
             if part.get("over") or not _shares(part, names):
                 usd = min(rest if named else rest / 2, most if most and most > 0 else rest)
                 part = {"usd": round(usd, 6), "with": names, "daily_usd": cap, "setting": key, "since": time.time(), "base": round(known, 6),
-                        **({"lost": part["lost"]} if part.get("lost") else {})}
+                        # of another account's part: it counts for both, a day is rather called full too early
+                        **({"lost": part["lost"], "lost_with": sorted({*lost_with(part), *names})} if part.get("lost") else {})}
             day, used = {k: part[k] for k in ("usd", "with", "daily_usd", "setting") if k in part}, round(known - amount(part.get("base")), 6)
             if part["usd"] <= used:
                 return None, {"cap": part["usd"], "spent": used, "day": day}
