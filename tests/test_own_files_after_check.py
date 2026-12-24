@@ -161,6 +161,11 @@ def test_pieces_merged_into_one_run_start_nothing_after_it(monkeypatch):
     # the same command for another piece would find the files as they are now
     out, fake = _finish(monkeypatch, rec("R0"), [req("a", check="c1"), req("b", check="c1")], checks=[spoilt()])
     assert [x["kind"] for x in out["results"]] == ["check_broken"] * 2 and fake.started == []
+    # nor in the round after the follow-up
+    red = {"cmd": "c1", "passed": False, "exit": 1, "tail": "boom"}
+    out, fake = _finish(monkeypatch, rec("R0"), [req("a", check="c1"), req("b", check="c1")], checks=[red, red, spoilt()],
+                        runs=[(None, "")])
+    assert [x["kind"] for x in out["results"]] == ["check_broken"] * 2 and len(fake.started) == 1
 
 
 def test_the_baseline_run_of_a_check_counts_too_and_added_approvals_are_kept(monkeypatch, tmp_path):
@@ -233,8 +238,14 @@ class TestQueue(QEnv):
         row = out["results"][0]
         self.assertEqual(row["status"], "blocked", row)
         self.assertIn("settings.toml", row["needs_lead"])
+        self.assertIn(f"ccx q done {row['id']} --ok 1", row["next"])
         n = len(self.calls())
         self.q("run")
+        # the same when ccx was closed before it wrote that into the queue
+        wq.update(self.work, row["id"], status="doing", live=row["run"], run=None)
+        back = next(x for x in self.q("resume")["results"] if x["id"] == row["id"])
+        self.assertEqual((back["status"], back["next"]), ("blocked", row["next"]))
+        self.assertEqual(self.items()[row["id"]]["status"], "blocked")
         self.assertEqual(len(self.calls()), n)
 
 
@@ -256,6 +267,16 @@ class TestPipelineBuild(StopResume):
         done = self.cli("resume", wid)
         self.assertEqual(done["state"], "done", done)
         self.assertEqual(self.per_stage(wid)["build"], before["build"])
+
+    def test_a_build_whose_check_was_run_again_and_is_red_goes_on_with_its_ai(self):
+        self.conf(preset())
+        cmd = once(self)
+        self.mark.touch()
+        out = self.way("--preset", "code", "--yes", "--check", cmd, "change x to 2", code=1)
+        self.cli("verify", out["stages"][-1]["run_id"], "--ok", "0")
+        self.cli("resume", out["pipeline"], code=1)         # it says so, and the next one goes on with the build
+        self.cli("resume", out["pipeline"])
+        self.assertEqual(self.per_stage(out["pipeline"])["build"], 2)
 
     def test_a_way_without_a_preset_says_which_file(self):
         cmd = once(self)

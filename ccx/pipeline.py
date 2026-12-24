@@ -1107,7 +1107,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if not stop:
             passed(name)
             return rec
-        if (rec.get("check") or {}).get("own_files_changed"):
+        if ((rec.get("check") or {}).get("own_files_changed")
+                and (res.get("assessment") or {}).get("decision") != "rejected"):      # then the stage goes on with it
             rs.setdefault("judge", {})[name] = prior      # `ccx resume` reads the verdict on it, it is not run again
             return end("failed", name, f"{own_files.then(rec)}, then go on")
         kind_ = rec.get("kind") if rec.get("kind") not in (None, "ok") else ""

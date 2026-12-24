@@ -323,16 +323,32 @@ def _settle(rec: dict, stopped: bool = False) -> tuple[str, str | None]:
     stopped: somebody ended the run (stop.asked). Unless it was done all the same, that is no failure of the piece, and
     nothing but its name starts it again (queue.is_stopped). A split it had proposed is not carried out either."""
     status, why = _how_it_ended(rec)
-    if stopped and (status == "failed" or status == "blocked" and wq.parse_split(rec.get("result"))):
+    if stopped and (status == "failed" or _no_result(rec) or status == "blocked" and wq.parse_split(rec.get("result"))):
         return "blocked", wq.STOPPED
     return status, why
+
+
+def _no_result(rec: dict) -> bool:
+    """Its check does not count: ccx's own files changed meanwhile."""
+    return rec.get("kind") == "check_broken" and bool((rec.get("check") or {}).get("own_files_changed"))
+
+
+def _look_first(it: dict, rec: dict) -> dict:
+    """What the answer says of a piece whose check does not count: how to go on without doing the work again."""
+    out: dict = {}
+    own_files.note(out, own_files.of_run(rec))
+    if _no_result(rec):
+        out["next"] = (f"look at those files, then run only the check again (`{rec['check'].get('cmd')}`); when it passes: "
+                       f"`ccx q done {it['id']} --ok 1`" + (
+                           f", then `ccx q accept {it['id']}`" if it.get("worktree") else ""))
+    return out
 
 
 def _how_it_ended(rec: dict) -> tuple[str, str | None]:
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
-    if rec.get("kind") == "check_baseline_failed" or (rec.get("check") or {}).get("own_files_changed"):
+    if rec.get("kind") == "check_baseline_failed" or _no_result(rec):
         return "blocked", None          # the check has no result: a person looks, nothing does the work again
     if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
                            "no_changes", "no_answer") or not rec["ok"] or status == "failed":
@@ -745,7 +761,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
-        own_files.note(out, own_files.of_run(rec))
+        if seen := _look_first({**it, **fields}, rec):
+            seen["needs_lead"] = "; ".join(x["needs_lead"] for x in (out, seen) if x.get("needs_lead"))
+            out.update(seen)
         if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
             out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):
@@ -1481,7 +1499,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 stopped = asked(p, last or {"run_id": it.get("live")})
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
-                        or last and stopped):
+                        or last and stopped or last.get("state") == "finished" and _no_result(last)):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
@@ -1495,7 +1513,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         continue
                     row = {"id": it["id"], "status": status, "run": last["run_id"],
                            "restored": "decide" if why else "finished", **unk, "assessment": assess(last),
-                           **_retry_hint(fields, cfg)}
+                           **_retry_hint(fields, cfg), **_look_first({**it, **where}, last)}
                     if why:
                         row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **where}),
                                    **(_stop_words(last) if why == wq.STOPPED else {}))

@@ -256,6 +256,12 @@ def _own_files(pieces: list[dict]) -> bool:
     return any((x.get("check") or {}).get("own_files_changed") for x in pieces)
 
 
+def _check(checks: Checks, cmd: str, pieces: list[dict]) -> dict:
+    """The command's result for a piece. One that does not count holds for every piece with that command: once more, it
+    would find ccx's files as they are by then, and pass."""
+    return next((x["check"] for x in pieces if x["check_cmd"] == cmd and _own_files([x])), None) or checks(cmd)
+
+
 def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     """After the merged run: each piece's check, one follow-up for the pieces not done, a run of its own for each
     still failing; writes `pieces` / `merged` into run.json (the merged run's and, after a review fix round, the
@@ -286,9 +292,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     for r, t, pid in zip(reqs, tasks, ids):
         x = {"id": pid, "paths": sorted(_files(t)) or None, "check_cmd": r.check}
         if r.check and not rec.get("git_held"):
-            # the same command again would find the files as they are now, and pass
-            x["check"] = next((y["check"] for y in pieces if y["check_cmd"] == r.check and _own_files([y])), None
-                              ) or checks(r.check)
+            x["check"] = _check(checks, r.check, pieces)
         _judge(x, said)
         pieces.append(x)
     # how the group ends when no piece can be judged done on its own: the run's own verdict holds for every piece
@@ -334,7 +338,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             x["fixed_in"] = fix_id
             if x.get("check_cmd"):
                 if not (git_held or rec.get("git_held")):
-                    x["check"] = checks(x["check_cmd"])
+                    x["check"] = _check(checks, x["check_cmd"], pieces)
                 _judge(x, {})
             else:
                 # its line in the follow-up, else what it said before (a failed / partial stays that)
@@ -358,7 +362,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         # later runs changed the same folder: a check that passed before is run again, the last result counts
         for n, x in enumerate(pieces):
             if n not in spun and x.get("check_cmd") and x["ok"] and not (git_held or rec.get("git_held")):
-                x["check"] = checks(x["check_cmd"])
+                x["check"] = _check(checks, x["check_cmd"], pieces)
                 _judge(x, {})
     if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
         gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
