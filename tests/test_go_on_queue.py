@@ -646,9 +646,8 @@ class TheList(Alarmed):
 def standby_start(shift):
     """What this process would have recorded, had it begun at another moment."""
     from ccx.runners import proc_start
-    head, _, tail = proc_start(os.getpid()).rpartition(":")
-    digits = "".join(c for c in tail if c.isdigit())
-    return f"{head}:{tail.replace(digits, str(int(digits) + shift)) if digits else tail}"
+    now = proc_start(os.getpid())
+    return now[:-1] + str((int(now[-1]) + shift) % 10)          # each kind ends in a number
 
 
 def cli_args(*argv):
