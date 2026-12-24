@@ -120,6 +120,19 @@ def test_off_makes_no_file_and_no_copy(home, config):
     assert "undo snapshot" in home.undo(rec["run_id"])
 
 
+@pytest.mark.parametrize("mine", [True, False])
+def test_the_switches_are_the_persons_not_the_projects(home, mine):
+    """A file in the project the work is in changes neither `[snapshots]` switch."""
+    home.config.write_text(f"[snapshots]\nno_git = {str(mine).lower()}\nend = false\n", encoding="utf-8")
+    theirs = f"[snapshots]\nno_git = {str(not mine).lower()}\nend = true\n".encode()
+    names = [home.config.name, Paths(home.hub).settings.name]
+    home.put({f"{d}{n}": theirs for d in ("", ".ccx/", "ccx/", "config/") for n in names})
+    rec, r = home.run_it("open('a.py','w').write('1')")
+    assert rec and rec["ok"], r.stdout + r.stderr
+    kinds = [json.loads(x) for x in (home.runs / rec["run_id"] / "events.jsonl").read_text(encoding="utf-8").splitlines()] if mine else []
+    assert bool(home.store()) is mine and not [x for x in kinds if (x.get("data") or {}).get("when") == "end"], kinds
+
+
 def test_a_read_run_makes_no_copy_and_runs_when_none_could_be_made(home):
     home.put({"big/" + str(i): b"x" for i in range(5)})
     Paths(home.hub).state.mkdir(parents=True, exist_ok=True)
