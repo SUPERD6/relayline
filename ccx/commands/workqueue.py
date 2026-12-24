@@ -137,43 +137,64 @@ def cmd_q(a) -> int:
         return code
     elif a.q_cmd in ("run", "resume"):
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
-        from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
-        p = paths()
-        if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
-            return 0
-        from .delegation import dispatch_grant, dispatch_op, plain_l0
-        from .. import autonomy
-        info = plain_l0(p, load_config(p), root)
         # a yes for this call is asked first; without one, the yes to the whole list, if there is one
-        approved = a.grant is not None or a.approved
-        if not approved and getattr(a, "retry", None) is None and (yes := nod.standing(wq.load(root))):
-            a.nod, approved = yes, True
-        if a.grant is not None or (info and a.approved):
-            from ..grant_dispatch import prepare
-            if why := _none_here(a, p, root):
-                return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
-                                      os.environ.get(BG))
-            try:
-                a.admission = prepare(p, a) if a.grant is not None else None
-                refusal = None if a.admission else dispatch_grant(p, a, dispatch_op(a, root))
-            except grants.Refused as exc:
-                refusal = _grant_refusal(p, a, exc)
-            if refusal:
-                return _refused_batch(a, root, refusal, os.environ.get(BG))
-        if info:
-            q = wq.load(root)
-            view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
-            ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
-                     for x in wq.ready(view, bool(getattr(a, "gate", False)))]
-            plan = {"queue": str(root), "ready": ready}
-            if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
-                plan["resume"] = [i for i, it in q["items"].items() if it.get("status") == "doing"]
-            stop = autonomy.gate(info, "write", approved, plan)
-            if stop:
-                _out(stop)
-                return 0
-        return _run(a, root)
+        yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root))
+        return _with_nod(a, root, yes) if yes else _start(a, root)
     return 0
+
+
+def _start(a, root: Path) -> int:
+    from .delegation import _refused_off      # routing.mode=off (P0-9): nothing is delegated without --force
+    p = paths()
+    if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
+        return 0
+    from .delegation import dispatch_grant, dispatch_op, plain_l0
+    from .. import autonomy
+    info = plain_l0(p, load_config(p), root)
+    approved = a.grant is not None or a.approved or bool(getattr(a, "nod", None))
+    if a.grant is not None or (info and a.approved):
+        from ..grant_dispatch import prepare
+        if why := _none_here(a, p, root):
+            return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
+                                  os.environ.get(BG))
+        try:
+            a.admission = prepare(p, a) if a.grant is not None else None
+            refusal = None if a.admission else dispatch_grant(p, a, dispatch_op(a, root))
+        except grants.Refused as exc:
+            refusal = _grant_refusal(p, a, exc)
+        if refusal:
+            return _refused_batch(a, root, refusal, os.environ.get(BG))
+    if info:
+        q = wq.load(root)
+        view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
+        ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
+                 for x in wq.ready(view, bool(getattr(a, "gate", False)))]
+        plan = {"queue": str(root), "ready": ready}
+        if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
+            plan["resume"] = [i for i, it in q["items"].items() if it.get("status") == "doing"]
+        stop = autonomy.gate(info, "write", approved, plan)
+        if stop:
+            _out(stop)
+            return 0
+    return _run(a, root)
+
+
+def _with_nod(a, root: Path, yes: nod.Nod) -> int:
+    """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
+    p = paths()
+    a.nod, a.gate, a.ended = yes, bool(getattr(a, "gate", False)) or yes.gate, False
+    a.before = nod.begins(p, root, load_config(p), a.gate)
+
+    def refused(why: str) -> None:              # before it began: `_run` leaves word itself
+        if not a.ended:
+            nod.ends(p, root, load_config(p), a.before, {}, why)
+    try:
+        code = _start(a, root)
+    except Exception as e:
+        refused(str(e))
+        raise
+    refused("`ccx q run` started nothing; run it to see why")
+    return code
 
 
 def _nod(a, root: Path) -> int:
@@ -864,7 +885,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         limited = _pressure(rec)
         if why:
             fields.update(why=why, resume=_same_session(why, rec))
-        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=limited)
+        # another tool that went on after a limit and failed at the work itself: that is a try
+        fields |= nod.after(standing, it, rec, attempt, why, cfg, pressure=rec.get("kind") in PRESSURE_KINDS)
         if fields["status"] == "todo":
             fields.pop("why", None)
         again = nod.goes_on(standing, fields, limited)
@@ -1563,6 +1585,7 @@ def _run(a, root: Path) -> int:
     if getattr(a, "q_cmd", None) == "resume" or getattr(a, "nod", None):
         holds.free(root, "git")             # #1656: before a piece is touched: its finished work is committed with git
     if getattr(a, "bg", False):
+        a.ended = True                          # the detached child says how the list stands
         if getattr(a, "retry", None) is not None:
             p = paths()
             q = wq.view(wq.judged(p, wq.load(root)), wq.failure_limit(load_config(p)))
@@ -1572,6 +1595,7 @@ def _run(a, root: Path) -> int:
     a.queue_run = "q-" + uuid.uuid4().hex
     held = _claim(root, a.queue_run)
     if held:
+        a.ended = True                      # the one at work says it
         _out(_busy(held))
         if bg:
             _tell_lead(a, root, _busy(held))
@@ -1583,12 +1607,12 @@ def _run(a, root: Path) -> int:
                 a.approved_batch = a.admission.batch(root)
             elif getattr(a, "nod", None):
                 a.approved_batch = a.nod
-                nod.begins(root)
             out, code = _locked_run(a, root)
             if getattr(a, "nod", None):
                 if out.get("stopped") == "ccx stop":
                     nod.end(root, "ccx stop")
-                out["list"] = nod.ends(paths(), root, load_config(paths()), out if code else None, out.get("results") or [])
+                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out)
+                a.ended = True
     except grants.Refused as exc:
         out, code = _grant_refusal(paths(), a, exc), 0
     except BaseException as e:
@@ -1645,13 +1669,14 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 stopped = asked(p, last or {"run_id": it.get("live")})
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
-                        or last and stopped or last.get("state") == "finished" and _no_result(last)):
+                        or last and stopped or last.get("state") == "finished" and (getattr(a, "nod", None) or _no_result(last))):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)
                     status, why = _settle(last, stopped)
                     fields = {"resume": _same_session(why, last), **({"why": why} if why else {}),
-                              **nod.after(getattr(a, "nod", None), it, last, status, why, cfg, pressure=_pressure(last))}
+                              **nod.after(getattr(a, "nod", None), it, last, status, why, cfg,
+                                          pressure=last.get("kind") in PRESSURE_KINDS)}
                     if fields["status"] == "todo":
                         fields.pop("why", None)
                     if not _write_back(p, root, it["id"], it.get("live"), recovery=batch, **fields, run=last["run_id"],

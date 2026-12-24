@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import time
+import unittest
 
 import pytest
 
@@ -278,3 +279,101 @@ def test_what_is_the_same_error(a, b, same):
 def test_a_secret_and_a_line_break_do_not_get_into_what_is_kept():
     row = nod._try({}, {"error": "first\nAuthorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789"})
     assert "\n" not in row["why"] and "abcdefghijklmnop" not in row["why"]
+
+
+class TestItNeverStallsOrSpins(NodEnv):
+    """`due` says "now" only when a `q run` can bring something on, and then always."""
+    def test_an_answer_given_while_the_list_is_at_work(self):
+        self.answers(asks=[{"status": "blocked", "open_questions": ["Which currency?"]}, DONE], slow=[{**DONE, "hang": 6}])
+        asks, _ = self.add("asks"), self.add("slow")
+        self.q("nod")
+        run = subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "q", "run", "--from", "claude", "--max", "2"], cwd=self.work,
+                               env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        try:
+            self.assertTrue(wait_for(lambda: self.item(asks).get("questions"), 60))
+            self.q("decide", f"{asks}.1", "--answer", "euro")
+            out = json.loads(run.communicate(timeout=60)[0])
+        finally:
+            if run.poll() is None:
+                run.kill()
+                run.wait(timeout=30)
+        self.assertEqual((out["list"]["next"], out["list"]["ids"]), ("now", [asks]))
+        self.run_list()
+        self.assertEqual(self.item(asks)["status"], "done")
+
+    def test_once_and_a_gate(self):
+        self.answers(one=[DONE], two=[DONE])
+        one = self.add("one")
+        two = self.add("two", "--dep", one)
+        self.q("nod")
+        self.assertEqual(self.run_list(0, "--once", "--gate")["list"]["next"], "no")       # the verdict on `one` first
+        self.q("done", one, "--ok", "1")
+        self.assertEqual(self.due(), {"next": "now", "why": "ready", "ids": [two]})
+        three = self.add("three", "--dep", two)
+        self.answers(two=[DONE], three=[DONE])
+        self.q("nod")                                                                      # a new yes, without the gate
+        self.assertEqual(self.run_list(0, "--once")["list"], {"next": "now", "why": "ready", "ids": [three]})
+
+    def test_refused_before_it_began(self):
+        self.answers(one=[DONE])
+        self.add("one")
+        self.q("nod")
+        cfg = self.hub / "ccx" / "tiers.toml"
+        before = cfg.read_text(encoding="utf-8")
+        cfg.write_text(before + "[routing]\nmode = \"off\"\n", encoding="utf-8")
+        self.ccx("q", "run", "--from", "claude")
+        due = self.due()
+        self.assertEqual((due["next"], due["why"]), ("no", "look"))
+        self.assertTrue(due["say"])
+        cfg.write_text(before, encoding="utf-8")
+        self.assertEqual(self.run_list()["list"]["why"], "done")
+
+    def test_a_limit_that_is_over_at_once_is_not_asked_again_at_once(self):
+        self.answers(one=[{"quota": -10}])
+        self.add("one")
+        self.q("nod")
+        self.nobody_else()
+        out = self.run_list(2)
+        if out["list"]["next"] == "at":
+            self.assertGreater(out["list"]["at"], time.time() + nod.LIMIT_WAIT_S - 60)
+        else:
+            self.assertEqual(out["list"]["next"], "no")
+
+    def test_finished_but_not_written_back(self):
+        """ccx was gone between the end of a run and the queue: its question and its failure count as they are."""
+        self.answers(asks=[{"status": "blocked", "open_questions": ["Which currency?"]}, DONE],
+                     bad=[{"status": "failed", "summary": "no such table"}, DONE])
+        asks, bad = self.add("asks"), self.add("bad")
+        self.q("nod")
+        self.run_list(0, "--once", "--max", "2")
+        for i in (asks, bad):
+            it = self.item(i)
+            run = (it.get("tries") or [{"run": it["run"]}])[0]["run"]
+            wq.update(self.work, i, status="doing", live=run, run=None, questions=[], tries=[], failures=0, resume=False)
+        for w in ("asks", "bad"):
+            self.plan_file.with_name(f"{self.plan_file.name}.{w}").write_text("{}\n", encoding="utf-8")
+        self.run_list()
+        self.assertEqual((len(self.item(asks)["questions"]), len(self.asked("asks"))), (1, 1))
+        self.assertEqual([t["why"] for t in self.item(bad)["tries"]], ["no such table"])
+
+
+class TestWhatATryLeaves(unittest.TestCase):
+    def after(self, rec, status="failed", it=None, **k):
+        yes = nod.Nod({"meta": {"nod": {"at": 1, "pieces": {}}}, "order": [], "items": {}})
+        return nod.after(yes, {"id": "q1", **(it or {})}, {"run_id": "r1", "to": "codex", "session_id": "s", **rec}, status, None,
+                         load_config(paths()), **k)
+
+    def test_the_words_of_a_failed_check_are_kept_and_a_password_is_not(self):
+        got = self.after({"kind": "check_failed", "check": {"passed": False, "tail": "AssertionError: price is 3, not 5"}})
+        self.assertEqual(got["tries"][0]["why"], "its check did not pass: AssertionError: price is 3, not 5")
+        got = self.after({"kind": "check_failed", "check": {"passed": False, "tail": "login failed, password: hunter2hunter2"}})
+        self.assertNotIn("hunter2", got["tries"][0]["why"])
+
+    def test_one_question_as_a_plain_text(self):
+        got = self.after({"result": {"status": "blocked", "open_questions": "Which currency?"}}, "blocked")
+        self.assertEqual(got["questions"][0]["question"], "Which currency?")
+
+    def test_a_writer_is_told_of_what_the_last_try_left(self):
+        it = {"mode": "write", "failures": 1, "tries": [{"to": "codex", "why": "x"}]}
+        self.assertIn("may still be in the folder", nod.tried(it))
+        self.assertNotIn("may still be in the folder", nod.tried({**it, "mode": "read"}))
