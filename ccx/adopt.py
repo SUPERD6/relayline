@@ -20,6 +20,23 @@ def runs_named(p, items: dict, ids) -> list[str]:
     return [str(x) for x in ids if wq.norm_id(x, items) not in items and _is_run_id(x) and (Path(p.runs) / str(x)).is_dir()]
 
 
+def earlier(recs: dict, run: str) -> set[str]:
+    """The runs that `run` went on from in the same work: a row made here speaks for all of them."""
+    out: set[str] = set()
+    while (rec := recs.get(run) or {}) and not rec.get("continued") and (run := rec.get("resumed_from")) and run not in out:
+        out.add(run)
+    return out
+
+
+def _asked(run_dir: Path) -> str:
+    """What the run was asked to do."""
+    try:
+        text = (run_dir / "prompt.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return text.partition("\n## Task\n")[2].partition("\n## Finish")[0].strip()
+
+
 def _own(p, rec: dict, run: str) -> list[str]:
     """The run and those it went on from in the same work, latest first."""
     out = []
@@ -61,7 +78,9 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
             Path(p.runs) / it["run"] / "run.json")[0] or {}, it["run"])), None)
         if piece:
             return piece["id"], None, None
-    if piece and (piece["run"] == run or not piece.get("adopted") and not piece.get("merged")):
+    piece = piece or next((it for i in chain for it in items.values() if it.get("adopted") and it.get("run") == i
+                           and not it.get("worktree")), None)                        # left out before (queuerules.leave_out)
+    if piece and piece.get("worktree") and (piece["run"] == run or not piece.get("adopted") and not piece.get("merged")):
         return piece["id"], None, None
     said = rec.get("verdict") or {}
     yes = said.get("ok") is True and not said.get("soft")
@@ -78,8 +97,8 @@ def _row(p, root: Path, top: Path, q: dict, run: str) -> tuple[str | None, dict 
            **({"verdict_run": run, "verified_run": run} if yes else {})}
     if piece and not piece.get("merged"):
         return piece["id"], {"ev": "update", "id": piece["id"], "verified_run": None, **new}, None
-    task = " ".join(str(rec.get("task") or run).split())
-    it = wq.new_item(q, task[:TITLE_MAX], str(rec.get("task") or task), adopted=True, **new)
+    task = _asked(Path(p.runs) / run) or run
+    it = wq.new_item(q, " ".join(task.split())[:TITLE_MAX], task, adopted=True, **new)
     return it["id"], {"ev": "add", **it}, None
 
 

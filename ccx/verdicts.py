@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import learn, ledger, oslock
+from . import learn, ledger, notin, oslock
 from .assessment import assess, check_status, review_status, task_program
 from .coverage import reviewed_ok, text
 from .config import Paths
@@ -386,6 +386,11 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
 
 def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
+    if record.get("state") != "running" and notin.waits(p.runs / run_id, record):       # the yes stays, and what it taught
+        record["left_out"] = {"note": note, "ts": time.time()}
+        _write_record(p.runs / run_id, record)
+        return {"run_id": run_id, "left_out": True, "note": "the verdict stays; its change is not put into the project and "
+                f"no longer waits for you. It is still in {record['cwd']}: `ccx q accept {run_id}` puts it in after all"}
     if _hard_verdict(record):
         raise ValueError(f"run {run_id} already has a verdict ({'ok' if record['verdict'].get('ok') else 'not ok'}); "
                          "`ccx verify RUN --ok 0|1` changes it")

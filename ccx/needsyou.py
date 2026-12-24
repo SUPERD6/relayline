@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import jobcost, leadview, ledger, own_files
+from . import jobcost, leadview, ledger, notin, own_files
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -31,9 +31,11 @@ def _who_rung(rung: str | None) -> str:
     return " · ".join(b for b in bits[:2] if b)
 
 
-def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
-    """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
-    act = _asks(rec, verdict, now, beat)
+def _act(rec: dict, verdict: dict | None, now: float, beat: float | None,
+         runs: Path | None = None) -> dict | None:
+    """What the person is asked to do about this run, or None. kind: decide (red) | review (amber). `runs`: where the runs
+    are, for one judged right that is not in the project yet."""
+    act = _asks(rec, verdict, now, beat) or (_waits(rec, verdict, runs) if runs else None)
     more = jobcost.raised(rec) if act and rec.get("state") != "running" else None
     if more:                                         # the job has used up its cap: going on needs a higher one
         for i, b in enumerate(act["buttons"]):
@@ -46,6 +48,27 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             elif argv[:3] == ["ccx", "resume", rec["run_id"]] and not {"--max-usd", "--max-tokens"} & {*argv}:
                 act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
     return act
+
+
+def _accept(rec: dict, project: Path) -> dict:
+    """The one button that puts the change of a run in a copy of its own into the project (ccx/accept.py)."""
+    return _btn("b_q_merge", ["ccx", "q", "accept", rec["run_id"], "--cwd", str(project)], "primary")
+
+
+def _waits(rec: dict, verdict: dict | None, runs: Path) -> dict | None:
+    project = notin.waits(runs / rec["run_id"], rec, verdict)
+    return not_in(rec, runs, _accept(rec, project)) if project else None
+
+
+def not_in(rec: dict, runs: Path, accept: dict) -> dict:
+    """Judged right, but its change is still only in its own copy: `accept` is the button that puts it in."""
+    tried = notin.last_try(runs / rec["run_id"])
+    why = tried.get("why") or tried.get("result")
+    files = ", ".join(str(x) for x in (tried.get("conflicts") or [])[:5])
+    return {"kind": "review", "what": "a_not_in", "why": ["w_not_in_tried", {"s": f"{why}: {files}" if files else str(why)}]
+            if why else ["w_not_in", {}],
+            "buttons": [accept, _btn("b_leave_out", ["ccx", "verify", rec["run_id"], "--dismiss"]),
+                        _btn("b_see_change", _diff_cmd(rec))]}
 
 
 def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
@@ -160,9 +183,10 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
                     res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
     if res.get("status") in ("done", "partial"):
         # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
+        project = notin.project_of(rec)
         return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
                 "reasons": True,
-                "buttons": [_btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
+                "buttons": [_accept(rec, project) if project else _btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
                             _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",
                                            "{note}"], "bad"),
                             _btn("b_see_change", _diff_cmd(rec))]}
@@ -273,7 +297,7 @@ def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[st
             continue                                 # an evaluation, test or dismissed run: nobody waits on it
         if rec.get("state") == "running" or not rec.get("run_id"):
             continue
-        if _act(rec, verdicts.get(rec["run_id"]), now, None):
+        if _act(rec, verdicts.get(rec["run_id"]), now, None, p.runs):
             open_.append(f.parent.name)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()

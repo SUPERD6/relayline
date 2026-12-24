@@ -23,8 +23,8 @@ import os
 import time
 from pathlib import Path
 
-from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, ledger, own_files, plan_check, queue as wq, staging,
-               unfinished)
+from . import (adopt, autonomy, check_programs, events, folderhold, gitconfig, landing, lead, ledger, own_files, plan_check,
+               queue as wq, staging, unfinished)
 from .assessment import assess
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
@@ -416,6 +416,17 @@ def landed_head(root: Path, it: dict) -> str | None:
         return None
     # Read HEAD again after the lock: an accept that ended in between may have taken `head` back.
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
+
+
+def merged_by_hand(p, root: Path, it: dict) -> str | None:
+    """A run nobody queued whose work the person merged themselves: written down, so that no list asks for it again.
+    -> the commit it was found in."""
+    if (p.runs / it["run"] / "merge.json").exists() or not (head := landed_head(root, it)):
+        return None
+    into = autonomy._confirmed(root)[0]                # no `head` in merge.json: that is a merge commit ccx made
+    autonomy.keep_merge(p, it["run"], {"ts": time.time(), "result": "by_hand", "into": into, "at": head})
+    _write_down(p, {"run": it["run"], "key": "by_hand", "head": head}, into)
+    return head
 
 
 def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str]]:
@@ -814,6 +825,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         again = cut if cut and cut["id"] == i else None
         row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin,
                     known=known)
+        _write_down(p, row, target, tip)
         # #1229: its outcome is recorded. The record of a cut-off accept of it goes only once that merge is settled
         kept = None if row.pop("keep_record", None) else (        # #1656: kept, the next accept settles it
             unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(p, top, ref))
@@ -1476,6 +1488,20 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         except OSError:
             pass
     return {**row, "merged": True, "head": head, "check": brief}
+
+
+def _write_down(p, row: dict, target: str, was: str | None = None) -> None:
+    """What became of it, in the run's events.jsonl: who put it into the project, into what, or what stood in the way."""
+    who = lead.caused_by()
+    data = {"result": "merged" if row.get("merged") else row["key"], "into": row.get("into") or target,
+            **({"was": was} if was else {}), **{k: row[k] for k in ("head", "why", "conflicts") if row.get(k)},
+            **({"by": lead.lead_identity()} if who == "ai" else {})}
+    if row.get("run"):
+        try:
+            events.append(p.runs / row["run"], "accept", who, events.capped(data))
+        except (OSError, events.Refused) as e:            # the ledger and merge.json have it too
+            why = f"not written down in the run's {events.NAME}: {e}"
+            row["warning"] = f"{row['warning']}; {why}" if row.get("warning") else why
 
 
 def _elsewhere(p, root: Path, row: dict, event: dict, where: dict, target: str, tip: str, patterns: list[str],

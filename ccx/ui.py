@@ -86,13 +86,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, console, grants, keptgit, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
-from . import uiactions
+from . import adopt, agents, board, console, grants, keptgit, lead, leadview, ledger, personcheck, printed, quotaview
+from . import sessions, ui_grants, uiactions
 from . import queue as wq
 from .assessment import receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .metering import _is_finite_num, cost_unknown
-from .needsyou import _act, _who_rung, is_test, waiting
+from .needsyou import _act, _who_rung, is_test, not_in, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import git_exe, real_objects
@@ -453,7 +453,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     res = rec.get("result") or {}
     running = rec.get("state") == "running"
     lv = live(rd, rec) if running else {"beat": None, "tokens": None}
-    act = _act(rec, verdict, now, lv["beat"])
+    act = _act(rec, verdict, now, lv["beat"], rd.p.runs)
     v = verdict if verdict is not None else rec.get("verdict")
     skip = []
     if not rec.get("check"):
@@ -842,9 +842,10 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
         elif st == "doing" and pc["status"] not in ("run", "decide"):
             pc["status"] = "run"
         elif wq.awaiting_merge(it) and it.get("verdict") is True:
+            go = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
             pc.update(status="review", step=STEP["verdict"],
-                      act={"kind": "review", "what": "a_review", "why": None,
-                           "buttons": [_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")]})
+                      act=(not_in(rec, rd.p.runs, go) if rec and it.get("adopted") else None) or
+                      {"kind": "review", "what": "a_review", "why": None, "buttons": [go]})
         elif st == "done" and it.get("verdict") is not None:
             pc.update(status="done" if it["verdict"] else "fail", step=STEP["done"], act=None)
             if it["verdict"] is True and _unmerged(it):
@@ -1192,6 +1193,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not open_ and last < since:
             continue
         in_queue |= {it["run"] for it in q["items"].values() if it.get("run")}
+        in_queue |= {x for it in q["items"].values() if it.get("adopted") for x in adopt.earlier(recs, it.get("run"))}
         in_queue |= {rid for rid, r in shown.items() if str(r.get("label") or "").startswith("q:") and root_of(r) == root}
         pieces = _queue_pieces(rd, root, q, recs, verdicts, now)
         q_runs = [recs[it["run"]] for it in q["items"].values() if it.get("run") in recs]
@@ -2009,18 +2011,19 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     real = [*ccx_argv(), *argv[1:]]
     p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
+    env = {**os.environ, lead.PAGE: "1"}
     if background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
         out_f.parent.mkdir(parents=True, exist_ok=True)
         with open(out_f, "wb") as fh:
             proc = subprocess.Popen(real, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                                    close_fds=True, cwd=str(p.state), **BACKGROUND)
+                                    close_fds=True, cwd=str(p.state), env=env, **BACKGROUND)
         out = {"started": True, "pid": proc.pid, "log": str(out_f)}
     else:
         flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
         try:
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                               errors="replace", timeout=90, cwd=str(p.state), **flags)
+                               errors="replace", timeout=90, cwd=str(p.state), env=env, **flags)
             # the page gives `err` as the reason; a "ccx: note:" is none, the error itself is then in `out` (#1425)
             err = "".join(x for x in (r.stderr or "").splitlines(True) if not x.startswith("ccx: note: "))
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": err[-600:]}

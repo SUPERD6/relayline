@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import os
+import sys
+
+PAGE = "CCX_FROM_PAGE"               # set for a command that a button of the page started
+_from_page = bool(os.environ.pop(PAGE, None))          # taken out: what this command starts was not clicked by anybody
 
 
 def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
@@ -56,6 +60,13 @@ def lead_identity(env=None, cfg: dict | None = None) -> str:
         if any(env.get(k) for k in ad.lead_env):
             return _provider_lead(ad.name, env, cfg) or ad.name
     return "user"
+
+
+def caused_by() -> str:
+    """Whoever is behind this command, in the words of events.jsonl (events.WHO)."""
+    if _from_page:
+        return "page"
+    return "ai" if lead_identity() != "user" else "line" if sys.stdin and sys.stdin.isatty() else "unknown"
 
 
 def lead_session_id(caller: str | None = None) -> str | None:

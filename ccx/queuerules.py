@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from . import decisions, holds, ledger, project, queue as wq, staging
+from . import decisions, holds, ledger, notin, project, queue as wq, staging
 from .config import paths
 from .modes import resolve_mode
 
@@ -220,12 +220,22 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     """(folder, item id) of each queue that may hold the piece this run was started for."""
     from .gitpaths import worktree_repo
 
-    label, cwd = record.get("label") or "", record.get("cwd")
-    if not isinstance(label, str) or not label.startswith("q:") or not cwd or not record.get("run_id"):
+    label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
+    if not isinstance(label, str) or not cwd or not rid:
         return []
     repo = worktree_repo(cwd)
+    if not label.startswith("q:"):                     # a run of its own: `ccx q accept` gave it a row (ccx/adopt.py)
+        return [(repo, i) for i, it in wq.load(repo)["items"].items() if it.get("adopted") and rid in
+                (it.get("run"), it.get("verdict_run"))] if repo and wq.journal(repo).is_file() else []
     roots = dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None))
     return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
+
+
+def leave_out(record: dict) -> None:
+    """The change of this run is not put into the project after all: the row an accept made for it waits for nothing."""
+    for root, i in _verdict_queues(record):
+        wq.put(root, lambda q, i=i: [{"ev": "update", "id": i, "worktree": None, "verified_run": None}]
+               if q["items"].get(i, {}).get("adopted") and not q["items"][i].get("merged") else [])
 
 
 def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
@@ -291,6 +301,20 @@ def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
 
 
 def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
+    """_on_its_piece, and for a run in a copy of its own that nobody queued: a yes puts nothing into the project, so the
+    answer says so and which command does (`not_in_project`)."""
+    out = _on_its_piece(record, granted=granted, p=p) or {}
+    if p and (root := notin.waits(p.runs / record["run_id"], record)):
+        from .accept import merged_by_hand
+        rid = record["run_id"]
+        if head := merged_by_hand(p, root, {"run": rid, "worktree": record["cwd"]}):
+            return {**out, "in_project": f"its changes are in {root} already ({head[:12]})"}
+        out["not_in_project"] = {"why": f"judged right; its changes are still only in its own copy, not in {root} "
+                                        "(判过没问题了，改动还没放进项目)", "next": f"ccx q accept {rid} --cwd \"{root}\""}
+    return out or None
+
+
+def _on_its_piece(record: dict, *, granted: bool = False, p=None) -> dict | None:
     """Persist an explicit verify on the piece of that run: one nobody judged yet, or a later change of the verdict it
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
     accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is

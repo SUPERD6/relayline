@@ -584,14 +584,14 @@
     running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
     history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]
   };
-  // A finished queue piece not merged yet, as far as the queue knows (the server says which): what is missing, and how.
+  // Finished work not merged yet, as far as ccx knows (the server says which): what is missing, and how.
   function guide(r) {
     if (!r.to_land) return t(...guidance[r.status]);
     return r.facts.decision==="accepted" ?
-      t("你已经验收，但队列里没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
-        "You accepted this piece, but the queue has no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
-      t("这一块做完了，但队列里没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。核对后要收下，请在命令行运行：",
-        "This piece is finished, but the queue has no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. To keep it after checking, run in a terminal: ")+r.to_land;
+      t("你已经验收，但没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
+        "You accepted this piece, but there is no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
+      t("这一块做完了，但没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。核对后要收下，请在命令行运行：",
+        "This piece is finished, but there is no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. To keep it after checking, run in a terminal: ")+r.to_land;
   }
   // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
   function noteBox(key) {

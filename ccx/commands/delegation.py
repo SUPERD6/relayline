@@ -1458,8 +1458,13 @@ def _cmd_verify(a) -> int:
     if a.dismiss:
         if not a.run_id or a.ok is not None:
             raise ValueError("--dismiss takes a run id and no --ok: the run counts neither way")
+        from .. import queuerules
         from ..verdicts import dismiss
-        _out(dismiss(paths(), a.run_id, a.note))
+        p = paths()
+        said = dismiss(p, a.run_id, a.note)
+        if said.get("left_out"):
+            queuerules.leave_out(ledger.load_run(p, a.run_id))
+        _out(said)
         return 0
     if a.ok is None:
         raise ValueError("give --ok 1 or --ok 0 (or --dismiss, --sweep, --sample N, --list)")

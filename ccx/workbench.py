@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, holds, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
-from . import waiting, workbench_history, workspace
+from . import notin, waiting, workbench_history, workspace
 from .assessment import assess
 from .gitpaths import _group
 from .workbench_history import parent as _parent
@@ -97,8 +97,9 @@ def _totals(rec: dict) -> dict:
     return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
 
 
-def _state(rec, item, facts, now, beat, conflict, undone):
-    """Status, allowed decisions. Manual receipt never implies permission to merge a branch."""
+def _state(rec, item, facts, now, beat, conflict, undone, apart=False):
+    """Status, allowed decisions. Manual receipt never implies permission to merge a branch. apart: a run nobody queued,
+    whose change is still only in its own copy."""
     if conflict:
         return "conflict", []
     if undone:
@@ -120,7 +121,7 @@ def _state(rec, item, facts, now, beat, conflict, undone):
         return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
     if facts["execution"] == "running":
         return ("running" if beat and now - beat < viewdata.STALE_MIN * 60 else "stale"), []
-    if facts["decision"] == "accepted" and queue.awaiting_merge(item):
+    if facts["decision"] == "accepted" and (queue.awaiting_merge(item) or apart):
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
@@ -142,9 +143,8 @@ def _state(rec, item, facts, now, beat, conflict, undone):
         return "unverified", ["reject"] if item.get("worktree") else ["accept", "reject"]
     if item and (item.get("status") != "done" or item.get("worktree") and not item.get("merged")):
         return "blocked", ["reject"]  # do not release a dependency whose files are still on a branch
-    if facts["check"] != "passed":
-        return "unverified", ["accept", "reject"]
-    return "review", ["accept", "reject"]
+    yes = [] if apart else ["accept"]
+    return "unverified" if facts["check"] != "passed" else "review", [*yes, "reject"]
 
 
 def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
@@ -198,7 +198,11 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
             owner_alive = runners.ccx_alive(rec)
         activity = _recent_activity(rd, run_dir, rec)
     live = max(beat or 0, stamp or 0) if owner_alive is not False else 0
-    status, actions = _state(rec, item, facts, now, live, conflict, undone)
+    apart = None
+    if run_dir and not undone and not item:
+        apart = (notin.waits(run_dir, rec, verdict) if facts["decision"] == "accepted" else
+                 notin.project_of(rec) if Path(str(rec.get("cwd"))).is_dir() else None)
+    status, actions = _state(rec, item, facts, now, live, conflict, undone, bool(apart))
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
@@ -221,7 +225,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
         row.update(key=_digest(pid, "question", pending["id"]),
                    status=status if status in ("conflict", "rework") else "asks", actions=[],
                    at=item.get("updated"), title=queue_decisions.describe(pending), held=pending)
-    return Entry(root, row, rec, item, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
+    return Entry(root, row, rec, item, apart=apart, verdict=verdict, receipts=receipts, undo=undone, checkpoint=checkpoint, end=end,
                  after=_dict(undo.get("after")))
 
 
@@ -274,6 +278,7 @@ class Entry:
     row: dict
     record: dict | None = None
     item: dict | None = None
+    apart: Path | None = None            # the project the change of a run nobody queued goes into
     verdict: dict | None = None
     receipts: dict | None = None
     undo: dict | None = None
@@ -283,11 +288,14 @@ class Entry:
     messages: list | None = None
     parent: dict | None = None
 
-    def _to_land(self) -> str | None:
+    def to_land(self) -> str | None:
         """The command that merges a finished piece whose files are still only on its own branch, as far as the queue
         knows. Accepting such a piece here would release what waits on it without those files, so the page names what
         is missing. None: nothing to land."""
         it = self.item or {}
+        if self.apart:
+            return (f"ccx q accept {self.row['run_id']} --cwd {viewdata._q(str(self.apart))}"
+                    if self.row["status"] in ("blocked", "unverified", "review") else None)
         if (self.row["status"] not in ("blocked", "unverified") or self.row["facts"]["delivery"] != "done"
                 or it.get("status") not in ("done", "unverified") or not it.get("worktree") or it.get("merged")):
             return None
@@ -327,7 +335,7 @@ class Entry:
                 "receipts": self.receipts, "undo": self.undo,
                 "side_step": bool(self.row.get("side_step") or workbench_history.is_side(rec)),
                 "queue": {k: item.get(k) for k in ("status", "deps", "parent", "blocked_by", "worktree", "merged")},
-                "to_land": self._to_land(),
+                "to_land": self.to_land(),
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
                 "handoffs": viewdata.handoff_history(rd, self.root)[-5:],
