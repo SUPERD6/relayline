@@ -194,6 +194,11 @@ details.hist summary{cursor:pointer;color:var(--muted);font-weight:650;font-size
 .stat{font-size:14px;color:var(--muted);margin:6px 0}
 
 /* ccx discuss: the turns as a conversation */
+.todo .askrow{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;padding:10px 12px;border:1px solid var(--line);border-left:4px solid var(--red);border-radius:10px;background:var(--panel)}
+.todo .askrow .said,.todo .askrow .do{flex-basis:100%;overflow-wrap:anywhere;font-size:13.5px}
+.todo .askrow .said{color:var(--muted)}
+.todo .askrow .where{margin-left:auto;font-size:12.5px;color:var(--muted)}
+.todo .askrow .do a{display:inline;padding:0;border:0;background:none;color:var(--teal)}
 .todo.talks a{border-left-color:var(--teal)}.todo.talks a.cur{background:var(--soft)}
 .todo.sug .sugrow{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-left:4px solid var(--amber);border-radius:10px;background:var(--panel)}
 .todo.sug .sugrow>div{flex:1 1 260px;display:flex;flex-direction:column;gap:2px}

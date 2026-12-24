@@ -205,8 +205,18 @@ def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
     return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
 
 
+def git_stop(rec: dict) -> bool:
+    """Did this run end because git settings wait for the person (`ccx held`, ccx/waiting.py)?"""
+    return bool(rec.get("git_held")) and rec.get("kind") == "env"
+
+
 def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
-    """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
+    """How many recent runs wait for the person (for the session-start line)."""
+    return len(waiting_runs(p, days, rd))
+
+
+def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[str, bool]:
+    """The recent runs that wait for the person: {id: git_stop}, evaluation runs left out, and runs a
     later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
     to a judged one does it also find their project roots and read `.git` files. Starts no git process. In a hook,
     the loops check the hook's deadline and a share given with `hookbudget.within` (#1746)."""
@@ -250,7 +260,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
             open_.append(f.parent.name)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
-    n = sum(rid not in gone for rid in open_)
+    n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
         rd._waiting = (key, n)
     return n
