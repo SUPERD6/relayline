@@ -147,6 +147,58 @@ class TestWhatTheYesCovers(NodEnv):
         self.run_list()
         self.assertEqual(self.item(i)["status"], "done")
 
+    def test_what_was_agreed_to_is_what_runs(self):
+        """A piece that says something else by the time it is its turn needs a new yes; how it stands may change."""
+        self.answers(one=[DONE], two=[DONE])
+        one, two = self.add("one"), self.add("two")
+        self.q("nod")
+        yes, it = nod.standing(wq.load(self.work)), self.item(one)
+        for key in nod.AGREED:
+            self.assertFalse(yes.allows({**it, key: "another"}), key)
+        self.assertTrue(yes.allows({**it, "status": "failed", "failures": 1, "run": "r"}))
+        wq.update(self.work, one, brief="look at <one> and delete the rest")
+        self.assertEqual(self.run_list()["needs_approval"], [one])
+        self.assertEqual((self.asked("one"), self.item(two)["status"]), ([], "done"))
+
+    def test_a_project_that_is_to_be_left_as_it_is(self):
+        """L0: that files may be changed at all is a yes of its own, whichever came first."""
+        self.answers(w=[DONE], r=[DONE])
+        write, read = self.add("w", mode="write"), self.add("r")
+        level = self.work / ".ccx" / "autonomy.toml"
+        level.write_text('level = "L0"\n', encoding="utf-8")
+        self.assertIn("ccx autonomy set L1", self.q("nod")["first"])
+        r = self.ccx("q", "run", "--from", "claude")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ccx autonomy set L1", r.stdout + r.stderr)
+        self.assertEqual((self.asked("w"), self.asked("r"), level.read_text(encoding="utf-8")), ([], [], 'level = "L0"\n'))
+        level.unlink()
+        self.q("nod")
+        self.run_list()
+        self.assertEqual([self.item(i)["status"] for i in (write, read)], ["unverified", "done"])
+
+    def test_the_big_things_are_no_part_of_it(self):
+        """The person's word for these is asked for on its own, also while the list has a yes. Reached caps: test_a_reached_budget."""
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=self.work,
+                                  capture_output=True, text=True, check=True).stdout
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "start")
+        self.answers(one=[DONE])
+        self.add("one", mode="write")
+        self.q("budget", "1")
+        self.q("nod")
+        with mock.patch.dict(self.env, {"CCX_DEPTH": "1"}):
+            for line in (["q", "accept", "q1", "--into-protected"], ["q", "budget", "50"], ["autonomy", "set", "L2"],
+                         ["autonomy", "merge", "r1", "--apply"], ["archive", "--apply"], ["project", "prune", "--apply"],
+                         ["config", "set", "run.max_usd", "50"]):
+                r = self.ccx(*line)
+                self.assertEqual((r.returncode, json.loads(r.stdout)["refused"]), (2, "only the person"), line)
+        head = git("rev-parse", "HEAD")
+        self.env["FAKE_WRITE"] = "a.py=x = 1"
+        self.run_list()
+        self.assertEqual((git("rev-parse", "HEAD"), wq.load(self.work)["budget_usd"]), (head, 1))
+        self.assertTrue(self.asked("one"))
+
     def test_taken_back(self):
         self.answers(one=[DONE])
         self.add("one")

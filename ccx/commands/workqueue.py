@@ -151,7 +151,10 @@ def _start(a, root: Path) -> int:
     from .delegation import dispatch_grant, dispatch_op, plain_l0
     from .. import autonomy
     info = plain_l0(p, load_config(p), root)
-    approved = a.grant is not None or a.approved or bool(getattr(a, "nod", None))
+    standing = getattr(a, "nod", None)
+    if info and standing and (why := _writes_at_l0(standing, wq.load(root))):
+        raise ValueError(why)
+    approved = a.grant is not None or a.approved or bool(standing)
     if a.grant is not None or (info and a.approved):
         from ..grant_dispatch import prepare
         if why := _none_here(a, p, root):
@@ -197,6 +200,14 @@ def _with_nod(a, root: Path, yes: nod.Nod) -> int:
     return code
 
 
+def _writes_at_l0(yes: nod.Nod, q: dict) -> str | None:
+    """Why the yes to a list does not count in a project that is to be left as it is: that it may be changed at all is a yes
+    of its own."""
+    ids = [i for i in q["order"] if (it := q["items"][i])["status"] in nod.OPEN and yes.allows(it) and _writer(it)]
+    return ids and (f"this project is at L0 (nothing in it is changed), and {', '.join(ids[:8])} would change files. The yes to "
+                    "a list does not cover that: the person says it once with `ccx autonomy set L1`, then `ccx q run` goes on") or None
+
+
 def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
     if a.off:
@@ -205,7 +216,10 @@ def _nod(a, root: Path) -> int:
     from ..nested import inside_job
     if why := inside_job(paths()):
         raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, not a job of ccx: {why}")
+    from .delegation import plain_l0
     said = nod.give(root)
+    if (yes := nod.standing(q := wq.load(root))) and plain_l0(paths(), load_config(paths()), root) and (why := _writes_at_l0(yes, q)):
+        said["first"] = why
     if waits := wq.to_confirm(root):
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
     limit = wq.failure_limit(load_config(paths()))

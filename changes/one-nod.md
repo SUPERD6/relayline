@@ -3,5 +3,7 @@
   `defaults.queue_failure_limit` times and not after the same error twice running; a part that is done goes on with the
   rest; a usage limit counts as no try. A piece that lacks something only the person knows asks, the others go on, and
   after `ccx q decide` it goes on in the same conversation. `ccx q run` says in `list` when to run it again. `--off` ends
-  it. Without `ccx q nod` a queue goes on, stops and asks as before.
+  it. It covers the pieces as they were then: one added later or changed since asks anew, and so do landing in the main
+  branch, a higher cap, deleting, and letting files change in a project at L0. Without `ccx q nod` a queue goes on,
+  stops and asks as before.
 - Every queue piece keeps what each failed try came to (`tries`), and the brief of the next try tells it.
