@@ -404,7 +404,7 @@ def test_a_resume_chain_that_breaks_is_a_refusal(tmp_path, broken, own_branch):
     snapshot(last, wt)
     if own_branch:
         git(wt, "checkout", "-qb", f"ccx/{last}")
-    assert autonomy._run_chain(paths(), record_of(last), last) == [last, "20261025-000100-r1", run_id]
+    assert autonomy.run_chain(paths(), record_of(last), last) == [last, "20261025-000100-r1", run_id]
     middle = paths().runs / "20261025-000100-r1" / "run.json"
     if broken == "missing":
         middle.unlink()
@@ -412,7 +412,7 @@ def test_a_resume_chain_that_breaks_is_a_refusal(tmp_path, broken, own_branch):
         edit_record("20261025-000100-r1", resumed_from=last)
     else:
         middle.write_text(broken, encoding="utf-8")
-    assert autonomy._run_chain(paths(), record_of(last), last) == []
+    assert autonomy.run_chain(paths(), record_of(last), last) == []
     before = git(repo, "rev-parse", "HEAD")
     out = automerge.merge(paths(), last, L2, apply=True)
     assert out["can_merge"] is False and out["merged"] is False, out
@@ -453,11 +453,11 @@ def test_a_chain_is_followed_back_over_twenty_resumes_at_most(resumes, whole):
         (paths().runs / i).mkdir(parents=True)
         rec = {"run_id": i, **({"resumed_from": ids[n - 1]} if n else {})}
         (paths().runs / i / "run.json").write_text(json.dumps(rec), encoding="utf-8")
-    assert autonomy._run_chain(paths(), record_of(ids[-1]), ids[-1]) == (ids[::-1] if whole else [])
+    assert autonomy.run_chain(paths(), record_of(ids[-1]), ids[-1]) == (ids[::-1] if whole else [])
 
 
 def test_a_run_that_names_itself_as_the_one_it_resumed_has_no_chain():
-    assert autonomy._run_chain(paths(), {"run_id": "r0", "resumed_from": "r0"}, "r0") == []
+    assert autonomy.run_chain(paths(), {"run_id": "r0", "resumed_from": "r0"}, "r0") == []
 
 
 @pytest.mark.parametrize("own_start", [False, True], ids=["the first run's start", "a start of its own"])

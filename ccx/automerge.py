@@ -21,7 +21,7 @@ def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: lis
     from .workspace import worktree_repo
     rec = ledger.load_run(p, run_id)
     wt = Path(rec.get("cwd") or "")
-    repo = autonomy._repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
+    repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not apply and repo is not None:        # the look only, nothing deleted, no lock (as before)
         out = _merge(p, run_id, info, cfg, rules, apply)
         try:              # an advice only: not while an accept is running (its record is not a cut-off one), never a crash
@@ -133,7 +133,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if rec.get("risk") in ("visible", "critical"):
         no.append(f"risk is {rec['risk']}")
     out = {"run_id": run_id, "branch": branch, "merged": False}
-    repo = autonomy._repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
+    repo = autonomy.repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not repo:
         own = worktree_repo(wt) if wt.exists() else None
         no.append("not a --worktree run (nothing separate to merge)" if own is None else

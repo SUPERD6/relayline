@@ -142,6 +142,7 @@ records = [
 # plan, run, check, review, judge, land, undo, hand over
 work = [
     "accept",
+    "adopt",
     "archive",
     "archive_worker",
     "automerge",

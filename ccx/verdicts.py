@@ -44,6 +44,36 @@ def unverified_write(record: dict) -> bool:
     return record.get("mode") == "write" and evidence(record) is None
 
 
+PARTIAL = "partial"   # an item's `why`: blocked because its sub-agent reported that it did only part of it (#1053)
+
+
+def no_result(rec: dict) -> bool:
+    """Its check does not count: ccx's own files changed meanwhile."""
+    return rec.get("kind") in ("check_broken", "env") and bool((rec.get("check") or {}).get("own_files_changed"))
+
+
+def how_it_ended(rec: dict) -> tuple[str, str | None]:
+    """(the status a finished run gives its queue piece, why when the status alone does not say it)."""
+    status = (rec.get("result") or {}).get("status")
+    if rec.get("kind") == "needs_write":
+        return "needs_write", None
+    if rec.get("kind") == "check_baseline_failed" or no_result(rec):
+        return "blocked", None          # the check has no result: a person looks, nothing does the work again
+    if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
+                           "no_changes", "no_answer") or not rec["ok"] or status == "failed":
+        return "failed", None
+    if status == "blocked":
+        return "blocked", None
+    if status == PARTIAL:
+        return "blocked", PARTIAL       # not done: nothing that waits on it may start
+    said = assess(rec)
+    if said["check"] in ("failed", "broken") or said["review"] == "issues":
+        return "failed", None
+    if unverified_write(rec):
+        return "unverified", None
+    return "done", None
+
+
 def check_not_counted(record: dict | None) -> str:
     """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
     it, the piece looks stuck although its check passed."""

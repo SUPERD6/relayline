@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import (autonomy, check_programs, gitconfig, landing, ledger, own_files, plan_check, queue as wq, staging,
+from . import (adopt, autonomy, check_programs, folderhold, gitconfig, landing, ledger, own_files, plan_check, queue as wq, staging,
                unfinished)
 from .assessment import assess
 from .config import paths
@@ -145,6 +145,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
         return f"its worktree is gone ({it['worktree']})" + ("" if cut_off else (
             f"; when its work is in the project (merged by hand, or you did it yourself): `ccx q done {it['id']} --ok 1`"))
+    if later := _later_run(p, it, rec):
+        return later
     branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
     if not branch:
         return off_branch(p, it, why)
@@ -163,6 +165,26 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     return more_than_shown(p, root, it, "HEAD", tree=tree)
 
 
+def _later_run(p, it: dict, rec: dict) -> str | None:
+    """Why landing the worktree would take in more than the person looked at: a run is at work there, or, for a run
+    named by itself (ccx/adopt.py), a later one nobody said yes to changed it since."""
+    wt = Path(it["worktree"])
+    if busy := folderhold.at_work(p, wt, doubts=False):
+        return busy
+    if not it.get("adopted"):
+        return None
+    chain = autonomy.run_chain(p, rec, it["run"]) or [it["run"]]
+    runs = _runs_in(p, wt, chain)
+    if runs is None:
+        return "ccx cannot read the record of every run here, so one of them may have changed this worktree since"
+    for run in runs[len(chain):]:
+        said = (_rec(p, run) or {}).get("verdict") or {}
+        if run > it["run"] and (said.get("ok") is not True or said.get("soft")):
+            return (f"run {run} worked in the same worktree after it and you have not said that it is right: look at that one, "
+                    f"then `ccx q accept {run}` (同一个副本里后来又做过一次，还没看过)")
+    return None
+
+
 def piece_branch(p, it: dict) -> tuple[str | None, str | None]:
     """#384: the branch `ccx q accept` merges for a worktree piece: the one its worktree has checked out, when that is
     ccx/<id> of its run or of a run up its resume chain (autonomy.run_branch), not the name the queue noted when the
@@ -179,7 +201,7 @@ def off_branch(p, it: dict, why: str | None) -> str:
     rc, cur = autonomy._git(Path(it["worktree"]), "symbolic-ref", "--short", "-q", "HEAD")
     why = why.replace(cur, autonomy.shown(cur)) if rc == 0 and cur else why    # the name may be anybody's
     noted, run = it.get("branch") or "", it.get("run")
-    ours = [f"ccx/{i}" for i in autonomy._run_chain(p, _rec(p, run) or {}, run) or [run]]
+    ours = [f"ccx/{i}" for i in autonomy.run_chain(p, _rec(p, run) or {}, run) or [run]]
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
     back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
@@ -234,7 +256,7 @@ def _runs_in(p, wt: Path, chain: list[str]) -> list[str] | None:
 def _run_start(p, it: dict) -> check_programs.Start | None:
     """What the project held when the piece's first run began (#774), None when no record says it."""
     run = it.get("run")
-    chain = autonomy._run_chain(p, _rec(p, run) or {}, run) if run else None
+    chain = autonomy.run_chain(p, _rec(p, run) or {}, run) if run else None
     start = check_programs.start_of(Path(p.runs) / chain[-1]) if chain else None
     return start if start and start.ref else None
 
@@ -314,7 +336,7 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
     run, wt = it.get("run"), Path(it["worktree"])
     own = sha or autonomy._git(wt, "rev-parse", "HEAD")[1]
     rec = _rec(p, run) or {}
-    chain = autonomy._run_chain(p, rec, run)
+    chain = autonomy.run_chain(p, rec, run)
     start = (autonomy.upstream_start(p, rec) or {}).get("sha") or (
         autonomy._run_head(p, chain[-1], "undo.json") if chain and wt.name == chain[-1] else None)
 
@@ -380,7 +402,7 @@ def landed_head(root: Path, it: dict) -> str | None:
         return None
     # After a merge, merge-base can be the branch tip itself. Use the pre-run snapshot instead.
     p, run = paths(), it.get("run")
-    chain = autonomy._run_chain(p, _rec(p, run) or {}, run)
+    chain = autonomy.run_chain(p, _rec(p, run) or {}, run)
     start = autonomy._run_head(p, chain[-1], "undo.json") if chain else None
     if not start:
         return None
@@ -598,6 +620,23 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             into_protected: bool, busy: str | None, pinned: dict | None = None) -> tuple[dict, int]:
     q = wq.load(root)
     items = q["items"]
+    runs = [] if all_ready else adopt.runs_named(p, items, ids)
+    if runs:
+        if pinned is not None:
+            return {"into": None, "refused": [{"id": i, "why": "with --grant, name pieces of the queue"} for i in runs]}, 2
+        pieces, lines, not_these = adopt.look(p, root, _top(root), q, runs)
+        if lines and not dry_run:             # their rows are written only when nothing stands in the way of landing them
+            seen, _ = _accept(p, cfg, root, ids, False, check, True, into_protected, None)
+            ready = [r for r in lines if pieces[r] in {s["id"] for s in seen.get("plan", [])}]
+            named = {r: {**x, "id": r} for r, i in pieces.items() for x in seen.get("refused", []) if x["id"] == i}
+            not_these += [named[r] for r in lines if r not in ready and r in named]
+            pieces = {r: i for r, i in pieces.items() if r not in lines}
+            if ready:
+                got, more = adopt.write(p, root, _top(root), ready)
+                pieces, not_these = {**pieces, **got}, not_these + more
+            q = wq.load(root)
+            items = q["items"]
+        ids = [pieces.get(str(x), x) for x in ids if str(x) not in {x["id"] for x in not_these}]
     target, ref, tip = autonomy._confirmed(root)          # #1112: before anything is judged against it
     if all_ready:
         asked = [u["id"] for u in wq.unmerged(q)] + accepted_unmerged(root, q)
@@ -618,7 +657,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
             from .grants import Refused
             raise Refused("changed", detail="the approved merge destination or piece list changed")
-    out: dict = {"accepted": [], "refused": []}
+    out: dict = {"accepted": [], "refused": not_these if runs else []}
     if pinned is not None and len(asked) > 1 and any(i in items and not items[i].get("worktree") for i in asked):
         why = "with --grant, accept project-folder pieces one at a time, without other pieces"
         return {"into": target, "plan": [], "refused": [{"id": i, "why": why} for i in asked]}, 2
@@ -678,6 +717,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             w = _writer_here(p, q, root)
             if w:
                 stop = f"{w} is writing in the project folder right now: accept after it has finished"
+            elif merging:                            # and a run nobody queued
+                stop = folderhold.at_work(p, root, doubts=False)
     if stop:
         out["refused"] += [{"id": i, "why": stop} for i in order]
         order = []
@@ -825,8 +866,11 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
 
 def planned_check(p, cfg, root, item, cut, given):
     """Resolve the same worktree check for the grant preview and the merge, including interrupted accepts."""
-    own, not_run, origin = plan_check.for_item(item, cfg, p, root)
-    step = _check_of(cut if cut and cut["id"] == item["id"] else None, given, own, cfg, origin, item.get("check"))
+    if item.get("adopted"):
+        own, not_run, origin, spec = adopt.check_of(p, item, cfg)
+    else:
+        (own, not_run, origin), spec = plan_check.for_item(item, cfg, p, root), item.get("check")
+    step = _check_of(cut if cut and cut["id"] == item["id"] else None, given, own, cfg, origin, spec)
     if not_run and not step.get("check") and not step.get("check_not_run"):
         step["check_not_run"] = not_run
     return step
