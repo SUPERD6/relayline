@@ -314,7 +314,6 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
                          **({"run_status": "partial"} if partial else {}),
                          **({"unreviewed": True} if ok and review_status(record) == "owed" else {})}
     record.pop("dismissed", None)                     # a real verdict counts again (ledger._mark_dismissed too)
-    record.pop("left_out", None)
     learned, learn_skipped = [], None
     how = record.get("learned")
     # #1123: what the run taught when it ended (delegate.py: `... and check_passed is not False`): a check that failed

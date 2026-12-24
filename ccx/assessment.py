@@ -240,9 +240,9 @@ NOT_CERTAIN = " (incomplete or in doubt: not counted as passed)"
 
 
 def given_up(record: dict) -> bool:
-    """The work was rejected, put aside or left out of the project: nobody needs its review any more."""
+    """The work was rejected or put aside: nobody needs its review any more."""
     v = record.get("verdict") or {}
-    return bool(v.get("ok") is False and not v.get("soft") or record.get("dismissed") or record.get("left_out"))
+    return bool(v.get("ok") is False and not v.get("soft") or record.get("dismissed"))
 
 
 def late_problems(record: dict, verdict: dict | None = None) -> bool:
@@ -250,7 +250,7 @@ def late_problems(record: dict, verdict: dict | None = None) -> bool:
     what is to become of the work. `verdict`: one that is not in the record."""
     review = record.get("review") or {}
     if (not review.get("late") or not record.get("fix_round_not_started") or review_shown(review) != "issues"
-            or record.get("dismissed") or record.get("left_out")):
+            or record.get("dismissed")):
         return False
     said = [v for v in (record.get("verdict"), verdict) if isinstance(v, dict) and v.get("ok") is not None]
     return not any((v.get("ts") or 0) > (review.get("at") or 0) or v.get("ok") is False for v in said)
