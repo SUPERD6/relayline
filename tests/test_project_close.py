@@ -3,6 +3,9 @@
 import hashlib
 import json
 import os
+import re
+import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -10,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import archive, closing, ledger, project, queue, tidy, workspace
+from ccx import archive, closing, guardrails, ledger, oslock, project, queue, recover, runners, tidy, workspace
 from ccx.config import Paths
 from test_guardrails_1500 import _write_handoff, git, work_repo
 from test_tidy import DAY, REPO, printed, report, text
@@ -50,6 +53,14 @@ def chat(p, root, rid: str, sid: str):
         fh.write(json.dumps({"run_id": rid, "ts": time.time() - DAY, "to": "claude", "cwd": str(root), "usage4": {},
                              "sessions": [sid]}) + "\n")
     return f
+
+
+def record(p, cwd, rid: str, **more):
+    """A run with a record and nothing else."""
+    d = p.runs / rid
+    d.mkdir(parents=True, exist_ok=True)
+    ledger.write_record(d, {"run_id": rid, "state": "done", "to": "codex", "cwd": str(cwd), "ts": time.time(), "attempts": [], **more})
+    return d
 
 
 def everything(*folders) -> dict:
@@ -107,7 +118,7 @@ def test_closed_and_opened_again_is_as_before(proj):
     assert not (d / "events.0.log").exists() and (d / "run.json").exists() and (root / "mine.py").exists()
     assert out["bring_back"] == "ccx project reopen"
     back = closing.reopen(root, p)
-    assert back["mode"] == "reopened" and back["files"] == 7 and back["run_output"] == 2 and back["chats"] == {"restored": 1}     # 7: three handoffs with their items
+    assert back["mode"] == "reopened" and back["files"] == 7 and back["run_output"] == 2 and back["chats"] == {"restored": 1}    # 7: 3 with items
     assert talk.exists() and everything(root / ".ccx" / "handoffs", root / ".ccx" / "reports", d).items() >= keep.items()
     now = everything(root)
     assert all(now.get(f) == h for f, h in mine.items() if ".ccx" not in f)
@@ -115,18 +126,19 @@ def test_closed_and_opened_again_is_as_before(proj):
         closing.reopen(root, p)
     again = closing.close(root, p)                  # what came back a moment ago goes again: the person said so
     assert (again["handoffs"], again["reports"], again["run_output"]) == (3, 1, 2)
+    for f in (d / "raw-output.zip", p.runs / "r-3" / "raw-output.zip"):
+        os.utime(f, (1, 1))                         # the pack of the first time still fits and is used again: an old one
+    assert closing.reopen(root, p)["run_output"] == 2 and (d / "events.0.log").exists()
 
 
 @pytest.mark.parametrize("anyway", [False, True])
 def test_not_while_a_run_is_at_work(proj, anyway):
     root, p = proj
     a = report(root, "a.log")
-    (p.runs / "r-1").mkdir(parents=True)
-    ledger.write_record(p.runs / "r-1", {"run_id": "r-1", "state": "running", "to": "codex", "cwd": str(root), "ts": time.time(),
-                                         "ccx_pid": os.getpid(), "attempts": []})
+    record(p, root, "r-1", state="running", ccx_pid=os.getpid())
     out = closing.close(root, p, anyway=anyway)
     assert (out["mode"], out["why"]) == ("refused", "running") and a.exists() and closing.marks(p) == {}
-    assert out["next"].startswith("runs are at work: `ccx stop r-1`")
+    assert out["next"].startswith("runs are at work (1): `ccx stop r-1`")
 
 
 def test_what_is_unfinished_is_named_and_stays(proj):
@@ -135,9 +147,7 @@ def test_what_is_unfinished_is_named_and_stays(proj):
     wt = worktree(root, "r-9")
     (wt / "new.py").write_text("x\n", encoding="utf-8")
     queue.add(root, "paint the door", "blue")
-    (p.runs / "r-1").mkdir(parents=True)
-    ledger.write_record(p.runs / "r-1", {"run_id": "r-1", "state": "running", "to": "codex", "cwd": str(root), "ts": time.time() - DAY,
-                                         "ccx_pid": 2 ** 30, "attempts": []})
+    record(p, root, "r-1", state="running", ts=time.time() - DAY, ccx_pid=2 ** 30)
     a = report(root, "a.log")
     out = closing.close(root, p)
     assert (out["mode"], out["why"]) == ("refused", "unfinished") and a.exists() and closing.marks(p) == {}
@@ -216,10 +226,10 @@ def test_the_commands_and_the_list_of_projects(proj):
     assert r.returncode == 0 and json.loads(r.stdout)["mode"] == "applied" and not a.exists(), r.stderr
     names, out = listed()
     assert root.name not in names and out["closed"] == 1 and listed("--closed")[0] == [root.name]
-    p.ledger.parent.mkdir(parents=True, exist_ok=True)
-    with open(p.ledger, "a", encoding="utf-8") as fh:                   # work goes on there: listed again by itself
-        fh.write(json.dumps({"run_id": "later", "ts": time.time() + 5, "to": "codex", "cwd": str(root / "src"), "usage4": {}}) + "\n")
+    later = workspace.worktree_path(root, "later")                      # work goes on, in a worktree beside it: listed again
+    record(p, later, "later", state="running", ts=time.time() + 5, ccx_pid=os.getpid())
     assert root.name in listed()[0]
+    record(p, later, "later", state="done", ts=time.time() + 5)
     b = report(root, "b.log")                                           # and closed again: over again, both come back
     mark = closing.marks(p)
     with mock.patch.object(closing.time, "time", return_value=time.time() + 60):
@@ -230,3 +240,270 @@ def test_the_commands_and_the_list_of_projects(proj):
     _write_handoff(root, "claude", "codex", "## Next\n- unread\n", 1)
     r = cli(p, "project", "close", "--apply", "--cwd", str(root))
     assert r.returncode == 1 and json.loads(r.stdout)["mode"] == "refused"
+
+
+def left_behind(p, cwd, rid: str, child, **more):
+    """A run whose ccx is gone while its sub-agent still works, after someone else noticed (`ccx stats` sweeps)."""
+    rid = time.strftime("%Y%m%d") + rid
+    d = record(p, cwd, rid, state="running", ts=time.time() - 100, ccx_pid=2 ** 30, host=socket.gethostname(), pid=child.pid,
+               pid_start=runners.proc_start(child.pid), child="sleep", **more)
+    recover.sweep(p)
+    assert ledger.read_record(d / "run.json")["state"] == "interrupted"
+    return rid
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a process group of its own is made the POSIX way here")
+def test_a_sub_agent_that_outlived_its_ccx_is_at_work(proj):
+    root, p = proj
+    a, wt = report(root, "a.log"), worktree(root, "r-9")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        rid = left_behind(p, wt, "-r9", child)
+        out = closing.close(root, p, anyway=True)
+        assert (out["mode"], out["why"]) == ("refused", "running") and a.exists() and wt.exists()
+        assert out["next"].startswith(f"runs are at work (1): `ccx stop {rid}`")
+        assert guardrails.prune_project(root, p, apply=True, prune_worktrees=True)["worktrees"]["removed"] == [] and wt.exists()
+    finally:
+        child.kill()
+        child.wait()
+    out = closing.preview(root, p)
+    assert [(u["kind"], u["id"]) for u in out["unfinished"]] == [("run", rid)] and "cut off" in out["unfinished"][0]["text"]
+    record(p, root, "next", resumed_from=rid)                           # somebody went on with it: no longer open
+    assert closing.preview(root, p)["unfinished"] == []
+
+
+def test_a_run_of_another_machine_counts_while_it_gives_signs_of_life(proj):
+    root, p = proj
+    d = record(p, root, "r-1", state="running", host="another-machine")
+    (d / "beat").write_text("x", encoding="utf-8")
+    assert closing.close(root, p, anyway=True)["mode"] == "refused"
+    os.utime(d / "beat", (1, 1))
+    assert closing.close(root, p, anyway=True)["mode"] == "applied"
+
+
+def test_a_run_that_begins_while_it_looks_is_noticed(proj):
+    root, p = proj
+    a, look = report(root, "a.log"), closing._look
+
+    def meanwhile(*args):
+        out = look(*args)
+        record(p, root, "r-1", state="running", ccx_pid=os.getpid())
+        return out
+    with mock.patch.object(closing, "_look", meanwhile):
+        assert closing.close(root, p)["mode"] == "refused"
+    record(p, root, "r-1")
+    (p.runs / "r-2").mkdir()                                            # a folder, and no record yet
+    out = closing.close(root, p)
+    assert out["mode"] == "refused" and "just starting (r-2)" in out["next"] and a.exists()
+    os.utime(p.runs / "r-2", (1, 1))                                    # left over from long ago
+    assert closing.close(root, p)["mode"] == "applied"
+
+
+def test_only_one_at_a_time(proj):
+    root, p = proj
+    a, seen = report(root, "a.log"), []
+    prune = guardrails.prune_project
+
+    def meanwhile(*args, **kw):
+        if kw.get("apply"):
+            for f in (closing.reopen, closing.close):
+                with pytest.raises(oslock.Busy):
+                    f(root, p)
+                seen.append(f)
+            assert closing.marks(p)                                     # there before anything goes
+        return prune(*args, **kw)
+    with mock.patch.object(guardrails, "prune_project", meanwhile):
+        assert closing.close(root, p)["mode"] == "applied"
+    assert len(seen) == 2 and closing.reopen(root, p)["mode"] == "reopened" and a.exists()
+
+
+def test_the_later_of_two_versions_comes_back(proj):
+    root, p = proj
+    a = report(root, "a.log")
+    a.write_text("old", encoding="utf-8")
+    with mock.patch.object(tidy.time, "strftime", return_value="20261224-101010"):      # two in one second
+        first = closing.close(root, p)["pack"]["name"]
+        report(root, "a.log").write_text("new", encoding="utf-8")
+        second = closing.close(root, p)["pack"]["name"]
+    assert (first, second) == ("tidy-20261224-101010.zip", "tidy-20261224-101010-2.zip")
+    for name in (first, second):                                        # and a file system that tells whole seconds
+        os.utime(tidy.folder(root) / name, (int(time.time()) + 1,) * 2)
+    assert [x["name"] for x in tidy.packs_of(root, 9)["packs"]] == [second, first]
+    assert closing.reopen(root, p)["mode"] == "reopened" and text(a) == "new"
+
+
+def test_what_cannot_come_back_is_named(proj):
+    root, p = proj
+    a, d = report(root, "a.log"), printed(p, root, "r-1")
+    sid = "11111111-2222-3333-4444-555555555555"
+    talk = chat(p, root, "r-3", sid)
+    closing.close(root, p)
+    report(root, "a.log").write_text("mine", encoding="utf-8")
+    (d / "events.0.log").write_text("mine", encoding="utf-8")
+    archive._archive_path(talk).unlink()
+    out = closing.reopen(root, p)
+    assert out["mode"] == "partly" and closing.marks(p)
+    said = json.dumps(out["errors"])
+    assert out["errors_total"] == 3 and "a.log" in said and "events.0.log" in said and sid in said, out["errors"]
+    assert text(a) == "mine" and text(d / "events.0.log") == "mine"
+
+
+def test_a_conversation_moved_and_not_written_down_comes_back(proj):
+    root, p = proj
+    talk = chat(p, root, "r-3", "11111111-2222-3333-4444-555555555555")
+    with mock.patch.object(archive, "_record", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+        closing.close(root, p)
+    assert not talk.exists()
+    assert closing.reopen(root, p)["mode"] == "reopened" and talk.exists()
+
+
+def test_conversations_that_cannot_be_archived_are_named(proj):
+    root, p = proj
+    chat(p, root, "r-3", "11111111-2222-3333-4444-555555555555")
+    with mock.patch.object(archive, "archive", side_effect=TimeoutError("another ccx is archiving")):
+        out = closing.close(root, p)
+    assert out["mode"] == "applied" and "another ccx" in json.dumps(out["errors"])
+    failed = {"archived": 0, "failed": [{"run_id": "r-3", "action": "no luck"}]}
+    with mock.patch.object(archive, "archive", return_value=failed):
+        assert closing.close(root, p)["errors"] == [{"run_id": "r-3", "error": "no luck"}]
+
+
+def test_a_conversation_its_tool_has_deleted_is_no_error(proj):
+    root, p = proj
+    chat(p, root, "r-3", "11111111-2222-3333-4444-555555555555").unlink()
+    assert "errors" not in closing.close(root, p)
+    assert closing.reopen(root, p)["mode"] == "reopened"
+
+
+def test_the_worktree_of_an_unfinished_piece_stays(proj):
+    root, p = proj
+    wt = worktree(root, "r-2")
+    talk = chat(p, wt, "r-2", "11111111-2222-3333-4444-555555555555")
+    it = queue.add(root, "paint", "blue")
+    queue.update(root, it["id"], status="blocked", worktree=str(wt), branch="ccx/r-2", run="r-2")
+    out = closing.close(root, p, anyway=True)
+    assert out["mode"] == "applied" and out["worktrees_cleared"] == 0 and wt.exists() and talk.exists()
+    queue.update(root, it["id"], status="done", verdict=None)           # done, and nobody accepted it yet
+    assert "not merged" in closing.preview(root, p)["unfinished"][0]["text"]
+    queue.update(root, it["id"], verdict=True)
+    assert closing.close(root, p)["worktrees_cleared"] == 1 and not wt.exists()
+
+
+def test_a_question_nobody_answered_is_named(proj):
+    root, p = proj
+    it = queue.add(root, "paint", "blue")
+    queue.update(root, it["id"], status="dep_blocked", questions=[{"text": "which blue?"}])
+    assert [(u["kind"], u["text"]) for u in closing.preview(root, p)["unfinished"]] == [("decision", "asks: which blue?")]
+
+
+def test_closed_twice_and_opened_once_gives_back_both_and_no_older_pack(proj):
+    root, p = proj
+    old = report(root, "old.log")
+    guardrails.prune_project(root, p, apply=True)                       # put away on some other day
+    assert not old.exists()
+    for f in tidy.folder(root).glob("tidy-*.zip"):
+        os.utime(f, (time.time() - DAY,) * 2)
+    first, one = chat(p, root, "r-1", "11111111-2222-3333-4444-555555555555"), p.runs / "r-1" / "events.0.log"
+    assert closing.close(root, p)["mode"] == "applied"
+    second, two = chat(p, root, "r-2", "21111111-2222-3333-4444-555555555555"), p.runs / "r-2" / "events.0.log"
+    assert closing.close(root, p)["mode"] == "applied"
+    assert not any(f.exists() for f in (first, second, one, two))
+    out = closing.reopen(root, p)
+    assert out["mode"] == "reopened" and all(f.exists() for f in (first, second, one, two)) and not old.exists(), out
+
+
+def test_the_persons_own_conversations_are_counted_apart(proj):
+    root, p = proj
+    d = archive.claude_home() / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(root.resolve()))
+    d.mkdir(parents=True)
+    sid = "11111111-2222-3333-4444-555555555555"
+    chat(p, root, "r-1", sid)
+    for name in (sid, "the-person"):
+        (d / f"{name}.jsonl").write_text("{}\n", encoding="utf-8")
+    assert [(c["whose"], c["count"]) for c in closing.preview(root, p)["chats"] if c["tool"] == "claude"] == [("ccx", 1), ("you", 1)]
+
+
+def test_an_unreadable_queue_is_not_taken_for_an_empty_one(proj):
+    root, p = proj
+    queue.add(root, "paint", "blue")
+    with mock.patch.object(queue, "load", side_effect=ValueError("damaged")):
+        out = closing.close(root, p)
+    assert out["mode"] == "refused" and "cannot be read: damaged" in out["unfinished"][0]["text"]
+
+
+def test_work_in_a_worktree_on_another_branch_is_named(proj):
+    root, p = proj
+    wt = worktree(root, "r-9")
+    git(wt, "checkout", "-q", "-b", "mywork")
+    assert closing.preview(root, p)["unfinished"] == []                 # nothing in it: it stays, and is nobody's work
+    (wt / "new.py").write_text("x\n", encoding="utf-8")
+    assert "not committed" in closing.preview(root, p)["unfinished"][0]["text"]
+    git(wt, "add", "new.py")
+    git(wt, "commit", "-qm", "mine")
+    assert "not merged" in closing.preview(root, p)["unfinished"][0]["text"]
+    shutil.rmtree(wt)                                                   # its folder is gone: nothing to look after
+    assert closing.preview(root, p)["unfinished"] == []
+
+
+def test_a_project_inside_is_left_alone(proj):
+    root, p = proj
+    inner = root / "other"
+    inner.mkdir()
+    project.init(inner)
+    d, own = printed(p, inner / "src", "r-in", days=0), printed(p, root / "src", "r-own", days=0)
+    record(p, inner, "r-now", state="running", ccx_pid=os.getpid())
+    out = closing.close(root, p)
+    assert out["mode"] == "applied" and out["run_output"] == 1 and (d / "events.0.log").exists() and not (own / "events.0.log").exists()
+
+
+def test_a_handoff_in_git_stays_and_so_do_other_marks(proj):
+    root, p = proj
+    hs = [_write_handoff(root, "codex", "claude", f"## Next\n- {i}\n", i + 1) for i in range(3)]
+    read(root, *hs)
+    git(root, "add", "-f", str(hs[0]))
+    closing._set_mark(p, root.parent / "another", {"at": 5.0, "since": 5.0, "runs": ["x"], "chats": []})
+    assert closing.close(root, p)["handoffs"] == 1 and hs[0].exists() and not hs[1].exists()
+    assert closing.marks(p)[closing._key(root.parent / "another")]["runs"] == ["x"]
+    closing.reopen(root, p)
+    assert list(closing.marks(p)) == [closing._key(root.parent / "another")]
+
+
+def test_a_damaged_list_of_closed_projects_breaks_nothing(proj):
+    root, p = proj
+    a, f = report(root, "a.log"), closing._marks_file(p)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"path": str(root), "last_active": 0}]
+    odd = {"at": time.time(), "since": "x", "runs": [1, {"a": 1}, "r-1"], "chats": 5}
+    for what in ("{", "[]", json.dumps({closing._key(root): 3}), json.dumps({closing._key(root): {"at": "x"}})):
+        f.write_text(what, encoding="utf-8")
+        assert closing.closed(p, rows) == {}, what
+    f.write_text(json.dumps({closing._key(root): odd}), encoding="utf-8")
+    assert list(closing.closed(p, rows)) == [str(root)] and closing.marks(p)[closing._key(root)]["runs"] == ["r-1"]
+    rows[0]["last_active"] = time.time() + 600                          # the last scan saw newer files
+    assert closing.closed(p, rows) == {}
+    assert closing.close(root, p)["mode"] == "applied" and closing.reopen(root, p)["mode"] == "reopened" and a.exists()
+    f.unlink(missing_ok=True)
+    f.mkdir()                                                           # it cannot be read at all
+    assert closing.closed(p, rows) == {}
+
+
+def test_what_git_does_not_answer_is_said_in_the_list(proj):
+    root, p = proj
+    report(root, "a.log")
+    real = guardrails._git
+
+    def silent(cwd, *args):
+        return subprocess.CompletedProcess([], 128, "", "boom") if args[0] in ("ls-files", "worktree") else real(cwd, *args)
+    with mock.patch.object(guardrails, "_git", silent):
+        assert closing.preview(root, p)["errors_total"] >= 1
+
+
+def test_the_command_can_leave_worktrees_and_never_takes_the_one_it_is_in(proj):
+    root, p = proj
+    wt = worktree(root, "r-2")
+    record(p, wt, "r-2")
+    r = cli(p, "project", "close", "--apply", "--no-worktrees", "--cwd", str(root))
+    assert r.returncode == 0 and json.loads(r.stdout)["worktrees_cleared"] == 0 and wt.exists(), r.stderr
+    r = subprocess.run([sys.executable, str(REPO / "ccx.py"), "project", "close", "--apply", "--anyway", "--cwd", str(root)], cwd=wt,
+                       capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)}, timeout=60)
+    assert json.loads(r.stdout)["mode"] == "applied" and wt.exists(), r.stderr

@@ -10,7 +10,7 @@ import unicodedata
 from pathlib import Path
 from typing import Callable
 
-from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, packs, project, runners, tidy, workspace
+from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, packs, project, recover, runners, tidy, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -393,7 +393,7 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
 def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
     """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs.
     `output` in the first (prune_project takes it out): the finished ones with raw output, for `_run_output`. `here`
-    (taken out too): every run of the project, {run_id, cwd, ts, state}."""
+    (taken out too): every run of the project, {run_id, cwd, state, at_work, resumed_from, settled}."""
     output: list[dict] = []
     here: list[dict] = []
     cutoff = now_ts - keep_days * 86400.0
@@ -419,6 +419,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
     root_can = workspace.canonical(root)
     wt_sibling = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
     wt_inside = workspace.canonical(root / ".ccx" / "worktrees")
+    others: dict[Path, bool] = {}               # folders under the root that belong to another project inside it
 
     for d in p.runs.iterdir():
         if not d.is_dir() or gitpaths._is_link_or_reparse(d):
@@ -449,12 +450,19 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         if not (_same_or_inside(cwd_path, root_can) or _same_or_inside(cwd_path, wt_sibling)
                 or _same_or_inside(cwd_path, wt_inside)):
             continue
-        here.append({"run_id": d.name, "cwd": cwd_path, "ts": rec.get("ts"), "state": state})
+        if cwd_path not in others:
+            others[cwd_path] = _of_a_project_inside(cwd_path, root_can, wt_inside)
+        if others[cwd_path]:
+            continue
+        at_work = recover.may_be_at_work(rec, d)
+        here.append({"run_id": d.name, "cwd": cwd_path, "state": state, "at_work": at_work,
+                     "resumed_from": rec.get("resumed_from"), "settled": bool(rec.get("verdict"))})
         total_runs += 1
         total_bytes += _dir_size(d)
-        if state == "running":
+        if state == "running" or at_work:       # at work with a closed record: a sub-agent its ccx left behind
             running += 1
             active_cwds.append(cwd_path)
+            protected_run_ids.add(d.name)
         else:
             ts = rec.get("ts")
             if ledger._is_finite_num(ts) and ts < cutoff:
@@ -472,6 +480,14 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         "output": output,
         "here": here,
     }, active_cwds, protected_run_ids, seen_run_dirs
+
+
+def _of_a_project_inside(cwd: Path, root: Path, worktrees: Path) -> bool:
+    """Is `cwd`, under `root`, in a project of its own that lies inside this one? (A worktree has the project's own
+    context file.)"""
+    if not _strictly_inside(cwd, root) or _same_or_inside(cwd, worktrees):
+        return False
+    return any((d / ".ccx" / "context.md").exists() for d in (cwd, *cwd.parents) if _strictly_inside(d, root))
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -672,6 +688,7 @@ def _prune_worktrees(
     now_ts: float,
     apply: bool,
     current_cwd: Path | None,
+    leave: frozenset[Path] = frozenset(),
 ) -> tuple[dict, dict]:
     if not (root / ".git").exists():
         runs, _, _, _ = _scan_runs(root, p, keep_days=keep_runs_days, now_ts=now_ts)
@@ -782,6 +799,9 @@ def _prune_worktrees(
             if lost := _lost_with_it(wt_path):
                 kept.append({"path": wt_str, "branch": short_branch, **lost})
                 continue
+            if wt_path in leave:
+                kept.append({"path": wt_str, "branch": short_branch, "reason": "unfinished"})
+                continue
             # Re-check hub run dirs right before removal (covers both matching run ids and concurrent resume runs).
             if _has_concurrent_run_for_worktree(p, wt_path, run_id_hint, known_run_dirs, scan_started_at):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
@@ -819,10 +839,12 @@ def prune_project(
     max_output_mb: float = DEFAULT_MAX_OUTPUT_MB,
     auto: bool = False,
     closing: bool = False,
+    leave: frozenset[Path] = frozenset(),
 ) -> dict:
     """What of a project is old: with `apply`, stale handoffs and reports go into one pack and clean merged ccx worktrees
     are removed; with `run_output` too, what its finished runs' tools printed goes into a pack in each run's folder.
-    `auto`: as `tidy_now` does it, with nobody looking at the list first. `closing`: as `ccx project close` does it."""
+    `auto`: as `tidy_now` does it, with nobody looking at the list first. `closing`: as `ccx project close` does it.
+    `leave`: worktrees that stay although they are clean and merged."""
     if isinstance(keep_handoffs, bool) or keep_handoffs < 0:
         raise ValueError("keep_handoffs must be >= 0")
     if isinstance(keep_reports_days, bool) or not math.isfinite(keep_reports_days) or keep_reports_days < 0:
@@ -847,6 +869,7 @@ def prune_project(
     if prune_worktrees:
         runs, worktrees = _prune_worktrees(
             root_can, p, keep_runs_days=keep_runs_days, now_ts=now_ts, apply=apply, current_cwd=current_cwd,
+            leave=leave,
         )
     else:
         runs, _, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)

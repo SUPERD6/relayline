@@ -228,12 +228,19 @@ def _checked(made: dict, ours: re.Pattern) -> dict:
 
 
 # ------------------------------------------------------------------ bringing back
+def made_order(f: Path) -> tuple[int, str, int]:
+    """Sorts packs by when they were made. Two of one second are `tidy-<date>-<time>` and `...-2`, which their names alone
+    do not sort."""
+    parts = f.stem.split("-")
+    return f.stat().st_mtime_ns, "-".join(parts[:3]), int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 1
+
+
 def packs_of(root: Path, limit: int) -> dict:
     """{"packs": the newest `limit` of a project (name, bytes, when, how many files), "packs_total"}. One that cannot be
     read says so."""
     out: list[dict] = []
     d = folder(root)
-    found = sorted((f for f in d.glob("tidy-*.zip") if _PACK.fullmatch(f.name)), reverse=True) \
+    found = sorted((f for f in d.glob("tidy-*.zip") if _PACK.fullmatch(f.name)), key=made_order, reverse=True) \
         if gitpaths._path_stays_inside(d, root) and d.is_dir() else []
     for f in found[:limit]:
         try:
