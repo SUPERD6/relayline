@@ -1126,8 +1126,8 @@ repository, two that begin at the same moment in a folder and in one below it ar
 killed process or a full disk leaves the file before or the file after, never half of one. ccx waits until it is on the disk
 first, against a power cut, except for what it can work out again or does as well without (caches, notices). Where something is
 allowed by such a file and it cannot be read (damaged by something else, or refused), ccx takes the strictest: a project catalog
-or a file of levels that cannot be read makes the projects in it L0, until `ccx projects scan` has made the catalog again or the
-levels are put right; the record of a `ccx q accept` that was cut off stays, and the next accept into that branch stops and says
+that cannot be read makes every folder L0 until `ccx projects scan` has made it again, and a file of levels that cannot be read
+makes each project L0 until it is put right; the record of a `ccx q accept` that was cut off stays, and the next accept into that branch stops and says
 what to look at; a folder held for the person stays held. Other files that cannot be read (a board, a catalog guess, a cache)
 count as empty. `ccx doctor` has a `state files` row that names what cannot be read (shown when there is one, always with
 `--verbose`; of the runs it looks at the newest 200, and not at caches). Tried on Linux and on GitHub's Windows, not with a real

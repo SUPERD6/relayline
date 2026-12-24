@@ -131,6 +131,10 @@ class TestStopsOnTheKilledAcceptsMerge(AutoEnv):
         f.write_text("{", encoding="utf-8")
         git(self.work, "branch", "-m", "work", "work2")
         self.assertIn("cannot be read", self.next_accept(q2, "--check", PASS, code=2)["unfinished"]["why"])
+        git(self.work, "switch", "-qc", "other", prev)                    # not the one it was about: it is not named as that one
+        said = self.next_accept(q2, "--check", PASS, code=2)
+        self.assertNotIn("into other", str(said))
+        self.assertIn("--all --merges", str(said))
 
     def test_one_into_another_branch_that_cannot_be_read_is_only_said(self):
         q1, q2, prev = self.killed()

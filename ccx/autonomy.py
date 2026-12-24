@@ -109,7 +109,10 @@ def problem(p: Paths) -> str:
 def _entry(p: Paths, project) -> dict | None:
     if isinstance(project, dict) or not project:
         return project or None
-    cat = projects.load(p)
+    return _in(projects.load(p), project)
+
+
+def _in(cat: dict, project) -> dict | None:
     return projects.find(cat, project) if cat else None
 
 
@@ -137,11 +140,12 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     -> {level, source, auto_merge, project, means}. Also what `ccx ui` shows."""
     p = p or paths()
     cfg = cfg if cfg is not None else load_config(p)
-    if not flag and (lost := projects.problem(p)):     # before it is looked in: a new one can be there a moment later
+    cat, lost = projects.look(p)
+    if lost and not flag:
         return no_catalog(lost, project["name"] if isinstance(project, dict) else project)
     st = settings(cfg)
     level, source = _norm(st["level"]), "config"
-    e = _entry(p, project)
+    e = project if isinstance(project, dict) else _in(cat, project) if project else None
     name = e["name"] if e else (project if isinstance(project, str) else None)
     own, bad, said = _hub_level(p, name) if name else ({}, "", "")
     if bad:                                    # what it said is not known, so it counts as the strictest

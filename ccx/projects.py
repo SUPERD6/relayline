@@ -74,8 +74,13 @@ def load(p) -> dict:
 
 def problem(p) -> str:
     """What is wrong with a catalog that is there and cannot be read, and how to mend it; else ""."""
-    wrong = _read_catalog(p)[1]
-    return wrong and (
+    return look(p)[1]
+
+
+def look(p) -> tuple[dict, str]:
+    """`load` and `problem` from one reading."""
+    cat, wrong = _read_catalog(p)
+    return cat, wrong and (
         f"{store(p)} cannot be read ({wrong}), so ccx does not know which folder is which project, nor what was set for "
         "it, and takes each as L0. Run `ccx projects scan`; if it says that there are no project roots, "
         "`ccx projects scan --root DIR` with the folder your projects are in (项目目录读不出，先都按 L0 算：重新扫描一次就好)")

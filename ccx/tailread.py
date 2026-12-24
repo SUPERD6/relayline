@@ -177,8 +177,8 @@ def read_json(path: Path) -> dict:
 def save_json(path: Path, obj: dict, tries: int = 6) -> None:
     """Replace `path` in one step (under the caller's lock); a damaged file there is first moved to
     `<name>.bad-<time>`. Unlike `write_json` this is for a file worth keeping: OSError when it could not be done, and
-    the old file is then as it was. Windows does not replace a file while someone reads it: asked again for `tries` tenths of a second.
-    The standalone skills/task-routing/scripts/task_routing.py has its own copy."""
+    the old file is then as it was. Windows does not replace a file while someone reads it: asked again for `tries`
+    tenths of a second. The standalone skills/task-routing/scripts/task_routing.py has its own copy."""
     _sweep(path)
     until = time.monotonic() + 0.1 * (tries - 1)
     while True:

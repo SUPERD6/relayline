@@ -16,7 +16,9 @@ LOOK_AT_RUNS = 200                 # the newest ones: an older one is read when 
 
 
 def _folders(p) -> list:
-    return [p.state, *(d for d in sorted(p.state.iterdir()) if d.is_dir() and d.name not in NOT_OURS)]
+    """ccx's folder, those right in it, and each pipeline's own in `ways`."""
+    return [p.state, *(d for d in sorted(p.state.iterdir()) if d.is_dir() and d.name not in NOT_OURS),
+            *(d for d in sorted((p.state / "ways").glob("*")) if d.is_dir())]
 
 
 def _runs(p) -> list:
@@ -50,8 +52,8 @@ def row(p) -> tuple[str, str]:
 
 
 def clear_left(p) -> None:
-    """What a ccx that was killed while writing left (`<name>.<32 hex>.tmp`, jsonfile), in ccx's folder, those right in
-    it and those of the newest runs. Never another program's, and never one that may still be written. OSError when one cannot
+    """What a ccx that was killed while writing left (`<name>.<32 hex>.tmp`, jsonfile), in `_folders` and those of the
+    newest runs. Never another program's, and never one that may still be written. OSError when one cannot
     be removed."""
     failed = None
     for folder in _folders(p) + _runs(p):

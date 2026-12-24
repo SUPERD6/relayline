@@ -168,14 +168,16 @@ def _blind(p, root: Path, top: Path, f: Path, now: str, wrong: str) -> dict:
     that was into; when no branch has that name any more (renamed), it may be `now`, so it stops that one too."""
     there = next((x for x in _branches(root) if f == record_file(p, top, x)), None)
     here = bool(now) and there in (now, None)
-    branch = now if here else there
-    name = autonomy.shown(branch.removeprefix("refs/heads/")) if branch else "a branch"
+    name = autonomy.shown(there.removeprefix("refs/heads/")) if there else "a branch whose name is not found now"
+    seen = (f"look at the last merges of {name} (`git log --merges -5`)" if there else
+            "look at the last merges of every branch (`git log --all --merges -20`), as it is not known which one it was "
+            "(不知道是哪个分支：改过名、删了，或 git 没答上来，所以每个分支都要看)")
     why = (f"an accept into {name} was cut off and its record {f} cannot be read ({wrong}): whether it left a merge there "
            "that nobody checked is not known, so nothing is merged on top (上一次验收中断了，它的记录又读不出：不知道有没有"
            "留下没检查过的合并，所以不往上叠)")
     return {"id": None, "ref": now if here else None, "into": name, "record": str(f), "why": why,
-            "next": f"look at the last merges of {name} (`git log --merges -5`): when the newest is checked and right, or taken "
-                    f"back, delete {f} and accept again (看一眼最近的合并，没问题或撤回之后，删掉这个文件再验收)",
+            "next": f"{seen}: when the newest is checked and right, or taken back, delete {f} and accept again "
+                    "(看一眼最近的合并，没问题或撤回之后，删掉这个文件再验收)",
             "elsewhere": f"the record {f} of an accept into {name} that was cut off cannot be read ({wrong}): "
                          "an accept into that branch stops and says what to do (另一个分支上中断过的验收，记录读不出)"}
 
