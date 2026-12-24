@@ -37,7 +37,6 @@ MAX_DEPTH = 3
 SPLIT = "SPLIT"
 STOPPED = "stopped"      # an item's `why`: blocked because its run was ended with `ccx stop`; it starts again only by name
 TERMINAL = ("done", "failed", "unverified")  # execution ended; only accepted() can release dependencies
-OPEN = ("todo", "doing", "dep_blocked")      # goes on by itself, now or later
 QUESTION_STATES = ("todo", "dep_blocked", "failed")
 
 
@@ -597,10 +596,7 @@ def from_events(root: Path, events) -> dict:
     """Replay the queue: the events of `load`, or those `read_event` took."""
     items, order, meta = {}, [], {}
     for ev in events:
-        nod = nod if isinstance(nod := meta.get("nod"), dict) else None        # the yes to the list (ccx/nod.py)
         if ev.get("ev") == "add":
-            if nod and all(it["status"] not in OPEN for it in items.values()):
-                meta["nod"] = {**nod, "over": "all settled"}                   # what comes now is another list
             it = {k: v for k, v in ev.items() if k not in ("ev", "ts")}
             it.setdefault("status", "todo")
             it.setdefault("failures", 0)
@@ -614,12 +610,13 @@ def from_events(root: Path, events) -> dict:
             it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
             it["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
-            if nod and isinstance(said := ev.get("confirmed"), dict) and said.get("ok"):
-                # lines that ccx did not write came in: the yes was not to these pieces, and to none when it is about the
-                # budget or the whole queue
-                ids = said.get("ids")
-                pieces = isinstance(ids, list) and ids and all(isinstance(i, str) and i in items for i in ids)
-                meta["nod"] = {**nod, "not": [*(nod.get("not") or ()), *ids]} if pieces else None
+            said, nod = ev.get("confirmed"), meta.get("nod")
+            if isinstance(said, dict) and said.get("ok") and isinstance(nod, dict):
+                # lines that ccx did not write came in: the yes to the list (ccx/nod.py) was not to these pieces, and to
+                # nothing any more when it is about the budget
+                ids, out = said.get("ids"), nod.get("not")
+                known = isinstance(ids, list) and all(isinstance(i, str) and i in items for i in ids)
+                meta["nod"] = {**nod, "not": [*(out if isinstance(out, list) else ()), *ids]} if known else {**nod, "pieces": {}}
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
 

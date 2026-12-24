@@ -224,33 +224,45 @@ class TestWhatTheYesCovers(NodEnv):
         self.q("nod")
         self.assertEqual(self.due()["ids"], [one, "q9"])
         stray({"ev": "meta", "budget_usd": 50})
-        self.assertEqual(self.due(), {"next": "no", "why": "no nod"})
+        self.assertEqual((self.due()["next"], self.run_list()["needs_approval"]), ("no", [one, "q9"]))
 
     def test_a_line_from_elsewhere_that_makes_no_sense_stops_nothing(self):
         self.answers(one=[DONE])
         one = self.add("one")
         self.q("nod")
-        for ids in ([[1]], 5, {"a": 1}, None, ["budget"]):
+        for ids in ([[1]], 5, {"a": 1}, None, ["budget"], [one]):
             with (self.work / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as f:
+                f.write(json.dumps({"ev": "meta", "budget_usd": 5, "nod": {"not": 5}, "ts": time.time()}) + "\n")
                 f.write(json.dumps({"ev": "meta", "budget_usd": 5, "confirmed": {"ok": True, "ids": ids}, "ts": time.time()}) + "\n")
             self.assertIn(one, self.ccx("q", "ls").stdout)
             self.q("confirm", "--all", "--ok", "0", "--code", self.q("confirm", "--all", "--ok", "0")["next"].split()[-1])
         self.run_list()
         self.assertEqual(self.item(one)["status"], "done")
 
-    def test_a_list_is_over_once_all_of_it_is_settled(self):
-        """Whoever settled it: work that comes later is another list, which goes as one without a yes does."""
-        self.env["FAKE_WRITE"] = "a.py=x = 1"
-        self.answers(w=[DONE], f=[{"status": "failed", "summary": "no"}] * 2, new=[DONE])
-        write, fails = self.add("w", mode="write"), self.add("f")
+    def test_what_comes_once_all_is_settled_waits_too(self):
+        """However the list came to its end: a job of ccx can say that a piece is done, or stop the list, and add another."""
+        self.answers(one=[DONE], two=[DONE], new=[DONE])
+        inside = mock.patch.dict(self.env, {"CCX_DEPTH": "1"})
+        for end in (["q", "run", "--from", "claude"], ["q", "done", "q3", "--ok", "0", "--note", "no"]):
+            self.add("one")
+            self.q("nod")
+            with inside:
+                self.assertNotEqual(self.ccx("q", "nod", "--off").returncode, 0)
+            self.ccx(*end)
+            self.assertEqual(self.due()["next"], "no")
+            with inside:
+                new = self.add("new")
+            self.assertEqual(self.due()["why"], "look")
+            self.assertIn(f"does not cover {new} (", self.due()["say"])
+            self.assertEqual((self.run_list()["needs_approval"], self.asked("new")), ([new], []))
+            wq.update(self.work, new, status="done")
+        self.add("two")
         self.q("nod")
+        nod.stopped(self.work)
+        self.assertEqual((self.run_list()["needs_approval"], self.asked("two")), (["q5"], []))
+        self.q("nod", "--off")
         self.run_list()
-        self.q("done", write, "--ok", "1", "--note", "looked at it")
-        self.assertEqual((self.item(fails)["status"], self.due()["ids"]), ("failed", [fails]))
-        new = self.add("new")
-        self.assertEqual(self.due(), {"next": "no", "why": "no nod"})       # nobody wakes the computer for it
-        self.run_list()
-        self.assertEqual(self.item(new)["status"], "done")
+        self.assertEqual(self.item("q5")["status"], "done")
 
     def test_a_piece_it_does_not_cover_that_was_cut_off(self):
         self.answers(one=[DONE], late=[DONE])
@@ -262,7 +274,7 @@ class TestWhatTheYesCovers(NodEnv):
             out = json.loads(self.ccx("q", command, "--from", "claude").stdout)
             self.assertEqual((out["needs_approval"], out["list"]["ids"], self.asked("late")), ([late], [late], []))
         wq.update(self.work, "q1", brief="another <one>")
-        self.assertIn("covers nothing", self.ccx("q", "ls").stdout)
+        self.assertIn(f"does not cover {late} (", self.ccx("q", "ls").stdout)
         self.q("nod")
         self.run_list()
         self.assertEqual(self.item(late)["status"], "done")
@@ -572,7 +584,7 @@ class TestTheNextStart(NodEnv):
         """Hours from the first start to each later one, until it wants a person. asks=False: somebody starts it at once again."""
         cfg, at = load_config(paths()), []
         for _ in range(most):
-            before = nod.begins(paths(), self.work, cfg, False)
+            before = nod.begins(paths(), self.work, cfg, nod.standing(wq.load(self.work)), False)
             got = self.ends(before, {"stopped": "backpressure", **stop(self.now)}, dated)
             if got["next"] != "at":
                 self.assertEqual((got["next"], got["why"]), ("no", "look"))
@@ -598,7 +610,7 @@ class TestTheNextStart(NodEnv):
         self.q("nod")
         cfg = load_config(paths())
         for stop, dated, wait in ((first, False, 1), ({}, True, 2)):
-            before = nod.begins(paths(), self.work, cfg, False)
+            before = nod.begins(paths(), self.work, cfg, nod.standing(wq.load(self.work)), False)
             got = self.ends(before, {"stopped": "refused", **stop}, dated)
             self.assertAlmostEqual(got["at"] - self.now, wait * nod.WAIT_S, delta=5)
 

@@ -112,9 +112,9 @@ with a note of what was tried, up to `defaults.queue_failure_limit` times (3), a
 running. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and after `ccx q decide` and `ccx q run` it goes on in the same conversation. A usage limit counts as no try. The answer of
 `ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
-meanwhile needs a new `ccx q nod`. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project at
-L0, changing files. It is over once every piece is settled (what you add then is a new list), after `ccx stop` on the batch,
-and with `ccx q nod --off`. Experimental: run with fake CLIs only.
+later, and everything after a `ccx stop` on the batch, waits for a new `ccx q nod`; `ccx q nod --off` takes the yes back, and
+the queue runs whatever is ready again. Not part of it: landing in the main branch, a higher cap, deleting, and, in a project
+at L0, changing files. Experimental: run with fake CLIs only.
 
 ### Maintenance (`ccx -h --all` lists names only)
 

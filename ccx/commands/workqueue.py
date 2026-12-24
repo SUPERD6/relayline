@@ -67,8 +67,8 @@ def cmd_q(a) -> int:
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
-        yes = nod.standing(wq.load(root))
-        strange = [*_strange(root), *([yes.line()] if yes else [])]
+        yes = nod.standing(wq.load(root), left_alone(root))
+        strange = [*_strange(root), *(yes.line(q) if yes else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
@@ -189,7 +189,7 @@ def _with_nod(a, root: Path, yes: nod.Nod) -> int:
     """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
     p = paths()
     a.nod, a.gate, a.ended = yes, bool(getattr(a, "gate", False)) or yes.gate, False
-    a.before = nod.begins(p, root, load_config(p), a.gate)
+    a.before = nod.begins(p, root, load_config(p), yes, a.gate)
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not a.ended:
@@ -205,12 +205,12 @@ def _with_nod(a, root: Path, yes: nod.Nod) -> int:
 
 def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
-    if a.off:
-        _out({"nod_off": nod.end(root, "taken back")})
-        return 0
     from ..nested import inside_job
-    if why := inside_job(paths()):
-        raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, not a job of ccx: {why}")
+    if why := inside_job(paths()):              # taken back, a piece that was added later would need no yes either
+        raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, or take that back, not a job of ccx: {why}")
+    if a.off:
+        _out({"nod_off": nod.end(root)})
+        return 0
     said = nod.give(root)
     q = wq.load(root)
     if (yes := nod.standing(q, left_alone(root))) and (held := [it for i in said["nod"] if not yes.allows(it := q["items"][i])]):
@@ -219,8 +219,9 @@ def _nod(a, root: Path) -> int:
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
     limit = wq.failure_limit(load_config(paths()))
     _out({**said, "how": f"each is tried up to {limit} times and not again after the same error twice running; one that lacks "
-          "something only the person knows asks and waits, the others go on. It counts until all are settled, also "
-          "after a restart; `ccx stop` on the batch or `ccx q nod --off` ends it",
+          "something only the person knows asks and waits, the others go on. It stays, also after a "
+          "restart: a piece that is added or changed later, and all after a `ccx stop`, waits for a new `ccx q nod`; "
+          "`ccx q nod --off` takes it back, and the queue goes on without asking",
           "next": "ccx q run --bg"})
     return 0
 
@@ -1642,7 +1643,7 @@ def _run(a, root: Path) -> int:
             out, code = _locked_run(a, root)
             if getattr(a, "nod", None):
                 if out.get("stopped") == "ccx stop":
-                    nod.end(root, "ccx stop")
+                    nod.stopped(root)
                 out["list"] = nod.ends(paths(), root, load_config(paths()), a.nod, a.before, out)
                 a.ended = True
     except grants.Refused as exc:
@@ -1794,7 +1795,7 @@ def register(sub) -> None:
     decide.add_argument("--answer", required=True, help="one line to include in the brief")
     nd = qs.add_parser("nod", help="experimental: the person's yes to every open piece at once: `ccx q run` then goes on "
                        "with them until each is done or cannot be, also after a restart")
-    nd.add_argument("--off", action="store_true", help="that yes no longer counts; what is at work ends its piece")
+    nd.add_argument("--off", action="store_true", help="take that yes back: `ccx q run` then starts whatever is ready, as before there was one")
     for name, hlp in (("ls", "one line per piece (--long: items as JSON)"), ("tree", "items as a tree")):
         ls = qs.add_parser(name, help=hlp)
         if name == "ls":
