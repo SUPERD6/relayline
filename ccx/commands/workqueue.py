@@ -14,7 +14,7 @@ from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, l
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
-from ..delegate import NotInstalled, Request, not_installed, run
+from ..delegate import NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
 from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
@@ -134,6 +134,11 @@ def cmd_q(a) -> int:
             from ..grant_dispatch import prepare
             if why := _none_here(a, p, root):
                 return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
+                                      os.environ.get(BG))
+            try:
+                require_space(load_config(p), p, root)
+            except diskroom.DiskFull as e:
+                return _refused_batch(a, root, {"delegated": False, "refused": "disk_full", "why": str(e)},
                                       os.environ.get(BG))
             try:
                 a.admission = prepare(p, a) if a.grant is not None else None

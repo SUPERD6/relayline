@@ -1783,8 +1783,13 @@ def cmd_batch(a) -> int:
     if why:
         _out({"error": why})
         return 2
+    no_net: list[str] = []                       # a run that met a computer without a network: nothing more is started
+
+    def not_started(r) -> dict:
+        return {"label": r.label, "ok": False, "skipped": f"no network on this computer in run {no_net[0]}: nothing new "
+                "was started; run these pieces again once it is back"}
     if use_merge:
-        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads)
+        return _batch_merged(p, cfg, reqs, req_tasks, skipped, extra, threads, no_net, not_started)
     if n:
         # warm lanes (ccx/lanes.py): same project + agent + mode share at most n sessions, piece after piece
         lane_list = lanes.split(reqs, n, lambda r: (str(r.cwd.resolve()), r.to, r.provider, r.mode))
@@ -1819,8 +1824,13 @@ def cmd_batch(a) -> int:
         return 0 if not any(bad) and not absent else 2
 
     def one(r) -> dict:
+        if no_net:
+            return not_started(r)
         try:
-            return run(r, p)
+            rec = run(r, p)
+            if rec.get("offline"):
+                no_net.append(rec["run_id"])
+            return rec
         except (holds.Held, diskroom.DiskFull) as e:      # #1656: an earlier piece's doing, or no space (#1876); the
             # others' receipts are still given
             return {"label": r.label, "ok": False, "skipped": str(e)}
@@ -1848,18 +1858,27 @@ def _why(e: Exception) -> str:
     return str(e) if isinstance(e, holds.Held) else f"{type(e).__name__}: {e}"[:300]
 
 
-def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:
+def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int,
+                  no_net: list[str], not_started) -> int:
     """`ccx batch --merge` (ccx/merge.py): pieces that fit run as one; the rest as before. `results` keeps one entry
     per piece, in plan order; `merged` lists the merged runs."""
     groups = merge.groups(list(zip(reqs, tasks)), cfg)
 
+    def ran(r) -> dict:
+        rec = run(r, p)
+        if rec.get("offline"):
+            no_net.append(rec["run_id"])
+        return rec
+
     def job(idx: list[int]) -> list[tuple[int, dict, bool]]:
+        if no_net:
+            return [(i, not_started(reqs[i]), False) for i in idx]
         try:
             if len(idx) == 1:
-                rec = run(reqs[idx[0]], p)
+                rec = ran(reqs[idx[0]])
                 return [(idx[0], compact(rec, cfg), exit_ok(rec))]
             rs, ts = [reqs[i] for i in idx], [tasks[i] for i in idx]
-            rec = run(merge.merged_request(rs, ts), p)
+            rec = ran(merge.merged_request(rs, ts))
             got = merge.finish(rec, rs, ts, p, cfg)
             jobs_merged.append(got["merged"])
             return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]

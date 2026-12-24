@@ -847,7 +847,6 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         return {"cmd": cmd, "exit": -1, "passed": False, "seconds": 0.0, **not_run,
                 "tail": "not started: " + gitconfig.said_held(not_run["git_held"])}
     git_config = gitconfig.state(cwd) if watch_git else None
-    awake = Awake()                 # a duration: unmoved by wall-clock changes (#392)
     ran = quote_k_expr(cmd)
     check_env = without_launcher_vars(os.environ if env is None else env)
     from .plan_check import env_for
@@ -879,6 +878,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
                                     # the Linux /proc look (#959) could not be used; on Linux also what is still
                                     # running after a timeout or stop
+    awake = Awake()                 # a duration: unmoved by wall-clock changes (#392)
     try:
         if bash_required and not bash:
             broken = missing_bash

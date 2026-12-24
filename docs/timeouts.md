@@ -88,9 +88,10 @@ If none answers, it looks once more after 5 seconds (19 seconds together at most
 stay as they are; `ccx resume <run_id> --env-fixed` goes on once the network is back. If only one service is down, all is as
 before. Codex does not give up by itself without a network: it waits, goes on when the network is back, and otherwise ends
 at the time limit; the receipt then says `offline`. A queue and `ccx batch` start nothing more after either. ccx never says
-"no network" when it cannot tell: with a SOCKS proxy, or when the attempt went to an address of your own (a provider, a
-gateway, a model on this computer). It can be wrong where a firewall lets the AI tool out but not Python, or where the
-tool has a proxy only in its own settings; then switch it off.
+"no network" when it cannot tell: with a SOCKS proxy, for a provider, or when a variable sends the tool to an address of
+your own (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`: a gateway, a model on this computer). It can be wrong where a firewall
+lets the AI tool out but not Python, or where the tool has a proxy or such an address only in its own settings file; then
+switch it off.
 Off: `ccx config set run.offline_stop false`.
 
 **Disk.** No run starts while less than `run.min_free_mb` (100) MB is free on the disk of ccx's folder, the project or the

@@ -929,11 +929,12 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
-def _offline_stop(oc: Outcome, record: dict, cfg: dict, env: dict, *said: str) -> bool:
-    """The attempt (run with `env`) lost its connection and no tool's service can be reached: another agent or rung would
-    fail the same way. One stopped by a limit keeps its kind."""
-    if (oc.ok or oc.kind not in ("error", "timeout") or not (cfg.get("run") or {}).get("offline_stop", True)
-            or not netlook.sounds_offline(oc.error, *(s[-4000:] for s in said)) or not netlook.offline(env)):
+def _offline_stop(oc: Outcome, record: dict, cfg: dict, cli: str | None, env: dict, *said: str) -> bool:
+    """The attempt (of `cli`, run with `env`) lost its connection and no tool's service can be reached: another agent or
+    rung would fail the same way. One stopped by a limit keeps its kind. No `cli`: it went to a provider's address, which
+    may be a server in the house; ccx cannot tell."""
+    if (not cli or oc.ok or oc.kind not in ("error", "timeout") or not (cfg.get("run") or {}).get("offline_stop", True)
+            or not netlook.sounds_offline(oc.error, *(s[-4000:] for s in said)) or not netlook.offline(cli, env)):
         return False
     record["offline"] = OFFLINE
     if oc.kind == "error":
@@ -2370,7 +2371,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["attempts"][-1]["kind"] = "env"
             record["env_error"] = env_why
             break
-        if _offline_stop(oc, record, cfg, child_env, se, so):
+        if _offline_stop(oc, record, cfg, None if foreign else cli, child_env, se, so):
             break
         rejected = _policy_rejections(se) if status == "blocked" else []
         if rejected:

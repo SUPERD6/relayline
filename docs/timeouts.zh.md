@@ -73,8 +73,9 @@ ccx config set run.stall_minutes 0
 类别是 `env`：不换别家也不升档，因为换了也一样失败，也不会算成模型的失败。文件原样留着，网好了用 `ccx resume <run_id> --env-fixed` 接着做。
 只有一家连不上时，和以前一样。Codex 没网时自己不会退出：它一直等，网好了就接着做，等不到就在时间上限处结束，回执里会写 `offline`。
 这两种情况下，队列和 `ccx batch` 都不再开新的。
-ccx 分不清时不会说「没有网」：用 SOCKS 代理时，或那次尝试连的是你自己设的地址（别家服务商、网关、本机的模型）时。防火墙只放行 AI 工具、不放行
-Python，或代理只写在工具自己的设置里时，它可能说错，这时把它关掉。关掉：`ccx config set run.offline_stop false`。
+ccx 分不清时不会说「没有网」：用 SOCKS 代理时，派给别家服务商时，或环境变量让这个工具去连你自己的地址（`ANTHROPIC_BASE_URL`、
+`OPENAI_BASE_URL`：网关、本机的模型）时。防火墙只放行 AI 工具、不放行 Python，或代理、这类地址只写在工具自己的设置文件里时，
+它可能说错，这时把它关掉。关掉：`ccx config set run.offline_stop false`。
 
 **硬盘。** ccx 的文件夹、项目、临时文件夹所在的盘，剩余不到 `run.min_free_mb`（100）MB 就不开工，并说还差多少；这时什么都没发、没花，一次性的同意也没用掉。
 0 = 不看。100 是估的，没有实测。
