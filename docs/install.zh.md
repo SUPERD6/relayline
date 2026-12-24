@@ -112,7 +112,7 @@ codex plugin add relayo@relayo
   `relayo` 再卸 `relayline`，`ccx` 会跟着没了；已经这样了就 `python -m pip uninstall relayline relayo`，再
   `python -m pip install relayo`。
 - **从克隆装的 ccx**，`git pull` 以后照常能用，当时用哪个名字装的都行；克隆的文件夹别挪，hook 和技能链接指向它。想让
-  pipx 里也显示新名字：再跑一次安装脚本，然后 `pipx uninstall relayline`，再 `ccx sync --apply`。
+  pipx 里也显示新名字，按这个先后：`pipx uninstall relayline`、再跑一次安装脚本、`ccx sync --apply`。
 - **Claude Code 里的插件** 照常能用。没固定 tag 的还能照常更新（插件市场里留着旧名字那一条），更新后技能名变成
   `relayo:...`；固定了 tag 的停在那个 tag。要换过来：`claude plugin marketplace remove relayline`（会卸掉插件，并删掉它存的
   选项和数据），再跑上面的安装命令。

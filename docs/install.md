@@ -128,8 +128,8 @@ hooks next to the plugin's.
   `relayo` takes `ccx` away with it. If that happened: `python -m pip uninstall relayline relayo`, then
   `python -m pip install relayo`.
 - **ccx from a clone** goes on working after `git pull`, whatever name it was installed under; leave the clone's folder where
-  it is, the hooks and skill links point into it. To have pipx show the new name: run the install script again, then
-  `pipx uninstall relayline`, then `ccx sync --apply`.
+  it is, the hooks and skill links point into it. To have pipx show the new name, in this order:
+  `pipx uninstall relayline`, the install script again, `ccx sync --apply`.
 - **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
   entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
   `claude plugin marketplace remove relayline` (this uninstalls the plugin and deletes its saved options and data), then

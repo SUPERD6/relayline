@@ -274,8 +274,8 @@ def package_name_row(dists: set[str]) -> tuple[str, str] | None:
 
 
 def plugin_copy_versions(homes=None) -> dict[str, str]:
-    """{path: version} of the ccx copies the relayo plugin (or, before the rename, relayline) put under the tools' plugin folders (#661): read from
-    each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the plugin cache layout.
+    """{path: version} of the ccx copies the relayo plugin (or, before the rename, relayline) put under the tools'
+    plugin folders (#661): read from each copy's ccx/__init__.py, found through installed_plugins.json (installPath) or the plugin cache layout.
     Unreadable copies are left out; nothing here raises."""
     import re
     from pathlib import Path
@@ -347,6 +347,8 @@ def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = F
     ccx = f"`pipx upgrade {PLUGIN}`"
     if dists and OLD_PLUGIN in dists:
         ccx = "the `package name` row below for ccx itself"
+    elif checkout:
+        ccx = "`git pull` in its clone"
     elif dists is None:
         ccx += f" (if it is still the {OLD_PLUGIN} package: {_MOVE_PACKAGE})"
     pins = {a: p for a, p in (pins or {}).items() if a not in old}
