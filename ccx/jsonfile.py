@@ -16,17 +16,34 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def atomic_json(path: Path, value: dict, until: float | None = None) -> None:
-    """Write `value` to `path` in one step. `until` (a time.monotonic() deadline, hooks) bounds how long a replace that
-    Windows refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies."""
+def atomic_json(path: Path, value, until: float | None = None, *, cache: bool = False) -> None:
+    """Write `value` to `path` in one step: a reader, a killed process or a power cut finds the file before or the file
+    after, never half of one. `until` (a time.monotonic() deadline, hooks) bounds how long a replace that Windows
+    refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies. `cache`: what
+    ccx can work out again, written small and not waited for until it is on the disk."""
+    atomic_text(path, _text(value, cache), until, cache=cache)
+
+
+def _text(value, small: bool) -> str:
+    how = {"separators": (",", ":")} if small else {"indent": 2}
+    text = json.dumps(value, ensure_ascii=False, **how)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:              # a file name on Linux can hold bytes that are no text
+        text = json.dumps(value, **how)
+    return text + "\n"
+
+
+def atomic_text(path: Path, text: str, until: float | None = None, *, cache: bool = False) -> None:
+    """`atomic_json` for a record whose text its module makes itself."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    with tmp.open("w", encoding="utf-8", newline="") as f:
-        json.dump(value, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
     try:
+        with tmp.open("w", encoding="utf-8", newline="") as f:
+            f.write(text)
+            if not cache:
+                f.flush()
+                os.fsync(f.fileno())
         if until is None:
             replace(tmp, path)      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
         else:
@@ -38,9 +55,29 @@ def atomic_json(path: Path, value: dict, until: float | None = None) -> None:
                     if time.monotonic() >= until:
                         raise
                     time.sleep(0.05)
-    except BaseException:
+    except BaseException:                   # a full disk too: the file there stays, half of a new one does not
         try:
             tmp.unlink()
         except OSError:
             pass
         raise
+
+
+def read_json(path: Path, kind: type = dict) -> tuple:
+    """(what `path` holds, "") | (None, "") when there is no such file | (None, why it cannot be read): refused, damaged,
+    a link that leads nowhere, or not a `kind`. What to do then is for the caller, and it is the strict thing: a file that
+    is there and cannot be read is never taken for one that is not there. Windows refuses a file for the moment another
+    ccx replaces it: asked again for up to half a second."""
+    for left in range(9, -1, -1):
+        try:
+            value = json.loads(path.read_text(encoding="utf-8-sig"))         # -sig: an editor may put a BOM there
+            break
+        except FileNotFoundError:
+            return None, "it is a link that leads nowhere" if os.path.lexists(path) else ""
+        except PermissionError as e:
+            if not left or os.name != "nt":
+                return None, type(e).__name__
+            time.sleep(0.05)
+        except (OSError, ValueError, RecursionError) as e:
+            return None, " ".join(f"{type(e).__name__}: {e}".split())[:120]
+    return (value, "") if isinstance(value, kind) else (None, f"it holds no {kind.__name__}")
