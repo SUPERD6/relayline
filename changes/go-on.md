@@ -5,4 +5,4 @@
 - Experimental, off as shipped, Windows and macOS: while a run is at work and the computer is plugged in, it does not go to sleep by itself (`run.keep_awake`).
 - Fixed: a `ccx resume` of a run that ended before it had a session sent only the task as first given; what was asked in later follow-ups
   (a review's findings, for a fix round) goes with it now. In a fix round the next vendor's model has to be as able as the one the job began
-  with, not as the last one's. The daily report no longer counts a change of vendor again in the fix round after it.
+  with (or climbed to since), not as the last one's. The daily report no longer counts a change of vendor again in the fix round after it.

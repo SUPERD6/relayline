@@ -317,8 +317,13 @@ class TestNoSessionToContinue(Base):
         # cut off again before its session: the next resume still finds the task, in this run's own brief.md
         new.update(session_id=None, state="interrupted")
         ledger.write_record(self.p.runs / out["run_id"], new)
-        self.j("resume", out["run_id"], "THIRD", "--review", "off")
-        self.assertIn("BUILD-THE-PARSER", self.agent_calls()[-1]["prompt"])
+        third = self.j("resume", out["run_id"], "THIRD", "--review", "off")
+        new = self.record(third["run_id"])
+        new.update(session_id=None, state="interrupted")
+        ledger.write_record(self.p.runs / third["run_id"], new)
+        self.j("resume", third["run_id"], "THIRD", "--review", "off")            # the same words once more
+        for words in ("BUILD-THE-PARSER", "AND-ITS-TESTS", "THIRD"):
+            self.assertEqual(self.agent_calls()[-1]["prompt"].count(words), 1, words)
 
     def test_without_the_task_text_it_refuses_and_says_how_to_start_again(self):
         run_id = self.without_session(keep_brief=False)
@@ -365,6 +370,9 @@ class TestNoSessionToContinue(Base):
         text = delegate._restart_brief(self.p, {"run_id": "r1"}, "Resume the piece.\n\n" + task)
         self.assertEqual(text.count(task), 1)
         self.assertIn(delegate.RESTART_NOTE.format(run_id="r1"), text)
+        (d / "follow-up.md").write_text("AND-DOCS", encoding="utf-8")
+        text = delegate._restart_brief(self.p, {"run_id": "r1"}, "Resume the piece.\n\n" + task)
+        self.assertEqual((text.count(task), text.count("AND-DOCS")), (1, 1))
 
 
 # ------------------------------------------------------------------ #1216

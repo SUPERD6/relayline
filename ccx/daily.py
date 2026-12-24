@@ -108,7 +108,7 @@ def _quota_events(p: Paths, row: dict) -> tuple[bool, bool, bool]:
         return False, False, False
     atts = [a for a in rec.get("attempts") or [] if isinstance(a, dict)] if isinstance(rec.get("attempts"), list) else []
     moved = rec.get("quota_fallback")
-    if isinstance(moved, dict) and atts and not any(a.get("agent") == moved.get("from") for a in atts):
+    if isinstance(moved, dict) and (atts or rec.get("hands_before")) and not any(a.get("agent") == moved.get("from") for a in atts):
         moved = None                                    # of the run it goes on from, which counts it (takeover_run.take_along)
     return True, bool(rec.get("quota_stop") or moved or any(a.get("kind") == "quota" for a in atts)), bool(moved)
 

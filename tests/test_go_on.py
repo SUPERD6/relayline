@@ -327,6 +327,24 @@ class GoesOn(Env):
                     self.assertEqual([a["rung"] for a in new["attempts"]], [other, began] if new["went_on"]["n"] == 1 else [began])
                 self.assertTrue(new["ok"])
 
+    def test_nobody_weaker_than_the_model_it_climbed_to_goes_on_in_a_later_run(self):
+        rid = self.two_tried()
+        began = self.rec(rid)["attempts"][0]["rung"]
+        for f in self.p.state.glob("quota*"):
+            f.unlink()
+        with mock.patch.dict(os.environ, FAKE_STATUS_CODEX="blocked"):
+            self.rings()
+        climbed = self.last()
+        weak, strong = climbed["attempts"]
+        self.assertEqual((weak["agent"], strong["agent"], weak["rung"] == strong["rung"]), ("codex", "codex", False))
+        self.went_down(climbed["run_id"])
+        with self.boots(), mock.patch.dict(os.environ, FAKE_STATUS_CODEX="quota", FAKE_STATUS_CLAUDE="done"):
+            go_on.main(str(self.hub))
+        new = self.last()
+        self.assertEqual((self.agents(new["run_id"]), new["attempts"][0]["rung"]), (["codex", "claude"], strong["rung"]))
+        self.assertEqual(new["as_able_as"], {k: strong[k] for k in ("agent", "model", "effort")})
+        self.assertNotEqual(new["attempts"][1]["rung"], began)
+
     def test_one_refused_before_it_had_a_conversation_does_not_end_the_job(self):
         with mock.patch.dict(os.environ, FAKE_NO_THREAD="1"):
             rid = self.two_tried()
@@ -348,7 +366,7 @@ class GoesOn(Env):
         self.rings()
         new = self.last()
         self.assertEqual((new["resumed_from"], new["ok"]), (rid, True))
-        for words in ("add b.py", "and also c.py"):
+        for words in ("add b.py", "and also c.py", "stopped in the middle"):
             self.assertEqual(self.calls()[-1]["prompt"].count(words), 1)
 
     def test_a_job_whose_cap_two_vendors_used_up_is_not_started_again(self):

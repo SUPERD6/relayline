@@ -1167,15 +1167,27 @@ class NothingToResume(ValueError):
     or another run already did that). Refused before anything is prepared; the text says what to do instead."""
 
 
-def _since_then(p: Paths, prev: dict, report: bool = True) -> str:
+def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: dict) -> None:
+    """An attempt is about to start: what the record says of it while it runs."""
+    from . import takeover_run
+    from .credential_guard import record_guard
+    record["current"] = current
+    record_guard(record, current, guard)
+    if record.get("as_able_as"):
+        takeover_run.held_to(record, spec, first)           # now, not when it stops: the run after this one goes by it too
+
+
+def _since_then(p: Paths, prev: dict, report: bool = True, words: str = "") -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
-    asked (follow-up.md) and (`report`) what the last run reported. "" when there is nothing."""
+    asked (follow-up.md; not one that says what `words`, sent as well, say) and (`report`) what the last run reported. ""
+    when there is nothing."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
         try:
             f = p.runs / str(rec["run_id"]) / "follow-up.md"
-            asked.append((f.read_text(encoding="utf-8").strip(), f))
+            said = f.read_text(encoding="utf-8").strip()
+            asked += [(said, f)] if said != words else []
         except (OSError, KeyError, UnicodeDecodeError):
             pass
         if rec.get("went_on_from") or rec.get("fresh_session"):
@@ -1268,11 +1280,18 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     return None
 
 
+def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
+    """The task as first given with what was asked since; None when its text cannot be read."""
+    task = _task_text(p, prev)
+    return task and task + _since_then(p, prev, report=False, words=words)
+
+
 def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) -> str:
     """#1215: what a new session is sent in place of a run that never had one: the task as first given with what was asked
     since (nobody may be there to say it again, ccx/standby.py), a note that the earlier run ended before it had a session,
-    and the words of this resume (left out when they already hold the task, as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
-    started it anew (that one is named: continue it) or when the task text cannot be read."""
+    and the words of this resume (which go first when they already hold the task, as a queue's resume brief does). `task`:
+    `task_so_far` as it was approved (ccx/grant_dispatch.py). Raises NothingToResume, before anything is prepared, when another
+    run already started it anew (that one is named: continue it) or when the task text cannot be read."""
     rid = prev.get("run_id")
     if prev.get("kind") == "refused" and not prev.get("mode"):     # refused by the command: no settings to start with
         raise NothingToResume(f"run {rid} was refused before it started ({prev.get('error')}): there is nothing to "
@@ -1282,19 +1301,21 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
         raise NothingToResume(
             f"run {rid} never had a session, and run {again} already started its task anew in a new session: continue "
             f"that one instead, `ccx resume {again} --brief-file FILE` (starting it anew once more would do the work twice)")
-    if task is None:
-        task = _task_text(p, prev)
-    if task is None:
+    words = (words or "").strip()
+    task, first = task or task_so_far(p, prev, words), _task_text(p, prev) or ""
+    if not (task or "").startswith(first):
+        first = ""                              # the file changed since that was approved: what was approved is sent
+    if not task:
         raise NothingToResume(
             f"run {rid} ended before its sub-agent had a session (it was cut off, or it failed before that), so there "
             f"is no conversation to continue, and its task text ({p.runs / str(rid) / 'brief.md'}) cannot be read to "
             f"start one anew. Send the task again as a new run: `ccx run --to {prev.get('to') or 'AGENT'} --mode "
             f"{prev.get('mode') or 'write'} --brief-file FILE` (look at `git status` first for anything it already changed)")
-    words, since = (words or "").strip(), _since_then(p, prev, report=False)
     note = RESTART_NOTE.format(run_id=rid)
-    if words and task in words:
-        return f"{words}\n\n{note}"
-    return f"{task}{since}\n\n{note}" + (f"\n\n{words}" if words else "")
+    if first and first in words:
+        return f"{words}{task.removeprefix(first)}\n\n{note}"
+    more = f"\n\n{words}" if words else ""
+    return f"{first.removesuffix(more)}{task.removeprefix(first)}\n\n{note}{more}"            # said at an earlier start: once will do
 
 
 def check_resumable(p: Paths, prev: dict, continued: bool = False) -> None:
@@ -2187,7 +2208,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
             for k in [k for k in child_env if k.upper() == "GIT_CONFIG_PARAMETERS"]:
                 child_env.pop(k)
-        from .credential_guard import protect, record_guard
+        from .credential_guard import protect
         try:
             guard = protect(cli, inv, cfg, req.cwd, child_env, p.state)
         except ValueError as e:
@@ -2229,11 +2250,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         beat.before = record["to"], record.get("session_id"), moving, record.get("takeover")
         record.update(to=to, session_id=session)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
-        record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
-                             "tier": spec.get("tier"),
-                             "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
-                             "before": seen.get(resume_id) if cli == "codex" else None, **env_report}
-        record_guard(record, record["current"], guard)
+        _starts(record, spec, i == 0, guard, {
+            "n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli, "tier": spec.get("tier"),
+            "rung": spec["rung"], "model": spec["model"], "effort": spec["effort"], "t0": t0,
+            "before": seen.get(resume_id) if cli == "codex" else None, **env_report})
         if vendor_change:
             _write_record(run_dir, record)      # persist the incoming vendor even if ccx dies as it starts
             if (run_dir / "final.lock").exists():       # --abandon during the checks above: that write was left out
