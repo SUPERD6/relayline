@@ -62,15 +62,13 @@ def test_few_handoffs_wait_until_there_are_more(proj):  # noqa: F811
     assert guardrails.tidy_now(p, root, ON)["handoffs"] == 20 and more[0].exists()
 
 
-def test_the_limits_come_from_the_settings(proj):  # noqa: F811
+@pytest.mark.parametrize("limits, gone", [({"keep_days": 10}, (False, False)), ({"keep_days": 8}, (True, True)),
+                                          ({"keep_days": 10, "max_output_mb": 0}, (False, True))])
+def test_the_limits_come_from_the_settings(proj, limits, gone):  # noqa: F811
     root, p = proj
     a, d = report(root, "a.log", days=9), printed(p, root, "r-1", days=9)
-    for tidy_opts, gone in (({"keep_days": 10, "max_output_mb": 500}, (False, False)),
-                            ({"keep_days": 10, "max_output_mb": 0}, (False, True)),
-                            ({"keep_days": 8, "max_output_mb": 500}, (True, True))):
-        (tidy.folder(root) / "auto.json").unlink(missing_ok=True)
-        guardrails.tidy_now(p, root, {"tidy": {**ON["tidy"], **tidy_opts}})
-        assert (not a.exists(), not (d / "events.0.log").exists()) == gone, tidy_opts
+    guardrails.tidy_now(p, root, {"tidy": {**ON["tidy"], **limits}})
+    assert (not a.exists(), not (d / "events.0.log").exists()) == gone
 
 
 def test_one_cut_off_is_not_begun_again_at_each_start(proj):  # noqa: F811
@@ -86,12 +84,20 @@ def test_a_second_start_at_the_same_time_leaves_it_to_the_first(proj):  # noqa: 
     with tidy.auto_lock(root):
         assert guardrails.tidy_now(p, root, ON) is None
     assert a.exists() and tidy.auto_last(root) is None
+    lock = tidy.auto_lock
+
+    def after_the_other(r):                 # the other one got through between the first look and the lock
+        tidy.note_auto(r, {"state": "done"})
+        return lock(r)
+    with mock.patch.object(tidy, "auto_lock", side_effect=after_the_other):
+        assert guardrails.tidy_now(p, root, ON) is None and a.exists()
 
 
-def test_not_with_another_repository_named_in_the_environment(proj, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"])
+def test_not_with_another_repository_named_in_the_environment(proj, monkeypatch, name):  # noqa: F811
     root, p = proj
     a = report(root, "a.log")
-    monkeypatch.setenv("GIT_DIR", str(root))
+    monkeypatch.setenv(name, str(root))
     assert guardrails.tidy_now(p, root, ON) is None and a.exists()
 
 
@@ -137,6 +143,10 @@ def test_a_clone_in_the_reports_and_a_handoff_whose_items_are_in_git_stay(tmp_pa
     project.init(root)
     hs, src, a = handoffs(root, 25), report(root, "clone/src/a.py"), report(root, "R\u00e9sum\u00e9.log")
     subprocess.run(["git", "init", "-q"], cwd=root / ".ccx" / "reports" / "clone", check=True)
+    bare = root / ".ccx" / "reports" / "mirror.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    for f in bare.rglob("*"):
+        os.utime(f, (1, 1))
     items = hs[0].with_name(hs[0].stem + ".items.json")
     items.write_text("{}", encoding="utf-8")
     subprocess.run(["git", "add", "-f", str(items)], cwd=root, check=True)
@@ -145,6 +155,25 @@ def test_a_clone_in_the_reports_and_a_handoff_whose_items_are_in_git_stay(tmp_pa
         out = guardrails.tidy_now(p, root, ON)
     assert (out["handoffs"], out["reports"]) == (22, 0), out
     assert all(f.exists() for f in (hs[0], items, src, a))
+
+
+def test_a_linked_worktree_is_left_as_it_is(tmp_path):
+    root, p, wt = tmp_path / "proj", Paths(tmp_path / "hub"), tmp_path / "wt"
+    root.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True, capture_output=True)
+    git("init", "-q")
+    project.init(root)
+    git("add", "-f", ".ccx/context.md")
+    git("commit", "-qm", "x")
+    git("worktree", "add", "-q", str(wt))
+    a, b = report(root, "a.log"), report(wt, "b.log")
+    assert guardrails.tidy_now(p, wt, ON) is None
+    assert a.exists() and b.exists() and not tidy.folder(wt).exists()
+    git("rm", "-q", "--cached", ".ccx/context.md")
+    (wt / ".ccx" / "context.md").unlink()                               # then it is the main checkout's project
+    assert guardrails.tidy_now(p, wt, ON)["reports"] == 1 and not a.exists() and b.exists()
 
 
 def test_a_failure_is_noted_and_not_tried_again_at_each_start(proj):  # noqa: F811

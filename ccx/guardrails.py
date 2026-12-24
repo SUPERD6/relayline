@@ -265,7 +265,8 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float, auto: bool = 
     in_git = {_plain(n) for n in tracked or ()}
     for cur_str, dirs, files in os.walk(rdir, followlinks=False):
         cur = Path(cur_str)
-        if auto and os.path.lexists(cur / ".git"):      # a clone someone put here: its files are in that git
+        if auto and (os.path.lexists(cur / ".git")      # a clone someone put here, or a bare one: git's own files
+                     or {"objects", "refs"} <= {*dirs} and "HEAD" in files):
             dirs[:] = []
             continue
         safe_dirs = []
@@ -861,8 +862,10 @@ def tidy_now(p: Paths, cwd: Path, cfg: dict) -> dict | None:
     start is at it."""
     if not auto_on(cfg) or any(os.environ.get(k) for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")):
         return None                 # (git would answer for the repository named there: another day then)
-    root = project.find_root(cwd)
-    if root is None or not tidy.auto_due(root):
+    git = project.git_dirs(cwd)
+    root = project.find_root(git=git)
+    # not in a linked worktree with a .ccx of its own: an archives folder there would keep it from being removed
+    if root is None or (git.own != git.common and git.common is not None and root != git.common.parent) or not tidy.auto_due(root):
         return None
     try:
         with tidy.auto_lock(root):
