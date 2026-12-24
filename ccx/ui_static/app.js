@@ -520,7 +520,7 @@
     const m = D && D.month;
     if (!m) return `<p class="stat">${t("month_wait")}</p>`;
     const since = new Date(m.since * 1000), day = t("date_md", {m: since.getMonth() + 1, d: since.getDate()});
-    return `<p class="stat">${t("month_spent", {d: day, u: cost({usd: m.sub_usd, usd_unknown: m.usd_unknown}), n: m.runs || 0})}</p>`;
+    return `<p class="stat">${t("month_spent", {d: day, u: cost({usd: m.sub_usd, usd_unknown: m.usd_unknown}), n: m.runs || 0})}${m.left_out ? " " + t("month_left_out", {n: m.left_out}) : ""}</p>`;
   }
   /* secondary, never bold: only a saving `ccx trial` measured is shown as a number; until then spend only (P1-4) */
   function monthSavingHTML() {
