@@ -361,6 +361,22 @@ class TestAccept(Writes):
             self.ask("go_on", job=row["id"], seen=row["rev"], say="more", request_id=rid, **more)
             return self.ended(row["id"])
 
+    def test_no_review_holds_when_the_job_goes_on(self):
+        row = self.made(no_review=True)
+        for n, more in enumerate(({}, {"to": {"agent": "claude"}})):
+            row = self.goes_on(row, "c.py=z = 3", str(n), **more)
+            self.assertEqual((row["review"], row.get("reviewer")), ("missing", None), more)
+        row = self.goes_on(row, "c.py=z = 4", "3", reviewer={"agent": "codex"})              # asked for now
+        self.assertEqual(row["reviewer"]["agent"], "codex")
+
+    def test_no_review_holds_when_another_takes_over_a_stopped_job(self):
+        with writes(**HANGS):
+            job = self.begin(no_review=True)
+            self.ask("stop", job=job, request_id="1")
+            row = self.ended(job)
+        row = self.goes_on(row, "c.py=z = 3", "2", to={"agent": "claude"})
+        self.assertEqual((row["by"]["agent"], row["review"], row.get("reviewer")), ("claude", "missing", None))
+
     def test_all_rounds_in_the_copy_come_in(self):
         row = self.copied("b.py=y = 2")
         row = self.goes_on(row, "c.py=z = 3", "1", to={"agent": "claude"})                   # another AI: its own record of files
