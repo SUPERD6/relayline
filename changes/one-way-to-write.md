@@ -1,4 +1,4 @@
-- Fixed: the JSON files ccx keeps (run records, undo snapshots, the project catalog, levels, claims, notices, caches and more, 46
+- Fixed: the JSON files ccx keeps (run records, undo snapshots, the project catalog, levels, claims, notices, caches and more, 47
   places) are all written the same way, in one step. Before, some were written in place, so a process killed at that moment
   could leave half a file, and some used a fixed temporary name that two processes at once could take from each other.
 - Fixed: with a project catalog that could not be read, ccx went on as if there were none, and a project set to L0 (propose

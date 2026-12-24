@@ -32,6 +32,7 @@ OTHERS = {
     "hooktimeout.py::note": "a line of a log, which starts anew when it is full",
     "ledger.py::_claim": "a lock: the file is made or it is not (O_EXCL)",
     "modeltable.py::_change": "the person's picks, written as the settings are (settings._write_settings): in one step, a link stays a link",
+    "packs.py::pack": "the list inside a zip, which is put in place whole",
     "practice_ai.py::main": "the stand-in AI of `ccx practice`, in its throwaway folder",
     "readsearch.py::write_config": "a server list for one run",
     "relay.py::_launch": "a lock: the file is made or it is not (O_EXCL)",
@@ -229,7 +230,7 @@ def test_a_disk_that_cannot_be_waited_for_is_written_all_the_same(tmp_path, monk
 
 def test_what_is_written_is_read_back(tmp_path):
     f = tmp_path / "new" / "a.json"
-    for value in ({"名字": "大肥鱼"}, {"a file name that is no text": "\udcff"}):
+    for value in ({"名字": "桌面"}, {"a file name that is no text": "\udcff"}):
         for cache in (False, True):
             jsonfile.atomic_json(f, value, cache=cache)
             assert jsonfile.read_json(f) == (value, "")
