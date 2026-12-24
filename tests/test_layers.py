@@ -97,13 +97,16 @@ class TheAmounts(unittest.TestCase):
         self.assertEqual(self.of(what, {**own, "a": text}), ["ccx/a.py queue._append"] * 2)
 
     def test_what_writes_the_queue_file_has_a_name_that_is_counted(self):
-        """A function of ccx/queue.py that writes the file itself, under a name the count does not know, would hide its
-        calls from it."""
+        """Renamed, one of these would drop out of the count without a word. Seen here is only a write as they are now:
+        `open(_file(root), "a")`."""
         top = ast.parse((ROOT / "ccx" / "queue.py").read_text(encoding="utf-8")).body
         writes = [f.name for f in top if isinstance(f, ast.FunctionDef) for n in ast.walk(f)
                   if isinstance(n, ast.Call) and ast.unparse(n.func).endswith(("open", "open_append", "write_text", "write"))
-                  and "_file(root)" in ast.unparse(n)]
-        self.assertEqual(writes, ["_append_many"])
+                  and "_file(root)" in ast.unparse(n) and "'a'" in ast.unparse(n)]
+        self.assertEqual(writes, ["_append_many"], "another function writes the queue file, or this one has a new name: "
+                         "have QUEUE_WRITE in scripts/layers.py match it, then name it here")
+        self.assertLessEqual({"_append", "_append_many", "_file"}, {f.name for f in top if isinstance(f, ast.FunctionDef)},
+                             "renamed: have QUEUE_WRITE in scripts/layers.py match the new name, then change it here")
         for name in (*writes, "_append", "_file"):
             self.assertTrue(layers.QUEUE_WRITE.match(name), name)
 

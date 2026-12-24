@@ -81,7 +81,8 @@ def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
 def amounts(table: dict, root: Path = ROOT) -> dict[str, list[str]]:
     """What may only go down (tests/test_layers.py), one "file what" for each place; for `delegate.run`, for each line.
     An inner name counts once for each import of it and once for each `module._x`. A lower bound: a name fetched in another
-    way (getattr, a text put together), or a write to `queue.journal(...)`, which is for readers, is not seen."""
+    way (getattr, a text put together) is not seen, nor what takes the path of the queue file from `queue.journal`, its name
+    for readers."""
     out: dict[str, list[str]] = {n: [] for n in ("lines of delegate.run", "inner names of another module",
                                                  "JSON files named in a shell", "queue written from outside", "settings")}
     files = _files(root)
