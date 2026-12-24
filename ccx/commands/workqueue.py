@@ -1083,8 +1083,9 @@ def _backpressure(kind: str, rec: dict | None) -> dict:
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "
                        f"`ccx show {rid}`): nothing new was started; tell the person, and once they fixed it run "
                        "`ccx q run --max 1`"}
-    at = next((x["retry_after"] for x in reversed((rec or {}).get("attempts") or [])
-               if x.get("kind") == "quota" and type(x.get("retry_after")) in (int, float)), None)
+    # the first tool that is back can go on
+    at = min((x["retry_after"] for x in (rec or {}).get("attempts") or []
+              if x.get("kind") == "quota" and type(x.get("retry_after")) in (int, float)), default=None)
     return {"stopped": "backpressure", "kind": kind, "run": rid, **({"resets_at": at} if at else {}),
             "ask": "a run hit a quota/auth limit (its fallback may have finished the item): nothing new was "
                    "started; run `ccx q run --max 1` when it has reset"}
@@ -1585,12 +1586,13 @@ def _run(a, root: Path) -> int:
     if getattr(a, "q_cmd", None) == "resume" or getattr(a, "nod", None):
         holds.free(root, "git")             # #1656: before a piece is touched: its finished work is committed with git
     if getattr(a, "bg", False):
-        a.ended = True                          # the detached child says how the list stands
         if getattr(a, "retry", None) is not None:
             p = paths()
             q = wq.view(wq.judged(p, wq.load(root)), wq.failure_limit(load_config(p)))
             _ready(a, q, a.gate)  # fail in the foreground; the child checks again under the runner lock
-        return _background(a, root)
+        code = _background(a, root)
+        a.ended = True                          # the detached child says how the list stands
+        return code
     bg = os.environ.pop(BG, None)           # taken away: what this batch starts is not the detached child itself
     a.queue_run = "q-" + uuid.uuid4().hex
     held = _claim(root, a.queue_run)
@@ -1669,7 +1671,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                 stopped = asked(p, last or {"run_id": it.get("live")})
                 if (last.get("ok") and last.get("kind") in (None, "ok", "ok_self_checked") and last.get("state") == "finished"
                         and (last.get("result") or {}).get("status") in ("done", PARTIAL)
-                        or last and stopped or last.get("state") == "finished" and (getattr(a, "nod", None) or _no_result(last))):
+                        or last and stopped or last.get("state") == "finished" and (
+                            _no_result(last) or getattr(a, "nod", None) and not wq.parse_split(last.get("result")))):
                     # it finished; only writing it back to the queue was cut off. In a worktree: commit it there
                     # and keep its branch, so what waits on it still waits for the lead's merge (as in _one)
                     where, sha = _tree_fields(last)

@@ -24,7 +24,8 @@ AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "kind", "to",
           "budget_usd")
 OPEN = ("todo", "doing", "dep_blocked")
 TRIES = 5                                   # lines kept of what was tried
-LIMIT_WAIT_S = 300                          # at least so long after a usage limit, whatever time it names
+WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing on: 10 minutes, then twice as long each time,
+                                            # so often (the last after 5 h); then a person has to look
 PARTIAL = "partial"                         # a piece's `why`: its sub-agent did only a part of it (#1053)
 SESSION_NOTES = {                           # a piece's `resume`: why it goes on in the same conversation
     "answer": "You asked a question about this piece; the answer is at the end. Go on from where you were.\n\n",
@@ -123,7 +124,7 @@ def _result(rec: dict) -> dict:
 
 
 def _safe(text) -> str:
-    return redact(str(text), *COMMAND_SECRETS)
+    return redact(str(text)[:4000], *COMMAND_SECRETS)       # far more than is kept; `_same` is slow on a long one
 
 
 def _reason(rec: dict, error: str | None) -> str:
@@ -131,7 +132,7 @@ def _reason(rec: dict, error: str | None) -> str:
     check, result = rec.get("check") or {}, _result(rec)
     review = rec.get("review") or {}
     if rec.get("kind") in ("check_failed", "check_broken") or check.get("passed") is False:
-        said = str(check.get("broken") or check.get("tail") or f"exit {check.get('exit')}")
+        said = str(check.get("broken") or check.get("tail") or f"exit {check.get('exit')}")[-4000:]
         return "its check did not pass: " + _safe(" | ".join([x for x in said.splitlines() if x.strip()][-2:]))
     if rec.get("kind") == "review_issues":
         return "the review found: " + _safe("; ".join(map(str, review.get("issues_full") or review.get("issues") or [])))
@@ -221,14 +222,15 @@ def tried(it: dict) -> str:
 def given_up(q: dict) -> dict[str, dict]:
     """{piece: how often it was tried and why not} for those no `q run` tries again."""
     return {i: {"tries": len(t), "why": t[-1]["why"]} for i in q["order"]
-            if (it := q["items"][i])["status"] in ("failed", "blocked") and (t := it.get("tries"))}
+            if (it := q["items"][i])["status"] in ("failed", "blocked") and not wq.is_stopped(it) and (t := it.get("tries"))}
 
 
 # ---------------------------------------------------------------- when the list goes on
 def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`. Reads only.
-    {"next": "now" | "at" (with "at", seconds) | "no", "why": "cut off" | "ready" | "limit" | "running" | "no nod" | "budget" |
-    "question" | "look" (something a person has to put right or judge) | "done", "ids": the pieces it is about}.
+    {"next": "now" | "at" (with "at", seconds) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
+    brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
+    right or judge) | "done", "ids": the pieces it is about}.
     `mine`: asked by the `q run` that works on it."""
     q = wq.load(root)
     nod = standing(q)
@@ -246,10 +248,9 @@ def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
     if go and limit is not None and wq.spent(q) >= float(limit):
         return {"next": "no", "why": "budget", "ids": go}
     wait = _record(q).get("wait") or {}
-    if go and wait.get("seen") == _stands(view):            # a `q run` could not go on with these, and nothing is new
-        if wait.get("until"):
-            return {"next": "at", "at": wait["until"], "why": "limit", "ids": go}
-        return {"next": "no", "why": "look", "ids": go, "say": wait.get("say")}
+    if go and not wait.get("over") and wait.get("seen") == _stands(view):      # one could not go on with these, and nothing is new
+        when = {"next": "at", "at": wait["until"], "why": wait["why"]} if wait["until"] else {"next": "no", "why": "look"}
+        return {**when, "ids": go, "say": wait["say"]}
     if go:
         return {"next": "now", "why": "cut off" if cut_off else "ready", "ids": go}
     asks = [i for i in decisions.held(q) if nod.allows(q["items"][i])]
@@ -277,22 +278,30 @@ def begins(p, root: Path, cfg: dict, gate: bool) -> str:
     rec = _record(wq.load(root)) or {}
     if rec.get("wait") or gate and not rec.get("gate"):     # the gate: whoever starts the next one need not know of it
         wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {
-            **{k: v for k, v in rec.items() if k != "wait"}, **({"gate": True} if gate else {})})
+            **rec, **({"gate": True} if gate else {}), **({"wait": {**rec["wait"], "over": True}} if rec.get("wait") else {})})
     return _stands(_view(p, wq.load(root), cfg))
 
 
 def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = None) -> dict:
-    """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the list waits
-    for a person, and after a usage limit for the time that names: nobody starts it again and again."""
+    """A `q run` ends, also one that was refused: how the list stands (`due`). When it brought nothing on, the next one
+    waits: for the time a usage limit names, else longer each time, and in the end for a person."""
     now = due(p, root, cfg, mine=True)
     stands = _stands(_view(p, wq.load(root), cfg))
-    limited = stop.get("stopped") == "backpressure"
-    if now["next"] != "now" or stands != before and not limited:
+    if now["next"] != "now" or stands != before:
         return now
-    until = stop.get("resets_at") if stop.get("kind") == "quota" else None
-    say = say or stop.get("ask") or stop.get("why") or stop.get("stopped") or next(
+    say = say or stop.get("ask") or stop.get("stopped") or next(
         (r["skipped"] for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]), None)
-    wait = {"seen": stands, "until": until and max(until, time.time() + LIMIT_WAIT_S),
-            "say": one_line(_safe(say or "it could not be started"), 300)}
-    wq.set_meta(root, "nod", lambda q: (rec := _record(q)) and {**rec, "wait": wait})
+
+    def make(q):
+        if not (rec := _record(q)):
+            return None
+        last = rec.get("wait") or {}
+        n = last.get("n", 0) + 1 if last.get("seen") == stands else 1
+        until = time.time() + WAIT_S * 2 ** (n - 1) if n <= IN_VAIN else None
+        named = stop.get("resets_at") if stop.get("kind") == "quota" else None
+        if named and named > time.time():
+            n, until = 0, named
+        return {**rec, "wait": {"seen": stands, "n": n, "until": until, "why": "limit" if stop.get("kind") == "quota" else "held up",
+                                "say": one_line(_safe(say or "it could not be started"), 300)}}
+    wq.set_meta(root, "nod", make)
     return due(p, root, cfg, mine=True)

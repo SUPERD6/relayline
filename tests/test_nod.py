@@ -195,13 +195,17 @@ class TestWhenItGoesOn(NodEnv):
         rec = ledger.read_record(paths().runs / self.item(i)["run"] / "run.json")
         self.assertEqual(rec["resumed_from"], stopped)              # in the conversation it was cut off in
 
-    def test_a_limit_that_names_no_end_waits_for_a_person(self):
+    def test_a_limit_that_names_no_end_is_tried_ever_more_rarely(self):
         self.answers(one=[{"quota": None}])
         self.nobody_else()
         self.add("one")
         self.q("nod")
-        out = self.run_list(2)
-        self.assertEqual((out["list"]["next"], out["list"]["why"]), ("no", "look"))
+        waits = []
+        for _ in range(nod.IN_VAIN + 1):
+            due = self.run_list(2)["list"]
+            waits.append(due["at"] - time.time() if due["next"] == "at" else due["why"])
+        self.assertEqual(waits.pop(), "look")
+        self.assertEqual([round(w / nod.WAIT_S) for w in waits], [1, 2, 4, 8, 16, 32])
 
     def test_a_reached_budget(self):
         self.answers(one=[{"status": "failed", "summary": "x"}, DONE])
@@ -222,7 +226,7 @@ class TestWhenItGoesOn(NodEnv):
             self.env.pop(k)
         out = json.loads(self.ccx("q", "run", "--from", "claude").stdout)
         self.assertEqual(self.item(i)["status"], "todo", out)
-        self.assertEqual((out["list"]["next"], out["list"]["why"]), ("no", "look"), out)
+        self.assertEqual((out["list"]["next"], out["list"]["why"]), ("at", "held up"), out)
         self.assertTrue(out["list"]["say"])
         self.env["PATH"] = before
 
@@ -323,7 +327,7 @@ class TestItNeverStallsOrSpins(NodEnv):
         cfg.write_text(before + "[routing]\nmode = \"off\"\n", encoding="utf-8")
         self.ccx("q", "run", "--from", "claude")
         due = self.due()
-        self.assertEqual((due["next"], due["why"]), ("no", "look"))
+        self.assertEqual((due["next"], due["why"]), ("at", "held up"))
         self.assertTrue(due["say"])
         cfg.write_text(before, encoding="utf-8")
         self.assertEqual(self.run_list()["list"]["why"], "done")
@@ -334,10 +338,28 @@ class TestItNeverStallsOrSpins(NodEnv):
         self.q("nod")
         self.nobody_else()
         out = self.run_list(2)
-        if out["list"]["next"] == "at":
-            self.assertGreater(out["list"]["at"], time.time() + nod.LIMIT_WAIT_S - 60)
-        else:
-            self.assertEqual(out["list"]["next"], "no")
+        self.assertGreater(out["list"]["at"], time.time() + nod.WAIT_S - 60)
+
+    def test_the_limit_of_one_tool_does_not_end_the_list(self):
+        self.answers(one=[{"quota": None}], two=[{"quota": None}])
+        one, two = self.add("one"), self.add("two")
+        self.q("nod")
+        self.assertEqual(self.run_list(2, "--max", "1")["list"]["next"], "now")      # the other tool did `one`
+        self.run_list()
+        self.assertEqual([self.item(i)["status"] for i in (one, two)], ["done", "done"])
+
+    def test_a_split_that_was_not_written_back_is_no_question(self):
+        parts = json.dumps([{"title": "p1", "brief": "look at <p1>"}, {"title": "p2", "brief": "look at <p2>"}])
+        self.answers(big=[{"status": "blocked", "summary": "SPLIT: too big", "next_step": parts}], p1=[DONE], p2=[DONE])
+        big = self.add("big")
+        self.q("nod")
+        self.run_list(0, "--once")
+        rec = next(r for f in sorted(paths().runs.glob("*/run.json")) if (r := ledger.read_record(f))["label"] == f"q:{big}")
+        other = self.add("other")                       # stands for `big` as it was before its parts were written
+        wq.update(self.work, other, status="doing", live=rec["run_id"])
+        self.q("nod")
+        self.run_list()
+        self.assertFalse(self.item(other).get("questions"))
 
     def test_finished_but_not_written_back(self):
         """ccx was gone between the end of a run and the queue: its question and its failure count as they are."""

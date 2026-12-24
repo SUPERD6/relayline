@@ -111,7 +111,7 @@ works through them without asking again, also when it is started again after a r
 with a note of what was tried, up to `defaults.queue_failure_limit` times (3), and not again after the same error twice
 running. One that lacks something only you know asks: the question shows wherever a question does, the other pieces go on,
 and after `ccx q decide` and `ccx q run` it goes on in the same conversation. A usage limit counts as no try. The answer of
-`ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no` and `why`). A piece you add or change
+`ccx q run` says in `list` when to run it again (`next`: `now`, `at` a time, `no`; and `why`). A piece you add or change
 later needs a new `ccx q nod`. `ccx stop` on the batch or `ccx q nod --off` ends it. Experimental: run with fake CLIs only.
 
 ### Maintenance (`ccx -h --all` lists names only)
