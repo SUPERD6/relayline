@@ -58,6 +58,20 @@ class Three(moves.Moves):
                     self.assertTrue(out["ok"])
                     self.assertEqual(leadview.receipt_status(out), "done" if claude == "vanish" and codex == "vanish" else "partial")
 
+    def test_one_that_went_on_asks_for_an_mcp_server_and_that_is_still_its_one_turn(self):
+        home = self.hub / "codex-home"
+        home.mkdir()
+        (home / "config.toml").write_text('[mcp_servers.papers]\ncommand = "x"\n', encoding="utf-8")
+        env = {**moves.OUT, "CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home), "FAKE_QUESTION": "I need papers"}
+        out, rec = self.opus(env={**env, "FAKE_STATUS_CODEX": "blocked_then_done"})
+        self.assertEqual(self.went(rec), [("claude", "quota"), ("codex", "mcp"), ("codex", "ok")])
+        self.assertEqual((takeover_run.tried(rec), rec["mcp_retry"]["servers"]), (("claude", "codex"), ["papers"]))
+        self.assertIn("reassigned claude→codex", out["recap"])
+        self.assertIn("went on with them on after the sub-agent asked for: papers", out["recap"])
+        self.fresh()
+        out, rec = self.opus(env={**env, "FAKE_STATUS_CODEX": "blocked"})
+        self.assertEqual([a["kind"] for a in rec["attempts"] if a["agent"] == "codex"].count("mcp"), 1)    # once a run
+
     def fresh(self):
         """Nobody's quota is known to be used up any more."""
         for d in ("runs", "state"):
