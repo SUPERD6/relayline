@@ -149,3 +149,15 @@ def test_the_command_goes_by_the_level_of_the_project_the_run_was_in(tmp_path, c
         assert not out["merged"] and not out["autonomy"]["auto_merge"], out
     autonomy.set_level(paths(), None, "a", True)
     assert cli.main(["autonomy", "merge", RUN, "--apply"]) == 0 and json.loads(capsys.readouterr().out)["merged"]
+
+
+def test_also_from_a_linked_worktree_the_catalog_does_not_list(tmp_path, capsys):
+    linked, main, _ = _linked(tmp_path)
+    other = _init(tmp_path / "other", "work")
+    _run(linked)
+    projects.save(paths(), {"projects": [{"name": x.name, "path": str(x), "aliases": [], "kind": "git"} for x in (main, other)]})
+    autonomy.set_level(paths(), "L2", "other", True)
+    autonomy.set_level(paths(), "L0", "main")
+    assert cli.main(["autonomy", "merge", RUN, "--project", "other", "--apply"]) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["autonomy"]["level"] == "L0" and not out["merged"], out

@@ -9,7 +9,7 @@ the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/auto
 but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
 for that project. A level belongs to a folder: `ccx autonomy set` writes it down, and the project's name is only a label. A level
 without one (set by an older ccx) goes by the name in the catalog, and without the catalog it counts for every folder.
-Only when this file cannot be read either does a folder that the catalog does not have go by the default.
+A folder that a readable catalog does not have goes by the default while autonomy.json itself cannot be read.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
 protected branch (main and the like), spending over a cap, research approval. ccx already refuses or stops on the
@@ -186,7 +186,8 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
         got = _strictest(p, rows, loose)
         return {"level": got["level"], "source": LOST, "project": None, "lowers": True,
                 "problem": lost(p, loose, odd)} if got.get("level") else {}
-    near = [n for n in loose if n.rpartition("/")[2].casefold() == os.path.basename(places[0]).casefold()]
+    here = {os.path.basename(x).casefold() for x in places}
+    near = [n for n in loose if re.split(r"[\\/]", n)[-1].casefold() in here]
     got = _strictest(p, rows, near + ([name] if named and _place(known[name]) not in there else []))
     return {**got, "lowers": True} if got else {}
 
@@ -249,14 +250,15 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     own = hub_level(p, e, name)
     if own.get("level") and not (own.get("lowers") and LEVELS.index(own["level"]) >= LEVELS.index(level)):
         level, source = own["level"], own["source"]
-    pf = _project_file(e.get("path") if e else None)
-    if pf.get("level") is not None:
-        try:
-            lower = _norm(pf["level"])
-        except ValueError:
-            lower = "L0"                       # unreadable means the strictest, not the default
-        if LEVELS.index(lower) < LEVELS.index(level):
-            level, source = lower, "project .ccx/autonomy.toml"
+    for at in (e["path"], e.get("worktree_of")) if e and e.get("path") else ():     # a linked worktree: its repository's too
+        pf = _project_file(at)
+        if pf.get("level") is not None:
+            try:
+                lower = _norm(pf["level"])
+            except ValueError:
+                lower = "L0"                   # unreadable means the strictest, not the default
+            if LEVELS.index(lower) < LEVELS.index(level):
+                level, source = lower, "project .ccx/autonomy.toml"
     if flag:
         level, source = _norm(flag), "--autonomy"
     told = own if own and source == own["source"] else {}
@@ -278,6 +280,14 @@ def _called(p: Paths, e: dict | None, name: str | None, own: dict) -> str | None
     return called if called and _place(_home(_entry(p, called)) or "") == _place(at) else at
 
 
+def typed(p: Paths, project: str) -> str:
+    """`--project` as `level_for` and `set_level` take it: a name that is known, or the full path of a folder."""
+    if not os.path.isdir(project) or not re.match(r"\.\.?($|[\\/])", project) and (
+            project in (hub_levels(p)[0].get("projects") or {}) or _entry(p, project)):
+        return project
+    return os.path.abspath(project)
+
+
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:
     """`ccx autonomy set`: the default (in the hub's settings) or one project's level and merge permission."""
     if not project:
@@ -290,12 +300,12 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         home = _home(e)
     elif project in held and not any(x["name"] == project for x in projects.load(p).get("projects") or []):
         home = _folder(held[project])          # not in the catalog, but a level is there: that one can be changed
-    elif os.path.isdir(project) and hub_level(p, in_folder(None, project), None):
+    elif os.path.isabs(project) and os.path.isdir(project) and hub_level(p, in_folder(None, project), None):
         home = os.path.realpath(project)
     else:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them. Where several "
                          "have one name, give the folder")
-    name = e["name"] if e else project
+    name = e["name"] if e else project         # without an entry: the label that is there stays
     places = [_place(x) for x in (home, (e or {}).get("path"), *(w["path"] for w in (e or {}).get("worktrees") or [])) if x]
     with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
         data, wrong = hub_levels(p)
@@ -319,7 +329,8 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
             row["auto_merge"] = bool(auto_merge)
         if home:
             row["folder"] = home
-        rows[home if name in rows else name] = row                         # the name may be on another folder's level
+        key = name if e or not mine else mine[0]
+        rows[home if key in rows else key] = row                           # the name may be on another folder's level
         atomic_json(store(p), data)
     return {"project": name, **{k: v for k, v in row.items() if k != "folder"}}
 

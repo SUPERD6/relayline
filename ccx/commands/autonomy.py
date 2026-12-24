@@ -1,7 +1,6 @@
 """ccx autonomy [set|merge] — how much the project manager does without asking (ccx/autonomy.py, K4)."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from .. import automerge, autonomy, projects
@@ -19,26 +18,25 @@ def cmd_autonomy(a) -> int:
     p = paths()
     cfg = load_config(p)
     sub = getattr(a, "autonomy_cmd", None)
+    if a.project:
+        a.project = autonomy.typed(p, a.project)
     if sub == "set":
         if not a.level and a.auto_merge is None:
             raise ValueError("give a level (L0, L1, L2) and/or --auto-merge on|off")
-        done = autonomy.set_level(p, a.level, a.project, _onoff(a.auto_merge))
-        if a.project and not autonomy._entry(p, a.project) and os.path.dirname(a.project) and os.path.isdir(a.project):
-            a.project = os.path.abspath(a.project)
-        _out({"set": done, "now": autonomy.level_for(a.project, p, load_config(p))})
+        _out({"set": autonomy.set_level(p, a.level, a.project, _onoff(a.auto_merge)),
+              "now": autonomy.level_for(a.project, p, load_config(p))})
         return 0
     if sub == "merge":
         e = autonomy._entry(p, a.project) if a.project else None
         at = Path(load_run(p, a.run_id).get("cwd") or ".")
         repo = autonomy._repo_of(at) if at.is_dir() else None               # gone: the merge says so
-        if not e:                               # the project whose worktree this run used
-            cat = projects.load(p)
-            for top in [repo, *_git_tops(repo)] if cat and repo else []:    # a linked worktree: its main checkout too
-                if e := projects.find(cat, str(top)):
-                    break
-        # the working tree it is merged into can set a lower level itself, also when the entry is its main checkout's
-        both = [autonomy.level_for(e, p, cfg), *(
-            [autonomy.level_for(autonomy.listed_in(p, repo, e), p, cfg)] if e and repo else [])]
+        cat = projects.load(p)
+        mine = next((x for top in ([repo, *_git_tops(repo)] if cat and repo else [])     # the project whose worktree this
+                     if (x := projects.find(cat, str(top)))), None)          # run used; a linked worktree: its main checkout
+        e = e or mine
+        # the working tree it is merged into can set a lower level itself, also when the entry is another one's
+        both = [autonomy.level_for(e, p, cfg),
+                *([autonomy.level_for(autonomy.in_folder(mine or e, repo), p, cfg)] if e and repo else [])]
         info = {**min(both, key=lambda x: autonomy.LEVELS.index(x["level"])),
                 "auto_merge": all(x["auto_merge"] for x in both)}
         out = automerge.merge(p, a.run_id, info, cfg, rules=projects.approval_rules(e) if e else None,

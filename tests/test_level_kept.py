@@ -196,6 +196,11 @@ def test_a_linked_worktree_has_the_level_of_its_repository(tmp_path):
                 got = autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}) if e else set_around(p, wt.resolve(), None)[0]
                 assert (got["level"], got["source"], got["project"]) == ("L1", "hub project", name), (listed, old, got)
     projects.save(p, {"projects": [entry]})
+    (main / ".ccx").mkdir(exist_ok=True)                        # its own file counts there too
+    (main / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "read", "--project", str(wt), "x")
+    assert out.get("delegated") is False and "autonomy.toml" in out["autonomy"]["source"] and not calls(tmp_path), out
+    (main / ".ccx" / "autonomy.toml").unlink()
     autonomy.set_level(p, "L0", str(wt))
     autonomy.set_level(p, "L2", "tool", auto_merge=True)        # the repository's name is enough for all of its folders
     assert seen(wt) is None and seen(main) is None
@@ -269,6 +274,29 @@ def test_set_says_the_level_of_a_folder_given_from_here(pet, tmp_path, monkeypat
     monkeypatch.chdir(pet.parent)
     code, out = run_ccx(run_env(tmp_path), "autonomy", "set", "L2", "--project", "./desk-pet")
     assert code == 0 and out["now"]["level"] == "L2" and seen(pet) is None, out
+
+
+def test_a_folder_given_as_the_one_here_is_that_folder(tmp_path, monkeypatch):
+    """`.` or `./x` typed in two places is two folders; with and without a place in the catalog."""
+    p, env = paths(), run_env(tmp_path)
+    tops = [tmp_path / "ws" / n for n in ("one", "two")]
+    for t in tops:
+        (t / "api").mkdir(parents=True)
+    every = [{"name": f"{t.name}-{n}", "path": str(t / n), "aliases": []} for t in tops for n in ("", "api")]
+    projects.save(p, {"projects": every})
+    for e in every:
+        autonomy.set_level(p, "L0", e["name"])
+    for listed in (every, []):
+        projects.save(p, {"projects": listed})
+        for t, level in zip(tops, ("L1", "L2")):
+            for at, as_typed in ((t, "."), (t, "./api"), (t / "api", ".."), (t / "api", ".")):
+                monkeypatch.chdir(at)
+                code, out = run_ccx(env, "autonomy", "set", level, "--project", as_typed)
+                assert code == 0 and out["now"]["level"] == level, out
+        for t, level in zip(tops, ("L1", "L2")):
+            for f in (t, t / "api"):
+                assert autonomy.level_for(autonomy.in_folder(None, f), p, {})["level"] == level, (listed, f)
+    assert sorted(autonomy.hub_levels(p)[0]["projects"]) == sorted(e["name"] for e in every)        # the labels stay
 
 
 def test_another_name_of_a_folder_that_leads_elsewhere_now(pet):
