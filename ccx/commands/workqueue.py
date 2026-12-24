@@ -10,7 +10,8 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, gitconfig, grants, handdown, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
+    queue as wq, resources, verdicts
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -331,8 +332,8 @@ def _how_it_ended(rec: dict) -> tuple[str, str | None]:
     status = (rec.get("result") or {}).get("status")
     if rec.get("kind") == "needs_write":
         return "needs_write", None
-    if rec.get("kind") == "check_baseline_failed":
-        return "blocked", None
+    if rec.get("kind") == "check_baseline_failed" or (rec.get("check") or {}).get("own_files_changed"):
+        return "blocked", None          # the check has no result: a person looks, nothing does the work again
     if rec.get("kind") in ("check_failed", "check_broken", "review_failed", "review_issues",
                            "no_changes", "no_answer") or not rec["ok"] or status == "failed":
         return "failed", None
@@ -744,6 +745,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
+        own_files.note(out, own_files.of_run(rec))
         if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
             out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):

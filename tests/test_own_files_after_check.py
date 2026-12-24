@@ -18,6 +18,7 @@ from test_credential_isolation import box, native_run, record  # noqa: E402,F401
 from test_merge import _finish, _Fake, rec, req  # noqa: E402
 from test_pipeline_resume_917 import StopResume, preset  # noqa: E402
 from test_queue_accept import AcceptEnv, git  # noqa: E402
+from test_queue_pipeline import QEnv  # noqa: E402
 
 APPROVED = '{"id": 2, "state": "approved"}\n'
 HOLD = {"kind": "git", "cwd": "/a", "places": ["/a"], "ids": [], "names": [], "look_at": "x", "why": "y", "at": "1", "nr": "2"}
@@ -157,6 +158,9 @@ def test_pieces_merged_into_one_run_start_nothing_after_it(monkeypatch):
     assert fake.started == [] and [x["ok"] for x in out["results"]] == [False, False]
     a = out["results"][0]
     assert a["kind"] == "check_broken" and "settings.toml" in a["hint"] and a["check"]["own_files_changed"]
+    # the same command for another piece would find the files as they are now
+    out, fake = _finish(monkeypatch, rec("R0"), [req("a", check="c1"), req("b", check="c1")], checks=[spoilt()])
+    assert [x["kind"] for x in out["results"]] == ["check_broken"] * 2 and fake.started == []
 
 
 def test_the_baseline_run_of_a_check_counts_too_and_added_approvals_are_kept(monkeypatch, tmp_path):
@@ -216,6 +220,48 @@ class TestAccept(AcceptEnv):
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
         self.assertTrue(self.ledger_rows("q_accept")[0]["check"]["own_files_changed"])
         self.assertIn(q1, wq.load(self.work)["items"])
+
+
+class TestQueue(QEnv):
+    def test_the_piece_waits_for_a_person_and_is_not_done_again(self):
+        self.git_init()
+        cmd = once(self)
+        self.mark.touch()
+        self.env["FAKE_WRITE"] = "a.txt=a"
+        self.q("add", "write a.txt", "--brief", "write a.txt", "--mode", "write", "--check", cmd)
+        out = self.q("run")
+        row = out["results"][0]
+        self.assertEqual(row["status"], "blocked", row)
+        self.assertIn("settings.toml", row["needs_lead"])
+        n = len(self.calls())
+        self.q("run")
+        self.assertEqual(len(self.calls()), n)
+
+
+class TestPipelineBuild(StopResume):
+    def test_the_build_is_not_done_again_and_goes_on_once_its_check_was_run(self):
+        self.conf(preset())
+        cmd = once(self)
+        self.mark.touch()
+        out = self.way("--preset", "code", "--yes", "--check", cmd, "change x to 2", code=1)
+        wid, row = out["pipeline"], out["stages"][-1]
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
+        self.assertTrue("settings.toml" in out["why"] and row["own_files_changed"], out["why"])
+        self.assertIn(f"ccx verify {row['run_id']} --ok 1", out["why"])
+        before = self.per_stage(wid)
+        again = self.cli("resume", wid, code=1)             # nobody has looked yet
+        self.assertEqual((again["stopped_at"], len(again["stages"])), ("build", len(out["stages"])))
+        self.assertIn("settings.toml", again["why"])
+        self.cli("verify", row["run_id"], "--ok", "1")
+        done = self.cli("resume", wid)
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(self.per_stage(wid)["build"], before["build"])
+
+    def test_a_way_without_a_preset_says_which_file(self):
+        cmd = once(self)
+        self.mark.touch()
+        out = self.way("--with", "codex,claude", "--check", cmd, "change x to 2", code=1)
+        self.assertIn("settings.toml", out["error"])
 
 
 class TestPipelineResume(StopResume):

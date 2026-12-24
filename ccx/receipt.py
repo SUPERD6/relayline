@@ -264,9 +264,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         if record["kind"] == "check_broken":
             why = record["check"].get("broken") or "the check tested nothing"
             out["needs_lead"] = "check_broken: " + why.split(";")[0]
-            out["hint"] = (
-                f"{why}: `{record['check']['cmd']}` in the run's folder, and when it passes "
-                f"`ccx verify {record['run_id']} --ok 1`") if record["check"].get("own_files_changed") else (
+            out["hint"] = own_files.then(record) if record["check"].get("own_files_changed") else (
                            f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
                            "--brief-file FILE --check \"...\"` (FILE: what to test)")
         if record["kind"] == "no_changes":
@@ -455,10 +453,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
-    c = record.get("check") or {}
-    own_files.note(out, {"own_files_longer": record.get("own_files_longer") or c.get("own_files_longer"),
-                         # any other check that changed them is check_broken, which says it above
-                         "own_files_changed": c.get("own_files_changed") if c.get("stopped") else None})
+    seen = own_files.of_run(record)
+    if record.get("kind") == "check_broken":             # said above
+        seen.pop("own_files_changed", None)
+    own_files.note(out, seen)
     if record.get("git_config_not_compared"):
         out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
                                           "repository's git config is not known")

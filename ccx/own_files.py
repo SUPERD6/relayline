@@ -127,6 +127,18 @@ def kept(check: dict) -> dict:
     return {k: check[k] for k in FIELDS if check.get(k)}
 
 
+def of_run(rec: dict) -> dict:
+    """What the checks of a run saw. `own_files_longer` is of all of them (check_baseline.Checks)."""
+    c = rec.get("check") or {}
+    return kept({**c, "own_files_longer": rec.get("own_files_longer") or c.get("own_files_longer")})
+
+
+def then(rec: dict) -> str:
+    """How to go on: the work of the run `rec` need not be done again."""
+    return (f"{rec['check'].get('broken') or said(rec['check']['own_files_changed'])}: `{rec['check'].get('cmd')}` in the "
+            f"run's folder, and when it passes `ccx verify {rec['run_id']} --ok 1`")
+
+
 def note(out: dict, seen: dict) -> None:
     """Put what a check (or a run's record) saw on a receipt or a row that has no check of its own to show it in."""
     out.update(kept(seen))

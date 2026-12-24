@@ -1064,9 +1064,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if res.get("files_changed") and s.mode == "write":
             row.update({k: res[k] for k in ("files_changed", "files_changed_more") if k in res})
         gitconfig.note(row, rec.get("git_config_changed"), rec.get("git_held"))
+        own_files.note(row, own_files.of_run(rec))
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
-        out["stages"].append(row)
+        out["stages"] = [x for x in out["stages"] if x.get("run_id") != rid] + [row]
         if words := waits_for_the_person(rec):
             out["for_the_person"] = words
         # #1656: git is held, so nothing can be looked at now. The run's own result (not ok) stops it here, and what it
@@ -1106,6 +1107,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if not stop:
             passed(name)
             return rec
+        if (rec.get("check") or {}).get("own_files_changed"):
+            rs.setdefault("judge", {})[name] = prior      # `ccx resume` reads the verdict on it, it is not run again
+            return end("failed", name, f"{own_files.then(rec)}, then go on")
         kind_ = rec.get("kind") if rec.get("kind") not in (None, "ok") else ""
         reset = (rec.get("quota_stop") or {}).get("resets_at") if isinstance(rec.get("quota_stop"), dict) else None
         if reset:

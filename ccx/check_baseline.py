@@ -165,7 +165,7 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
     """An independent local clone: no source worktree registration, index, branch or checkout is changed."""
     began = time.monotonic()
     out = {"status": "Unknown", "reason": start.get("reason", "baseline unavailable")}
-    temporary = None
+    temporary, check = None, {}
     try:
         if start.get("status") != "ready":
             return out
@@ -220,7 +220,8 @@ def run_baseline(start: dict, cmd: str, run_dir: Path, timeout: int, runner, nam
                 Path(p).resolve().is_relative_to(Path(start["repo"]).resolve()) for p in origins)):
             out.update(status="Unknown", reason="baseline import origins unavailable or reference source tree")
     except (OSError, ValueError, subprocess.TimeoutExpired, zipfile.BadZipFile):
-        out = {"status": "Unknown", "reason": "baseline checkout or command could not run"}
+        out = {"status": "Unknown", "reason": "baseline checkout or command could not run",
+               **({"check": check} if own_files.kept(check) else {})}
     finally:
         if temporary is not None and temporary.parent == run_dir.resolve():
             try:

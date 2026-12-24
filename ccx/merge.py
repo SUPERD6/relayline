@@ -286,7 +286,9 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     for r, t, pid in zip(reqs, tasks, ids):
         x = {"id": pid, "paths": sorted(_files(t)) or None, "check_cmd": r.check}
         if r.check and not rec.get("git_held"):
-            x["check"] = checks(r.check)
+            # the same command again would find the files as they are now, and pass
+            x["check"] = next((y["check"] for y in pieces if y["check_cmd"] == r.check and _own_files([y])), None
+                              ) or checks(r.check)
         _judge(x, said)
         pieces.append(x)
     # how the group ends when no piece can be judged done on its own: the run's own verdict holds for every piece
@@ -340,7 +342,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                     x["id"])) else {})
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
-        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held") or _own_files(pieces)
+        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held") or _own_files([*pieces, *spun.values()])
                 or x["state"] in ("unconfirmed", BASELINE_FAILED)):
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
