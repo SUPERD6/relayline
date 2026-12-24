@@ -655,7 +655,7 @@
     if (b.cmd.includes("{usd}")) {
       const tk = findTask(findProject(where(key).project), where(key).task) || {};
       const base0 = holder === tk ? Math.max(tk.budget || 0, tk.spent || 0) : 0;
-      ACT = {key, btn: id, b, label: b.label, stage: "usd", usd: (Math.ceil(base0) + 5).toFixed(2)}; paintAct(); return;
+      ACT = {key, btn: id, b, label: b.label, stage: "usd", usd: b.usd || (Math.ceil(base0) + 5).toFixed(2)}; paintAct(); return;
     }
     prepare(key, id, b, {});
   }

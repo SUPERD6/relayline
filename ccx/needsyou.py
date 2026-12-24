@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import leadview, ledger, own_files
+from . import jobcost, leadview, ledger, own_files
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -33,6 +33,22 @@ def _who_rung(rung: str | None) -> str:
 
 def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
+    act = _asks(rec, verdict, now, beat)
+    more = jobcost.raised(rec) if act and rec.get("state") != "running" else None
+    if more:                                         # the job has used up its cap: going on needs a higher one
+        for i, b in enumerate(act["buttons"]):
+            argv = b.get("argv") or []
+            if "{usd}" in argv and more[0] == "--max-usd":
+                if "--max-usd" in argv:
+                    b["usd"] = more[1]                   # what the form starts with
+                else:
+                    act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
+            elif argv[:3] == ["ccx", "resume", rec["run_id"]] and not {"--max-usd", "--max-tokens"} & {*argv}:
+                act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
+    return act
+
+
+def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     rid = rec["run_id"]
     res = rec.get("result") or {}
     kind = rec.get("kind")
@@ -108,9 +124,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
     if kind in ("over_budget", "max_usd"):
         cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
-        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again; no form for a number
+        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again on top; no form for a number
+            used = cap["spent"] if isinstance(cap.get("spent"), int) else cap["cap"]
             return {"kind": "decide", "what": "a_over_budget", "why": ["w_max_usd", {}], "buttons": [show, _btn(
-                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(cap["cap"])], "primary")]}
+                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(max(used, cap["cap"]) + cap["cap"])], "primary")]}
         return {"kind": "decide", "what": "a_over_budget", "why": ["w_" + kind, {}], "buttons": [show, _btn(
             "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
     if rec.get("auth_problem"):
