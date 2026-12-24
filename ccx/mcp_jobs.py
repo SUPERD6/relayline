@@ -1295,6 +1295,7 @@ class Jobs:
         elif part == "check":
             check = rec.get("check") or {}
             text = f"passed: {check.get('passed')}\n{check.get('tail') or ''}" if check else ""
+            text += f"\n{check['login_hint']}" if check.get("login_hint") else ""
         else:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
         text = redact(str(text)).strip()

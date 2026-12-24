@@ -39,7 +39,7 @@ def place(tmp_path, monkeypatch):
 def test_a_check_gets_no_login(place):
     out = place(SHOW)
     assert out["passed"] and place.seen() == KEPT
-    assert "env_withheld" not in out                              # nothing to explain about a check that passed
+    assert "DEEPSEEK_API_KEY" in out["env_withheld"] and "login_hint" not in out      # on record; nothing to explain
 
 
 def test_nor_when_it_is_given_an_environment(place):
@@ -65,23 +65,35 @@ def test_settings_that_cannot_be_read_let_no_login_through(place):
 def test_a_check_that_misses_its_key_says_so_and_how_to_pass_it(place):
     out = place("import os\nos.environ['DEEPSEEK_API_KEY']\n", '[security]\nenv_pass = ["GEMINI_API_KEY"]\n')
     assert out["passed"] is False
-    assert "failed without DEEPSEEK_API_KEY:" in out["tail"] and "the code need not be at fault" in out["tail"]
+    assert "failed without DEEPSEEK_API_KEY:" in out["login_hint"] and "need not be at fault" in out["login_hint"]
+    assert "ran without DEEPSEEK_API_KEY" in out["tail"] and out["tail"].endswith("KeyError: 'DEEPSEEK_API_KEY'\n")
     # how to pass it is for the person: the tail may go to the next sub-agent
     assert 'ccx config set security.env_pass "GEMINI_API_KEY;DEEPSEEK_API_KEY"' in out["login_hint"]
-    assert "ccx config set" not in out["tail"]
+    assert "ccx config set" not in out["tail"] and "env_pass" not in out["tail"]
     assert "DEEPSEEK_API_KEY" in out["env_withheld"] and not set(INBOX) & set(out["env_withheld"])
     assert "fake-" not in json.dumps(out)
 
 
 def test_no_ready_command_that_hands_a_claude_or_openai_login_round(place):
     out = place("import os\nos.environ['OPENAI_API_KEY']\n")
-    assert "failed without OPENAI_API_KEY:" in out["tail"] and "security.env_pass" in out["login_hint"]
+    assert "failed without OPENAI_API_KEY:" in out["login_hint"] and "security.env_pass" in out["login_hint"]
     assert 'env_pass "' not in out["login_hint"]
 
 
 def test_an_answer_about_a_login_without_its_name_is_only_a_maybe(place):
-    tail = place("raise SystemExit('Error 401: Unauthorized')", tail_chars=4000)["tail"]
-    assert "may have failed for want of" in tail and "DEEPSEEK_API_KEY" in tail
+    out = place("raise SystemExit('Error 401: Unauthorized')")
+    assert "may have failed for want of" in out["login_hint"] and "DEEPSEEK_API_KEY" in out["login_hint"]
+    assert "ccx:" not in out["tail"]                  # a login feature that is really broken says the same words
+
+
+def test_the_error_itself_is_kept_when_the_output_is_long(place):
+    out = place("import os\nprint('x' * 5000)\nos.environ['DEEPSEEK_API_KEY']\n")
+    assert out["tail"][-400:].count("KeyError") == 1 and "ccx:" not in out["tail"][-400:]
+
+
+def test_a_check_that_passed_but_names_a_login_says_a_test_may_have_been_skipped(place):
+    out = place("print('SKIPPED [1] no DEEPSEEK_API_KEY')")
+    assert out["passed"] and "may have been skipped" in out["login_hint"] and "ccx:" not in out["tail"]
 
 
 def test_an_ordinary_failure_says_nothing_about_logins(place):
@@ -105,9 +117,34 @@ def test_a_run_says_it_in_its_receipt(box):  # noqa: F811
 
 def test_the_hint_names_only_what_was_taken_out():
     assert childenv.check_hint([], "KeyError: 'OPENAI_API_KEY'", {}) == ("", "")
-    assert childenv.check_hint(["ZAI_API_KEY"], "MY_ZAI_API_KEY_2 is odd", {})[0].startswith("ccx: this check may have")
+    assert childenv.check_hint(["ZAI_API_KEY"], "api key", {}, passed=True) == ("", "")
+    assert childenv.check_hint(["ZAI_API_KEY"], "MY_ZAI_API_KEY_2 is odd", {})[1].startswith("this check may have")
+
+
+def test_a_key_your_own_provider_reads_goes_too_whatever_its_case():
+    cfg = {"providers": {"mine": {"env": {"ANTHROPIC_AUTH_TOKEN": "$My_Corp_Key"}}}}
+    env, gone = childenv.for_check({"my_corp_key": "fake-1", "Path": "p", "GH_TOKEN": "fake-2"}, cfg)
+    assert env == {"Path": "p", "GH_TOKEN": "fake-2"} and gone == ["my_corp_key"]
+
+
+def test_the_records_that_keep_only_some_fields_keep_the_hint():
+    from ccx.check_baseline import log_fields
+    from ccx.viewdata import check_view
+    assert log_fields({"login_hint": "h"}) == {"login_hint": "h"}
+    assert check_view({"login_hint": "h"})["login_hint"] == "h"
 
 
 def test_a_check_that_ran_out_of_time_names_what_it_did_not_get(place):
     out = place("import time\ntime.sleep(30)\n", timeout=1)
     assert out["passed"] is False and out["env_withheld"] and "login_hint" not in out
+
+
+def test_a_relay_check_says_it_too(tmp_path, monkeypatch):
+    from ccx import relay
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-deepseek")
+    (tmp_path / "check.py").write_text("import os\nos.environ['DEEPSEEK_API_KEY']\n", encoding="utf-8")
+    out = {"check": {"cmd": f'"{sys.executable}" check.py', "source": "flag"}, "check_timeout_seconds": 60}
+    relay._run_check(tmp_path, out)
+    assert out["verification"] == "fail" and "security.env_pass" in out["check_result"]["login_hint"]
+    assert out["check_result"]["env_withheld"] == ["DEEPSEEK_API_KEY"]

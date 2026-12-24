@@ -838,7 +838,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     check_env = env_for(log_dir, check_env, cmd)   # a plan's file checks: git's path, where changes count from
     try:
         cfg = load_config()
-    except (OSError, ValueError):                  # settings that cannot be read: what ships, and no login gets through
+    except (OSError, ValueError):                  # settings that cannot be read: the names that ship with ccx
         if os.name == "nt":
             raise
         cfg = {}
@@ -866,7 +866,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
     stopped = None
-    hint = pass_it = ""
+    login_hint = ""
     tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
                                     # the Linux /proc look (#959) could not be used; on Linux also what is still
                                     # running after a timeout or stop
@@ -891,11 +891,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                             f".\\{planted.skip[0]} in --check")
                 if hint:
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
-            if code != 0:
-                hint, pass_it = childenv.check_hint(withheld, stdout + stderr, cfg)
-                if hint:
-                    stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
+            hint, login_hint = childenv.check_hint(withheld, stdout + stderr, cfg, code == 0)
             tail = (stdout + stderr)[-tail_chars:]
+            if hint:                    # above what it printed: whoever keeps only the end keeps the error itself
+                tail = f"{hint}\n{tail}"
+                stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
     except subprocess.TimeoutExpired as e:
         tree_job = getattr(e, "tree_job", None)
         stdout = e.stdout or b""
@@ -940,10 +940,10 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     if check_env.get("CCX_CHECK_ARTIFACTS") and not stopped:
         from .check_artifacts import save
         out["artifacts"] = save(check_env, cmd, ran, cwd, code, stdout, stderr)
-    if withheld and out["passed"] is False:
+    if withheld:
         out["env_withheld"] = withheld      # names only
-        if pass_it:
-            out["login_hint"] = f"{hint}; {pass_it}"
+    if login_hint:
+        out["login_hint"] = login_hint
     if ran != cmd:
         out["ran"] = ran
     if not broken and not (stopped and not stopped.started):

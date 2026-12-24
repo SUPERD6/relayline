@@ -1214,6 +1214,7 @@
       if (c.broken) h += `<p class="warn">${esc(c.broken)}</p>`;
       if (c.unchanged_tree) h += `<p class="warn">${t("j_unchanged")}</p>`;
       if (c.weak) h += `<p class="warn">${esc(c.weak)}</p>`;
+      if (c.login_hint) h += `<p class="warn">${esc(c.login_hint)}</p>`;
       h += c.tail ? `<div class="k">${t("j_tail")}</div><pre class="tail mono">${esc(c.tail)}</pre>` : `<p class="cost">${t("j_no_tail")}</p>`;
     } else h += `<p class="cost">${t("j_no_check")}</p>`;
     h += `</div></div>`;

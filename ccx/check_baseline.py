@@ -353,4 +353,4 @@ def log_fields(check: dict) -> dict:
     return {k: check[k] for k in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                                 "baseline_comparison", "new_failures", "sensitivity", "fixed_cases",
                                 "sensitivity_seconds", "sensitivity_hint",
-                                "program_from_task_dir", "programs_passed_over") if k in check}
+                                "program_from_task_dir", "programs_passed_over", "login_hint") if k in check}

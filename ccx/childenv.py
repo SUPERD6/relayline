@@ -281,19 +281,25 @@ def for_check(env: dict, cfg: dict) -> tuple[dict, list[str]]:
 _NO_LOGIN = re.compile(r"api[ _-]?key|unauthori[sz]ed|authenticat|credential|\b401\b", re.I)
 
 
-def check_hint(names: list[str], output: str, cfg: dict | None) -> tuple[str, str]:
-    """What a failed check says about the logins it did not get: (for its output, which a sub-agent may read again; how
-    to pass one, for the person), both "" unless the output is about one."""
+def check_hint(names: list[str], output: str, cfg: dict | None, passed: bool = False) -> tuple[str, str]:
+    """What a check says about the logins it did not get: (for its output, which a sub-agent may read again: only when a
+    failed one names a variable; for the receipt, with how to pass one). Both "" unless the output is about one."""
     said = [n for n in names if re.search(rf"\b{re.escape(n)}\b", output, re.I)]
-    if not names or not said and not _NO_LOGIN.search(output):
+    if not names or not said and (passed or not _NO_LOGIN.search(output)):
         return "", ""
-    names = said or names
-    fact = (f"ccx: this check {'failed without' if said else 'may have failed for want of'} {', '.join(names)}: ccx takes "
-            "AI logins out of an acceptance command's environment (security.env_pass), so the code need not be at fault")
-    if NEVER_SUGGESTED.intersection(n.upper() for n in names):
-        return fact, ("if the check needs one, add its name to security.env_pass (`ccx config set` replaces the whole list: "
-                      "keep what is already there; sub-agents get what is on it too)")
-    return fact, _pass_advice(set(names), cfg)
+    took = f"{', '.join(said or names)}: ccx takes AI logins out of an acceptance command's environment"
+    if NEVER_SUGGESTED.intersection(n.upper() for n in said or names):
+        how = ("add its name to security.env_pass (`ccx config set` replaces the whole list: keep what is already there; "
+               "sub-agents get what is on it too)")
+    else:
+        how = _pass_advice(set(said or names), cfg)
+    how = f"If you know this check needs one: {how.removeprefix('if the task needs one: ')}"
+    if passed:
+        return "", f"this check passed without {took}, and its output names it: a test may have been skipped. {how}"
+    if not said:
+        return "", f"this check may have failed for want of {took}, so the code need not be at fault. {how}"
+    return f"ccx: this check ran without {took}", (
+        f"this check failed without {took}, so the code need not be at fault. {how}")
 
 
 def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:
