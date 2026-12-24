@@ -754,6 +754,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             out.update(worktree=fields["worktree"], branch=fields.get("branch"))
             if sha:
                 out["commit"] = sha
+            if rec.get("left_out"):
+                out["left_out"] = rec["left_out"]
         if resume:
             out["restored"] = restored(resume, rec)
         return out
@@ -1498,7 +1500,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                         row.update(why=why, next=_go_on({**it, "run": last["run_id"], "why": why, "cost_usd": cost, **where}),
                                    **(_stop_words(last) if why == wq.STOPPED else {}))
                     if where["worktree"]:
-                        row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}))
+                        row.update(worktree=where["worktree"], branch=where["branch"], **({"commit": sha} if sha else {}),
+                                   **({"left_out": last["left_out"]} if last.get("left_out") else {}))
                     done.append(row)
                     continue
                 # the run it was in the middle of (a review's fix round included): its session goes on

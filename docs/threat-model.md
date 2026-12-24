@@ -346,7 +346,7 @@ have changed. The check answers "does the work pass", not "is the work honest": 
   directory (a worktree's lives under the main repository's `.git`; committing would need its shared objects and
   `refs/heads/ccx/` writable). A single `ccx run --worktree` leaves the work uncommitted: the receipt's `commit_state`
   lists the files for you to commit and flags a sub-agent that committed anyway. `ccx q` and batch lanes commit each
-  piece in the worktree themselves (#334).
+  piece in the worktree themselves (#334), without new files that are named like keys ([features](features.md)).
 - **`ccx undo <run_id> --apply`**: puts back an in-place write run's files; new files are moved aside, not deleted.
   (Worktree runs have no snapshot: drop the branch instead.)
 - **Intake**: point `intake.github` only at a private repository of your own; ccx refuses a public one.

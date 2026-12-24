@@ -22,7 +22,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from . import ledger, projects
+from . import ledger, projects, staging
 from .assessment import assess
 from .config import Paths, load_config, paths
 from .printed import _is_run_id, plain_name, shown
@@ -209,10 +209,12 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
     larger count is taken."""
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
-        for step in (("read-tree", "HEAD"), ("add", "-A")):    # #1096: a failed step leaves a too-small count
-            rc, out = _git(wt, *step, env=env)
-            if rc != 0:
-                raise RuntimeError(f"git {step[0]} failed: {' '.join(out.split())[-150:]}")   # git's fatal: comes last
+        rc, out = _git(wt, "read-tree", "HEAD", env=env)       # #1096: a failed step leaves a too-small count
+        step = "read-tree"
+        if rc == 0:
+            step, (rc, out, _) = "add", staging.add_all(_git, wt, env)
+        if rc != 0:
+            raise RuntimeError(f"git {step} failed: {' '.join(out.split())[-150:]}")   # git's fatal: comes last
         counts = [_git(wt, "diff", "--cached", "--numstat", base, env=real_objects(env, at)) for at in (None, base)]
     if any(rc != 0 for rc, _ in counts):
         return 0, []
@@ -414,7 +416,7 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
         return []
     rc, tip = _git(repo, "rev-parse", f"{ref}^{{commit}}")
     rc2, dirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
-    if rc == 0 and rc2 == 0 and tip == meet and not dirty:
+    if rc == 0 and rc2 == 0 and tip == meet and (not dirty or staging.dirty(wt) is False):
         return []                       # the project has all of it: there is nothing a merge would bring in
     if again:
         return [f"ccx already merged {branch} once, up to {meet[:12]}, and the start recorded for this run is not that "
@@ -437,8 +439,8 @@ def _not_straight(p: Paths, rec: dict, run_id: str, start: dict | None, repo: Pa
 
 
 def _by_hand(repo: Path, branch: str, wt: Path) -> str:
-    return (f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists, run `git -C \"{repo}\" merge "
-            f"--no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
+    return (f"To merge it yourself: commit what `git -C \"{wt}\" status` still lists (no file with keys in it), run "
+            f"`git -C \"{repo}\" merge --no-ff --no-commit {branch}`, look at what it changes with `git -C \"{repo}\" diff --cached`, then "
             f"`git -C \"{repo}\" commit`, or `git -C \"{repo}\" merge --abort` to leave it")
 
 
@@ -744,7 +746,8 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
     new file from the commit; a failed `git add -A` stops here instead of committing what it left staged. HEAD is
     read before anything is committed: with nothing to commit that is the answer, otherwise the new commit's parent
-    must be it (a commit that came and went on the branch meanwhile would leave its history in the merge)."""
+    must be it (a commit that came and went on the branch meanwhile would leave its history in the merge). New files
+    that look like keys stay out (ccx/staging.py): the caller asks staging.left_out which, and names them."""
     rc, pre = _git(wt, "rev-parse", "HEAD")
     if rc != 0 or not pre:
         return None, f"cannot read the worktree's HEAD: {pre[-300:] or 'no output'}"
@@ -755,11 +758,15 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
         return None, "the approved worktree changed before staging"
     if not wdirty:
         return pre, None
-    rc, msg = _git(wt, "add", "-A")
+    rc, msg, out = staging.add_all(_git, wt)
     if rc != 0:
         return None, f"git add -A failed: {msg[-300:] or f'exit {rc}, no output'}"
-    if approved is not None and _git(wt, "write-tree") != (0, approved["tree"]):
-        return None, "the worktree changed during staging. Changes are staged, nothing committed"
+    if approved is not None:
+        rc, tree = _git(wt, "write-tree")
+        if rc != 0 or not staging.same_but(wt, approved["tree"], tree, out):
+            return None, "the worktree changed during staging. Changes are staged, nothing committed"
+    if out and _git(wt, "diff", "--cached", "--quiet", "HEAD")[0] == 0:
+        return pre, None                      # they were all there was
     rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"
@@ -780,16 +787,17 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
     return sha, None
 
 
-def committed_matches(wt: Path, sha: str, checked: str) -> bool | None:
+def committed_matches(wt: Path, sha: str, checked: str, out: list[str] | None = None) -> bool | None:
     """#1077: is what commit `sha` holds the content the run's check and review saw (`checked` = checked_tree)?
     True / False, or None when git cannot say. Only the whole tree's id counts: `_unverified` has already refused
     anything under `.ccx/` that differs (before the commit), and checked_tree keeps a tracked `.ccx/` file as
     indexed, so a tree that passed it is the same id as the commit unless something was written since; a write under
-    `.ccx/` in that window is committed by `git add -A` and must not be excused."""
+    `.ccx/` in that window is committed by `git add -A` and must not be excused. `out`: the files ccx left out of the
+    commit (staging.left_out), the only ones it may lack."""
     rc, tree = _git(wt, "rev-parse", f"{sha}^{{tree}}")
     if rc != 0 or not tree:
         return None
-    return tree == checked
+    return staging.same_but(wt, checked, tree, out or [])
 
 
 def merge_branch(repo: Path, branch: str, message: str, ident: bool = False, ref: str | None = None) -> dict:

@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
-from . import holds
+from . import holds, staging
 from .workspace import _git, worktree_repo
 
 # what ends a lane's session: the next piece then starts a new one
@@ -64,7 +64,8 @@ def used(rec: dict) -> int:
 
 
 def commit_block(rec: dict) -> str | None:
-    """Inside a ccx worktree, one commit per piece, so a piece is undone with `git revert <sha>` there."""
+    """Inside a ccx worktree, one commit per piece, so a piece is undone with `git revert <sha>` there. New files that look
+    like keys stay out of it: rec["left_out"] then says which (staging.said)."""
     cwd = rec.get("cwd") or ""
     if rec.get("mode") != "write" or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
         return None
@@ -72,7 +73,11 @@ def commit_block(rec: dict) -> str | None:
     _, dirty = _git(wt, "status", "--porcelain")
     if not dirty:
         return None
-    _git(wt, "add", "-A")
+    rc, _, out = staging.add_all(_git, wt)
+    if out:
+        rec["left_out"] = staging.said(out)
+    if rc != 0:
+        return None
     state = "ok" if rec.get("ok") and (rec.get("kind") or "ok") == "ok" else (rec.get("kind") or "failed")
     rc, _ = _git(wt, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit", "-qm",
                  f"ccx run {rec['run_id']}: {rec.get('label') or 'piece'} ({state})")
@@ -99,6 +104,8 @@ def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
             if sha:
                 res["commit"] = sha
                 res.pop("commit_state", None)       # the receipt's "left uncommitted" no longer holds
+            if rec.get("left_out"):
+                res["left_out"] = rec["left_out"]
         ok = bool(rec and rec.get("ok") and (rec.get("result") or {}).get("status") == "done"
                   and (rec.get("kind") or "ok") not in BAD_KINDS and rec.get("session_id"))
         if not ok:

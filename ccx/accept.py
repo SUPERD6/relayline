@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, check_programs, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
+from . import autonomy, check_programs, gitconfig, landing, ledger, plan_check, queue as wq, staging, unfinished
 from .assessment import assess
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
@@ -364,7 +364,8 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
 
 def worktree_clean(it: dict) -> bool:
-    return autonomy._git(Path(it["worktree"]), "status", "--porcelain", "--untracked-files=normal") == (0, "")
+    """Nothing uncommitted in it, besides the files ccx leaves out of its commits."""
+    return staging.dirty(Path(it["worktree"])) is False
 
 
 def landed_head(root: Path, it: dict) -> str | None:
@@ -697,6 +698,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if branch and not held:
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
                     **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
+            if keys := staging.said(staging.left_out(Path(items[i]["worktree"]))):
+                step["left_out"] = keys
             if pinned is not None and not check and step.get("check") != pinned["pieces"][i].get("check"):
                 from .grants import Refused
                 raise Refused("changed", detail=f"the inherited check for {i} changed")
@@ -781,7 +784,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         if row.get("merged"):
             tip = row["head"]
             out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
-                                                        "learn_skipped")
+                                                        "learn_skipped", "left_out")
                                     if row.get(k) is not None})
         else:
             not_landed.add(i)
@@ -789,7 +792,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out.setdefault(key, []).append({k: v for k, v in row.items()
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
                                                      "into", "project_moved", "warning", "check_from",
-                                                     "check_not_run")})
+                                                     "check_not_run", "left_out")})
             if key == "rollback_failed" and not halt:
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
         dirty = [] if halt else [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines()
@@ -1211,6 +1214,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         ledger.append_event(p, {**event, "result": "commit_failed", "error": err, "ts": time.time()})
         return {**row, "key": "failed", "why": f"could not commit its worktree, nothing merged: {err}"}
     event.update({"from": tip, "ts": time.time()})
+    out = staging.left_out(wt)
+    if out:
+        row["left_out"] = staging.said(out)
 
     def changed(why: str) -> str:
         see = (f"look at `git status` in the project (on {_on(root)} now) before going on "
@@ -1227,7 +1233,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         same = sha == pin["head"]
         if not same and pin["dirty"]:
             same = autonomy._git(wt, "rev-list", "--parents", "-n1", sha) == (0, f"{sha} {pin['head']}")
-        if not same or not autonomy.committed_matches(wt, sha, pin["tree"]):
+        if not same or not autonomy.committed_matches(wt, sha, pin["tree"], out):
             kept = f"; commit {sha[:12]} remains on the piece's branch {branch}" if sha != pin["head"] else ""
             return refused(f"the commit or its contents changed after approval{kept}")
     new = autonomy._git(root, "merge-base", "--is-ancestor", sha, tip)[0] != 0    # False: target had it before
