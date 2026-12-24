@@ -47,7 +47,7 @@ if works and not {"--version", "login"} & set(argv):
             todo.unlink()
             break
         for name, text in (step.get("files") or {}).items():
-            Path(name).write_text(text, encoding="utf-8")
+            Path(name).write_text(text, encoding="utf-8") if text is not None else Path(name).unlink()
         if step.get("hang"):
             time.sleep(60)
         os.environ[f"FAKE_STATUS_{agent.upper()}"] = "quota" if step.get("quota") else step.get("status", "done")

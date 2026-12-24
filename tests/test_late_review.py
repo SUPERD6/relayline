@@ -170,6 +170,19 @@ class TestOneCompanyWroteIt(Late):
         self.assertFalse(owed.is_owed(rec))
         self.assertEqual(owed.ids(self.p), [])
 
+    def test_a_share_of_the_day_that_was_too_small_is_not_halved_again_today(self):
+        _, rec = self.one_vendor()
+        self.quota("codex", 0.1)
+
+        def ran_out(asked, hub):
+            return {"run_id": "r", "ok": False, "kind": "max_usd", "error": "enough", "max_usd": {"day": {"daily_usd": 1}},
+                    "attempts": [{"agent": "codex", "ae_usd": 0.5}]}
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", ran_out):
+            self.assertEqual(latereview.pay_all(self.p, load_config(self.p))[0]["review"], "not reviewed yet")
+        note = owed.read(self.p, rec["run_id"])
+        self.assertGreater(note["next_try"], ledger.midnight() + 86400)
+        self.assertEqual(note["tries"], 1)
+
     def test_a_project_cannot_switch_it_on(self):
         """It spends the person's quota: only the person's own settings count, not what is in a repository."""
         (self.hub / "ccx" / "tiers.toml").write_text("", encoding="utf-8")
@@ -189,7 +202,7 @@ class TestOneCompanyWroteIt(Late):
             jobcost.usual(req, {"run": {"max_usd": 3}})
             self.assertEqual(req.max_usd, cap)
 
-    def test_a_paid_reviewer_gets_what_is_left_of_the_day_and_is_waited_for_when_it_is_used_up(self):
+    def test_a_paid_reviewer_whose_day_is_used_up_is_waited_for(self):
         rung = "deepseek:deepseek-flash:high"
         self.env["DEEPSEEK_API_KEY"] = "sk-test"
         del self.env["CCX_CODEX_BIN"]
@@ -212,7 +225,6 @@ class TestOneCompanyWroteIt(Late):
         led.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual(self.rec(rec["run_id"])["review"]["by"], rung)
-        self.assertEqual(self.rec(self.rec(rec["run_id"])["review"]["run_id"])["day_part"]["usd"], 1.0)     # not half
 
     def test_what_a_paid_agent_wrote_yesterday_is_not_taken_off_today(self):
         cfg = {**load_config(self.p), "agents": {}}
@@ -1047,7 +1059,24 @@ class TestTwoCompaniesWroteIt(Late):
         _, rec = self.write("--no-worktree", to="claude")
         self.bring_back("codex")
         self.assertEqual(self.pay()[0]["review"], "pass")
-        self.assertIn("Not in the diff above: `big.csv`.", self.reviews()[0]["prompt"])
+        self.assertIn("Not in the diff above: `big.csv` (", self.reviews()[0]["prompt"])
+
+    def test_what_happened_above_the_folder_and_a_large_file_that_is_gone_are_named(self):
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        (self.repo / "note.txt").write_text("mine", encoding="utf-8")
+        (self.repo / "same.txt").write_text("mine", encoding="utf-8")
+        (sub / "big.csv").write_bytes(b"1,2\n" * 300_000)
+        self.quota("codex", 1.0)
+        self.steps("claude", {"files": {"in.py": "a = 2\n", "../old.py": "old = 2\n", "../note.txt": "changed", "../new.py": ONE, "big.csv": None}})
+        _, rec = self.write("--no-worktree", "--cwd", str(sub), to="claude")
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
+        said = self.reviews()[0]["prompt"].split("Not in the diff above: ")[1].split(" (paths")[0]
+        self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`old.py`", "`sub/big.csv`"])
 
     def forced(self, tree, name, *without):
         """`tree` as if the agent had added this ignored file with `git add -f`."""
@@ -1080,7 +1109,7 @@ class TestTwoCompaniesWroteIt(Late):
                 before = len(self.reviews())
                 self.bring_back("codex")
                 self.assertEqual(self.pay(rec["run_id"])[0]["review"], "pass" if whole else "reviewed by each other")
-                told = ["Not in the diff above: `gen.py`." in x["prompt"] for x in self.reviews()[before:]]
+                told = ["Not in the diff above: `gen.py` (" in x["prompt"] for x in self.reviews()[before:]]
                 self.assertEqual(told, [True] if whole else [True, False])       # the second part is shown in full
                 self.assertIn("gen.py", self.reviews()[-1]["files"])
 

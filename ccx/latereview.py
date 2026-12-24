@@ -40,9 +40,10 @@ AGAIN_S = 600                   # after a refusal; the quota on record says when
 MAX_TRIES = 5                   # failures that are no quota: then only `ccx owed --run` tries again
 OFF = "CCX_NO_LATE_REVIEW"      # set for what the background process starts, and by whoever wants none
 
-HIDDEN_NOTE = ("\nNot in the diff above: {names}. Git ignores them or they lie outside the folder the agent worked in, and they are not "
-               "as they were before this work, or that cannot be told. Open those that belong to the task, and review them "
-               "with it.")
+HIDDEN_NOTE = ("\nNot in the diff above: {names} (paths from the top of the repository). They are not as they were before this "
+               "work, or that cannot be told. The diff leaves them out because git ignores them, because they lie above the "
+               "folder the agent worked in, because they are large and git did not track them, or because they are a "
+               "repository of their own. Open those that belong to the task, and review them with it.")
 PART_NOTE = ("\nTwo companies' agents wrote this change one after the other. The diff above is only the part {writer} "
              "wrote ({where}); another reviewer has the rest. The files you can open are as the whole change left them: "
              "a problem of this part that the other part has already put right is none.")
@@ -184,7 +185,7 @@ def _pay(p: Paths, cfg: dict, rec: dict, note: dict) -> dict:
         _still_owed(p, rid, why, [], _together(cost))
         return {"run_id": rid, "review": review_word(rec["review"]), "why": why}
     if review.get("owed"):
-        _failed(p, rid, note, quota=bool(review.get("quota")))
+        _failed(p, rid, note, quota=bool(review.get("quota")), tomorrow=any(x.get("day_over") for x in cost))
         why = str(review.get("error") or "").removeprefix("not reviewed yet: ")
         _still_owed(p, rid, why, [{"who": a} for a in review.get("waiting_for") or []], review)
         return {"run_id": rid, "review": review_word(rec["review"]), "why": why}
@@ -268,8 +269,8 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
         for part in parts:
             part["change"] = at.change(part["from"], part["to"])
             part["hidden"] = at.unseen(part["to"], part["change"][0]) if part["from"] is None else []
-            if part["hidden"] and not part["change"][0]:
-                raise NotNow(f"{part['hidden'][0]} may have changed in the part {part['agent']} wrote and cannot be shown to a "
+            if part["hidden"] and not part["change"][1].strip():
+                raise NotNow(f"{file_name(part['hidden'][0])} may have changed in the part {part['agent']} wrote and cannot be shown to a "
                              "reviewer: it waits for a third company or for you", waiting, nobody)
             if part.get("ignored"):
                 out_of_sight.update(at.git("cat-file", "blob", part["ignored"]).casefold().split("\0"))
@@ -344,11 +345,9 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     def reviewer(asked: Request, hub: Paths) -> dict:
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
-        if asked.max_usd is not None:                     # what is left of the day, not half of it: nobody waits for this one,
-            asked = replace(asked, caps_given=("max_usd",))         # and tomorrow's half would be too little again
         out = run(asked, hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
-                     "used": _tokens(out) if capped else {}})
+                     "used": _tokens(out) if capped else {}, "day_over": bool((out.get("max_usd") or {}).get("day"))})
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked
         return out
@@ -441,10 +440,12 @@ class _Copy:
             self.git("update-ref", "HEAD", snap["head"])
         inside = os.path.relpath(cwd, repo)
         self.cwd = self.top if inside.startswith("..") or os.path.isabs(inside) else self.top / inside
+        self.inside = "" if self.cwd == self.top else inside.replace(os.sep, "/") + "/"
         marks, ended = snap.get("untracked_marks") or {}, snap.get("end_marks") or {}
         # files of the start that git did not track: as they were, or told apart by `changes`, or by nobody (no mark)
-        self.old = {n.rstrip("/") for n in snap.get("untracked") or []
-                    if not isinstance(marks.get(n), list) or ended.get(n) == marks[n]}
+        self.old = {n.rstrip("/") for n in snap.get("untracked") or [] if (was := marks.get(n)) is None or ended.get(n) == was
+                    or isinstance(was, str) and n.startswith(self.inside)}
+        self.moved = [n for n in snap.get("untracked") or [] if n.rstrip("/") not in self.old]
         # a mark by write time says nothing about a copy
         self.snap = {**snap, "repo": str(self.top), "untracked_marks": {
             n: marks.get(n) if isinstance(marks.get(n), str) else None for n in snap.get("untracked") or []}}
@@ -487,11 +488,13 @@ class _Copy:
         return names, self.git("-c", "core.quotepath=off", "diff", start, end)
 
     def unseen(self, end: str, shown: list[str]) -> list[str]:
-        """What may not be as it was at the start in `end` although `change` does not name it (`shown`): it leaves out
-        ignored files that were added by force, new ones above the run's folder, and large untracked files that changed."""
+        """What may not be as it was at the start in `end` although the diff of `change` (which names `shown`) does not have it:
+        that leaves out ignored files added by force, what is above the run's folder, and large untracked files that changed."""
         from .changed import diff_base
-        there = self.old.union(shown)
-        return [n for n in self.git("diff", "--name-only", "-z", "--no-renames", diff_base(self.top, self.snap), end).split("\0")
+        there = self.old.union(n for n in shown if n.startswith(self.inside))
+        left = set(self.git("ls-tree", "-r", "-z", "--name-only", "--full-tree", end).split("\0")) if self.moved else set()
+        gone = [n for n in self.moved if n not in left]           # git's diff knows nothing of these
+        return gone + [n for n in self.git("diff", "--name-only", "-z", "--no-renames", diff_base(self.top, self.snap), end).split("\0")
                 if n and n not in there and not n.startswith(".ccx/")]
 
 
@@ -512,10 +515,14 @@ def _again(p: Paths, rec: dict) -> dict | None:
     return again if isinstance(again, dict) else None
 
 
-def _failed(p: Paths, rid: str, note: dict, *, quota: bool) -> None:
+def _failed(p: Paths, rid: str, note: dict, *, quota: bool, tomorrow: bool = False) -> None:
+    """`tomorrow`: a reviewer billed per token ran into its share of the day's money. The next share today would be smaller."""
     now = owed.read(p, rid) or note
     tries = now.get("tries", 0) + (not quota)
-    owed.write(p, rid, {**now, "tries": tries, "next_try": time.time() + AGAIN_S * (1 if quota else 2 ** min(tries, 5))})
+    again = time.time() + AGAIN_S * (1 if quota else 2 ** min(tries, 5))
+    if tomorrow:                                          # 25 hours: also on the day the clocks change
+        again = max(again, ledger.midnight() + 25 * 3600)
+    owed.write(p, rid, {**now, "tries": tries, "next_try": again})
 
 
 def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict | None = None, *,
