@@ -1,6 +1,7 @@
 """A job goes from one vendor's agent to the next until one of them does it: each has one turn, whatever stopped the one
 before (its quota, its program, its model at capacity), it stays one job with one cap, and the first line says who had it.
 Whole runs with fake CLIs."""
+import json
 import os
 import unittest
 from unittest import mock
@@ -146,12 +147,40 @@ class Three(moves.Moves):
         self.assertEqual(self.went(rec), [("claude", "auth")])
         self.assertIn("--no-fallback", rec["takeover"]["not_switched"])
 
+    def test_a_word_about_logins_is_not_a_refused_login(self):
+        """`kind` is "auth" as soon as stderr has such a word. Codex may not be left after a sudden stop (crash_fallback)."""
+        cfg = {"defaults": {"crash_fallback": ["claude", "antigravity"]}}
+        log = "2026-12-24T10:00:00Z ERROR codex_core::tools::router: src/login.py: 401 Unauthorized"
+        for error, code, raw, way in (
+                (log, 1, "", None), (log, 137, "", None), ("401 Unauthorized", 137, "", None), ("401 Unauthorized", -9, "", None),
+                ("401 Unauthorized", 3221225786, "", None), ("Not logged in", 0, "done, but no JSON", None),
+                ("unexpected status 401 Unauthorized: Missing bearer", 1, "I will look at the files", "quota"),
+                ("API Error: 401 {}", 1, "API Error: 401 {}", "quota"), ("Not logged in · Please run /login", 0, "Not logged in · Please run /login", "quota"),
+                ("warning: old config\nError: authentication required. Run `agy` once to sign in.", 1, "", "quota"),
+                ("OAuth token has expired", None, "", "quota"), ("the login page has 401 lines", 1, "", None)):
+            oc = Outcome(ok=False, kind="auth", auth_problem=True, error=error, exit_code=code, raw_text=raw)
+            self.assertEqual(takeover_run.way_on(cfg, "codex", oc), way, (error, code))
+
+    def test_a_question_goes_on_too_as_after_a_quota_stop(self):
+        for stop in ("auth", "quota"):
+            self.fresh()
+            r = self.ccx("ask", "--from", "user", "--to", "claude", "is this regex right?", env={"FAKE_STATUS_CLAUDE": stop})
+            file = next((self.hub / "ccx" / "runs").glob("*/run.json"))
+            self.assertEqual(self.went(self.rec(file.parent.name)), [("claude", stop), ("codex", "ok")], r.stdout + r.stderr)
+
+    def test_what_the_person_is_told_to_do(self):
+        with mock.patch.object(takeover_run, "hands", return_value=[{"agent": "deepseek", "end": "auth"}, {"agent": "codex", "end": "auth"},
+                                                                     {"agent": "deepseek", "end": "auth"}]):
+            self.assertEqual(takeover_run.logins({}), [
+                "deepseek looks logged out: its key was refused, check the one that [providers.deepseek] names",
+                "codex looks logged out: log in once with `codex login`"])
+
     def test_one_that_ran_out_of_time_is_not_left(self):
         """It may still be writing: the job stops there, as before."""
         for kind, way in (("timeout", None), ("env", None), ("error", "crash"), ("auth", "quota")):
-            oc = Outcome(ok=False, kind=kind, exit_code=1)
+            oc = Outcome(ok=False, kind=kind, exit_code=1, error="401 Unauthorized")
             self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": True}}, "codex", oc), way, kind)
-        self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": False}}, "codex", Outcome(ok=False, kind="auth")), "")
+        self.assertEqual(takeover_run.way_on({"defaults": {"crash_fallback": False}}, "codex", Outcome(ok=False, kind="auth", error="Not logged in")), "")
 
     def test_no_fallback_still_stays(self):
         out, rec = self.opus("--no-fallback")

@@ -426,7 +426,13 @@ class TestRun(AdapterEnv):
                 rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
                 self.assertEqual((rec.get("takeover") or {}).get("to"), to, rec["attempts"])
 
-    def quota_in_the_fix_round(self, third=True):
+    def test_a_writer_logged_out_in_the_fix_round_is_passed_over_too(self):
+        rec = self.quota_in_the_fix_round(stop="auth")
+        self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("codex", "auth"), ("antigravity", "ok")])
+        self.assertTrue(rec["review_round"])
+        self.assertEqual(rec["takeover"]["to"], "antigravity")
+
+    def quota_in_the_fix_round(self, third=True, stop="quota_real"):
         if third:
             self.crashing("antigravity", "fake_antigravity.py", ())
             self.antigravity_model()
@@ -435,7 +441,7 @@ class TestRun(AdapterEnv):
         wrapper = self.tmp2 / "codex_crash.py"
         wrapper.write_text(wrapper.read_text(encoding="utf-8").replace(
             "if work:\n", "if work:\n    if (Path(os.environ['CRASH_LOG']) / name).exists():\n"
-                          "        os.environ['FAKE_STATUS_CODEX'] = 'quota_real'\n", 1), encoding="utf-8")
+                          f"        os.environ['FAKE_STATUS_CODEX'] = '{stop}'\n", 1), encoding="utf-8")
         return self.rec(json.loads(self.write("--review", "on", env={**self.env, "FAKE_REVIEW": "issues,pass"}).stdout)["run_id"])
 
     def test_a_quota_stop_in_the_fix_round_switches_only_with_the_setting_on(self):

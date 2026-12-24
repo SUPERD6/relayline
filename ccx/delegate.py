@@ -2648,7 +2648,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        wide = None if req.ephemeral or stop_file.exists() else takeover.way_on(cfg, to, oc)
+        wide = None if stop_file.exists() else takeover.way_on(cfg, to, oc, req.ephemeral)
         if wide is not None:        # no result and no rung of its own left: another vendor's agent goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200], **({"logged_out": True} if oc.kind == "auth" else {})}
             stay, left = stays, None if stays else takeover.still_running(*ended)

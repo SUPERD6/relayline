@@ -615,7 +615,7 @@ def _next(record: dict) -> str:
     """The recap's next command: the login after an auth failure (the hint says so; `ccx show` did not help), the fix
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
-        return f"run `{record.get('to')} login` (see hint)"
+        return "log in (see hint)"
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":

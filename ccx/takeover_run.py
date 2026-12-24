@@ -3,6 +3,7 @@ and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something 
 another tool's own stopped conversation."""
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -41,14 +42,29 @@ def stopped_midway(oc) -> bool:
             and oc.exit_code not in (None, 0))
 
 
-def way_on(cfg: dict, agent: str, oc) -> str | None:
+# How the message of a CLI whose login its service refused begins (Claude Code, Codex, agy; their texts as ccx's fakes and
+# tests have them). A log line that only mentions a login does not begin so.
+_LOGIN_REFUSED = re.compile(
+    r"^\s*(?:error:\s*)?(?:failed to authenticate\b|not logged in\b|authentication required\b|invalid api key\b|"
+    r"(?:your )?(?:oauth |access )?token (?:has |is )?expired\b|(?:api error:\s*|unexpected status\s*|"
+    r"exceeded retry limit, last status:\s*)?401\b)", re.I | re.M)
+
+
+def login_refused(oc) -> bool:
+    """Did this agent stop because it is logged out, for sure? `kind` "auth" alone is a word like `login` anywhere in what it
+    printed. Not one that was killed, nor one that ended normally with an answer ccx could not read."""
+    code, err = oc.exit_code, (oc.error or "").strip()
+    return (not oc.ok and oc.kind == "auth" and not oc.result and (code is None or 0 <= code < 128)
+            and not (code == 0 and (oc.raw_text or "").strip() and not err.startswith(oc.raw_text.strip()[:200]))
+            and bool(_LOGIN_REFUSED.search(err)))
+
+
+def way_on(cfg: dict, agent: str, oc, ephemeral: bool = False) -> str | None:
     """Who is asked to go on after `agent` ended without a result: "crash" = whom defaults.crash_fallback names (it stopped
     midway), "quota" or "" = as after a quota stop (its service refused the login: it did no more either). None: nobody."""
     if stopped_midway(oc):
-        return "crash" if enabled(cfg, agent) else None
-    if bool(oc) and not oc.ok and oc.kind == "auth" and not oc.result:
-        return "quota" if enabled(cfg) else ""
-    return None
+        return "crash" if enabled(cfg, agent) and not ephemeral else None
+    return ("quota" if enabled(cfg) else "") if oc and login_refused(oc) else None
 
 
 def logins(record: dict) -> list[str]:
