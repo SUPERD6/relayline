@@ -92,7 +92,8 @@ def _work(entries, reader=None):
         if key in folded:
             continue
         row, item, rec = entry.row, entry.item or {}, entry.record or {}
-        group = _group(row, item)
+        land = entry.to_land() if row["source"] != "message" and row["facts"]["decision"] == "accepted" else None
+        group = "delivered" if land else _group(row, item)
         if not group:
             continue
         out = {k: row[k] for k in ("source", "status", "title", "worker", "run_id", "queue_id", "facts",
@@ -107,7 +108,7 @@ def _work(entries, reader=None):
         blocked = item.get("blocked_by")
         if isinstance(blocked, list) and blocked:
             out["blocked_by"] = blocked
-        if hint := next_step or item.get("why") or rec.get("error"):
+        if hint := land or next_step or item.get("why") or rec.get("error"):
             out["next"] = viewdata._short(str(hint))
         if group == "running" and reader and row.get("run_id"):
             out["doing"] = viewdata.doing(reader, reader.p.runs / row["run_id"], rec, 60)

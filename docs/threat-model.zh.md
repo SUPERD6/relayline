@@ -88,7 +88,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   `ccx now`、两个网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
   ccx 分不清命令是不是从活里面来的时候，只拦下面会告诉你的那几种，除非你本人坐在终端前。
 - **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
-  `--proposal`、`--rules-ok`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
+  `--proposal`、`--rules-ok`，`ccx run`、`ccx resume` 的 `--no-copy`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
   `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
 - **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限也算）、AI 能做
   什么或能自己开什么、安全设置、什么会发到 GitHub，或把活放进受保护的分支，下次开工会说一次。
@@ -355,7 +355,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   代价：read 运行用不了 PowerShell，除非关掉这个开关，而关掉会连 Write/Edit 一起放开。
   没验证：真实 Claude Code 带 PowerShell 放行的运行（一次都没跑）、`--tools` 不列 `PowerShell` 时它确实不加载、在 Linux/macOS/WSL 上 deny 它无害、文档说的“带范围的 `Bash(...)` deny 会关掉该工具”、该工具完整的 hook 输入。
 - **`--worktree`**：改动落在仓库旁边的分支 `ccx/<run>`，不碰你的工作区。即使 brief 要求提交，也会告诉子智能体不要提交；ccx 不把 Codex 的沙箱扩到 git 目录（worktree 的 git 目录在主仓库 `.git` 下，提交需要那里共享的 objects 和 `refs/heads/ccx/` 可写）。单独 `ccx run --worktree` 的改动留着不提交：回执里的 `commit_state` 列出这些文件由你提交，子智能体若仍然提交了也会标出来。`ccx q` 和 batch lanes 会自己在 worktree 里按块提交（#334），文件名像密钥的新文件不提交（[功能说明](features.zh.md)）。
-- **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）
+- **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）撤回用的副本一直留在项目的
+  git 文件夹里，包括没提交过的文件的旧内容（[副本](features.zh.md#写入运行前后的副本)）。
 - **intake**：`intake.github` 只指向你自己的私有仓库；ccx 拒绝公开仓库。
 - **Codex 当主导**：`danger-full-access` 让主导每条命令都有你的全部权限；只用于你在自己键盘前也信得过的主导（[功能说明](features.zh.md)）。
 

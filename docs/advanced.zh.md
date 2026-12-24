@@ -242,6 +242,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `run.paid_daily_usd`（0） | 真花的钱：所有按 token 付费的合起来每天最多花多少，各账号自己的 `daily_usd` 照样管；0 = 不设总数 | 实验性（只用假 CLI 测过） |
 | `run.max_tokens`（0） | 默认的 `--max-tokens`；0 = 不限 | 实验性（只用假 CLI 测过） |
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
+| `snapshots.end`（`false`） | 写入运行结束时的文件也存一份副本（[副本](features.zh.md#写入运行前后的副本)）；开工前那份一直都存 | 实验性（只用假 CLI 测过） |
+| `snapshots.no_git`（`false`） | 没用 git 的文件夹，写入运行前先存一份副本，`ccx undo` 在那里也能用；存不成就不开工，除非加 `--no-copy`（[说明](features.zh.md#没用-git-的文件夹也能撤回)） | 实验性（只用假 CLI 测过） |
 | `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |

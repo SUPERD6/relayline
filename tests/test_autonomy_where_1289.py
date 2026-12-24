@@ -79,7 +79,7 @@ def test_an_accept_there_keeps_it_out(layout):
 def test_undo_and_accept_take_the_same_lock_there(layout, monkeypatch):
     project, _, _ = layout
     wt = _run(project)
-    names = {landing._landing_name(accept._top(project)), landing._landing_name(autonomy._repo_of(wt)),
+    names = {landing._landing_name(accept._top(project)), landing._landing_name(autonomy.repo_of(wt)),
              landing._landing_name(workspace.Path(undo_snapshot(project)["repo"]))}
     assert len(names) == 1
 
@@ -90,12 +90,12 @@ def test_an_ordinary_checkout_is_found_as_before(tmp_path, monkeypatch, location
     monkeypatch.setattr(workspace, "worktree_location", lambda cfg: location)
     wt = _run(project)
     assert (".ccx" in wt.relative_to(tmp_path).parts) == (location == "inside")
-    assert autonomy._repo_of(wt) == workspace.canonical(project)
+    assert autonomy.repo_of(wt) == workspace.canonical(project)
 
 
 def test_a_run_given_inside_another_run_s_worktree_goes_there(tmp_path):
     outer = make_worktree(_init(tmp_path / "proj", "work"), "20261024-000000-aaaa")
-    assert autonomy._repo_of(_run(outer)) == workspace.canonical(outer)
+    assert autonomy.repo_of(_run(outer)) == workspace.canonical(outer)
 
 
 @pytest.mark.parametrize("now", ["gone", "another repository", "no repository"])

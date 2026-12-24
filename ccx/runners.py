@@ -11,6 +11,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from . import keptgit
 from .agents import all_adapters
 from .awake import STEP, Awake
 from .cliparts import Invocation, Outcome, decode_output, quota_hint
@@ -41,8 +42,9 @@ def real_objects(env: Mapping[str, str] | None = None, attrs: str | None = None)
     """`env` (default: this process's) for a git that reads the objects themselves, not what `git replace` shows in
     their place: a run's start, what its review is given and what is merged are then the same content. `attrs`: the
     commit whose .gitattributes a diff goes by, not the working tree's (git 2.41+; an older git ignores it). Every git
-    call that makes a run's worktree, records or compares its content, or merges it goes through here."""
-    return {**(os.environ if env is None else env), "GIT_NO_REPLACE_OBJECTS": "1",
+    call that makes a run's worktree, records or compares its content, or merges it goes through here, and so do those that
+    read ccx's copy of a folder without git (ccx/keptgit.py)."""
+    return {**keptgit.env_of(os.environ if env is None else env), "GIT_NO_REPLACE_OBJECTS": "1",
             **({"GIT_ATTR_SOURCE": attrs} if attrs else {})}
 
 
