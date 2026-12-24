@@ -340,6 +340,8 @@ def test_both_languages_have_every_word_the_page_asks_for():
     assert len(asked) > 40 and asked <= WORDS["en"].keys(), asked - WORDS["en"].keys()
     for made in ("e_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "state_", "taken_", "c_", "g_", "n_"):
         assert any(k.startswith(made) for k in WORDS["en"]), made
+    shown_otherwise = {"no_undo", "cost_unknown"}                        # beside the plan's button and its price
+    assert {"n_" + n for n in SPEC["words"]["note"]["words"].keys() - shown_otherwise} <= WORDS["en"].keys()
     for k in WORDS["en"]:
         assert set(re.findall(r"\{\w+\}", WORDS["en"][k])) == set(re.findall(r"\{\w+\}", WORDS["zh"][k])), k
 
