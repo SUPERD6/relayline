@@ -87,7 +87,13 @@ def row_quota(row: dict) -> float:
     """Stored units win (including zero). Legacy rows use unweighted tokens, independent of today's weights."""
     if row.get("quota_units") is not None and not _bad_num(row["quota_units"]):    # inf / NaN stored: as if absent (#1158)
         return row["quota_units"]
-    return _token_total(row.get("usage4") or row.get("usage") or {})
+    use = row.get("usage4") or row.get("usage") or {}
+    return _token_total(use) if _are_tokens(use, unknown=True) else 0
+
+
+def _are_tokens(use, unknown: bool = False) -> bool:
+    """`use` is a set of token counts; `unknown`: a count may be null."""
+    return isinstance(use, dict) and all(isinstance(v, (int, float)) or unknown and v is None for v in use.values())
 
 
 def new_run_id(p: Paths) -> str:
@@ -984,9 +990,8 @@ def countable(row: dict, use) -> bool:
     def number(v) -> bool:
         return v is None or isinstance(v, (int, float))
     shares = [v for k in ("ae_by_agent", "quota_by_agent") if isinstance(row.get(k), dict) for v in row[k].values()]
-    return (isinstance(row.get("to"), str) and isinstance(use, dict)
-            and all(isinstance(v, (int, float)) for k, v in use.items()
-                    if k in ("input", "cached", "output", "cache_write") or k.endswith("_tokens"))
+    return (isinstance(row.get("to"), str) and _are_tokens(use)
+            and all(_are_tokens(row.get(k) or {}) for k in ("usage", "usage4"))
             and all(number(row.get(k)) for k in ("ae_usd", "cost_usd", "quota_units", "seconds", "attempts"))
             and all(number(v) and v is not None for v in shares))
 
@@ -1017,7 +1022,7 @@ def stats(p: Paths) -> list[dict]:
     for r in rows(p):
         if r.get("type") or not countable(r, r.get("usage")):
             continue
-        a = agg[(r["to"], r.get("start_tier"))]
+        a = agg[(r["to"], r["start_tier"] if isinstance(r.get("start_tier"), str) else None)]
         a["runs"] += 1
         a["done"] += r.get("status") == "done"
         a["escalated"] += (r.get("attempts") or 0) > 1

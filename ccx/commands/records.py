@@ -297,7 +297,7 @@ def cmd_stats(a) -> int:
         counts = {k: s[k] for k in ("codex_compressed_unread", "codex_format_unread") if k in s}
         if counts:
             result |= {**counts, "codex_unread_note": unread_note(sum(counts.values()))}
-        if n := s.get("ledger_rows_left_out", 0) + ledger.unreadable_lines(p):
+        if n := s.get("ledger_rows_left_out", 0) + s.get("ledger_lines_damaged", 0):
             result |= {"ledger_lines_left_out": n, "ledger_note": ledger.left_out_note(p, n)}
         _out(result)
         return 0

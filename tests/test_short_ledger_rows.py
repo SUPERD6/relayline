@@ -50,6 +50,8 @@ def test_a_row_that_lacks_a_field_takes_no_other_row_with_it(capsys, key):
 
 
 @pytest.mark.parametrize("bad", [{"usage": {"input": None}, "usage4": {"input_tokens": None}}, {"usage": 3, "usage4": 3},
+                                 {"usage": 3, "usage4": 3, "quota_units": None}, {"usage4": 3, "ae_usd": None},
+                                 {"usage": {"input": "x"}, "usage4": None, "quota_units": None},
                                  {"ae_usd": "0.1"}, {"seconds": "3"}, {"ae_by_agent": {"codex": 0.1, "claude": None}},
                                  {"to": ["codex"]}])
 def test_a_field_of_the_wrong_kind_is_left_out_and_said(capsys, bad):
@@ -84,6 +86,8 @@ def test_damaged_lines_and_rows_without_a_date_are_counted_as_left_out(capsys):
     assert "1 ledger line(s) not counted here" in _said(capsys, "stats")           # this table asks for no date
     assert json.loads(_said(capsys, "stats", "--summary"))["ledger_lines_left_out"] == 2
     before = p.ledger.read_bytes()
+    s = report.summarize(p, report.collect(p, include_lead=False))
+    assert "1 damaged line(s) of the ledger" in report.render_html(s) and s["ledger_lines_damaged"] == 1
     assert ledger.left_out(p) == 1 and p.ledger.read_bytes() == before
 
 

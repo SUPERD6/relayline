@@ -192,6 +192,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
             "lead_seen": include_lead, "billing": {"mode": billing["mode"]},
             **usage.unread_fields(unread), **({"ledger_rows_left_out": left_out} if left_out else {}),
+            **({"ledger_lines_damaged": bad} if (bad := ledger.unreadable_lines(p)) else {}),
             "lead_not_read": [{"agent": a, "why": w} for a, w in failed]}
 
 
@@ -457,7 +458,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
-        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread", "ledger_rows_left_out") if data.get(k)},
+        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread", "ledger_rows_left_out",
+                              "ledger_lines_damaged") if data.get(k)},
         **({"lead_not_read": data["lead_not_read"]} if data.get("lead_not_read") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
         "accuracy": accuracy.summary(p, include_evals=bool(data.get("include_evals"))),
@@ -822,6 +824,8 @@ def render_html(s: dict) -> str:
     if n := s.get("ledger_rows_left_out"):
         lead_note += (f'<p class="note">{n:,} run(s) in the ledger lack something every run has (its agent, tokens, id or date): '
                       "they are not counted here, so runs and spend may be higher.</p>")
+    if n := s.get("ledger_lines_damaged"):
+        lead_note += f'<p class="note">{n:,} damaged line(s) of the ledger cannot be read and are not counted here.</p>'
     for x in s.get("lead_not_read") or []:      # a tool whose reader failed: its lead usage is left out (#1199)
         lead_note += (f'<p class="note">{_esc(x["agent"])} lead usage could not be read ({_esc(x["why"])}): '
                       "it is left out here.</p>")
@@ -870,11 +874,10 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
                 "codex_compressed_unread",           # #904: only when there are such files
                 "codex_format_unread",               # #1564: the same
                 "ledger_rows_left_out",              # #1895: only when a run's row lacks something
+                "ledger_lines_damaged",              # the same: only when a line of the ledger cannot be read
                 "lead_not_read"):                    # #1199: only when a tool's reader failed
         if key in s:
             result[key] = s[key]
-    if bad := ledger.unreadable_lines(p):
-        result["ledger_lines_damaged"] = bad
     return result
 
 
