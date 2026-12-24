@@ -296,13 +296,6 @@ def begin(p: Paths, cfg: dict, req, run_dir: Path, cwd: Path, prev: str | None) 
     return rec
 
 
-def not_begun(run_dir: Path) -> None:
-    """After a run: one that was turned down once its copy was made (no money left today, say) is no part of what an undo
-    looks at. Without an end it would make the undo of the run before it take the person's later edits for its work."""
-    if not (run_dir / "run.json").exists():
-        (run_dir / "undo.json").unlink(missing_ok=True)
-
-
 def finish(p: Paths, run_dir: Path, cwd: Path, both: bool, first: dict | None) -> dict:
     """At the end of a write run -> what its receipt says about the copies. Never raises. `first`: what `begin` or
     snapshots.start returned."""

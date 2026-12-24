@@ -1891,6 +1891,20 @@ def _names(names: list[str]) -> str:
     return shown + (f" (+{len(names) - UNDO_NAMES_MAX} more, {len(names)} in all)" if len(names) > UNDO_NAMES_MAX else "")
 
 
+def _never_ran(run_dir: Path, snap: dict) -> bool:
+    """A run that got as far as its copy (ccx/folders.py: `store`, made before run.json is) and no further, turned down
+    or cut off: its record comes before its AI, so nothing in the folder is its work."""
+    if _has_end(snap) or not snap.get("store"):
+        return False
+    try:
+        (run_dir / "run.json").stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
               joined: dict | None = None, of: list[str] | None = None, group: set[str] | None = None) -> list[dict] | None:
     """The trees runs left (undo.json's `after`) that count as "when the run ended" for this undo: its own, and
@@ -1914,7 +1928,7 @@ def _run_ends(p: Paths, run_id: str, snap: dict, broken: dict | None = None,
             other = json.loads(text) if wanted else None
         except (OSError, ValueError):
             continue
-        if not isinstance(other, dict) or other.get("repo") != snap.get("repo"):
+        if not isinstance(other, dict) or other.get("repo") != snap.get("repo") or _never_ran(d, other):
             continue
         if broken is not None and other.get("chain_broken"):
             broken[d.name] = other
