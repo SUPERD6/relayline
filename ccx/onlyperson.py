@@ -84,7 +84,13 @@ def through(a, argv: list[str], run) -> int:
     from .config import paths
     from .lead import a_person, lead_identity
     what, tell = said
-    p, row = paths(), _request(a, argv, what)
+    try:
+        p = paths()
+    except (OSError, ValueError):                           # `ccx init --force` puts right a config that cannot be read
+        if os.environ.get("CCX_DEPTH"):
+            raise
+        return run(a)
+    row = _request(a, argv, what)
     why = nested.inside_job(p)
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
     if why and not (unclear and (not tell or a_person())):
@@ -96,12 +102,17 @@ def through(a, argv: list[str], run) -> int:
                 "say in your result that this waits for the person; `ccx now` shows it to them" if kept else
                 "say in your result what you asked for and why: ccx could not write it down")}, ensure_ascii=False, indent=2))
         return 2
-    code = run(a)
-    if not code:
-        with contextlib.suppress(OSError):                  # what waited for the person's own hand is done now
-            _file(p, row["id"]).unlink(missing_ok=True)
-    if tell and (who := lead_identity()) != "user":
-        _note(p, row, who, not code)
+    code = None
+    try:
+        code = run(a)
+    finally:                                                # also when it stopped halfway: a part may be done
+        if code == 0:
+            with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
+                _file(p, row["id"]).unlink(missing_ok=True)
+        if tell and (who := lead_identity()) != "user":
+            with contextlib.suppress(OSError, ValueError):
+                p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
+            _note(p, row, who, code == 0)
     return code
 
 
@@ -124,19 +135,22 @@ def _request(a, argv: list[str], what: str) -> dict:
         at = str(folder)
         at += "\\" * (len(at) - len(at.rstrip("\\")))         # one before the closing quote would take it along
         parts += ["--cwd", f'"{at}"' if printed.inside_quotes(at) == at else None]
-    elif any(_from_here(x.rpartition("=")[2]) for x in words):
+    elif any(_from_here(x.rpartition("=")[2]) for x in words) or _from_here(getattr(a, "hub", None) or "/", True):
         parts = [None]                                      # it means another place in the person's terminal
     line = None if None in parts else " ".join(["ccx", *parts])
-    short = " ".join(["ccx", *(x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words)])
+    short = [x if re.fullmatch(r"[A-Za-z0-9._:/=-]{1,60}", x) else "…" for x in words]
     said = " ".join(["ccx", *words])
     return {"id": sha256(f"{said}\n{folder if hasattr(a, 'cwd') else ''}".encode("utf-8", "replace")).hexdigest()[:12], "what": what,
-            "line": line, "said": printed.one_line(said, 300), "short": printed.one_line(short, 200),
+            "line": line, "said": printed.one_line(said, 300), "short": " ".join(["ccx", *short[:8], *(
+                ["…", *[x for x in short[8:] if x.startswith("--")][:8]] if len(short) > 8 else [])]),
             "folder": str(folder), "at": time.time()}
 
 
-def _from_here(x: str) -> bool:
-    """Is this a path that depends on the folder it is typed in?"""
-    return x in (".", "..") or bool(re.search(r"[/\\]", x)) and not re.match(r"[/\\~]|[A-Za-z]:", x)
+def _from_here(x: str, path: bool = False) -> bool:
+    """Does `x` name a place by the folder it is typed in? `path`: it is one; else only what cannot be anything but that."""
+    if path:
+        return not re.match(r"[/\\~]|[A-Za-z]:[/\\]", x)
+    return bool(re.match(r"\.\.?([/\\]|$)", x))
 
 
 def _whole(line: str) -> bool:
@@ -203,7 +217,7 @@ def _note(p, row: dict, who: str, ok: bool) -> None:
         f = p.state / FOLDER / "done.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)
         with f.open("a", encoding="utf-8", newline="") as out:
-            out.write(json.dumps({"at": row["at"], "what": row["what"], "who": who, "ok": ok, "line": row["short"]}) + "\n")
+            out.write(json.dumps({"at": time.time(), "what": row["what"], "who": who, "ok": ok, "line": row["short"]}) + "\n")
 
 
 def to_tell(p) -> list[dict]:
@@ -211,7 +225,7 @@ def to_tell(p) -> list[dict]:
     a prompt: nothing but plain words of a command line and a tool's name. `ok` False: it ended with an error, and may have
     done a part (`ccx q accept` of two pieces, one of them refused)."""
     try:
-        lines = (p.state / FOLDER / "done.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = (p.state / FOLDER / "done.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
     except (OSError, ValueError):
         return []
     try:
@@ -220,7 +234,7 @@ def to_tell(p) -> list[dict]:
         since = 0.0
     out = []
     for x in lines[-MOST:]:
-        with contextlib.suppress(ValueError, KeyError, TypeError):
+        with contextlib.suppress(ValueError, KeyError, TypeError, RecursionError):
             row = json.loads(x)
             if _then(row["at"]) > since and re.fullmatch(r"ccx( ([A-Za-z0-9._:/=-]{1,60}|…))+", row["line"]):
                 who = row["who"] if re.fullmatch(r"[A-Za-z0-9_-]{1,30}", row["who"]) else "an AI"
