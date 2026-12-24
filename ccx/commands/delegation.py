@@ -519,11 +519,43 @@ def set_around(p, place: Path, home: Path | None) -> list[dict]:
         for f in folders:
             e = cat and projects.find(cat, str(f)) or {"name": None, "path": str(f)}
             own = autonomy.hub_level(p, e, e["name"])
-            if own.get("level"):
+            if own.get("level") or folders is not near:     # the repository's own .ccx/autonomy.toml counts as well
                 out.append(autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}))
                 if not own.get("lowers"):                   # else it may be about another folder: look further out too
                     break
     return out
+
+
+def merge_terms(p, cfg, at: Path, named: dict | None = None, flag: str | None = None) -> tuple[dict, list, bool]:
+    """What a merge of a run given in the folder `at` goes by -> (autonomy info, rules on approval, may the catalog say so).
+    The strictest of `named` (a catalog entry; none: the project of `at` itself) and of every folder from `at` up to the
+    top of its working tree, in the main checkout too when that is a linked worktree: level, leave to merge, rules. When
+    the catalog has none of these folders, the nearest project around them counts as well, and has to be there."""
+    from .. import autonomy, projects
+    at, cat = Path(at).resolve(), projects.load(p)
+    tops = [x.resolve() for x in _git_tops(at)] or [at]
+    rel = at.relative_to(tops[0]) if tops[0] in (at, *at.parents) else Path()
+    chains = [[f for f in (top / rel, *(top / rel).parents) if f == top or top in f.parents] for top in tops]
+    inside = list(dict.fromkeys(f for chain in chains for f in chain))
+    known = {f: e for f in inside if cat and (e := projects.find(cat, str(f)))}
+    named, folders = named or next(iter(known.values()), None), list(inside)
+    for chain in chains if not known else []:
+        for f in chain[-1].parents:
+            folders.append(f)
+            if cat and (e := projects.find(cat, str(f))):
+                known[f] = e
+                break
+    infos, rules = [autonomy.level_for(named, p, cfg, flag=flag)], projects.approval_rules(named or {})
+    for f in dict.fromkeys(folders):
+        if e := known.get(f):
+            infos.append(autonomy.level_for(autonomy.in_folder(e, f), p, cfg, flag=flag))
+        else:                                  # not listed: what was set for it, or it says itself, can only take away
+            e = {"name": None, "path": str(f), "rules": [str(f / x) for x in projects.RULE_FILES if f in inside]}
+            infos.append({**autonomy.level_for(e, p, {"autonomy": {"level": "L2"}}, flag=flag),
+                          "auto_merge": autonomy.hub_level(p, e, None).get("auto_merge", True)})
+        rules += projects.approval_rules(e)
+    info = min(infos, key=lambda x: (autonomy.LEVELS.index(x["level"]), x["auto_merge"]))
+    return {**info, "auto_merge": bool(known) and all(x["auto_merge"] for x in infos)}, rules, bool(known)
 
 
 def _l0_around(p, cfg, inside: list[Path], seen: set[str], mine: dict | None, own: bool,
@@ -1109,9 +1141,12 @@ def _run_task(a, admission, held) -> int:
         res["autonomy"] = {k: auto[k] for k in ("level", "source")}
         if auto["level"] == "L2" and rec["ok"] and res.get("worktree"):
             from .. import automerge
+            rules = []
+            if proj:                             # as `ccx autonomy merge` asks: the repository around it too
+                auto, rules, _ = merge_terms(p, cfg, Path(proj["path"]), proj, a.autonomy)
             res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg,
-                                                       rules=(proj or {}).get("approval_rules"),
-                                                      apply=auto["auto_merge"])
+                                                       rules=(proj or {}).get("approval_rules") or rules,
+                                                       apply=auto["auto_merge"])
     if route.get("b") is None:
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)
         res["route"]["learns"] = "no: give --minutes (or the rubric flags) so this run's verdict can teach routing"

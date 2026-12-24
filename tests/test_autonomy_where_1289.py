@@ -4,10 +4,12 @@ import json
 import shutil
 
 import pytest
-from test_autonomy import L2, git
+from test_autonomy import L2, git, worktree_run
+from test_projects import run_ccx, run_env
 
 from ccx import accept, automerge, autonomy, cli, landing, projects, workspace
-from ccx.config import paths
+from ccx.commands.delegation import merge_terms
+from ccx.config import load_config, paths
 from ccx.workspace import full_tree, make_worktree, undo_snapshot
 
 RUN = "20261025-000000-abcd"
@@ -182,3 +184,95 @@ def test_the_runs_own_project_is_asked_too_whatever_is_named(tmp_path, capsys, l
     out = json.loads(capsys.readouterr().out)
     assert code == 2 and not out["merged"], out
     assert any(("approval rules" if listed else "ccx projects scan") in x for x in out["why_not"]), out
+
+
+def _listed(*folders):
+    """The catalog holds these, each with its rule file, each at L2 with leave to merge."""
+    entries = [{"name": x.name, "path": str(x), "aliases": [], "kind": "git", "rules": [str(x / "AGENTS.md")]} for x in folders]
+    projects.save(paths(), {"projects": entries})
+    for x in folders:
+        autonomy.set_level(paths(), "L2", x.name, auto_merge=True)
+
+
+def _asked(capsys, *named):
+    code = cli.main(["autonomy", "merge", RUN, *named, "--apply"])
+    out = json.loads(capsys.readouterr().out)
+    assert (code == 0) == out["merged"], out
+    return out
+
+
+SAYS_NO = {"level": lambda at: autonomy.set_level(paths(), "L0", at.name),
+           "leave": lambda at: autonomy.set_level(paths(), None, at.name, auto_merge=False),
+           "rules": lambda at: (at / "AGENTS.md").write_text("Ask the owner for approval before merging.\n", encoding="utf-8"),
+           "file": lambda at: ((at / ".ccx").mkdir(exist_ok=True),
+                               (at / ".ccx" / "autonomy.toml").write_text('level = "L1"\n', encoding="utf-8"))}
+
+
+@pytest.mark.parametrize("no", [None, *SAYS_NO])
+def test_a_submodule_goes_by_the_project_around_it(tmp_path, capsys, no):
+    part, above, _ = _submodule(tmp_path)
+    _run(part)
+    _listed(tmp_path, above)
+    if no:
+        SAYS_NO[no](above)
+    out = _asked(capsys)                                        # it is in no list itself: a project has to be named
+    assert not out["merged"], out
+    out = _asked(capsys, "--project", tmp_path.name)
+    assert out["merged"] == (no is None), out
+
+
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("no", [None, *SAYS_NO])
+def test_a_worktree_listed_by_itself_goes_by_its_repository_too(tmp_path, capsys, no, listed):
+    linked, main, _ = _linked(tmp_path)
+    _run(linked)
+    _listed(linked, main)
+    if no:
+        SAYS_NO[no](main)
+    if not listed:
+        cat = projects.load(paths())
+        projects.save(paths(), {"projects": [x for x in cat["projects"] if x["name"] != main.name]})
+    out = _asked(capsys)
+    assert out["merged"] == (no is None), out
+
+
+@pytest.mark.parametrize("no", [None, *SAYS_NO])
+def test_a_repository_in_a_project_keeps_what_was_set_for_it(tmp_path, capsys, no):
+    around = tmp_path / "around"
+    inner = _init(around / "inner", "work")
+    _run(inner)
+    _listed(around, inner)
+    if no:
+        SAYS_NO[no](inner)
+    cat = projects.load(paths())
+    projects.save(paths(), {"projects": [x for x in cat["projects"] if x["name"] != "inner"]})
+    out = _asked(capsys, "--project", "around")
+    assert out["merged"] == (no is None), out
+
+
+@pytest.mark.parametrize("no", [None, *SAYS_NO])
+def test_a_package_in_a_repository(tmp_path, no):
+    """What the merge at the end of `ccx run --project` goes by: the package it was given for, and the repository."""
+    mono = _init(tmp_path / "mono", "work")
+    (mono / "pkg").mkdir()
+    _listed(mono / "pkg", mono)
+    if no:
+        SAYS_NO[no](mono)
+    projects.save(paths(), {"projects": [x for x in projects.load(paths())["projects"] if x["name"] == "pkg"]})
+    p = paths()
+    info, rules, listed = merge_terms(p, load_config(p), mono / "pkg", projects.find(projects.load(p), "pkg"))
+    assert listed and (info["level"] == "L2" and info["auto_merge"] and not rules) == (no is None), (info, rules)
+
+
+@pytest.mark.parametrize("no", [None, "leave", "rules"])
+def test_the_merge_at_the_end_of_a_run_asks_the_repository_too(tmp_path, no):
+    linked, main, _ = _linked(tmp_path)
+    _listed(linked, main)
+    if no:
+        SAYS_NO[no](main)
+    env = {**run_env(tmp_path), "FAKE_TOUCH": "1"}
+    task = worktree_run(linked)
+    at = task.index("--cwd")
+    code, out = run_ccx(env, *task[:at], "--project", "linked", *task[at + 2:])
+    assert code == 0 and out["autonomy"]["level"] == "L2", out
+    assert out["autonomy"]["merge"]["merged"] == (no is None), out

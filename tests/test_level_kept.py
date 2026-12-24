@@ -281,7 +281,13 @@ def test_a_worktree_listed_without_its_repository_has_that_ones_level_too(tmp_pa
     autonomy.set_level(p, "L2", out["autonomy"]["project"])                     # what the refusal says to do helps
     assert [x["level"] for x in set_around(p, wt, wt)] == ["L2"]
     code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", "wt", "x")
-    assert calls(tmp_path), out
+    ran = len(calls(tmp_path))
+    assert ran, out
+    (main / ".ccx").mkdir(exist_ok=True)                                        # the repository says it itself
+    (main / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    assert [x["level"] for x in set_around(p, wt, wt)] == ["L0"]
+    code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", "wt", "x")
+    assert out.get("delegated") is False and len(calls(tmp_path)) == ran, out
 
 
 def test_the_level_of_a_worktree_is_not_taken_over_for_its_repository(tmp_path):
