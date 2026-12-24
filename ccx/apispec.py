@@ -1,6 +1,10 @@
 """The one interface of ccx as data (ccx/data/api.json, docs/api.md): the command line, the MCP tools and the web page are
 to ask and answer in these calls, fields and words. This module reads it, says whether a value fits it, and what a newer
-version of it would break. It knows nothing of how a call is answered.
+one would break. It knows nothing of how a call is answered.
+
+A call is on `trial` until both the page and the MCP tools have used it for real; then it is `settled`. Only what a settled
+call takes or gives asks for a new `version` when it breaks, and ccx translates for the version before, no further back,
+until the ccx release named in `old`.
 
 A type is `text`, `id`, `number`, `usd`, `flag`, `time` (seconds since 1970), `out` (what the call gives), `word:NAME`,
 the name of an object, or `list:` before one of these."""
@@ -12,18 +16,10 @@ from pathlib import Path
 
 FILE = Path(__file__).resolve().parent / "data" / "api.json"
 PLAIN = {"text": str, "id": str, "number": (int, float), "usd": (int, float), "flag": bool, "time": (int, float)}
-SAID = ("en", "zh")          # wording: may change without a new version
 
 
 def load() -> dict:
     return json.loads(FILE.read_text(encoding="utf-8"))
-
-
-def shape(spec):
-    """The specification without its wording, the lists of words as sorted names."""
-    if not isinstance(spec, dict):
-        return spec
-    return {k: sorted(v) if k == "words" and "en" in spec else shape(v) for k, v in spec.items() if k not in SAID}
 
 
 def faults(spec: dict, kind: str, value, at: str = "", *, out: dict | None = None) -> list[str]:
@@ -70,11 +66,6 @@ def answer_faults(spec: dict, call: str, answer) -> list[str]:
     return bad
 
 
-def number(version: str) -> tuple[int, int]:
-    major, minor = version.split(".")
-    return int(major), int(minor)
-
-
 def _sent(old: dict, new: dict, at: str) -> list[str]:
     """Fields ccx sends: none may go, change its type, or be missing where it was always there."""
     out = []
@@ -101,53 +92,66 @@ def _taken(old: dict, new: dict, at: str) -> list[str]:
                   if not now.get("optional") and (name not in old or old[name].get("optional"))]
 
 
-def _named(spec: dict, side: str) -> set[str]:
-    """The objects that callers send (side `in`), with those inside them."""
-    found: set[str] = {"asked"} if side == "in" else {"envelope", "problem"}
-    todo = [f["type"] for c in spec["calls"].values() for f in c[side].values()]
+def _used(spec: dict, side: str) -> set[str]:
+    """The objects and lists of words in what the settled calls take (`in`) or give (`out`), with those inside them."""
+    calls = [c for c in spec["calls"].values() if c["stage"] == "settled"]
+    found: set[str] = set()
+    todo = [f["type"] for c in calls for f in c[side].values()] + (["asked"] if side == "in" else ["envelope"]) * bool(calls)
     while todo:
         name = todo.pop().removeprefix("list:")
-        if name in spec["objects"] and name not in found:
+        if name not in found:
             found.add(name)
-            todo += [f["type"] for f in spec["objects"][name]["fields"].values()]
+            todo += [f["type"] for f in spec["objects"].get(name, {"fields": {}})["fields"].values()]
     return found
 
 
 def breaks(old: dict, new: dict) -> list[str]:
-    """What somebody who was written for `old` would trip over in `new`. Additions are none."""
+    """What somebody who was written for the settled calls of `old` would trip over in `new`. Additions are none, and a call
+    on trial may change as it likes."""
     out = []
+    sent, taken = _used(old, "out"), _used(old, "in")
     for name, was in old["words"].items():
-        now = new["words"].get(name, {"words": {}})
-        out += [f"word {name}: {w!r} is gone" for w in was["words"] if w not in now["words"]]
-    callers = _named(old, "in")
+        if f"word:{name}" in sent | taken:
+            now = new["words"].get(name, {"words": {}})
+            out += [f"word {name}: {w!r} is gone" for w in was["words"] if w not in now["words"]]
     for name, was in old["objects"].items():
-        now = new["objects"].get(name)
-        if now is None:
-            out.append(f"object {name} is gone")
-            continue
-        out += _sent(was["fields"], now["fields"], name)
-        if name in callers:
-            out += [x for x in _taken(was["fields"], now["fields"], name) if x not in out]
+        now = new["objects"].get(name, {"fields": {}})
+        found = (_sent(was["fields"], now["fields"], name) if name in sent else []) + (
+            _taken(was["fields"], now["fields"], name) if name in taken else [])
+        out += dict.fromkeys(found)
     for name, was in old["calls"].items():
+        if was["stage"] != "settled":
+            continue
         now = new["calls"].get(name)
         if now is None:
             out.append(f"call {name} is gone")
             continue
         out += _taken(was["in"], now["in"], f"{name} (asked)") + _sent(was["out"], now["out"], f"{name} (answered)")
-        out += [f"{name}: {k} was {was[k]}, is {now[k]}" for k in ("kind", "who") if was[k] != now[k]]
+        out += [f"{name}: {k} was {was[k]}, is {now[k]}" for k in ("stage", "kind", "who") if was[k] != now[k]]
     return out
 
 
 def verdict(old: dict, new: dict) -> str | None:
     """Why `new` may not take the place of `old`; None when it may."""
-    was, now = number(old["version"]), number(new["version"])
-    if shape(old) == shape(new):
-        return None
+    was, now = old["version"], new["version"]
     if now < was:
-        return f"the version went back from {old['version']} to {new['version']}"
-    if now == was:
-        return (f"the interface changed and its version is still {old['version']}: raise it to {was[0]}.{was[1] + 1} when "
-                f"something was only added, to {was[0] + 1}.0 otherwise")
-    if now[0] == was[0] and (bad := breaks(old, new)):
-        return f"{old['version']} to {new['version']} may only add, but: " + "; ".join(bad)
+        return f"the version went back from {was} to {now}"
+    if now > was + 1:
+        return f"the version went from {was} to {now}: one at a time"
+    if now == was and (bad := breaks(old, new)):
+        return f"settled calls changed and the version is still {was}: " + "; ".join(bad)
+    if now > was and str(was) not in new["old"]:
+        return f"version {was} is still in use: say in `old` until which ccx release it is translated"
     return None
+
+
+def _release(text: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in text.split("."))
+
+
+def overdue(spec: dict, release: str) -> list[str]:
+    """What is wrong with the list of versions still translated (`old`: {version: {"until": ccx release}}) in ccx `release`."""
+    out = [f"version {v} is translated, only the one before {spec['version']} may be"
+           for v in spec["old"] if v != str(spec["version"] - 1)]
+    return out + [f"version {v} was to be translated until ccx {o['until']}: take its translation out"
+                  for v, o in spec["old"].items() if _release(o["until"]) <= _release(release)]

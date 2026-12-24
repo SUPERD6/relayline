@@ -4,48 +4,28 @@
   "text": "fix the typo on the first page"
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": true,
   "data": {
-   "plan": {
-    "id": "plan-9c1f",
-    "wish": {
-     "task": "fix the typo on the first page"
-    },
-    "title": "Fix the typo on the first page",
-    "mode": "write",
-    "why_review": "small",
-    "split": false,
-    "why_split": "one small job",
-    "pieces": [],
-    "cost": {},
-    "cost_from": "unknown",
-    "can_undo": false,
-    "notes": [],
-    "others": [],
-    "until": 1798092900,
-    "ask": {
-     "id": "n-42",
-     "kind": "start",
-     "since": 1798092000,
-     "ask": "Which project do you mean?",
-     "options": [
-      {
-       "key": "p-77c0de",
-       "say": "docs-site",
-       "means": "the job runs there",
-       "recommended": true
-      },
-      {
-       "key": "p-3f9a12",
-       "say": "shop-api",
-       "means": "the job runs there",
-       "recommended": false
-      }
-     ],
-     "meanwhile": "Nothing starts."
-    }
+   "wish": {
+    "task": "fix the typo on the first page"
+   },
+   "ask": {
+    "id": "ask-1",
+    "kind": "unclear",
+    "ask": "Which project do you mean?",
+    "options": [
+     {
+      "key": "p-77c0de",
+      "say": "docs-site",
+      "recommended": true
+     },
+     {
+      "key": "p-3f9a12",
+      "say": "shop-api"
+     }
+    ]
    }
   },
   "made_up": true

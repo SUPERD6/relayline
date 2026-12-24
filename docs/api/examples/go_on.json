@@ -2,13 +2,17 @@
  "call": "go_on",
  "asked": {
   "job": "20261224-031000-d4e1",
+  "seen": "r742",
   "say": "Name the missing field in the message.",
-  "to": "codex",
+  "to": {
+   "agent": "codex",
+   "effort": "high"
+  },
   "request_id": "w-1004"
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": true,
   "data": {
    "done": {
@@ -16,6 +20,7 @@
     "say": "codex goes on in the same conversation.",
     "job": {
      "id": "20261224-031000-d4e1",
+     "rev": "r816",
      "project": "p-3f9a12",
      "title": "Refuse orders without an address",
      "state": "running",
@@ -33,16 +38,15 @@
      },
      "asked_by": "user",
      "mode": "write",
-     "check": "missing",
-     "review": "missing",
+     "check": "not yet",
+     "review": "not yet",
      "spent": {
       "usd": 0.58
      },
      "cap": 2.0,
      "changed_at": 1798092060,
      "started_at": 1798081800,
-     "part_of": "g1.4",
-     "files": 2,
+     "in_folder": "no",
      "can": [
       "stop"
      ]

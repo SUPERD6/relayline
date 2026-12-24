@@ -2,8 +2,8 @@
 
     python scripts/api_docs.py                    write the tables
     python scripts/api_docs.py --check            exit 1 when they are not up to date
-    python scripts/api_docs.py --base origin/main exit 1 when the interface changed against that commit without the
-                                                  version that such a change needs (CI does this for a pull request)
+    python scripts/api_docs.py --base origin/main exit 1 when settled calls changed, since this branch left that one,
+                                                  without a new version (CI does this for a pull request)
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from ccx import apispec  # noqa: E402
+from ccx import __version__, apispec  # noqa: E402
 
 SPEC = "ccx/data/api.json"
 START, END = "<!-- from ccx/data/api.json: python scripts/api_docs.py -->", "<!-- end -->"
@@ -23,10 +23,11 @@ SAY = {
     "en": {"calls": "The calls", "objects": "The objects", "words": "The words", "read": "asks", "write": "does",
            "anyone": "anyone", "person": "only you", "send": "you send", "get": "you get", "maybe": "may be missing",
            "nothing": "nothing", "field": "Field", "type": "Type", "means": "Meaning", "word": "Word",
-           "call": "Call", "kind": "Kind", "who": "Who may"},
+           "call": "Call", "kind": "Kind", "who": "Who may",
+           "stage": "Stage", "trial": "trial", "settled": "settled"},
     "zh": {"calls": "调用", "objects": "对象", "words": "固定的词", "read": "问", "write": "办", "anyone": "谁都行", "person": "只有你",
            "send": "传什么", "get": "回什么", "maybe": "可能没有", "nothing": "什么都不用传", "field": "字段", "type": "类型",
-           "means": "意思", "word": "词", "call": "调用", "kind": "种类", "who": "谁能用"}}
+           "means": "意思", "word": "词", "call": "调用", "kind": "种类", "who": "谁能用", "stage": "阶段", "trial": "试用", "settled": "正式"}}
 
 
 def cell(text: str) -> str:
@@ -45,8 +46,8 @@ def table(fields: dict, lang: str) -> list[str]:
 
 def tables(spec: dict, lang: str) -> str:
     say = SAY[lang]
-    out = [f"## {say['calls']}", "", f"| {say['call']} | {say['kind']} | {say['who']} | {say['means']} |", "|---|---|---|---|"]
-    out += [f"| [`{n}`](#{n}) | {say[c['kind']]} | {say[c['who']]} | {cell(c[lang])} |" for n, c in spec["calls"].items()] + [""]
+    out = [f"## {say['calls']}", "", f"| {say['call']} | {say['kind']} | {say['who']} | {say['stage']} | {say['means']} |", "|---|---|---|---|---|"]
+    out += [f"| [`{n}`](#{n}) | {say[c['kind']]} | {say[c['who']]} | {say[c['stage']]} | {cell(c[lang])} |" for n, c in spec["calls"].items()] + [""]
     for n, c in spec["calls"].items():
         out += [f"<a id=\"{n}\"></a>", "", f"### {n}", "", c[lang] + ("." if lang == "en" else "。"), ""]
         out += [f"{say['send']}:" if lang == "en" else f"{say['send']}：", "", *table(c["in"], lang)] if c["in"] else \
@@ -69,14 +70,24 @@ def page(lang: str, spec: dict) -> tuple[Path, str, str]:
     return file, text, f"{head}{START}\n\n{tables(spec, lang)}\n{END}{rest.split(END, 1)[1]}"
 
 
+def git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+
+
 def against(base: str) -> str | None:
-    """What is wrong with the version, compared with the file at `base`; None when nothing is, or it is new since."""
-    if subprocess.run(["git", "rev-parse", "--verify", "--quiet", base + "^{commit}"], cwd=ROOT, stdout=subprocess.DEVNULL).returncode:
-        sys.exit(f"{base}: no such commit here, nothing was compared")
-    if not subprocess.run(["git", "ls-tree", "--name-only", base, "--", SPEC], cwd=ROOT, check=True, capture_output=True).stdout:
+    """What is wrong with the version, compared with the file where this branch left `base`; None when nothing is, or when
+    there was no such file."""
+    left = git("merge-base", base, "HEAD")
+    if left.returncode:
+        sys.exit(f"{base}: no commit in common with it here, nothing was compared")
+    at = left.stdout.strip()
+    there = git("ls-tree", "--name-only", at, "--", SPEC)
+    there.check_returncode()
+    if not there.stdout:
         return None
-    old = subprocess.run(["git", "show", f"{base}:{SPEC}"], cwd=ROOT, check=True, capture_output=True).stdout
-    return apispec.verdict(json.loads(old), apispec.load())
+    old = git("show", f"{at}:{SPEC}")
+    old.check_returncode()
+    return apispec.verdict(json.loads(old.stdout), apispec.load())
 
 
 def main() -> int:
@@ -88,15 +99,16 @@ def main() -> int:
         why = against(a.base)
         print(f"{SPEC}: {why or 'the version fits'}")
         return int(bool(why))
-    stale = 0
+    for late in (stale := apispec.overdue(apispec.load(), __version__)):
+        print(f"{SPEC}: {late}")
     for lang in SAY:
         file, was, now = page(lang, apispec.load())
         if was != now:
-            stale = 1
+            stale.append(file)
             if not a.check:
                 file.write_text(now, encoding="utf-8", newline="\n")
             print(f"{file.relative_to(ROOT).as_posix()}: {'not up to date, run python scripts/api_docs.py' if a.check else 'written'}")
-    return stale if a.check else 0
+    return int(bool(stale and a.check))
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 
 | Page | What it is |
 |---|---|
-| [api](api.md) | The one interface for the command line, the MCP tools and the web page: calls, fields and words (format settled, not answered yet) |
+| [api](api.md) | The one interface for the command line, the MCP tools and the web page: calls, fields and words (on trial, not answered yet) |
 | [acp](acp.md) | `[acp] agents` (experimental): driving an agent over ACP, how it differs from its own flags, and how to compare the two |
 | [brief-check](brief-check.md) | The cheap static check that warns about contradictions in a task brief before an agent starts |
 | [capacity](capacity.md) | How a "model is at capacity" failure is told apart from quota, auth and transport errors |

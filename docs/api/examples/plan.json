@@ -2,48 +2,58 @@
  "call": "plan",
  "asked": {
   "text": "Split this up, not Antigravity: refactor sign-in and payment, Codex writes, Claude reviews",
-  "project": "p-3f9a12",
+  "open": "p-3f9a12",
   "wish": {
    "pace": "best",
-   "after": [
+   "check": "shop-tests",
+   "wait_for": [
     "20261224-053000-a1f0"
    ]
   }
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": true,
   "data": {
+   "wish": {
+    "task": "refactor sign-in and payment",
+    "to": {
+     "agent": "codex"
+    },
+    "reviewer": {
+     "agent": "claude"
+    },
+    "no_review": false,
+    "not_these": [
+     "antigravity"
+    ],
+    "with": [
+     {
+      "agent": "claude",
+      "model": "sonnet",
+      "effort": "medium"
+     }
+    ],
+    "split": true,
+    "insist": false,
+    "pace": "best",
+    "mode": "write",
+    "check": "shop-tests",
+    "tell_first": false,
+    "wait_for": [
+     "20261224-053000-a1f0"
+    ]
+   },
+   "project": "p-3f9a12",
    "plan": {
     "id": "plan-9c1e",
-    "wish": {
-     "task": "refactor sign-in and payment",
-     "to": {
-      "agent": "codex"
-     },
-     "reviewer": {
-      "agent": "claude"
-     },
-     "no_review": false,
-     "not_these": [
-      "antigravity"
-     ],
-     "split": true,
-     "insist": false,
-     "pace": "best",
-     "mode": "write",
-     "tell_first": false,
-     "after": [
-      "20261224-053000-a1f0"
-     ]
-    },
     "project": {
      "id": "p-3f9a12",
      "name": "shop-api",
      "last_at": 1798091980,
      "git": true,
-     "open": 3
+     "open": 4
     },
     "title": "Refactor sign-in and payment",
     "mode": "write",
@@ -60,7 +70,6 @@
      "effort": "medium"
     },
     "why_review": "named",
-    "split": true,
     "why_split": "two parts that share no file, each longer than ten minutes",
     "pieces": [
      {
@@ -78,8 +87,7 @@
       "must_not_touch": [
        "web"
       ],
-      "done_when": "tests/test_api.py passes",
-      "after": []
+      "done_when": "tests/test_api.py passes"
      },
      {
       "key": "b",
@@ -108,7 +116,7 @@
      "usd": 1.4
     },
     "cost_from": "records",
-    "can_undo": true,
+    "can_undo": "yes",
     "notes": [
      "quota low"
     ],

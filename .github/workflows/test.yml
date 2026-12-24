@@ -294,17 +294,31 @@ jobs:
           cd "$RUNNER_TEMP"
           python "$GITHUB_WORKSPACE/scripts/walkthrough.py" --installed-wheel --wheelhouse "$RUNNER_TEMP/walkthrough-wheels"
 
+  interface:
+    # docs/api.md: a pull request that breaks a settled call of the one interface must raise its version.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # the merge of the pull request, and the commit of the base branch it is merged into
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/api_docs.py --base HEAD^1
+
   ci-ok:
     # the one check branch protection needs. `always()` so it reports (and fails) when a job above failed or was
     # cancelled. A skipped readguard-exec job is valid only when the plan explicitly said it was unnecessary.
     if: always()
-    needs: [plan, test, zstd-node, ui-browser, package, walkthrough-linux, readguard-exec, rust]
+    needs: [plan, test, zstd-node, ui-browser, package, walkthrough-linux, readguard-exec, rust, interface]
     runs-on: ubuntu-latest
     steps:
       - shell: bash
         run: |
           echo "plan=${{ needs.plan.result }} test=${{ needs.test.result }} zstd-node=${{ needs.zstd-node.result }} ui-browser=${{ needs.ui-browser.result }} package=${{ needs.package.result }} walkthrough-linux=${{ needs.walkthrough-linux.result }} readguard-exec=${{ needs.readguard-exec.result }}"
-          echo "rust=${{ needs.rust.result }} requested=${{ needs.plan.outputs.rust }}"
+          echo "rust=${{ needs.rust.result }} requested=${{ needs.plan.outputs.rust }} interface=${{ needs.interface.result }}"
           set -e
           [ "${{ needs.plan.result }}" = success ]
           [ "${{ needs.test.result }}" = success ]
@@ -321,4 +335,7 @@ jobs:
             [ "${{ needs.rust.result }}" = success ] || [ "${{ needs.rust.result }}" = skipped ]
           else
             [ "${{ needs.rust.result }}" = success ]
+          fi
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            [ "${{ needs.interface.result }}" = success ]
           fi

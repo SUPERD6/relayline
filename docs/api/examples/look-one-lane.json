@@ -1,25 +1,29 @@
 {
- "call": "jobs",
+ "call": "look",
  "asked": {
+  "only": [
+   "jobs"
+  ],
   "project": "p-3f9a12",
   "lane": "ended",
-  "before": "790.2",
+  "before": "r790",
   "limit": 1
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": true,
   "data": {
    "jobs": [
     {
      "id": "20261224-031000-d4e1",
+     "rev": "r742",
      "project": "p-3f9a12",
      "title": "Refuse orders without an address",
      "state": "done",
      "lane": "ended",
      "proof": "checked",
-     "proof_why": "ccx ran the tests, which touch the change, and claude reviewed it",
+     "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",
@@ -38,14 +42,14 @@
       "usd": 0.58
      },
      "cap": 2.0,
-     "changed_at": 1798084800,
+     "changed_at": 1798085000,
      "started_at": 1798081800,
-     "ended_at": 1798084800,
-     "part_of": "g1.4",
+     "ended_at": 1798084200,
      "files": 2,
-     "taken": "accepted",
+     "in_folder": "yes",
+     "taken": "yes",
      "can": [
-      "go on",
+      "go_on",
       "undo"
      ]
     }
@@ -56,8 +60,8 @@
     "reviewing": 1,
     "ended": 8
    },
-   "more": "771.9",
-   "upto": "812.40"
+   "more": "r742",
+   "upto": "812"
   },
   "made_up": true
  }

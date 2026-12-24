@@ -2,16 +2,17 @@
  "call": "accept",
  "asked": {
   "job": "20261224-031000-d4e1",
+  "seen": "r700",
   "ok": true,
   "request_id": "w-1008"
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": false,
   "made_up": true,
   "error": {
-   "code": "too late",
+   "code": "changed",
    "say": "This job has gone on since you looked.",
    "next": "Ask for the job again."
   }

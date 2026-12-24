@@ -1,7 +1,6 @@
-"""The one interface (docs/api.md): it is written soundly, its samples fit it, its pages are up to date, and it does not
-change without a new version."""
+"""The one interface (docs/api.md): it is written soundly, its samples fit it, its pages are up to date, and a settled
+call does not break without a new version."""
 import copy
-import hashlib
 import json
 import subprocess
 import sys
@@ -9,21 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from ccx import apispec, assessment, mcp_jobs
+from ccx import __version__, apispec, assessment, mcp_jobs
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = apispec.load()
 SAMPLES = {f.name: json.loads(f.read_text(encoding="utf-8")) for f in sorted((ROOT / "docs/api/examples").glob("*.json"))}
-# version: what its calls, fields and words come to (sha256 of apispec.shape). A new version adds a line; a line that is on
-# main stays as it is, because somebody may have written against it.
-SETTLED = {
-    "1.0": "17037df1651bf68df8f18f8fdcdeed7c31620cee38d37c87eeff543e6e2b3acf",
-}
-
-
-def _sha(spec):
-    return hashlib.sha256(json.dumps(apispec.shape(spec), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-
 
 def _rules():
     for name, o in SPEC["objects"].items():
@@ -32,11 +21,8 @@ def _rules():
         yield from ((f"{name}.{side}.{f}", r) for side in ("in", "out") for f, r in c[side].items())
 
 
-def test_it_does_not_change_without_a_new_version():
-    assert _sha(SPEC) == SETTLED.get(SPEC["version"]), (
-        f"ccx/data/api.json changed. When {SPEC['version']} is on main already, raise its `version` (1.x may only add) and add "
-        f"that version to SETTLED: {_sha(SPEC)}")
-    assert SPEC["version"] == max(SETTLED, key=apispec.number)
+def test_no_translation_is_kept_past_its_date():
+    assert apispec.overdue(SPEC, __version__) == []
 
 
 def test_every_type_exists_and_everything_is_explained_in_both_languages():
@@ -54,6 +40,7 @@ def test_every_type_exists_and_everything_is_explained_in_both_languages():
 def test_what_does_something_can_be_sent_twice():
     for name, c in SPEC["calls"].items():
         assert c["kind"] in ("read", "write") and c["who"] in ("anyone", "person"), name
+        assert c["stage"] in ("trial", "settled"), name
         once = "token" if name == "confirm" else "request_id"
         assert c["kind"] == "read" or not c["in"][once].get("optional"), name
 
@@ -62,14 +49,17 @@ def test_its_words_are_those_ccx_uses_already():
     assert set(mcp_jobs.STATES) <= set(SPEC["words"]["state"]["words"])
     for word in ("missing", "passed", "not-independent", "issues", "skipped", "not-run", "unknown"):
         assert f'"{word}"' in assessment.__doc__ and word in SPEC["words"]["review"]["words"]
-    for word in SPEC["words"]["check"]["words"]:
+    for word in set(SPEC["words"]["check"]["words"]) - {"not yet"}:
         assert f'"{word}"' in assessment.__doc__
+    assert set(SPEC["words"]["action"]["words"]) - {"bring back"} <= set(SPEC["calls"])
+    assert set(SPEC["words"]["list"]["words"]) <= set(SPEC["calls"]["look"]["out"])
+    assert {w.replace(" ", "_") for w in SPEC["words"]["lane"]["words"]} == set(SPEC["objects"]["counts"]["fields"])
 
 
 @pytest.mark.parametrize("name", SAMPLES)
 def test_a_sample_fits(name):
     d = SAMPLES[name]
-    assert name.startswith(d["call"]) and d["answer"]["made_up"] is True
+    assert name.startswith(d["call"]) and d["answer"]["version"] == SPEC["version"] and d["answer"]["made_up"] is True
     assert apispec.asked_faults(SPEC, d["call"], d["asked"]) == []
     assert apispec.answer_faults(SPEC, d["call"], d["answer"]) == []
 
@@ -95,7 +85,7 @@ def test_the_samples_show_every_call_and_every_field():
         walk("envelope", d["answer"], c["out"])
         seen |= {f"{d['call']}.out.{k}" for k in d["answer"].get("data", {})}
     missing = {w for w, _ in _rules()} - seen
-    assert missing - {"asked.lang", "stop.in.job", "stop.in.all", "go_on.in.to"} == set()
+    assert missing - {"asked.lang", "stop.in.job", "stop.in.all"} == set()
 
 
 def test_the_pages_are_up_to_date():
@@ -103,7 +93,8 @@ def test_the_pages_are_up_to_date():
                           encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     for page in ("api.md", "api.zh.md"):
-        assert SPEC["version"] in (ROOT / "docs" / page).read_text(encoding="utf-8")[:300]
+        first = (ROOT / "docs" / page).read_text(encoding="utf-8")[:200]
+        assert f"Version {SPEC['version']}." in first or f"第 {SPEC['version']} 版" in first
 
 
 @pytest.mark.parametrize("value, why", [
@@ -118,50 +109,87 @@ def test_an_answer_has_data_or_an_error():
     d = copy.deepcopy(SAMPLES["stop.json"]["answer"])
     assert apispec.answer_faults(SPEC, "stop", {**d, "ok": False})
     assert apispec.answer_faults(SPEC, "stop", {k: v for k, v in d.items() if k != "data"})
-    assert "is missing" in apispec.asked_faults(SPEC, "stop", {})[0].replace(": missing", " is missing")
+    assert apispec.asked_faults(SPEC, "stop", {}) == ["stop.request_id: missing"]
     assert apispec.asked_faults(SPEC, "nothing", {}) == ["nothing: no such call"]
 
 
-def _changed(change, version=None):
-    new = copy.deepcopy(SPEC)
+def _settled(*names):
+    """The interface with these calls settled (all of them without names)."""
+    spec = copy.deepcopy(SPEC)
+    for name in names or spec["calls"]:
+        spec["calls"][name]["stage"] = "settled"
+    return spec
+
+
+def _changed(change, version=1, old=None, was=None):
+    was = was or _settled()
+    new = {**copy.deepcopy(was), "version": version, "old": old or {}}
     change(new)
-    new["version"] = version or new["version"]
-    return apispec.verdict(SPEC, new)
+    return apispec.verdict(was, new)
 
 
 NEW = {"type": "text", "optional": True, "en": "x", "zh": "x"}
 MUST = {"type": "text", "en": "x", "zh": "x"}
 ADDS = {
+    "nothing": lambda s: None,
     "a field sent": lambda s: s["objects"]["job"]["fields"].update(more=MUST),
     "a word": lambda s: s["words"]["state"]["words"].update(asleep={"en": "x", "zh": "x"}),
-    "an argument that may be left out": lambda s: s["calls"]["jobs"]["in"].update(sort=NEW),
-    "a call": lambda s: s["calls"].update(more=s["calls"]["needs"]),
+    "an argument that may be left out": lambda s: s["calls"]["look"]["in"].update(sort=NEW),
+    "a call": lambda s: s["calls"].update(more=s["calls"]["changes"]),
+    "said better": lambda s: s["objects"]["job"]["fields"]["state"].update(en="said better"),
 }
 BREAKS = {
     "a field gone": lambda s: s["objects"]["job"]["fields"].pop("proof"),
-    "a field renamed in a call": lambda s: s["calls"]["jobs"]["out"].update(rows=s["calls"]["jobs"]["out"].pop("jobs")),
-    "another type": lambda s: s["objects"]["quota"]["fields"]["left_pct"].update(type="text"),
+    "a field renamed in a call": lambda s: s["calls"]["look"]["out"].update(rows=s["calls"]["look"]["out"].pop("jobs")),
+    "another type": lambda s: s["objects"]["quota"]["fields"]["read_at"].update(type="text"),
     "may be missing now": lambda s: s["objects"]["job"]["fields"]["state"].update(optional=True),
     "a word gone": lambda s: s["words"]["proof"]["words"].pop("own word"),
-    "one more argument asked for": lambda s: s["calls"]["jobs"]["in"].update(sort=MUST),
-    "an argument asked for now": lambda s: s["calls"]["jobs"]["in"]["limit"].pop("optional"),
+    "one more argument asked for": lambda s: s["calls"]["look"]["in"].update(sort=MUST),
+    "an argument asked for now": lambda s: s["calls"]["look"]["in"]["limit"].pop("optional"),
     "more asked for inside an argument": lambda s: s["objects"]["wish"]["fields"].update(sort=MUST),
-    "a call gone": lambda s: s["calls"].pop("map"),
+    "an object gone": lambda s: s["objects"].pop("owed"),
+    "the envelope": lambda s: s["objects"]["envelope"]["fields"].pop("at"),
+    "a call gone": lambda s: s["calls"].pop("text"),
+    "on trial again": lambda s: s["calls"]["stop"].update(stage="trial"),
     "only the person may now": lambda s: s["calls"]["stop"].update(who="person"),
 }
+UNTIL = {"1": {"until": "99.0.0"}}
 
 
-@pytest.mark.parametrize("name", [*ADDS, *BREAKS])
-def test_a_change_needs_its_version(name):
-    change = {**ADDS, **BREAKS}[name]
-    assert "still 1.0" in _changed(change)
-    assert "went back" in _changed(change, "0.9")
-    assert bool(_changed(change, "1.1")) == (name in BREAKS)
-    assert _changed(change, "2.0") is None
+@pytest.mark.parametrize("name", ADDS)
+def test_what_is_added_needs_no_version(name):
+    assert _changed(ADDS[name]) is None
 
 
-def test_other_words_for_the_same_need_no_version():
-    assert _changed(lambda s: s["objects"]["job"]["fields"]["state"].update(en="said better")) is None
+@pytest.mark.parametrize("name", BREAKS)
+def test_what_breaks_a_settled_call_needs_a_version_and_a_date(name):
+    assert "still 1" in _changed(BREAKS[name])
+    assert "version 1 is still in use" in _changed(BREAKS[name], 2)
+    assert _changed(BREAKS[name], 2, UNTIL) is None
+    assert "went back" in _changed(BREAKS[name], 0) and "one at a time" in _changed(BREAKS[name], 3, UNTIL)
+
+
+@pytest.mark.parametrize("name", BREAKS)
+def test_a_call_on_trial_may_change(name):
+    trial = copy.deepcopy(SPEC)
+    for c in trial["calls"].values():
+        c["stage"] = "trial"
+    assert _changed(BREAKS[name], was=trial) is None
+
+
+def test_only_what_a_settled_call_uses_is_held():
+    stop = _settled("stop")
+    assert _changed(BREAKS["a field gone"], was=stop) is None            # `stop` sends no job
+    assert "cannot_stop.why is gone" in _changed(lambda s: s["objects"]["cannot_stop"]["fields"].pop("why"), was=stop)
+
+
+@pytest.mark.parametrize("version, old, release, why", [
+    (1, {}, "0.9.0", None), (2, {"1": {"until": "0.10.0"}}, "0.9.9", None),
+    (2, {"1": {"until": "0.10.0"}}, "0.10.0", "take its translation out"),
+    (3, {"1": {"until": "0.10.0"}, "2": {"until": "0.10.0"}}, "0.9.0", "only the one before 3")])
+def test_one_version_back_and_not_for_ever(version, old, release, why):
+    got = apispec.overdue({**SPEC, "version": version, "old": old}, release)
+    assert len(got) == bool(why) and (not why or why in got[0])
 
 
 def test_the_check_of_a_pull_request_compares_with_its_base(tmp_path):
@@ -179,20 +207,35 @@ def test_the_check_of_a_pull_request_compares_with_its_base(tmp_path):
                              encoding="utf-8", timeout=60)
         return got.returncode, got.stdout + got.stderr
 
-    file = tmp_path / "ccx/data/api.json"
-    git("init", "-q")
+    def write(spec):
+        (tmp_path / "ccx/data/api.json").write_text(json.dumps(spec), encoding="utf-8")
+
+    git("init", "-q", "-b", "main")
     git("add", "ccx/__init__.py", "ccx/winproc.py", "ccx/apispec.py", "scripts/api_docs.py")
     git("commit", "-q", "-m", "before there was one")
     assert check() == (0, "ccx/data/api.json: the version fits\n")
+    was = _settled()
+    write(was)
     git("add", "ccx/data/api.json")
-    git("commit", "-q", "-m", "1.0")
-    assert check()[0] == 0
-    new = copy.deepcopy(SPEC)
-    new["objects"]["job"]["fields"]["more"] = NEW
-    file.write_text(json.dumps(new), encoding="utf-8")
-    code, said = check()
-    assert code == 1 and "still 1.0" in said
-    file.write_text(json.dumps({**new, "version": "1.1"}), encoding="utf-8")
-    assert check()[0] == 0
+    git("commit", "-q", "-m", "settled")
+    git("switch", "-q", "-c", "work")
+    new = copy.deepcopy(was)
+    new["objects"]["job"]["fields"].pop("proof")
+    write(new)
+    code, said = check("main")
+    assert code == 1 and "job.proof is gone" in said
+    write({**new, "version": 2, "old": UNTIL})
+    assert check("main")[0] == 0
     code, said = check("no-such-commit")
     assert code == 1 and "nothing was compared" in said
+
+    # What main gets after the branch left it is not a change of the branch.
+    write(was)
+    git("commit", "-q", "--allow-empty", "-m", "on the branch")
+    git("switch", "-q", "main")
+    more = copy.deepcopy(was)
+    more["objects"]["job"]["fields"]["later"] = MUST
+    write(more)
+    git("commit", "-q", "-am", "main goes on")
+    git("switch", "-q", "work")
+    assert check("main")[0] == 0

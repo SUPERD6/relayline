@@ -1,11 +1,13 @@
 {
- "call": "overview",
+ "call": "look",
  "asked": {
-  "limit": 30
+  "limit": 30,
+  "fresh": false,
+  "lang": "en"
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": true,
   "data": {
    "projects": [
@@ -15,7 +17,7 @@
      "folder": "C:\\work\\shop-api",
      "last_at": 1798091980,
      "git": true,
-     "open": 3
+     "open": 4
     },
     {
      "id": "p-77c0de",
@@ -40,7 +42,7 @@
      "version": "2.1.357",
      "signed_in": "yes",
      "usable": "yes",
-     "tight": false,
+     "last": false,
      "why": "64% of its five hours and 71% of its week are left",
      "quota": [
       {
@@ -58,6 +60,8 @@
        "old": false
       }
      ],
+     "no_new_work_below": 10,
+     "stops_below": 5,
      "models": [
       "opus",
       "sonnet",
@@ -82,8 +86,8 @@
      "version": "0.177.0",
      "signed_in": "yes",
      "usable": "yes",
-     "tight": true,
-     "why": "9% of its week is left: new work goes elsewhere",
+     "last": true,
+     "why": "9% of its week is left: new work goes elsewhere unless you name it",
      "quota": [
       {
        "minutes": 10080,
@@ -93,6 +97,8 @@
        "old": false
       }
      ],
+     "no_new_work_below": 10,
+     "stops_below": 5,
      "models": [
       "gpt-6.3-astra"
      ],
@@ -100,11 +106,12 @@
     },
     {
      "agent": "antigravity",
+     "name": "Antigravity",
      "installed": true,
      "version": "1.6.1",
      "signed_in": "yes",
      "usable": "no",
-     "tight": false,
+     "last": false,
      "why": "its five hours are used up",
      "back_at": 1798102500,
      "quota": [
@@ -117,14 +124,24 @@
        "old": false
       }
      ],
+     "no_new_work_below": 10,
+     "stops_below": 5,
      "models": [
       "gemini-pro"
      ],
      "doing": [],
      "handed_to": {
       "job": "20261224-040500-e5f2",
-      "from": "antigravity",
-      "to": "claude",
+      "from": {
+       "agent": "antigravity",
+       "model": "gemini-pro"
+      },
+      "to": {
+       "agent": "claude",
+       "model": "sonnet",
+       "effort": "medium"
+      },
+      "named": true,
       "at": 1798086000,
       "why": "antigravity has no quota left until 08:55"
      }
@@ -134,7 +151,7 @@
      "installed": false,
      "signed_in": "unknown",
      "usable": "no",
-     "tight": false,
+     "last": false,
      "why": "not installed",
      "fix": "install it if you want to use it",
      "quota": [],
@@ -142,13 +159,14 @@
      "doing": []
     }
    ],
+   "best": "claude",
    "spend": {
     "day": "2026-12-24",
     "spent": {
      "usd": 1.67,
      "unpriced": 1
     },
-    "held": 3.49,
+    "left": 4.84,
     "cap": 10.0,
     "job_cap": 2.0,
     "by_agent": [
@@ -170,11 +188,13 @@
    "jobs": [
     {
      "id": "20261224-051500-c3d9",
+     "rev": "r812",
      "project": "p-3f9a12",
      "title": "Add discount codes",
      "state": "blocked",
      "lane": "needs you",
-     "proof": "not yet",
+     "proof": "unfinished",
+     "proof_why": "it asks something and has stopped until you answer",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",
@@ -188,7 +208,7 @@
      "asked_by": "user",
      "mode": "write",
      "check": "missing",
-     "review": "missing",
+     "review": "not yet",
      "spent": {
       "usd": 0.31
      },
@@ -196,16 +216,16 @@
      "changed_at": 1798091400,
      "started_at": 1798089300,
      "need": "n-41",
-     "part_of": "g1.3",
      "files": 3,
+     "in_folder": "no",
      "can": [
       "answer",
-      "stop",
-      "undo"
+      "stop"
      ]
     },
     {
      "id": "20261224-053000-a1f0",
+     "rev": "r805",
      "project": "p-3f9a12",
      "title": "\"Remember me\" on the login page",
      "state": "running",
@@ -223,23 +243,24 @@
      },
      "asked_by": "user",
      "mode": "write",
-     "check": "missing",
-     "review": "missing",
+     "check": "not yet",
+     "review": "not yet",
      "spent": {
       "usd": 0.07,
       "unpriced": 1
      },
      "cap": 2.0,
-     "changed_at": 1798090200,
+     "changed_at": 1798091980,
      "started_at": 1798090200,
      "step": "claude is doing the task; last seen: ran pytest -q tests/test_login.py",
-     "part_of": "g1.1",
+     "in_folder": "no",
      "can": [
       "stop"
      ]
     },
     {
      "id": "20261224-044100-b2c7",
+     "rev": "r809",
      "project": "p-3f9a12",
      "title": "Move to the new exchange-rate API",
      "state": "running",
@@ -258,7 +279,7 @@
      "asked_by": "claude",
      "mode": "write",
      "check": "passed",
-     "review": "missing",
+     "review": "not yet",
      "spent": {
       "usd": 0.44
      },
@@ -266,15 +287,15 @@
      "changed_at": 1798091700,
      "started_at": 1798087260,
      "step": "claude is reviewing the change",
-     "stopping": false,
-     "part_of": "g1.2",
      "files": 5,
+     "in_folder": "no",
      "can": [
       "stop"
      ]
     },
     {
      "id": "20261224-040500-e5f2",
+     "rev": "r770",
      "project": "p-77c0de",
      "title": "Rewrite the first install page",
      "state": "not reviewed yet",
@@ -299,8 +320,16 @@
      "ended_at": 1798086600,
      "moved": {
       "job": "20261224-040500-e5f2",
-      "from": "antigravity",
-      "to": "claude",
+      "from": {
+       "agent": "antigravity",
+       "model": "gemini-pro"
+      },
+      "to": {
+       "agent": "claude",
+       "model": "sonnet",
+       "effort": "medium"
+      },
+      "named": true,
       "at": 1798086000,
       "why": "antigravity has no quota left until 08:55"
      },
@@ -313,20 +342,21 @@
       "until": 1798102500
      },
      "files": 1,
+     "in_folder": "no",
      "can": [
       "accept",
-      "go on",
-      "undo"
+      "go_on"
      ]
     },
     {
      "id": "20261224-031000-d4e1",
+     "rev": "r742",
      "project": "p-3f9a12",
      "title": "Refuse orders without an address",
      "state": "done",
      "lane": "ended",
      "proof": "checked",
-     "proof_why": "ccx ran the tests, which touch the change, and claude reviewed it",
+     "proof_why": "claude, another company, reviewed it and passed it; the tests ccx ran passed too",
      "by": {
       "agent": "codex",
       "model": "gpt-6.3-astra",
@@ -345,19 +375,20 @@
       "usd": 0.58
      },
      "cap": 2.0,
-     "changed_at": 1798084800,
+     "changed_at": 1798085000,
      "started_at": 1798081800,
-     "ended_at": 1798084800,
-     "part_of": "g1.4",
+     "ended_at": 1798084200,
      "files": 2,
-     "taken": "accepted",
+     "in_folder": "yes",
+     "taken": "yes",
      "can": [
-      "go on",
+      "go_on",
       "undo"
      ]
     },
     {
      "id": "20261224-022000-f6a3",
+     "rev": "r690",
      "project": "p-77c0de",
      "title": "Which pages does nobody link to?",
      "state": "done",
@@ -379,8 +410,9 @@
      "changed_at": 1798079000,
      "started_at": 1798078800,
      "ended_at": 1798079000,
+     "files": 0,
      "can": [
-      "go on"
+      "go_on"
      ]
     }
    ],
@@ -390,15 +422,53 @@
     "reviewing": 2,
     "ended": 12
    },
+   "more": "r690",
    "needs": [
     {
      "id": "n-39",
-     "kind": "sign-in",
+     "kind": "sign in",
      "since": 1798088000,
      "ask": "Sign in to DeepSeek if you want to use it.",
      "options": [],
-     "yourself": "Run `ccx agents --now` for the line to type.",
+     "yourself": "Run `ccx agents --now` on that computer: it shows the line to type.",
      "meanwhile": "The other AIs do the work."
+    },
+    {
+     "id": "n-40",
+     "kind": "split",
+     "project": "p-77c0de",
+     "since": 1798088700,
+     "ask": "Divide \"Translate the guide\" like this?",
+     "pieces": [
+      {
+       "key": "a",
+       "title": "Chapters 1 to 4",
+       "by": {
+        "agent": "claude",
+        "model": "sonnet",
+        "effort": "medium"
+       }
+      },
+      {
+       "key": "b",
+       "title": "Chapters 5 to 9",
+       "by": {
+        "agent": "claude",
+        "model": "sonnet",
+        "effort": "medium"
+       }
+      }
+     ],
+     "options": [
+      {
+       "key": "yes",
+       "say": "Yes, start"
+      },
+      {
+       "key": "whole",
+       "say": "One AI does all of it"
+      }
+     ]
     },
     {
      "id": "n-41",
@@ -418,15 +488,13 @@
       {
        "key": "utc",
        "say": "UTC everywhere",
-       "means": "codes end at the same moment for everybody",
-       "recommended": false
+       "means": "codes end at the same moment for everybody"
       }
      ],
      "meanwhile": "The job stands still; its files stay as they are."
     }
    ],
-   "person_check": "not built",
-   "upto": "812.40"
+   "upto": "812"
   },
   "made_up": true
  }

@@ -2,20 +2,22 @@
  "call": "accept",
  "asked": {
   "job": "20261224-040500-e5f2",
+  "seen": "r770",
   "ok": true,
   "say": "Needed today.",
   "request_id": "w-1003"
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": true,
   "data": {
    "done": {
     "did": true,
-    "say": "Taken before it was reviewed. The review still comes, and you hear about it if it finds something.",
+    "say": "Taken: 1 file is in docs-site now. It has not been reviewed; the review still comes, and you hear about it if it finds something.",
     "job": {
      "id": "20261224-040500-e5f2",
+     "rev": "r815",
      "project": "p-77c0de",
      "title": "Rewrite the first install page",
      "state": "not reviewed yet",
@@ -40,8 +42,16 @@
      "ended_at": 1798086600,
      "moved": {
       "job": "20261224-040500-e5f2",
-      "from": "antigravity",
-      "to": "claude",
+      "from": {
+       "agent": "antigravity",
+       "model": "gemini-pro"
+      },
+      "to": {
+       "agent": "claude",
+       "model": "sonnet",
+       "effort": "medium"
+      },
+      "named": true,
       "at": 1798086000,
       "why": "antigravity has no quota left until 08:55"
      },
@@ -54,11 +64,12 @@
       "until": 1798102500
      },
      "files": 1,
+     "in_folder": "yes",
      "can": [
-      "go on",
+      "go_on",
       "undo"
      ],
-     "taken": "accepted unreviewed"
+     "taken": "unreviewed"
     }
    }
   },

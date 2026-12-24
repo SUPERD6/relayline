@@ -5,8 +5,8 @@
   "request_id": "w-1002"
  },
  "answer": {
-  "api": "1.0",
-  "at": 1798092005,
+  "version": 1,
+  "at": 1798092140,
   "ok": true,
   "data": {
    "stopped": [
