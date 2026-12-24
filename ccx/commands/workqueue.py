@@ -1733,6 +1733,7 @@ def _run(a, root: Path) -> int:
     crash: BaseException | None = None
     try:
         with queue_runner(paths(), a.queue_run, root) as a.stop_request:
+            nod.note_stop(root, a.stop_request)
             if getattr(a, "admission", None):
                 a.approved_batch = a.admission.batch(root)
             elif getattr(a, "nod", None):

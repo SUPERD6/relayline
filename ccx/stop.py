@@ -98,7 +98,7 @@ def queue_runner(p: Paths, qid: str, root: Path):
     try:
         yield request
     finally:
-        if request.exists():                                # also when a piece or Ctrl-C broke it off
+        if request.exists() and Path(root).is_dir():        # also when a piece or Ctrl-C broke it off
             noted = False
             with suppress(OSError, ValueError, RuntimeError):
                 nod.stopped(root)
