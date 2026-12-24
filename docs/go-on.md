@@ -28,8 +28,9 @@ sleep, whatever `run.keep_awake` says.
 **Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
 is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a piece of a queue (`ccx q run` goes on with
 those, and what waits there for an answer or a yes keeps waiting); reviews and other runs ccx starts itself; anything billed per token
-(`--to deepseek`, `--to dsh` and the like); a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
-All of this is looked at when the alarm rings and once more right before the work starts.
+(`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is); a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
+All of this is looked at when the alarm rings and once more right before the work starts. A limit that is back only in more than a week
+is not waited for.
 
 You see it in three places: the receipt of the stopped run says when it goes on, or why it will not (`go_on`); the receipt of the
 run that went on says when that was, why, and how many times this job has done so (`went_on`), and so does the page's list of what waits for you.

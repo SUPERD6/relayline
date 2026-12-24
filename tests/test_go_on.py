@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_ccx import Env  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, ledger, needsyou, oslock, standby, stop, sync, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, folderhold, ledger, needsyou, netlook, oslock, standby, stop, sync, waitlist, wake  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -286,7 +286,7 @@ class GoesOn(Env):
     # ------------------------------------------------------------ between the alarm and the start
     def meanwhile(self, does):
         """`does` happens while ccx waits for the network."""
-        with mock.patch.object(go_on, "_not_now", lambda p, rec: does()):
+        with mock.patch.object(netlook, "offline", lambda *a: does()):
             self.rings()
         self.assertEqual((self.resumed, self.waits(), self.windows.none()), ([], {}, True))
 
@@ -298,6 +298,129 @@ class GoesOn(Env):
             rid, _ = self.stopped()
             with self.subTest():
                 self.meanwhile(lambda: does() and None)
+
+    def test_unplugged_or_somebody_at_work_after_the_wait_for_the_network(self):
+        def unplugged():
+            self.mains = False
+        for does in (unplugged, lambda: busy.append("somebody")):
+            self.mains, busy = True, []
+            self.stopped()
+            with self.subTest(), mock.patch.object(netlook, "offline", lambda *a: does()), \
+                    mock.patch.object(folderhold, "at_work", lambda *a: busy[0] if busy else None):
+                self.rings()
+                self.assertEqual((self.resumed, len(self.waits()), self.windows.waker), ([], 1, None))
+            self.ccx("stop", "--all")
+            self.ccx("stop", "--lift", "--yes")
+
+    def test_stopped_or_judged_while_the_files_are_compared(self):
+        real = standby._changed
+        for argv in (("stop",), ("verify", "--ok", "1")):
+            rid, _ = self.stopped()
+            said, n = [], []
+
+            def slow(*a):
+                n.append(1)
+                if len(n) == 2:                                 # right before the start
+                    said.append(self.ccx(argv[0], rid, *argv[1:]))
+                return real(*a)
+            with self.subTest(argv), mock.patch.object(standby, "_changed", slow):
+                self.rings()
+                self.assertEqual((said[0][0], self.resumed, self.waits(), self.windows.none()), (0, [], {}, True))
+
+    def test_what_is_wrong_with_one_does_not_hold_up_the_others(self):
+        for of_a_cut in (False, True):
+            self.ccx("config", "set", "run.go_on", "false")
+            self.ccx("config", "set", "run.go_on", "true")
+            bad, real, self.resumed = self.cut() if of_a_cut else self.stopped()[0], standby._not_any_more, []
+            f = self.p.state / "go-on.json"
+            kept = json.loads(f.read_text(encoding="utf-8"))["runs"]
+            good, _ = self.stopped()
+            got = json.loads(f.read_text(encoding="utf-8"))
+            got["runs"] = {**kept, **got["runs"]}
+            f.write_text(json.dumps(got), encoding="utf-8")
+
+            def look(p, cfg, rec, *a):
+                if rec["run_id"] == bad:
+                    raise PermissionError("locked")
+                return real(p, cfg, rec, *a)
+            with self.subTest(cut=of_a_cut), mock.patch.object(standby, "_not_any_more", look), self.boots():
+                for n in (1, 2, 3):
+                    for rid in self.waits():
+                        self.wait_for(rid, time.time() - 60)
+                    go_on.main(str(self.hub))
+                    self.assertEqual([a[1] for a in self.resumed], [good])
+                    self.assertEqual({r: e["errors"] for r, e in self.waits().items()}, {bad: n} if n < 3 else {})
+                self.assertTrue(self.windows.none())
+                self.assertIn("ccx failed at it", self.rec(bad)["go_on"]["why"])
+            (self.p.state / "go-on-error.txt").unlink()
+
+    def test_two_folders_of_one_repository_go_on_one_after_the_other(self):
+        at_work, most = [], []
+
+        class Works:
+            def __init__(self, new):
+                at_work.append(new)
+                most.append(len(at_work))
+                self.new, self.left = new, 2
+
+            def poll(self):
+                self.left -= 1
+                if not self.left:
+                    at_work.remove(self.new)
+                return None if self.left else 0
+        (self.work / "sub").mkdir()
+        for cwd in (".", "sub"):
+            self.stopped("--cwd", str(self.work / cwd))
+        with mock.patch.object(common, "detach", lambda a, log, env: Works(env["CCX_RUN_ID"])):
+            self.rings()
+        self.assertEqual(most, [1, 1])
+
+    def test_a_drive_that_is_not_there_yet_is_waited_for(self):
+        rid, _ = self.stopped()
+        rec = self.rec(rid)
+        ledger.write_record(self.p.runs / rid, {**rec, "cwd": str(Path("/not there") / "x")})
+        real = os.path.exists
+        with mock.patch.object(standby.os.path, "exists", lambda f: str(f) != Path("/").resolve().anchor and real(f)):
+            self.rings()
+        self.assertEqual((self.resumed, [*self.waits()]), ([], [rid]))
+        self.rings()
+        self.assertEqual(self.waits(), {}, "the drive is there, the folder is not")
+        self.assertIn("is not there", self.rec(rid)["go_on"]["why"])
+
+    def test_a_limit_that_is_back_too_late_for_an_alarm_is_said_at_once(self):
+        with mock.patch.dict(os.environ, FAKE_RESETS=str(int(time.time() + 9 * 86400))):
+            _, got = self.stopped()
+        self.assertIn("more than a week", got["go_on"])
+        self.assertTrue(self.windows.none())
+
+    def test_work_that_may_be_reviewed_for_money_does_not_go_on(self):
+        rid, _ = self.stopped()
+        rec, cfg = {**self.rec(rid), "review_mode": "auto"}, standby.load_config(self.p)
+        self.assertIsNone(standby._paid(rec, cfg), "as shipped nothing is")
+        self.assertIn("dsh", standby._paid({**rec, "reviewer": "dsh:x:high"}, cfg))
+        cfg["review"] = {**cfg["review"], "also": ["dsh:x:high"]}
+        self.assertIn("dsh", standby._paid(rec, cfg))
+        self.assertIsNone(standby._paid({**rec, "review_mode": "off"}, cfg))
+
+    def test_a_verdict_of_something_else_asks_windows_nothing(self):
+        """It may be under the queue's lock, which others take over after ten seconds."""
+        self.stopped()
+        other = self.cut(label="q:t1")
+        self.stopped()
+        self.mains = False                                      # the alarm would be set anew
+        with mock.patch.object(alarm, "put", mock.Mock(side_effect=AssertionError)):
+            self.ccx("verify", other, "--ok", "1")
+
+    def test_nobody_loses_what_somebody_else_writes_in_the_record(self):
+        rid, _ = self.stopped()
+        with ledger.verdict_lock(self.p, rid):                  # `ccx verify` is at it
+            rec = self.rec(rid)
+            t = threading.Thread(target=waitlist.tell, args=(self.p, rid, "why"))
+            t.start()
+            t.join(0.3)
+            ledger.write_record(self.p.runs / rid, {**rec, "verdict": {"ok": True}})
+        t.join()
+        self.assertEqual((self.rec(rid)["verdict"]["ok"], self.rec(rid)["go_on"]["why"]), (True, "why"))
 
     def test_a_stop_while_it_starts_says_which_run_to_stop(self):
         rid, _ = self.stopped()

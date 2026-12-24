@@ -3,6 +3,7 @@ starts it without a window; it is no command to type. Each piece goes on through
 there to say yes: the caps, permissions and approvals of that moment hold, and what needs a person is refused."""
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import time
@@ -16,7 +17,7 @@ TEXT = ("Go on with this task: you were stopped in the middle of it ({why}). See
 WHY = {"quota": "a usage limit", "restart": "the computer went down"}
 
 
-def _start(p, one: dict):
+def _start(p, cfg: dict, one: dict):
     """`ccx resume` as `--bg` starts it, so the conversation that gave the work hears of the end (wake.after_bg). (id of the
     new run, its process), or None: it is not to start any more."""
     import json
@@ -26,7 +27,7 @@ def _start(p, one: dict):
     rec, rid = one["rec"], ledger.new_run_id(p)
     before = rec["went_on"].get("n") if isinstance(rec.get("went_on"), dict) else 0
     came = {"at": time.time(), "why": one["why"], "n": (before or 0) + 1}
-    if not standby.starts(p, one, rid):
+    if _never(p, cfg, rec) or not standby.starts(p, cfg, one, rid):
         return None
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
     return rid, detach(argv, p.runs / rid / "bg.log", {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub),
@@ -34,16 +35,16 @@ def _start(p, one: dict):
 
 
 def _not_now(p, rec: dict) -> str | None:
-    """Why it waits a little longer."""
-    from ccx import folderhold, netlook
-    if folderhold.at_work(p, Path(rec["cwd"])):
-        return "somebody is at work there"
+    """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts."""
+    from ccx import awake, folderhold, netlook
     end = time.monotonic() + NET_S
-    while netlook.offline(rec.get("agent") or rec["to"], os.environ):
+    while awake.on_mains() and netlook.offline(rec.get("agent") or rec["to"], os.environ):
         if time.monotonic() > end:
             return "no network"
         time.sleep(5)
-    return None
+    cwd = Path(rec["cwd"])
+    return ("on battery" if not awake.on_mains() else f"there is no {cwd.anchor}" if not cwd.exists() else
+            "somebody is at work there" if folderhold.at_work(p, cwd) else None)
 
 
 def _never(p, cfg: dict, rec: dict) -> str | None:
@@ -52,11 +53,21 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import awake, recover, standby, waitlist
+    from ccx import folderhold, recover, standby, waitlist
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
+    broke: list[str] = []
+
+    @contextlib.contextmanager
+    def failed(rid: str):
+        """What goes wrong with one does not hold up the others."""
+        try:
+            yield
+        except Exception:  # noqa: BLE001 — kept in a file, as in `main`
+            _keep(p)
+            broke.append(rid)
     recover.sweep(p)
-    works, later, looked = {}, [], 0.0       # run id -> (its folder, the id of the run that goes on with it, process)
+    works, later, looked = {}, [], 0.0       # run id -> (its working tree, the id of the run that goes on with it, process)
     while True:
         for rid, (_, new, proc) in list(works.items()):
             if proc.poll() is None:
@@ -71,21 +82,26 @@ def go(p) -> None:
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
                 waitlist.clear(p, why="it was switched off")
                 return
-            go_now, never = standby.due(p, cfg)
-            mains, later = awake.on_mains(), []
+            go_now, never = standby.due(p, cfg, failed)
+            later = []
             for one in go_now:
                 rec, rid = one["rec"], one["rec"]["run_id"]
                 if rid in works:
                     continue
-                if no := _never(p, cfg, rec):
-                    never[rid] = no
-                elif (not mains or len(works) >= int(cfg["defaults"].get("max_parallel", 3))
-                      or os.path.normcase(rec["cwd"]) in {folder for folder, *_ in works.values()} or _not_now(p, rec)):
-                    later.append(one)
-                elif started := _start(p, one):
-                    works[rid] = os.path.normcase(rec["cwd"]), *started
-                else:
-                    looked = 0.0                            # `due` says why not
+                with failed(rid):
+                    here = folderhold.tree(Path(rec["cwd"]))
+                    if no := _never(p, cfg, rec):
+                        never[rid] = no
+                    elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
+                          or any(folderhold.shared(here, tree) for tree, *_ in works.values()) or _not_now(p, rec)):
+                        later.append(one)
+                    elif started := _start(p, cfg, one):
+                        works[rid] = here, *started
+                    else:
+                        looked = 0.0                        # `due` says why not
+            if broke:
+                standby.stumbled(p, time.time() + AGAIN_S, broke)
+                broke.clear()
             for rid, why in never.items():
                 if why:
                     waitlist.tell(p, rid, why)
@@ -96,6 +112,12 @@ def go(p) -> None:
             return
         if works:
             time.sleep(1)
+
+
+def _keep(p) -> None:
+    """Nobody sees an error here."""
+    import traceback
+    (p.state / "go-on-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
 
 
 def main(hub: str) -> int:
@@ -115,11 +137,9 @@ def main(hub: str) -> int:
             threading.Thread(target=awake.keep, args=(over,), daemon=True).start()
             try:
                 go(p)
-            except Exception:  # noqa: BLE001 — nobody sees it here: kept in a file, and looked at again later
-                import traceback
-
+            except Exception:  # noqa: BLE001 — looked at again later
                 from ccx import standby
-                (p.state / "go-on-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                _keep(p)
                 standby.stumbled(p, time.time() + AGAIN_S)
             finally:
                 over.set()
