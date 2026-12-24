@@ -68,6 +68,8 @@ ccx run --to codex --brief-file task.md
 
 | 做什么 | 命令 |
 |---|---|
+| 给做完的活下结论 | `ccx verify` |
+| 共享记忆 | `ccx mem` |
 | 两三家一起讨论一个代价高的决定 | `ccx discuss` |
 | 开着的会话互相留言 | `ccx say`、`ccx reply` |
 | 主导之间交接 | `ccx handoff` |

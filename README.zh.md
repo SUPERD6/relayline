@@ -50,7 +50,7 @@ uvx --from relayo ccx demo
 安装（要有 Python 3.11 以上、git，和登录好的 Claude Code 或 Codex；以前装的是 `relayline`，就[改成新名字](docs/install.zh.md#from-relayline)，别再装一份）：
 
 ```bash
-pipx install relayo      # 没有 pipx：python -m pip install relayo（详见下面「快速开始」）
+pipx install relayo      # 没有 pipx：python -m pip install relayo（系统自带的 Python 不让装的话，安装页有办法）
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
 ```
 
@@ -81,14 +81,14 @@ Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安
 另一家的命令行）。
 
 ```bash
-pipx install relayo                                         # ccx 本体，给终端和 Codex 用
+pipx install relayo                                         # ccx 本体
 ccx setup                    # 向导：只问一个问题（推荐设置）；--advanced 逐步询问
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
 
 最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己跑。
 
-`ccx setup` 会改你项目之外的文件（hook、各工具规则里标记好的一段、技能的链接、MCP 服务器、它自己的文件夹 `~/.ccx-hub`）。你答应后它逐项打印改了什么，改每个文件前先备份。想在写入前先看清单，用 `ccx setup --advanced`；怎么全部拆掉，见[安装页](docs/install.zh.md)。
+`ccx setup` 会改你项目之外的文件（hook、各工具规则里标记好的一段、技能的链接、MCP 服务器、它自己的文件夹 `~/.ccx-hub`）。你答应后它逐项打印改了什么，改每个文件前先备份；MCP 服务器是用各工具自己的命令加的，不留备份。怎么先看全部清单、怎么全部拆掉，见[安装页](docs/install.zh.md)。
 提示找不到 `ccx` 时，写成 `python -m ccx`。[setup 改了什么、第一次运行逐条说明](docs/daily-use.zh.md)。
 
 然后是 ccx 真正要做的事：一件有验收命令、能判断做没做完的杂活（在你的项目里，用你自己的测试命令；`--check` 里点名的测试文件必须已经存在，否则 ccx 在启动子智能体之前就会停下）：
@@ -116,7 +116,7 @@ ccx 还能做的别的事：[全部命令和开关集中一页](docs/advanced.zh
 
 - `ccx stop <运行>` 停下一次派活和它的整个进程树；`ccx resume <运行>` 以后接着做（记录里有智能体的会话时）。
 - `ccx stop --all` 停下这个 hub 的所有活，也不让新的开始，直到你本人用 `ccx stop --lift` 确认解除；没确认停下的会列出来。目前只用假 CLI 测过。
-- `ccx undo <运行>` 先列出会还原什么，加 `--apply` 才还原（新文件移到一边，不删；只在 git 仓库里）。运行结束之后才改的文件不动，只有这次运行自己新建的文件例外：会连同你后来的修改一起移走。运行**期间**任何人在同一个文件夹里写的内容分不出来，会一起撤掉。
+- `ccx undo <运行>` 先列出会还原什么，加 `--apply` 才还原（新文件移到一边，不删；只在 git 仓库里）。运行结束之后才改的文件不动，只有这次运行自己新建的文件例外：会连同你后来的修改一起移走。被杀掉的运行没有结束记录，会整个撤掉，后来的修改也在内，预览会写明。运行**期间**任何人在同一个文件夹里写的内容分不出来，会一起撤掉。
 - `--worktree` 让一块活在自己的分支上做：合并之前，你的分支一点不动。
 - 自主度，按项目设，只管项目派的活，不管普通的 `ccx run`：**L0** 只给建议；**L1**（默认）只读的活自己派，可能改文件的先停下；**L2** 也改文件，打开 `--auto-merge on` 时还可以在本机合并一个小的、验收和审查都通过的分支，但永远不合进 `main` / `master` / 发布分支，也不推送。
 - `ccx ui` 上每个会改东西的按钮，先显示完整的 `ccx` 命令，再点一次才运行。

@@ -76,6 +76,8 @@ What the README speaks of without naming the command:
 
 | What | Command |
 |---|---|
+| your verdict on a finished run | `ccx verify` |
+| shared memory | `ccx mem` |
 | two or three vendors discuss a costly decision | `ccx discuss` |
 | open sessions write to each other | `ccx say`, `ccx reply` |
 | the baton between leads | `ccx handoff` |

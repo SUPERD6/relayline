@@ -53,7 +53,7 @@ uvx --from relayo ccx demo
 Install it (Python 3.11+, git, and Claude Code or Codex logged in; if you have it as `relayline`, [move it](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#from-relayline) instead):
 
 ```bash
-pipx install relayo      # no pipx: python -m pip install relayo (details under "Quick start")
+pipx install relayo      # no pipx: python -m pip install relayo (refused by your system Python: the install page has a way)
 ccx setup     # setup asks one question; the full steps are under "Quick start"
 ```
 
@@ -90,7 +90,7 @@ have (with only one installed, also leave out `--review on` in the second exampl
 vendor's CLI).
 
 ```bash
-pipx install relayo                                         # ccx itself, for your terminal and Codex
+pipx install relayo                                         # ccx itself
 ccx setup                    # guided: one question (recommended settings); --advanced asks every step
 ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try" --check "git diff --quiet -- README.md"
 ```
@@ -100,8 +100,8 @@ cheapest model. Run it inside a git project that has its own `README.md` and no 
 only if the run left `README.md` untouched; ccx runs it itself.
 
 `ccx setup` changes files outside your project (hooks, a marked block in each tool's rules, links to the skills, MCP servers,
-its own folder `~/.ccx-hub`). After your yes it prints each change, and it backs up every file it changes. To see the list
-before anything is written, use `ccx setup --advanced`; how to take it all out again is on the
+its own folder `~/.ccx-hub`). After your yes it prints each change, and it backs up each file before it edits it; MCP servers are
+added by the tools' own commands, without a copy. How to see the whole list first, and how to take it all out again, is on the
 [install page](https://github.com/SUPERD6/relayo/blob/main/docs/install.md). If the shell says `ccx` is not found, write
 `python -m ccx` instead. [What setup changes, and the first run line by line](https://github.com/SUPERD6/relayo/blob/main/docs/daily-use.md).
 
@@ -138,7 +138,8 @@ Two more demos without an account, one of them two changes that pass alone and f
   not see stop is listed. So far tested with fake CLIs only.
 - `ccx undo <run>` shows what it would put back; `--apply` puts it back (new files are moved aside, not deleted; in a git
   repository). Files changed since the run ended are left alone, except new files the run itself
-  made: those go with your later edits in them. What anyone wrote in the same folder *while* the run was going
+  made: those go with your later edits in them. A run that was killed has no end record: it is undone whole, later edits
+  too, and the preview says so. What anyone wrote in the same folder *while* the run was going
   cannot be told apart, and is undone with it.
 - `--worktree` runs a piece on its own branch: nothing touches yours until it is merged.
 - Autonomy, set per project; it covers the jobs of a project, not a plain `ccx run`: **L0** only proposes; **L1** (the default) runs read-only work and stops before anything that
