@@ -5,12 +5,13 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
-from ccx import whochanged as who  # noqa: E402
+from ccx import notin, whochanged as who  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 from test_folders_no_git import home  # noqa: E402,F401
@@ -75,10 +76,27 @@ def test_a_job_that_goes_on_names_the_run_that_did_it(proj):
     three = proj.give(put("a.txt", "three\n"), "a again", after=two)["run_id"]
     assert runs(show(proj, "a.txt")) == [([three, one], True)]
     assert runs(show(proj, "b.txt")) == [([two], True)]
+    assert show(proj, "b.txt")["jobs"][0]["task"] == "change a", "what the whole job was asked"
     for run in (one, two, three):               # as before ccx kept copies: by the undo record of the run before it
         (proj.runs / run / "events.jsonl").unlink()
     assert runs(show(proj, "a.txt")) == [([three, one], True)]
     assert runs(show(proj, "b.txt")) == [([two], True)]
+    proj.accept(three)
+    assert "put into work" in show(proj, "b.txt")["jobs"][0]["now"], "a later run took it along"
+
+
+def test_an_edit_between_two_runs_is_not_said_to_be_the_second_ones(proj):
+    rec = proj.give(put("n.txt", "n\n"), "make n")
+    one = rec["run_id"]
+    (Path(rec["cwd"]) / "n.txt").write_text("by hand\n")
+    two = proj.give(put("a.txt", "two\n"), "and a", after=one)["run_id"]
+    assert runs(show(proj, "n.txt")) == [([one], True)]
+    (proj.runs / two / "events.jsonl").unlink()
+    first, second = (who._Run(proj.runs / x, {}, notin.snapshot(proj.runs / x)).read() for x in (one, two))
+    asked = who._Asked("n.txt")
+    asked.want(*first.trees(), *second.trees())
+    asked.ask(proj.work)
+    assert second.changed(asked, "n.txt", first) == (True, [who.BETWEEN]), "no copy from right before it"
 
 
 def test_in_the_project_folder_itself_it_is_a_maybe(proj):
@@ -100,6 +118,22 @@ def test_what_others_committed_is_not_said_to_be_its_own(proj, both):
         out = show(proj, name)
         assert runs(out) == [([run], False)] and out["jobs"][0]["why_maybe"] == [who.COMMITS], out
     assert runs(show(proj, "b.txt")) == [([run], True)], "no commit has it"
+
+
+@pytest.mark.parametrize("both", [False, True])
+@pytest.mark.parametrize("conflict", [False, True])
+def test_a_merge_left_open(proj, both, conflict):
+    settings(proj, f"[snapshots]\nend = {str(both).lower()}\n")
+    proj.git("checkout", "-qb", "other")
+    proj.commit({"a.txt": "of another\n", "c.txt": "of another\n"})
+    proj.git("checkout", "-q", "work")
+    if conflict:
+        proj.commit({"a.txt": "mine\n"})
+    do = "import subprocess; subprocess.run(['git', 'merge', '-q', '--no-commit', '--no-ff', 'other'])\n"
+    rec, r = proj.run_it(do, "run", "--to", "codex", "--mode", "write", "--worktree", "--no-escalate", "--review", "off", "take it in")
+    for name in ("a.txt", "c.txt"):
+        out = show(proj, name)
+        assert runs(out) == [([rec["run_id"]], False)] and who.MERGING in out["jobs"][0]["why_maybe"], out
 
 
 def test_its_own_commit(proj):
@@ -124,6 +158,36 @@ def test_files_git_does_not_track(proj):
         (proj.runs / run / "events.jsonl").unlink()
     for name, run in (("mine.txt", one), ("gone.txt", one), (".env", two), ("new.txt", two)):
         assert runs(show(proj, name)) == [([run], False)], f"{name}, by the marks of an older ccx"
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_what_ccx_does_not_see(proj, both):
+    settings(proj, f"[snapshots]\nend = {str(both).lower()}\n")
+    proj.commit({".gitignore": ".env\n*.log\n"})
+    (proj.work / ".env").write_text("K=not-a-real-one\n")
+    (proj.work / ".ccx").mkdir(exist_ok=True)
+    (proj.work / ".ccx" / "mine.md").write_text("mine\n")
+    proj.run_it("", *HERE, "a look")
+    proj.run_it(put("a.txt", "2\n"), *HERE, "change a")
+    for name in (".env", ".ccx/mine.md"):
+        out = show(proj, name)
+        assert not out["jobs"] and "not_checked" not in out and "看不到" in out["note"] + "看不到" * (name[1] == "c"), out
+
+
+def test_one_damaged_record_hides_nothing_else(proj):
+    good = proj.give(put("a.txt", "good\n"), "change a")["run_id"]
+    bad = [proj.give(put("a.txt", f"{i}\n"), f"change a, {i}")["run_id"] for i in range(3)]
+    for run, new in zip(bad, ({"store": 7}, {"after": {"untracked": 5, "tree": "ab" * 20}}, {"untracked": 3, "base": [1]})):
+        f = proj.runs / run / "undo.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), **new}), encoding="utf-8")
+    (proj.runs / bad[2] / "events.jsonl").unlink()
+    out = show(proj, "a.txt")
+    assert ([good], True) in runs(out)
+    told = {r for ids, _ in runs(out) for r in ids} | set(out["not_checked"]["runs"])
+    assert told == {good, *bad}, out
+    (proj.runs / bad[0] / "run.json").write_text("{")
+    (proj.runs / bad[0] / "undo.json").write_text("{")
+    assert "1 runs have no readable record" in show(proj, "a.txt")["note"]
 
 
 def test_a_run_whose_copies_are_gone_is_named(proj):
@@ -154,6 +218,21 @@ def test_a_folder_without_git(home):
     assert runs(show(home, "new 新.txt", cwd=home.work / "sub")) == [([run], False)]
 
 
+def test_a_folder_without_git_and_a_run_that_goes_on(home):
+    one = home.run_it("open('a.py','w').write('changed')")[0]["run_id"]
+    two = home.run_it("open('b.py','w').write('n'); open('out.log','w').write('n')", "resume", one, "and b")[0]["run_id"]
+    assert runs(show(home, "a.py")) == [([one], False)]
+    assert runs(show(home, "b.py")) == [([two], False)]
+    back = home.run_it("open('a.py','w').write('print(1)\\n')", "resume", two, "a as it was")[0]["run_id"]
+    assert runs(show(home, "a.py")) == [([back, one], False)], "the way back is a change as well"
+    (home.work / ".gitignore").write_text("*.log\n")
+    for name in ("out.log", "node_modules/x.js"):
+        (home.work / name).parent.mkdir(exist_ok=True)
+        (home.work / name).write_text("x")
+        out = show(home, name)
+        assert not out["jobs"] and "ignores this file" in out["note"], out
+
+
 def test_names(proj):
     (proj.work / "深 层").mkdir()
     proj.commit({"深 层/[a]*.txt": "1\n"})
@@ -162,6 +241,10 @@ def test_names(proj):
     assert runs(show(proj, "[a]*.txt", cwd=proj.work / "深 层")) == [([run], True)]
     shutil.rmtree(proj.work / "深 层")
     assert runs(show(proj, "深 层/[a]*.txt")) == [([run], True)], "the file and its folder are gone"
+    proj.commit({"Makefile": "x\n"})
+    make = proj.give("import os; os.remove('Makefile')", "no make")["run_id"]
+    (proj.work / "Makefile").unlink()
+    assert runs(show(proj, "Makefile")) == [([make], True)], "gone, and its name could be the id of a run"
     assert not show(proj, "a.txt")["jobs"]
     proj.git("config", "core.ignorecase", "true")
     proj.commit({"B.txt": "1\n"})
@@ -181,7 +264,9 @@ def test_what_is_asked_wrong(proj):
     assert r.returncode and "is a folder" in r.stdout + r.stderr
     (proj.work / ".ccx").mkdir(exist_ok=True)
     (proj.work / ".ccx" / "x").write_text("")
-    assert "ignores this file" in show(proj, ".ccx/x")["note"]
+    assert "its own folder" in show(proj, ".ccx/x")["note"]
+    with mock.patch.object(Path, "is_dir", lambda f: False), pytest.raises(ValueError, match="there is no"):
+        who._place(Path("/no/such/disk.txt"))
 
 
 def test_another_project_is_not_looked_at(proj, tmp_path):
