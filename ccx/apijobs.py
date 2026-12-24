@@ -1,0 +1,507 @@
+"""Jobs as the one interface tells them (docs/api.md): the runs that are one job, its row and its details, read from ccx's
+records. Reads only.
+
+A job is a run with everything that went on from it: fix rounds, another AI that took over, corrections. It keeps the id of
+the first one. A new task in the same conversation is a job of its own; a message answered in it belongs to the job, but
+never speaks for its result. Pieces of a queue that have not started have no record yet, so they are not jobs here."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import handdown, ledger, viewdata, workbench
+from .assessment import check_status, review_status
+from .gitpaths import _group, worktree_repo
+from .lang import say
+from .mcp_jobs import Jobs, _moved
+from .metering import cost_unknown
+from .printed import one_line
+from .rungs import split_spec
+from .transcript import COMMAND_SECRETS, redact
+from .usage import _ts
+from .workbench_history import is_side, parent
+
+UNFINISHED = ("partial", "blocked", "failed", "stopped", "interrupted")
+NOT_BEGUN = ("needs the person", "not started")
+LANES = ("needs you", "doing", "reviewing", "ended")
+FILES = 200
+
+
+def clean(value) -> str:
+    """Whole text for an answer, keys blacked out."""
+    return redact(str(value or ""), *COMMAND_SECRETS).strip()
+
+
+def line(value, size: int) -> str:
+    return one_line(clean(value), size)
+
+
+def kept(d: dict) -> dict:
+    """Without what is not known: in this interface a missing field says so."""
+    return {k: v for k, v in d.items() if v is not None and v != ""}
+
+
+def when(value) -> int | None:
+    """Seconds since 1970 of a time in a record: a number, or as text with its zone."""
+    if isinstance(value, str):
+        value = _ts(value)
+    return round(value) if ledger._is_finite_num(value) and 0 < value < 1e12 else None
+
+
+def worker(rung) -> dict | None:
+    """{agent, model, effort} of a rung ccx recorded."""
+    if not rung or not isinstance(rung, str):
+        return None
+    agent, model, effort = split_spec(rung)
+    return kept({"agent": agent, "model": model if model not in ("None", "default") else None, "effort": effort}) if agent else None
+
+
+def _dict(x) -> dict:
+    return x if isinstance(x, dict) else {}
+
+
+def _list(x) -> list:
+    return x if isinstance(x, list) else []
+
+
+@dataclass
+class Job:
+    """The records of one job, oldest first; `last` speaks for its result."""
+    id: str
+    root: Path | None
+    runs: list[dict] = field(default_factory=list)
+    asides: list[dict] = field(default_factory=list)       # messages answered in its conversation
+    reviewer: dict | None = None                           # the record of a review of it that is under way
+    unreadable: bool = False
+
+    @property
+    def last(self) -> dict:
+        return self.runs[-1]
+
+    @property
+    def ids(self) -> set[str]:
+        return {r["run_id"] for r in (*self.runs, *self.asides)}
+
+    @property
+    def project(self) -> str | None:
+        return viewdata._pid(self.root) if self.root else None
+
+
+def collect(rd) -> dict[str, Job]:
+    """Every job by its id. Tests, probes, reviews and dismissed runs are none. A record that is there and cannot be read
+    is a job of which only that is known."""
+    scratch, demo, places, homes = viewdata.scratch_roots(rd.p), viewdata.is_demo(rd.p), {}, {}
+    seen, reviews, broken = {}, {}, []
+    for f in ledger.record_files(rd.p):
+        rid = f.parent.name
+        try:
+            rec = rd.json_file(f)
+            if rec is None:
+                if f.exists():
+                    broken.append(rid)
+                continue
+            of = str(rec.get("label") or "")
+            if of.startswith("review:") and rec.get("state") == "running":
+                reviews[of[7:]] = rec
+            if found := workbench._read_run(rd, rid, scratch, demo, places, rec):
+                root = homes.get(found[0]) or homes.setdefault(found[0], _group(found[0]))
+                seen[rid] = root, found[1]
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            broken.append(rid)
+    jobs: dict[str, Job] = {}
+    for rid, (root, rec) in sorted(seen.items(), key=lambda x: (when(x[1][1].get("ts")) or 0, x[0])):
+        first, aside, path = rid, False, {rid}
+        while True:
+            r = seen[first][1]
+            aside = aside or is_side(r)
+            before = r.get("resumed_from") if is_side(r) else parent(r)
+            if not isinstance(before, str) or before in path or before not in seen:
+                break
+            path.add(before)
+            first = before
+        job = jobs.setdefault(first, Job(first, seen[first][0]))
+        (job.asides if aside and first != rid else job.runs).append(rec)
+        if rid in reviews:
+            job.reviewer = reviews[rid]
+    for job in [j for j in jobs.values() if not j.runs]:      # what it began with has a later start than what followed: a clock set back
+        job.runs = [job.asides.pop(0)]
+    jobs.update({rid: Job(rid, None, unreadable=True) for rid in broken})
+    return jobs
+
+
+class Facts:
+    """What the records say about one job, before anybody asks for it."""
+
+    def __init__(self, rd, job: Job, verdicts: dict, landed: set, review_on: bool, lang: str | None):
+        self.rd, self.p, self.job, self.lang = rd, rd.p, job, lang
+        rec = self.rec = job.last
+        self.landed = rec["run_id"] in landed
+        self.running = self._running()
+        self.state = "blocked" if self._asks() and not self.running else Jobs._state(rec, self.running)
+        self.check = self._check()
+        self.review = self._review(review_on)
+        self.verdict = next((v for v in (rec.get("verdict"), verdicts.get(rec["run_id"]))
+                             if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")), None)
+        self.can_undo, self.undo = viewdata._undo_state(rd, rec)
+
+    def say(self, key: str, **params) -> str:
+        return say("api_" + key, self.p, lang=self.lang, **params)
+
+    def _running(self) -> bool:
+        from .fixrounds import fix_round_due, fix_round_finishing
+        rec = self.rec
+        return (rec.get("state") == "running" or fix_round_due(self.p, rec)
+                or bool(rec.get("review_round")) and len(self.job.runs) > 1 and fix_round_finishing(self.p, rec))
+
+    def _asks(self) -> list[str]:
+        """What the AI at work asks: it has stopped until somebody answers."""
+        res = _dict(self.rec.get("result"))
+        asked = [clean(q) for q in _list(res.get("open_questions")) if str(q or "").strip()]
+        return asked if res.get("status") == "blocked" else []
+
+    def _check(self) -> str:
+        rec = self.rec
+        if self.running or self.state in NOT_BEGUN:
+            return "not yet" if rec.get("check_cmd") else "missing"
+        return check_status(rec)
+
+    def _review(self, review_on: bool) -> str:
+        rec, asked = self.rec, self.rec.get("review_mode")
+        if self.running or self.state in NOT_BEGUN:
+            return "skipped" if rec.get("mode") == "read" else "missing" if asked == "off" or not review_on and asked != "on" else "not yet"
+        got = review_status(rec)
+        if got != "missing":
+            return got
+        if rec.get("review"):                              # it was due, and nobody could do it
+            return "not-run"
+        # ccx writes nothing when its rules ask for no review. Only for a job that came to its end is that the reason
+        quiet = self.state in ("done", "partial") and (rec.get("mode") == "read" or asked == "auto" and review_on)
+        return "skipped" if quiet else "missing"
+
+    # ---- how sure ----
+
+    @property
+    def proof(self) -> str:
+        if self.running or self.state in NOT_BEGUN:
+            return "not yet"
+        if "unknown" in (self.check, self.review):
+            return "unknown"
+        if self.state in UNFINISHED:
+            return "unfinished"
+        if self.state in ("check failed", "review found problems") or self.check == "failed" or self.review == "issues":
+            return "failed"
+        if self.rec.get("mode") == "read":
+            return "read only"
+        if self.review in ("not-run", "not-independent", "missing"):
+            return "not reviewed"
+        return "checked" if self.review == "passed" else "own word"
+
+    def proof_why(self) -> str | None:
+        proof, by = self.proof, str(_dict(self.rec.get("review")).get("by") or "?").split(":")[0]
+        if proof == "unfinished":
+            return self.say("why_asks") if self._asks() else self.say("why_unfinished", what=self.say("state_" + self.state))
+        if proof == "failed":
+            return self.say("why_check_failed") if self.check == "failed" else self.say("why_review_issues", who=by)
+        if proof == "not reviewed":
+            return self.say("why_review_" + self.review.replace("-", "_"), who=by)
+        if proof == "checked":
+            return self.say("why_checked", who=by)
+        if proof == "own word":
+            return self.say("why_check_" + self.check)
+        return self.say("why_unknown") if proof == "unknown" else None
+
+    # ---- the row ----
+
+    @property
+    def taken(self) -> str | None:
+        if not self.verdict:
+            return None
+        if not self.verdict["ok"]:
+            return "no"
+        return "yes" if self.proof != "not reviewed" else "unreviewed"
+
+    @property
+    def undone(self) -> bool:
+        return "undone" in self.undo and "undo_left" not in self.undo
+
+    def in_folder(self) -> str | None:
+        rec = self.rec
+        if rec.get("mode") != "write" or self.state in NOT_BEGUN:
+            return None
+        if self.undone:
+            return "no"
+        if self.undo.get("undo_unreadable"):
+            return "unknown"
+        return "yes" if self.landed or not worktree_repo(rec["cwd"]) else "no"
+
+    def files(self) -> int | None:
+        """How many files it changed, by git's own count when it ended."""
+        if self.rec.get("mode") == "read":
+            return 0 if not self.running else None
+        said = str(self.rec.get("diffstat") or "")
+        if said == "no changes":
+            return 0
+        counts = re.findall(r"(\d+) (?:new untracked |changed )?files?\b", said)          # workspace.diffstat's words
+        return sum(map(int, counts)) if counts else None
+
+    def rev(self) -> str:
+        rec = self.rec
+        what = [rec["run_id"], self.state, rec.get("diffstat"), self.check, self.review, self.taken, self.undo]
+        return "r" + hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+    def by(self) -> dict | None:
+        rec, tried = self.rec, ledger.attempts_of(self.rec)
+        now = _dict(rec.get("current")) if self.running else {}
+        return worker(now.get("rung") or (tried[-1].get("rung") if tried else None) or rec.get("actual_first_rung") or rec.get("first_rung"))
+
+    def reviewer(self) -> dict | None:
+        if live := self.job.reviewer:
+            return worker(_dict(live.get("current")).get("rung") or live.get("first_rung"))
+        return worker(_dict(self.rec.get("review")).get("by")) or (worker(self.rec.get("reviewer")) if self.review == "not yet" else None)
+
+    def moved(self) -> dict | None:
+        for rec in reversed(self.job.runs):
+            if move := _moved(rec):
+                tried = ledger.attempts_of(rec)
+
+                def who(name, last):
+                    of = [a for a in tried if a.get("agent") == name]
+                    return worker(of[-1 if last else 0].get("rung")) if of else {"agent": str(name)}
+                new = next((a for a in tried if a.get("agent") == move["to"]), {})
+                return kept({"from": who(move.get("from") or "?", True), "to": who(move["to"], False), "at": when(new.get("started_at")),
+                             "named": True if rec.get("model_named") or rec.get("pinned") else None,
+                             "why": line(move.get("why"), 200)})
+        return None
+
+    def spent(self) -> dict:
+        usd, unknown, priced = 0.0, 0, False
+        for rec in (*self.job.runs, *self.job.asides):
+            for a in ledger.attempts_of(rec):
+                if cost_unknown(a):
+                    unknown += 1
+                elif ledger._is_finite_num(a.get("ae_usd")):
+                    usd, priced = usd + a["ae_usd"], True
+            review = _dict(rec.get("review"))
+            if ledger._is_finite_num(review.get("usd")):
+                usd, priced = usd + review["usd"], True
+            unknown += review.get("usd_unknown") if type(review.get("usd_unknown")) is int else 0
+            if rec.get("state") == "running" and _dict(rec.get("current")).get("n", -1) == len(ledger.attempts_of(rec)):
+                unknown += 1                               # the step it is at: its cost comes with its end
+        return {**({"usd": round(usd, 4)} if priced else {}), **({"unpriced": unknown} if unknown else {})}
+
+    def doing(self) -> str:
+        return viewdata.doing(self.rd, self.p.runs / self.rec["run_id"], self.rec)
+
+    def step(self) -> str | None:
+        if not self.running:
+            return None
+        rec, now = self.rec, _dict(self.rec.get("current"))
+        if live := self.job.reviewer:
+            return self.say("step_review", who=(worker(live.get("first_rung")) or {}).get("agent") or live.get("to"))
+        tried, who = ledger.attempts_of(rec), now.get("agent")
+        if not who or now.get("n", len(tried)) < len(tried):
+            return self.say("step_between")
+        moved = _moved(rec)
+        said = (self.say("step_fix", who=who) if rec.get("review_round") else
+                self.say("step_after", who=who, old=moved.get("from")) if moved.get("to") == who else self.say("step_doing", who=who))
+        seen = self.doing()
+        return said + (self.say("step_seen", what=seen) if seen else "")
+
+    def ended_at(self) -> int | None:
+        if self.running or self.state in NOT_BEGUN:
+            return None
+        times = [when(_dict(self.rec.get("review")).get("ended_at"))]
+        for a in ledger.attempts_of(self.rec):
+            for began, took in (("started_at", "seconds"), ("check_started_at", "check_seconds")):
+                if (at := when(a.get(began))) and ledger._is_finite_num(a.get(took)):
+                    times.append(when(at + a[took]))
+        if known := [t for t in times if t]:
+            return max(known)
+        try:                                               # who wrote its end claimed that first
+            return when((self.p.runs / self.rec["run_id"] / "final.lock").stat().st_mtime)
+        except OSError:
+            return None
+
+    def can(self) -> list[str]:
+        """What the person may do; `for_ai` takes away what an AI may not."""
+        if self.running:
+            return ["stop"]
+        out = []
+        if self.state not in NOT_BEGUN:
+            if self.rec.get("mode") == "write" and not self.verdict and not self.undone and self.state not in ("interrupted", "stopped"):
+                out.append("accept")
+            out.append("go_on")
+            if self.can_undo and not self.undo:
+                out.append("undo")
+            elif self.undone:
+                out.append("bring back")
+        return out
+
+    def lane(self, need: str | None) -> str:
+        return ("needs you" if need else "reviewing" if self.running and self.job.reviewer else "doing" if self.running
+                else "reviewing" if self.review == "owed" else "ended")
+
+    def row(self, need: str | None = None) -> dict:
+        rec, first = self.rec, self.job.runs[0]
+        cap = rec.get("max_usd_cap")
+        by = first.get("asked_by") or first.get("caller")
+        return kept({
+            "id": self.job.id, "rev": self.rev(), "project": self.job.project, "title": self.title(), "state": self.state,
+            "lane": self.lane(need), "proof": self.proof, "proof_why": self.proof_why(), "by": self.by(), "reviewer": self.reviewer(),
+            "asked_by": line(by, 60) if by else None, "mode": rec.get("mode") if rec.get("mode") in ("read", "write") else None,
+            "check": self.check, "review": self.review, "spent": self.spent(), "cap": cap if ledger._is_finite_num(cap) and cap > 0 else None,
+            "started_at": when(first.get("ts")), "ended_at": self.ended_at(), "step": self.step(),
+            "stopping": True if self.running and (self.p.runs / rec["run_id"] / "stop.request").exists() else None,
+            "moved": self.moved(), "need": need, "files": self.files(), "in_folder": self.in_folder(), "taken": self.taken,
+            "undone": True if self.undone else None, "can": [*(["answer"] if need else []), *self.can()]})
+
+    def title(self) -> str:
+        first = self.job.runs[0]
+        label = str(first.get("label") or "")
+        said = label if label and not label.startswith("q:") else viewdata._brief_of(self.p.runs / first["run_id"], self.rd)
+        return line(next((x for x in said.splitlines() if x.strip()), ""), 80) or self.job.id
+
+    # ---- one job in full ----
+
+    def asked(self) -> str:
+        """The task as the person or AI gave it, without what ccx put around it."""
+        d = self.p.runs / self.job.runs[0]["run_id"]
+        try:
+            return clean((d / "brief.md").read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return clean(viewdata._brief_of(d, self.rd))
+
+    def why_review(self) -> str | None:
+        rec, review = self.rec, _dict(self.rec.get("review"))
+        if rec.get("mode") == "read":
+            return "read"
+        if rec.get("reviewer"):
+            return "named"
+        if rec.get("review_mode") == "off":
+            return "told not to"
+        if self.review in ("passed", "issues"):
+            return "big" if "lines" in str(review.get("reason")) or rec.get("risk") in ("visible", "critical") else None
+        return {"not-independent": "same company", "skipped": "small"}.get(self.review)
+
+    def findings(self) -> list[dict]:
+        """Problems the reviews and the last check found. `yes` only when a later review passed."""
+        out, runs = [], self.job.runs
+        for i, rec in enumerate(runs):
+            review = _dict(rec.get("review"))
+            later = [review_status(r) for r in runs[i + 1:]]
+            fixed = "yes" if "passed" in later else "unknown" if later else "no"
+            for text in _list(review.get("issues_full")) or _list(review.get("issues")):
+                said = clean(text)
+                mark, _, rest = said.partition("]")
+                marked = mark.lower() in ("[must", "[should")
+                out.append(kept({"say": rest.strip() if marked else said, "found_by": worker(review.get("by")),
+                                 "must": mark.lower() == "[must" if marked else None, "fixed": fixed}))
+        if self.check == "failed":
+            out.append({"say": self.say("why_check_failed"), "must": True, "fixed": "no"})
+        return out
+
+    def steps(self) -> list[dict]:
+        out = []
+
+        def add(what, text, **more):
+            out.append(kept({"what": what, "say": text, **more}))
+        for rec in self.job.runs:
+            before = None
+            for a in ledger.attempts_of(rec):
+                who, at = worker(a.get("rung")) or {"agent": str(a.get("agent") or "?")}, when(a.get("started_at"))
+                if before and before["agent"] != who["agent"]:
+                    add("handed over", self.say("ev_handed", who=who["agent"], old=before["agent"]), at=at, by=who)
+                fix = bool(rec.get("review_round"))
+                add("fixed" if fix else "wrote", self.say("ev_fixed" if fix else "ev_wrote", who=who["agent"]), at=at, by=who)
+                before = who
+            got = check_status(rec)
+            if rec.get("check") and got != "missing":
+                add("checked", self.say("ev_check_" + ("passed" if got in ("passed", "self_checked", "weak") else "failed" if got == "failed" else "unclear")),
+                    ok=True if got == "passed" else False if got == "failed" else None)
+            review, got = _dict(rec.get("review")), review_status(rec)
+            if review.get("by") and got not in ("missing", "skipped", "not-run"):
+                who = worker(review["by"])
+                add("reviewed", self.say("ev_review_" + {"passed": "passed", "issues": "issues"}.get(got, "unclear"), who=who["agent"]),
+                    at=when(review.get("ended_at")), by=who, ok=True if got == "passed" else False if got == "issues" else None)
+            if rec.get("state") != "running" and rec.get("kind") in ("user_stopped", "interrupted") or rec.get("max_usd"):
+                add("stopped", self.say("ev_stopped" if rec.get("kind") == "user_stopped" else
+                                        "ev_broke_off" if rec.get("kind") == "interrupted" else "ev_cap"))
+        if self.verdict:
+            ok = self.verdict["ok"]
+            add("taken" if ok else "turned down", " ".join(filter(None, (self.say("ev_taken" if ok else "ev_turned_down"),
+                                                                         line(self.verdict.get("note"), 300)))), at=when(self.verdict.get("ts")))
+        if "undone" in self.undo:
+            left = [n for k, v in _dict(self.undo.get("undo_left")).items() if isinstance(v, list) for n in v]
+            add("undone", self.say("ev_undone_part", files=line(", ".join(left), 300)) if left else self.say("ev_undone"),
+                at=when(self.undo["undone"]), ok=not left)
+        return out
+
+    def changed_files(self) -> tuple[list[dict] | None, str | None]:
+        names, source = handdown.files_of(self.p, self.rec, self.job.root)
+        if not names and source is None and self.files() is None:
+            return None, None                              # nothing recorded: not known, not none
+        return ([{"path": line(n, 400)} for n in names[:FILES]],
+                "record" if source is None else "now" if source.startswith("git now") else "own word")
+
+    def views(self) -> list[dict]:
+        return [kept({"by": line(r.get("by"), 60) or "?", "ok": r.get("decision") == "accept", "say": clean(r.get("note"))})
+                for r in self.rd.ledger_rows() if r.get("type") == "mcp_view" and r.get("run_id") in self.job.ids]
+
+    def sessions(self) -> list[dict]:
+        out = {}
+        for rec in self.job.runs:
+            for a in (*ledger.attempts_of(rec), {"agent": rec.get("agent") or rec.get("to"), "session_id": rec.get("session_id")}):
+                if a.get("session_id") and a.get("agent"):
+                    key = str(a["agent"]), str(a["session_id"])
+                    out.pop(key, None)
+                    out[key] = {"agent": key[0], "id": key[1]}
+        return list(out.values())[::-1]
+
+    def detail(self) -> dict:
+        rec, res = self.rec, _dict(self.rec.get("result"))
+        files, source = self.changed_files() if rec.get("mode") == "write" and not self.running else (None, None)
+        problem = None if self.running or self.state == "done" else clean(rec.get("error"))
+        return kept({
+            "asked": self.asked(), "said": clean(res.get("summary")), "problem": problem, "why_review": self.why_review(), "files": files,
+            "files_from": source, "check_ran": clean(_dict(rec.get("check")).get("cmd")), "findings": self.findings(),
+            "reviewer_said": clean(_dict(rec.get("review")).get("summary")), "views": self.views(), "steps": self.steps(),
+            "folder": rec["cwd"] if worktree_repo(rec["cwd"]) else None, "sessions": self.sessions()})
+
+    def text(self, what: str) -> str:
+        """One long text in full, keys blacked out."""
+        rec = self.rec
+        if what == "answer":
+            return clean(_dict(rec.get("result")).get("summary") or rec.get("error"))
+        if what == "check":
+            return clean(_dict(rec.get("check")).get("tail"))
+        if what == "review":
+            rounds = [[f"- {x}" for x in _list(v.get("issues_full")) or _list(v.get("issues"))] or [v.get("summary") or v.get("error") or ""]
+                      for r in self.job.runs if (v := _dict(r.get("review")))]
+            return clean("\n\n".join("\n".join(map(str, x)) for x in rounds))
+        from . import holds
+        from .review import changes
+        from .workspace import run_snapshot
+        cwd = Path(rec["cwd"])
+        if not cwd.is_dir():
+            raise LookupError(self.say("no_folder"))
+        if hold := holds.held(cwd, "git"):
+            raise LookupError(holds.said(hold, "git"))
+        try:
+            return clean(changes(cwd, run_snapshot(self.p, rec))[1])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            raise LookupError(self.say("no_diff")) from exc
+
+
+def unreadable(job: Job, lang: str | None, p) -> dict:
+    """The row of a job whose record cannot be read: nothing else about it is certain."""
+    return {"id": job.id, "rev": "r-unreadable", "title": job.id, "state": "unreadable", "lane": "ended", "proof": "unknown",
+            "proof_why": say("api_why_unreadable", p, lang=lang), "check": "unknown", "review": "unknown", "spent": {}, "can": []}
+
+
+def recent(rec: dict, days: float) -> bool:
+    return (when(rec.get("ts")) or 0) > time.time() - days * 86400

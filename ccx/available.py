@@ -675,14 +675,14 @@ def _states(p, cfg: dict, names: list, ran: dict, ask: bool) -> dict:
 
 
 @quota.reading_scope()
-def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=()) -> dict:
+def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=(), probe: bool = True) -> dict:
     """{"agents": rows, "refreshed": {agent: "ok" or what went wrong}, "requests": who got a request to a model}.
     `names`: default every tool ccx knows, plus the pay-per-token providers whose key is set. ask: see the top of the
     file. refresh=True asks every tool that can say its quota itself; one that cannot (or failed) gets the quota request
     where there is no reading, or a window's is too old or from before its reset. "stale" asks only where the reading is
     missing or too old, and sends a request only where `ccx run` would (quotaprobe.maybe_refresh: an existing reading that is
     too old, with its cool-down; nothing when that is switched off). A tool that is missing, logged out or in `exclude`
-    is never asked for its quota."""
+    is never asked for its quota. probe=False: only the tools' own commands, never a request to a model."""
     from .pickable import provider_agents
     names = list(dict.fromkeys(names if names is not None else (*agents.NAMES, *provider_agents(cfg))))
     none = _no_runs()
@@ -704,7 +704,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
         if refresh != "stale" or automatic:
             can_say = say_it(lambda ad: ad.ask_quota or ad.ask_models)
             refreshed, answered = _refresh_official(p, cfg, can_say, refresh == "stale", max_age)
-        can = [a for a in can if a not in answered and not _current(p, a, max_age)]
+        can = [a for a in can if probe and a not in answered and not _current(p, a, max_age)]
         got = (quotaprobe.maybe_refresh(p, cfg, can) if refresh == "stale" else quotaprobe.refresh(p, can)) if can else {}
         requests = [a for a, r in got.items() if r.get("source") == "probe" and not r.get("skipped")]
         refreshed.update({a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()})

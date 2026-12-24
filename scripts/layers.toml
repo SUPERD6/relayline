@@ -242,6 +242,9 @@ views = [
 # command line, web page, MCP, hooks and set-up; no earlier layer should import these
 shells = [
     "__main__",
+    "api",
+    "apijobs",
+    "apiread",
     "cli",
     "commands",
     "commands.ability",
