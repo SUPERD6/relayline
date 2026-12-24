@@ -35,7 +35,7 @@ def keep(p, state: Path, room: str, rid: str, project: Path, who: str, title: st
     write_json(p.state / FOLDER / f"{rid}.json", {
         "id": rid, "state": str(state), "room": room, "project": str(project), "who": who, "title": title, "at": time.time(),
         "folder": folder and str(folder),
-        **{k: refusal.get(k) for k in ("why", "only_the_person")}, "rules": bool(refusal.get("rules"))})
+        **{k: refusal.get(k) for k in ("why", "only_the_person")}, "rules": bool(refusal.get("rules"))}, cache=False)
 
 
 def _files(p) -> list[Path]:

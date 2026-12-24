@@ -111,6 +111,17 @@ def test_a_damaged_catalog_leaves_no_project_without_its_level(tmp_path, capsys,
     assert not projects.problem(p) and level("notes-site")["level"] == "L2"
 
 
+def test_a_scan_says_which_levels_no_project_has_any_more(tmp_path, capsys):
+    catalog(tmp_path)
+    autonomy.set_level(paths(), "L0", "desk-pet")
+    group = tmp_path / "ws" / "group"
+    assert cli.main(["projects", "scan", "--root", str(group)]) == 0
+    assert "levels_of_no_project" not in capsys.readouterr().out
+    (group / "desk-pet").rename(group / "pet-two")
+    assert cli.main(["projects", "scan", "--root", str(group)]) == 0
+    assert json.loads(capsys.readouterr().out)["levels_of_no_project"] == ["desk-pet"]
+
+
 def test_setting_a_level_leaves_a_damaged_file_as_it_is(tmp_path):
     catalog(tmp_path)
     p = paths()

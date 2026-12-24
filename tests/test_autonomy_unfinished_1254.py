@@ -18,7 +18,7 @@ from test_accept_unfinished_1229 import PASS, KilledEnv
 from test_queue_accept import git
 
 from ccx import automerge, autonomy, queue as wq, unfinished
-from ccx.accept import _top
+from ccx.accept import _top, merge_not_recorded
 from ccx.commands import autonomy as cmd
 from ccx.config import Paths
 from ccx.workspace import full_tree
@@ -120,8 +120,17 @@ class TestStopsOnTheKilledAcceptsMerge(AutoEnv):
             self.assertEqual((f.read_text(encoding="utf-8"), git(self.work, "rev-parse", "HEAD")), (bad, head))
             items = wq.load(self.work)["items"]
             self.assertTrue(unfinished.of_piece(Paths(self.hub), self.work, _top(self.work), items[q1]))
+            with mock.patch("ccx.accept.paths", return_value=Paths(self.hub)):
+                self.assertIn(f"delete {f}", merge_not_recorded(self.work, [q2])[0])     # names the file, not that piece
         f.unlink()                                                        # the person looked: it goes on
         self.assertEqual([x["id"] for x in self.next_accept(q2, "--check", PASS, code=0)["accepted"]], [q2])
+
+    def test_one_that_cannot_be_read_stops_a_renamed_branch_too(self):
+        q1, q2, prev = self.killed()
+        (f,) = self.records()
+        f.write_text("{", encoding="utf-8")
+        git(self.work, "branch", "-m", "work", "work2")
+        self.assertIn("cannot be read", self.next_accept(q2, "--check", PASS, code=2)["unfinished"]["why"])
 
     def test_one_into_another_branch_that_cannot_be_read_is_only_said(self):
         q1, q2, prev = self.killed()

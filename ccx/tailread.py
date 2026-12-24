@@ -225,9 +225,9 @@ def _keep_bad(path: Path) -> None:
     hooktimeout.note("Damaged", f"{path.name} kept aside")       # a hook's stderr is rarely seen; `ccx doctor` is
 
 
-def write_json(path: Path, obj) -> None:
+def write_json(path: Path, obj, cache: bool = True) -> None:
     """Replace `path` in one step, so a reader (or a second hook running at the same time) never sees half a file.
-    A folder that cannot be written is not an error: the next turn just reads more."""
+    A folder that cannot be written is not an error: the next turn just reads more. `cache`: as jsonfile.atomic_json."""
     with contextlib.suppress(OSError):
         _sweep(path)
-        atomic_json(path, obj, time.monotonic(), cache=True)
+        atomic_json(path, obj, time.monotonic(), cache=cache)

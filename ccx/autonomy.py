@@ -126,19 +126,24 @@ def _project_file(path: str | None) -> dict:
         return {"level": "L0"}
 
 
+def no_catalog(lost: str, project: str | None = None) -> dict:
+    """level_for when the catalog cannot be read (`lost`: projects.problem)."""
+    return {"level": "L0", "source": NO_CATALOG, "auto_merge": False, "project": project, "means": MEANS["L0"],
+            "problem": lost}
+
+
 def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, flag: str | None = None) -> dict:
     """The level that applies to `project` (a catalog name or entry; None = no project) and where it came from.
     -> {level, source, auto_merge, project, means}. Also what `ccx ui` shows."""
     p = p or paths()
     cfg = cfg if cfg is not None else load_config(p)
+    if not flag and (lost := projects.problem(p)):     # before it is looked in: a new one can be there a moment later
+        return no_catalog(lost, project["name"] if isinstance(project, dict) else project)
     st = settings(cfg)
     level, source = _norm(st["level"]), "config"
     e = _entry(p, project)
     name = e["name"] if e else (project if isinstance(project, str) else None)
-    if lost := projects.problem(p):
-        own, bad, said = {}, NO_CATALOG, lost
-    else:
-        own, bad, said = _hub_level(p, name) if name else ({}, "", "")
+    own, bad, said = _hub_level(p, name) if name else ({}, "", "")
     if bad:                                    # what it said is not known, so it counts as the strictest
         level, source = "L0", bad
     elif own.get("level"):
