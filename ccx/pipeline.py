@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, roles
+from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, roles
 from .assessment import review_word
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
@@ -1344,6 +1344,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         row = row_of("docs")
         row["check"] = said
         gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))
+        own_files.note(row, chk)
         if said in ("broken", "failed"):
             row["headline"], row["ok"] = receipt_headline(compact(rec, cfg)), False
         elif nothing_changed(rec):
@@ -1356,6 +1357,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         git_said = f"; {gitconfig.said_held(chk['git_held'])}" if chk.get("git_held") else ""
         if said == "stopped":       # the docs stage stays done: `ccx resume` runs only this check again
             end("stopped", "docs", "stopped by `ccx stop` during the check after the docs stage (no result)" + git_said)
+        elif said == "broken" and chk.get("own_files_changed"):
+            end("failed", "docs", f"the check after the docs stage: {chk['broken']}. {undo}{git_said}")
         elif said == "broken":
             end("failed", "docs", f"the check after the docs stage could not test anything (check_broken, exit "
                                   f"{chk.get('exit')}): this says nothing about the docs; fix the check command. "

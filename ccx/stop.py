@@ -689,7 +689,7 @@ def stop_check_state(record: dict) -> str:
     if not chk:
         return "not run"
     if chk.get("broken"):
-        return "tested nothing"
+        return "does not count" if chk.get("own_files_changed") else "tested nothing"
     if chk.get("stopped"):                    # ended by the stop itself, or never started because of it
         return "not run" if chk.get("started") is False else "interrupted, no result"
     passed = chk.get("passed")

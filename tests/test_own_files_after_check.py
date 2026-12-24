@@ -1,0 +1,235 @@
+"""The acceptance command runs what a sub-agent wrote, with the person's rights. When ccx's own settings, holds or
+approvals are not as they were afterwards, its result does not count, and the receipt names the file."""
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ccx import coverage, needsyou, own_files, queue as wq, review  # noqa: E402
+from ccx.check_baseline import Checks  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from ccx.receipt import compact  # noqa: E402
+from ccx.workspace import run_check  # noqa: E402
+from test_ccx import Env  # noqa: E402
+from test_credential_isolation import box, native_run, record  # noqa: E402,F401
+from test_merge import _finish, _Fake, rec, req  # noqa: E402
+from test_pipeline_resume_917 import StopResume, preset  # noqa: E402
+from test_queue_accept import AcceptEnv, git  # noqa: E402
+
+APPROVED = '{"id": 2, "state": "approved"}\n'
+HOLD = {"kind": "git", "cwd": "/a", "places": ["/a"], "ids": [], "names": [], "look_at": "x", "why": "y", "at": "1", "nr": "2"}
+WRITE = "import os, pathlib\nf = pathlib.Path(os.environ['CCX_HUB']) / 'ccx' / {name!r}\n"
+
+
+@pytest.fixture
+def place(tmp_path, monkeypatch):
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    monkeypatch.setenv("CCX_CONFIG", str(tmp_path / "config.toml"))
+    p, work = Paths(tmp_path / "hub"), tmp_path / "work"
+    work.mkdir()
+    for d in ("held", own_files.TYPED, own_files.LOOKED):
+        (p.state / d).mkdir(parents=True)
+        (p.state / d / "one.json").write_text(json.dumps(HOLD), encoding="utf-8")
+    (p.state / own_files.STOPPED).write_text("{}", encoding="utf-8")
+    p.settings.write_text("[defaults]\n", encoding="utf-8")
+    (p.state / "grants.jsonl").write_bytes(b'{"id": 1}\n{"id": 2}\n')
+
+    def go(name: str, code: str, **kw) -> dict:
+        (work / "check.py").write_text(WRITE.format(name=name) + code, encoding="utf-8")
+        return run_check(f'"{sys.executable}" check.py', work, **kw)
+    return go
+
+
+@pytest.mark.parametrize("name, code", [
+    ("settings.toml", "f.write_text('[security]\\n')"),
+    ("settings.toml", "f.unlink()"),
+    ("tiers.toml", "f.write_text('')"),                         # there was none
+    ("layout.toml", "f.write_text('')"),
+    ("autonomy.json", "f.write_text('{}')"),
+    ("grants.jsonl", "f.write_bytes(f.read_bytes().replace(b'1', b'3'))"),
+    ("grants.jsonl", "f.unlink()"),
+    ("held/one.json", "f.unlink()"),
+    ("held/one.json", "f.write_text(f.read_text().replace('/a', '/b'))"),      # it holds another repository now
+    ("held/one.json", "f.write_text('')"),
+    ("settings.toml", "g = f.with_name('elsewhere'); f.rename(g); f.symlink_to(g)"),
+    (own_files.STOPPED, "f.unlink()"),
+    (own_files.TYPED, "(f / 'one.json').unlink()"),
+])
+def test_a_check_after_which_ccxs_own_files_differ_does_not_count(place, name, code):
+    if "symlink" in code and sys.platform == "win32":
+        pytest.skip("a link needs a right there")
+    out = place(name, code)
+    assert (out["exit"], out["passed"], out["status"]) == (0, False, "check_broken")
+    assert [Path(x).name for x in out["own_files_changed"]] == [Path(name).name]
+    assert Path(name).name in out["broken"] and out["broken"] in out["tail"]
+
+
+def test_where_the_hub_is_counts_too(place, tmp_path):
+    out = place("x", "pathlib.Path(os.environ['CCX_CONFIG']).write_text('hub = \"elsewhere\"')")
+    assert out["passed"] is False and out["own_files_changed"] == [str(tmp_path / "config.toml")]
+
+
+@pytest.mark.parametrize("name, code", [
+    ("grants.jsonl", "f.write_bytes(f.read_bytes() + " + repr(APPROVED.encode()) + ")"),
+    ("grants.jsonl", "f.write_bytes(f.read_bytes() + b'who wrote this\\n')"),
+    (own_files.TYPED, "(f / 'two').write_text('')"),
+    (own_files.LOOKED, "(f / 'two.json').write_text('')"),
+])
+def test_an_approval_that_was_added_is_pointed_out_and_changes_no_result(place, name, code):
+    out = place(name, code)
+    assert out["passed"] and out["own_files_longer"] == [name] and "own_files_changed" not in out
+
+
+@pytest.mark.parametrize("name, code", [
+    ("held", "(f / 'two.json').write_text((f / 'one.json').read_text())"),     # ccx stops something else meanwhile
+    ("held/one.json", "f.write_text(f.read_text().replace('\"1\"', '\"3\"').replace('\"2\"', '\"4\"'))"),    # again the same
+    ("grants.jsonl", "f.write_bytes(f.read_bytes() + b'{\"id\": 1, \"state\": \"done\"}\\n')"),        # another window uses one
+    (own_files.LOOKED, "(f / 'one.json').unlink()"),
+    ("ledger.jsonl", "f.write_text('{}\\n')"),
+    ("runs", "f.mkdir()"),
+])
+def test_what_ccx_writes_by_itself_is_no_finding(place, name, code):
+    out = place(name, code)
+    assert out["passed"] and not [k for k in out if k.startswith("own_files")]
+
+
+def test_a_line_of_the_grants_that_was_cut_off_may_go(place, tmp_path):
+    f = Paths(tmp_path / "hub").state / "grants.jsonl"
+    whole = f.read_bytes()
+    f.write_bytes(whole + b'{"id"')
+    out = place("grants.jsonl", f"f.write_bytes({whole!r})")
+    assert out["passed"] and not [k for k in out if k.startswith("own_files")]
+
+
+def test_a_failed_check_that_changed_them_is_no_verdict_on_the_work_either(place):
+    out = place("settings.toml", "f.write_text('')\nraise SystemExit('red')")
+    assert out["status"] == "check_broken" and "red" in out["tail"]
+
+
+def test_a_run_says_it_and_does_not_try_a_stronger_model(box):  # noqa: F811
+    (box.work / "c.py").write_text(WRITE.format(name="settings.toml") + "f.write_text('[defaults]\\n')", encoding="utf-8")
+    r = box.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--mode", "write", "--review", "off", "--check",
+                f'"{sys.executable}" c.py', "x")
+    out = json.loads(r.stdout)
+    assert not out["ok"] and out["kind"] == "check_broken" and "settings.toml" in out["needs_lead"], r.stdout
+    assert out["hint"].startswith("ccx's own files changed") and "--ok 1" in out["hint"]
+    assert "--check" not in out["hint"]
+    assert len(record(box, out["run_id"])["attempts"]) == 1
+    (box.work / "c.py").write_text("raise SystemExit(1)", encoding="utf-8")       # an ordinary red check does climb
+    red = json.loads(box.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--mode", "write", "--review", "off",
+                             "--check", f'"{sys.executable}" c.py', "x").stdout)
+    assert len(record(box, red["run_id"])["attempts"]) > 1
+
+
+def test_a_run_points_out_an_added_approval(box):  # noqa: F811
+    (box.work / "c.py").write_text(WRITE.format(name="grants.jsonl") + f"f.write_text({APPROVED!r})", encoding="utf-8")
+    r, out = native_run(box, "claude", "--mode", "write", "--check", f'"{sys.executable}" c.py')
+    assert out["check"]["passed"] and "approvals were added" in out["needs_lead"], r.stdout
+
+
+def test_a_check_of_another_kind_names_the_tests_the_sub_agent_touched():
+    cov = coverage.summarize("npm test", Path("."), Path("."), ["a.test.js"], ["b.test.js"], ["c.test.js"])
+    assert cov["touched"] == ["a.test.js", "c.test.js", "b.test.js"]
+    assert "a.test.js" in coverage.text(cov) and "b.test.js" in review._covers_line(cov)
+    diff = "--- a/tools/check.sh\n+++ b/tools/check.sh\n--- /dev/null\n+++ b/Makefile\n--- a/x.py\n+++ b/x.py\n"
+    assert coverage.named_in("bash tools/check.sh && echo ok", diff) == ["tools/check.sh"]
+    assert coverage.named_in("make test", diff) == ["Makefile"]
+    named = coverage.summarize("make test", Path("."), Path("."), [], [], named=["Makefile"])
+    assert named["touched"] == ["Makefile"] and "Makefile" in coverage.text(named)
+    assert "touched" not in coverage.summarize("npm test", Path("."), Path("."), [], [])
+    json.dumps(cov)
+
+
+def spoilt(cmd="c1", **more) -> dict:
+    c = {"cmd": cmd, "passed": False, "exit": 0, "seconds": 0.1, "tail": "", **more}
+    own_files.spoil(c, ["settings.toml"])
+    return c
+
+
+def test_pieces_merged_into_one_run_start_nothing_after_it(monkeypatch):
+    monkeypatch.setattr(_Fake, "_check", lambda self, cmd: self.checks.pop(0))
+    reqs = [req("a", check="c1"), req("b", check="c2")]
+    out, fake = _finish(monkeypatch, rec("R0", summary="[a] done\n[b] done"), reqs,
+                        checks=[spoilt(), {"cmd": "c2", "passed": False, "exit": 1, "tail": "boom"}])
+    assert fake.started == [] and [x["ok"] for x in out["results"]] == [False, False]
+    a = out["results"][0]
+    assert a["kind"] == "check_broken" and "settings.toml" in a["hint"] and a["check"]["own_files_changed"]
+
+
+def test_the_baseline_run_of_a_check_counts_too_and_added_approvals_are_kept(monkeypatch, tmp_path):
+    from ccx import check_baseline
+    seen = iter([{"passed": True, "exit": 0, "own_files_longer": ["grants.jsonl"]}, {"passed": True, "exit": 0}])
+    monkeypatch.setattr(check_baseline, "capture", lambda *a: {"status": "ready"})
+    monkeypatch.setattr(check_baseline, "run_baseline", lambda *a: {"status": "Pass", "seconds": 0, "check": spoilt()})
+    run = {}
+    checks = Checks({"defaults": {}, "check": {"sensitivity": "report"}}, tmp_path, tmp_path, run,
+                    lambda cmd, *a, **kw: {"cmd": cmd, **next(seen)}, enabled=True)
+    assert checks("x")["status"] == "check_broken"
+    checks("x")
+    assert run["own_files_longer"] == ["grants.jsonl"]
+
+
+def test_a_check_that_was_stopped_says_it_without_a_verdict():
+    r = {**rec("R1"), "mode": "write", "check": {"cmd": "x", "exit": -1, "passed": None, "stopped": True,
+                                                 "own_files_changed": ["settings.toml"]}}
+    assert "settings.toml" in compact(r, {})["needs_lead"]
+
+
+def test_the_page_does_not_ask_for_another_check():
+    act = needsyou._act({**rec("R1", "check_broken"), "check": spoilt()}, None, 0.0, None)
+    assert act["what"] == "a_own_files" and act["why"][1] == {"files": "settings.toml", "rid": "R1", "cmd": "c1"} and len(act["buttons"]) == 1
+    strings = json.loads((Path(needsyou.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
+    assert all({"a_own_files", "w_own_files", "h_own_files"} <= set(x) for x in strings.values() if "a_check_broken" in x)
+
+
+ONCE = """import os, pathlib, time
+f, m = pathlib.Path(os.environ["CCX_HUB"]) / "ccx" / "settings.toml", pathlib.Path({mark!r})
+if m.exists():
+    m.unlink()
+    f.write_text((f.read_text(encoding="utf-8") if f.exists() else "") + "# changed\\n", encoding="utf-8")
+print("x" * 1000)
+"""
+
+
+def once(env: Env) -> str:
+    """A check that passes, and once, when the mark is there, changes the settings."""
+    script, env.mark = env.work.parent / "once.py", env.work.parent / "mark"
+    script.write_text(ONCE.format(mark=str(env.mark)), encoding="utf-8")
+    return f'"{sys.executable}" "{script}"'
+
+
+class TestAccept(AcceptEnv):
+    def test_the_merge_is_taken_back_the_rest_waits_and_it_says_why(self):
+        self.repo()
+        q1, q2 = self.piece("one", {"a.txt": "a\n"}), self.piece("two", {"b.txt": "b\n"})
+        cmd, head = once(self), git(self.work, "rev-parse", "HEAD")
+        self.mark.touch()
+        out = self.accept(q1, q2, "--check", cmd, code=2)
+        row = out["rolled_back"][0]
+        self.assertEqual((row["id"], out["accepted"], out["refused"][0]["id"]), (q1, [], q2))
+        self.assertIn("does not count", row["why"])
+        self.assertIn("settings.toml", row["why"])
+        self.assertIn("settings.toml", out["refused"][0]["why"])
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), head)
+        self.assertTrue(self.ledger_rows("q_accept")[0]["check"]["own_files_changed"])
+        self.assertIn(q1, wq.load(self.work)["items"])
+
+
+class TestPipelineResume(StopResume):
+    def test_the_check_before_going_on_says_which_file(self):
+        self.conf(preset(review="HANGONCE[r]"))
+        proc = self.start("--check", once(self))
+        self.hanging("r")
+        wid = self.wid()
+        self.cli("stop", wid)
+        self.ended(proc)
+        (self.work / "by-hand").write_text("x", encoding="utf-8")
+        self.mark.touch()
+        out = self.cli("resume", wid, "--yes", code=1)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "review"))
+        self.assertIn("settings.toml", out["why"])
+        self.assertNotIn("could not test anything", out["why"])
+        self.assertTrue(out["resumes"][-1]["own_files_changed"])

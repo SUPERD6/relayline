@@ -2224,6 +2224,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   under a provider lead, never get a Claude or OpenAI login or address this way. A task or an MCP server inside a
   sub-agent that needs another vendor's key (say, tests that call OpenAI from a Claude sub-agent) needs it here; such
   tests may otherwise skip silently inside the sub-agent while ccx's own `--check` sees your full environment.
+- The check runs with your rights. When ccx's own settings, holds or approvals are not as they were before it
+  (`ccx/own_files.py` says which files), the result does not count (`check_broken`, `check.own_files_changed` names
+  the file); the work need not be done again, only the check run once more; approvals added meanwhile are pointed
+  out (`check.own_files_longer`). This notices a change, it does not prevent one ([threat model](threat-model.md)).
+  For a check that is not pytest / unittest the receipt names the files the sub-agent wrote or changed that it may
+  have run: those the command names, a `Makefile` or `package.json` behind it, and tests.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
   `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
   provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile

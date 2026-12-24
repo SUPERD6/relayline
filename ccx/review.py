@@ -778,7 +778,9 @@ def _covers_line(covers: dict | None) -> str:
     if not covers:
         return ""
     if covers.get("unknown"):
-        return "\nWhich tests that command runs is not known (it is not pytest / unittest)."
+        touched = covers.get("touched") or []
+        return "\nWhich tests that command runs is not known (it is not pytest / unittest)." + (
+            f" Files the agent wrote or changed that it may run: {_named(touched)}." if touched else "")
     files = covers.get("files") or []
     n = covers.get("n_files", len(files))
     if not files:
@@ -805,7 +807,7 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
         from . import coverage
         return coverage.summarize(check["cmd"], cwd, Path((snap or {}).get("repo") or cwd), edited,
                                   coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                  coverage.rewritten_tests(diff))
+                                  coverage.rewritten_tests(diff), coverage.named_in(check["cmd"], diff))
     except Exception:  # noqa: BLE001 — weak evidence; never stops the review
         return None
 

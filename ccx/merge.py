@@ -239,12 +239,21 @@ def _judge(x: dict, said: dict[str, str]) -> None:
     """A piece's state from its check (when it has one) or its own line."""
     if x.get("check"):
         x["ok"] = bool(x["check"]["passed"])
+        if x["check"].get("own_files_changed"):
+            x["state"] = "check_broken"
+            return
         x["state"] = "done" if x["ok"] else BASELINE_FAILED if only_baseline(x["check"]) else "check_failed"
         return
     st = said.get(x["id"])
     x["said"] = st or x.get("said")
     x["ok"] = st == "done"
     x["state"] = {"done": "done", "partial": "partial", "failed": "failed"}.get(st or "", "unconfirmed")
+
+
+def _own_files(pieces: list[dict]) -> bool:
+    """A check changed ccx's own files: start nothing more under what it left there, a person looks first. Another
+    check would find them as they are by then, and pass."""
+    return any((x.get("check") or {}).get("own_files_changed") for x in pieces)
 
 
 def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
@@ -288,7 +297,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     if rec.get("result") is None and not stop_kind and not held:
         stop_kind = kind or "error"                      # it ended without a result: nothing was reported done
     fix_id, fix_runs = None, []
-    todo = [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
+    todo = [] if _own_files(pieces) else [x for x in pieces if not x["ok"] and x["state"] != BASELINE_FAILED]
     told = {x["id"]: plan_check.shown(r) for x, r in zip(pieces, reqs)}      # a plan's check in words (plan_check)
     if todo and not (stop_kind or held) and rec.get("session_id"):
         lines = []
@@ -331,7 +340,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                     x["id"])) else {})
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
-        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held")
+        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held") or _own_files(pieces)
                 or x["state"] in ("unconfirmed", BASELINE_FAILED)):
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
@@ -449,6 +458,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                 out["kind"] = "unconfirmed"
                 out["hint"] = ("no check and no line of its own in the summary: nothing shows it was done; look at "
                                f"the diff (`ccx show {rec['run_id']} --full`)")
+            elif _own_files([x]):
+                out["kind"], out["hint"] = x["state"], x["check"]["broken"]
             else:
                 out["kind"] = x["state"]
                 out["hint"] = f"not done after the merged run and its follow-up; see `ccx show {rec['run_id']} --full`"

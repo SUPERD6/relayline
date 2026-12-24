@@ -2717,7 +2717,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     from . import coverage
                     chk["covers"] = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd), ed,
                                                        coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                                       coverage.rewritten_tests(diff))
+                                                       coverage.rewritten_tests(diff),
+                                                       coverage.named_in(chk["cmd"], diff))
                 except Exception:  # noqa: BLE001 — display only; the run's result stands without it
                     pass
                 if (coverage_self_checked(chk.get("covers")) and chk.get("passed") and not chk.get("unchanged_tree")
