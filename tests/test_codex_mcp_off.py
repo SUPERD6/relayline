@@ -80,6 +80,7 @@ def test_no_config_or_no_servers_changes_nothing(tmp_path, monkeypatch):
     _home(tmp_path, monkeypatch, "not = [toml")
     assert cx.user_mcp_servers() == []
     monkeypatch.setenv("CODEX_HOME", "relative-home")                # the child would read it from another folder
+    monkeypatch.setenv("CODEX_SQLITE_HOME", str(tmp_path / "sqlite"))
     assert cx.user_mcp_servers() == []
     _home(tmp_path, monkeypatch, "\ufeff" + CONFIG)                 # a BOM, as Notepad writes it
     assert cx.user_mcp_servers() == ["node_repl", "research-literature"]
@@ -118,7 +119,7 @@ class TestDelegatedCodexRun(AdapterEnv):
         home = self.hub / "user"                     # ccx would read <home>/.codex, the child <agent home>/.codex
         (home / ".codex").mkdir(parents=True)
         (home / ".codex" / "config.toml").write_text(CONFIG, encoding="utf-8")
-        own = {"CODEX_HOME": "", "HOME": str(home), "USERPROFILE": str(home)}
+        own = {"CODEX_HOME": "", "CODEX_SQLITE_HOME": str(home / ".codex"), "HOME": str(home), "USERPROFILE": str(home)}
         self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x", env=own)
         self.assertEqual(len(_off(self.calls()[-1]["argv"])), 2)              # the same home: turned off
         self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "review y",
