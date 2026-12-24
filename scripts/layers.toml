@@ -23,6 +23,7 @@ base = [
     "fence",
     "gitpaths",
     "gitstate",
+    "hear",
     "holds",
     "hookbudget",
     "hooktimeout",
@@ -242,7 +243,6 @@ views = [
 shells = [
     "__main__",
     "chatdesk",
-    "chatdesk_hear",
     "chatdesk_sample",
     "cli",
     "commands",

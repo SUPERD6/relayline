@@ -13,7 +13,7 @@ import pytest
 from test_mcp_jobs import Client
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ("ui.py", "ui_grants.py", "chatdesk.py", "chatdesk_hear.py", "chatdesk_sample.py")
+PAGES = ("ui.py", "ui_grants.py", "chatdesk.py", "chatdesk_sample.py", "workbench_actions.py", "workbench_stream.py")
 
 
 @pytest.fixture
@@ -57,6 +57,6 @@ def test_a_job_is_done_and_reviewed_without_the_pages(bare):
         until = time.time() + 120
         while out["state"] == "running" and time.time() < until:
             out = c.call("show", id=out["id"], wait=40)
-        assert out["state"] == "done", json.dumps(out, ensure_ascii=False)
+        assert (out["state"], out["review"]) == ("done", "pass") and out["reviewed_by"], json.dumps(out, ensure_ascii=False)
     finally:
         c.close()

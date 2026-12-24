@@ -698,7 +698,7 @@ kind = "own"
 why = "Claude Code reports one permission prompt through two hooks (PermissionRequest and Notification); only its pair is folded"
 
 [[allow]]
-file = "ccx/chatdesk_hear.py"
+file = "ccx/hear.py"
 code = '''dict keys 'claude', 'codex', 'antigravity''''
 kind = "later"
 why = "the words people use for each AI in a sentence; an adapter could carry its own"
@@ -706,12 +706,13 @@ why = "the words people use for each AI in a sentence; an adapter could carry it
 [[allow]]
 file = "ccx/chatdesk_sample.py"
 code = '''dict keys 'claude', 'codex', 'antigravity''''
+count = 2
 kind = "demo"
 why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
 
 [[allow]]
 file = "ccx/chatdesk_sample.py"
-code = '''(('claude', 0.64, 0.71, 2.2), ('codex', 0.31, 0.55, 1.4), ('antigravity', 0, 0.2, 3.6))'''
+code = '''(('claude', 64, 71, 2.2), ('codex', 31, 55, 1.4), ('antigravity', 0, 20, 3.6))'''
 kind = "demo"
 why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
 
@@ -730,6 +731,5 @@ why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
 [[allow]]
 file = "ccx/chatdesk_sample.py"
 code = '''agent == 'claude''''
-count = 2
 kind = "demo"
 why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"

@@ -18,20 +18,20 @@ ccx ui --chat --demo
 
 - **Say it in your own words.** "Fix the export button, Codex writes, Claude reviews", "分工做" (split it), "这次要快"
   (fast this time), "tell me the plan first". Who, which model, who reviews, split or not, and fast or cheap are read
-  by fixed rules (`ccx/chatdesk_hear.py`), with no model call. What is not said is left to ccx. When a name is there
-  but its part in the work is not clear, the page asks and starts nothing.
+  by fixed rules (`ccx/hear.py`), with no model call. A name counts as an order only where the words around it say so;
+  when that is not clear, the page asks and starts nothing. What is not said is left to ccx.
 - **One line before anything starts:** who does it and why, whether it is split, who reviews, whether files change and
-  can be put back, and a rough cost. Click a name to change it. **Start** takes only the plan that was shown, once, within
-  15 minutes.
+  can be put back, and a rough cost. Click a name to change it. **Start** takes only the plan that was shown, once.
 - **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
-  of its quota.
+  of its quota, and what today cost.
 - **When it is done:** what changed, why, what the reviewer said, and how it was checked. *Checked* means that ccx ran
   the check itself; *only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
-  (and bring back what was undone).
+  (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
 - **Stop** one piece, one project or everything.
 - English and Chinese, light and dark, and phone width.
 
-A text that looks like it holds a key or a password is refused before it goes anywhere.
+A text that looks like it holds a key or a password is stopped at the page's server and goes no further, until you take it
+out or say that it is none. Only the usual shapes are known: a password that looks like a word is not noticed.
 
 ## What it is not
 
@@ -41,23 +41,15 @@ A text that looks like it holds a key or a password is refused before it goes an
   are read from it too.
 - **It is not remote yet.** It listens on this machine only, with the same access token and request checks as the other
   `ccx ui` pages; keep its link to yourself. The page itself names no address, so it can be served another way later.
-- **It does not ask who you are yet.** Confirming that it is really you is a later step.
+- **It does not check who you are yet.** The page shows where such a check stands (yours to click, being asked, refused); on
+  the made-up data it only pretends. The check itself belongs to the computer, never to the page.
 
-## The source behind it
+## Behind it
 
-`chatdesk.Page` takes one object with five methods; the made-up one is `ccx/chatdesk_sample.py`.
+The page asks and acts only through `POST /api/v1/<call>`, the shared interface that the command line and the job tools are to
+use as well (being written, on trial). It uses eleven calls: `look`, `changes`, `job`, `plan`, `start`, `go_on`, `stop`, `accept`,
+`undo`, `answer`, `confirm`. It shows only the buttons a job's `can` allows, and shows a word it does not know as "cannot tell".
 
-| Method | Answers |
-|---|---|
-| `overview()` | projects, each AI with its quota and what it is on, every job in short |
-| `job(id)` | one job: how it was understood, its steps, its result, what it waits for |
-| `plan(text, project, want)` | who would do it and why, the reviewer, the pieces, the cost, whether it can be undone; or a question back |
-| `start(plan, tell_first)` | the new job's id |
-| `act(what, id, value)` | stop, go on, accept, ask for more, undo, bring back, answer, stop a project or everything |
-
-| Request | Body |
-|---|---|
-| `GET /api/chat-page`, `GET /api/chat-page/job/ID` | |
-| `POST /api/chat-page/plan` | `text`, `project`, `pick` (what was clicked: `to`, `model`, `reviewer`, `split`, `auto`) |
-| `POST /api/chat-page/start` | `nonce` from the plan, `tell_first` |
-| `POST /api/chat-page/act` | `what`, `id`, `value` |
+`chatdesk.Page` takes one object with `call(name, asked)`, which answers in the interface's envelope. The made-up one is
+`ccx/chatdesk_sample.py`; the real one takes its place later. The one thing the page adds is `not_secret`: the person's word that
+a text holds no key. It ends at `ccx/chatdesk.py`.

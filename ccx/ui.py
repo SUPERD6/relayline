@@ -2586,33 +2586,31 @@ class UI:
                 return self._send(404, b'{"error":"not found"}')
 
             def _chat_page(self, path: str, write: bool = False):
-                """`ccx ui --chat`: its files, its reads and its few writes, behind the same checks as the other pages."""
-                from .chatdesk import FILES, Bad
+                """`ccx ui --chat`: its files, and the shared interface's calls behind the same checks as the other pages."""
+                from .chatdesk import FILES
                 name = "chat.html" if path == "/" else path.lstrip("/")
-                if not write and name in FILES:
-                    return self._send(200, _static(name), FILES[name])
+                if not write:
+                    return self._send(200, _static(name), FILES[name]) if name in FILES else self._send(404, b'{"error":"not found"}')
                 if not self._token_ok():
                     return self._deny("token")
+                if not self._same_origin():
+                    return self._deny("origin")
+                if not path.startswith("/api/v1/"):
+                    return self._send(404, b'{"error":"not found"}')
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    return self._send(415, b'{"error":"json only"}')
                 try:
-                    if not write:
-                        out = ui.chat.get(path)
-                    elif not self._same_origin():
-                        return self._deny("origin")
-                    elif not self.headers.get("Content-Type", "").startswith("application/json"):
-                        return self._send(415, b'{"error":"json only"}')
-                    else:
-                        out = ui.chat.post(path, self._body(SAY_BODY_MAX))
-                    code = 200
-                except Bad as e:
-                    code, out = e.status, {"error": e.code}
-                except LookupError:
-                    code, out = 404, {"error": "not_found"}
+                    asked = self._body(SAY_BODY_MAX)
+                    if not isinstance(asked, dict):
+                        raise ValueError("not an object")
                 except (ValueError, TypeError):
-                    code, out = 400, {"error": "bad_request"}
-                except Exception:  # noqa: BLE001 — an odd record answers 500, the server keeps going
+                    return self._send(400, b'{"error":"bad request"}')
+                try:
+                    out = json.dumps(ui.chat.call(path.removeprefix("/api/v1/"), asked), ensure_ascii=True, allow_nan=False)
+                except Exception:  # noqa: BLE001 - an odd record answers 500 and is written down, the server keeps going
                     _log_failure(path)
-                    code, out = 500, {"error": "server"}
-                return self._send(code, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                    return self._send(500, b'{"error":"server"}')
+                return self._send(200, out.encode("utf-8"))
 
             def _drain(self):
                 """Read a POST body nobody read before answering: closing with unread data makes Windows reset the

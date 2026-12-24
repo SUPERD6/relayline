@@ -1,5 +1,5 @@
-"""`ccx ui --chat` (docs/chat-page.md): what a sentence is heard as, the page's requests, its words, and one click through
-in a real browser. Made-up data only: no AI, no hub, no cost."""
+"""`ccx ui --chat` (docs/chat-page.md): what the page may ask for, its made-up data, its words, and one click through in a real
+browser. No AI, no hub, no cost. How a sentence is heard: tests/test_hear.py."""
 import json
 import os
 import re
@@ -11,177 +11,166 @@ from pathlib import Path
 import pytest
 
 from ccx import chatdesk, chatdesk_sample, cli, ui
-from ccx.chatdesk_hear import hear
 from ccx.config import Paths
 from test_ui_conv import get, post
 from test_ui_runs import HeadlessBrowser
 
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
 WORDS = json.loads((STATIC / "chat-strings.json").read_text(encoding="utf-8"))
-API = "/api/chat-page"
+API = "/api/v1/"
 KEY = "sk-ant-api03-" + "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
 
-# -- hearing: only what the sentence says, never a guess
-
-@pytest.mark.parametrize("text, heard", [
-    ("给登录页加一个记住我的勾选框，Codex 写 Claude 审", {"to": "codex", "reviewer": "claude"}),
-    ("Codex 写，Claude 审，给登录页加记住我", {"to": "codex", "reviewer": "claude"}),
-    ("用 Codex 给设置页加深色模式，写完给 Claude 看看", {"to": "codex", "reviewer": "claude"}),
-    ("支付这块让 codex 干，干完了 claude 过一遍", {"to": "codex", "reviewer": "claude"}),
-    ("Gemini 做，Codex 检查，改导航栏颜色", {"to": "antigravity", "reviewer": "codex"}),
-    ("把 Claude 换成 Codex 来做这个导出功能", {"to": "codex"}),
-    ("Have Codex fix the login bug and let Claude review it", {"to": "codex", "reviewer": "claude"}),
-    ("Fix the export button. Codex writes, Claude reviews.", {"to": "codex", "reviewer": "claude"}),
-    ("use opus to refactor the parser, no review", {"to": "claude", "model": "opus", "reviewer": "none"}),
-    ("别用 Codex，把 README 翻成英文", {"not": ["codex"]}),
-    ("don't use Codex, rewrite the readme", {"not": ["codex"]}),
-    ("分工做：把支付模块换成新接口", {"split": True}),
-    ("这次要快，修一下首页报错", {"pace": "fast"}),
-    ("把首页加载弄快一点", {}),                                       # fast is the task here
-    ("修一下 Codex 的日志解析", {}),                                  # a name inside the task is not who does it
-    ("给 Claude 适配器加个超时", {}),
-    ("看看 codex_log.py 为什么报错", {}),
-    ("先说说你打算怎么改结算页", {"tell_first": True}),
-])
-def test_a_sentence_is_heard_as_it_was_meant(text, heard):
-    got = hear(text)
-    empty = {"to": None, "model": None, "reviewer": None, "not": [], "split": None, "pace": None, "tell_first": False, "ask": None}
-    assert {k: got[k] or empty[k] for k in empty} == {**empty, **heard}
-
-
-@pytest.mark.parametrize("text, about", [
-    ("Codex 或者 Claude 都行，修导出按钮", "who"),
-    ("Claude 来写 Claude 审，修登录", "same"),
-    ("让 Kimi 写个脚本", "unknown"),
-    ("让 Codex 写，Claude 审", "task"),
-])
-def test_what_is_not_clear_is_asked_back(text, about):
-    page = chatdesk.Page(chatdesk_sample.Sample())
-    out = page.post(API + "/plan", {"text": text, "project": "shop-api"})
-    assert (out["kind"], out["about"]) == ("ask", about) and "nonce" not in out and not page.plans
-
-
-# -- the page's requests, on a source that writes down what it is asked
+# -- what gets through to the interface behind the page
 
 class Source:
     def __init__(self):
         self.asked = []
 
-    def overview(self):
-        return {"jobs": []}
-
-    def job(self, job_id):
-        raise LookupError(job_id)
-
-    def plan(self, text, project, want):
-        self.asked.append(("plan", text, project, want))
-        return {"kind": "plan", "text": text}
-
-    def start(self, plan, tell_first):
-        self.asked.append(("start", plan["text"], tell_first))
-        return {"id": "n1"}
-
-    def act(self, *what):
-        self.asked.append(("act", *what))
-        return {"ok": True}
+    def call(self, name, asked):
+        self.asked.append((name, asked))
+        return {"version": 1, "ok": True, "data": {}}
 
 
-def _bad(call, *args):
-    with pytest.raises(chatdesk.Bad) as e:
-        call(*args)
-    return e.value.code
-
-
-def test_a_start_takes_only_a_plan_that_was_shown_and_takes_it_once():
-    clock = [1000.0]
+def test_a_call_goes_through_as_it_is():
     src = Source()
-    page = chatdesk.Page(src, now=lambda: clock[0])
-    nonce = page.post(API + "/plan", {"text": "修好导出按钮", "project": "a"})["nonce"]
-    assert [a[0] for a in src.asked] == ["plan"]                          # a plan starts nothing
-    assert _bad(page.post, API + "/start", {"nonce": "made-up"}) == "plan_gone"
-    assert page.post(API + "/start", {"nonce": nonce}) == {"id": "n1"} and src.asked[-1] == ("start", "修好导出按钮", False)
-    assert _bad(page.post, API + "/start", {"nonce": nonce}) == "plan_gone"          # a double click is one job
-    late = page.post(API + "/plan", {"text": "x"})["nonce"]
-    clock[0] += chatdesk.PLAN_TTL_S
-    assert _bad(page.post, API + "/start", {"nonce": late}) == "plan_gone"
-    assert [a[0] for a in src.asked].count("start") == 1
+    ask = {"text": "fix it", "wish": {"to": {"agent": "codex"}}, "open": "p-1", "lang": "zh"}
+    assert chatdesk.Page(src).call("plan", ask)["ok"] and src.asked == [("plan", ask)]
 
 
-def test_what_was_clicked_wins_over_the_sentence():
+def test_what_looks_like_a_key_is_refused_until_the_person_says_it_is_none():
     src = Source()
     page = chatdesk.Page(src)
-
-    def want(text, **pick):
-        page.post(API + "/plan", {"text": text, "pick": pick})
-        return {k: src.asked[-1][3][k] for k in ("to", "model", "reviewer", "split", "insist")}
-    said = "用 opus 修好导出按钮，Codex 审"
-    assert want(said) == {"to": "claude", "model": "opus", "reviewer": "codex", "split": None, "insist": False}
-    assert want(said, to="codex", reviewer="claude")["model"] is None      # a model of the AI it was taken from
-    assert want(said, to=None, reviewer=None) == {"to": None, "model": None, "reviewer": None, "split": None, "insist": False}
-    assert want(said, split=True)["insist"] is True
+    for name, ask in (("plan", {"text": f"log in with {KEY}"}), ("plan", {"text": "x", "wish": {"task": KEY}}), ("go_on", {"job": "a", "seen": "r1", "say": KEY}),
+                      ("answer", {"need": "a", "say": KEY}), ("plan", {"text": "curl -u admin:hunter2pass https://example.com"})):
+        assert page.call(name, ask)["error"]["code"] == "secret" and not src.asked
+    assert page.call("plan", {"text": KEY, "not_secret": True})["ok"] and src.asked == [("plan", {"text": KEY})]
 
 
-def test_a_secret_is_refused_and_goes_nowhere():
-    src = Source()
-    page = chatdesk.Page(src)
-    assert _bad(page.post, API + "/plan", {"text": f"用 {KEY} 登录"}) == "secret"
-    for what in ("more", "answer"):
-        assert _bad(page.post, API + "/act", {"what": what, "id": "n1", "value": KEY}) == "secret"
-    assert not src.asked
-
-
-@pytest.mark.parametrize("path, body", [
-    ("/plan", {"text": 5}), ("/plan", {"text": "  "}), ("/plan", {"text": "x" * (chatdesk.TEXT_MAX + 1)}),
-    ("/plan", {"text": "x", "project": 1}), ("/plan", {"text": "x", "pick": []}), ("/plan", {"text": "x", "pick": {"check": "rm"}}),
-    ("/plan", {"text": "x", "pick": {"to": "--yes"}}), ("/plan", {"text": "x", "pick": {"split": "yes"}}),
-    ("/start", {}), ("/start", {"nonce": ["a"]}), ("/act", {"what": "delete", "id": "a"}), ("/act", {"what": ["stop"]}),
-    ("/act", {"what": "stop", "id": "../x"}), ("/act", {"what": "answer", "id": "a", "value": True}), ("/act", {"what": "more", "id": "a"}),
-    ("/elsewhere", {}),
+@pytest.mark.parametrize("name, ask", [
+    ("delete", {}), ("text", {}), ("_seed", {}), ("plan", {"text": 5}), ("plan", {"text": "x" * (chatdesk.TEXT_MAX + 1)}), ("plan", {"text": "x", "wish": {"task": 5}}),
+    ("plan", {"text": "x", "open": "p" * 301}), ("plan", {"text": "x", "wish": {"to": {"agent": "a" * 301}}}), ("plan", {"text": "x", "wish": [[[[[["a"]]]]]]}),
+    ("plan", {"text": "x", "not_secret": "yes"}),
 ])
-def test_an_odd_request_is_refused_before_the_source_sees_it(path, body):
+def test_an_odd_call_never_reaches_it(name, ask):
     src = Source()
-    with pytest.raises(chatdesk.Bad):
-        chatdesk.Page(src).post(API + path, body)
-    assert not src.asked
+    assert chatdesk.Page(src).call(name, ask)["ok"] is False and not src.asked
 
 
-# -- the made-up source
+# -- the made-up data
+
+class Demo:
+    """The page's side of the calls, on a clock of its own. Where the specification of the interface is there, each question
+    and each answer has to fit it."""
+    def __init__(self):
+        self.now, self.n = 1000.0, 0
+        self.page = chatdesk.Page(chatdesk_sample.Sample(now=lambda: self.now))
+        try:
+            from ccx import apispec
+        except ImportError:
+            apispec = None
+        self.spec = apispec and (apispec, apispec.load())
+
+    def __call__(self, name, **asked):
+        if name in ("start", "go_on", "stop", "accept", "undo", "answer") and "request_id" not in asked:
+            self.n += 1
+            asked["request_id"] = f"w-{self.n}"
+        out = self.page.call(name, asked)
+        if self.spec:
+            rules, spec = self.spec
+            assert rules.answer_faults(spec, name, out) == []
+            assert not out["ok"] or rules.asked_faults(spec, name, asked) == []
+        return out["data"] if out["ok"] else out["error"]["code"]
+
+    def row(self, job):
+        return self("job", id=job)["job"]
+
+
+def test_a_plan_starts_nothing_and_a_start_takes_it_once():
+    demo = Demo()
+    plan = demo("plan", text="修好导出按钮，Codex 写，Claude 审", open="p-shop")["plan"]
+    assert (plan["by"]["agent"], plan["reviewer"]["agent"], plan["pieces"], plan["can_undo"]) == ("codex", "claude", [], "yes")
+    before = len(demo("look")["jobs"])
+    assert demo("start", plan="made-up") == "changed"
+    job = demo("start", plan=plan["id"], request_id="one")["done"]["job"]["id"]
+    assert demo("start", plan=plan["id"], request_id="one")["done"]["job"]["id"] == job          # sent again: the same job
+    assert demo("start", plan=plan["id"]) == "changed" and len(demo("look")["jobs"]) == before + 1
+    late = demo("plan", text="改首页", open="p-shop")["plan"]["id"]
+    demo.now += chatdesk_sample.PLAN_TTL_S
+    assert demo("start", plan=late) == "changed"
+
 
 def test_a_made_up_job_goes_through_its_life():
-    clock = [1000.0]
-    src = chatdesk_sample.Sample(now=lambda: clock[0])
-    page = chatdesk.Page(src, now=lambda: clock[0])
-    plan = page.post(API + "/plan", {"text": "修好导出按钮，Codex 写，Claude 审", "project": "shop-api"})
-    assert (plan["to"], plan["reviewer"], plan["split"], plan["undo"]) == ("codex", "claude", False, True)
-    job = page.post(API + "/start", {"nonce": plan["nonce"]})["id"]
-
-    def group():
-        return next(r["group"] for r in page.get(API)["jobs"] if r["id"] == job)
+    demo = Demo()
+    job = demo("start", plan=demo("plan", text="修好导出按钮，Codex 写，Claude 审", open="p-shop")["plan"]["id"])["done"]["job"]["id"]
     seen = []
     for _ in range(30):
-        seen += [group()] if group() not in seen else []
-        clock[0] += 1
-    assert seen == ["doing", "reviewing", "done"]
+        row = demo.row(job)
+        seen += [] if row["lane"] in seen else [row["lane"]]
+        demo.now += 1
+    assert seen == ["doing", "reviewing", "ended"] and row["proof"] == "checked" and demo("job", id=job)["reviewer_said"]
 
-    def act(what, value=None):
-        return page.post(API + "/act", {"what": what, "id": job, "value": value})["ok"]
-    assert act("undo") and page.get(f"{API}/job/{job}")["closed"] == "undone"
-    assert act("undo_back") and page.get(f"{API}/job/{job}")["closed"] is None
-    assert act("more", "再加一个测试") and group() == "doing"
-    assert act("stop") and page.get(f"{API}/job/{job}")["state"] == "stopped" and not act("stop")
-    assert act("go_on") and group() == "doing"
-    page.post(API + "/act", {"what": "stop_all"})
-    assert not [r for r in page.get(API)["jobs"] if r["state"] == "running"]
+    def act(name, **more):
+        return demo(name, job=job, seen=demo.row(job)["rev"], **more)
+    old = demo.row(job)["rev"]
+    confirm = act("undo")["done"]
+    assert confirm["did"] is False and not demo.row(job).get("undone")                 # not done before it is confirmed
+    token = confirm["confirm"]["token"]
+    assert demo("confirm", token=token)["done"]["confirm"]["state"] == "asked"
+    demo.now += 3
+    assert demo("confirm", token=token)["done"]["did"] is True and demo.row(job)["undone"] is True
+    assert demo("accept", job=job, seen=old, ok=True) == "changed"                     # not what was looked at
+    act("undo", back=True)
+    assert "undone" not in demo.row(job)
+    act("go_on", say="再加一个测试")
+    assert demo.row(job)["lane"] == "doing"
+    assert demo("stop", job=job)["stopped"] == [job] and demo.row(job)["state"] == "stopped"
+    act("go_on")
+    assert job in demo("stop", all=True)["stopped"] and not [r for r in demo("look")["jobs"] if r["state"] == "running"]
+    assert demo("stop") == "bad request"                                              # nothing named is not everything
+
+
+def test_a_question_is_answered_with_what_came_back():
+    demo = Demo()
+    text = "Codex 或者 Claude 都行，修导出按钮"
+    first = demo("plan", text=text)
+    assert "plan" not in first
+    second = demo("plan", text=text, wish=first["wish"], picked="do:codex")
+    assert "plan" not in second and [o["key"] for o in second["ask"]["options"]] == ["p-shop", "p-docs", "p-photos"]        # which project, next
+    third = demo("plan", text=text, wish=second["wish"], picked="p-docs")
+    assert (third["project"], third["plan"]["by"]["agent"]) == ("p-docs", "codex")
+    assert demo("plan", text=text, wish=first["wish"], picked="rm -rf") == "bad request"
+    assert demo("plan", text="让 Kimi 写", wish={}, picked="any", open="p-shop")["ask"]["options"] == []           # still nothing said to do
+
+
+def test_the_doer_is_never_made_its_own_reviewer():
+    demo = Demo()
+    got = demo("plan", text="改登录，Codex 写，Claude 审", open="p-shop")
+    got = demo("plan", text="x", open="p-shop", wish={**got["wish"], "to": {"agent": "claude"}})
+    assert "plan" not in got and "review:codex" in [o["key"] for o in got["ask"]["options"]]
+
+
+def test_the_text_names_the_project_unless_one_was_picked():
+    demo = Demo()
+    assert demo("plan", text="修 docs-site 的首页", open="p-shop")["project"] == "p-docs"
+    assert demo("plan", text="修 docs-site 的首页", project="p-shop")["project"] == "p-shop"
 
 
 def test_a_split_that_is_not_worth_it_is_said_and_done_only_when_insisted_on():
-    page = chatdesk.Page(chatdesk_sample.Sample())
-    ask = {"text": "分工做：改个错别字", "project": "shop-api"}
-    first = page.post(API + "/plan", ask)
-    assert first["split"] is False and "not_worth_split" in first["notes"]
-    again = page.post(API + "/plan", {**ask, "pick": {"split": True}})
-    assert again["split"] is True and all(p["by"] and p["not"] and p["done"] for p in again["pieces"])
+    demo = Demo()
+    first = demo("plan", text="分工做：改个错别字", open="p-shop")
+    assert first["plan"]["pieces"] == [] and "not worth splitting" in first["plan"]["notes"]
+    again = demo("plan", text="x", open="p-shop", wish={**first["wish"], "insist": True})
+    assert len(again["plan"]["pieces"]) == 2 and all(p["by"] and p["must_not_touch"] and p["done_when"] for p in again["plan"]["pieces"])
+
+
+def test_what_changed_since_is_told_once():
+    demo = Demo()
+    upto = demo("look")["upto"]
+    assert demo("changes", since=upto)["jobs"] == []
+    demo("stop", job="s2")
+    news = demo("changes", since=upto)
+    assert [r["id"] for r in news["jobs"]] == ["s2"] and news["again"] and demo("changes", since=news["upto"])["jobs"] == []
 
 
 # -- the server
@@ -195,17 +184,24 @@ def served(tmp_path):
     assert not (tmp_path / "their-hub").exists()                                 # made-up data leaves the person's records alone
 
 
-def test_the_page_answers_behind_the_same_checks_as_the_others(served):
-    assert get(served, API)[0] == 200
-    assert get(served, API, token="wrong")[0] == 403
-    assert get(served, API + "/job/nope")[0] == 404 and get(served, "/api/data")[0] == 404
-    code, plan = post(served, API + "/plan", {"text": "修好导出按钮", "project": "shop-api"})
-    assert code == 200
+def test_the_page_answers_behind_the_same_checks_as_the_others(served, capsys):
+    code, out = post(served, API + "look", {"lang": "zh"})
+    assert code == 200 and out["ok"] and out["made_up"] is True
+    assert get(served, API + "look")[0] == 404 and get(served, "/api/data")[0] == 404
+    plan = post(served, API + "plan", {"text": "修好导出按钮", "open": "p-shop"})[1]["data"]["plan"]["id"]
+    ask = {"plan": plan, "request_id": "w"}
     for origin in ("https://example.com", "null"):
-        assert post(served, API + "/start", {"nonce": plan["nonce"]}, origin=origin)[0] == 403
-    assert post(served, API + "/start", None, raw=b"[1]")[0] == 400
+        assert post(served, API + "start", ask, origin=origin)[0] == 403
+    for raw in (b"[1]", b"{", b""):
+        assert post(served, API + "start", None, raw=raw)[0] == 400
     assert post(served, "/api/act/prepare", {})[0] == 404                  # the other pages' buttons are not here
-    assert post(served, API + "/start", {"nonce": plan["nonce"]}) == (200, {"id": "n1"})
+    assert post(served, API + "start", ask)[1]["ok"] is True
+
+    def boom(*_):
+        raise KeyError("a record nobody expected")
+    served.chat.api.call = boom
+    assert post(served, API + "look", {})[0] == 500
+    assert "KeyError" in capsys.readouterr().err                           # said in the window, and the server goes on
 
 
 def test_the_command_is_off_by_default_and_says_what_it_needs(capsys):
@@ -223,7 +219,7 @@ def test_both_languages_have_every_word_the_page_asks_for():
     assert WORDS["zh"].keys() == WORDS["en"].keys()
     asked = set(re.findall(r'\bt\("(\w+)"[,)]', js))
     assert len(asked) > 40 and asked <= WORDS["en"].keys(), asked - WORDS["en"].keys()
-    for made in ("e_", "ask_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "pw_", "g_", "n_"):
+    for made in ("e_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "state_", "taken_", "c_", "g_", "n_"):
         assert any(k.startswith(made) for k in WORDS["en"]), made
     for k in WORDS["en"]:
         assert set(re.findall(r"\{\w+\}", WORDS["en"][k])) == set(re.findall(r"\{\w+\}", WORDS["zh"][k])), k
@@ -260,6 +256,18 @@ def test_said_planned_started_and_stopped_in_a_browser_at_phone_width(served, tm
         assert b.evaluate(fits)
         b.evaluate("document.querySelector('#job [data-f=stop]').click()")
         b.wait_for("!!document.querySelector('#job [data-f=goon]')")
+        # an answer for a text that was changed meanwhile is dropped; what is written in a form outlives a redraw
+        b.evaluate("(()=>{const f=window.fetch;window.fetch=async(u,o)=>{const r=await f(u,o);if(u.endsWith('/plan')){await new Promise(d=>setTimeout(d,400));window.late=1}return r};"
+                   "document.querySelector('[data-f=close]').click();const s=document.getElementById('say');s.value='Codex, fix it';document.getElementById('box').requestSubmit();"
+                   "s.value='something else';s.dispatchEvent(new Event('input'))})()")
+        b.wait_for("window.late===1")
+        assert b.evaluate("document.querySelector('#reply').innerText") == ""
+        b.evaluate("document.querySelector('[data-f=s4]').click()")
+        b.wait_for("!!document.querySelector('#job [data-f=more]')")
+        b.evaluate("(()=>{document.querySelector('#job [data-f=more]').click();const w=document.getElementById('words');w.value='half a sen';w.dispatchEvent(new Event('input'));window.box=w;"
+                   "document.querySelector('[data-f=stopall]')?.click()})()")
+        b.wait_for("!document.querySelector('[data-f=stopall]')")
+        assert b.evaluate("document.getElementById('words')===window.box && window.box.value") == "half a sen"
     finally:
         b.close()
 

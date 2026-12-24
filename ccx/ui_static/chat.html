@@ -23,7 +23,7 @@
       <h1 id="hello"></h1>
       <form id="box">
         <label id="sayLabel" for="say" class="unseen"></label>
-        <textarea id="say" rows="2" maxlength="8000"></textarea>
+        <textarea id="say" rows="2"></textarea>
         <div class="row">
           <label><span id="inWord"></span> <select id="project"></select></label>
           <button type="button" id="who" aria-expanded="false" aria-controls="pick"></button>
@@ -34,7 +34,11 @@
       <div id="reply" aria-live="polite"></div>
     </section>
     <section id="jobs"></section>
-    <section id="job" tabindex="-1" hidden></section>
+    <section id="job" tabindex="-1" hidden>
+      <div id="jobTop"></div>
+      <div id="jobForm"></div>
+      <div id="jobFoot"></div>
+    </section>
   </main>
   <div id="toast" role="status" hidden></div>
   <noscript>Enable JavaScript to use this page. 请启用 JavaScript。</noscript>
