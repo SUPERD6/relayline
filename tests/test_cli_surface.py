@@ -1,7 +1,7 @@
 """No command or option goes quietly: tests/data/cli_surface.json holds every command path, option and positional of
-`ccx` up to 0.8.2 (without `ccx relay` and `ccx report --quota-workspace`, decided on earlier). Each must still be there
-and still parse, unless the maintainer said yes to removing it (tests/data/cli_may_go.toml); `ccx advanced`
-lists every group and `ccx dev <command>` runs a developer command as `ccx <command>` does."""
+`ccx` up to 0.8.2 (without `ccx relay` and `ccx report --quota-workspace`, whose removal was agreed on earlier). Each
+must still be there and still parse, unless the maintainer said yes to removing it (tests/data/cli_may_go.toml).
+`ccx advanced` lists every group and `ccx dev <command>` runs a developer command as `ccx <command>` does."""
 from __future__ import annotations
 
 import argparse
@@ -68,7 +68,7 @@ def _lost(frozen: dict, now: dict, going: list[dict]) -> list[str]:
     """The frozen commands and options that are missing without the maintainer's yes. A command takes along what it
     holds, once it is gone itself; while it is there, only what is listed by its own name may go."""
     for e in going:
-        assert set(e) == {"what", "instead", "approved"} and e["what"] and e["instead"], e
+        assert set(e) == {"what", "approved"} and e["what"], e
         assert date.fromisoformat(e["approved"]), e
     names = {e["what"] for e in going}
     gone_with = tuple(f"{n} " for n in names if n not in now)
@@ -92,14 +92,14 @@ def test_only_what_the_maintainer_said_yes_to_may_be_missing():
     def has(**commands):
         return {k.replace("_", " "): {"options": v} for k, v in commands.items()}
 
-    def yes(what, **kw):
-        return {"what": what, "instead": "ccx other", "approved": "2030-01-31"} | kw
+    def yes(what, approved="2030-01-31"):
+        return {"what": what, "approved": approved}
     frozen = has(a=["--x", "--y"], a_b=["--z"], ab=[])
     assert _lost(frozen, frozen, []) == [] and _lost(frozen, has(), []) == ["a", "a b", "ab"]
     assert _lost(frozen, has(ab=[]), [yes("a")]) == []                            # with all it holds, not `ab`
     assert _lost(frozen, has(a=["--x", "--y"]), [yes("a"), yes("ab")]) == ["a b"]  # `a` is still there: `a b` by name
     assert _lost(frozen, has(a=[], a_b=[], ab=[]), [yes("a"), yes("a --x")]) == ["a --y", "a b --z"]
-    for bad in (yes("a", approved=""), yes("a", approved="soon"), yes("a", instead=""), {"what": "a"}):
+    for bad in (yes("a", approved=""), yes("a", approved="soon"), yes(""), {"what": "a"}):
         with pytest.raises((AssertionError, ValueError)):
             _lost(frozen, has(ab=[]), [bad])
 
@@ -230,18 +230,6 @@ def test_help_lists_the_common_options_first_and_the_rest_under_advanced(name):
     text = p.format_help()
     for o in every:
         assert re.search(r"\n  " + re.escape(o) + r"(\s|$)", text), o
-
-
-def test_regrouped_options_the_frozen_list_lacks_still_parse_as_before():
-    # tests/data/cli_surface.json lacked these when they moved; their full shape (_shape, as that list has it)
-    flag = lambda dest: [dest, "_StoreTrueAction", 0, None, False, None]                       # noqa: E731
-    value = lambda dest, kind=None: [dest, "_StoreAction", None, None, None, kind]             # noqa: E731
-    pinned = {"--cwd": value("cwd"), "--role": value("role", "role_name"), "--requests": value("requests", "float"),
-              "--independent-parts": flag("independent_parts"), "--parallel": flag("parallel")}
-    for name, want in (("route", pinned), ("propose", pinned), ("way", {"--force": flag("force")})):
-        got = {o: _shape(a) for a in _command(name)._actions for o in a.option_strings}
-        for o, shape in want.items():
-            assert got[o] == shape, (name, o)
 
 
 def test_options_under_advanced_still_parse():

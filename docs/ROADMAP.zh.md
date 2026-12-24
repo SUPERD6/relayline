@@ -37,7 +37,7 @@ OpenAI 官方插件已经能从 Claude Code 派活给 Codex。relayline 不和�
 | 2. 取舍地图 | 一张表：哪类任务用哪种做法能在哪一维赢、其他维最多输多少。分流器照表选，没证明的格默认「自己做」 | 12 格里没有一格已证明 | 发布时：底线格仍是「没测」（付费对照推迟到发布后，见阶段 5），肥上下文格只有冒烟结果（正式诊断在发布后），其余格如实标状态 |
 | 3. 高级开关藏起来 | 默认路径只留安装、接力、检查与回执、共享记忆、账本；实验开关保留，但不出现在首屏和日常命令里 | `ccx -h` 只列日常命令（[#927](https://github.com/SUPERD6/relayline/pull/927) 起 13 条，原 15 条），`ccx advanced` 列全部；安装要三步 | 一行安装加一条 `ccx setup`；不用记任何命令 |
 
-三层都不删任何东西：「藏」指不放在 README 前两屏、不放在日常命令列表里，集中到一页（[T4-2](https://github.com/SUPERD6/relayline/issues/551)），每个开关标一个标签。
+「藏」不等于删（要删走 [CONTRIBUTING](../CONTRIBUTING.zh.md) 里「核心功能不丢」的四步），指不放在 README 前两屏、不放在日常命令列表里，集中到一页（[T4-2](https://github.com/SUPERD6/relayline/issues/551)），每个开关标一个标签。
 
 ## 取舍地图
 
@@ -216,3 +216,4 @@ B Fail（预计最可能：墙钟门槛 ≤ 2 倍，而以往每次都是 2.7–
 | 2026-12-16 | 加入四件：两种用法（点名分工；一句「分工做」或换一家打开就自动做）、不写死哪一家、本地工作台、全部合入后再统一真实测试。只有一处提前：Antigravity 适配器（#609）从阶段 7 挪到现在，先用假命令行做；其余阶段、日期和证据结论没有重排 | 维护者 2026-12-16 定：整个产品要能主动用也能自动用；用什么做、用什么审是个人偏好，不进默认；先做完再测，发版另定。工作台是之前已同意的，这里补记 | [#1199](https://github.com/SUPERD6/relayline/issues/1199) · [#1200](https://github.com/SUPERD6/relayline/issues/1200) · [#1201](https://github.com/SUPERD6/relayline/issues/1201) · [#609](https://github.com/SUPERD6/relayline/issues/609) · [#1189](https://github.com/SUPERD6/relayline/pull/1189) · 本 PR |
 | 2026-12-19 | 本机 MCP 交接先用离线示例验证 | 允许不同客户端异步交流，又不让一条消息触发执行 | [#1442](https://github.com/SUPERD6/relayline/issues/1442) |
 | 2026-12-22 | A/B 自己做抽样默认关（`ab_self_rate` 0.1 改 0），是统筹在 2026-12-22 瘦身方案里定的削减；维护者 2026-12-22 同意（回答的问题里写明了代价） | 省额度：没有新实测，也不声称有。代价：日常 A/B 样本（[#532](https://github.com/SUPERD6/relayline/issues/532)）不再积累，想要时用 `ccx config set defaults.ab_self_rate 0.1` 打开 | [#1530](https://github.com/SUPERD6/relayline/issues/1530) [#1557](https://github.com/SUPERD6/relayline/pull/1557) |
+| 2026-12-24 | 命令和选项可以走四步删掉（原来是「什么都不删」）；目前一个都没删 | 命令只增不减；维护者 2026-12-24 同意 | [CONTRIBUTING](../CONTRIBUTING.zh.md)「核心功能不丢」 |

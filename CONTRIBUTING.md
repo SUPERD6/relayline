@@ -66,7 +66,8 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
   (`-h`) and its change note say "not recommended" and what to use instead; it still works as before; (2) a release goes
   out saying so; (3) the maintainer says yes to the list it is on, and it goes into `tests/data/cli_may_go.toml` with the
   date; (4) a PR removes it, and its change note says what to use instead. `tests/test_cli_surface.py` fails when a
-  command or option is missing that is not in that file; the other steps are for the reviewer to check. A PR that changes a command says in a line what it
+  command or option in `tests/data/cli_surface.json` is missing and not in that file; a release adds its new ones to
+  `cli_surface.json` by hand. The other steps are for the reviewer to check. A PR that changes a command says in a line what it
   kept and how that was checked. Paths not run for real are called experimental where they are described.
 - **Nothing personal in the repo**: no names, local paths, e-mail addresses, machine names or data. Personal things live in the
   user's hub. `tests/test_repo_hygiene.py` checks every tracked file (text, and the strings inside images) on every
