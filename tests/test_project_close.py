@@ -619,3 +619,118 @@ def test_the_command_can_leave_worktrees_and_never_takes_the_one_it_is_in(proj):
     r = subprocess.run([sys.executable, str(REPO / "ccx.py"), "project", "close", "--apply", "--anyway", "--cwd", str(root)], cwd=wt,
                        capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)}, timeout=60)
     assert json.loads(r.stdout)["mode"] == "applied" and wt.exists(), r.stderr
+
+
+# ------------------------------------------------------------------ the commands it prints are typed as they are
+def test_a_command_printed_elsewhere_means_this_project(proj):
+    root, p = proj
+    wt = worktree(root, "r-1")                                  # its own copy of the project's context file: a project to ccx
+    assert (wt / ".ccx" / "context.md").exists() and project.find_root(wt) == wt
+    queue.add(root, "paint", "blue")
+    for at, where in ((wt, f' --cwd "{root}"'), (root.parent, f' --cwd "{root}"'), (root, ""), (root / ".ccx", "")):
+        out = closing.preview(root, p, cwd=at)
+        assert out["next"] == f"ccx project close --apply --anyway{where}  (what is unfinished stays where it is)"
+        assert out["unfinished"][0]["next"] == (f"ccx q ls{where}; or, when it does not matter any more: "
+                                                f"ccx q done q1 --ok 0{where}")
+    assert closing.close(root, p, anyway=True, cwd=root.parent)["bring_back"] == f'ccx project reopen --cwd "{root}"'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="these are no names there, or no command is printed")
+@pytest.mark.parametrize("name", ["a $HOME b", "it's", 'say "x"', "`id`", "$(id)", "wow!", "back\\slash", "plain name"])
+def test_a_path_is_printed_as_every_shell_reads_it(tmp_path, name):
+    d = tmp_path / name
+    d.mkdir()
+    r = subprocess.run(["bash", "-c", f"cd {guardrails.as_typed(d)} && pwd -P"], capture_output=True, text=True)
+    assert r.stdout.rstrip("\n") == str(d.resolve())
+
+
+def test_on_windows_no_command_is_better_than_one_for_another_folder(proj, monkeypatch):
+    root, p = proj
+    windows = mock.Mock(wraps=os)
+    windows.name = "nt"
+    monkeypatch.setattr(guardrails, "os", windows)
+    assert guardrails.as_typed("C:\\Users\\a b\\x") == '"C:\\Users\\a b\\x"'
+    for s in ("C:\\50% off", "C:\\$x", "C:\\a`b", "D:\\", "C:\\\u201cx\u201d"):
+        assert guardrails.as_typed(s) is None, s
+    monkeypatch.setattr(guardrails, "as_typed", lambda _: None)
+    assert closing.preview(root, p, cwd=root.parent)["next"] == f"ccx project close --apply  (typed in {root})"
+    git(root, "worktree", "add", "-q", "-b", "side", str(root.parent / "side"))
+    assert "next" not in closing.preview(root, p)["worktrees_you_decide"]["list"][0]
+
+
+# ------------------------------------------------------------------ what lies in a worktree, and who needs it
+def theirs(root, p, **kw) -> dict:
+    return {Path(w["path"]).name: (w["state"], "next" in w) for w in guardrails.not_ccxs(root, p, **kw)}
+
+
+def test_a_worktree_a_run_needs_gets_no_command(proj):
+    root, p = proj
+    for n in ("free", "busy", "cut", "over", "went-on", "piece"):
+        git(root, "worktree", "add", "-q", "-b", n, str(root.parent / n))
+    record(p, root.parent / "busy" / "sub", "r-1", state="abandoned", ccx_pid=os.getpid())
+    record(p, root.parent / "cut", "r-2", state="interrupted")
+    record(p, root.parent / "over", "r-3", state="interrupted", dismissed=True)
+    record(p, root.parent / "went-on", "r-4", state="interrupted")
+    record(p, root.parent / "went-on", "r-5", resumed_from="r-4")
+    it = queue.add(root, "paint", "blue")
+    queue.update(root, it["id"], status="done", worktree=str(root.parent / "piece"), branch="piece")
+    want = {"free": ("merged", True), "busy": ("unfinished", False), "cut": ("unfinished", False), "over": ("merged", True),
+            "went-on": ("merged", True), "piece": ("unfinished", False)}
+    assert theirs(root, p, leave=closing.needed(root, p)) == want
+    r = cli(p, "project", "prune", "--cwd", str(root))
+    assert {Path(w["path"]).name: (w["state"], "next" in w) for w in json.loads(r.stdout)["worktrees_you_decide"]["list"]} == want
+
+
+def test_those_ccx_made_for_another_checkout_are_not_listed(proj):
+    root, p = proj
+    worktree(root, "r-1")
+    git(root, "worktree", "add", "-q", "-b", "side", str(root.parent / "side"))
+    of_side = worktree(root.parent / "side", "r-2")
+    assert theirs(root, p) == {"side": ("merged", True)} and of_side.exists()
+    assert theirs(root.parent / "side", p) == {}                # the main checkout is no worktree to clear, nor is it itself
+
+
+def test_the_worktrees_of_a_project_in_a_folder_of_the_repository_are_listed(proj):
+    root, p = proj
+    sub = root / "tools"
+    sub.mkdir()
+    project.init(sub)
+    wt = worktree(root, "r-1")
+    out = closing.close(sub, p)
+    assert out["mode"] == "applied" and wt.exists() and out["worktrees_you_decide"]["list"][0]["path"] == str(wt)
+
+
+def test_locked_the_current_one_and_one_with_a_submodule_stay(proj):
+    root, p = proj
+    other = root.parent / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    git(other, "commit", "-qm", "x", "--allow-empty")
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(other), "part")
+    git(root, "commit", "-qm", "a part")
+    git(root, "worktree", "add", "-q", "-b", "mine", str(root.parent / "mine"))
+    ours = worktree(root, "r-1")
+    assert theirs(root, p) == {"mine": ("has_submodules", False)}
+    out = closing.preview(root, p)
+    assert ["submodule" in u["text"] for u in out["unfinished"]] == [True] and "errors" not in out
+    git(root, "rm", "-qf", "part")
+    git(root, "commit", "-qm", "no part")
+    locked, here = worktree(root, "r-2"), worktree(root, "r-3")
+    git(root, "worktree", "lock", str(locked))
+    out = closing.close(root, p, anyway=True, cwd=here)
+    assert [d.exists() for d in (ours, locked, here)] == [True] * 3 and out["worktrees_cleared"] == 0
+    assert {u["id"]: u["text"].split(": ")[-1] for u in out["unfinished"]} == {
+        "ccx/r-1": closing._WORK_LEFT["has_submodules"], "ccx/r-2": "it is locked", "ccx/r-3": "this session works in it"}
+
+
+def test_a_piece_that_was_rejected_is_unfinished(proj):
+    root, p = proj
+    it = queue.add(root, "paint", "blue")
+    queue.update(root, it["id"], status="done", verdict=True, rejected=True)
+    assert "was rejected" in closing.preview(root, p)["unfinished"][0]["text"]
+
+
+def test_without_worktrees_git_is_not_asked_about_each(proj):
+    root, p = proj
+    git(root, "worktree", "add", "-q", "-b", "mine", str(root.parent / "mine"))
+    with mock.patch.object(guardrails, "_work_in", side_effect=AssertionError("asked")):
+        assert "worktrees_you_decide" not in closing.preview(root, p, worktrees=False)

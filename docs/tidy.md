@@ -50,11 +50,13 @@ ccx project reopen                   # gives it back
 - **What goes into packs**: all handoffs that were read but the newest, all reports, what the tools of runs that are over printed (of
   one that was cut off too);
   no 30 days to wait. Files that are in git stay. The conversations of finished runs go where `ccx archive` puts them.
-- **What is cleared**: worktrees whose work is merged and that hold nothing else. **This cannot be taken back: the runs that
+- **What is cleared**: worktrees ccx made whose work is merged (and pushed, when the project has a remote) and that hold nothing else. **This cannot be taken back: the runs that
   worked in them can no longer be undone or gone on with.** The list says how many, first thing; `--no-worktrees` leaves them.
 - **Worktrees you decide on** are listed under `worktrees_you_decide` (`ccx project prune` shows them too): those on a branch, or in
-  a place, that ccx did not make. ccx clears none of them. It says how big each is and what is in it, and gives the git command for
-  those that hold nothing which is not in git elsewhere.
+  a place, that ccx did not make, so also those another program made. ccx clears none of them. It says how big each is and what is in
+  it, and gives the git command for those that hold nothing which is not in git elsewhere and that no run and no piece of the queue
+  needs. For a project that is a folder inside a repository all worktrees are listed here: they belong to the whole repository.
+  `--no-worktrees` leaves the list out. (On Windows, where a path has `%`, `$` or a backtick in it, no command is given.)
 - **A project inside this one** (a folder below it with its own `.ccx/context.md`) is left alone; close it by itself.
 - **What is not touched**: your own files, your git, `.ccx/context.md`, the records and costs of runs, what `ccx undo` needs
   (`.ccx/undo/` and the snapshots in git are only listed with their size). `reminders` says what in your git is not committed or not pushed.
@@ -66,7 +68,8 @@ ccx project reopen                   # gives it back
 - `reopen` brings back all packs made since the closing, the newest first. Something that cannot come back is named (a file whose
   place is taken by another one too: that one is not written over; packs older than one that cannot be read wait, so that no old
   copy stands in for a new one), and the project stays closed so that you can try again
-  (`--anyway` lists it again all the same). One closing or reopening of a project at a time; the second is told to try later.
+  (`--anyway` lists it again all the same, and takes what the older packs have: of a file whose newest copy is in the damaged pack
+  you then get the one before it). One closing or reopening of a project at a time; the second is told to try later.
 
 **How it is kept safe**
 

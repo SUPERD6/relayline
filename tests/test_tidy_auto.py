@@ -197,9 +197,8 @@ def test_not_in_a_folder_that_is_no_project(tmp_path):
 def test_the_worker_of_a_session_start_does_it_for_the_folder_it_started_in(proj, on):  # noqa: F811
     root, p = proj
     a = report(root, "a.log")
-    if on:
-        p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
-        p.user_tiers.write_text("[tidy]\nauto = true\n", encoding="utf-8")
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)      # (the switch for late reviews is another one)
+    p.user_tiers.write_text(f"[tidy]\nauto = {str(on).lower()}\n[review]\nlate = {str(not on).lower()}\n", encoding="utf-8")
     with mock.patch.object(archive_worker.subprocess, "Popen") as start, mock.patch.object(archive_worker.threading, "Thread"), \
             mock.patch.dict(os.environ), mock.patch.object(archive_worker.os, "getcwd", return_value=str(root / ".ccx")):
         os.environ.pop("CCX_NO_START_ARCHIVE", None)

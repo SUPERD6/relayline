@@ -4,9 +4,12 @@ from __future__ import annotations
 import fnmatch
 import math
 import os
+import re
+import shlex
 import subprocess
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -520,6 +523,17 @@ def _base_ref(root: Path) -> str:
     return "HEAD"
 
 
+def _pushed(root: Path, head: str, base: str) -> bool:
+    """Is this commit, merged into `base`, on a remote as well? Yes too when there is no remote to push to."""
+    if base.startswith("refs/remotes/"):
+        return True
+    on = _git(root, "for-each-ref", "--count=1", "--contains", head, "--format=%(refname)", "refs/remotes")
+    if on.returncode == 0 and on.stdout.strip():
+        return True
+    remotes = _git(root, "remote")
+    return on.returncode == 0 and remotes.returncode == 0 and not remotes.stdout.strip()
+
+
 def _parse_worktrees(text: str) -> list[dict]:
     items: list[dict] = []
     cur: dict = {}
@@ -583,15 +597,18 @@ def _made_by_tool(wt_path: Path, rel: str) -> bool:
 
 def _lost_with_it(wt_path: Path) -> dict | None:
     """What `git worktree remove` would delete without a word, as `git status` does not show it: files git ignores and no
-    tool makes again (a folder ignored whole is one entry), and tracked ones git was told not to look at. None: nothing."""
-    tags = _git(wt_path, "ls-files", "-v", "-z")
+    tool makes again (a folder ignored whole is one entry), and tracked ones git was told not to look at. Or a submodule:
+    git does not remove a worktree that has one. None: nothing."""
+    tags = _git(wt_path, "ls-files", "-v", "-s", "-z")
     r = _git(wt_path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory",
              "--no-empty-directory")
     if r.returncode != 0 or tags.returncode != 0:
         return {"reason": "status_unreadable"}
     # assume-unchanged is a small letter, skip-worktree an S (also every file a sparse checkout leaves out: not there)
-    hidden = [x[2:] for x in tags.stdout.split("\0") if x and (x[0].islower() or x[0] == "S")
-              and os.path.lexists(wt_path / x[2:])]
+    entries = [(x[0], *x[2:].split("\t", 1)) for x in tags.stdout.split("\0") if "\t" in x]    # letter, "mode id stage", name
+    if any(info.startswith("160000 ") for _, info, _ in entries):
+        return {"reason": "has_submodules"}
+    hidden = [name for tag, _, name in entries if (tag.islower() or tag == "S") and os.path.lexists(wt_path / name)]
     if hidden:
         return {"reason": "hidden_from_status", "hidden": hidden[:_NAMED_MAX], "hidden_count": len(hidden)}
     found: list[str] = []
@@ -798,6 +815,9 @@ def _prune_worktrees(
             if _git(root, "merge-base", "--is-ancestor", head, base).returncode != 0:
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "unmerged_commits"})
                 continue
+            if not _pushed(root, head, base):
+                kept.append({"path": wt_str, "branch": short_branch, "reason": "unpushed_commits"})
+                continue
             if lost := _lost_with_it(wt_path):
                 kept.append({"path": wt_str, "branch": short_branch, **lost})
                 continue
@@ -893,31 +913,87 @@ def prune_project(
 
 
 # ------------------------------------------------------------------ worktrees that are the person's to decide on
-def not_ccxs(root: Path, cwd: Path | None = None) -> list[dict]:
-    """The linked worktrees of this repository that ccx never clears, whatever is in them, because the branch or the place
-    is not one it made: {"path", "branch", "bytes", "state", "next" when git would remove it and nothing is lost}. `state`:
-    `merged` (nothing in it that is not elsewhere), or why it would not be: a reason as in `kept`. Reads only."""
+def not_ccxs(root: Path, p: Paths, cwd: Path | None = None, leave: frozenset[Path] = frozenset()) -> list[dict]:
+    """The linked worktrees of this repository that ccx never clears from here, whatever is in them, because the branch or
+    the place is not one it made, or the project is only a folder of the repository: {"path", "branch", "bytes", "state",
+    "next" when git would remove it and nothing is lost}. `state`: `merged` (nothing in it that is not elsewhere),
+    `unfinished` (a run at work or cut off there needs it, or it is in `leave`), or a reason as in `kept`. Reads only."""
     root = workspace.canonical(root)
-    listed = _git(root, "worktree", "list", "--porcelain") if (root / ".git").exists() else None
+    top = root if (root / ".git").exists() else _top(root)
+    listed = _git(top, "worktree", "list", "--porcelain") if top else None
     if listed is None or listed.returncode != 0:
         return []
-    ccxs = [workspace.canonical(d) for d in (root.parent / workspace.SIBLING_WORKTREE_DIR / root.name, root / ".ccx" / "worktrees")]
-    base, out = _base_ref(root), []
-    # The first one is the main checkout, also when the project is a linked worktree itself.
-    for item in _parse_worktrees(listed.stdout)[1:]:
+    items = []
+    for item in _parse_worktrees(listed.stdout):
         try:
-            wt = workspace.canonical(Path(item["path"]))
+            items.append((workspace.canonical(Path(item["path"])), item))
         except (KeyError, OSError):
             continue
+    # ccx's own, of this checkout and of any other: those are for `ccx project prune` there
+    ccxs = [workspace.canonical(d) for c, _ in items if top == root
+            for d in (c.parent / workspace.SIBLING_WORKTREE_DIR / c.name, c / ".ccx" / "worktrees")]
+    found = []
+    # The first one is the main checkout, also when the project is a linked worktree itself.
+    for wt, item in items[1:]:
         branch = (item.get("branch") or "").removeprefix("refs/heads/")
         ours = any(_strictly_inside(wt, d) for d in ccxs) and (item.get("detached") or branch.startswith("ccx/"))
-        if ours or wt == root or not wt.is_dir():
-            continue
+        if not ours and wt != top and wt.is_dir():
+            found.append((wt, branch, item))
+    if not found:
+        return []
+    base, needed = _base_ref(top), {*leave, *_needed_by_runs(p)}
+
+    def look(one: tuple[Path, str, dict]) -> dict:
+        wt, branch, item = one
         state = ("current_working_directory" if cwd and _same_or_inside(workspace.canonical(cwd), wt)
-                 else "locked" if item.get("locked") else _work_in(root, wt, base))
-        out.append({"path": str(wt), "branch": branch, "bytes": _dir_size(wt), "state": state,
-                    **({"next": f'git -C "{root}" worktree remove "{wt}"'} if state == "merged" else {})})
+                 else "locked" if item.get("locked") else _work_in(top, wt, base))
+        if state == "merged" and any(_same_or_inside(x, wt) for x in needed):
+            state = "unfinished"
+        at, there = as_typed(top), as_typed(wt)
+        return {"path": str(wt), "branch": branch, "bytes": _dir_size(wt), "state": state,
+                **({"next": f"git -C {at} worktree remove {there}"} if state == "merged" and at and there else {})}
+    with ThreadPoolExecutor(max_workers=8) as pool:         # git is asked five times for each
+        out = list(pool.map(look, found))
     return sorted(out, key=lambda w: (w["state"] != "merged", -w["bytes"]))
+
+
+def _top(folder: Path) -> Path | None:
+    r = _git(folder, "rev-parse", "--show-toplevel")
+    return workspace.canonical(Path(r.stdout.strip())) if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _needed_by_runs(p: Paths) -> list[Path]:
+    """Where the runs of any project work, and where those worked that were cut off and nobody went on with or set aside."""
+    open_, gone_on = {}, set()
+    for d in p.runs.iterdir() if p.runs.is_dir() else ():
+        try:
+            rec = ledger.read_record(d / "run.json")
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        gone_on.add(rec.get("resumed_from"))
+        cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
+        at_work = recover.may_be_at_work(rec, d)
+        if isinstance(rec.get("cwd"), str) and rec["cwd"] and (cut_off or at_work):
+            open_[d.name] = (rec["cwd"], at_work)
+    out = []
+    for rid, (cwd, at_work) in open_.items():
+        if at_work or rid not in gone_on:
+            try:
+                out.append(workspace.canonical(Path(cwd)))
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def as_typed(path: Path | str) -> str | None:
+    """A path as a word of a command that a person may paste into a shell. None: on Windows there is no way to write it
+    that cmd and PowerShell both read as this path."""
+    s = str(path)
+    if os.name == "nt":
+        return None if re.search("[$`%\u201c-\u201f]|\\\\$", s) else f'"{s}"'    # (PowerShell takes the curly ones for quotes)
+    return shlex.quote(s) if re.search("[$`!\"\\\\\n]", s) else f'"{s}"'
 
 
 def _work_in(root: Path, wt: Path, base: str) -> str:
@@ -932,6 +1008,8 @@ def _work_in(root: Path, wt: Path, base: str) -> str:
         return "dirty_working_tree"
     if _git(root, "merge-base", "--is-ancestor", head, base).returncode != 0:
         return "unmerged_commits"
+    if not _pushed(root, head, base):
+        return "unpushed_commits"
     return (_lost_with_it(wt) or {"reason": "merged"})["reason"]
 
 
@@ -944,8 +1022,9 @@ def summed_up(worktrees: list[dict]) -> dict:
         k["bytes"] += w["bytes"]
     return {"count": len(worktrees), "bytes": sum(w["bytes"] for w in worktrees), "by_state": kinds,
             "list": worktrees[:_NAMED_MAX],
-            "note": "ccx clears none of these: it did not make the branch or the folder. Those with `next` hold nothing that is "
-                    "not in git elsewhere; that command removes the folder, the branch stays."}
+            "note": "ccx clears none of these from here: it did not make the branch or the folder, or the project is only a "
+                    "folder of the repository. Those with `next` hold nothing that is not in git elsewhere and no run needs "
+                    "them; that command removes the folder, the branch stays."}
 
 
 # ------------------------------------------------------------------ by itself, once a day

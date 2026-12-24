@@ -856,12 +856,13 @@ def cmd_project(a) -> int:
         _out(out)
         return 1 if out["mode"] == "partly" else 0
     elif a.project_cmd == "prune":
-        from .. import guardrails, tidy
+        from .. import closing, guardrails, tidy
         if back is not None:
             if a.apply or a.run_output:
                 raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
             _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
             return 0
+        leave = frozenset() if a.no_worktrees else closing.needed(root, paths())
         out = guardrails.prune_project(
             root,
             paths(),
@@ -874,13 +875,14 @@ def cmd_project(a) -> int:
             keep_output_days=a.keep_output_days,
             max_output_mb=a.max_output_mb,
             current_cwd=Path.cwd(),
+            leave=leave,
         )
         try:
             auto = {"on": guardrails.auto_on(load_config())}
         except (OSError, ValueError) as e:              # settings nobody can read: said, the list is there all the same
             auto = {"on": False, "error": str(e)}
         last = tidy.auto_last(root)
-        if theirs := [] if a.no_worktrees else guardrails.not_ccxs(root, Path.cwd()):
+        if theirs := [] if a.no_worktrees else guardrails.not_ccxs(root, paths(), Path.cwd(), leave):
             out["worktrees_you_decide"] = guardrails.summed_up(theirs)
         _out({**out, "auto": {**auto, **({"last": last} if last else {})}})
     return 0
