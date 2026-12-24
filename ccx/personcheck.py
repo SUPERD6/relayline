@@ -4,6 +4,7 @@ ccx/onlyperson.py) and for the dashboard (`status` and `verifier`). Off unless t
 from __future__ import annotations
 
 import json
+import os
 import platform
 import re
 import sys
@@ -16,12 +17,12 @@ from .lead import a_person
 
 FRESH_S = 30                # how long `status` goes by what Windows said: a page asks at every click
 # what onlyperson.WORDS names, as the dialog says it
-SAYS = {"merge": ("放进受保护的分支", "land work in a protected branch"),       # asked only for `--into-protected`
-        "cap": ("改能花多少", "change what may be spent"),
+SAYS = {"merge": ("把活放进受保护的分支", "land work in a protected branch"),       # asked only for `--into-protected`
+        "cap": ("改最多能花多少", "change what may be spent"),
         "write": ("改 AI 能在项目里做什么", "change what AIs may do in a project"),
         "settings": ("改 ccx 的设置", "change ccx's settings"),
         "delete": ("清走文件或记录", "clear files or records away"),
-        "publish": ("发到 GitHub", "put something of yours on GitHub")}
+        "publish": ("把东西发到 GitHub", "put something of yours on GitHub")}
 _seen: dict = {}
 _asking = threading.Lock()
 
@@ -79,11 +80,17 @@ def verifier() -> hello.HelloVerifier | None:
     return hello.HelloVerifier() if status()["available"] else None
 
 
+def _same(x: str) -> str:
+    return os.path.normcase(os.path.normpath(x))
+
+
 def _word(x: str) -> str:
-    """One word of a command line, so that nothing in it can pass for a space, a quote or another part of the text."""
-    if re.fullmatch(r"[A-Za-z0-9_./:=+@%,~-]+", x):
+    """One word of a command line, so that nothing in it can pass for a space, a quote or another part of the text. A
+    backslash is one backslash, as in a Windows path, but where it would read as part of an escape."""
+    out = printed.in_a_window(x)
+    if out == x and re.fullmatch(r"[A-Za-z0-9_./:=+@%,~\\-]+", x):
         return x
-    return printed.in_a_window(json.dumps(x, ensure_ascii=False))
+    return '"' + re.sub(r'\\(?="|\Z)', r"\\u005c", out).replace('"', '\\"') + '"'
 
 
 def _place(folder: str) -> str:
@@ -105,7 +112,11 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
         return "unavailable", f"ccx cannot read whether it is switched on: {e}"
     if why := _too_old():
         return "unavailable", why
-    text = " · ".join(["ccx: " + " / ".join(SAYS.get(what, (what,))), " ".join(["ccx", *map(_word, argv)]), _place(folder)])
+    zh, en = SAYS.get(what, (what, what))
+    cwd = [y for x, y in zip(argv, argv[1:]) if x == "--cwd"] + [x[6:] for x in argv if x.startswith("--cwd=")]
+    named = any(_same(x) == _same(folder) for x in cwd)     # the command says it already
+    text = " · ".join([f"同意 ccx {zh}吗？ / Let ccx {en}?", " ".join(["ccx", *map(_word, argv)]),
+                       *([] if named else [_place(folder)])])
     if len(text) > hello.MAX_SUMMARY:                       # never a part of it: the rest may be what matters
         return "unavailable", "the command is too long for the window: give it fewer words at a time"
     print("ccx: note: Windows now asks whether it is you. Its window may be behind this one. / "
@@ -113,6 +124,8 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
     word = hello.HelloVerifier()(text)
     if word == hello.VERIFIED:
         return "ok", ""
+    if word == "error:timeout":
+        word += ": no yes within a minute. A window that is still open does nothing any more: press Cancel in it"
     return "no" if word in ("hello:Canceled", "hello:RetriesExhausted") else "unavailable", word
 
 

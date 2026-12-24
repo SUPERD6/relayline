@@ -114,8 +114,31 @@ def test_the_window_says_what_and_where(project, ps, capsys):
     assert typed(capsys, "config", "set", "run.max_usd", "5")[0] == 0
     (asked,) = ps()
     assert asked["mode"] == "verify"
-    for x in ("改能花多少", "change what may be spent", "ccx config set run.max_usd 5", project.name):
+    for x in ("同意 ccx 改最多能花多少吗？", "Let ccx change what may be spent?", "ccx config set run.max_usd 5", project.name):
         assert x in asked["message"]
+
+
+def test_a_folder_is_named_once_and_a_backslash_is_one(project, ps):
+    switch()
+    here = str(project)
+    for argv in (["q", "budget", "50", "--cwd", here], ["q", "budget", "50", f"--cwd={here}/"], ["q", "budget", "50"],
+                 ["q", "budget", "50", "--cwd", "elsewhere"]):
+        assert personcheck.check("cap", argv, here)[0] == "ok"
+    assert [x["message"].count(project.name) for x in ps()] == [1, 1, 1, 1]
+    seen = [personcheck._word(x) for x in (
+        r"D:\work\users", r"D:\my work\a", r"D:\my work" + "\\", r"a\u00b7b", "a·b", 'a b\\" c', 'a b" c', "a\nb", r"a\nb")]
+    assert seen == [r"D:\work\users", r'"D:\my work\a"', r'"D:\my work\u005c"', r'"a\u005cu00b7b"', r'"a\u00b7b"',
+                    r'"a b\u005c\" c"', r'"a b\" c"', r'"a\u000ab"', r"a\nb"]
+
+
+def test_nobody_answers_in_time(project, ps, monkeypatch, capsys):
+    """Whatever is typed into the window later: the command is over, and it did nothing."""
+    switch()
+    monkeypatch.setenv("FAKE_PS_ANSWER", "TimedOut")
+    before = load_config(paths())["run"]["max_usd"]
+    code, out = typed(capsys, "config", "set", "run.max_usd", "5")
+    assert code == 2 and out["answer"] == "unavailable" and "error:timeout" in out["why"] and "press Cancel" in out["why"]
+    assert load_config(paths())["run"]["max_usd"] == before
 
 
 def test_the_window_never_shows_a_part_of_the_command(ps):
@@ -133,14 +156,15 @@ def test_no_word_of_a_command_passes_for_another_part_of_the_text(ps):
         argv = ["q", "accept", "活1", "--check", 'a" · D:/work --x\nb']
         assert personcheck.check(what, argv, "D:/" + "很长" * 400 + "/a · b")[0] == "ok"
     for x in ps():
-        assert x["message"].count(" · ") == 2 and '"活1" --check "a\\" \\u00b7 D:/work --x\\nb"' in x["message"]
+        assert x["message"].count(" · ") == 3 and '"活1" --check "a\\" \\u00b7 D:/work --x\\u000ab"' in x["message"]
 
 
 @pytest.mark.parametrize("odd", ["\u200b", "\u202e", "\u3164", "\u05d0", "\uff02", "\u00a0", "\u2028"])
 def test_a_character_that_shows_as_another_or_not_at_all_is_written_out(ps, odd):
     switch()
     assert personcheck.check("merge", ["q", "accept", f"a{odd}b"], f"D:/{odd}")[0] == "ok"
-    assert ps()[0]["message"].endswith(f'ccx q accept "a\\u{ord(odd):04x}b" · "D:/\\u{ord(odd):04x}"')
+    assert ps()[0]["message"].endswith(
+        f'ccx q accept "a\\u{ord(odd):04x}b" · "D:/\\u{ord(odd):04x}"' + hello.NOTE)
 
 
 def test_where_the_hub_is_cannot_be_read(ps, monkeypatch):

@@ -16,7 +16,10 @@ from pathlib import Path
 
 NAME = "hello:uvc"
 MIN_BUILD = 22000
-MAX_SUMMARY = 512
+ANSWER_S = 60               # how long a yes counts; also in SCRIPT and NOTE
+# Windows leaves its window open after ccx has given up (seen on Windows 11), and nothing outside can close it
+NOTE = " · 1 分钟内有效，过时点取消 / valid for 1 minute, then Cancel"
+MAX_SUMMARY = 512 - len(NOTE)
 VERIFIED = "verified"       # the word ccx/grants.py takes as a yes
 
 # PowerShell 5.1 can pass the system WinRT metadata to csc via CompilerParameters.
@@ -67,6 +70,7 @@ public static class Hello {
 
     static string Wait<T>(IAsyncOperation<T> operation, bool pumpWindow, long deadline) {
         while (true) {
+            // Before the status: an answer that comes too late is none.
             if (Stopwatch.GetTimestamp() >= deadline) {
                 operation.Cancel();
                 throw new TimeoutException();
@@ -106,18 +110,20 @@ public static class Hello {
         IUserConsentVerifierInterop factory = Factory();
         Guid iid = ResultIID;
         using (Form owner = new Form()) {
+            // Windows needs a window to put its own in front of. This one is seen only in the taskbar, where the
+            // person finds it when Windows does not let it come to the front.
             owner.Text = "ccx - Windows Hello";
             owner.StartPosition = FormStartPosition.CenterScreen;
-            owner.Width = 320;
-            owner.Height = 80;
-            owner.ControlBox = false;
+            owner.FormBorderStyle = FormBorderStyle.None;
+            owner.Size = new System.Drawing.Size(1, 1);
+            owner.Opacity = 0;
             owner.Show();
             owner.Activate();
             SetForegroundWindow(owner.Handle);
             IAsyncOperation<UserConsentVerificationResult> operation;
             if (Stopwatch.GetTimestamp() >= deadline) throw new TimeoutException();
             factory.RequestVerificationForWindowAsync(owner.Handle, message, ref iid, out operation);
-            return Wait(operation, true, deadline);
+            return Wait(operation, true, Math.Min(deadline, Stopwatch.GetTimestamp() + 60 * Stopwatch.Frequency));
         }
     }
 }
@@ -130,6 +136,10 @@ public static class Hello {
     }
     [Console]::WriteLine("ccx-hello $($request.nonce) $word")
 } catch {
+    if ($_.Exception.GetBaseException() -is [TimeoutException]) {
+        [Console]::WriteLine("ccx-hello $($request.nonce) TimedOut")
+        exit 0
+    }
     [Console]::Error.WriteLine($_.Exception.ToString())
     exit 1
 }
@@ -171,13 +181,14 @@ def run_script(mode: str, message: str, *, argv=None, timeout=60.0) -> str:
     if result.returncode:
         return f"error:exit{result.returncode}"
     match = re.fullmatch(rb"ccx-hello " + nonce.encode("ascii") + rb" ([A-Za-z]{1,64})(?:\r?\n)?", result.stdout)
-    return match[1].decode("ascii") if match else "error:response"
+    word = match[1].decode("ascii") if match else "error:response"
+    return "error:timeout" if word == "TimedOut" else word
 
 
 class HelloVerifier:
     name = NAME
 
-    def __init__(self, *, argv=None, timeout=60.0):
+    def __init__(self, *, argv=None, timeout=ANSWER_S + 15.0):      # PowerShell takes a few seconds to start
         self.argv = argv
         self.timeout = timeout
 
@@ -186,7 +197,7 @@ class HelloVerifier:
             return "error:summary"
         if any(unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} for ch in summary):
             return "error:summary"
-        word = run_script("verify", summary, argv=self.argv, timeout=self.timeout)
+        word = run_script("verify", summary + NOTE, argv=self.argv, timeout=self.timeout)
         if word == "Verified":
             return VERIFIED
         return word if word.startswith("error:") else f"hello:{word}"

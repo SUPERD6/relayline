@@ -19,15 +19,15 @@ Unknown kinds are refused. A recorded grant cannot be upgraded.
 
 ## Person check (Windows Hello)
 
-**Experimental, off by default, and the window has not been tried on a real machine yet.** It needs Windows 11 (build 22000
+**Experimental, off by default, tried on one Windows 11 machine only.** It needs Windows 11 (build 22000
 or later) with Windows Hello set up. A PIN, a fingerprint and a face all count. Once it is on, ccx asks in a Windows
 window whether it is you:
 
 - **In a terminal,** before a command that [the next start would tell you of](threat-model.md#what-only-you-decide): changing what may
   be spent, changing what AIs may do or a safety setting, or landing work in a protected branch. It is the same whether you or
-  an AI at your terminal typed it. The window shows what the command would do, the whole command and the folder (a long one
-  without its beginning). A command that does not fit is refused. With `--all-ready` it shows that word, not the pieces: a
-  piece that gets ready while the window is open lands too.
+  an AI at your terminal typed it. The window asks in one sentence, then shows the whole command and the folder (a long one
+  without its beginning, none when the command names it). A command that does not fit is refused. With `--all-ready` it
+  shows that word, not the pieces: a piece that gets ready while the window is open lands too.
 - **On the dashboard,** in desktop agent mode, for the protected buttons [below](#dashboard-experimental). In the ordinary mode
   its buttons do not ask, except one that raises a queue's limit: that is a command as above.
 
@@ -36,6 +36,9 @@ nothing is done (exit 2, `refused: person check`). Two files that are UTF-8 but 
 of the settings files that does not name `hello_verifier`, and the per-user file that says where your hub is, without which
 ccx goes by the default hub. Everyday settings and landing work in an ordinary branch do not ask.
 `ccx q confirm` does not ask either: whether more can be spent is known only afterwards, and the next start says so.
+
+A yes counts for one minute. After that ccx no longer waits, but the Windows window may stay open, and nothing outside can
+close it. A PIN typed into it then does nothing: press Cancel in it.
 
 1. `ccx doctor --person-check check` says whether it is switched on and whether this machine can ask. It opens no window.
 2. `ccx doctor --person-check try` asks once and allows nothing.
@@ -46,16 +49,17 @@ ccx goes by the default hub. Everyday settings and landing work in an ordinary b
 hello_verifier = true
 ```
 
-A window opened from a terminal can come to the front. From the dashboard, which runs in the background, it usually cannot,
-because of the [Windows foreground lock](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow):
-look for it in the taskbar.
+On the machine it was tried on, both windows came to the front by themselves. The dashboard runs in the background, so the
+[Windows foreground lock](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) may
+keep its window behind: look for "ccx - Windows Hello" in the taskbar.
 
 It shows that you are there, not that you meant it: an AI on your desktop can bring the window up, and a glance is enough for
 your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.
 
 The PowerShell script is fixed and gets the text as data. Characters other than ASCII and common
-Chinese ones, with `，。、：；！？（）…`, are written as `\uXXXX`. A text over 512 characters is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or late
-reply does not.
+Chinese ones, with `，。、：；！？（）…`, are written as `\uXXXX`. A text that is over 512 characters with the words about the
+minute is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or
+late reply does not.
 
 ## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)
 

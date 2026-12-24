@@ -14,6 +14,12 @@ from .grantcheck import _items, _metadata, _record, _source, _tree
 from .workspace import canonical
 
 KINDS = {"verify": "verify", "undo": "undo", "q done": "accept", "q accept": "merge", "q budget": "budget_up"}
+# what a command does, as the dialog asks it
+ASKS = {"run": ("开始一件活", "start a task"), "resume": ("接着做一件活", "go on with a task"),
+        "q run": ("开始做队列里的活", "start queued work"), "q resume": ("接着做队列里的活", "go on with queued work"),
+        "q accept": ("把做好的活合进代码", "merge finished work"), "q done": ("给做好的活下结论", "judge finished work"),
+        "verify": ("给一件活的结果下结论", "judge a result"), "undo": ("撤回一件活的改动", "undo a task's changes"),
+        "q budget": ("改这条队列最多能花多少", "change what this queue may spend")}
 
 
 def _command(a):
@@ -141,11 +147,8 @@ def _target(p, op, prepared):
 
 
 def _dialog_fields(parts):
-    """Escape literal separators, backslashes and what `printed.in_a_window` does before measuring the dialog."""
-    def field(value):
-        return printed.in_a_window(str(value).replace("\\", "\\\\"))
-
-    return " · ".join(map(field, parts))
+    """Escape literal separators and what else `printed.in_a_window` does before measuring the dialog."""
+    return " · ".join(printed.in_a_window(str(x)) for x in parts)
 
 
 def _dialog_project(project: str) -> str:
@@ -165,7 +168,8 @@ def _dialog_project(project: str) -> str:
 def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknown=0):
     """Keep the action, scope and cost ahead of free text. The page shows the complete list."""
     cmd, project, args = op["executor"], op["project"], op["payload"]
-    parts = [f"ccx {cmd}", _dialog_project(project)]
+    zh, en = ASKS.get(cmd, ("办这件事", "do this"))
+    parts = [f"同意 ccx {zh}吗？ / Let ccx {en}?", f"ccx {cmd}", _dialog_project(project)]
     if "ok" in args:
         parts.append("accept" if args["ok"] else "reject")
     if "run_id" in args:
@@ -222,8 +226,8 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
         options.append(flag if value is True else f"{flag} {value}")
 
     def fits(extra):
-        # A long brief can make _dialog trim at 450 units. Keep omission notices before that point.
-        limit = 900 if cmd in ("run", "resume") else 996
+        # A long brief can make _dialog trim. Keep omission notices before that point.
+        limit = grants.DIALOG_BYTES - (124 if cmd in ("run", "resume") else 28)
         return len(_dialog_fields(parts + extra).encode("utf-16-le")) <= limit
 
     order = list(target.get("order", pieces))

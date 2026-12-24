@@ -87,9 +87,10 @@ def spaced(s: str) -> str:
 
 def in_a_window(s: str) -> str:
     """`s` for the window that asks for the person's yes: ASCII, the common Chinese characters and their marks as they are,
-    any other as `\\uXXXX`: some letters show as a blank, turn the reading direction or look like a separator."""
-    return re.sub("[^ -~\u2026\u3001\u3002\u4e00-\u9fff\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]",
-                  lambda m: json.dumps(m[0])[1:-1], s)
+    any other as `\\uXXXX`: some letters show as a blank, turn the reading direction or look like a separator. So is a
+    backslash that stands before `uXXXX` itself: two different texts never look the same."""
+    return re.sub(r"\\(?=u[0-9a-fA-F]{4})|[^ -~\u2026\u3001\u3002\u4e00-\u9fff\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f]",
+                  lambda m: f"\\u{ord(m[0]):04x}" if m[0] < "\x7f" else json.dumps(m[0])[1:-1], s)
 
 
 def file_name(name, most: int = 200) -> str:
