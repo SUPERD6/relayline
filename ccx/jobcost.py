@@ -1,0 +1,205 @@
+"""What a job has cost so far, all of its runs together: the first one, its reviews' fix rounds, every `ccx resume`, and the
+legs other agents did (`ccx run --after`, `--carry-on`). The caps `--max-usd` and `--max-tokens` hold for the whole job, so
+a run that goes on with one starts from here."""
+from __future__ import annotations
+
+import math
+import sys
+
+from . import ledger, livecap
+from .receipt import _spent, _tokens, _unknown, _unread
+from .request import Request
+
+CAPS = ("max_usd", "max_tokens")
+NEXT = "give a higher cap for the whole job, or do the rest yourself"
+
+
+class JobSpent(ValueError):
+    """The job has used up its cap: nothing is started. The text says how much and how to go on; `used` is that without
+    the way on, for a caller with another one, `flag` the cap's."""
+    def __init__(self, used: str, flag: str):
+        super().__init__(f"{used} To go on, give more than it has used: {flag} N (0 = no limit)")
+        self.used, self.flag = used, flag
+
+
+def _up(rec: dict) -> str | None:
+    """The run this one goes on from as the same job (`continued`: a new task in an old session)."""
+    before = None if rec.get("continued") else rec.get("resumed_from") or rec.get("review_of")
+    return before if isinstance(before, str) else None
+
+
+def _carried(rec: dict) -> str | None:
+    """The conversation it took over by `--carry-on`."""
+    route = rec.get("route")
+    on = route.get("carried_on") if isinstance(route, dict) else None
+    return on.get("session") if isinstance(on, dict) else None
+
+
+def _load(p, rid) -> dict | None:
+    try:
+        rec = ledger.load_run(p, rid)
+    except (OSError, ValueError):
+        return None
+    return {**rec, "run_id": rid} if isinstance(rec, dict) else None
+
+
+def _when(r: dict) -> tuple:
+    """Which of a job's runs began first: an id says it to the second, and what follows in it is random."""
+    ts = r.get("ts")
+    return r["run_id"][:15], ts if ledger._is_finite_num(ts) else 0, r["run_id"]
+
+
+def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
+    """The last run of ccx's in this conversation, begun before the run `until`: what `--carry-on` goes on with."""
+    rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
+            and (until is None or _when(r) < _when(until))] if session else []
+    return _load(p, max(rows, key=_when)["run_id"]) if rows else None
+
+
+def _before(p, rec: dict) -> tuple[str | None, dict | None]:
+    """(the run this one is said to go on from, its record when there is one)."""
+    up = _up(rec)
+    return up, _load(p, up) if up else last_in(p, _carried(rec), rec)
+
+
+def root(p, rec: dict) -> str | None:
+    """The first run of the job this one belongs to, as far back as records go."""
+    seen: dict[str, dict] = {}
+    while rec and rec.get("run_id") and rec["run_id"] not in seen:
+        seen[rec["run_id"]] = rec
+        up, rec = _before(p, rec)
+    return min(seen.values(), key=_when)["run_id"] if seen else None
+
+
+def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
+    """({run id: record} of the job `prev` belongs to, {those with no record before them: the run they went on from, if any,
+    whose record is gone}). A message answered in a session (resume_chain 0) is not work on the job."""
+    rows = {r["run_id"]: r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")}
+    found, first_ones, todo = {}, {}, [prev]
+    while todo:                                                # back to where it began
+        rec = todo.pop()
+        if rec["run_id"] in found:
+            continue
+        found[rec["run_id"]] = rec
+        up, old = _before(p, rec)
+        if old:
+            todo.append(old)
+        else:
+            first_ones[rec["run_id"]] = up
+    first, others, up = min(found)[:15], {}, {}
+    try:
+        names = [d.name for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found]
+    except OSError:
+        names = []
+    for name in names:                    # what else went on from one of them: a run that has ended says so in its row
+        if name in rows and not rows[name].get("resume_chain") and not rows[name].get("carried_on"):
+            continue
+        rec = _load(p, name) or {}
+        if rec.get("resume_chain") or rec.get("review_of") or _carried(rec):
+            others[name], (said, old) = rec, _before(p, rec)
+            up[name] = said or (old or {}).get("run_id")
+    while more := {n: r for n, r in others.items() if n not in found and up[n] in found}:
+        found.update(more)
+    return found, first_ones
+
+
+def before(p, prev: dict, job=None) -> dict:
+    """The five `chain_*` of a Request: what the job cost up to now. job: `runs`, when the caller has it."""
+    out = {"chain_usd": 0.0, "chain_tokens": 0, "chain_cache_reads": 0, "chain_unknown": 0, "chain_unread": 0}
+    found, first_ones = job or runs(p, prev)
+    reviews: dict[str, list[dict]] = {}
+    chained: set[str] = set()
+    for r in ledger.rows(p):
+        if r.get("type"):
+            continue
+        if str(r.get("label") or "").startswith("review:"):
+            reviews.setdefault(str(r["label"])[7:], []).append(r)
+        elif r.get("resume_chain"):
+            chained.add(r.get("run_id"))
+
+    def add(usd, tokens, reads, unknown, unread):
+        for k, v in zip(out, (usd, tokens, reads, unknown, unread)):
+            out[k] += v
+    for rid, rec in found.items():
+        rv = rec.get("review") or {}
+        if rows := reviews.get(rid):       # every review there was: the record has the last one, and none that was dropped
+            rec = {**rec, "review": None}
+            for row in rows:
+                u = row.get("usage") or {}
+                add(row.get("ae_usd") or 0, sum(u.get(k) or 0 for k in ("input", "cached", "output")), u.get("cached") or 0,
+                    int(ledger.row_cost_unknown(row)), int(ledger.row_usage_unread(row)))
+        mine = _tokens(rec)
+        add(_spent(rec), mine["tokens"], mine["cache_reads"], _unknown(rec), _unread(rec) + (0 if rows else int(rv.get("used_unknown") or 0)))
+        if rid in first_ones:              # what came before it: a pipeline's earlier stages, a run that was cleaned up
+            up = first_ones[rid]
+            was, usd = rec.get("cap_chain") or {}, rec.get("max_usd_chain") or [0, 0]
+            if was or not up:
+                add(was.get("usd") or 0, was.get("tokens") or 0, was.get("cache_reads") or 0, usd[1],
+                    was.get("unknown_attempts") or 0)
+            else:
+                c = ledger.chain_cost(p, [up])
+                t = c["tokens"]
+                add(c["ae_usd"] or 0, sum(t[k] or 0 for k in ("input", "cached", "output")), t["cached"] or 0,
+                    (c.get("cost_unknown_runs") or int(c["ae_usd"] is None)) + (up in chained), c.get("usage_unread_runs") or 0)
+    # a later stage of a pipeline was told of stages that no record ties to it
+    out["chain_usd"] = max(out["chain_usd"], ((prev.get("cap_chain") or {}).get("usd") or 0) + _spent(prev))
+    return out
+
+
+def named_last(found: dict[str, dict], cap: str) -> dict | None:
+    """The run of the job on whose command this cap was named last (0 = no limit counts, too)."""
+    return max((r for r in found.values() if cap in (r.get("caps_named") or ())), key=_when, default=None)
+
+
+def look(p, prev: dict, caps: dict) -> None:
+    """Before `--bg` detaches: raise JobSpent as the run itself would. A pipeline's stage counts as one there too."""
+    take_over(p, Request(to="", brief="", **caps), prev)
+
+
+def take_over(p, req, prev: dict | None) -> None:
+    """Tell a run that goes on with a job what that cost, and keep the caps last named for the job when none is named
+    now. Raises JobSpent when one is used up."""
+    if not prev:
+        return
+    try:
+        job = runs(p, prev)
+    except Exception:  # noqa: BLE001 — `before` meets it again, and says so
+        job = None
+    given = prev.get("caps_given")
+    if given is None:                      # a record from before it said so: a cap it had is kept
+        given = [k for k in CAPS[:1] if prev.get("max_usd_cap") is not None]
+    for k in CAPS:
+        named = named_last(job[0], k) if job else None
+        if (named or k in given) and k not in req.caps_given:
+            setattr(req, k, (named or prev).get(k + "_cap"))
+            req.caps_given = (*req.caps_given, k)
+    if req.max_usd is None and req.max_tokens is None:
+        return
+    try:
+        cost = before(p, prev, job)
+    except Exception as e:  # noqa: BLE001 — an odd old record never fails the run; its receipt says the cap may not hold
+        print(f"ccx: what this job cost so far could not be read in full ({type(e).__name__}: {str(e)[:120]}): the cap "
+              "counts the last run only", file=sys.stderr, flush=True)
+        cost = {"chain_usd": _spent(prev), "chain_tokens": _tokens(prev)["tokens"], "chain_unknown": 1, "chain_unread": 1}
+    for k, v in cost.items():
+        setattr(req, k, v)
+    if hit := livecap.reached(req, {}, 0.0, 0):
+        name = livecap.flag(hit)
+        more = f", plus {req.chain_unknown} attempt(s) whose cost is unknown" if req.chain_unknown and not hit.get("unit") else ""
+        raise JobSpent(
+            f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
+            f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
+            "on it.", name)
+
+
+def raised(rec: dict) -> list[str]:
+    """The option a resume of this run needs because its job has used up its cap: as much again on top. [] when there is
+    something left, or no cap."""
+    was, lost = rec.get("cap_chain") or {}, rec.get("review_dropped") or {}
+    usd = (was.get("usd") or 0) + _spent(rec) + (lost.get("usd") or 0)
+    tokens = (was.get("tokens") or 0) + _tokens(rec)["tokens"] + (lost.get("tokens") or 0)
+    out = []
+    for flag, cap, spent in (("--max-usd", rec.get("max_usd_cap"), usd), ("--max-tokens", rec.get("max_tokens_cap"), tokens)):
+        if cap and spent >= cap:
+            out += [flag, str(math.ceil(round((spent + cap) * 100, 6)) / 100 if flag == "--max-usd" else spent + cap)]
+    return out

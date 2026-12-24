@@ -83,7 +83,7 @@ class Client:
             self.proc.stderr.close()
 
 
-class TestJobs(AdapterEnv):
+class JobsEnv(AdapterEnv):
     def setUp(self):
         super().setUp()
         self.env.pop("CCX_GEMINI_BIN")
@@ -139,6 +139,8 @@ class TestJobs(AdapterEnv):
     def runs(self):
         return [r for r in ledger.rows(Paths(self.hub)) if not r.get("type") and not str(r.get("label")).startswith("review:")]
 
+
+class TestJobs(JobsEnv):
     def test_a_whole_job_from_plan_to_the_view_of_the_one_who_asked(self):
         c = self.client("write", "--check", 'small=python -c "import half; assert half.x == 1"')
         plan = c.call("run", task="add half.py", to="codex", reviewer="claude:opus:high", check="small", plan_only=True)
@@ -646,6 +648,9 @@ class TestJobs(AdapterEnv):
         rec["quota_fallback"] = {"from": "codex", "to": "claude"}          # it had moved before
         out = jobs._short(first, rec | {"state": "finished", "ok": False, "kind": "error", "agent": "claude", "model": "x"}, False)
         self.assertEqual((out["moved"], out["not_moved"]), ("codex -> claude", "nobody took over: no quota"))
+        self.assertNotIn("not_confirmed", out)
+        out = jobs._short(first, rec | {"state": "finished", "ok": True, "agent": "claude", "model": "x", "read_guard_unchecked": 2}, False)
+        self.assertIn("2 shell commands were asked for in a read-only run", out["not_confirmed"])
 
     def test_a_damaged_record_hides_no_other_job(self):
         jobs, good = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")
@@ -825,7 +830,8 @@ class TestJobs(AdapterEnv):
         other = c.call("run", task="finish it", after=first, to="claude")
         self.done(c, other["id"])
         self.assertEqual(self.rec(same["id"])["mode"], "write")
-        prompt = next(x["prompt"] for x in reversed(self.calls()) if "finish it" in (x.get("prompt") or ""))
+        prompt = next(x["prompt"] for x in reversed(self.calls()) if "finish it" in (x.get("prompt") or "")
+                      and "[ccx review of" not in x["prompt"])        # its reviewer reads the whole of what was asked
         self.assertIn("[ccx relay: you go on from a job another agent finished", prompt)
         self.assertIn("Done by: codex", prompt)
         self.assertNotIn("did not finish", prompt)
@@ -921,6 +927,33 @@ class TestJobs(AdapterEnv):
         again = c.call("run", task="add half.py", to="codex")              # a new job, not the one that is done
         self.assertNotEqual(again["id"], rid)
         self.done(c, again["id"])
+
+    def test_the_person_sees_a_waiting_job_without_the_ai_until_it_is_settled(self):
+        """`ccx now` and the pages (ccx/waiting.py), with real connections."""
+        from ccx import waiting
+
+        def card_of(*args):
+            return subprocess.run([sys.executable, str(self.ccx_entrypoint), "now", "--offline", *args], cwd=self.repo, env=self.env,
+                                  capture_output=True, text=True, encoding="utf-8", check=True).stdout
+
+        def seen():
+            card = json.loads(card_of("--json"))
+            told = [(i["ask"], i["title"]) for i in card["items"] if i["source"] == "ask" and i["group"] == "waiting"]
+            self.assertEqual([x["id"] for x in waiting.asks(Paths(self.hub))[0]], [rid for rid, _ in told])
+            return told
+        self._waits_for_the_person()
+        c = self.client()
+        self.assertEqual(seen(), [])
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        gone = c.call("run", task="add other.py", to="codex")["id"]
+        self.assertEqual(sorted(seen()), sorted([(rid, "add half.py"), (gone, "add other.py")]))
+        self.assertIn(f"job {rid}", card_of())
+        c.call("decide", id=gone, decision="stop")
+        self.assertEqual(seen(), [(rid, "add half.py")])
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+        self.assertEqual(c.call("run", task="add half.py", to="codex")["id"], rid)
+        self.assertEqual(seen(), [])
+        self.done(c, rid)
 
     def test_the_person_is_not_asked_about_a_job_that_would_be_turned_down(self):
         self._waits_for_the_person()
@@ -1427,6 +1460,7 @@ class TestJobs(AdapterEnv):
         for words in ("run no git here", "`ccx held --kind git --ok`"):
             self.assertIn(words, out["git_settings"])
         self.assertNotIn("problem", out)
+        self.assertTrue([j for j in c.call("show")["jobs"] if out["id"] in str(j)])          # still among its jobs (#1894)
         self.assertRegex(c.call("show", id=out["id"], part="diff")["diff"], "^not read. held: .*ccx held .* --kind git --ok")
         asked = c.call("run", task="add third.py", to="codex")               # and the next one, before it starts
         self.assertEqual(asked["state"], "needs the person", asked)
@@ -1452,7 +1486,7 @@ class TestJobs(AdapterEnv):
             answers = [jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)]
         jobs._apart_from = mock.Mock(side_effect=holds.Held(why))
         jobs._detached, jobs._forget = lambda rid: False, mock.Mock()
-        jobs._put_off = lambda a, mode, refusal: {"id": "r1"} | refusal
+        jobs._put_off = lambda a, mode, refusal, last: {"id": "r1"} | refusal
         answers.append(jobs._begin({"task": "x"}, threading.Event(), 1, "r1", str(self.repo), "write", "asked", None))
         jobs._forget.assert_called_once()
         for out in answers:

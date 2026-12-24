@@ -44,7 +44,7 @@ def _operation(p, a):
                 raise ValueError("the run has no project folder")
             root = workspace.worktree_repo(cwd) or project.find_root(Path(cwd)) or cwd
     else:
-        root = queuerules._root(a)
+        root = queuerules.root_of(a)
         if cmd == "q budget":
             if a.lower_only or not math.isfinite(a.usd):
                 raise ValueError("--grant requires a finite budget without --lower-only")

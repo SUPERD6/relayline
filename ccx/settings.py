@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from .agents import NAMES, acp
-from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, Paths, check_names, worktree_fetch_timeout
+from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, WRITE_REACHES, Paths, check_names, worktree_fetch_timeout
 from .rungs import parse_list
 
 
@@ -145,12 +145,16 @@ def _expire_days(key: str, val: int) -> None:
 # docs/advanced.md and .zh.md, and a row of example values in CASES of tests/test_config_set_values_919.py (that test
 # fails without it).
 SETTINGS = {
-    "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents (default true); "
+    "security.env_scrub": (_bool, "withhold other vendors' login variables from sub-agents, and every AI login "
+                                  "from acceptance commands (default true); "
                                   "false = inherit them as before"),
-    "security.env_pass": (_var_names, "variable names sub-agents get although that list would withhold them, "
+    "security.env_pass": (_var_names, "variable names sub-agents and acceptance commands get although that list would withhold them, "
                                       "separated by ';' (replaces the whole list; a provider run never gets a Claude "
                                       "or OpenAI login this way)"),
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
+    "codex_subagent.write_reach": Setting(str, "project | network | config: what a write-mode Codex run may reach: its own "
+                                          "folder without network (default), with network (to install or download), "
+                                          "or all that your own Codex config.toml opens", choices=WRITE_REACHES),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "

@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, roles
+from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, own_files, roles
 from .assessment import review_word
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
@@ -896,7 +896,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if prior:
             req["resume_run"] = prior                       # the same run's session, model and effort go on
         if max_usd:
-            req.update(max_usd=max_usd, chain_usd=spent["usd"], chain_unknown=spent["unknown"])
+            req.update(max_usd=max_usd, caps_given=("max_usd",), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
         if s.mode == "write":
             # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a
@@ -1064,9 +1064,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if res.get("files_changed") and s.mode == "write":
             row.update({k: res[k] for k in ("files_changed", "files_changed_more") if k in res})
         gitconfig.note(row, rec.get("git_config_changed"), rec.get("git_held"))
+        own_files.note(row, own_files.of_run(rec))
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
-        out["stages"].append(row)
+        out["stages"] = [x for x in out["stages"] if x.get("run_id") != rid] + [row]
         if words := waits_for_the_person(rec):
             out["for_the_person"] = words
         # #1656: git is held, so nothing can be looked at now. The run's own result (not ok) stops it here, and what it
@@ -1106,12 +1107,18 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if not stop:
             passed(name)
             return rec
+        if ((rec.get("check") or {}).get("own_files_changed")
+                and (res.get("assessment") or {}).get("decision") != "rejected"):      # then the stage goes on with it
+            rs.setdefault("judge", {})[name] = prior      # `ccx resume` reads the verdict on it, it is not run again
+            return end("failed", name, f"{own_files.then(rec)}, then go on")
         kind_ = rec.get("kind") if rec.get("kind") not in (None, "ok") else ""
         reset = (rec.get("quota_stop") or {}).get("resets_at") if isinstance(rec.get("quota_stop"), dict) else None
         if reset:
             out["resets_at"] = _when(reset)
         return end("failed", name, stop.replace("the previous step", f"the {name} stage")
-                   + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else "")
+                   + (f" (kind {kind_})" if kind_ else "")
+                   + (f"; {login}" if (login := (rec.get("check") or {}).get("login_hint")) else "")
+                   + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
     def marked(build: dict, v: dict, rec: dict) -> dict:
@@ -1344,6 +1351,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         row = row_of("docs")
         row["check"] = said
         gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))
+        own_files.note(row, chk)
         if said in ("broken", "failed"):
             row["headline"], row["ok"] = receipt_headline(compact(rec, cfg)), False
         elif nothing_changed(rec):
@@ -1356,6 +1364,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         git_said = f"; {gitconfig.said_held(chk['git_held'])}" if chk.get("git_held") else ""
         if said == "stopped":       # the docs stage stays done: `ccx resume` runs only this check again
             end("stopped", "docs", "stopped by `ccx stop` during the check after the docs stage (no result)" + git_said)
+        elif said == "broken" and chk.get("own_files_changed"):
+            end("failed", "docs", f"the check after the docs stage: {chk['broken']}. {undo}{git_said}")
         elif said == "broken":
             end("failed", "docs", f"the check after the docs stage could not test anything (check_broken, exit "
                                   f"{chk.get('exit')}): this says nothing about the docs; fix the check command. "
@@ -1363,7 +1373,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         elif chk.get("git_held"):
             end("failed", "docs", gitconfig.said_held(chk["git_held"]))
         elif said == "failed":
-            end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). {undo}")
+            end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). "
+                                  + (f"{chk['login_hint']}. " if chk.get("login_hint") else "") + undo)
         else:
             passed("docs check")
 

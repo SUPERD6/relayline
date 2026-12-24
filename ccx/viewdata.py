@@ -5,6 +5,7 @@ desk events and the token panel all show these, so they read them here instead o
 `rd` is the page's reader (`viewreader.Reader`): it keeps what was read from a growing file, so nothing is read twice."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -81,7 +82,7 @@ def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
 def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
     try:
         return Path(path).resolve()
-    except OSError:
+    except (OSError, RuntimeError):                 # RuntimeError: a symlink loop (3.11, 3.12)
         return Path(path)
 
 
@@ -91,7 +92,8 @@ def _work_folder(path: str) -> Path:
     <repo>/.ccx too (#1198)."""
     c = _resolved(path)
     if ".ccx" in c.parts:                           # only then: this runs for every record at session start
-        c = worktree_repo(c) or c
+        with contextlib.suppress(RuntimeError):     # a symlink loop
+            c = worktree_repo(c) or c
     return c
 
 
@@ -345,7 +347,7 @@ def check_view(c: dict | None) -> dict | None:
             "tail": str(c.get("tail") or "")[-TAIL_MAX:], "broken": c.get("broken") or None,
             "weak": c.get("weak") or task_program(c) or None, "unchanged_tree": bool(c.get("unchanged_tree")),
             "reason": c.get("reason") or None,
-            **{k: c[k] for k in ("stopped", "started") if k in c}}
+            **{k: c[k] for k in ("stopped", "started", "login_hint") if k in c}}
 
 
 def _humans(rd: Reader, root: Path) -> dict:

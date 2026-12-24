@@ -30,8 +30,9 @@ left to you, see the [threat model](docs/threat-model.md).
   A native Codex sub-agent also gets the variables that `env_key` / `env_http_headers` in your own Codex
   `config.toml` point to (never the task directory's), and the Bedrock token when the selected provider is Amazon
   Bedrock; from that file ccx takes variable names and the selected provider only. This is a list, not a guarantee:
-  every other variable is still inherited, the sub-agent can read files you can, and your `--check` command runs with
-  your full environment. `security.env_pass` passes a listed variable through (never a Claude or OpenAI login or
+  every other variable is still inherited, and the sub-agent can read files you can. The acceptance command
+  (`--check`) gets none of the logins on that list, the sub-agent's own neither. What the system hands to any program of
+  yours is out of reach of this: a variable set for your Windows user stays readable to a sub-agent that can run commands. `security.env_pass` passes a listed variable through (never a Claude or OpenAI login or
   address into a provider run); `security.env_scrub = false` restores the old inheritance. The new lead that
   `ccx relay continue --launch` starts gets the same cleanup as a native sub-agent of its CLI, and a custom provider
   with no `env` table the same as any provider run, as far as environment variables go: it is not started with

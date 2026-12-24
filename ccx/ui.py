@@ -529,6 +529,8 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
         key = ("h_" + k) if k in ("needs_write", "check_failed", "check_broken", "review_failed", "quota", "capacity", "timeout",
                                   "over_budget", "no_changes", "env", "ok_self_checked") \
             else "h_done" if rec.get("ok") and st in ("done", "partial") else "h_failed"
+        if key == "h_check_broken" and (rec.get("check") or {}).get("own_files_changed"):
+            key = "h_own_files"
         if key == "h_timeout" and rec.get("stalled"):
             key = "h_stalled"
         out.append({"ts": t, "k": key, "p": {"t": title},
@@ -623,6 +625,7 @@ def _last_model(f: Path) -> str:
 
 
 def _codex_leads(since: float, mine: set[str]) -> list[dict]:
+    from .usage import codex_children, codex_headless
     root = codex_home() / "sessions"
     days = {time.strftime("%Y/%m/%d", time.localtime(t)) for t in (since, time.time())}
     out = []
@@ -635,12 +638,11 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             except (OSError, ValueError):
                 continue
             sid = meta.get("id") or f.stem
-            if mt < since or sid in mine or meta.get("originator") == "codex_exec":
+            if mt < since or sid in mine or codex_headless(meta):
                 continue
             src = meta.get("source")
             if isinstance(src, dict) and src.get("subagent"):
                 continue
-            from .usage import codex_children
             unread: list = []
             kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
             out.append({"agent": "codex", "model": agents.codex_log.last_model(_tail_lines(f)), "session": sid,
@@ -729,7 +731,7 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
         with display_snapshot(rd.p, cfg):  # make can run on a background thread
             s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
         t = s["totals"]
-        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"],
+        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"], "left_out": s.get("ledger_rows_left_out", 0),
                 **({"usd_unknown": t["runs_cost_open"]} if t.get("runs_cost_open") else {}), "saving": t["saving"],
                 "quota_units": t.get("sub_quota_units", 0), "billing": s.get("billing", {"mode": "api"}),
                 "kind": t["saving_kind"], "ci95": t["saving_ci95"], "n": t["saving_n"]}
@@ -1167,7 +1169,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         roots.setdefault(root_of(r), {})
     catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and wq.journal(root).exists():
+        if root not in roots and wq.journal(root, p).exists():
             roots[root] = {}
     tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
 
@@ -1182,7 +1184,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
     for root in roots:
-        q = wq.from_events(root, rd.records(wq.journal(root), wq.read_event))
+        q = wq.from_events(root, rd.records(wq.journal(root, p), wq.read_event))
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -1336,14 +1338,19 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         if not is_test(r, scratch):
             real_by_root.setdefault(top_of(root_of(r)), []).append(r)
     for pr in projects:
-        root = Path(pr["path"]).resolve()
+        root = _resolved(pr["path"])
         try:
             maps.append(project_map(rd, p, pr, real_by_root.get(root, []), verdicts,
                                     piece_run, conv_of.get(pr["id"]), talks, now - 7 * 86400, since,
                                     linked.get(pr["id"], [])))
         except Exception:  # noqa: BLE001 — the page still shows the rest
             continue
-    from . import memsuggest
+    from . import holds, memsuggest, waiting as asked
+    asks, unread = asked.asks(p, proj, scratch, rd.shut & rd.skipped.keys())               # jobs, stops and questions that are no run or piece
+    at_run = {pc.get("run_id") for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
+              if str((pc.get("act") or {}).get("what")).startswith("a_git_held") and not pc.get("test")}
+    asks = [{"project": holds.plain(top_of(root).name) if (root := x.pop("root")) else "", **x}
+            for x in asks if not asked.told(x, at_run)]       # the run's own row has its button
     try:                                                      # H5: notes that wait for the person's yes or no
         ranked = memsuggest.ranked(p)              # the first few only: the rules sift, the person judges
         sugs = [{k: s.get(k) for k in ("id", "kind", "text", "by", "source", "ts")} for s in ranked[:memsuggest.SHOW]]
@@ -1352,7 +1359,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         sugs, n_sugs = [], 0
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
-        "unreadable_lines": sum(rd.skipped.values()),
+        "unreadable_lines": sum(rd.skipped.values()) + unread,
+        "asks": asks,
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
@@ -1947,7 +1955,8 @@ def handoff_argv(p: Paths, argv: list[str], by: str) -> tuple[list[str], str | N
 
 def handoff_result(argv: list[str], out: str) -> dict | None:
     """What the page shows after the handoff ran: the file and the one line to give the incoming lead (`paste`, from
-    `ccx handoff`'s JSON; else the project's newest handoff file and the same line)."""
+    `ccx handoff`'s JSON or, when that says nothing has to be pasted, made here for who wants it; else the project's newest
+    handoff file and the same line)."""
     to = argv[argv.index("--to") + 1] if "--to" in argv else ""
     root = Path(argv[argv.index("--cwd") + 1]) if "--cwd" in argv else None
     try:
@@ -1956,8 +1965,11 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
         got = None
     from .handoff_files import SHOWN_AT_START, paste_line
     if isinstance(got, dict) and got.get("handoff"):
+        file = Path(str(got["handoff"]))
+        inside = root is not None and file.is_relative_to(root)
         # `note` is set when no text went in: a blank template the person must fill in before giving the line
-        return {"file": str(got["handoff"]), "paste": str(got.get("paste") or ""), "to": to,
+        return {"file": str(got["handoff"]), "to": to,
+                "paste": str(got.get("paste") or paste_line(to, (file.relative_to(root) if inside else file).as_posix())),
                 "root": str(root or ""), "from_transcript": got.get("from_transcript"),
                 "blank": bool(got.get("note")), "shown_at_start": to in SHOWN_AT_START}
     if root is None:

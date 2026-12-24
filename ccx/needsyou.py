@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import leadview, ledger
+from . import jobcost, leadview, ledger, own_files
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -33,6 +33,22 @@ def _who_rung(rung: str | None) -> str:
 
 def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
+    act = _asks(rec, verdict, now, beat)
+    more = jobcost.raised(rec) if act and rec.get("state") != "running" else None
+    if more:                                         # the job has used up its cap: going on needs a higher one
+        for i, b in enumerate(act["buttons"]):
+            argv = b.get("argv") or []
+            if "{usd}" in argv and more[0] == "--max-usd":
+                if "--max-usd" in argv:
+                    b["usd"] = more[1]                   # what the form starts with
+                else:
+                    act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
+            elif argv[:3] == ["ccx", "resume", rec["run_id"]] and not {"--max-usd", "--max-tokens"} & {*argv}:
+                act["buttons"][i] = _btn(b["label"], [*argv, *more], b["style"])
+    return act
+
+
+def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
     rid = rec["run_id"]
     res = rec.get("result") or {}
     kind = rec.get("kind")
@@ -80,6 +96,11 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                                               "handled by hand"])]}
     if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
         c = rec.get("check") or {}
+        if c.get("own_files_changed"):
+            ok, *then = own_files.accept_with(rec)
+            why = {"files": ", ".join(c["own_files_changed"]), "cmd": c.get("cmd") or "", "ok": ok}
+            return {"kind": "decide", "what": "a_own_files", "buttons": [show],
+                    "why": ["w_own_files_q", {**why, "then": then[0]}] if then else ["w_own_files", why]}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
                                                                                          "why": c.get("broken") or ""}],
                 "buttons": [show, _btn("b_new_check", f'ccx resume {rid} --brief-file FILE --check "..."', "primary")]}
@@ -103,9 +124,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
     if kind in ("over_budget", "max_usd"):
         cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
-        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again; no form for a number
+        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again on top; no form for a number
+            used = cap["spent"] if isinstance(cap.get("spent"), int) else cap["cap"]
             return {"kind": "decide", "what": "a_over_budget", "why": ["w_max_usd", {}], "buttons": [show, _btn(
-                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(cap["cap"])], "primary")]}
+                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(max(used, cap["cap"]) + cap["cap"])], "primary")]}
         return {"kind": "decide", "what": "a_over_budget", "why": ["w_" + kind, {}], "buttons": [show, _btn(
             "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
     if rec.get("auth_problem"):
@@ -200,8 +222,18 @@ def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
     return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
 
 
+def git_stop(rec: dict) -> bool:
+    """Did this run end because git settings wait for the person (`ccx held`, ccx/waiting.py)?"""
+    return bool(rec.get("git_held")) and rec.get("kind") == "env"
+
+
 def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
-    """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
+    """How many recent runs wait for the person (for the session-start line)."""
+    return len(waiting_runs(p, days, rd))
+
+
+def waiting_runs(p: Paths, days: float = 7, rd: Reader | None = None) -> dict[str, bool]:
+    """The recent runs that wait for the person: {id: git_stop}, evaluation runs left out, and runs a
     later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
     to a judged one does it also find their project roots and read `.git` files. Starts no git process. In a hook,
     the loops check the hook's deadline and a share given with `hookbudget.within` (#1746)."""
@@ -245,7 +277,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
             open_.append(f.parent.name)
     check()
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
-    n = sum(rid not in gone for rid in open_)
+    n = {rid: git_stop(recs[rid]) for rid in open_ if rid not in gone}
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
         rd._waiting = (key, n)
     return n

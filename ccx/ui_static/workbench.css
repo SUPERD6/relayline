@@ -92,6 +92,8 @@ kbd {border:1px solid var(--line); border-radius:4px; padding:0 6px}
 .task .small {display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
 .task time {flex-shrink:0; font-size:.9rem}
 .task .pill {padding:0; background:none}
+.task.ask p.small {white-space:normal; overflow:visible; margin:6px 0; color:var(--ink)}
+.task.ask b {display:block}
 .warm {color:var(--warm); background:var(--sand)}
 .good {color:var(--good); background:var(--mint)}
 .blue {color:var(--calm); background:var(--mist)}

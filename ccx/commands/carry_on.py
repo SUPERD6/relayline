@@ -55,7 +55,7 @@ def check(a) -> None:
     """What can be said before anything is looked at."""
     if not getattr(a, "carry_on", None):
         for x in ("old_stopped", "not_agent"):
-            if getattr(a, x, None):
+            if getattr(a, x, None) and not (x == "not_agent" and getattr(a, "after", None)):
                 raise ValueError(f"--{x.replace('_', '-')} goes with --carry-on")
         return
     wrong = [f"--{x}" for x in NOT_WITH if getattr(a, x, None)]
@@ -351,7 +351,7 @@ def _of_here(a, tool: str, session: str, here: bool | None, place: Path | None, 
     tree = folderhold.tree(cwd)[0]
     lines = "\n".join(f"  {_line(a, tool, session, x)}" for x in ([place] if place else maybe or [tree]))
     # the answer is JSON, where a quote and a backslash are written differently: here they can be copied
-    print("ccx: nothing was started. " + (f"It was at work in {place}; to go on there:" if place else
+    print("ccx: nothing was started. " + (f"It was at work in {printed.spaced(str(place))}; to go on there:" if place else
           "To go on in the folder you know it was in:") + f"\n{lines}", file=sys.stderr, flush=True)
     if place:
         raise ValueError(f"{tool}'s conversation {session} was at work in {place}, not in {tree}. Nothing was started. "
@@ -392,7 +392,7 @@ def _line(a, tool: str, session: str, folder: Path) -> str:
     if None in out or len(line) > 600 or redact(line, *_SECRETS) != line:
         left = ", ".join([*dict.fromkeys(left), *(["your own words"] if a.brief else [])])
         line = f"ccx run {named} --to {a.to}{more}    (and give again: {left})"
-    return line if where else f"{line}\n    # FOLDER is {printed.one_line(folder, 400)}"       # not in the line to copy
+    return line if where else f"{line}\n    # FOLDER is {printed.spaced(str(folder))}"       # not in the line to copy
 
 
 def _quoted(word: str, always: bool = False) -> str | None:

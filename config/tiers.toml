@@ -327,13 +327,14 @@ dsh    = { model = "deepseek-v4-pro", effort = "max" }
 # (deepseek, kimi, ...) without anyone's, then its own env table on top; a native Claude / Codex / dsh / Gemini one
 # keeps its own vendor's. Names only are recorded (run.json env_withheld). A security fix, on by default (#907, #909);
 # false restores the old inheritance.
+# The acceptance command (--check) runs what the sub-agent wrote and gets no login on the list at all.
 # 启动子智能体时按固定名单去掉别家的登录变量：接第三方模型的运行只叠加该 provider 配置给的那几个，原生子智能体保留自家的；
-# false 恢复原来的继承方式。
+# 验收命令（--check）跑的是子智能体写的代码，名单上的登录一个都不给。false 恢复原来的继承方式。
 env_scrub = true
-# Names passed on although the list would withhold them, e.g. ["GEMINI_API_KEY"]. Yours replaces this list. A provider
+# Names passed on (to sub-agents and the acceptance command) although the list would withhold them, e.g. ["GEMINI_API_KEY"]. Yours replaces this list. A provider
 # run, and Claude under a provider lead, never get a Claude or OpenAI login or address this way. It does nothing when
 # env_scrub = false.
-# 名单上要照样传给子智能体的变量名；整个替换，不叠加。接第三方模型的运行拿不到这样放行的 Claude / OpenAI 登录和地址。
+# 名单上要照样传给子智能体和验收命令的变量名；整个替换，不叠加。接第三方模型的运行拿不到这样放行的 Claude / OpenAI 登录和地址。
 # env_scrub = false 时 env_pass 不起作用。
 env_pass = []
 # Experimental. Claude: tool denies, not OS isolation. Codex: a permission profile with filesystem deny (beta;
@@ -391,6 +392,7 @@ read_project_notes = false   # experimental（#733，默认关）。true = Claud
 
 [codex_subagent]
 read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
+write_reach = "project"   # write 模式的 Codex 够得到哪里。"project"（默认）= 只能改任务所在的文件夹（和临时文件夹），命令不能联网，不管你的 ~/.codex/config.toml 给自己放开了什么；"network" = 同样只改这里，但能联网（要装依赖、下载东西的活）；"config" = 照你的 config.toml，和以前一样。都读得到别处的文件；[permissions.codex] write 或 provider 的 args 里自己写的参数优先。每次运行记在 run.json 的 codex_write_reach（codex-cli 0.180.0 加假模型实测）
 
 [subagent]
 # 实验性开关（B3，docs/features.zh.md「实验性：子智能体精简开关」）：子智能体启动时加载什么。默认都是今天的做法，
@@ -401,10 +403,12 @@ read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的�
 # （留出集输 3 对）；codex_lean_tools = true 按登记规则 Fail（做对 29 对 30），事后解读为未定。
 codex_memories = true     # experimental（false 一侧实测 Unknown）。false = 每一档 Codex 都加评测隔离用的那三项 -c（features.memories / memories.use_memories /
 # memories.generate_memories = false），只关 memories；不加 --ignore-user-config（那会连 provider、sandbox 设置一起丢）
+# Not recommended / 不推荐 clean = true: measured Fail, docs/measured.md#experimental-switches
 clean = false             # experimental（true 一侧实测 Fail）。true = "干净"子智能体：Codex/dsh 的 HOME 换成 hub 里每次运行一个的空目录（只少了 ~/.agents/skills；
 # CODEX_HOME 不变，所以 ~/.codex 的 AGENTS.md、skills、memories 照常加载；登录、git 配置、rustup/cargo 等位置固定在原处）；
 # Claude 加 --disable-slash-commands 和 --setting-sources project,local（不加载用户 settings 和技能；MCP 仍按 --mcp / mcp 设置）；
 # 提示里加一句"结果用任务描述的语言写"；Claude 的 Agent 工具只在 --parallel 时才给；--fork 运行不受影响。可能丢掉个人技能带来的正确率
+# Not recommended / 不推荐 codex_lean_tools = true: Fail under the registered rule (post hoc undecided / 事后解读未定), docs/measured.md#experimental-switches
 codex_lean_tools = false  # experimental（true 一侧按规则 Fail、事后未定）。true = 写入任务（不含只读/调研）的 Codex 关掉用不上的工具：-c web_search="disabled"、
 # --disable image_generation、--disable goals，直连 OpenAI 时再加 --disable apps/plugins（codex-cli 0.164.0 核对过）。
 # 只读任务保留网页搜索；要查最新文档的写入任务会受影响
@@ -571,6 +575,7 @@ on_self_checked = "review"
 # on = 每次改了文件都审；off = 不审（ccx run --review 可以单次覆盖）。有问题时交回原会话改一轮，再审一次。
 # read = existing auto-triggered read review (default). tests = experimental:
 # independently write and execute task-derived tests. Legacy auto/on/off still work.
+# Not recommended / 不推荐 "tests": measured Fail, 0/15 confirmed catches, docs/test-review.md
 mode = "read"
 # Optional overrides for test review only; model or vendor:model[:effort].
 # A vendor pin still requires cross-vendor independence; it never enables same-vendor review.
@@ -603,6 +608,7 @@ skip_max_lines = 49
 # 先逐条判首轮问题是否已解决，再查新问题（完整改动超过 max_diff_chars 时只给修复部分）。默认关：回放第 5 轮 40 次复审，
 # 中位只省 2.4 s，[must] 漏得比 full 多（24 vs 21/33），见 docs/DECISIONS.md。focus 不附 [review] context 的“改动附近的代码”，
 # 已修好的首轮问题不单独写一行（不是逐条写“已解决/未解决”）。
+# Not recommended / 不推荐 "focus": replay gate failed, docs/measured.md#other-experimental
 fix_rereview = "full"
 # P1-10：审查员按任务原文看测试覆盖——逐条要求看验收命令跑的测试有没有真测到它，子智能体自己写或改的测试不算证据，
 # 只是缺测试仍算 [note]；brief 里列出验收命令跑了哪些测试文件、哪些是子智能体新写/追加/改过的。false = 回到旧的那句话（A/B 用）。
@@ -616,6 +622,7 @@ must_needs_repro = false
 max_diff_chars = 12000
 # true：审查简报在 diff 后附“改动附近的代码”（改动的函数全文、它们调用的定义、点名它们的测试），占 diff 用剩的 max_diff_chars。
 # 默认关：回放第 5 轮录下的 10 次审查（每种提示约 43 遍，scripts/eval/review_replay.py，只测了 claude haiku），用时和输出 token 约减半，但已知真 bug 的 28 次尝试只抓到 11 次（不附时 19，旧提示 15）。
+# Not recommended / 不推荐 context = true: the replay caught fewer known bugs, docs/DECISIONS.md (2026-10-26, review brief)
 context = false
 # 审查者是 Claude 时它的提示缓存时长（Claude Code 的 promptCacheTtl："5m" 或 "1h"；需 2.1.242+，2026-10-26 按官方文档核对）。
 # 默认空 = 不设，由 Claude Code 自己定（订阅额度内 -p 运行是 1 小时）。审查是一次性会话、不会续跑，1 小时的缓存写入更贵却用不上；
@@ -730,4 +737,5 @@ user_words_max_chars = 8000  # Retained characters; an explicit --user-words-fil
 
 [dispatch]
 # Experimental: caller-supplied independent --check required; baseline failures never trigger escalation.
+# Not recommended / 不推荐 cheap_first = true: measured Fail, docs/measured.md#unified-round-1
 cheap_first = false

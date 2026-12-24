@@ -62,8 +62,13 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
   or saving them in run records; construct test expectations with it too, not raw `tmp_path` values. macOS has
   `/var` symlinks to `/private/var`; Windows has 8.3 short names and `\\?\` prefixes. CI runs on Linux, Windows
   and macOS, so local spelling alone is not portable.
-- **Keep the core.** Commands and options are not removed; a PR that changes one says in a line what it kept and how
-  that was checked. Paths not run for real are called experimental where they are described.
+- **Keep the core.** No command or option goes quietly. One goes in four steps, in this order: (1) a PR makes its help
+  (`-h`) and its change note say "not recommended" and what to use instead; it still works as before; (2) a release goes
+  out saying so; (3) the maintainer says yes to the list it is on, and it goes into `tests/data/cli_may_go.toml` with the
+  date; (4) a PR removes it, and its change note says what to use instead. `tests/test_cli_surface.py` fails when a
+  command or option in `tests/data/cli_surface.json` is missing and not in that file; a release adds its new ones to
+  `cli_surface.json` by hand. The other steps are for the reviewer to check. A PR that changes a command says in a line what it
+  kept and how that was checked. Paths not run for real are called experimental where they are described.
 - **Nothing personal in the repo**: no names, local paths, e-mail addresses, machine names or data. Personal things live in the
   user's hub. `tests/test_repo_hygiene.py` checks every tracked file (text, and the strings inside images) on every
   push; look at screenshots yourself too, since a path drawn in the pixels is not caught.
@@ -102,6 +107,10 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    not, with a command that only writes a marker file in every place it might read; write down what started. A tool that
    can leave them out does so in read runs; for one that cannot, ccx asks a person first (`ccx/repofiles.py`).
    `tests/test_repo_files.py` fails for a tool that says nothing.
+   Whether a protection is at work is confirmed by evidence from the run itself, never by the option ccx passed or the
+   tool's version: without evidence `run.json` says `not confirmed` and why, not `on`. `settle_read_guard` in
+   `ccx/agents/claude_start.py` is an example: the check leaves a mark each time it is called. The older `read_*`
+   fields of `run.json` still say only what ccx asked for.
 2. `ccx/config.py`: add the agent at the end of `DELEGATE_AGENTS`, the one list of agents (`ccx/agents` `NAMES`
    is that list). At the end, the order ties are broken in and the order leads are recognised in stay as they are.
 3. `config/tiers.toml`: a model and effort per tier, and `[permissions.<agent>]` for `read` and `write`.

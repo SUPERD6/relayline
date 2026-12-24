@@ -1,5 +1,6 @@
 """#1580: a queue file that is there but cannot be read is not an empty queue. Windows refuses to open a file another
-program holds; that is played here by Path.read_text raising PermissionError. Synthetic tasks only."""
+program holds; that is played here by Path.read_bytes raising PermissionError, for the file in the project and for ccx's
+own copy of it. Synthetic tasks only."""
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,23 +16,27 @@ FOREVER = 10 ** 9
 
 @contextmanager
 def refused(times=FOREVER, error=PermissionError(13, "in use")):
-    seen, read, opened = SimpleNamespace(left=times, waited=0.0), Path.read_text, open
+    seen, read, opened = SimpleNamespace(left=times, waited=0.0), Path.read_bytes, open
 
-    def read_text(self, *a, **kw):
-        if self.name == "queue.jsonl" and seen.left > 0:
+    def held(f):
+        return Path(str(f)).name == "queue.jsonl" or Path(str(f)).parent.name == "queues" and str(f).endswith(".jsonl")
+
+    def read_bytes(self):
+        if held(self) and seen.left > 0:
             seen.left -= 1
             raise error
-        return read(self, *a, **kw)
+        return read(self)
 
     def open_(f, mode="r", *a, **kw):                # the page may read it in parts
-        if str(f).endswith("queue.jsonl") and "r" in mode and seen.left > 0:
+        if held(f) and "r" in mode and seen.left > 0:
+            seen.left -= 1
             raise error
         return opened(f, mode, *a, **kw)
 
     def sleep(s):
         seen.waited += s
-    with mock.patch.object(Path, "read_text", read_text), mock.patch("builtins.open", open_), \
-            mock.patch("ccx.queue.time.sleep", sleep):
+    with mock.patch.object(Path, "read_bytes", read_bytes), mock.patch("builtins.open", open_), \
+            mock.patch("ccx.queuecopy.time.sleep", sleep):
         yield seen
 
 

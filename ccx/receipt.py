@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import childenv, gitconfig, learn, ledger, livecap
+from . import childenv, gitconfig, learn, ledger, livecap, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -158,6 +158,7 @@ def evidence(record: dict) -> dict:
 
 def compact(record: dict, cfg: dict | None = None) -> dict:
     """What the orchestrator actually reads. Keep it small."""
+    from .leadview import who_changed
     r = record.get("result") or {}
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
     tok, unread = ledger.sum_usage(atts), _unread(record)
@@ -191,6 +192,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     for key in ("requested_agent", "requested_model"):
         if key in record:
             out[key] = record[key]
+    if moved := who_changed(record, agent, model):
+        out["who_changed"] = moved
     if "planned_first_rung" in record:          # #379 (older records have none)
         out["planned_first_rung"] = record["planned_first_rung"]
         out["actual_first_rung"] = record.get("actual_first_rung") or actual_first_rung(atts)
@@ -216,6 +219,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["git_pending"] = record["git_pending"]
     if record.get("changed_meanwhile"):                 # #1228: a read-only run
         out["changed_meanwhile"] = record["changed_meanwhile"]
+    if record.get("read_guard_unchecked"):              # ... whose shell commands ccx's check was not seen to look at
+        out["read_guard_unchecked"] = record["read_guard_unchecked"]
     if last.get("substituted_for"):
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):
@@ -259,7 +264,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
                            f"re-runs it); fix them: ccx resume {record['run_id']} \"fix the undefined names\"")
         elif record["kind"] == "check_failed":
-            out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); "
+            login = record["check"].get("login_hint")
+            out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); " +
+                           (f"first: {login}. If it is the code after all: " if login else "") +
                            f"see `ccx show {record['run_id']} --full`, or continue: ccx resume {record['run_id']} "
                            f"\"the check fails: fix it\"")
         if record["kind"] == BASELINE_FAILED:
@@ -268,7 +275,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         if record["kind"] == "check_broken":
             why = record["check"].get("broken") or "the check tested nothing"
             out["needs_lead"] = "check_broken: " + why.split(";")[0]
-            out["hint"] = (f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
+            out["hint"] = own_files.then(record) if record["check"].get("own_files_changed") else (
+                           f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
                            "--brief-file FILE --check \"...\"` (FILE: what to test)")
         if record["kind"] == "no_changes":
             st = r.get("status") or "done"
@@ -367,7 +375,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                         **({"status": "check_broken"} if c.get("broken") else {})}
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
-                    "program_from_task_dir", "programs_passed_over", "stopped", "started"):
+                    "program_from_task_dir", "programs_passed_over", "stopped", "started", "login_hint",
+                    "own_files_changed", "own_files_longer"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":
@@ -415,7 +424,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["commit_state"] = commit_note(cs.get("root") or record["cwd"], cs)
     if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
         out["base"] = record["base_note"]
-    for key in ("fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
+    if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
+        out["subagent_tools"] = "told only"
+    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):
@@ -428,7 +439,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
                        f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
-                       f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
+                       f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
@@ -456,6 +467,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
+    seen = own_files.of_run(record)
+    if record.get("kind") == "check_broken":             # said above
+        seen.pop("own_files_changed", None)
+    own_files.note(out, seen)
     if record.get("git_config_not_compared"):
         out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
                                           "repository's git config is not known")
@@ -511,12 +526,15 @@ def commit_note(wt: str, cs: dict) -> dict:
     """The receipt's `commit_state` for a --worktree run (#334), as the run left the worktree: sub-agents are told
     not to commit and a single `ccx run` commits nothing, so the lead sees what is left and how to commit it.
     (`ccx q` and batch lanes then commit each piece themselves: lanes.commit_block.)"""
-    files = cs.get("uncommitted") or []
+    keys = cs.get("left_out") or []
+    files = [f for f in cs.get("uncommitted") or [] if f not in keys]
     out = {"state": "uncommitted" if files else "committed", "as_of": "run end", "files": files[:20]}
     if len(files) > 20:
         out["more"] = len(files) - 20
     if files:
         out["next"] = f"not committed: review, then `git -C \"{wt}\" add <paths>` and `git -C \"{wt}\" commit`"
+    if keys:
+        out["left_out"] = staging.said(keys)
     if cs.get("committed"):
         out["note"] = ("a sub-agent of this run (or of the run it continued) committed in the worktree although told "
                        "not to: check `git log` there")
@@ -600,11 +618,13 @@ def human_summary(record: dict, res: dict) -> list[str]:
     """Three plain lines after `ccx run`'s JSON when its stdout is a terminal (a person reading, not a lead or a
     script): what came of it, what it cost, what to run next."""
     from .coverage import reviewed_ok
-    from .leadview import receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
+    from .leadview import move_note, receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
     if words := waits_for_the_person(res):    # nothing failed: what to look at and the line to copy, and no more
         return words.splitlines()
     rid, status = record["run_id"], receipt_status(res)
     notes, outcome = receipt_notes(res), receipt_outcome(res)
+    if res.get("who_changed"):                # who it was, in full and first: not the short form as well
+        notes = [res["who_changed"], *(n for n in notes if n != move_note(res))]
     said = " ".join(str(res.get("summary") or "").split())
     said = said if len(said) <= 160 else said[:157] + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure

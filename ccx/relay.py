@@ -8,13 +8,15 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import uuid
 
-from .config import load_config, paths, relay_enabled
+from .config import codex_write_reach, load_config, paths, relay_enabled
 from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
+from .agents.codex import reach_args, reach_note
 from .runners import kill_tree, without_launcher_vars
 
 
@@ -195,7 +197,10 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
                       "Bash/PowerShell or test-command allowlist. ") +
                    "Run checks only if the existing policy permits them. If tests are denied, "
                    "report the exact blocked command and tests as not-run; do not bypass permissions or claim verification.")
-    argv = (bin_argv(target) + (["exec", "--json", "--sandbox", "workspace-write", "-"] if target == "codex"
+    reach = codex_write_reach(load_config()) if target == "codex" else ""
+    if launch and reach and (line := reach_note(reach)):
+        print(f"ccx: note: {line}", file=sys.stderr, flush=True)
+    argv = (bin_argv(target) + (["exec", "--json", "--sandbox", "workspace-write", *reach_args(reach), "-"] if reach
                               else ["-p", "--output-format", "stream-json", "--verbose",
                                     "--permission-mode", "acceptEdits", "--permission-prompts", "none"]))
     out = {"packet": packet_id, "to": target, "budget_seconds": budget, "argv": argv,
@@ -254,6 +259,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     dispatch_guard(paths())
     cfg = load_config()
     childenv.check(cfg)         # a bad switch or env_pass is refused before the packet is claimed
+    from . import queuecopy
+    queuecopy.begin(paths(), cwd=cwd)           # as `ccx run`: before an agent can write in a project
     writer_check = known_writers(cwd)
     if writer_check["known_live_writers"]:
         raise ValueError("known ccx writer still running in this workspace; stop it before relay")
@@ -414,11 +421,13 @@ def _run_check(cwd: Path, out: dict, base=None) -> None:
     spec = out["check"]
     try:
         r = run_check(spec["cmd"], cwd, timeout=int(math.ceil(out["check_timeout_seconds"])), base=base)
-        timed_out = r["exit"] == -1 and str(r.get("tail", "")).startswith("timed out after")
+        timed_out = r["exit"] == -1 and "timed out after" in str(r.get("tail", "")).removeprefix(
+            f"{r.get('broken')}\n")[:15]
         verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
                   **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held",
-                                      "program_from_task_dir", "programs_passed_over")
+                                      "program_from_task_dir", "programs_passed_over", "env_withheld", "login_hint",
+                                      "own_files_changed", "own_files_longer")
                      if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"
