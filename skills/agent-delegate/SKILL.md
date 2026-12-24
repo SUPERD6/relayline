@@ -203,8 +203,9 @@ ccx stop --all                   # pause this hub and stop all runs and queues; 
 ccx run ... --task <id> --step <n>   # session id saved into task-checkpoint at once
 ccx run ... --mode read          # analysis only (without --mode, ccx infers read/write from the brief; follow it)
 ccx run ... --mcp               # the work itself needs an MCP tool (look up papers, reverse engineer a program,
-                                 # drive a browser or the desktop); without it a sub-agent starts with none and says
-                                 # in open_questions which one it lacked: then run again with --mcp
+                                 # drive a browser or the desktop); without it neither sub-agent gets your own MCP
+                                 # servers, and a Codex one says in open_questions which it lacked (a Claude one
+                                 # is not told to): then run again with --mcp
 ccx run ... --check "CMD"        # acceptance command: the sub-agent runs it, ccx runs it again (failure = failure)
                                  # it should fail before the change (section 2, failing check first)
 ccx run ... --risk visible       # user-facing / critical work: another vendor's cheap model reviews the diff

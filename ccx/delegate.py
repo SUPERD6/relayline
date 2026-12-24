@@ -1228,6 +1228,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         hold = take_session(p, {**prev, "mode": req.mode} if req.handover else prev, claims=req.explicit_session, not_agent=req.not_agent)
         beat.after.callback(hold)
         not_held = getattr(hold, "not_held", None)   # #1216: this file system takes no lock: the run goes on as before
+    if prev and req.mcp is None and prev.get("mcp_asked"):
+        req.mcp = True                       # a session that had its MCP tools keeps them when it goes on
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
     from . import takeover_run as takeover
     if prev and req.review_round and not cont:
@@ -1571,6 +1573,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,
+        "mcp_asked": bool(req.mcp),            # --mcp: a resume of this run keeps its MCP tools
         "subagent_switches": switches,         # [subagent]: what this run's sub-agent loaded (ledger / eval group by it)
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
         **({"base_note": stale_base} if stale_base else {}),
@@ -1948,7 +1951,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if cli == "codex":
             if not switches["codex_memories"]:
                 kw["memories"] = False         # [subagent] codex_memories = false: every Codex rung
-            if not (req.mcp if req.mcp is not None else (cfg.get("codex_subagent") or {}).get("mcp", False)):
+            if not (req.mcp if req.mcp is not None else (cfg.get("codex_subagent") or {}).get("mcp", False) is True):
                 kw["mcp"] = False              # [codex_subagent] mcp = false and no --mcp: the user's MCP servers off
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)

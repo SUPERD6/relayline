@@ -45,11 +45,10 @@ def _run(tmp_path, **kw):
 
 def test_only_the_servers_the_config_starts_are_turned_off(tmp_path, monkeypatch):
     _home(tmp_path, monkeypatch)
-    assert cx.user_mcp_servers() == ["node_repl", "research-literature", "odd.name"]
+    assert cx.user_mcp_servers() == ["node_repl", "research-literature"]       # "odd.name" stays on: not a plain name
     inv = _run(tmp_path, mcp=False)
-    assert _off(inv.argv) == ["mcp_servers.node_repl.enabled=false", "mcp_servers.research-literature.enabled=false",
-                              'mcp_servers."odd.name".enabled=false']
-    assert "node_repl, research-literature, odd.name" in inv.stdin and "open_questions" in inv.stdin
+    assert _off(inv.argv) == ["mcp_servers.node_repl.enabled=false", "mcp_servers.research-literature.enabled=false"]
+    assert "(node_repl, research-literature)" in inv.stdin and "open_questions" in inv.stdin
     assert "--mcp" in inv.stdin and inv.stdin.endswith("do x")
 
 
@@ -62,12 +61,16 @@ def test_mcp_on_lean_and_isolate_leave_argv_and_prompt_as_before(tmp_path, monke
     monkeypatch.setenv("CCX_CODEX_ISOLATE", "1")
     iso = _run(tmp_path, mcp=False)
     assert _off(iso.argv) == [] and "[ccx note: tools]" not in iso.stdin
+    monkeypatch.delenv("CCX_CODEX_ISOLATE")
+    own = cx.codex_invocation(model="m", effort="low", perm=["--ignore-user-config"], cwd=tmp_path, prompt="do x",
+                              run_dir=tmp_path, mcp=False)              # [permissions] / [providers] args of its own
+    assert _off(own.argv) == [] and "[ccx note: tools]" not in own.stdin
 
 
 def test_a_resumed_run_keeps_them_off_without_saying_it_again(tmp_path, monkeypatch):
     _home(tmp_path, monkeypatch)
     again = _run(tmp_path, mcp=False, resume_id="s1")
-    assert len(_off(again.argv)) == 3 and "[ccx note: tools]" not in again.stdin
+    assert len(_off(again.argv)) == 2 and "[ccx note: tools]" not in again.stdin
 
 
 def test_no_config_or_no_servers_changes_nothing(tmp_path, monkeypatch):
@@ -76,6 +79,8 @@ def test_no_config_or_no_servers_changes_nothing(tmp_path, monkeypatch):
     assert _off(inv.argv) == [] and "[ccx note: tools]" not in inv.stdin
     _home(tmp_path, monkeypatch, "not = [toml")
     assert cx.user_mcp_servers() == []
+    _home(tmp_path, monkeypatch, "\ufeff" + CONFIG)                 # a BOM, as Notepad writes it
+    assert cx.user_mcp_servers() == ["node_repl", "research-literature"]
 
 
 class TestDelegatedCodexRun(AdapterEnv):
@@ -89,9 +94,21 @@ class TestDelegatedCodexRun(AdapterEnv):
 
     def test_off_by_default_on_with_mcp(self):
         self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x")
-        self.assertEqual(len(_off(self.calls()[-1]["argv"])), 3)
-        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "--mcp",
-               "look up the papers this cites")
+        c = self.calls()[-1]
+        self.assertEqual(len(_off(c["argv"])), 2)
+        self.assertIn("[ccx note: tools]", c["prompt"])
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--new", "--mcp",
+                     "look up the papers this cites")
         c = self.calls()[-1]
         self.assertEqual(_off(c["argv"]), [])
         self.assertNotIn("[ccx note: tools]", c["prompt"])
+        self.j("resume", out["run_id"], "and the fourth one")             # the session keeps its MCP tools
+        self.assertEqual(_off(self.calls()[-1]["argv"]), [])
+
+    def test_config_true_keeps_them(self):
+        cfg = self.hub / "ccx" / "tiers.toml"
+        text = cfg.read_text(encoding="utf-8") if cfg.exists() else ""
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(text + "\n[codex_subagent]\nmcp = true\n", encoding="utf-8")
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review x")
+        self.assertEqual(_off(self.calls()[-1]["argv"]), [])
