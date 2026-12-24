@@ -98,7 +98,8 @@ def test_a_machine_that_cannot_ask_refuses(project, ps, monkeypatch, capsys):
 def test_a_switch_nobody_can_read_is_not_off(ps, text):
     switch()
     paths().user_tiers.write_bytes(text if isinstance(text, bytes) else text.encode())
-    assert personcheck.check("cap", ["x"], "y")[0] == "unavailable"
+    answer, why = personcheck.check("cap", ["x"], "y")
+    assert answer == "unavailable" and ("tiers.toml" in why or "must be" in why)
     assert personcheck.status() == {"available": False, "why": "setting"} and ps() == []
 
 

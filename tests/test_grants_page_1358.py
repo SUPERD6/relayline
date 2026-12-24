@@ -776,6 +776,13 @@ def test_an_odd_letter_of_a_title_is_written_out_in_the_window(odd):
     assert odd not in text and f"整理，好 \\u{ord(odd):04x} x" in text
 
 
+def test_a_long_branch_name_does_not_push_out_that_the_branch_is_protected():
+    op = {"project": "p" * 90, "executor": "q accept", "payload": {"ids": ["q1"], "into_protected": True}}
+    for branch in ("\u0436" * 200, "b" * 240):
+        text = grants._dialog(grant_actions._describe(op, {"branch": branch, "tip": "abcdef0123", "pieces": {}}), "01234567")
+        assert "protected branch allowed" in text and "abcdef01" in text and text.endswith("#01234567")
+
+
 def test_dialog_options_separators_and_omissions(page):
     srv, root, _ = page
     r = preview(srv, ["ccx", "run", "--cwd", str(root), "--tier", "T1", "--model", "large",

@@ -170,10 +170,10 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0, spent_unknow
         parts.append("accept" if args["ok"] else "reject")
     if "run_id" in args:
         parts.append(args["run_id"])
-    if target.get("branch"):  # a merge: where it lands comes before the list of pieces
-        parts.append(f"into {target['branch']} {str(target.get('tip') or '')[:8]}".rstrip())
     if args.get("into_protected"):
         parts.append("protected branch allowed")
+    if target.get("branch"):  # a merge: where it lands comes before the list of pieces
+        parts.append(f"into {_dialog_project(target['branch'])} {str(target.get('tip') or '')[:8]}".rstrip())
     pieces = target.get("pieces", {})
     if pieces:
         ids = args.get("ids") or []          # named pieces stay readable when a long title does not fit

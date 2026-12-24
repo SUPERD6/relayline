@@ -53,8 +53,8 @@ look for it in the taskbar.
 It shows that you are there, not that you meant it: an AI on your desktop can bring the window up, and a glance is enough for
 your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.
 
-The PowerShell script is fixed and gets the text as data. Characters other than ASCII and the common
-Chinese ones and their marks are written as `\uXXXX`. A text over 512 characters is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or late
+The PowerShell script is fixed and gets the text as data. Characters other than ASCII and common
+Chinese ones, with `，。、：；！？（）…`, are written as `\uXXXX`. A text over 512 characters is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or late
 reply does not.
 
 ## Recorded dispatch (`ccx run`, `ccx q run`, `ccx q resume`)

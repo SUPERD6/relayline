@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import hello, printed
-from .config import load_config, paths
+from .config import load_config, paths, user_config_file
 from .lead import a_person
 
 FRESH_S = 30                # how long `status` goes by what Windows said: a page asks at every click
@@ -31,17 +31,17 @@ def _on(repair: bool = False) -> bool:
     found. `repair`: `ccx init --force` puts the latter right, and may."""
     try:
         p = paths()
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
         if repair:
             return False
-        raise
+        raise ValueError(f"{user_config_file()} cannot be read: {e}") from e
     try:
         security = load_config(p).get("security")
-    except UnicodeDecodeError as e:     # UTF-16 from `>` in Windows PowerShell: what it says cannot be looked up
-        raise ValueError(f"{p.user_tiers} or {p.settings.name} beside it is not UTF-8") from e
-    except (OSError, ValueError):
-        if any(f.exists() and b"hello_verifier" in f.read_bytes().replace(b"\0", b"") for f in (p.user_tiers, p.settings)):
-            raise
+    except (OSError, ValueError) as e:
+        # not UTF-8 (UTF-16 from `>` in Windows PowerShell): what it says cannot be looked up
+        if isinstance(e, UnicodeDecodeError) or any(
+                f.exists() and b"hello_verifier" in f.read_bytes().replace(b"\0", b"") for f in (p.user_tiers, p.settings)):
+            raise ValueError(f"{p.user_tiers} or {p.settings.name} beside it cannot be read: {e}") from e
         return False
     if not isinstance(security, dict):
         raise ValueError("[security] must be a table")
