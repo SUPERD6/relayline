@@ -1819,7 +1819,8 @@ def register(sub) -> None:
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
         r.add_argument("--max-usd", type=float, metavar="USD", help="spending cap of each piece it starts, all its runs "
-                       "together, in $ at API prices (default: [run] max_usd; 0 = no limit)")
+                       "together, in $ at API prices (default: [run] max_usd; 0 = no limit); a part of a split "
+                       "piece gets no more than its share, unless named with --retry")
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "

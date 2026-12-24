@@ -444,12 +444,13 @@ def test_a_higher_cap_of_a_piece_that_is_taken_over_is_told(repo, monkeypatch, c
 
 
 def test_a_cap_that_the_parts_of_a_piece_do_not_get_is_not_told(repo):
-    queue.add(repo, "part", "part")
-    queue.update(repo, "q1", max_usd=0.2, cap_share=0.2)
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=0.4)
+    assert queue.add_split(repo, queue.load(repo)["items"]["q1"], [{"title": "a", "brief": "a", "deps": []}] * 2) == ["q2", "q3"]
     assert onlyperson.asked(cli.parse(["q", "run", "--max-usd", "0.5"])) == ("cap", False)
-    assert onlyperson.asked(cli.parse(["q", "run", "--retry", "q1", "--max-usd", "0.5"])) == ("cap", True)
+    assert onlyperson.asked(cli.parse(["q", "run", "--retry", "q2", "--max-usd", "0.5"])) == ("cap", True)
     queue.add(repo, "whole", "whole")
-    queue.update(repo, "q2", max_usd=0.2)
+    queue.update(repo, "q4", max_usd=0.2)
     assert onlyperson.asked(cli.parse(["q", "run", "--max-usd", "0.5"])) == ("cap", True)
 
 
