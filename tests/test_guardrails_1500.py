@@ -176,6 +176,9 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
         "state": "running",
         "cwd": str(workspace.canonical(wt_active)),
     })
+    (p.runs / wt_clean.name).mkdir()                # (without the record of its run a worktree stays)
+    ledger.write_record(p.runs / wt_clean.name, {"run_id": wt_clean.name, "ts": time.time(), "state": "done",
+                                                 "cwd": str(workspace.canonical(wt_clean))})
 
     # Dry-run: identifies only wt_clean; touches nothing.
     r_dry = _run_cli("project", "prune", "--cwd", str(repo), env={"CCX_HUB": str(hub)})

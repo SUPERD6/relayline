@@ -42,6 +42,9 @@ def read(root, *files):
 def worktree(root, rid: str):
     wt = workspace.worktree_path(root, rid)
     git(root, "worktree", "add", "-q", "-b", f"ccx/{rid}", str(wt), "HEAD")
+    hub = root.parent / "hub"
+    if not (Paths(hub=hub).runs / rid).exists():
+        record(Paths(hub=hub), wt, rid)
     return wt
 
 
@@ -791,11 +794,15 @@ def test_the_folder_named_is_the_one_whatever_a_git_hook_set(proj, command):
     assert r.returncode != 0 and "no project here" in r.stdout and a.exists() and wt.exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="links need a right there")
-def test_a_run_in_a_circle_of_links_stops_nothing(proj):
+def test_a_run_in_a_circle_of_links_stops_nothing(proj, monkeypatch):
     root, p = proj
-    (root.parent / "loop").symlink_to(root.parent / "loop")         # Python 3.12 and older raise RuntimeError for it
     record(p, root.parent / "loop", "r-loop", state="running")
-    free = worktree(root, "r-free")
-    r = cli(p, "project", "prune", "--apply", "--cwd", str(root))
-    assert r.returncode == 0 and not free.exists(), r.stdout + r.stderr
+    free, real = worktree(root, "r-free"), workspace.canonical
+
+    def canonical(path):                # as Python 3.12 and older answer for a link to itself
+        if Path(path).name == "loop":
+            raise RuntimeError("Symlink loop")
+        return real(path)
+    monkeypatch.setattr(workspace, "canonical", canonical)
+    out = guardrails.prune_project(root, p, apply=True, leave=closing.needed(root, p)[0])
+    assert [w["path"] for w in out["worktrees"]["removed"]] == [str(real(free))] and closing.preview(root, p)["project"]

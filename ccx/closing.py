@@ -154,9 +154,11 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
         it = q["items"][i]
         if ask := queue.open_question(it):
             out.append((i, "decision", f"asks: {ask.get('text') or it.get('title')}"))
-        elif it.get("verdict") is not False and (it.get("status") != "done" or it.get("rejected") or i in unmerged):
-            state = f"is {it.get('status')}" if it.get("status") != "done" else (
-                "was rejected" if it.get("rejected") else "is done and not merged")
+        elif it.get("status") != "done" and it.get("verdict") is not False:         # (False there: given up)
+            out.append((i, "queue", f"{it.get('title') or i}: is {it.get('status')}"))
+        elif it.get("status") == "done" and (it.get("rejected") or it.get("verdict") is False or i in unmerged):
+            state = "was rejected" if it.get("rejected") else (
+                "is done and not merged" if it.get("verdict") is not False else "was judged wrong and not put right")
             out.append((i, "queue", f"{it.get('title') or i}: {state}"))
         else:
             continue
@@ -327,21 +329,21 @@ def command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
 
 def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict]]:
     """(the worktrees that something unfinished needs, whatever is in them; why all of them count as needed, when the
-    queue of this project cannot be read). Runs count of any project. A piece of a queue is known by its number alone, and
-    ccx puts the worktrees of all projects in a repository into one place: a run for a piece this queue does not know is
-    another project's, and whether it was accepted is not known here."""
-    runs = guardrails.runs_places(p)
-    places = [cwd for _, cwd, open_, _ in runs if open_]
+    queue of this project cannot be read). Runs count of any project. One made for a piece of a queue is let go only when
+    this project's queue noted that run for a piece that is finished: ccx puts the worktrees of all projects in a repository
+    into one place, and what another queue says is not known here. So is a worktree whose run has no record to read."""
+    runs, trees = guardrails.runs_places(p), guardrails.checkouts(root)
     try:
-        pieces, its, _ = _pieces(root, p)
-        said = queue.journal(root).read_text(encoding="utf-8", errors="replace") if queue.journal(root).exists() else ""
+        pieces, places, _ = _pieces(root, p)
+        noted = queue.runs_named(root)
     except (OSError, ValueError) as e:
-        return (frozenset((*places, *guardrails.checkouts(root))),
+        return (frozenset((*(cwd for _, cwd, open_, _ in runs if open_), *trees)),
                 [{"path": str(queue.journal(root)), "error": f"the queue cannot be read, so all worktrees stay: {e}"}])
-    unfinished = {i for i, _, _ in pieces}
-    known = {cwd for rid, cwd, _, _ in runs if rid in said}                          # (a later `ccx resume` works there too)
-    places += [cwd for _, cwd, _, piece in runs if piece and (piece in unfinished or cwd not in known)]
-    return frozenset((*places, *its)), []
+    unfinished, ids = {i for i, _, _ in pieces}, {rid for rid, *_ in runs}
+    over = {cwd for rid, cwd, _, piece in runs if (piece, rid) in noted}        # (a later `ccx resume` works there too)
+    places += [cwd for _, cwd, open_, piece in runs if open_ or piece and (piece in unfinished or cwd not in over)]
+    places += [t for t in trees if workspace.made_by_ccx(t) and t.name not in ids]
+    return frozenset(places), []
 
 
 def with_way_back(pack: dict, root: Path, cwd: Path | None) -> dict:

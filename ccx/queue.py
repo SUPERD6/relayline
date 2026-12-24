@@ -334,6 +334,18 @@ def _events(lines, *, skip_damaged=True):
         yield event
 
 
+def runs_named(root: Path) -> set[tuple[str, str]]:
+    """(piece, run) for every run the queue itself noted for one of its pieces, now or before; not what a brief or a summary
+    mentions, nor a piece whose first line cannot be read."""
+    pieces, out = set(), set()
+    for ev in _events(_journal_lines(root)):
+        if ev.get("ev") == "add":
+            pieces.add(ev["id"])
+        elif ev.get("ev") == "update" and ev.get("id") in pieces:
+            out |= {(ev["id"], ev[k]) for k in ("live", "run", "latest_run", "verdict_run") if isinstance(ev.get(k), str)}
+    return out
+
+
 def read_event(line: str) -> dict | None:
     """One queue line for a reader that shows the rest and counts what it could not read (the page, the workbench,
     `ccx now`): an event `from_events` can replay, or None. `load`, which writers trust, refuses instead (#1447)."""

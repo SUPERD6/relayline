@@ -2,6 +2,7 @@
 removes a working folder with work nobody took over yet, with commits that are not pushed, or that another program made."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -185,3 +186,82 @@ def test_nor_by_the_page_of_a_project(proj, monkeypatch):  # noqa: F811
     monkeypatch.setenv("GIT_WORK_TREE", str(root))
     guardrails.prune_project(root, p, apply=True)                   # as ccx/workbench_stream.py calls it, not the command
     assert (wt / ".env").exists()
+
+
+@pytest.fixture
+def two(proj):  # noqa: F811
+    """A project, and another one in a folder of the same repository."""
+    root, p = proj
+    sub = root / "tools"
+    sub.mkdir()
+    project.init(sub)
+    git(root, "add", "-A", "-f", "tools")
+    git(root, "commit", "-qm", "tools")
+    return root, sub, p
+
+
+def done(at, root, p, rid: str, **more):
+    """A piece that is done in the queue of `at`, and its worktree, with nothing in it that is not merged."""
+    wt, it = worktree(root, rid), queue.add(at, "paint", "blue")
+    queue.update(at, it["id"], status="done", worktree=str(wt), branch=f"ccx/{rid}", run=rid)
+    record(p, wt, rid, label=f"q:{it['id']}", parent_run="q-1", **more)
+    return wt
+
+
+@pytest.mark.parametrize("after_the_yes", [False, True])
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_a_piece_judged_wrong_keeps_its_folder_until_it_is_given_up(proj, way, after_the_yes):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "20261224-101010-aaaa")
+    if after_the_yes:                                               # accepted, then judged wrong; its repair waits for a word
+        queue.update(root, "q1", verdict=False, verdict_run=wt.name, merged=True)
+        assert "judged wrong" in str(closing.preview(root, p)["unfinished"])
+        put_away(root, p, way)
+        assert wt.exists()
+        return
+    said = subprocess.run([sys.executable, str(REPO / "ccx.py"), "verify", wt.name, "--ok", "0", "--note", "send it back"], cwd=root,
+                          capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)}, timeout=60)
+    assert said.returncode == 0, said.stdout + said.stderr
+    assert "rejected" in str(closing.preview(root, p)["unfinished"])
+    put_away(root, p, way)
+    assert wt.exists()                                              # ccx said to go on with that run: there
+    queue.update(root, "q1", status="failed", verdict=False)        # as `ccx q done q1 --ok 0` writes it
+    put_away(root, p, way)
+    assert not wt.exists()
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_a_run_that_is_only_mentioned_is_not_a_run_of_this_queue(two, way):
+    root, sub, p = two
+    queue.add(sub, "first", "it")
+    theirs = done(sub, root, p, "20261224-101010-ab12")             # q2 there; no q2 here
+    it = queue.add(root, "review", f"Look at what run {theirs.name} (tools) did")
+    queue.update(root, it["id"], status="done", verdict=True, summary=f"{theirs.name} is fine")
+    put_away(root, p, way)
+    assert theirs.exists()
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_a_piece_whose_first_line_is_damaged_keeps_its_folder(proj, way):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "r-1")
+    first, *rest = queue.journal(root).read_text(encoding="utf-8").splitlines()
+    queue.journal(root).write_text("\n".join([first[:40], *rest, ""]), encoding="utf-8")
+    put_away(root, p, way)
+    assert wt.exists()
+
+
+@pytest.mark.parametrize("what", ["gone", "damaged", "not written yet"])
+def test_a_worktree_whose_run_has_no_record_stays(two, what):
+    root, sub, p = two
+    wt = done(sub, root, p, "r-1")
+    if what == "damaged":
+        (p.runs / "r-1" / "run.json").write_text("{to", encoding="utf-8")
+    else:
+        shutil.rmtree(p.runs / "r-1")
+        if what == "not written yet":
+            (p.runs / "r-1").mkdir()
+    assert ["next" in w for w in closing.preview(sub, p)["worktrees_you_decide"]["list"]] == [False]
+    for way in ("prune", "close") if what == "gone" else ("prune",):        # (close waits: a run may be just starting)
+        put_away(root, p, way)
+        assert wt.exists()
