@@ -96,6 +96,10 @@ class Late(AdapterEnv):
         out = json.loads(r.stdout)
         return out, self.rec(out["run_id"])
 
+    def now(self):
+        self.work = self.repo                                # its folder is the project it tells of
+        return self.ccx("now").stdout
+
     def pay(self, *args):
         return self.j("owed", "--run", *args)["reviewed"]
 
@@ -244,7 +248,9 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("already accepted", self.pay()[0]["fix"])
         rec = self.rec(rec["run_id"])
         self.assertEqual(_act(rec, None, time.time(), None)["why"][0], "w_late_issues_accepted")
+        self.assertRegex(self.now(), rf"Stuck or failed(?s:.*){rec['run_id']}.*rework.*review issues, decision accepted")
         self.j("verify", rec["run_id"], "--ok", "1", "--note", "seen")
+        self.assertNotIn(rec["run_id"], self.now())
         rec = self.rec(rec["run_id"])
         self.assertNotIn("unreviewed", rec["verdict"])
         self.assertIsNone(_act(rec, None, time.time(), None))

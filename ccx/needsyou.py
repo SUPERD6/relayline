@@ -32,7 +32,7 @@ def _who_rung(rung: str | None) -> str:
     return " · ".join(b for b in bits[:2] if b)
 
 
-def _late_issues(rec: dict, verdict: dict | None) -> dict | None:
+def late_issues(rec: dict, verdict: dict | None) -> dict | None:
     """A review that came later (ccx/latereview.py) found problems and no fix round took them: the person is told, also
     when they had accepted the work before. Their word after the review ends it."""
     review = rec.get("review") or {}
@@ -65,7 +65,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             return {"kind": "decide", "what": "a_stale", "why": ["w_stale", {"m": int((now - beat) // 60)}],
                     "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
         return None
-    if late := _late_issues(rec, verdict):
+    if late := late_issues(rec, verdict):
         return late
     if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
         return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed

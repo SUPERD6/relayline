@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, runroot, viewdata, viewreader
+from . import board, decisions as queue_decisions, desk_seen, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
 from . import workbench_history, workspace
 from .assessment import assess
 from .gitpaths import _group
@@ -97,7 +97,7 @@ def _totals(rec: dict) -> dict:
     return {"tokens": tokens, "ae_usd": cost, "seconds": seconds, "count": len(attempts)}
 
 
-def _state(rec, item, facts, now, beat, conflict, undone):
+def _state(rec, item, facts, now, beat, conflict, undone, verdict=None):
     """Status, allowed decisions. Manual receipt never implies permission to merge a branch."""
     if conflict:
         return "conflict", []
@@ -122,6 +122,8 @@ def _state(rec, item, facts, now, beat, conflict, undone):
         return ("running" if beat and now - beat < viewdata.STALE_MIN * 60 else "stale"), []
     if facts["decision"] == "accepted" and queue.awaiting_merge(item):
         return "blocked", []  # the run passed, but q accept must still land the branch
+    if facts["decision"] == "accepted" and needsyou.late_issues(rec, verdict):
+        return "rework", []  # accepted before anybody reviewed it, and the review that came later found problems
     if facts["decision"] in ("accepted", "rejected"):
         return facts["decision"], []
     if rec.get("kind") in ("quota", "capacity", "over_budget", "max_usd") or rec.get("max_usd"):
@@ -198,7 +200,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
             owner_alive = runners.ccx_alive(rec)
         activity = _recent_activity(rd, run_dir, rec)
     live = max(beat or 0, stamp or 0) if owner_alive is not False else 0
-    status, actions = _state(rec, item, facts, now, live, conflict, undone)
+    status, actions = _state(rec, item, facts, now, live, conflict, undone, verdict)
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
