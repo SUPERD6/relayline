@@ -86,12 +86,12 @@ def through(a, argv: list[str], run) -> int:
     what, tell = said
     try:
         p = paths()
-    except (OSError, ValueError):                           # `ccx init --force` puts right a config that cannot be read
+    except (OSError, ValueError):                           # `ccx init --hub X --force` goes on past a config nobody can read
         if os.environ.get("CCX_DEPTH"):
             raise
-        return run(a)
+        p = None
     row = _request(a, argv, what)
-    why = nested.inside_job(p)
+    why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
     if why and not (unclear and (not tell or a_person())):
         kept = _keep(p, row, why)
@@ -106,13 +106,14 @@ def through(a, argv: list[str], run) -> int:
     try:
         code = run(a)
     finally:                                                # also when it stopped halfway: a part may be done
-        if code == 0:
+        if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
         if tell and (who := lead_identity()) != "user":
             with contextlib.suppress(OSError, ValueError):
                 p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
-            _note(p, row, who, code == 0)
+            if p:
+                _note(p, row, who, code == 0)
     return code
 
 
@@ -230,7 +231,7 @@ def to_tell(p) -> list[dict]:
         return []
     try:
         since = _then(json.loads((p.state / FOLDER / "told").read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         since = 0.0
     out = []
     for x in lines[-MOST:]:

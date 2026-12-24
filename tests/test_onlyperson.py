@@ -232,7 +232,7 @@ def test_a_try_that_ended_with_an_error_is_told_as_that(repo, monkeypatch, capsy
     monkeypatch.setenv("CCX_LEAD", "claude")
     a = cli.parse(["q", "accept", "q1", "q99", "--into-protected"])
     assert onlyperson.through(a, ["q", "accept", "q1", "q99", "--into-protected"], lambda a: 2) == 2     # q1 landed, q99 not
-    assert "`ccx q accept q1 q99 --into-protected` (claude; it ended with an error and may have done a part)" in start(capsys)
+    assert "`ccx q accept q1 q99 --into-protected` (claude; it ended with an error, check whether anything changed)" in start(capsys)
 
 
 def test_a_landing_that_stops_halfway_is_told(repo, monkeypatch, capsys):
@@ -255,11 +255,18 @@ def test_a_switch_to_another_hub_is_told_where_the_next_start_looks(repo, monkey
 
 
 def test_a_config_that_cannot_be_read_does_not_stop_the_command_that_repairs_it(repo, monkeypatch):
-    def broken():
-        raise ValueError("not UTF-8")
-    monkeypatch.setattr("ccx.config.paths", broken)
-    argv = ["init", "--force"]
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    real, bad, argv = paths, [True], ["init", "--force"]
+
+    def now():
+        if bad:
+            raise ValueError("not UTF-8")
+        return real()
+    monkeypatch.setattr("ccx.config.paths", now)
     assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: bad.clear() or 0) == 0
+    assert len(onlyperson.to_tell(paths())) == 1
+    bad.append(True)
     monkeypatch.setenv("CCX_DEPTH", "1")
     with pytest.raises(ValueError):
         onlyperson.through(cli.parse(argv), argv, lambda a: pytest.fail("it ran"))
