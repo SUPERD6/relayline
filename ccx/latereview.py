@@ -233,8 +233,8 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, NotNow | N
     if short:
         both = {x["who"]: x for x in [*waiting, *short]}
         raise NotNow("; ".join(x["why"] for x in both.values()), [x for a, x in both.items() if a != "?"])
-    return out, NotNow("one company's part changed nothing in the end: it waits for a third company, or for you", waiting,
-                       nobody)
+    return out, NotNow(f"one company's part changed nothing in the end: it waits for a third company, or for you ({third})",
+                       waiting, nobody)
 
 
 def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tuple[dict, str | None]:

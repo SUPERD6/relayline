@@ -2125,6 +2125,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                         attempt.update(contributed=False, contribution_check=BASE_CONTENT_CHECK)
             else:
                 before_handoff = _handoff_state(cwd)
+        # who wrote which part, for a review of the parts (ccx/owed.py). Ignored files, which leave the question above
+        # open, are in no change that is reviewed
+        handover_tree = _seen_tree(cwd, timeout=60) if vendor_change and owed.on(cfg) else None
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
         beat.before = record["to"], record.get("session_id"), moving
@@ -2381,8 +2384,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                                                    t0), fresh_session=not resume_id))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
-        if before_handoff and oc.started_at and owed.on(cfg):       # who wrote which part, for a review of the parts (ccx/owed.py)
-            record["attempts"][-1]["handover_tree"] = before_handoff[1]
+        if handover_tree and oc.started_at:
+            record["attempts"][-1]["handover_tree"] = handover_tree
         record["session_id"] = session
         record["tier"] = spec.get("tier", "rung")
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
@@ -2817,7 +2820,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if record.get("git_held") and oc.ok:          # the check did it
         oc, check_passed = _git_stop(oc, record), None
     if req.mode == "write" and owed.on(cfg):
-        record["written_end"] = _seen_tree(cwd, timeout=60)      # before a review, during which somebody may edit
+        record["written_end"] = _seen_tree(cwd, timeout=60)      # before the review that follows: somebody may edit during it
     no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped", "env")
     if (run_dir / "final.lock").exists():
         if bg_review is not None:

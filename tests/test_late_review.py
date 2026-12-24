@@ -1000,6 +1000,15 @@ class TestTwoCompaniesWroteIt(Late):
         self.pay()
         self.assertEqual(owed.left_to_you(self.rec(rec["run_id"])), "")
 
+    def test_ignored_files_do_not_keep_the_two_from_it(self):
+        (self.repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore")
+        (self.repo / "run.log").write_text("x", encoding="utf-8")
+        _, rec = self.two_vendors()
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], "reviewed by each other", rec["written"])
+
     def test_two_only_each_reviews_what_the_other_wrote(self):
         _, rec = self.two_vendors()
         self.assertTrue(owed.is_owed(rec), rec["review"])
