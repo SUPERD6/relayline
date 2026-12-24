@@ -398,9 +398,11 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
     return [rid for rid in reversed(selected) if rid in active], queues
 
 
-def _stop_members(p: Paths, root: str | None, wait: float) -> list[dict]:
+def _stop_members(p: Paths, root: str | None, wait: float, *, done: str | None = None) -> list[dict]:
+    """done: a run that was stopped already, with an answer of its own; what it started is still looked at."""
     results = []
     selected, queues = _targets(p, root, results)
+    selected = [rid for rid in selected if rid != done]
     # Let every piece close its record before waiting for the queue that owns it.
     for rid in sorted(selected, key=queues.__contains__):
         try:
@@ -442,7 +444,9 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
         out = rows.pop()
     else:
         out = _single(p, run_id, wait)
-        rows = _stop_members(p, run_id, wait)
+        # a followed fix round (#847) is `out` itself, not also one of its children: asked twice, a check that takes
+        # longer than a moment to end made the same accepted request `stop_unknown`, exit 2 (#1864)
+        rows = _stop_members(p, run_id, wait, done=out["run_id"] if "followed_from" in out else None)
     if rows:
         out["children"] = rows
         unknown = next((r for r in rows if not r["stopped"]), None)

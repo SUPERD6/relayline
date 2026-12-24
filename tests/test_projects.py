@@ -27,6 +27,10 @@ def git_repo(d: Path, subjects=("first commit",), remote="https://github.com/som
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
     subprocess.run(["git", "init", "-q", str(d)], check=True)
+    # #1864: what a commit leaves running in the background (git 2.56) takes a worktree folder that is not finished yet
+    # for a left-over and deletes it; git's own `worktree add` locks its folder, fake_worktree below writes it by hand
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(["git", "-C", str(d), "config", key, value], check=True)
     if remote:
         subprocess.run(["git", "-C", str(d), "remote", "add", "origin", remote], check=True)
     for i, s in enumerate(subjects):

@@ -544,7 +544,17 @@ class TestJobs(AdapterEnv):
                 time.sleep(0.1)
             cancel.set()
             return real(this, rid, *rest)
-        with mock.patch.object(mcp_jobs.Jobs, "_started", cancelled), self.assertRaisesRegex(mcp_jobs.Rejected, "cancelled"):
+        ask = mcp_jobs.Jobs._ccx
+
+        def ended(this, *argv, **more):
+            """`ccx stop` answers after a moment also when the job has not closed yet (docs/features.md), which takes
+            longer on a slow machine (#1864); until then it is running, and told so."""
+            out, until = ask(this, *argv, **more), time.time() + 60
+            while argv[0] == "stop" and this._live(argv[1]) and time.time() < until:
+                time.sleep(0.1)
+            return out
+        with mock.patch.object(mcp_jobs.Jobs, "_started", cancelled), mock.patch.object(mcp_jobs.Jobs, "_ccx", ended), \
+                self.assertRaisesRegex(mcp_jobs.Rejected, "cancelled"):
             with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
                 jobs.run({"task": "add half.py", "to": "codex"}, cancel)
         (rid, state), = [(j["id"], j["state"]) for j in jobs._news("0.0")["jobs"]]     # at once, not at the next look
