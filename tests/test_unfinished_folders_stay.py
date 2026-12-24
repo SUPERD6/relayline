@@ -265,16 +265,24 @@ def test_a_later_run_nobody_said_yes_to_keeps_the_folder(proj, way, said, ok):  
 @pytest.mark.parametrize("last, waits", [({}, "c"), ({"verdict": {"ok": True}}, ""), ({"verdict": {"ok": False}}, "c"),
                                          ({"dismissed": {"note": "a leftover"}}, "b"), ({"resume_chain": 0}, "b"),
                                          ({"resume_chain": 0, "verdict": {"ok": True}}, "b"),
-                                         ({"verdict": {"ok": True, "soft": True}}, "c")])
+                                         ({"verdict": {"ok": True, "soft": True}}, "c"),
+                                         ({"label": "polish"}, "c"), ({"label": "polish", "verdict": {"ok": True}}, "")])
 def test_a_run_waits_until_one_that_took_over_its_work_has_a_yes(proj, last, waits):  # noqa: F811
     root, p = proj
     wt = done(root, root, p, "r-a")
     queue.update(root, "q1", verdict=True, verdict_run="r-a")
     record(p, wt, "r-b", label="q:q1", resumed_from="r-a", resume_chain=1)
-    record(p, wt, "r-c", label="q:q1", resumed_from="r-b", **{"resume_chain": 2, **last})
+    record(p, wt, "r-c", resumed_from="r-b", **{"label": "q:q1", "resume_chain": 2, **last})
     assert "".join(u["id"].removeprefix("r-") for u in closing.preview(root, p)["unfinished"]) == waits
     put_away(root, p, "prune")
     assert wt.exists() is bool(waits)
+
+
+def test_runs_that_name_each_other_are_no_endless_way(proj):  # noqa: F811
+    root, p = proj
+    record(p, root, "r-a", resumed_from="r-b")
+    record(p, root, "r-b", resumed_from="r-a")
+    assert [r.piece for r in guardrails.runs_places(p)] == ["", ""]
 
 
 @pytest.mark.parametrize("set_aside", [False, True])

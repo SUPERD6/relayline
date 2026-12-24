@@ -269,7 +269,7 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     going_on |= {r.run_id for r in later}
     unfinished += [{"kind": "run", "id": r.run_id, "text": f"a later run of the finished piece {r.piece}, with no yes of its own",
                     "next": f"ccx show {r.run_id}, then ccx verify {r.run_id} --ok 1; or, when it does not matter any more: "
-                            f"ccx verify {r.run_id} --dismiss, or, if it was judged wrong, "
+                            f"ccx verify {r.run_id} --dismiss, or, to give up the whole piece, "
                             + command(root, cwd, f"q done {r.piece} --ok 0")}
                    for r in later]
     got = guardrails.prune_project(root, p, current_cwd=cwd, leave=leave, **_ALL)

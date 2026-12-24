@@ -1010,21 +1010,29 @@ def _went_on_from(rec: dict) -> str | None:
 
 def runs_places(p: Paths) -> list[RunAt]:
     """The runs of all projects whose record can be read, and where each worked."""
-    seen, gone_on = [], set()
+    seen, up = [], {}                           # up: by run, the one whose work it took over
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         try:
             rec = ledger.read_record(d / "run.json")
             cwd = workspace.canonical(Path(rec["cwd"]))
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):        # RuntimeError: too deep, or links in a circle
             continue
-        gone_on.add(_went_on_from(rec))
+        up[d.name] = _went_on_from(rec)
         cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
         label = str(rec.get("label") or "")
         yes = bool(rec.get("dismissed")) or assessment.assess(rec)["decision"] == "accepted"
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
         seen.append((RunAt(d.name, cwd, piece, recover.may_be_at_work(rec, d), yes), cut_off))
-    return [r._replace(open=r.open or (cut_off and r.run_id not in gone_on), over=r.over or r.run_id in gone_on)
-            for r, cut_off in seen]
+    gone_on, named = set(up.values()), {r.run_id: r.piece for r, _ in seen}
+
+    def piece_of(rid: str) -> str:              # one that went on under another label is for the same piece
+        been = set()
+        while rid in named and not named[rid] and rid not in been:
+            been.add(rid)
+            rid = up[rid]
+        return named.get(rid, "")
+    return [r._replace(piece=piece_of(r.run_id), open=r.open or (cut_off and r.run_id not in gone_on),
+                       over=r.over or r.run_id in gone_on) for r, cut_off in seen]
 
 
 def as_typed(path: Path | str) -> str | None:
