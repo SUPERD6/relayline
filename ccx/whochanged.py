@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import keptgit, ledger, notin
+from . import keptgit, landed, ledger, notin
 from .folders import LEFT_OUT
 from .gitpaths import _group, _known, canonical, worktree_repo
 from .notkept import copies
@@ -293,13 +293,15 @@ def _whereabouts(p, runs: list[_Run], recs: dict) -> str | None:
         job = [i for i, x in recs.items() if x.get("task_id") == r.rec.get("task_id")]
         if by := notin.taken_back(p.runs, recs[r.id], job):
             return f"taken back (`ccx undo {by}`) (撤回了)"
-        for i in (r.id, *(x for x in job if r.id in notin.earlier(recs, x))):       # a later run took this one's work along
-            said = notin.last_try(p.runs / i)
-            if said.get("result") == "merged":
-                return f"was put into {one_line(said.get('into'), 80)} (收下了)"
-            if (p.runs / i / "merge.json").is_file():
-                return "was put into the project (收下了)"
+        _, put, later = landed.recorded(p, r.id)                                 # itself, or a later run took its work along
+        if put:
+            return f"was put into {one_line(put[0].get('into') or 'the project', 80)} (收下了)"
         if notin.project_of(r.rec):
+            if lost := [i for i in later if not isinstance(ledger.look_record(p.runs / i / "run.json", 0)[0], dict)]:
+                return (f"ccx cannot tell whether it was put into the project: it does not find it written down, and the record "
+                        f"of {', '.join(lost[:3])}, which went on in the same copy, cannot be read (看不出收没收下)")
+            if any((recs.get(i) or {}).get(k) for i in (r.id, *later) for k in ("left_out", "dismissed")):
+                return "not put into the project: it was said not to be wanted (`ccx verify RUN --dismiss`) (说过不要了)"
             return ("in a copy of its own, not put into the project by ccx (还在它自己的副本里)" if Path(r.rec["cwd"]).is_dir()
                     else "it worked in a copy that is gone now, and ccx did not put it into the project (副本已经不在了)")
     return None

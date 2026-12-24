@@ -355,7 +355,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     changed (a later commit, the person's own edits elsewhere, other runs' work: `ccx undo` restores everything
     that differs from the run's base). Those go to the terminal, where the dry run lists them first. Checked when
     the button is prepared and again just before it runs."""
-    from .workspace import chain_running, undo
+    from .landed import undo
+    from .workspace import chain_running
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
@@ -382,6 +383,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(f"ccx undo could not read this run's snapshot: {e}") from e
     if dry.get("git_error"):
         raise LookupError(dry["git_error"])
+    if dry.get("in_project"):
+        raise LookupError(f"{dry['in_project']}. `ccx undo {run_id}` in a terminal has it all")
     if dry.get("nothing_to_undo"):
         raise LookupError(dry["nothing_to_undo"])
     if dry.get("also_undone"):                # #890: the page would undo more than the run it shows

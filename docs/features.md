@@ -2407,6 +2407,10 @@ folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone
   room, and over 50 packs become one (not those that `git maintenance` has put into git's own list of packs).
 - At the end of a run ccx also keeps the state the run left for the undo, so that weeks later `ccx undo` still leaves
   alone what *you* changed after the run.
+- `ccx undo` works in the copy the run worked in (`--worktree`). Once the work was put into the project (`ccx q accept`,
+  a merge by hand, or along with a later run of the same copy), it changes nothing and records nothing: the answer says
+  where the work is (`in_project`), and `take_out` has the git commands that take it out again when ccx can tell which merge
+  it was. `--apply` ends with exit code 2 then; so do a grant and `--wrong`, and the page's Undo says the same.
 - `ccx undo` puts back the files git tracks. A file that was there before the run and that git does not track stays as
   the run left it, and the receipt names it with the copy (`tree`) that has its earlier text. To fetch it, save what is
   there now under another name, then run `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <file>` in the project's

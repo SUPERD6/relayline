@@ -1392,6 +1392,9 @@ Windows 机器上查过，Codex 还在 GitHub 的 macOS 机器上查过；没在
 - 一份副本是整个文件夹：git 管的文件按磁盘上的样子存，新文件也存。git 已经有的内容不另占地方；超过 50 个包会合成一个
   （已被 `git maintenance` 编进 git 自己包清单的除外）。
 - 运行结束时，撤回要对照的那份状态也会留下：隔了几周再 `ccx undo`，运行之后*你自己*改的仍然原样不动。
+- `ccx undo` 撤的是运行自己的副本（`--worktree`）。改动已经收进项目以后（`ccx q accept`、手动合并，或随同一副本里后来的运行一起进去），
+  它什么也不动、什么也不记：回答里的 `in_project` 说改动在哪；认得出是哪一次合并时，`take_out` 给出撤掉它的 git 命令。
+  这时 `--apply` 的退出码是 2；带授权的、`--wrong` 也一样，页面上的撤回也这么说。
 - `ccx undo` 放回的是 git 管的文件。开工前就有、git 没管的文件，保持运行改完的样子；回执会点名，并写明哪份副本（`tree`）里有它原来的内容。
   要取回：先把现在的内容另存一份，再在项目最上层文件夹里运行 `git --literal-pathspecs -c core.autocrlf=false restore --source=<tree> -- <文件>`。
   git 会改换行符的项目，原样的内容在副本的第二份里（`events.jsonl` 里的 `exact`），先试那一份。
