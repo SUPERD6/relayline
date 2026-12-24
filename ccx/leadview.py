@@ -31,6 +31,7 @@ ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_
              "files_before_error",       # ... or that could not be told
              "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
+             "copies",                   # something of this run that cannot be undone
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look

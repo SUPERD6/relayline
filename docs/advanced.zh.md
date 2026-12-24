@@ -233,6 +233,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `run.max_usd`（0） | 默认的 `--max-usd`；0 = 不限 | 普通功能 |
 | `run.max_tokens`（0） | 默认的 `--max-tokens`；0 = 不限 | 实验性（只用假 CLI 测过） |
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
+| `snapshots.end`（`false`） | 写入运行结束时的文件也存一份副本（[副本](features.zh.md#写入运行前后的副本)）；开工前那份一直都存 | 实验性（只用假 CLI 测过） |
 | `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |

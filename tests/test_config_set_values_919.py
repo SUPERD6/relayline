@@ -146,6 +146,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "escalate.on_self_checked": choice("escalate.on_self_checked", "review, rung or off", "review", "rung", "off"),
     "defaults.max_parallel": whole("defaults.max_parallel"),
     "git.auto_stage_resolved": on_off("git.auto_stage_resolved"),
+    "snapshots.end": on_off("snapshots.end"),
     "worktree.location": choice("worktree.location", "sibling or inside", "sibling", "inside"),
     "worktree.fetch": on_off("worktree.fetch"),
     "worktree.fetch_timeout": (

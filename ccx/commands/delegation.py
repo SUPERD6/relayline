@@ -194,7 +194,7 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
 
 
 def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
-    from .. import recover
+    from .. import snapshots
     from .records import POLL_SEC, _result
     deadline = time.time() + max(0.0, wait)
     swept = time.time()
@@ -215,7 +215,7 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
             lead_out(res)
             return 0 if exit_ok(rec) else 2
         if time.time() - swept >= 20:            # a run whose ccx process died: interrupted, not running forever
-            recover.sweep(p)
+            snapshots.sweep(p)
             swept = time.time()
         if proc is not None and (early or proc.poll() is not None and not (p.runs / rid / "run.json").exists()):
             tail = ""
@@ -1560,7 +1560,7 @@ def cmd_resume(a) -> int:
 
 def _cmd_resume(a, admission=None) -> int:
     p = paths()
-    from ..recover import sweep
+    from ..snapshots import sweep
     if getattr(a, "wait", None) is not None and not getattr(a, "bg", False):
         raise ValueError("--wait N goes with --bg (a foreground resume already waits until it is done)")
     max_usd(a, load_config(p)), max_tokens(a, load_config(p))        # a bad cap fails before --bg detaches anything

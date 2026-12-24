@@ -263,6 +263,8 @@ SETTINGS = {
     "defaults.max_parallel": (int, "parallel sub-agents in ccx batch"),
     "git.auto_stage_resolved": (_bool, "experimental: host stages resolved conflict paths after write runs; "
                                       "never commit (default false)"),
+    "snapshots.end": (_bool, "true | false: also keep a copy of the files as a write run left them, and which it changed "
+                             "(default false; the copy from before the run, which `ccx undo` goes by, is always kept)"),
     "worktree.location": Setting(str, "sibling | inside: new git worktrees beside the repository (default) or in "
                                       "<repo>/.ccx/worktrees/<run_id> (ignore .ccx/ in .gitignore)",
                                  choices=WORKTREE_LOCATIONS),

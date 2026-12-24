@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report
+from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report, snapshots
 from ..config import daily_cap, load_config, paths
 from ..settings import SETTINGS, set_setting
 from ..agents import leads
@@ -150,7 +150,7 @@ def _wait_any(p, waiters: list, seconds: float) -> tuple[list[tuple[str, dict, s
     swept = 0.0
     while True:
         if time.time() - swept >= 20:                # a run whose ccx process died: interrupted, not running forever
-            recover.sweep(p)
+            snapshots.sweep(p)
             swept = time.time()
         done, running = [], []
         for w in waiters:
@@ -238,7 +238,7 @@ def cmd_show(a) -> int:
         else:
             lead_out(_result(rec, run_id, rid, False))     # one line when nothing needs a look (ccx/leadview.py)
         return 0
-    recover.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
+    snapshots.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
     rec, rid = follow_chain(p, ledger.load_run(p, run_id))
     if a.full:
         _out(leadview.with_headline(rec))
@@ -274,7 +274,7 @@ def cmd_show(a) -> int:
 
 
 def cmd_stats(a) -> int:
-    recover.sweep(paths())              # count runs whose ccx process died, with what they spent
+    snapshots.sweep(paths())              # count runs whose ccx process died, with what they spent
     if a.summary:
         p = paths()
         s = report.stats_summary(p, a.days)

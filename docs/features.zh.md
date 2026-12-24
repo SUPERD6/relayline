@@ -1313,6 +1313,25 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 - 原生 Codex 还会拿到你的 Codex `config.toml`（`CODEX_HOME` 下，没设则 `~/.codex`）里任一 provider 的、或它命令行上的 `env_key` / `env_http_headers` 指到的变量；选用 Amazon Bedrock 时拿到 `AWS_BEARER_TOKEN_BEDROCK`。不读：任务目录的 `.codex/config.toml`、相对路径的 `CODEX_HOME`、profile 文件，以及用 `--ignore-user-config` 启动 Codex 的运行（低推理强度）里的用户配置。解析不了的配置什么都不额外放行，并给一行告警。已知代价：只在单独的 profile 文件（`<名>.config.toml`，用 `--profile` 选）里选了 Bedrock 时，要自己把 `AWS_BEARER_TOKEN_BEDROCK` 写进 `security.env_pass`；回执不会点名它。
 - 没做完的运行（额度、超时这类除外）在回执里点名扣掉的 Gemini 和各 provider 的 key，从不点名 Claude / OpenAI 登录：原生子智能体给出 `security.env_pass` 的完整命令；接第三方模型的运行在那个 provider 的 `env` 表里加 `NAME = "$NAME"`（它会发给该 provider 的服务器；别把你自己的 Anthropic 或 OpenAI 登录写进去）。`ccx config set security.env_scrub false` 对所有运行恢复原来的继承方式（run.json 记 `env_scrub: "off"`）。只用假 CLI 验过。
 
+### 写入运行前后的副本
+
+`ccx undo` 靠的是 ccx 在 git 项目里开工前存的一份副本。以前 git 大约两周后会把它清理掉，旧的运行就撤不回来了（#1872）。
+现在不会：每份副本是项目自己 git 文件夹里的一个小包，旁边放一个 `.keep` 文件，`git gc` 和 `git prune` 都不碰它。没有分支或标签指向它，
+所以 `git log --all`、推送和拉取都看不到。
+
+- 一份副本是整个文件夹：git 管的文件按磁盘上的样子存，新文件也存。git 已经有的内容不另占地方；超过 50 个包会合成一个。
+- `ccx config set snapshots.end true` 以后，运行结束时的样子也存一份。运行文件夹里的 `snapshot-end.json` 会列出改了哪些文件、
+  这期间进来了哪些提交、其中哪些是当场提交的。运行和你共用一个文件夹时，那只是「干活期间改的」，不能证明是谁改的。实验性，默认关。
+- 不存、只在运行记录里点名：像密钥的新文件（`ccx/keyfiles.py`）、超过 20 MB 的、不在这块磁盘上或读不了的、里面套着的另一个仓库，
+  以及 `.gitignore` 里写的。新文件在开工前就点名；这次运行动了其中哪些，回执的 `copies` 会写，这些退不回去。
+- 文件超过 5 万个，或 git 没有的内容超过 2 GB 时，不存整个文件夹，撤回照旧。副本没存成的，回执会写，活照干。
+- **文件里写过什么，副本里就留着什么。** 把项目连 `.git` 文件夹一起打包、同步或复制，旧内容会跟着走，从没提交过的文件也一样；推送不会。
+  写在普通文件里的密钥认不出来，会照样存进副本。
+- ccx 从不删副本，总共超过 500 MB 时提醒你一次。想让 git 清掉：在 `git rev-parse --git-path objects/pack` 说的文件夹里，删掉内容以
+  `ccx-snapshot` 开头的 `pack-*.keep` 文件，剩下的 `git gc` 会慢慢清。别删 `.pack` 文件：你自己提交的内容可能只存在那里面。
+- 做不到的：开工时的那个提交后来被改写、又被 git 清理掉的，撤不回来；子模块里面和 Git LFS 的文件，只留 git 自己记的那些；
+  没用 git 的项目没有副本。
+
 ## 角色表：一次指定，一句话派活
 
 [English](features.md#role-table-assign-once-delegate-in-one-sentence)。默认 `[roles]` 为空，不带 `--role`

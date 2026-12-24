@@ -2245,6 +2245,33 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   your own Anthropic or OpenAI login there). `ccx config set security.env_scrub false` restores the old inheritance
   for every run (run.json then says `env_scrub: "off"`). Checked with fake CLIs only.
 
+### Copies of the files around a write run
+
+`ccx undo` goes by a copy ccx makes before a write run in a git project. Git used to clean those copies up after about
+two weeks, and an old run could then not be undone (#1872). They now stay: each is a small pack in the project's own git
+folder with a `.keep` file beside it, which `git gc` and `git prune` leave alone. No branch or tag points at one, so
+`git log --all`, a push and a fetch do not see them.
+
+- A copy holds the whole folder: what git tracks, as it is on disk, and new files too. Files git has already take no
+  room, and over 50 packs become one.
+- With `ccx config set snapshots.end true` ccx also copies how the run left the folder. `snapshot-end.json` in the run's
+  folder then lists the files that changed, the commits that came in meanwhile and which of them were made there. In a
+  folder the run shares with you, that is what changed *while* it ran, not proof of who did it. Experimental, off.
+- Not copied, only named in the run's record: new files that look like they hold a key (`ccx/keyfiles.py`), files over
+  20 MB, files that are not on this disk or cannot be read, repositories inside this one, and what `.gitignore` names.
+  New ones are named before the run; the receipt says under `copies` which of all these the run changed, for those
+  cannot be put back.
+- A folder with more than 50,000 files, or with over 2 GB that git does not have, is not copied whole; the undo works as
+  before. When no copy could be kept, the receipt says so and the run goes on.
+- **What was in your files stays in the copies.** Zipping, syncing or copying the project with its `.git` folder takes
+  old versions along, also of files you never committed. A push does not. A key written into an ordinary file is not
+  recognised and is copied like any text.
+- ccx never deletes a copy, and tells you once when they pass 500 MB. To let git clean them up, delete the
+  `pack-*.keep` files whose text begins with `ccx-snapshot` in the folder `git rev-parse --git-path objects/pack` names;
+  `git gc` drops the rest in time. Do not delete the `.pack` files: git may keep files of your own commits only there.
+- Limits: a run cannot be undone once the commit it started from was rewritten and cleaned up by git. Inside submodules,
+  and of Git LFS files, only what git itself records is kept. A project that is not in git has no copies.
+
 ## Role table: assign once, delegate in one sentence
 
 [中文](features.zh.md#角色表一次指定一句话派活). Roles are opt-in; the shipped `[roles]` is empty. No role flag

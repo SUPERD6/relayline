@@ -27,7 +27,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, oslock, recover, runners
+from . import ledger, oslock, recover, runners, snapshots
 from .assessment import review_word, task_program
 from .config import Paths
 from .gitpaths import worktree_repo
@@ -625,6 +625,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
                                         "stopped by `ccx stop` (its ccx process was already gone)", "ccx stop")
         except Exception as e:  # noqa: BLE001 — #1132: a record that cannot be closed (Ctrl+C is not caught): answer as
             closed, failed = None, e                         # before, with the old fields, and say so
+        if closed:
+            snapshots.late(p, run_id)
         rec = closed or ledger.load_run(p, run_id)
         why = type(failed).__name__ + ("" if isinstance(failed, OSError) else
                                        "; its run.json may have a field of an unexpected shape")

@@ -31,7 +31,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import metering, plan_check, quota, readwatch, recover, repofiles, snapshots, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -1516,6 +1516,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
+        try:                                        # what git's clean-up must not take away (#1872)
+            snapshots.start(run_dir, cwd, bool(snap))
+        except Exception:  # noqa: BLE001 — never the end of a run
+            pass
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and (not snap or not (cont or req.side_message)):
             try:
@@ -1989,6 +1993,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
+                snapshots.late(p, run_id)
                 board_run(ledger.load_run(p, run_id), "finished")
             except Exception:  # noqa: BLE001 — never hide the original exception
                 pass
@@ -2696,6 +2701,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["commit_state"] = cs
         look_at_repo_settings()              # once more: the check and what it started may have written there
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
+        try:
+            if said := snapshots.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end"))):
+                record["copies"] = said
+        except Exception:  # noqa: BLE001 — never the end of a run
+            pass
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
             record["checked_tree"] = checks.tree if checks.tree and _seen_tree(cwd) == checks.tree else None

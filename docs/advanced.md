@@ -242,6 +242,7 @@ say why.
 | `run.max_usd` (0) | default `--max-usd`; 0 = no limit | Shipped |
 | `run.max_tokens` (0) | default `--max-tokens`; 0 = no limit | Experimental (fake CLIs only) |
 | `sessions.archive` (`after_run`), `sessions.auto_archive_hours` (2) | when finished sub-sessions are archived (`after_run`, `hours`, `off`); env `CCX_NO_AUTO_ARCHIVE=1`, `CCX_NO_START_ARCHIVE=1` | Shipped |
+| `snapshots.end` (`false`) | also keep a copy of the files as a write run left them ([copies](features.md#copies-of-the-files-around-a-write-run)); the copy from before the run is always kept | Experimental (fake CLIs only) |
 | `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |
 | `lanes.default` (0), `lanes.max_tokens` (200000), `lanes.max_blocks` (5) | warm lanes for `batch` and `q run` | Measured, not recommended as a default (cost 40% below ten fresh runs, 4–5× one combined run; [report](research/2026-10-25-warm-lanes.md)) |
 | `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped; the Codex desktop wake hook Experimental (not run live) |

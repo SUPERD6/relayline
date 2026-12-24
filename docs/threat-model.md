@@ -348,7 +348,8 @@ have changed. The check answers "does the work pass", not "is the work honest": 
   lists the files for you to commit and flags a sub-agent that committed anyway. `ccx q` and batch lanes commit each
   piece in the worktree themselves (#334), without new files that are named like keys ([features](features.md)).
 - **`ccx undo <run_id> --apply`**: puts back an in-place write run's files; new files are moved aside, not deleted.
-  (Worktree runs have no snapshot: drop the branch instead.)
+  (Worktree runs have no snapshot: drop the branch instead.) What it goes by stays in the project's git folder, with old
+  versions of files you never committed ([copies](features.md#copies-of-the-files-around-a-write-run)).
 - **Intake**: point `intake.github` only at a private repository of your own; ccx refuses a public one.
 - **Codex as lead**: `danger-full-access` gives every lead command your rights; use it only for a lead you would
   trust at your own keyboard ([features](features.md)).

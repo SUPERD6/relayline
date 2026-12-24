@@ -57,7 +57,7 @@ def cmd_q(a) -> int:
     elif a.q_cmd == "decide":
         _out(decisions.decide(root, a.id, a.answer))
     elif a.q_cmd in ("ls", "tree"):
-        from ..recover import sweep
+        from ..snapshots import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         if a.q_cmd == "tree":
@@ -1452,7 +1452,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     p = paths()
     cfg = load_config(p)
     caller = _caller(a.caller)
-    from ..recover import sweep
+    from ..snapshots import sweep
     sweep(p)                # runs whose ccx was killed (with the whole `q run`): interrupted, their spend in the ledger
     done: list[dict] = []
     batch = getattr(a, "approved_batch", None)

@@ -1199,8 +1199,13 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     if rc != 0:
         return None
-    _, stash = _git(cwd, "stash", "create")          # a commit object of the dirty tree; "" if clean
+    rc, stash = _git(cwd, "stash", "create")         # a commit object of the dirty tree; "" if clean
     born, head = _git(cwd, "rev-parse", "HEAD")
+    if rc != 0 and born == 0:
+        # it refuses in the middle of a merge, say. That is no clean tree: going back to HEAD would drop what is there
+        stash = _dirty_commit(cwd, head)
+        if not stash:
+            return None
     base = stash or head
     if not base:
         return None
@@ -1220,6 +1225,17 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
         if idx := _index_tree(Path(top)):
             snap["start_index"] = idx
     return snap
+
+
+def _dirty_commit(cwd: Path, head: str) -> str | None:
+    """What `git stash create` gives, where it cannot: a commit on `head` of the tracked files as they are on disk. It
+    has no second parent: what the index held is not known (_index_at_start then says so)."""
+    tree = full_tree(cwd, tracked_only=True)
+    if not tree:
+        return None
+    rc, made = _git(cwd, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "-c", "commit.gpgSign=false",
+                    "commit-tree", tree, "-p", head, "-m", "ccx: the tracked files before a run")
+    return made if rc == 0 and made else None
 
 
 _C_ESCAPES = {7: "a", 8: "b", 9: "t", 10: "n", 11: "v", 12: "f", 13: "r", 34: '"', 92: "\\"}
