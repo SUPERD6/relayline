@@ -2,7 +2,7 @@
 name: try-suite
 on:
   push:
-    branches: ["try/go-on-3"]
+    branches: ["try/go-on-queue-2"]
 permissions:
   contents: read
 jobs:
