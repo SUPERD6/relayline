@@ -13,14 +13,15 @@ ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is a
 
 | What stopped it | When it goes on |
 |---|---|
-| A usage limit whose end the tool named, or ccx has on record | two minutes after that; a sleeping computer is woken for it |
+| A usage limit whose end the tool named, or that ccx reads from its quota (the fullest window) | two minutes after that; a sleeping computer is woken for it |
 | A restart, a shutdown or a power cut while it was at work | when you sign in to Windows |
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
 When several vendors had the job and all are out of quota, it goes on when the first of them is back: ccx asks the one that had it
 last, and if that one is still out, the job moves on as usual. After such a wait each vendor may have one more turn; after a restart or a power cut
-those that had theirs do not get another. It stays one job, and what every vendor used counts towards its one cap.
+those that had theirs do not get another. Nobody goes on that is weaker than the model the job began with (or climbed to), however often it waits. It stays one
+job, and what every vendor used counts towards its one cap; without a cap (`--max-usd`, `[run] max_usd`) every wait may cost one more turn of each.
 What you held the run to stays (`--no-subagents`, `--subagents`, `--budget`, `--no-escalate`, `--no-fallback`, `--review`, `--context off`).
 
 **Only while plugged in.** On battery nothing is woken, started or kept awake; ccx looks again every half hour while the

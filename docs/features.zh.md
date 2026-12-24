@@ -1090,6 +1090,7 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
   换几家都还是同一件活、同一个上限（`--max-usd`），换家不重给。第一行写明经过了哪几家、各自为什么停：
   `reassigned claude (out of quota)→codex (out of quota)→antigravity`（收据里的 `went_through`，MCP 派活工具里的 `moved`）。
   都用完时，`quota_no_switch` 写每家怎么停的，以及接过这件活的几家里最早几点重置。没设上限的话，一件活最坏会把你装好的每一家都试一遍。只用假 CLI 试过。
+  打开了 `run.go_on`（出厂关）时，等过一次额度的活会自己接着做，那时每家可以再轮一次（[说明](go-on.zh.md)）；你自己敲 `ccx resume` 也一样。
 - **没登录的那家跳过。** 算它轮过了，照额度用完的办法换下一家，一开始就派给它的也一样。登录只有你能做，所以收据写明是哪家：
   `needs_login`，第一行也写（`codex looks logged out: log in once with ...`），别家把活做完了也照样写。停下的那家还有程序在跑，就先不换；只是日志里出现了 login 之类的字样、说不准的，也不换，`hint` 会写明。
   超时的不换家：它可能还在写文件，活停在它那里并说清楚。

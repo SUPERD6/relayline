@@ -207,11 +207,9 @@ def back_at(rec: dict) -> tuple[float | None, str | None]:
         return None, None
     # when several vendors had the job, the first of them that is back: the last one is asked, has none left, and hands it on
     ats = [x.get("resets_at") for k in ("quota_stop", "quota_no_switch") if isinstance(x := rec.get(k), dict)]
-    at = min((x for x in ats if ledger._is_finite_num(x) and x > 0), default=None)
+    at = min((x for x in ats if ledger._is_finite_num(x) and x > (rec.get("ts") or 0)), default=None)
     if at is None:
         return None, "the tool did not say when its limit is back"
-    if not rec.get("session_id"):
-        return None, "it had no conversation to go on with"
     if at > time.time() + ALARM_DAYS * 86400:
         return None, "its limit is back only in more than a week"
     return at + MARGIN_S, None

@@ -1004,3 +1004,38 @@ def test_rendered_packet_stays_within_its_limit(tmp_path):
 
 def test_an_odd_record_is_not_an_error(tmp_path):
     relaypack.render(relaypack.build(Paths(tmp_path), {"review": 3, "check": "x", "result": [], "attempts": 5}, tmp_path))
+
+
+def test_when_the_quota_is_back_goes_by_the_fullest_window(monkeypatch):
+    """And by those a job that went on by itself had waited for, whether they were asked again or not."""
+    now = time.time()
+    pace = {"codex": {"5h": {"used": 0.97, "resets_at": now + 3600}, "week": {"used": 0.1, "resets_at": now + 6 * 86400}},
+            "claude": {"5h": {"used": 1.0, "resets_at": now + 900}, "week": {"used": 1.02, "resets_at": now + 1800}}}
+    monkeypatch.setattr("ccx.quota.pressure", lambda p: {"pace": pace})
+    assert [takeover_run.resets_at(None, ag, None) for ag in ("codex", "claude", "agy")] == [now + 3600, now + 1800, None]
+    assert takeover_run.resets_at(None, "codex", 5.0) == 5.0
+    rec = {"attempts": [{"agent": "codex", "kind": "quota"}]}
+    assert takeover_run.nobody_left(None, rec, "x")["resets_at"] == now + 3600
+    assert takeover_run.nobody_left(None, {**rec, "waited_for": ["codex", "claude"]}, "x")["resets_at"] == now + 1800
+
+
+def test_what_a_run_takes_along_of_those_before_it():
+    prev = {"attempts": [{"agent": "claude", "model": "opus", "kind": "quota"}, {"agent": "codex", "kind": "quota"}],
+            "waited_for": ["antigravity"], "as_able_as": {"agent": "claude"}}
+    asked = {"requested_agent": "codex", "requested_model": "sol"}
+    for fix_round, why, keys in ((False, None, set()), (False, "quota", {"waited_for", "as_able_as"}), (True, None, {"hands_before"}),
+                                 (False, "restart", {"hands_before", "waited_for", "as_able_as"})):
+        rec = {**asked, **({"went_on": {"why": why}} if why else {})}
+        takeover_run.take_along(rec, prev, fix_round)
+        assert rec.keys() - {"requested_agent", "requested_model", "went_on"} == keys
+        assert rec["requested_agent"] == ("claude" if "hands_before" in keys else "codex")
+        assert rec.get("waited_for") in (None, ["antigravity", "claude", "codex"])
+
+
+def test_how_able_the_next_one_has_to_be():
+    a, b, c = ({"agent": x, "model": "m", "effort": "high"} for x in ("claude", "codex", "antigravity"))
+    rec = {}
+    assert takeover_run.held_to(rec, {**a, "rung": "claude:m:high"}, True)["floor"] == a
+    assert takeover_run.held_to(rec, {**b, "floor": a}, False)["floor"] == a
+    assert takeover_run.held_to({"as_able_as": a}, b, True)["floor"] == a                # it waited, and goes on in b's conversation
+    assert takeover_run.held_to(rec, c, False)["floor"] == c == rec["as_able_as"]        # it had climbed to this one since

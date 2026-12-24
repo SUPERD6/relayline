@@ -1725,16 +1725,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(),
                        "clock": max(CLOCK_BASE_AT_START, clock_base())},
     }
-    if req.review_round and prev:
-        first = (prev.get("attempts") or [{}])[0]
-        record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or requested["agent"]
-        record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
-        if prev.get("quota_fallback"):
-            record["quota_fallback"] = takeover.without_prompt(prev["quota_fallback"])
-        if (prev.get("takeover") or {}).get("to"):
-            record["takeover"] = takeover.without_prompt(prev["takeover"])
-    if prev and (req.review_round or (record.get("went_on") or {}).get("why") == "restart"):   # after a limit: a new turn for each
-        record["hands_before"] = takeover.hands(prev)
+    if prev:
+        takeover.take_along(record, prev, req.review_round)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1873,10 +1865,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         """(who goes on with this job, what security.allowed_models turned down when that is why nobody does, the agents
         with no model fit for it and why). Nobody who had the job gets it again. wide: "crash" = the agents
         defaults.crash_fallback names, "quota" = those and the ones a quota stop may always switch between, "" = only the latter."""
-        fb, unfit, had = None, {}, takeover.tried(record)
+        fb, unfit, had, stopped_one = None, {}, takeover.tried(record), takeover.held_to(record, spec, first=i == 0)
         for exclude in ([had + spared] if spared else []) + [had]:
             unfit = {}
-            fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
+            fb = fb or _fallback_plan(req, p, cfg, stopped_one, exclude=exclude, takeover=wide, why=unfit)
         record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit

@@ -1861,7 +1861,8 @@ other agent with its own reason. The rules:
   one job with one cap (`--max-usd`): a move gives no new one. The first line says who had it and why each stopped:
   `reassigned claude (out of quota)→codex (out of quota)→antigravity` (`went_through` in the receipt, `moved` of the MCP job
   tools). When all are out, `quota_no_switch` gives how each ended and the earliest reset among those that had the job. Without a cap a job may
-  in the worst case be tried by every tool you have set up. Tried with fake CLIs only.
+  in the worst case be tried by every tool you have set up. Tried with fake CLIs only. With `run.go_on` on (off as shipped) a job that waited
+  for a limit to come back goes on by itself, and each vendor may then have one more turn ([go-on](go-on.md)); so may it when you type `ccx resume`.
 - **One that is logged out is passed over.** Its turn is over and the next one is asked, as after a quota stop, the first one of
   the job included. Only you can log in, so the receipt says for whom: `needs_login`, also in the first line (`codex looks logged
   out: log in once with ...`), also when another agent did the job. A program of the one that stopped that still runs keeps the job

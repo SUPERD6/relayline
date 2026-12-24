@@ -283,10 +283,10 @@ class GoesOn(Env):
         self.assertIn("refused", self.rec(rid)["go_on"]["why"])
         self.assertIsNone(self.windows.entry)
 
-    def two_tried(self, codex="quota", *more):
+    def two_tried(self, codex="quota", *more, how=("--tier", "T2")):
         """Claude's limit stopped it, and Codex went on, whose own words name no time."""
         with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota", FAKE_STATUS_CODEX=codex):
-            got = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "write", "--review", "off", *more, "add b.py")[1]
+            got = self.ccx("run", "--from", "user", "--to", "claude", *how, "--mode", "write", "--review", "off", *more, "add b.py")[1]
         self.assertEqual(self.agents(got["run_id"]), ["claude", "codex"])
         return got["run_id"]
 
@@ -310,6 +310,31 @@ class GoesOn(Env):
         self.assertAlmostEqual(new["cap_chain"]["usd"], 0.75)
         self.assertEqual((new["max_usd_cap"], self.waits()), (5, {}))
 
+    def test_it_goes_back_to_the_model_it_began_with_however_often_it_waits(self):
+        """And not to a stronger one than the last one's each time, or to none when no model of the first is as strong."""
+        for how in (("--model", "sonnet", "--effort", "high"), ("--model", "opus", "--effort", "max"), ("--tier", "T3")):
+            with self.subTest(how):
+                rid = self.two_tried(how=how)
+                began, other = (a["rung"] for a in self.rec(rid)["attempts"])
+                for last in ("quota", "done"):
+                    for f in self.p.state.glob("quota*"):
+                        f.unlink()
+                    with mock.patch.dict(os.environ, FAKE_STATUS_CODEX="quota"):
+                        self.rings(last)
+                    new = self.last()
+                    # the second time it is Claude's conversation that goes on
+                    self.assertEqual([a["rung"] for a in new["attempts"]], [other, began] if new["went_on"]["n"] == 1 else [began])
+                self.assertTrue(new["ok"])
+
+    def test_one_refused_before_it_had_a_conversation_does_not_end_the_job(self):
+        with mock.patch.dict(os.environ, FAKE_NO_THREAD="1"):
+            rid = self.two_tried()
+        self.assertIsNone(self.rec(rid).get("session_id"))
+        for f in self.p.state.glob("quota*"):
+            f.unlink()
+        self.rings()
+        self.assertEqual((self.last()["resumed_from"], self.last()["ok"]), (rid, True))
+
     def test_a_job_whose_cap_two_vendors_used_up_is_not_started_again(self):
         rid = self.two_tried("quota", "--max-usd", "0.7")
         rec = self.rec(rid)
@@ -331,6 +356,7 @@ class GoesOn(Env):
         new = self.last()
         self.assertEqual((new["went_on"]["why"], self.agents(new["run_id"]), new["kind"]), ("restart", ["codex"], "quota"))
         self.assertIn("claude: out of quota", new["quota_no_switch"]["why"])
+        self.assertEqual((new["requested_agent"], new["quota_fallback"]["to"]), ("claude", "codex"), "told as one job")
 
     def test_a_project_that_asks_each_time_is_asked(self):
         rid, _ = self.stopped()
@@ -887,6 +913,16 @@ def test_when_the_computer_went_down(tmp_path, beat, closed, up, down, cut):
     with mock.patch.multiple(standby, clock_base=lambda: now - up * 60, _last_shutdown=lambda: now - down * 60):
         got = standby.cut_at(tmp_path)
     assert got == (None if cut is None else now - cut * 60)
+
+
+def test_the_first_limit_that_is_back_counts():
+    now = time.time()
+    rec = {"kind": "quota", "ts": now - 60, "quota_stop": {"resets_at": now + 5 * HOUR}, "quota_no_switch": {"resets_at": now + HOUR}}
+    assert standby.back_at(rec)[0] == now + HOUR + standby.MARGIN_S
+    assert standby.back_at({**rec, "quota_no_switch": {"resets_at": now + 9 * HOUR}})[0] == now + 5 * HOUR + standby.MARGIN_S
+    rec["quota_stop"]["resets_at"] = now - HOUR                     # over before it began: no time at all
+    assert standby.back_at(rec)[0] == now + HOUR + standby.MARGIN_S
+    assert standby.back_at({**rec, "quota_no_switch": {}})[0] is None
 
 
 def test_a_folder_without_git_is_looked_through(tmp_path):
