@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -199,13 +200,18 @@ def _moved_words(says: dict, ok) -> tuple[str, str]:
                "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
 
 
-def _left(root: Path) -> float | None:
-    """What the queue may still spend; None: it has no limit, or cannot be read."""
+def _money(root: Path) -> tuple[float, float] | None:
+    """(what the queue may spend, what it has spent); None: that cannot be read."""
     try:
         q = wq.load(root)
-    except (OSError, ValueError):
+        return math.inf if q["budget_usd"] is None else float(q["budget_usd"]), wq.spent(q)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
-    return None if q["budget_usd"] is None else q["budget_usd"] - wq.spent(q)
+
+
+def _more(was, now) -> bool:
+    """Of two answers of `_money`: can more be spent than before? One that cannot be read counts as yes, each part by itself."""
+    return was is None or now is None or now[0] > was[0] or was[0] < math.inf and now[1] < was[1]
 
 
 def _confirm(a, root: Path) -> int:
@@ -217,12 +223,13 @@ def _confirm(a, root: Path) -> int:
         raise ValueError(f"only the person or the lead can confirm this, not a job of ccx: {why}")
     if a.all and a.ids:
         raise ValueError("name the pieces or give --all, not both")
-    left = _left(root)
+    was = _money(root)
     out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
     if "to_confirm" not in out:
-        rows, now = out.get("confirmed") or out.get("set_aside"), _left(root)
-        if left is not None and (now is None or now > left) or rows[0]["what"] == "moved":
-            onlyperson.did(" ".join(["ccx q confirm", *[r["id"] for r in rows][:8], "--ok", str(int(a.ok))]))
+        rows = out.get("confirmed") or out.get("set_aside")
+        if rows[0]["what"] == "moved" or _more(was, _money(root)):
+            ids = sorted((r["id"] for r in rows), key=lambda i: i != "budget")
+            onlyperson.did(" ".join(["ccx q confirm", *ids[:8], *["…"][:len(ids) > 8], "--ok", str(int(a.ok))]))
         waitcount.outdated(paths())
         _out({**out, **wq.settle(root)} if a.ok else out)
         return 0

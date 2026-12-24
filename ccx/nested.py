@@ -293,7 +293,7 @@ def inside_job(p, *, lasting: bool = False, sure: bool = False) -> str | None:
                     unclear = rec.get("run_id")
             continue
         if _elsewhere(mine, rec.get("pid_start")):         # before the host name: a container has one of its own
-            far = far or rec.get("run_id")                 # a later record may say for certain
+            far = far or str(rec.get("run_id"))                 # a later record may say for certain
             continue
         if rec.get("host") not in (None, here):
             continue

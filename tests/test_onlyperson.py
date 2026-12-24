@@ -338,8 +338,53 @@ def test_what_is_taken_over_is_told_when_more_can_be_spent(repo, monkeypatch, ca
     assert take("budget", ev="meta", budget_usd=9.8) == []                    # less than before
     assert take(cost_usd=0.1) == ["ccx q confirm q1 --ok 1"]                  # the same limit, and 9.4 of it free again
     assert take(" budget", ev="meta", budget_usd=50)[1:] == ["ccx q confirm budget --ok 1"]
+    with f.open("a", encoding="utf-8", newline="") as out:                     # more to spend, and as much spent
+        out.write('{"ev": "meta", "budget_usd": 1000, "ts": 1}\n')
+    assert take("--all", cost_usd=990)[2:] == ["ccx q confirm budget q1 --ok 1"]
+    with f.open("a", encoding="utf-8", newline="") as out:
+        out.write("".join(json.dumps({"ev": "add", "id": f"q{i}", "title": "t", "brief": "b", "depth": 0, "deps": [], "ts": 1})
+                          + "\n" for i in range(3, 13)))
+    assert take("--all", ev="meta", budget_usd=2000)[3:] == [
+        "ccx q confirm budget q3 q4 q5 q6 q7 q8 q9 … --ok 1"]
     f.unlink()
-    assert take("deleted")[2:] == ["ccx q confirm deleted --ok 1"] and queue.load(repo)["budget_usd"] is None
+    assert take("deleted")[4:] == ["ccx q confirm deleted --ok 1"] and queue.load(repo)["budget_usd"] is None
+
+
+def test_a_queue_that_cannot_be_read_can_be_begun_anew_and_that_is_told(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    (repo / ".ccx" / "queue" / "queue.jsonl").unlink()
+    real, bad = queue.load, [KeyError("ts"), TypeError("str - float"), ValueError("no object")]
+
+    def load(root, *a, **k):
+        if bad:
+            raise bad[-1]
+        return real(root, *a, **k)
+    monkeypatch.setattr(queue, "load", load)
+    while bad:
+        out = json.loads(ask(capsys, "q", "confirm", "deleted")[1])
+        bad.pop()
+    assert onlyperson.to_tell(paths()) == []
+    bad.append(KeyError("ts"))
+    monkeypatch.setattr(queue, "settle", lambda root: {})
+    assert ask(capsys, *out["next"].split()[1:])[0] == 0
+    assert [x["line"] for x in onlyperson.to_tell(paths())] == ["ccx q confirm deleted --ok 1"]
+
+
+def test_whose_queue_a_moved_folder_has_is_told(repo, monkeypatch, capsys):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    queue.add(repo, "one", "one")
+    queue.set_budget(repo, 10.0)
+    away = repo.parent / "away"
+    monkeypatch.chdir(repo.parent)
+    repo.rename(away)
+    f = away / ".ccx" / "queue" / "queue.jsonl"
+    f.write_bytes(b"".join(f.read_bytes().splitlines(True)[:1]))               # a line of it is missing: ccx asks
+    monkeypatch.chdir(away)
+    out = json.loads(ask(capsys, "q", "confirm", "--ok", "0")[1])
+    assert out["to_confirm"][0]["what"] == "moved" and ask(capsys, *out["next"].split()[1:])[0] == 0
+    assert [x["line"] for x in onlyperson.to_tell(paths())] == ["ccx q confirm moved --ok 0"]
 
 
 def test_what_waits_in_the_queue_and_a_request_are_two(repo, inside, monkeypatch, capsys):
