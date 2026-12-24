@@ -128,7 +128,7 @@ def passing_copy(pkg: Path | None = None) -> str | None:
     parts = [x.lower() for x in pkg.parts]
     if _in_plugin_cache(pkg):
         return "this ccx is the copy inside a plugin, which the next plugin update replaces"
-    if any(x.startswith("archive-v") for x in parts) and "uv" in parts or "pipx" in parts and "venvs" not in parts:
+    if any(re.fullmatch(r"archive-v\d+", x) for x in parts) or "pipx" in parts and "venvs" not in parts:
         return "this ccx runs from a temporary copy (uvx or `pipx run`), which is deleted later"
     return None
 

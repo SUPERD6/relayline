@@ -22,7 +22,8 @@ python --version
 You should see 3.11 or higher. If `python` is not found, try `python3 --version`.
 If it is older or missing: install a newer one from [python.org](https://www.python.org/downloads/) or with your system's package manager.
 
-**1. Install the program.**
+**1. Install the program.** Is it already here under its old name, `relayline` (`ccx --version` prints a number)? Then do
+[Installed it as relayline?](#from-relayline) instead of this step, and go on with step 2: installed next to it, the old one would go on running.
 
 ```bash
 pipx install relayo
@@ -245,6 +246,7 @@ installed instead of following the default branch ([#686](https://github.com/SUP
 tag of the version you want. Drop it to follow the default branch (unreleased commits included).
 `ccx setup --advanced` fills in the tag of the installed ccx by itself.
 
+<a id="from-relayline"></a>
 **Installed it as relayline?** The project was called `relayline` before the rename
 ([#1384](https://github.com/SUPERD6/relayo/issues/1384)). The `ccx` command, your hub, your settings and every record
 stay as they are, and nothing has to be done at once. `ccx doctor` names what you have and prints the commands below. When
@@ -264,7 +266,8 @@ hooks next to the plugin's.
   `python -m pip install relayo`.
 - **ccx from a clone** goes on working after `git pull`, whatever name it was installed under; leave the clone's folder where
   it is, the hooks and skill links point into it. To have pipx show the new name, in this order:
-  `pipx uninstall relayline`, the install script again, `ccx sync --apply`, then trust the hook again in Codex.
+  `pipx uninstall relayline`, the install script again, `ccx sync --apply`, then trust the hook again in Codex, and run
+  `ccx mcp add --apply` again in the projects you connected.
 - **The plugin in Claude Code** goes on working. Not pinned to a tag, it also goes on updating (the marketplace keeps an
   entry under the old name) and its skills are then called `relayo:...`; pinned, it stays on its tag. To move it:
   `claude plugin marketplace remove relayline` (this uninstalls the plugin and deletes its saved options and data), then
@@ -274,7 +277,7 @@ hooks next to the plugin's.
   commands above.
 
 What was run: Claude Code 2.1.358 and codex-cli 0.180.0, not logged in, Linux, isolated home, a local git repository in
-GitHub's place, pip 26.3, pipx 1.22.0, 2026-12-24. Not run: Windows, macOS, a logged-in session.
+GitHub's place, pip 26.3, pipx 1.22.0, uv 0.11.32, 2026-12-24. Not run: Windows, macOS, a logged-in session.
 
 The records below are from before the rename, so their commands say `relayline`.
 

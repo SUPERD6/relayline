@@ -50,7 +50,7 @@ Watch it without an account, with pretend AIs: first the story above, then the p
 uvx --from relayo ccx demo
 ```
 
-Install it (Python 3.11+, git, and Claude Code or Codex logged in):
+Install it (Python 3.11+, git, and Claude Code or Codex logged in; if you have it as `relayline`, [move it](https://github.com/SUPERD6/relayo/blob/main/docs/install.md#from-relayline) instead):
 
 ```bash
 pipx install relayo      # no pipx: python -m pip install relayo (details under "Quick start")

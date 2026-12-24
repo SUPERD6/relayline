@@ -20,7 +20,8 @@ python --version
 应该看到 3.11 或更高。提示找不到 `python`，试 `python3 --version`。
 版本太旧或没有装：从 [python.org](https://www.python.org/downloads/) 或系统的软件包管理器装一个新的。
 
-**1. 装程序。**
+**1. 装程序。** 电脑上已经有用旧名字 `relayline` 装的（`ccx --version` 能显示版本号）？那就不做这一步，改做
+[以前装的是 relayline？](#from-relayline)，再从第 2 步接着做。直接再装一份，跑的还会是旧的那份。
 
 ```bash
 pipx install relayo
@@ -221,6 +222,7 @@ codex plugin add relayo@relayo
 （[#686](https://github.com/SUPERD6/relayo/issues/686)）；换成你要的版本的 tag。去掉它就跟默认分支（包括未发布的提交）。
 `ccx setup --advanced` 会自动填上已安装 ccx 的 tag。
 
+<a id="from-relayline"></a>
 **以前装的是 relayline？** 项目改名前叫 `relayline`（[#1384](https://github.com/SUPERD6/relayo/issues/1384)）。`ccx`
 命令、你的 hub、设置和所有记录都不变，也不用马上处理。`ccx doctor` 会认出你装的是哪种，并列出下面的命令。
 要换的时候先换 ccx 本体，再换插件：0.8.2 及更早的 ccx 不认得新名字的插件，会在插件自带的 hook 之外再加一份自己的。
@@ -236,7 +238,7 @@ codex plugin add relayo@relayo
   `python -m pip install relayo`。
 - **从克隆装的 ccx**，`git pull` 以后照常能用，当时用哪个名字装的都行；克隆的文件夹别挪，hook 和技能链接指向它。想让
   pipx 里也显示新名字，按这个先后：`pipx uninstall relayline`、再跑一次安装脚本、`ccx sync --apply`，
-  再到 Codex 里重新信任一次 hook。
+  再到 Codex 里重新信任一次 hook；接过 MCP 的项目里再跑一次 `ccx mcp add --apply`。
 - **Claude Code 里的插件** 照常能用。没固定 tag 的还能照常更新（插件市场里留着旧名字那一条），更新后技能名变成
   `relayo:...`；固定了 tag 的停在那个 tag。要换过来：`claude plugin marketplace remove relayline`（会卸掉插件，并删掉它存的
   选项和数据），再跑上面的安装命令。
@@ -244,7 +246,7 @@ codex plugin add relayo@relayo
   `codex plugin remove relayline@relayline`、`codex plugin marketplace remove relayline`，再跑上面两条。
 
 真跑过的：Claude Code 2.1.358、codex-cli 0.180.0，没登录，Linux，隔离家目录，用本地 git 仓库代替 GitHub，
-pip 26.3，pipx 1.22.0，2026-12-24。没跑过：Windows、macOS、登录后的会话。
+pip 26.3，pipx 1.22.0，uv 0.11.32，2026-12-24。没跑过：Windows、macOS、登录后的会话。
 
 下面是改名前的实测记录，所以命令里写的是 `relayline`。
 

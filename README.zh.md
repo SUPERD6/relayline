@@ -47,7 +47,7 @@ Claude Code 和 Codex 之间，目前只用假的 AI 试过，还没在真的额
 uvx --from relayo ccx demo
 ```
 
-安装（要有 Python 3.11 以上、git，和登录好的 Claude Code 或 Codex）：
+安装（要有 Python 3.11 以上、git，和登录好的 Claude Code 或 Codex；以前装的是 `relayline`，就[改成新名字](docs/install.zh.md#from-relayline)，别再装一份）：
 
 ```bash
 pipx install relayo      # 没有 pipx：python -m pip install relayo（详见下面「快速开始」）

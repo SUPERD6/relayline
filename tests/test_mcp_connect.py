@@ -217,6 +217,7 @@ def test_not_from_inside_a_job_nor_from_a_copy_that_goes_away(home, monkeypatch)
     monkeypatch.setenv("CCX_DEPTH", "1")
     assert "doing a job" in home.ccx("mcp", "add", "--jobs", "write", "--apply", code=1) and not home.calls()
     for path in ("/h/.cache/uv/archive-v0/x/lib/python3.13/site-packages/ccx", "/h/.cache/pipx/ab12/lib/site-packages/ccx",
+                 "/tmp/mycache/archive-v0/x/lib/python3.13/site-packages/ccx",          # UV_CACHE_DIR
                  "/h/.claude/plugins/cache/relayline/relayline/0.8.2/ccx"):
         assert mc.passing_copy(Path(path)), path
     for path in ("/h/.local/share/uv/tools/relayline/lib/python3.13/site-packages/ccx",
