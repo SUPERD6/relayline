@@ -94,10 +94,14 @@ def test_default_help_is_the_persons_commands_and_all_lists_the_rest(capsys):
 def test_first_screen_is_the_core_commands_and_ask_now_sit_under_advanced():
     every = NL + _section(cli.build_parser().format_help(), "Everyday")
     listed = [x.split()[0] for x in every.split(NL) if x.startswith("  ") and not x.startswith("   ")]
-    assert listed == ["setup", "doctor", "run", "resume", "stop", "undo", "verify", "show", "ui", "mem", "handoff",
-                      "demo"]
-    adv = NL + _section(cli.build_parser(full=True).format_help(), "Advanced")
+    # agreed on 2026-12-24: eight at most; swap one or drop one, never add a ninth
+    assert listed == ["setup", "doctor", "run", "show", "resume", "stop", "undo", "ui"]
+    full = cli.build_parser(full=True).format_help()
+    adv = NL + _section(full, "Advanced")
     assert NL + "  ask " in adv and NL + "  now " in adv
+    for n, group in (("verify", "Accounting and reports"), ("mem", "Memory and context"),
+                     ("handoff", "Memory and context"), ("demo", "Advanced")):     # moved off it, still listed
+        assert NL + "  " + n + " " in NL + _section(full, group), n
 
 
 @pytest.mark.parametrize("argv, instead", [

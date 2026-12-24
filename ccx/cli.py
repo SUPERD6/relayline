@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import shutil
 import sys
@@ -14,19 +15,20 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
                "context; ccx picks which agent takes each piece and checks what comes back.")
 
-# `ccx -h` lists the everyday commands; `ccx -h --all` (or `ccx advanced`) lists every group. Every command stays
-# callable under its old name either way. Groups in NAMES_ONLY list names only; Developer (measuring ccx itself)
-# comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo` before it lands) is skipped.
+# `ccx -h` lists the everyday commands, at most eight (tests/test_cli_help.py); `ccx -h --all` (or `ccx advanced`)
+# lists every group. Every command stays callable under its old name either way. Groups in NAMES_ONLY list names only;
+# Developer (measuring ccx itself) comes last and also runs as `ccx dev <name>`. A name not registered (e.g. `demo`
+# before it lands) is skipped.
 # "Between agents" are the commands open sessions call to talk to each other (the person reads and answers the
 # board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (
-    ("Everyday", ("setup", "doctor", "run", "resume", "stop", "undo", "verify", "show", "ui", "mem", "handoff",
-                  "demo")),
-    ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
-    ("Accounting and reports", ("stats", "report", "quota", "lead")),
+    ("Everyday", ("setup", "doctor", "run", "show", "resume", "stop", "undo", "ui")),
+    ("Memory and context", ("mem", "handoff", "ctx", "project", "fresh", "inbox", "skills")),
+    ("Accounting and reports", ("verify", "stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "walk")),
+                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held", "walk", "demo",
+                  "owed")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),
@@ -227,6 +229,24 @@ def _say_left_outside(a) -> None:
         pass
 
 
+def _with_late_reviews(a, run) -> int:
+    """`run` the command `a`. A review ccx still owes is looked at in the background, before it (it may run for hours: `ccx
+    ui`) and after it (it may have left one). Nothing owed: one look into a folder."""
+    from .config import paths
+    from .owed import ids
+
+    def look() -> None:
+        with contextlib.suppress(OSError, ValueError):       # settings nobody can read: `ccx init --force` repairs them
+            if a.cmd != "owed" and ids(p := paths()):
+                from .latereview import kick
+                kick(p)
+    look()
+    try:
+        return run()
+    finally:
+        look()
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -248,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
         _say_left_outside(a)
-        return onlyperson.through(a, argv, a.fn)
+        return _with_late_reviews(a, lambda: onlyperson.through(a, argv, a.fn))
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out
         out = {"ok": False, "error": str(e)}
