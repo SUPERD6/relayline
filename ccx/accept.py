@@ -183,7 +183,7 @@ def off_branch(p, it: dict, why: str | None) -> str:
     branch = noted if noted.startswith("ccx/") else f"ccx/{run}"
     back = (f"switch it back (`git -C \"{it['worktree']}\" switch {branch}`) and accept again, or "
             if branch in ours and autonomy.plain_name(branch) else "")
-    return f"{why}: {back}merge it by hand and `ccx q done {it['id']} --ok 1`"
+    return f"{why}: {back}merge it by hand and `ccx q done {it['id']} --ok 1`; look first that its commits add no file with keys"
 
 
 def _meet(root: Path, a: str, b: str) -> set[str] | None:
@@ -322,10 +322,13 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
         return (f"{autonomy._by_hand(root, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)}. After that, "
                 f"`ccx q done {it['id']} --ok 1`")
 
+    keys = autonomy.key_commits(root, tip, own, autonomy.run_branch(p, rec, wt, run)[0] or own, wt)
     other = _piece_before(p, root, chain, tip, landing=bool(sha))
     if other:
         return (f"its branch also has the work of run {other}, an earlier piece in the same worktree that is not "
-                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}")
+                f"accepted (同一个 worktree 里的前一块还没验收): settle that one first, or merge by hand. {by_hand()}" + (f". Also, {keys[0]}" if keys else ""))
+    if keys:
+        return f"{'. '.join(keys)}. After that, `ccx q done {it['id']} --ok 1`"
     meet = _meet(root, tip, own)
     if meet == set() or (start and meet and meet == _meet(root, tip, start)):
         return None                             # nothing in common: `git merge` refuses that by itself
