@@ -303,7 +303,7 @@ class TestCheckGap(unittest.TestCase):
         self.assertEqual(review.code_context(None, diff, 10_000, ""), "")
         b = review.brief("r1", "task", "did it", diff, 12_000, {"cmd": "python -m pytest -q", "passed": True}, cwd=d)
         self.assertIn("### inv/store.py:5-8 (remove)", b)
-        self.assertLess(b.index("<<<ccx-ref "), b.index("## Code around the change"), b)
+        self.assertLess(b.index("<<<ccx-ref ", b.index("## The change")), b.index("## Code around the change"), b)
         self.assertLess(b.index("## Code around the change"), b.index("## Checks"))
         self.assertNotIn("Code around the change", review.brief("r1", "task", "did it", diff, 12_000))
         self.assertNotIn("Code around the change", review.brief("r1", "task", "did it", diff, len(diff) + 50,
