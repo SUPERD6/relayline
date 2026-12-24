@@ -481,7 +481,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                  if record.get("repo_settings_not_compared") else None):
         if said:
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
-    if isinstance(record.get("copies"), dict):
+    if record.get("copies"):
         out["copies"] = record["copies"]       # what `ccx undo` cannot put back, or not for long (ccx/snapshots.py)
     if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
         out["for_the_person"] = words          # to pass on as it is

@@ -976,8 +976,8 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                 record["diffstat"] = ds
                 _write_record(run_dir, record)
             mark_run_end(run_dir, Path(record["cwd"]))       # the tree a resume goes on from
-            if said := snapshots.finish(p, run_dir, Path(record["cwd"]), False, beat.copied):
-                record["copies"] = said
+            record["copies"] = snapshots.finish(p, run_dir, Path(record["cwd"]), False, beat.copied)
+            _write_record(run_dir, record)
     except Exception:  # noqa: BLE001 — git may fail on it too; the receipt matters more
         pass
     try:
@@ -2843,8 +2843,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["commit_state"] = cs
         look_at_repo_settings()              # once more: the check and what it started may have written there
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
-        if said := snapshots.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied):
-            record["copies"] = said
+        record["copies"] = snapshots.finish(p, run_dir, cwd, bool((cfg.get("snapshots") or {}).get("end")), beat.copied)
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
             record["checked_tree"] = checks.tree if checks.tree and _seen_tree(cwd) == checks.tree else None

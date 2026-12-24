@@ -62,7 +62,8 @@ class Run:
         self.dir.mkdir(parents=True)
         self.after = after and after.id
         snap = ws.chain_snapshot(p, {"run_id": self.id, "resumed_from": after.id}, repo, after.id) if after else ws.undo_snapshot(repo)
-        (self.dir / "run.json").write_text(json.dumps({"run_id": self.id, "resumed_from": self.after}), encoding="utf-8")
+        (self.dir / "run.json").write_text(json.dumps({"run_id": self.id, "resumed_from": self.after, "mode": "write"}),
+                                           encoding="utf-8")
         if snap:
             ws.keep_snapshot(self.dir, snap)
         self.first = sn.start(self.dir, repo, bool(snap))
@@ -543,6 +544,45 @@ def test_each_run_of_a_chain_speaks_for_itself(p, repo):
     assert git(repo, "show", f"{three.first['tree']}:one.txt") == "second"
 
 
+def test_after_a_run_that_was_cut_off_nothing_is_blamed_on_the_next_one(p, repo):
+    for name in ("one.txt", "gone.txt"):
+        put(repo, name, "first\n")
+    put(repo, ".env", FAKE)
+    zero = Run(p, repo)
+    put(repo, ".env", "changed\n")
+    zeroth = zero.end()
+    cut = Run(p, repo, after=zero)
+    put(repo, "one.txt", "second\n"), (repo / "gone.txt").unlink()
+    last = Run(p, repo, after=cut)
+    assert json.loads((last.dir / "undo.json").read_text(encoding="utf-8"))["chain_from"] == zero.id
+    said = last.end()
+    assert list(said) == ["earlier_runs"] and list(said["earlier_runs"]) == [zero.id, cut.id]
+    assert said["earlier_runs"][zero.id] == zeroth
+    assert cut.first["tree"] in said["earlier_runs"][cut.id]["not_checked"]
+    assert not (last.dir / sn.INDEX).exists()
+
+
+def test_what_was_said_is_kept_when_the_chain_is_broken(p, repo):
+    put(repo, ".env", FAKE)
+    one = Run(p, repo)
+    put(repo, ".env", "changed\n")
+    said = one.end()
+    put(repo, "a.py", "the person, between the two\n")
+    two = Run(p, repo, after=one)
+    assert "chain_from" not in json.loads((two.dir / "undo.json").read_text(encoding="utf-8"))
+    assert two.end() == {"earlier_runs": {one.id: said}}
+
+
+def test_a_file_put_back_by_the_fix_is_no_loss(p, repo):
+    put(repo, "gone.txt", "first\n")
+    one = Run(p, repo)
+    (repo / "gone.txt").unlink()
+    one.end()
+    two = Run(p, repo, after=one)
+    put(repo, "gone.txt", "first\n")
+    assert list(two.end()) == ["earlier_runs"]
+
+
 def test_the_last_of_very_many_is_checked_too(p, repo, monkeypatch):
     monkeypatch.setattr(sn, "BIG_BYTES", 10)
     for i in range(events.LIST_MAX + 5):
@@ -550,7 +590,8 @@ def test_the_last_of_very_many_is_checked_too(p, repo, monkeypatch):
     run = Run(p, repo)
     put(repo, f"data/{events.LIST_MAX + 4:04}.bin", "the sub-agent was here\n")
     assert f"{events.LIST_MAX + 4:04}.bin" in run.end()["cannot_undo"]
-    assert ": 5 more" in sn.finish(p, run.dir, repo, False)["not_checked"]     # by the record alone: it has room for 200
+    said = sn.finish(p, run.dir, repo, False)             # by the record alone: it has room for 200
+    assert ": 5 more" in said["not_checked"] and "list of the copied files is gone" in said["copies_unknown"]
 
 
 def test_no_undo_is_not_called_one_when_the_folder_was_not_copied_either(p, repo):
