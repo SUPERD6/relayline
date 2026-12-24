@@ -78,6 +78,7 @@ tools = [
     "cliparts",
     "credential_guard",
     "deny_marks",
+    "netlook",
     "ghpriv",
     "gitconfig",
     "handoff_files",

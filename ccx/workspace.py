@@ -875,6 +875,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     "Install Git Bash or rewrite --check for cmd.exe")
     stdout, stderr = "", ""
     stopped = None
+    slept = 0
     tree_job = None                 # the check's record only (never the tail): why the Windows Job Object (#911) or
                                     # the Linux /proc look (#959) could not be used; on Linux also what is still
                                     # running after a timeout or stop
@@ -888,7 +889,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=check_env,
                           **({} if stop_file is None else {"stop_file": stop_file}))
             stdout, stderr = r.stdout, r.stderr
-            tree_job = getattr(r, "tree_job", None)
+            tree_job, slept = getattr(r, "tree_job", None), getattr(r, "slept_s", 0)
             code = r.returncode
             if no_cwd_exe and not bash and code != 0:
                 hint = _cwd_exe_hint(ran, cwd, check_env, "[check] no_cwd_exe is on" if not planted.skip else
@@ -901,7 +902,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
             tail = (stdout + stderr)[-tail_chars:]
     except subprocess.TimeoutExpired as e:
-        tree_job = getattr(e, "tree_job", None)
+        tree_job, slept = getattr(e, "tree_job", None), getattr(e, "slept_s", 0)
         stdout = e.stdout or b""
         stderr = e.stderr or b""
         stdout = stdout.decode("utf-8", errors="replace") if isinstance(stdout, bytes) else stdout
@@ -910,7 +911,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         tail += _left_hint(e)
     except _Stopped as e:
         stopped = e
-        tree_job = getattr(e, "tree_job", None)
+        tree_job, slept = getattr(e, "tree_job", None), getattr(e, "slept_s", 0)
         stdout, stderr, code = e.stdout or "", e.stderr or "", -1
         after = f"after {time.perf_counter() - t0:.0f}s" if e.started else "before the check started"
         tail = f"stopped by `ccx stop` {after}: no verdict"
@@ -924,8 +925,11 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         broken = missing_bash + f" ({str(e).replace(';', '.')})"
         code, tail = -1, broken[-tail_chars:]
         stderr = broken
+    took = time.perf_counter() - t0
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
-           "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
+           "seconds": round(took - slept if took > slept else took, 1), "tail": tail}      # Windows' clock counts sleep
+    if slept:
+        out["slept"] = slept
     if gitconfig.settle(git_config, cwd, None, out, by="a check command") and watch_git and not stopped:
         out.update(passed=False, tail=(tail + "\n" + gitconfig.said_held(out["git_held"])).strip())
     if tree_job:

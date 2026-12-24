@@ -73,3 +73,26 @@ test suite — also prints no event until it ends, so the threshold must exceed 
 
 Evidence: **engineering check** only, using fake CLIs with a three-second threshold; no real-agent run, no measured
 rate of false stops. Do not turn it on by default before such a measurement.
+
+## The computer sleeps, has no network, or has almost no disk left (experimental)
+
+**Sleep.** The time limit of a sub-agent and of a check, and stall detection, count only while the computer is awake: a
+night with the lid closed neither uses them up nor makes a run look stalled. How long it slept is in the attempt's (or the
+check's) record as `slept`, in seconds, and not in its `seconds`. ccx knows a sleep by its own look at the clock coming
+more than 30 seconds late, so a computer that stood still that long for another reason counts the same way.
+
+**No network.** When an attempt lost its connection, ccx opens a connection to each AI tool's service, directly and through
+the proxy that is set, sends nothing and closes it (7 seconds at most). If none can be reached, the run stops with kind
+`env`: no other tool or tier is tried, because it would fail the same way, and nothing is learned about the model. The files
+stay as they are; `ccx resume <run_id> --env-fixed` goes on once the network is back. If only one service is down, all is as
+before. Codex does not give up by itself without a network: it waits, goes on when the network is back, and otherwise ends
+at the time limit; the receipt then says `offline`. With a SOCKS proxy ccx cannot look and never says "no network".
+Off: `ccx config set run.offline_stop false`.
+
+**Disk.** No run starts while less than `run.min_free_mb` (100) MB is free on the disk of ccx's folder, the project or the
+temp folder. The refusal says how much more is needed; nothing was sent or spent. 0 = do not look. 100 is an estimate,
+not measured.
+
+Evidence: **engineering check**. Sleep: a clock made to jump by 8 hours, no computer was really put to sleep. No network:
+Claude Code 2.1.358 (ends after about 3 minutes) and Codex 0.164.0 and 0.180.0 (keep waiting) were run without a network and
+without a login on Linux; what ccx does then was checked with fake CLIs. Antigravity's words for it are Unknown.

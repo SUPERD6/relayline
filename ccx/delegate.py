@@ -26,13 +26,14 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import metering, netlook, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -42,7 +43,7 @@ from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
-from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
+from .envfail import OFFLINE, disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
 from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, no_shell, read_guard_state,
@@ -918,6 +919,19 @@ def _disk_stop(oc: Outcome, record: dict, why: str) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": why})
 
 
+def _offline_stop(oc: Outcome, record: dict, cfg: dict, *said: str) -> bool:
+    """The attempt lost its connection and no tool's service can be reached: another agent or rung would fail the same way.
+    One stopped by a limit keeps its kind."""
+    if (oc.ok or oc.kind not in ("error", "timeout") or not (cfg.get("run") or {}).get("offline_stop", True)
+            or not netlook.sounds_offline(oc.error, *(s[-4000:] for s in said)) or not netlook.offline()):
+        return False
+    record["offline"] = OFFLINE
+    if oc.kind == "error":
+        oc.kind = record["attempts"][-1]["kind"] = "env"
+        record["env_error"] = f"{OFFLINE} ({(oc.error or 'the connection was lost')[:200]})"
+    return True
+
+
 def _nobody_went_on(record: dict, why: str) -> None:
     """After a quota stop another agent was to go on, and never started."""
     gone = record.pop("quota_fallback")["from"]
@@ -1283,6 +1297,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.before_start(req, prev, not_held)
         req.before_start = None
 
+    work_dirs = (req.cwd, Path(tempfile.gettempdir()))
+    diskroom.enough(cfg, p.runs, *work_dirs)
     # ledger.new_run_id makes the folder: two runs started in the same second never share one
     run_id = req.run_id or os.environ.pop("CCX_RUN_ID", None) or ledger.new_run_id(p)
     # A resume gets a new run folder, but the same task. A warm session takes a new task.
@@ -1291,7 +1307,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     task_id = queue_id or req.task or previous_task or run_id
     run_dir = p.runs / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    beat.room = room = diskroom.Room(run_dir)
+    beat.room = room = diskroom.Room(run_dir, *work_dirs)
     if not room.take():             # #1876: before a worktree is made or anything is sent
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(run_dir))
 
@@ -2117,7 +2133,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         ended = (record.get("pid"), record.get("pid_start"))        # for what it may have left running (takeover_run)
         record["pid"] = None          # #828: the child is gone; a late `ccx stop` must not kill a pid the OS has reused
         _write_record(run_dir, record)
-        dt = round(time.time() - t0, 1)
+        dt = round(max(0.0, time.time() - t0 - oc.slept_s), 1)
         from .credential_guard import note_denials, observed_denials
         # counts go on `guard` (appended below) and the run totals; an exception before that append leaves totals
         # one attempt ahead of a recovered attempt's copy (rare; recover.close_dead keeps the launch evidence)
@@ -2259,6 +2275,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"timeout_context": timeout_detail} if timeout_detail is not None else {}),
             **({"stalled": True} if oc.stalled else {}),
             **({"tree_job": oc.tree_job} if oc.tree_job else {}),       # #1885
+            **({"slept": oc.slept_s} if oc.slept_s else {}),             # not in `seconds`, nor in the time limit
             # #392: CLI launch and first event (wall clock), the gap between them (monotonic); absent: never started
             **({"started_at": oc.started_at, "first_event_at": oc.first_event_at,
                 "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
@@ -2343,6 +2360,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc.kind = "env"
             record["attempts"][-1]["kind"] = "env"
             record["env_error"] = env_why
+            break
+        if _offline_stop(oc, record, cfg, se, so):
             break
         rejected = _policy_rejections(se) if status == "blocked" else []
         if rejected:

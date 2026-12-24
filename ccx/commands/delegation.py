@@ -1199,7 +1199,7 @@ def cmd_ask(a) -> int:
     always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
     _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "changed_meanwhile",
                                    "git_config_changed", "git_held", "git_config_not_compared", "needs_lead",
-                                   "disk_full", "not_saved")
+                                   "disk_full", "offline", "not_saved")
              if k in c or k in always},
           **({"note": note} if note else {})})
     human_tail(c.get("for_the_person", "").splitlines())

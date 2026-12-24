@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 from pathlib import Path
 
 ROOM = 512 * 1024          # the final record, the ledger row, the end of the output, the undo record: a few 10 KB as a rule
@@ -23,12 +24,35 @@ def is_full(e: BaseException) -> bool:
     return isinstance(e, OSError) and e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
 
 
+def free_mb(folder: Path) -> float | None:
+    """What this user may still write there; None = cannot be told."""
+    try:
+        return shutil.disk_usage(next(d for d in (folder, *folder.parents) if d.is_dir())).free / 1e6
+    except (OSError, StopIteration):
+        return None
+
+
+def enough(cfg: dict, *folders: Path) -> None:
+    """Before a run starts: a sub-agent's work, its log and its tests need some space, and half an answer costs as much as
+    a whole one (run.min_free_mb; 0 or unreadable = not looked at)."""
+    try:
+        need_mb = float((cfg.get("run") or {}).get("min_free_mb") or 0)
+    except (TypeError, ValueError):
+        return
+    for folder in folders:
+        free = free_mb(folder)
+        if free is not None and free < need_mb:
+            raise DiskFull(f"not started, no sub-agent ran: only {free:.0f} MB are free on the disk of {folder}, and a run "
+                           f"needs {need_mb:g} MB (run.min_free_mb). Free {need_mb - free:.0f} MB more there and run the "
+                           "same command again")
+
+
 class Room:
     """ROOM bytes in the run's folder, held while something that may fill the disk runs (the sub-agent, the check, the
     review), and given back before ccx writes what came of it."""
 
-    def __init__(self, run_dir: Path):
-        self.dir, self.full = run_dir, False
+    def __init__(self, run_dir: Path, *others: Path):
+        self.dir, self.full, self.others = run_dir, False, others       # `others`: where the work itself writes
 
     def take(self) -> bool:
         """False: there is no such space. Any other error is not this module's to tell: the run's own writes meet it."""
@@ -44,9 +68,9 @@ class Room:
         return not self.full
 
     def again(self) -> bool:
-        """Is there still space beside the room held? Asked after something that ran and failed."""
+        """Is there still space beside the room held, and where the work writes? Asked after something that ran and failed."""
         self.give()
-        return self.take()
+        return self.take() and not any(free is not None and free < ROOM / 1e6 for free in map(free_mb, self.others))
 
     def give(self) -> None:
         drop(self.dir)
