@@ -340,8 +340,15 @@ def test_both_languages_have_every_word_the_page_asks_for():
     assert len(asked) > 40 and asked <= WORDS["en"].keys(), asked - WORDS["en"].keys()
     for made in ("e_", "rev_", "rev_none_", "no_rev_", "why_", "proof_", "state_", "taken_", "c_", "g_", "n_"):
         assert any(k.startswith(made) for k in WORDS["en"]), made
-    shown_otherwise = {"no_undo", "cost_unknown"}                        # beside the plan's button and its price
-    assert {"n_" + n for n in SPEC["words"]["note"]["words"].keys() - shown_otherwise} <= WORDS["en"].keys()
+    for made, kind, not_there in (("n_", "note", {"no_undo", "cost_unknown"}),              # beside the button and the price
+                                  ("rev_", "why_review", {"small", "told_not_to", "read", "none_free"}),        # nobody reviews
+                                  ("rev_none_", "why_review", {"named", "big", "if_big", "always"}),            # somebody does
+                                  ("no_rev_", "why_review", set()), ("why_", "why", set()), ("taken_", "taken", set()),
+                                  ("proof_", "proof", set()), ("step_", "step", set()), ("pace_", "pace", set()), ("by_", "who", set()),
+                                  ("raw_", "text_of", set()), ("c_", "confirm_state", {"yours"}),
+                                  ("state_", "state", {"running", "needs_the_person", "done", "stopped"}),      # shown by its place
+                                  ("review_", "review", {"not_yet", "skipped", "not_run", "missing", "unknown"})):
+        assert {made + w for w in SPEC["words"][kind]["words"].keys() - not_there} <= WORDS["en"].keys()
     for k in WORDS["en"]:
         assert set(re.findall(r"\{\w+\}", WORDS["en"][k])) == set(re.findall(r"\{\w+\}", WORDS["zh"][k])), k
 
