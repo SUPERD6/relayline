@@ -106,7 +106,7 @@ def _row(p: Paths, name: str, own) -> tuple[dict, str, str]:
     except (TypeError, AttributeError, ValueError):
         return {}, ODD_ENTRY, (
             f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
-            f'`ccx autonomy set LEVEL --project "{name}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+            f'`ccx autonomy set LEVEL --project "{_folder(own) or name}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
 
 
 def _place(path) -> str:
@@ -141,8 +141,11 @@ def _folder(own) -> str | None:
     return at if isinstance(at, str) and os.path.isabs(at) and os.path.isdir(at) else None
 
 
-def _rows_at(rows: dict, places: list[str]) -> list[str]:
-    return [n for n, own in rows.items() if (at := _folder(own)) and _place(at) in places]
+def _rows_of(rows: dict, name: str | None, places: list[str]) -> list[str]:
+    """The entries about one project: those for its folders, and the one of its name when that says no folder (or when
+    there is only the name to go by)."""
+    at = {n: _folder(own) for n, own in rows.items()}
+    return [n for n in rows if at[n] and _place(at[n]) in places or n == name and not (places and at[n])]
 
 
 HOW = ("`ccx projects scan` lists them again; if it says there are no roots, set them first: `ccx config set projects.roots "
@@ -171,11 +174,9 @@ def hub_level(p: Paths, e: dict | None, name: str | None) -> dict:
     if wrong:
         maybe = name or places and projects.read(p)[1]                     # it is a project, or nothing says it is none
         return {"level": "L0", "source": UNREADABLE, "problem": _mend(p, wrong)} if maybe else {}
-    if mine := _rows_at(rows, places):
+    if mine := _rows_of(rows, name, places):
         return _strictest(p, rows, mine)
     named, known = name in rows, {n: _folder(own) for n, own in rows.items()}
-    if named and not (places and known[name]):
-        return _strictest(p, rows, [name])
     if not places or not (named or None in known.values()):
         return {}
     cat, odd = projects.read(p)                    # some level has no folder, or its folder may have been left behind
@@ -285,7 +286,7 @@ def typed(p: Paths, project: str) -> str:
     if not os.path.isdir(project) or not re.match(r"\.\.?($|[\\/])", project) and (
             project in (hub_levels(p)[0].get("projects") or {}) or _entry(p, project)):
         return project
-    return os.path.abspath(project)
+    return os.path.realpath(project)
 
 
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:
@@ -312,7 +313,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         if wrong:                              # writing now would drop what it holds for the other projects
             raise ValueError(f"nothing was set. {_mend(p, wrong)}")
         rows = data.setdefault("projects", {})
-        mine = _rows_at(rows, places) or ([name] if name in rows and not (places and _folder(rows[name])) else [])
+        mine = _rows_of(rows, name, places)
         had = _strictest(p, rows, mine) if mine else hub_level(p, e or in_folder(None, home), name)
         if had.get("lowers") and not level:
             raise ValueError(f"nothing was set. The level set for {shown(had['project'] or 'a project')} may be meant for "

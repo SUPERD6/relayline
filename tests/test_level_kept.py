@@ -33,7 +33,9 @@ def leave(text):
 
 def older(**rows):
     """The levels as an older ccx wrote them, or a person."""
-    autonomy.store(paths()).write_text(json.dumps({"projects": rows}), encoding="utf-8")
+    f = autonomy.store(paths())
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"projects": rows}), encoding="utf-8")
 
 
 def seen(folder):
@@ -217,6 +219,29 @@ def test_a_linked_worktree_has_the_level_of_its_repository(tmp_path):
     assert (got["source"], got["auto_merge"]) == ("config", False)
     autonomy.set_level(p, "L0", "pet")
     assert [autonomy.level_for(n, p, {})["level"] for n in ("pet", "tool")] == ["L0", "L2"]
+
+
+def test_an_older_level_of_the_repository_and_one_of_its_worktree(tmp_path):
+    """The worktree was once listed by itself and got a level: the older one of the repository still counts, the
+    strictest wins, and setting it anew leaves one."""
+    from test_autonomy_plain_run import repo
+    import subprocess
+    p, main, wt = paths(), repo(tmp_path / "roots" / "tool"), tmp_path / "copies" / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=main, check=True)
+    alone = {"name": "wt", "path": str(wt), "aliases": [], "git": True}
+    tool = {"name": "tool", "path": str(main), "aliases": [], "git": True}
+    for level in ("L0", "L1"):
+        older(tool={"level": level})
+        projects.save(p, {"projects": [alone]})
+        autonomy.set_level(p, "L2", "wt", auto_merge=True)
+        projects.save(p, {"projects": [tool, alone]})
+        for name in ("tool", str(wt), str(main)):
+            got = autonomy.level_for(name, p, {})
+            assert (got["level"], got["auto_merge"], got["project"]) == (level, False, "tool"), got
+        code, out = run_ccx(run_env(tmp_path), *RUN, "--mode", "write", "--project", str(wt), "x")
+        assert out.get("delegated") is False and out["autonomy"]["level"] == level and not calls(tmp_path), out
+        assert autonomy.set_level(p, None, "tool", auto_merge=True)["level"] == level
+        assert list(autonomy.hub_levels(p)[0]["projects"]) == ["tool"]
 
 
 def test_the_nearest_folder_counts(tmp_path):
