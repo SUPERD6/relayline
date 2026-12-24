@@ -46,11 +46,13 @@ def root(tmp_path, monkeypatch):
 
 @contextmanager
 def refused(name, read=True, write=True, after=0, times=10 ** 9):
-    """`times` tries to open the file `name` that way are refused, once `after` of them went through."""
+    """`times` tries to open the file `name` that way are refused, once `after` of them went through. The queue file is
+    two: the one in the project and ccx's own copy of it."""
     n, opened, text, raw = SimpleNamespace(left=after, no=times), open, Path.read_text, Path.read_bytes
 
     def deny(f):
-        if Path(str(f)).name != name:
+        f = Path(str(f))
+        if f.name != name and not (name == "queue.jsonl" and f.parent.name == "queues" and f.suffix == ".jsonl"):
             return
         if n.left > 0:
             n.left -= 1
@@ -59,7 +61,7 @@ def refused(name, read=True, write=True, after=0, times=10 ** 9):
             raise DENIED
 
     def open_(f, mode="r", *a, **kw):
-        if (read and "r" in mode) or (write and ("a" in mode or "w" in mode)):
+        if (read and "r" in mode) or (write and any(m in mode for m in "aw+")):
             deny(f)
         return opened(f, mode, *a, **kw)
 

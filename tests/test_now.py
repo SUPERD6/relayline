@@ -292,7 +292,7 @@ def test_invalid_queue_times_skip_only_bad_events(project):
             {"ev": "add", "id": "q3", "ts": True},
             {"ev": "add", "id": "q4", "ts": float("inf")},
             {"ev": "add", "id": "q5", "ts": 1, "updated": float("nan")}]
-    with (queue.qdir(project) / "queue.jsonl").open("a", encoding="utf-8") as f:
+    with queue.journal(project).open("a", encoding="utf-8") as f:
         for row in rows:
             f.write(json.dumps(row) + "\n")
     card = now(project, "--json")
@@ -329,7 +329,7 @@ def test_corrupt_record_keeps_the_rest(project, source):
     folder = task(project, "broken", "todo")
     (p.runs / "bad").mkdir()
     file = {"run": p.runs / "bad" / "run.json", "checkpoint": folder / "plan.json",
-            "board": project / ".ccx" / "board.jsonl", "queue": queue.qdir(project) / "queue.jsonl",
+            "board": project / ".ccx" / "board.jsonl", "queue": queue.journal(project),
             "ledger": p.ledger, "catalog": p.state / "projects.json", "end": p.runs / "good" / "end.json"}[source]
     with file.open("ab") as f:
         f.write(b"{bad\n")
