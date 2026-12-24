@@ -993,7 +993,7 @@ class RunAt(NamedTuple):
     cwd: Path
     piece: str          # of a queue; "": it was for none
     open: bool          # at work, or cut off and nobody went on with it or set it aside
-    waits: bool         # it could change files or was for a piece, and nobody said yes to it, set it aside or took it over
+    waits: bool         # it could change files, and nobody said yes to it, set it aside or took it over
     wrong: bool         # judged wrong
 
 
@@ -1022,7 +1022,7 @@ def runs_places(p: Paths) -> list[RunAt]:
         label = str(rec.get("label") or "")
         said = assessment.assess(rec)["decision"]
         piece = label[2:] if label.startswith("q:") and not _is_answer(rec) else ""
-        work = not _is_answer(rec) and bool(piece or rec.get("mode") != "read")
+        work = not _is_answer(rec) and rec.get("mode") != "read"
         gone_on.add(up := _went_on_from(rec))
         if work:                                # one that only looked at it took over nothing
             taken_over.add(up)

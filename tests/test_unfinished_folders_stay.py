@@ -280,7 +280,8 @@ def test_a_run_waits_until_one_that_took_over_its_work_has_a_yes(proj, last, wai
 
 @pytest.mark.parametrize("middle, last, waits", [
     ({"dismissed": {"note": "cut off"}}, {}, "c"), ({"resume_chain": 0}, {}, "c"), (None, {}, "c"), ({}, {"continued": True}, "bc"),
-    ({}, {"mode": "read"}, "b"), ({"dismissed": {"note": "x"}}, {"mode": "read"}, ""),
+    ({}, {"mode": "read"}, "b"), ({}, {"mode": "read", "label": "q:q1", "verdict": {"ok": True}}, "b"),
+    ({"dismissed": {"note": "x"}}, {"mode": "read", "label": "q:q1"}, ""), ({"dismissed": {"note": "x"}}, {"mode": "read"}, ""),
     ({"dismissed": {"note": "x"}}, {"in": "pkg"}, "c"), ({"verdict": {"ok": False}}, {"verdict": {"ok": True}}, ""),
     ({"verdict": {"ok": False}}, {"dismissed": {"note": "x"}}, "b")])
 def test_it_is_the_folder_that_counts_not_what_a_later_run_is_called_or_came_from(proj, middle, last, waits):  # noqa: F811
@@ -292,9 +293,27 @@ def test_it_is_the_folder_that_counts_not_what_a_later_run_is_called_or_came_fro
     more = {"label": "polish", "resume_chain": 2, "mode": "write", **last}
     record(p, wt / more.pop("in", ""), "r-c", resumed_from="r-b", **more)
     left = [u for u in closing.preview(root, p)["unfinished"]]
-    assert "".join(sorted(u["id"].removeprefix("r-") for u in left)) == waits and all("piece q1" in u["text"] for u in left)
+    assert "".join(sorted(u["id"].removeprefix("r-") for u in left)) == waits and all("worktree of q1" in u["text"] for u in left)
     put_away(root, p, "prune")
     assert wt.exists() is bool(waits)
+
+
+def test_a_later_run_in_a_folder_of_two_pieces_names_both(proj):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "r-a")
+    q2 = queue.add(root, "walls", "white")["id"]
+    queue.update(root, q2, status="done", verdict=True, verdict_run="r-b", run="r-b", worktree=str(wt))
+    queue.update(root, "q1", verdict=True, verdict_run="r-a")
+    record(p, wt, "r-b", label=f"q:{q2}")
+    record(p, wt, "r-c", label="polish", mode="write", verdict={"ok": False})
+    left, = closing.preview(root, p)["unfinished"]
+    assert f"worktree of q1 and {q2}, judged wrong" in left["text"] and "q done PIECE --ok 0  (for each)" in left["next"]
+    queue.update(root, q2, status="failed", verdict=False)
+    put_away(root, p, "prune")
+    assert wt.exists()
+    queue.update(root, "q1", status="failed", verdict=False)
+    put_away(root, p, "prune")
+    assert not wt.exists()
 
 
 @pytest.mark.parametrize("give_up", [False, True])
