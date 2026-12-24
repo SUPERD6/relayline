@@ -29,7 +29,7 @@ from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import git_exe, real_objects
 from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
-                        _undo_path, _untracked_marks, untracked_by_run, untracked_changed)   # (moved there, #1589)
+                        _undo_path, _untracked_marks, blobs, untracked_by_run, untracked_changed)   # (moved there, #1589)
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -1284,6 +1284,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
         if f.exists():
             snap = json.loads(f.read_text(encoding="utf-8"))
             snap["after"] = tree_state(cwd)
+            snap["end_blobs"] = blobs(Path(str(snap["repo"])), (snap["after"] or {}).get("untracked") or [])
             # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole), to
             # tell a staged-then-deleted entry of the run from one made after it ended
             snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
@@ -1435,7 +1436,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
     snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index",
-                                                            "end_marks")}
+                                                            "end_marks", "end_blobs")}
     _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap

@@ -54,7 +54,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       for_antigravity_read, with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
-from .assessment import positive_self_report, review_status
+from .assessment import assess, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP
 from .relaypack import _task_text
 from .request import Request
@@ -956,6 +956,43 @@ def _unsent(p: Paths, prev: dict, words: str) -> str:
     return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
 
 
+def _settled(run: dict) -> bool:
+    """The lead accepted it, or it was `DONE` and not rejected: what it changed has been looked at."""
+    from .leadview import record_headline
+    decision = assess(run)["decision"]
+    return decision == "accepted" or decision != "rejected" and record_headline(run) == "DONE"
+
+
+def _left_by_the_ones_before(p: Paths, prev: dict, snap: dict) -> dict | None:
+    """For a resume (or a fix round, or a message answered in the session): the files the runs before it left changed
+    that its own review and undo do not have (testrules.files_before). One that joins their snapshot has what its chain
+    changed, not what was there before that; one that counts from its own start, as somebody committed or edited in
+    between, has none of it. Looked at anew each time, from the snapshots back to the last run that was settled: what an
+    earlier one wrote down may have been committed or accepted since, or be missing."""
+    from .testrules import files_before
+    from .timeouts import changed_by, left_as_found, left_by, told
+    top, left, run, seen = str(snap["repo"]), [], prev, set()
+    joined = bool(snap.get("chain_from"))           # in a chain that is in `snap`, or in `left` by its last run
+    while run and run.get("run_id") not in seen and not (run.get("mode") == "write" and _settled(run)):
+        seen.add(run["run_id"])
+        if run.get("mode") == "write":
+            own = run_snapshot(p, run) if (p.runs / run["run_id"] / "undo.json").exists() else None
+            if own or run.get("attempts"):          # neither: it ended before it began to work
+                if not joined:
+                    left.insert(0, (run["run_id"], *left_by(top, own, changed_by(own))))
+                joined = bool(own and own.get("chain_from"))
+        before = None if run.get("continued") else run.get("resumed_from")
+        try:
+            older = ledger.load_run(p, before) if before else None
+        except (OSError, ValueError):
+            older = None
+        if older is None and (found := files_before(run)):      # it took over (`--carry-on`), or that record is gone
+            first = str(found.get("run"))
+            left.insert(0, (first, *left_as_found(top, run_snapshot(p, {"run_id": first}), run_snapshot(p, run), found)))
+        run = older
+    return told(left)
+
+
 def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     """#1215: the newest run that already started `rid` anew in a new session (its record has fresh_session and
     resumed_from rid), else None."""
@@ -1469,6 +1506,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # followed back past a run that ended before it had an undo.json
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
             keep_snapshot(run_dir, snap)
+            if prev and not cont:
+                try:
+                    record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
+                except Exception as e:  # noqa: BLE001 — a damaged record never fails the run
+                    record["files_before_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                try:
+                    _write_record(run_dir, record)      # for whoever looks, should this one be cut off now
+                except OSError:                         # Windows may refuse one write; a later one has it too
+                    pass
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and (not snap or not (cont or req.side_message)):
             try:

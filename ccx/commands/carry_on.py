@@ -108,24 +108,14 @@ def _before(p, session: str, cwd: Path) -> dict | None:
     conversation began (`run`; or in those it went on from, or that went on with it) and was not committed. This run is
     compared with what it finds, so nothing else would name these. When git cannot tell since when, all that is not
     committed now."""
-    from ..timeouts import FILES, before_takeover, uncommitted
+    from ..timeouts import left_here
     top, repo = folderhold.tree(cwd)
     ran = [(r["run_id"], snap) for r in _chain(p, session) if r.get("mode") == "write"
            for snap in (_snapshot(p, r),) if _same_tree(r.get("cwd"), snap, top)]
-    if not ran or not repo:
+    try:
+        return left_here(str(top), ran) if repo else None
+    except Exception:  # noqa: BLE001 — git cannot tell: it keeps nothing from starting
         return None
-    # what the first one began with, and the last one: in between somebody may have changed what the last one undid
-    first, *last = (before_takeover(snap) for _, snap in (ran if len(ran) < 2 else (ran[0], ran[-1])))
-    unknown = first is None
-    if unknown:
-        try:
-            first = uncommitted(str(top))
-        except Exception:  # noqa: BLE001 — git cannot tell this either: it keeps nothing from starting
-            first = []
-    files = sorted({*first, *(last[0] or [] if last else [])})
-    more = {"more": len(files) - FILES} if len(files) > FILES else {}
-    return {"run": ran[0][0], "files": files[:FILES], **more,
-            **({"unknown_since": True} if unknown else {})} if files else None
 
 
 def _chain(p, session: str) -> list[dict]:

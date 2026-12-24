@@ -394,9 +394,12 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["edited_tests"] = record["edited_tests"]
     if before := edited_before(record):
         out["edited_tests_before"] = before
+    if record.get("files_before_error"):
+        out["files_before_error"] = ("ccx could not tell what the runs before this one left changed here, nor so its "
+                                     f"review: look at `git status` yourself ({record['files_before_error']})")
     if before := files_before(record):
         since = ("not committed when this run took over (ccx cannot tell which of it that run changed)"
-                 if before.get("unknown_since") else "changed since that run began and before this one took over")
+                 if before.get("unknown_since") else "changed since that run, or the ones it went on from, began and before this one took over")
         out["files_before"] = {**{k: before[k] for k in ("run", "files", "more") if k in before},
                                "note": f"{since}. That part is not in this one's diffstat, review or undo: look at it yourself"}
     if worktree_repo(record["cwd"]) is not None:
