@@ -3,6 +3,7 @@ ccx/latereview.py). Fake CLIs only."""
 import json
 import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,6 +96,8 @@ class Late(AdapterEnv):
 
     def one_vendor(self, **kw):
         """Codex had begun nothing when its quota ran out; Claude did all of it."""
+        for f in ("one.py", "two.py", "three.py"):           # of an earlier one in the same test
+            (self.repo / f).unlink(missing_ok=True)
         self.steps("codex", {"quota": True})
         self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, *kw.pop("more", ()))
         return self.write(*kw.pop("args", ("--no-worktree",)), **kw)
@@ -259,6 +262,95 @@ class TestOneCompanyWroteIt(Late):
         self.assertIn("def two", self.reviews()[0]["prompt"])
         self.assertIn("three = 3", self.reviews()[0]["prompt"])
 
+    def test_a_new_task_in_the_same_session_settles_nothing_for_the_one_before(self):
+        self.env["CCX_LEAD_SESSION"] = "one-conversation"
+        _, rec = self.one_vendor(more=({"files": {"three.py": "three = 3\n"}},))
+        self.quota("codex", 0.1)
+        _, new = self.write("--no-worktree", to="claude")
+        self.assertEqual((new["resumed_from"], bool(new["continued"]), new["review"]["verdict"]), (rec["run_id"], True, "pass"))
+        self.assertEqual([x["review"] for x in self.pay()], ["pass"])
+        self.assertIn("def two", self.reviews()[-1]["prompt"])                    # its own review, of its own change
+        self.assertNotIn("in_run", self.rec(rec["run_id"])["review"])
+
+    def test_a_resume_after_a_commit_settles_nothing_for_the_one_before(self):
+        _, rec = self.one_vendor(more=({"files": {"three.py": "three = 3\n"}},))
+        self.git("add", "one.py", "two.py")
+        self.git("commit", "-q", "-m", "mine")
+        self.quota("codex", 0.1)
+        self.j("resume", rec["run_id"], "write three.py too", "--review", "on")
+        self.assertNotIn("+def two", self.reviews()[0]["prompt"])
+        self.assertEqual([x["review"] for x in self.pay()], ["pass"])
+        self.assertEqual(len(self.reviews()), 2)
+        self.assertIn("def two", self.reviews()[1]["prompt"])
+
+    def went_on(self, **fields):
+        """A run whose work another run went on with, that one ended as `fields` say. (the first, the second)"""
+        _, rec = self.one_vendor(more=({"files": {"three.py": "three = 3\n"}},))
+        self.j("resume", rec["run_id"], "write three.py too", "--review", "on")
+        later = next(self.rec(f.name) for f in self.p.runs.iterdir()
+                     if self.rec(f.name).get("resumed_from") == rec["run_id"])
+        f = self.p.runs / later["run_id"] / "run.json"
+        f.write_text(json.dumps({**later, **fields}), encoding="utf-8")
+        return rec["run_id"], later["run_id"]
+
+    def test_the_word_on_the_run_that_went_on_ends_the_wait_of_the_one_before(self):
+        said = {"by": "codex:x", "summary": "s", "run_id": "r"}
+        for review, more, word in (
+                ({**said, "verdict": "pass", "mutual": True, "independent": False}, {}, "reviewed by each other"),
+                ({**said, "verdict": "issues", "issues": ["[must] x"]}, {"verdict": {"ok": True, "ts": 1}}, "issues")):
+            with self.subTest(word=word):
+                rid, _ = self.went_on(review=review, **more)
+                self.assertEqual([(x["run_id"], x["review"]) for x in self.pay()], [(rid, word)])
+                self.assertEqual((self.reviews(), owed.ids(self.p)), ([], []))
+
+    def test_a_fix_of_the_run_that_went_on_is_waited_for(self):
+        self.went_on(review={"verdict": "issues", "issues": ["[must] x"]}, kind="review_issues")
+        self.assertIn("went on with this work", self.pay()[0]["why"])
+
+    def test_the_run_that_went_on_was_rejected_or_taken_back(self):
+        rid, later = self.went_on(verdict={"ok": False, "ts": 1})
+        self.quota("codex", 0.1)
+        self.assertEqual([(x["run_id"], x["review"]) for x in self.pay()], [(rid, "pass")])
+        self.assertNotIn("three = 3", self.reviews()[0]["prompt"])
+        rid, later = self.went_on()
+        self.j("undo", later, "--apply")                     # takes back both
+        self.assertEqual([(x["run_id"], x["review"]) for x in self.pay()], [(rid, "not-run")])
+        self.assertEqual((len(self.reviews()), owed.ids(self.p)), (1, []))
+
+    def problems(self, *args, **fields):
+        """A late review finds problems in a run whose record says `fields` too: (what `ccx owed --run` says, the record)."""
+        _, rec = self.one_vendor(args=("--no-worktree", *args), more=({"files": {"two.py": "fixed = 1\n"}},))
+        f = self.p.runs / rec["run_id"] / "run.json"
+        f.write_text(json.dumps({**rec, **fields}), encoding="utf-8")
+        self.quota("codex", 0.1)
+        self.says("codex", "issues")
+        got = self.pay(rec["run_id"])[0]
+        return got, self.rec(rec["run_id"])
+
+    def test_no_fix_over_the_cap(self):
+        _, rec = self.one_vendor()
+        spent = sum(a.get("ae_usd") or 0 for a in rec["attempts"])
+        self.assertGreater(spent, 0)
+        got, rec = self.problems("--new", "--max-usd", f"{spent * 1.01:.6f}")     # the work fits in, its review goes over
+        self.assertGreater(rec["review"]["usd"], 0)
+        self.assertIn("--max-usd", got["fix"])
+        self.assertEqual(rec["max_usd"]["stopped_before"], "fix round")
+        self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
+        self.assertEqual(_act(rec, None, time.time(), None)["what"], "a_late_issues")
+
+    def test_no_fix_when_the_settings_of_the_repository_were_not_compared(self):
+        got, _ = self.problems(repo_settings_not_compared=["x"])
+        self.assertIn("not known whether the run changed settings", got["fix"])
+        self.assertIn("return 2", (self.repo / "two.py").read_text(encoding="utf-8"))
+
+    def test_cut_off_right_after_the_review_the_person_is_told(self):
+        _, rec = self.one_vendor()
+        self.j("verify", rec["run_id"], "--ok", "1")
+        latereview._settle(self.p, rec["run_id"], {"verdict": "issues", "issues": ["[must] x"], "by": "codex:x"}, "review_issues")
+        now = self.rec(rec["run_id"])
+        self.assertEqual(_act(now, None, time.time(), None)["why"][0], "w_late_issues_accepted")
+        self.assertEqual(self.pay(), [])
+
     def queued(self, *more):
         """One piece of the queue, in a worktree of its own: (its id, a look at it)."""
         (self.hub / "ccx" / "tiers.toml").write_text('[review]\nlate = true\nmode = "on"\n', encoding="utf-8")
@@ -283,6 +375,54 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(it()["status"], "done")
         self.assertIn(i, self.accept_all())
 
+    def fixed_piece(self):
+        i, it = self.queued()
+        first = it()["run"]
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass")
+        self.assertIn("fixed in run ", self.pay()[0]["fix"])
+        self.assertNotEqual(it()["run"], first)
+        fix = self.rec(it()["run"])
+        self.assertEqual((fix["resumed_from"], self.pay()), (first, []))
+        return i, it, fix
+
+    def two_places(self):
+        """With two pieces at once each has its worktree."""
+        self.j("q", "--cwd", str(self.repo), "add", "other", "--brief", "write one.py and two.py too", "--minutes", "5",
+               "--mode", "write", "--to", "codex", "--check", "python -c 1")
+
+    def test_a_piece_whose_late_problems_were_fixed_is_done(self):
+        self.steps("codex", {"quota": True})
+        self.steps("claude", {"files": {"one.py": ONE, "two.py": TWO}}, {"files": {"two.py": TWO + "# fixed\n"}})
+        i, it, _ = self.fixed_piece()
+        self.assertEqual(it()["status"], "done")
+
+    def test_a_piece_in_a_worktree_goes_in_with_its_fix(self):
+        self.two_places()
+        self.steps("codex", *[{"quota": True}] * 2)
+        self.steps("claude", *[{"files": {"one.py": ONE, "two.py": TWO}}] * 2, *[{"files": {"two.py": TWO + "# fixed\n"}}] * 2)
+        i, it = self.queued()
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass", "issues", "pass")
+        self.assertEqual({x["fix"][:12] for x in self.pay()}, {"fixed in run"})
+        self.assertEqual((it()["status"], bool(it()["worktree"])), ("done", True))
+        self.assertIn("# fixed", self.git("show", f"{it()['branch']}:two.py"))
+        self.assertIn(i, self.accept_all())
+
+    def test_the_fix_of_what_two_reviewed_for_each_other_stays_the_persons_to_take(self):
+        self.two_places()
+        self.steps("codex", *[{"files": {"one.py": ONE}, "quota": True}] * 2)
+        self.steps("claude", *[{"files": {"two.py": TWO}}] * 2, *[{"files": {"two.py": TWO + "# fixed\n"}}] * 2)
+        i, it = self.queued()
+        self.assertTrue(it()["worktree"])
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", "pass", "issues", "pass")
+        self.pay()
+        self.pay()                                            # when the fix waits for its own
+        fix = self.rec(it()["run"])
+        self.assertEqual((fix["review_round"], assessment.review_status(fix)), (1, "mutual"))
+        self.assertEqual((it()["status"], self.accept_all()), ("unverified", []))
+
     def test_a_piece_two_reviewed_for_each_other_goes_in_on_the_persons_word_only(self):
         self.steps("codex", {"files": {"one.py": ONE}, "quota": True})
         self.steps("claude", {"files": {"two.py": TWO}})
@@ -291,6 +431,38 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual(self.pay()[0]["review"], "reviewed by each other")
         self.assertEqual((it()["status"], self.accept_all()), ("unverified", []))
         self.assertEqual([x["id"] for x in self.j("q", "--cwd", str(self.repo), "accept", i)["accepted"]], [i])
+
+    def test_stopping_the_review_leaves_the_work_as_it_is(self):
+        self.there("gemini")
+        self.quota("gemini", 1.0)
+        _, rec = self.one_vendor()
+        rid = rec["run_id"]
+        for agent in ("codex", "gemini"):
+            self.quota(agent, 0.1)
+            self.says(agent, "hang")
+        paying = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "owed", "--run"], env=self.env, stdout=subprocess.PIPE, text=True,
+                                  cwd=self.repo)
+        try:
+            end = time.monotonic() + 40
+            while not self.reviews() and time.monotonic() < end:
+                time.sleep(0.1)
+            self.assertIs(self.j("owed")["not_reviewed_yet"][0]["being_reviewed"], True)
+            self.assertEqual(Jobs._state(self.rec(rid), False), "not reviewed yet")
+            self.assertIs(self.j("stop", rid)["stopped"], True)
+            said = json.loads(paying.communicate(timeout=30)[0])["reviewed"][0]
+        finally:
+            paying.kill()
+            paying.wait()
+            paying.stdout.close()
+        self.assertIn("its review was stopped", said["why"])
+        now = self.rec(rid)
+        self.assertTrue(owed.is_owed(now))
+        self.assertEqual((now["state"], now["kind"], len(self.reviews())), (rec["state"], rec["kind"], 1))   # and no other one
+        self.assertFalse((self.p.runs / rid / "stop.request").exists())
+        self.assertFalse(owed.being_made(self.p, rid))
+        self.j("owed", "--due")                              # not by itself again
+        self.assertEqual(len(self.reviews()), 1)
+        self.assertEqual(self.pay()[0]["review"], "pass")
 
     def test_the_background_look(self):
         _, rec = self.one_vendor()

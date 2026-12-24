@@ -1052,8 +1052,7 @@ def mode(p: Paths) -> str:
 
 def is_final(record: dict) -> bool:
     """Nothing more will be done in this run's session: judged by the lead, or done and checked."""
-    from .assessment import check_status, positive_self_report, review_status
-    from .owed import given_up
+    from .assessment import check_status, given_up, positive_self_report, review_status
     if review_status(record) == "owed" and not given_up(record):
         return False                       # the fix of what a later review finds goes on in this session
     v = record.get("verdict") or {}

@@ -43,6 +43,8 @@ review_shown(review) -> str           what to show for `record["review"]`, the o
 review_word(review) -> str            the same for a line of text: such a pass keeps its "pass" and says why it does not
     count, "pass (not independent: counts as not reviewed)"; "not reviewed yet" and "reviewed by each other" are whole
 
+given_up(record) -> bool               the work was rejected or put aside (a soft verdict does not count)
+
 assess(record, *, current_tree=None) -> dict, always these seven keys:
     {"version": 1,
      "execution": the record's `state` ("running", "finished", "stopped", ...) or "unknown",
@@ -235,6 +237,12 @@ NOT_COUNTED = {"not-independent": " (not independent: counts as not reviewed)",
 NOT_YET = "not reviewed yet"
 MUTUAL = "reviewed by each other"               # two companies, each the part the other wrote: the person decides
 NOT_CERTAIN = " (incomplete or in doubt: not counted as passed)"
+
+
+def given_up(record: dict) -> bool:
+    """The work was rejected or put aside: nobody needs its review any more."""
+    v = record.get("verdict") or {}
+    return bool(v.get("ok") is False and not v.get("soft") or record.get("dismissed"))
 
 
 def review_shown(review: object) -> str:

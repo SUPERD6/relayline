@@ -64,7 +64,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（这时 `cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次。带 `same_as` 时，这个请求已经换了新编号，用 `ccx_show` 问那个编号 |
-| `not reviewed yet` | 只有打开 `review.late` 才会出现（[补审](late-review.zh.md)）：AI 做完了，但别家没有一个能审。`waiting_for` 是在等谁，`since`、`until` 是时间（秒）。这不是终点：等有人能审，ccx 会补上，同一个编号随后变成 `done`、又回到 `running`（在改审出来的问题）或 `review found problems`，用带 `since` 的 `ccx_show` 能看到。带 `wait` 不会等它。不能说成做完了。之后 `review` 也可能写 `reviewed by each other`：两家都写过，各审了对方那段，所以只有你本人点头才放进主线 |
+| `not reviewed yet` | 只有打开 `review.late` 才会出现（[补审](late-review.zh.md)）：AI 做完了，但别家没有一个能审。`waiting_for` 是在等谁，`since`、`until` 是时间（秒），`being_reviewed` 表示正有人在补审；这时 `stop` 只停补审，活还是原来那样。这不是终点：等有人能审，ccx 会补上，同一个编号随后变成 `done`、又回到 `running`（在改审出来的问题）或 `review found problems`，用带 `since` 的 `ccx_show` 能看到。带 `wait` 不会等它。不能说成做完了。之后 `review` 也可能写 `reviewed by each other`：两家都写过，各审了对方那段，所以只有你本人点头才放进主线 |
 
 要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；`ccx_show` 带 `wait`，等到没有东西拦着就会返回；同样的请求再发一次，就用这个
 编号开工；`ccx_decide` 用 `stop` 可以撤回。它不会自己开工，`ccx now` 和网页现在也还不显示它，要靠派活的 AI 告诉你。

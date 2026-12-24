@@ -97,6 +97,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "review.mode": choice("review.mode", "read, tests, auto, on or off", "read", "tests", "auto", "on", "off"),
     "review.tests_model": text(),
     "review.tests_effort": text(),
+    "review.late": on_off("review.late"),
     "review.contract_diag": on_off("review.contract_diag"),
     "review.skip_when_clean": on_off("review.skip_when_clean"),
     "review.skip_max_files": skip_max("review.skip_max_files"),

@@ -1235,7 +1235,8 @@ class Jobs:
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
-            **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} if owed.is_owed(rec) else {}),
+            **({k: rec["review"].get(k) for k in ("since", "waiting_for", "until")} |
+               {"being_reviewed": owed.being_made(self.p, rec["run_id"]) or None} if owed.is_owed(rec) else {}),
             "decision": "accepted unreviewed" if (rec.get("verdict") or {}).get("unreviewed") else None,
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
@@ -1387,6 +1388,10 @@ class Jobs:
         if a["decision"] == "stop":
             if not self._started_here(a["id"], self.actor):
                 raise Rejected("only a job you started can be stopped here; the person can stop others")
+            if not running and owed.is_owed(rec) and owed.being_made(self.p, rec["run_id"]):      # its late review, not the job
+                out = self._ccx("stop", rec["run_id"], "--wait", "10")
+                return self._short(a["id"], *self._record(a["id"])) | {
+                    "stop": "its review was stopped" if out.get("stopped") else "its review is not known to have stopped"}
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")

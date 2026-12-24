@@ -27,7 +27,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ledger, oslock, recover, runners
+from . import ledger, oslock, owed, recover, runners
 from .assessment import review_word, task_program
 from .config import Paths
 from .gitpaths import worktree_repo
@@ -331,6 +331,10 @@ def _queue_result(p: Paths, rec: dict, wait: float) -> dict:
 def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str], dict]:
     """Index the hub by dispatch parent, including finished intermediates. Never follow a plain resume."""
     queues, running, children = {}, set(), {}
+    try:                         # the late review of a finished run (ccx/latereview.py): it is stopped, the run is not touched
+        late = f"review:{root}" if root and owed.is_owed(ledger.read_record(p.runs / root / "run.json")) else None
+    except (OSError, ValueError, RecursionError):
+        late = None
     # A stop from inside a worker must live long enough to stop the others and return their evidence.
     protected = set(_ancestors(p, os.environ.get("CCX_PARENT_RUN"))) if root is None else set()
     for folder, queue in ((p.state / "queue-runs", True), (p.runs, False)):
@@ -353,7 +357,7 @@ def _targets(p: Paths, root: str | None, results: list[dict]) -> tuple[list[str]
                 if rec.get("review_round") and rec.get("resumed_from"):
                     parent = rec["resumed_from"]
                 label = rec.get("label")
-                if root is None and isinstance(label, str) and label.startswith("review:"):
+                if isinstance(label, str) and (label == late or root is None and label.startswith("review:")):
                     parent = label[7:]  # stop reviewers before waiting for their owners during --all
                 if isinstance(parent, str):
                     children.setdefault(parent, []).append(rid)

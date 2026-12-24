@@ -38,7 +38,16 @@ restart too.
 
 **When it finds problems.** They go back to the agent that wrote the change, once, as after any review, and the fix is
 reviewed again. ccx asks you instead, and starts nothing, when the files were changed since, when you already accepted or
-rejected the work, or when it had its round of fixes before.
+rejected the work, when it had its round of fixes before, when the run's spending cap is reached, or when it is not
+known whether the run changed settings of the repository that start programs. A review that comes to no clear answer ends
+the wait too, as it does right after a run: it says so and never counts as a pass.
+
+**When the work went on meanwhile.** A resume that carried on from exactly what the run left is reviewed together with it,
+once for both. A new task in the same session, or a resume after somebody else's commit or edit, settles nothing for the
+run before: that one gets its own review.
+
+**To stop one that is being made:** `ccx stop ID` with the run's id. The work stays as it is and not reviewed, and ccx does not try
+again by itself; `ccx owed --run ID` does. `ccx owed` says `being_reviewed` while it lasts.
 
 **When two companies wrote it.** Any third company that can work reviews the whole. If there is none, or it has no quota
 either, whoever comes back first decides: the third one reviews the whole, or, once both writers can work, each reviews

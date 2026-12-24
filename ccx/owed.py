@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from . import ledger
+from .assessment import given_up, review_status
 from .config import Paths
 from .jsonfile import atomic_json
 from .writers import own_attempts
@@ -31,18 +32,15 @@ def on(cfg: dict) -> bool:
 
 
 def is_owed(record: object) -> bool:
-    from .assessment import review_status
     return review_status(record) == "owed"
 
 
-def given_up(record: dict) -> bool:
-    """The work was rejected or put aside: nobody needs its review any more."""
-    v = record.get("verdict") or {}
-    return bool(v.get("ok") is False and not v.get("soft") or record.get("dismissed"))
+def undone(p: Paths, run_id: str) -> bool:
+    return (p.runs / run_id / "undone.json").exists()
 
 
 def _waits(p: Paths, record: dict) -> bool:
-    return is_owed(record) and not given_up(record) and not (p.runs / record["run_id"] / "undone.json").exists()
+    return is_owed(record) and not given_up(record) and not undone(p, record["run_id"])
 
 
 def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[dict]]:
@@ -93,6 +91,13 @@ def read(p: Paths, run_id: str) -> dict:
 
 def write(p: Paths, run_id: str, note: dict) -> None:
     atomic_json(file_of(p, run_id), note)
+
+
+def being_made(p: Paths, run_id: str) -> bool:
+    """Is somebody reviewing this run right now (latereview._ask)?"""
+    from .runners import ccx_alive
+    at = read(p, run_id).get("making")
+    return isinstance(at, dict) and ccx_alive(at)
 
 
 def drop(p: Paths, run_id: str) -> None:

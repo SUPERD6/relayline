@@ -4,12 +4,13 @@
 step for each call that does work: {"files": {name: text}, "quota": true}. It writes the files and, with "quota", ends as the
 fake does when its limit is reached. No step left: it does nothing more than the fake. A call that reviews is written to
 <plan folder>/reviews.jsonl (who, the prompt, the files it finds) and answers with the next word of <agent>.says
-("pass", "issues" or "quota", one per line; "pass" when none is left)."""
+("pass", "issues", "quota", or "hang": no answer for a minute; one per line; "pass" when none is left)."""
 import io
 import json
 import os
 import runpy
 import sys
+import time
 from pathlib import Path
 
 agent, plan, fake = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
@@ -28,6 +29,8 @@ if works and not {"--version", "login"} & set(argv):
         words = said.read_text(encoding="utf-8").split() if said.exists() else []
         word = words[0] if words else "pass"
         said.write_text("\n".join(words[1:]), encoding="utf-8")
+        if word == "hang":
+            time.sleep(60)
         if word == "quota":
             os.environ[f"FAKE_STATUS_{agent.upper()}"] = "quota"
         else:

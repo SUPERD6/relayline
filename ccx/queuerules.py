@@ -230,6 +230,20 @@ def late_review(record: dict) -> None:
         wq.settle(root)
 
 
+def late_fix(record: dict, fix: dict, usd: float) -> None:
+    """`fix` put right what a late review found in the piece of `record`: from now it is what the piece is. Done when
+    its own review passed, else it goes on waiting for that or for the person."""
+    for root, item_id in _verdict_queues(record):
+        with wq._lock(root):
+            it = wq.load(root)["items"].get(item_id, {})
+            if it.get("run") != record["run_id"] or it.get("status") != "unverified":
+                continue
+            wq._append(root, {"ev": "update", "id": item_id, "run": fix["run_id"], "agent": fix.get("to"),
+                              "summary": str((fix.get("result") or {}).get("summary") or "")[:300],
+                              "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6)})
+    late_review(fix)
+
+
 def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
     """(is this run a resume of `first`, directly or through other resumes (a fix round is one too)?, why that cannot
     be told). Not one that only goes on in the same session with a new piece (`continued`)."""

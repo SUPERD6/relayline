@@ -9,7 +9,7 @@ from ..config import load_config, paths
 from .common import _out
 
 
-def _row(rec: dict) -> dict:
+def _row(p, rec: dict) -> dict:
     review, verdict = rec["review"], rec.get("verdict") or {}
     row = {"run_id": rec["run_id"], "task": rec.get("task") or rec.get("label"), "cwd": rec.get("cwd"),
            "review": review_word(review), "why": str(review.get("error") or "").removeprefix("not reviewed yet: "),
@@ -17,6 +17,7 @@ def _row(rec: dict) -> dict:
     for key in ("since", "until"):
         if review.get(key):
             row[key] = time.strftime("%Y-%m-%d %H:%M", time.localtime(review[key]))
+    row["being_reviewed"] = True if owed.being_made(p, rec["run_id"]) else None
     return {k: v for k, v in row.items() if v not in (None, "", [])}
 
 
@@ -25,7 +26,7 @@ def cmd_owed(a) -> int:
     cfg = load_config(p)
     if not a.run and not a.due:
         owed.restore(p)
-        rows = [_row(rec) for rec, _ in owed.owing(p) if a.id in (None, rec["run_id"])]
+        rows = [_row(p, rec) for rec, _ in owed.owing(p) if a.id in (None, rec["run_id"])]
         said = {} if not rows else {"next": "ccx reviews them once somebody can; now: `ccx owed --run`"} if owed.on(cfg) \
             else {"next": "[review] late is off, so nothing happens by itself: `ccx owed --run`"}
         _out({"not_reviewed_yet": rows, **said})
