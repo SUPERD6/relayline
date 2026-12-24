@@ -192,7 +192,7 @@ class Plans:
 
     def _which(self, text: str, open_: str | None, rows: dict) -> str | None:
         """The project the task names, else the one the page has open, else the one the text is clearly about."""
-        catalog = {viewdata._pid(viewdata.shown_project(f)): e for f, e in viewdata._catalog(self.reads.rd).items()}
+        catalog = {viewdata._pid(viewdata.shown_project(f)): e for f, e in self.reads.catalog().items()}
         spots = [(i, j, pid) for pid, x in rows.items() for name in {x["name"], *((catalog.get(pid) or {}).get("aliases") or [])}
                  for i, j in projects._said_at(str(name), text)]
         said = {pid for i, j, pid in spots                 # "shop" inside "old shop" is not said on its own

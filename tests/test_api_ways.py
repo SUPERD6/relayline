@@ -4,11 +4,13 @@ import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
 import time
 import tomllib
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -72,6 +74,18 @@ class TestTheCommandLine(Calls):
             self.assertEqual([x["id"] for x in self.line("look", **env)["projects"]], [self.pid])        # its own folder's
 
 
+    @unittest.skipIf(os.name == "nt", "no Ctrl+C can be sent to one process there")
+    def test_who_gives_up_waiting_gets_no_error_text(self):
+        def start(args):
+            return subprocess.Popen([sys.executable, str(ROOT / "ccx.py"), "api", "v1", "changes", json.dumps(args), "--trial"], cwd=self.work,
+                                    env={**self.env, "CCX_LEAD": "user"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        upto = json.loads(start({"since": "x.0"}).communicate()[0])["data"]["upto"]
+        waits = start({"since": upto, "wait": 30})
+        time.sleep(4)
+        waits.send_signal(signal.SIGINT)
+        self.assertEqual((*waits.communicate(), waits.returncode), ("", "", 130))
+
+
 class TestTheWebPage(Calls):
     def setUp(self):
         super().setUp()
@@ -112,7 +126,8 @@ class TestTheWebPage(Calls):
         waits.start()
         began = time.monotonic()
         self.post("look", {})
-        self.assertTrue(waits.is_alive() or time.monotonic() - began > 6)
+        self.assertLess(time.monotonic() - began, 6)
+        self.assertTrue(waits.is_alive())
         waits.join()
 
     def test_only_from_the_page_itself(self):
@@ -152,8 +167,14 @@ def _imports():
             if isinstance(n, ast.Import):
                 found |= {a.name.removeprefix("ccx.") for a in n.names}
             elif isinstance(n, ast.ImportFrom):
-                mod = (n.module or "").removeprefix("ccx").lstrip(".")
+                parts = f.relative_to(ROOT / "ccx").parts
+                at = [*parts[:len(parts) - n.level], *(n.module or "").split(".")] if n.level else (n.module or "").split(".")[1:]
+                mod = ".".join(x for x in at if x) if n.level or (n.module or "").split(".")[0] == "ccx" else n.module
                 found |= {mod} | {f"{mod}.{a.name}".lstrip(".") for a in n.names}
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and re.fullmatch(r"(ccx)?\.+\w+", n.value):
+                found.add(n.value.removeprefix("ccx").lstrip("."))            # importlib.import_module("ccx.x")
+            elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "api":
+                found.add(f"api.{n.attr}")
     return out
 
 
@@ -173,6 +194,8 @@ def test_there_is_one_way_in():
     for me in (*rule["front"], *rule["hands_over"]):
         used = {x.partition(".")[2] for x in imports[me] if x.startswith("api.")}
         assert used <= offered, f"{me} takes from ccx/api.py what it does not offer: {used - offered}"
+    makes = {me for me, found in imports.items() if "commands.ui._interface" in found}
+    assert not makes, f"{makes}: the page gets the interface handed over, nobody else takes it from there"
     for me, why in rule["not_yet"].items():
         assert me in imports and "api" not in imports[me] and why, f"{me} uses the interface by now: move it to `front`"
 
@@ -188,9 +211,24 @@ def test_a_page_asks_nothing_else():
 
 def past(text):
     """What a page asks of its server beside the interface."""
-    return set(re.findall(r"/api/([a-z0-9_-]*)", text)) - {"v1", "alive"}
+    asked = set(re.findall(r"\bapi/([a-z0-9_-]*)", text)) - {"v1", "alive"}
+    return asked | set(re.findall(r"""api["'`]|api/v1/[^"'`]*\.\.""", text))
 
 
 def test_the_guard_sees_a_page_that_goes_past():
     assert past('fetch("/api/v1/look"); fetch(`/api/alive?hidden=1`)') == set()
     assert past('fetch("/api/overview"); get(base + "/api/" + name)') == {"overview", ""}
+    for text in ('fetch("api/overview")', 'fetch("/api" + "/overview")', 'fetch("/api/v1/../overview")'):
+        assert past(text), text
+
+
+def test_the_guard_sees_every_way_to_write_it(tmp_path, monkeypatch):
+    (tmp_path / "ccx" / "commands").mkdir(parents=True)
+    ways = ("from ..apiread import Reads", "from .. import apiread", "import ccx.apiread", "from ccx import apiread", 'import_module("ccx.apiread")')
+    for n, line in enumerate(ways):
+        (tmp_path / "ccx" / "commands" / f"x{n}.py").write_text(line + "\n", encoding="utf-8")
+    (tmp_path / "ccx" / "commands" / "y.py").write_text("from .api import cmd_api\nfrom .. import api\napi.apiread\n", encoding="utf-8")
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    found = _imports()
+    assert all("apiread" in found[f"commands.x{n}"] for n in range(len(ways))), found
+    assert {"commands.api", "api", "api.apiread"} <= found["commands.y"]

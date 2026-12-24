@@ -15,7 +15,7 @@
 
 | 从哪来 | 怎么叫 |
 |---|---|
-| 命令行 | `ccx api v1 look '{"lane": "doing"}' --trial`；参数写 `-` 就从标准输入读。答了或办成了退出码是 0，还等你点头（`done.did` 是否）是 4，没办成是 1 |
+| 命令行 | `ccx api v1 look '{"lane": "doing"}' --trial`；参数写 `-` 就从标准输入读。答了或办成了退出码是 0，还等你点头（`done.did` 是否）是 4，没办成是 1。2 和 3 是命令本身写错了，那时没有 JSON |
 | 网页 | `POST /api/v1/look`，正文是同一段 JSON，`X-CCX-Token` 里带页面的钥匙。只要 ccx 回答了就是 HTTP 200，办没办成看 `ok` |
 | MCP | 还没接。四个工具不变（[mcp-jobs](mcp-jobs.zh.md)），以后底下走同一套调用：`ccx_run` 是 `plan` 加 `start`，接着某件活做时是 `go_on`；`ccx_show` 是 `look`、`job`、`changes`；`ccx_decide` 是 `stop`、`accept`；`ccx_note` 不走这里 |
 
@@ -39,7 +39,7 @@
 8. **谁在调用，ccx 从连接认，不听参数里怎么说。** AI 只看得到自己的项目，只能停自己派的活，不能全部停。MCP 来的一律算 AI，在一件活里面、在一家 AI 的对话里敲的命令也算。
    **网页和命令行都证明不了是你本人**：「只有你」的意思是 ccx 认得出是 AI 就不办。所以每次点头从哪来的，ccx 都记下并显示出来（`event.who`）。
 9. **看的人不一定坐在那台电脑前。** 路径都相对项目；全路径（`folder`）不给别的电脑。
-10. `plan` 回了 `ask`，就带上它给的 `wish`、`project`，把选的那个 key 放进 `picked`，再调一次 `plan`。中间没有东西在等。
+10. ccx 不听大白话：谁收人的话，谁先把它变成 `wish`。`plan` 回了 `ask`，就带上它给的 `wish`、`project`，把选的那个 key 放进 `picked`，再调一次 `plan`。中间没有东西在等。
 
 每个调用都可以加 `lang`（`en` 或 `zh`）：ccx 写的句子用这种语言，固定的词不翻译，页面自己翻。还在试用的调用要带 `trial: true`，不带就不办。页面先调一次 `look`，之后拿它的 `upto` 调
 `changes`，带 `wait` 就不用一直问。
@@ -957,7 +957,6 @@ ccx 自己跑的检查。以后可能加词。
 | `taken` | 你收下了 |
 | `turned_down` | 你没收 |
 | `undone` | 撤回了；ok 是否，就是没撤全 |
-| `brought_back` | 撤回的又找回来了 |
 
 ### `word:text_of`
 

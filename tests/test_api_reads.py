@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, apiread, apispec, available, ledger, queue, viewdata
+from ccx import apijobs, apiread, apispec, available, ledger, projects, queue, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -331,13 +331,16 @@ class TestReads(AdapterEnv):
     def test_calls_at_once(self):
         """One of them waits for news: the others neither wait for it nor read its half-made answer."""
         rids = {self.record() for _ in range(4)}
+        rids.add(self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False))
         upto, wrong, n = self.ask("look")["upto"], [], []
+        said = [self.ask("look", lang=x)["needs"][0]["ask"] for x in ("en", "zh")]
+        self.assertNotEqual(*said)
 
         def ask(k):
             try:
                 for _ in range(5):
                     got = self.ask("look", lang=("en", "zh")[k % 2])
-                    n.append({j["id"] for j in got["jobs"]} == rids and "unread" not in got)
+                    n.append({j["id"] for j in got["jobs"]} == rids and "unread" not in got and said[k % 2] in json.dumps(got, ensure_ascii=False))
             except Exception as exc:  # noqa: BLE001
                 wrong.append(exc)
         waits = threading.Thread(target=lambda: self.ask("changes", {"since": upto, "wait": 8}))
@@ -350,7 +353,8 @@ class TestReads(AdapterEnv):
             t.join()
         took = time.monotonic() - began
         self.assertEqual((wrong, n), ([], [True] * 30))
-        self.assertTrue(waits.is_alive() or took > 8)
+        self.assertLess(took, 8)
+        self.assertTrue(waits.is_alive())
         waits.join()
         self.assertLessEqual(len(self.api.free), 4)
 
@@ -369,6 +373,106 @@ class TestReads(AdapterEnv):
                 self.assertNotIn("unread", self.ask("look", api=Api(self.p), only=["projects"]))
                 file.unlink() if before is None else file.write_bytes(before)
         self.assertEqual(self.ask("look", api=Api(self.p))["jobs"], whole["jobs"])
+
+    def test_what_is_half_there_is_said_to_be_unread(self):
+        self.record()
+        now, store, journal = time.time(), projects.store(self.p), queue.journal(self.work.resolve())
+        for file, text, part in (
+                (self.p.ledger, '{"ts": %f, "run_id": "x", "ae_by_agent": {"codex": 5\n' % now, "spend"),
+                (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": "five"}}\n' % now, "spend"),
+                (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": NaN}}\n' % now, "spend"),
+                (journal, '{"broken": \n', "needs"), (journal, None, "needs"),
+                *((store, x, "projects") for x in ('{"projects": [', "[]", '{"projects": 5}'))):
+            with self.subTest(file=file.name, text=text):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                before = file.read_bytes() if file.exists() else None
+                file.unlink(missing_ok=True)
+                file.mkdir() if text is None else file.write_text(text, encoding="utf-8")
+                it = Api(self.p)
+                for _ in range(2):                         # a second look does not take it for read
+                    got = self.ask("look", api=it)
+                    self.assertEqual((got.get("unread"), len(got["jobs"])), ([part], 1))
+                    if text and text.endswith("}}\n"):
+                        self.assertNotEqual(got["spend"]["spent"].get("usd"), 0)
+                self.assertEqual(len(self.ask("look", api=it, project=viewdata._pid(self.work))["jobs"]), 1)
+                file.rmdir() if text is None else file.unlink()
+                if before is not None:
+                    file.write_bytes(before)
+
+    def test_a_record_that_breaks_is_not_shown_as_it_was(self):
+        good, bad = self.record(), self.record()
+        self.ask("look")
+        (self.p.runs / bad / "run.json").write_text('{"state": "runn', encoding="utf-8")
+        got = self.ask("look")
+        self.assertEqual({j["id"]: j["state"] for j in got["jobs"]}, {good: "said_done", bad: "unreadable"})
+        for caller, more in ((Caller("ai", "claude", self.work), {}), (ME, {"project": viewdata._pid(self.work)})):
+            mine = self.ask("look", caller=caller, **more)
+            self.assertEqual(([j["id"] for j in mine["jobs"]], mine["unread"]), ([good], ["jobs"]))     # whose it is nobody can tell
+
+    def test_settings_that_make_no_sense(self):
+        self.record()
+        file = self.p.state / "tiers.toml"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("review = 3\n", "agents = 3\n", "[quota]\navoid_above = 'x'\n", "[providers]\nx = 1\n"):
+            with self.subTest(text=text):
+                file.write_text(text, encoding="utf-8")
+                self.assertEqual(len(self.ask("look", api=Api(self.p))["jobs"]), 1)
+
+    def test_somebody_far_away_sees_no_folder_of_this_computer(self):
+        deep = f"{self.work}/x"
+        refused = self.record(kind="refused", ok=False, result=None, error=f"look at {deep}", for_the_person=f"open {deep}/settings.json")
+        failed = self.record(ok=False, kind="error", error=f"cannot open {deep}", check={"cmd": f"{self.work}/run.sh", "passed": False, "exit": 1})
+        far = Caller("person", far=True)
+        for rid in (refused, failed):
+            self.assertIn(str(self.work), json.dumps(self.ask("job", id=rid)))
+            told = json.dumps([self.ask("job", caller=far, id=rid), self.ask("look", caller=far)])
+            self.assertNotIn(str(self.work), told)
+            self.assertNotIn(str(self.p.hub), told)
+
+    def test_many_who_wait_look_once(self):
+        self.record()
+        upto, looks = self.ask("look")["upto"], []
+        real = apiread.Reads._now
+
+        def now(*args, **more):
+            looks.append(1)
+            return real(*args, **more)
+        with mock.patch.object(apiread.Reads, "_now", now):
+            waits = [threading.Thread(target=lambda: self.ask("changes", {"since": upto, "wait": 6})) for _ in range(5)]
+            for t in waits:
+                t.start()
+            for t in waits:
+                t.join()
+        self.assertLessEqual(len(looks), 5 + 6)            # one look each, then one for all of them every 1.5 s; else 20 and more
+
+    def test_a_quota_that_moved_is_one_piece_of_news(self):
+        self.record()
+        real, used = available.survey, [0.5]
+
+        def survey(*a, **k):
+            r = json.loads(json.dumps(real(*a, **k), default=str))
+            r["agents"][0]["quota"] = [{"window": "5h", "used": used[0], "resets_at": 1900000000, "at": 1798000000, "old": False}]
+            return r
+        with mock.patch.object(available, "survey", survey):
+            upto = {x: self.ask("look", lang=x)["upto"] for x in ("en", "zh")}
+            used[0], self.api.shared.agents["at"] = 0.6, -1e9
+            for _ in range(4):
+                for x, news in upto.items():
+                    got = self.ask("changes", {"since": news}, lang=x)
+                    upto[x], used = got["upto"], [*used, "agents" in got["again"]]
+        self.assertLessEqual(sum(used[1:]), 3)
+        self.assertEqual(used[-2:], [False, False])
+
+    def test_without_its_own_file_it_still_shows_and_stops(self):
+        rid = self.record()
+        file = self.p.state / "api.db"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("no database", encoding="utf-8")
+        self.api = Api(self.p)
+        got = self.ask("look")
+        self.assertEqual(([j["id"] for j in got["jobs"]], got["unread"]), ([rid], ["jobs"]))
+        self.assertEqual(self.ask("stop", {"all": True, "request_id": "1"})["failed"], [])
+        self.assertIn("state/api.db", self.no("unreadable", "start", {"plan": "x", "request_id": "2"}))
 
     def test_an_ai_in_a_folder_of_its_project(self):
         rid = self.record()

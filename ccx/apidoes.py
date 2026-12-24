@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import re
+import sqlite3
 import subprocess
 import time
 import uuid
@@ -180,7 +181,13 @@ class Does:
             raise Refused("bad_request", "give exactly one of job, project, all")
         if caller.kind == "ai" and a.get("all"):
             raise Refused("not_allowed", self._say("not_yours", a))
-        _, before = self._before("stop", a, caller)
+        def note(kept):
+            with contextlib.suppress(sqlite3.Error):       # a stop waits for no record of it
+                self._note(a, caller, kept=kept)
+        try:
+            _, before = self._before("stop", a, caller)
+        except sqlite3.Error:
+            before = None
         out: dict = {"stopped": [], "stopping": [], "failed": []}
         everything = self.reads._now(a.get("lang"))
         good = everything["facts"]
@@ -198,17 +205,18 @@ class Does:
                      and (caller.kind != "ai" or self.reads.own(caller, f))}
         first, before = not before, before or {"jobs": meant, **({"paused": stop.dispatch_mark(self.p).exists()} if a.get("all") else {})}
         if first:
-            self._note(a, caller, kept=before)
+            note(before)
         now = [f for jid, rid in meant.items() if (f := good.get(jid)) and f.running and f.goes_on_by_itself(rid)]
-        for f in now:
-            self.reads.seen.note_came(f.job.id, "stop", source(caller))
+        with contextlib.suppress(sqlite3.Error):
+            for f in now:
+                self.reads.seen.note_came(f.job.id, "stop", source(caller))
         try:
             said = self._stop_all() if first and a.get("all") else self._stop_each(now, whole=bool(a.get("project") or a.get("all")))
         finally:
             if "paused" in before:                         # `ccx stop --all` keeps new jobs out; asked for here, only while it works
                 if not before["paused"]:
                     stop.dispatch_mark(self.p).unlink(missing_ok=True)
-                self._note(a, caller, kept={"jobs": meant})
+                note({"jobs": meant})
         after = self.reads._now(a.get("lang"))["facts"]
         for jid, rid in meant.items():
             f = after.get(jid)

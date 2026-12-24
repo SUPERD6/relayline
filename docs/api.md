@@ -17,7 +17,7 @@ breaks or gets old is replaced; the interface stays.
 
 | From | How it is called |
 |---|---|
-| Command line | `ccx api v1 look '{"lane": "doing"}' --trial`; `-` for the arguments reads them from standard input; exit 0 when it was answered or done, 4 when it still waits for a yes (`done.did` is false), 1 when it was not |
+| Command line | `ccx api v1 look '{"lane": "doing"}' --trial`; `-` for the arguments reads them from standard input; exit 0 when it was answered or done, 4 when it still waits for a yes (`done.did` is false), 1 when it was not. 2 and 3 mean that the command itself was wrong: then there is no JSON |
 | Web page | `POST /api/v1/look` with the same JSON as its body and the page's key in `X-CCX-Token`. HTTP 200 whenever ccx answered; `ok` says whether it was done |
 | MCP | Not connected yet. The four tools stay as they are ([mcp-jobs](mcp-jobs.md)) and will be on top of the same calls: `ccx_run` is `plan` with `start`, or `go_on` when it follows a job; `ccx_show` is `look`, `job` and `changes`; `ccx_decide` is `stop` and `accept`; `ccx_note` is not part of it |
 
@@ -51,7 +51,7 @@ breaks or gets old is replaced; the interface stays.
    conversation. **Neither the page nor the command line proves that it
    is you**: "only you" means that ccx turns down an AI it recognizes. So ccx notes where each yes came from, and shows it (`event.who`).
 9. **Who looks may be far from that computer.** Paths are relative to the project; a full path (`folder`) never goes to another computer.
-10. When `plan` answers `ask`, call `plan` again with the `wish` and `project` it gave and the key in `picked`. Nothing waits in between.
+10. ccx does not make sense of sentences: whoever takes the person's words turns them into a `wish` first. When `plan` answers `ask`, call `plan` again with the `wish` and `project` it gave and the key in `picked`. Nothing waits in between.
 
 Any call may also be sent `lang` (`en` or `zh`): the sentences ccx writes are in that language. The fixed words are never translated; a
 page does that. A call on trial wants `trial: true` with it, or it is turned down. A page calls `look` once, then `changes` with its `upto`; with `wait` there is no need to ask over and over.
@@ -974,7 +974,6 @@ One step of a job. Words may be added.
 | `taken` | you took it |
 | `turned_down` | you turned it down |
 | `undone` | taken back; `ok` false: not all of it |
-| `brought_back` | the undo was taken back |
 
 ### `word:text_of`
 

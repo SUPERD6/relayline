@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import closing
@@ -91,6 +92,11 @@ class Seen:
             db.execute("COMMIT")
             return {x: now if x in changed else old[x][1] for x in new}, f"{store}.{last}", news
 
+    def upto(self) -> str:
+        """The number everything stands at, as it was last noted by anybody."""
+        with closing(self._db()) as db:
+            return "{}.{}".format(*db.execute("SELECT coalesce((SELECT id FROM store), '0'), coalesce(max(n), 0) FROM seen").fetchone())
+
     def came(self) -> dict[str, dict[str, list]]:
         """{job: {call: [(when, where from)]}}: what was asked for through this interface."""
         out: dict = {}
@@ -131,14 +137,36 @@ class Caller:
         return self.project
 
 
-class Reads:
-    """One of these answers many calls: files that did not change are not read again."""
+def nowhere(x, roots: list[Path]):
+    """The answer without where its folders are, for a caller at another computer."""
+    if isinstance(x, dict):
+        return {k: nowhere(v, roots) for k, v in x.items()}
+    if isinstance(x, list):
+        return [nowhere(v, roots) for v in x]
+    if isinstance(x, str):
+        for root in roots:
+            for at in {str(root), root.as_posix()}:
+                x = x.replace(at + "/", "").replace(at + "\\", "").replace(at, root.name)
+    return x
 
-    def __init__(self, p, *, does=()):
+
+class Shared:
+    """What those who answer at the same time tell each other."""
+
+    def __init__(self):
+        self.turn = threading.Lock()                       # of those who wait for news one looks, for all of them
+        self.looked = 0.0                                  # when the last look at everything began, once it is over
+        self.agents: dict = {"at": -1e9, "ended": None, "rows": {}}        # rows: {language: what `available` said}, all of the same moment
+
+
+class Reads:
+    """One of these answers many calls, one at a time: files that did not change are not read again."""
+
+    def __init__(self, p, *, does=(), shared: Shared | None = None):
         self.unread: set[str] = set()                      # the parts of the last answer that hold something ccx could not read
-        self.p, self.rd, self.seen = p, Reader(p), Seen(p)
+        self.p, self.rd, self.seen, self.shared = p, Reader(p, keep_last=False), Seen(p), shared or Shared()
         self.queues, self.about = {}, {}                   # about: {id of a need: what an answer to it goes to}
-        self.ended = {}                                    # how many jobs had ended when the AIs were last looked at
+        self.roots: list[Path] = []                        # the folders of all projects
         self.does = set(does)                              # does: the calls whose buttons are named
 
     # ---- everything as it is now ----
@@ -154,14 +182,28 @@ class Reads:
     def cfg(self) -> dict:
         return self._try("agents", self.rd.cfg, {})        # a mistake in tiers.toml: which AIs there are cannot be told
 
+    def catalog(self) -> dict[Path, dict]:
+        file = projects.store(self.p)
+        got = self.rd.json_file(file)
+        if file.exists() and not (isinstance(got, dict) and isinstance(got.get("projects") or [], list)):
+            self.unread.add("projects")
+            return {}
+        return self._try("projects", lambda: viewdata._catalog(self.rd), {})
+
+    def _ledger(self) -> list[dict]:
+        rows = self.rd.ledger_rows()
+        if self.rd.skipped.get(self.p.ledger) or not all(isinstance(r, dict) for r in rows):
+            self.unread.add("spend")
+        return [r for r in rows if isinstance(r, dict)]
+
     def _facts(self, lang) -> tuple[dict, dict]:
         """({id: Facts}, {id: Job that cannot be read})"""
         from . import recover
         self._try("jobs", lambda: self.rd.every("api-sweep", 10, lambda: recover.sweep(self.p) or True), None)          # a job whose ccx process died is closed
         cfg, jobs = self.cfg(), collect(self.rd, self._try("jobs", self.seen.went_on, {}))
-        self.booked = self._try("spend", lambda: [r for r in self.rd.ledger_rows() if isinstance(r, dict)], [])
+        self.booked = self._try("spend", self._ledger, [])
         verdicts = self._try("jobs", lambda: ledger.last_verdicts(self.booked), {})
-        review_on = review_tests.trigger(cfg.get("review") or {}) != "off"
+        review_on = self._try("jobs", lambda: review_tests.trigger(cfg.get("review") or {}) != "off", True)
         self.queues = self._queues(jobs)
         landed = {it.get("run") for q in self.queues.values() for it in q["items"].values() if it.get("merged")}
         came = self._try("jobs", self.seen.came, {})
@@ -171,15 +213,17 @@ class Reads:
                 if job.unreadable:
                     raise ValueError
                 good[job.id] = Facts(self.rd, job, verdicts, landed, review_on, lang, came.get(job.id))
-            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):      # a damaged one hides no other
+            except DAMAGED:                                # a damaged one hides no other
                 bad[job.id] = job
         return good, bad
 
     def _queues(self, jobs) -> dict[Path, dict]:
         out = {}
-        for root in {*self._try("projects", lambda: viewdata._catalog(self.rd), {}), *(j.root for j in jobs.values() if j.root)}:
+        for root in {*self.catalog(), *(j.root for j in jobs.values() if j.root)}:
             try:
                 q = queue.from_events(root, self.rd.records(queue.journal(root), queue.read_event))
+                if self.rd.skipped.get(queue.journal(root)):
+                    self.unread.add("needs")
             except DAMAGED:
                 self.unread.add("needs")
                 continue
@@ -190,7 +234,7 @@ class Reads:
     def _now(self, lang, *, fresh: bool = False, since: str | None = None) -> dict:
         """All parts, the same for every caller: {part: value}, with `rows` {id: (project, row)} and `news`, what changed after
         `since`."""
-        self.unread = set()
+        self.unread, began = set(), time.monotonic()
         good, bad = self._facts(lang)
         ais = self._try("agents", lambda: self._agents(good, lang, fresh), [])
         needs = self._try("needs", lambda: self._needs(good, ais, lang), [])
@@ -199,7 +243,7 @@ class Reads:
         for jid, f in good.items():
             try:
                 rows[jid] = f.job.project, f.row(of.get(jid))
-            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            except DAMAGED:
                 rows[jid] = f.job.project, unreadable(f.job, lang, self.p)
         rows.update({jid: (None, unreadable(job, lang, self.p)) for jid, job in bad.items()})
         everything = {"facts": good, "rows": rows, "agents": ais, "needs": needs,
@@ -214,8 +258,9 @@ class Reads:
                 [("jobs", {jid: (pid, self._neutral(good.get(jid), row)) for jid, (pid, row) in rows.items()}, True), ("part", parts, False)], since)
             for jid, (_, row) in rows.items():
                 row["changed_at"] = round(at["jobs", jid])
+            self.shared.looked = max(self.shared.looked, began)
         except sqlite3.Error:
-            pass
+            self.unread.add("jobs")                        # what is new cannot be told
         everything["unread"] = [part for part in PARTS if part in self.unread]
         return everything
 
@@ -233,26 +278,29 @@ class Reads:
             last[pid] = max(last.get(pid, 0), *(when(r.get("ts")) or 0 for r in f.job.runs))
             open_[pid] = open_.get(pid, 0) + (rows[f.job.id][1]["lane"] != "ended")
         named = {}
-        for folder, e in viewdata._catalog(self.rd).items():
+        for folder, e in self.catalog().items():
             root = viewdata.shown_project(folder)
             pid = viewdata._pid(root)
             roots.setdefault(pid, root)
             last[pid] = max(last.get(pid, 0), when(e.get("last_active")) or 0)
             if root == folder or pid not in named:
                 named[pid] = str(e.get("name") or "")
+        self.roots = [r for r in roots.values() if r]
         return sorted((kept({"id": pid, "name": line(named.get(pid) or root.name, 80) or str(root), "folder": str(root),
                              "last_at": last.get(pid) or None, "git": (root / ".git").exists(), "open": open_.get(pid, 0)})
                        for pid, root in roots.items()), key=lambda x: (-x.get("last_at", 0), x["name"].casefold()))
 
     def _agents(self, good, lang, fresh: bool) -> list[dict]:
         cfg = self.cfg()
-        cfg = {**cfg, "ui": {**(cfg.get("ui") or {}), "lang": lang}} if lang else cfg
-        key = f"api-agents-{lang}"
-        ended = len(self.booked)                 # a job that just ended may have found an AI signed out or out of quota
-        if fresh or self.ended.get(key) != ended:          # their own commands, never a request to a model
-            self.rd._timed.pop(key, None)
-        self.ended[key] = ended
-        rows = self.rd.every(key, 30, lambda: available.survey(self.p, cfg, ask=fresh, refresh=fresh, probe=False)["agents"])
+        known, now, ended = self.shared.agents, time.monotonic(), len(self.booked)
+        # a job that just ended may have found an AI signed out or out of quota
+        if fresh or lang not in known["rows"] or known["ended"] != ended or now - known["at"] >= 30:
+            def look(lang, fresh=False):                   # fresh: asks their own commands, never a model
+                said = {**cfg, "ui": {**(cfg.get("ui") or {}), "lang": lang}} if lang else cfg
+                return available.survey(self.p, said, ask=fresh, refresh=fresh, probe=False)["agents"]
+            first = look(lang, fresh)
+            known = self.shared.agents = {"at": now, "ended": ended, "rows": {**{x: look(x) for x in known["rows"] if x != lang}, lang: first}}
+        rows = known["rows"][lang]
         best = [r["agent"] for group in available.by_preference([r for r in rows if r["agent"] in agents.NAMES], cfg) for r in group]
         rows = sorted(rows, key=lambda r: (not r["installed"]["ok"], best.index(r["agent"]) if r["agent"] in best else len(best)))
         doing, moves = {}, {}
@@ -294,6 +342,9 @@ class Reads:
                 if ledger._is_finite_num(x):
                     usd[name] = usd.get(name, 0) + x
                     priced.add(name)
+                else:
+                    self.unread.add("spend")
+                    unknown[name] = unknown.get(name, 0) + 1
             if n:
                 who = str(r.get("to") or "?") if len(by) < 2 else "?"
                 unknown[who] = unknown.get(who, 0) + n
@@ -381,7 +432,7 @@ class Reads:
             raise Refused("not_found", say("api_no_project", self.p, lang=lang))
 
     def look(self, a: dict, caller: Caller) -> dict:
-        only, lang = a.get("only") or PARTS, a.get("lang")
+        only, lang = a.get("only", PARTS), a.get("lang")
         limit = a.get("limit", LIMIT)
         if not 1 <= limit <= MOST or limit != int(limit):
             raise Refused("bad_request", f"limit: 1 to {MOST}")
@@ -389,7 +440,9 @@ class Reads:
         everything = self._now(lang, fresh=bool(a.get("fresh")))
         if a.get("project"):
             self._known(everything, scope, lang)
-        out: dict = {"upto": everything["upto"], **({"unread": bad} if (bad := [x for x in everything["unread"] if x in only]) else {})}
+        lost = scope and any(pid is None for pid, _ in everything["rows"].values())        # a record nobody can tell the project of
+        bad = [x for x in PARTS if x in only and (x in everything["unread"] or x == "jobs" and lost)]
+        out: dict = {"upto": everything["upto"], **({"unread": bad} if bad else {})}
         if "projects" in only:
             out["projects"] = [{k: v for k, v in x.items() if k != "folder" or not caller.far} for x in everything["projects"]
                                if caller.kind != "ai" or x["id"] == scope]
@@ -430,32 +483,44 @@ class Reads:
         wait = a.get("wait", 0)
         if not 0 <= wait <= 50:
             raise Refused("bad_request", "wait: 0 to 50")
-        scope, until, since = caller.scope(a.get("project"), a.get("lang")), time.monotonic() + wait, a["since"]
+        scope, looked, since = caller.scope(a.get("project"), a.get("lang")), time.monotonic(), a["since"]
+        until, everything = looked + wait, None
+
+        def rest(seconds):
+            (stop.wait if stop else time.sleep)(max(0, min(seconds, until - time.monotonic())))
+            return until > time.monotonic() and not (stop and stop.is_set())
         while True:
-            everything = self._now(a.get("lang"), since=since)
+            with self.shared.turn:                         # somebody else who waits may have looked just now
+                quiet = everything and self.shared.looked > looked and self._stands_at(since)
+                looked = max(looked, self.shared.looked)
+                if not quiet:
+                    everything = self._now(a.get("lang"), since=since)
             if a.get("project"):
                 self._known(everything, scope, a.get("lang"))
+            if quiet:
+                if rest(POLL):
+                    continue
+                return {"jobs": [], "again": [], "more": False, "upto": since}
             news, rows = everything["news"], everything["rows"]
             if news is None:
-                if everything["upto"] == since == "0.0" and until > time.monotonic():         # nothing can be kept, and the caller has it all: slowly
-                    (stop.wait if stop else time.sleep)(min(POLL, max(0, until - time.monotonic())))
-                    if until > time.monotonic() and not (stop and stop.is_set()):
-                        continue
+                if everything["upto"] == since == "0.0" and rest(POLL):        # nothing can be kept, and the caller has it all
+                    continue
                 return {"jobs": [], "again": list(PARTS), "upto": everything["upto"], "more": False}
+            news = [(kind, k, n) for kind, k, n in news if kind == "part" or k not in rows or scope in (None, rows[k][0])]
             page, more = news[:NEWS], len(news) > NEWS
-            jobs = [self._row(caller, everything["facts"].get(k), rows[k][1]) for kind, k, _ in page
-                    if kind == "jobs" and k in rows and (scope is None or rows[k][0] == scope)]
-            again = [part for part in PARTS if any(kind == "part" and k == part for kind, k, _ in page)]
-            if any(kind == "jobs" and k not in rows for kind, k, _ in page):           # one is gone: the list has to say so
-                again.append("jobs")
-            left = until - time.monotonic()
-            if page:
-                since = f"{since.partition('.')[0]}.{page[-1][2]}"
-            if jobs or again or left <= 0 or (stop and stop.is_set()):
+            since = f"{since.partition('.')[0]}.{page[-1][2]}" if more else everything["upto"]
+            if page or not rest(POLL):
+                jobs = [self._row(caller, everything["facts"].get(k), rows[k][1]) for kind, k, _ in page if kind == "jobs" and k in rows]
+                again = [part for part in PARTS if ("part", part) in {(kind, k) for kind, k, _ in page}]
+                if any(kind == "jobs" and k not in rows for kind, k, _ in page):       # one is gone: the list has to say so
+                    again.append("jobs")
                 return {"jobs": jobs, "again": again, "more": more, "upto": since}
-            if more:                                       # none of these were for this caller: the next ones may be
-                continue
-            (stop.wait if stop else time.sleep)(min(POLL, left))
+
+    def _stands_at(self, since: str) -> bool:
+        try:
+            return self.seen.upto() == since
+        except sqlite3.Error:
+            return False
 
     def _one(self, jid: str, caller: Caller, lang) -> tuple[Facts, dict]:
         scope = caller.scope(None)

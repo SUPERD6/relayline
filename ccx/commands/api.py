@@ -44,6 +44,8 @@ def cmd_api(a) -> int:
         p = paths()
         it = api.Api(p)
         out = it.call(a.name, args, _who(p))
+    except KeyboardInterrupt:                              # most often while it waits for news: nothing is lost
+        return 130
     except Exception as exc:  # noqa: BLE001 — whoever asks reads one answer, whatever is wrong here
         out = api.broke(a.name, exc)
     if isinstance(args, str) and "error" in out:

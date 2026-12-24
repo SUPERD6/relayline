@@ -5,6 +5,7 @@ A call or argument that is not in ccx/data/api.json is turned down here, before 
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 import sys
 import time
 import traceback
@@ -12,10 +13,10 @@ from pathlib import Path
 
 from . import apispec, viewdata
 from .apidoes import Does
-from .apiread import Caller, Reads, Refused
+from .apiread import Caller, Reads, Refused, Shared, nowhere
 from .lang import LANGS, current, say
 
-__all__ = ["Api", "At", "Caller"]
+__all__ = ["Api", "At", "Caller", "broke"]
 
 DESKS = 4                   # kept with what they have read; more calls at once get one for the moment
 LOOKS = ("look", "changes", "job", "text", "plan")          # change nothing
@@ -51,8 +52,8 @@ def broke(name: str, exc: Exception, p=None, lang: str | None = None) -> dict:
 class Desk:
     """What answers one call at a time: it remembers the files it has read, so two calls at once need one each."""
 
-    def __init__(self, p, checks: dict | None):
-        self.reads = Reads(p, does=("start", "go_on", "stop", "accept", "undo"))
+    def __init__(self, p, checks: dict | None, shared: Shared):
+        self.reads = Reads(p, does=("start", "go_on", "stop", "accept", "undo"), shared=shared)
         self.does = Does(self.reads, checks)
         self.calls = {"look": self.reads.look, "changes": self.reads.changes, "text": self.reads.text, "plan": self.does.plans.plan,
                       **{name: getattr(self.does, name) for name in ("job", "start", "go_on", "stop", "accept", "undo", "answer", "confirm")}}
@@ -61,15 +62,15 @@ class Desk:
 class Api:
     def __init__(self, p, checks: dict | None = None):
         """checks: {name: command}, the checks a caller of this connection may name."""
-        self.p, self.checks, self.spec = p, checks, apispec.load()
-        self.free = [Desk(p, checks)]
+        self.p, self.checks, self.spec, self.shared = p, checks, apispec.load(), Shared()
+        self.free = [Desk(p, checks, self.shared)]
 
     @contextlib.contextmanager
     def _desk(self):
         try:
             desk = self.free.pop()                         # one step, so that no two threads get the same one
         except IndexError:
-            desk = Desk(self.p, self.checks)
+            desk = Desk(self.p, self.checks, self.shared)
         try:
             yield desk
         finally:
@@ -83,13 +84,16 @@ class Api:
         """The whole answer, envelope and all. It never raises: what went wrong is in `error`."""
         rule = self.spec["calls"].get(name) if isinstance(name, str) else None
         answer = {"version": self.spec["version"], "at": round(time.time()), **({"stage": rule["stage"]} if rule else {}), "ok": False}
-        if viewdata.is_demo(self.p):
-            answer["made_up"] = True
         lang = args.get("lang") if isinstance(args, dict) and args.get("lang") in LANGS else None
         try:
+            if viewdata.is_demo(self.p):
+                answer["made_up"] = True
             answer |= {"ok": True, "data": self._data(name, rule, args, caller, lang)}
         except Refused as exc:
             answer["error"] = {"code": exc.code, "say": str(exc), **({"next": exc.then} if exc.then else {})}
+        except sqlite3.DatabaseError as exc:
+            answer |= broke(name, exc, self.p, lang)
+            answer["error"]["say"] = say("api_store", self.p, lang=lang, file="state/api.db")
         except Exception as exc:  # noqa: BLE001 — a page or an AI gets an answer, not a broken connection
             answer |= broke(name, exc, self.p, lang)
         return answer
@@ -114,4 +118,5 @@ class Api:
         if name not in LOOKS and viewdata.is_demo(self.p):
             raise Refused("cannot", say("api_only_made_up", self.p, lang=lang))
         with self._desk() as desk:
-            return desk.calls[name]({**args, "lang": lang or current(self.p)}, caller)      # looked up once, not for each sentence
+            data = desk.calls[name]({**args, "lang": lang or current(self.p)}, caller)      # looked up once, not for each sentence
+            return nowhere(data, [*sorted(desk.reads.roots, key=lambda r: -len(str(r))), self.p.hub, Path.home()]) if caller.far else data

@@ -203,8 +203,7 @@
     "stopped": {"en": "stopped or broke off", "zh": "停了或断了"},
     "taken": {"en": "you took it", "zh": "你收下了"},
     "turned_down": {"en": "you turned it down", "zh": "你没收"},
-    "undone": {"en": "taken back; `ok` false: not all of it", "zh": "撤回了；ok 是否，就是没撤全"},
-    "brought_back": {"en": "the undo was taken back", "zh": "撤回的又找回来了"}
+    "undone": {"en": "taken back; `ok` false: not all of it", "zh": "撤回了；ok 是否，就是没撤全"}
    }
   },
   "text_of": {
