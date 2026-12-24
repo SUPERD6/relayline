@@ -200,6 +200,7 @@ auto_paid = false         # true: --to auto may also pick an agent billed per to
 small_self = false        # ccx config set routing.small_self on
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
+self_check = true         # experimental: after an AI tool was updated, check offline that ccx still works with it; broken -> new work goes elsewhere / 实验性：命令行更新后先离线自检，坏了新活先给别家
 find_models = false       # experimental: once a day ask the tools' own programs for new models; ccx models / 实验性：每天问一次官方工具有没有新型号
 cold_start = false        # experimental (#426): no learned history -> first tier from [cold_start]; see below / 实验性：无历史时首档查起步表
 small_self_by = "files"   # files（#200 的规则，默认）| cost（实验：自己做贵不贵）
@@ -468,6 +469,12 @@ max_tokens = 0
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。
 stall_minutes = 0
+# Experimental: an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool.
+# 实验性：断了连接、各家 AI 的服务一家都连不上时，停下并留着已做的，不换别家（换了也一样）。网好了用 ccx resume 接着做。
+offline_stop = true
+# Experimental: start no run while fewer MB than this are free where ccx's folder, the project or the temp folder is; 0 = do not look.
+# 实验性：ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工，并说还差多少；0 = 不看。100 是估的，没有实测过一次运行要多少。
+min_free_mb = 100
 # Experimental: stop before any agent starts when a file the brief or --check names is missing; false = only warn (default).
 # 实验性：brief 或 --check 点名的文件不存在就在启动子 agent 之前停下（退出码 2）；false = 只警告（默认）。--no-preflight-files 单次跳过。
 preflight_files = false

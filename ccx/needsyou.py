@@ -163,6 +163,8 @@ def _asks(rec: dict, verdict: dict | None, now: float, beat: float | None) -> di
         from .envfail import disk_full, env_cause
         if disk_full(err):
             why = "w_env_disk"
+        elif rec.get("offline"):
+            why = "w_env_offline"
         elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
         return {"kind": "decide", "what": "a_env",
