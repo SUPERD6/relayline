@@ -27,7 +27,8 @@ COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
-             "files_before",             # left changed by the run whose conversation this one carries on
+             "files_before",             # left changed by the runs this one goes on from
+             "files_before_error",       # ... or that could not be told
              "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
@@ -245,7 +246,7 @@ def receipt_headline(res: dict) -> str:
     checked = (check.get("passed") is True and not any(check.get(k) for k in
                ("weak", "status", "note", "basis_changed", "covers_unknown")) and not task_program(check))
     reviewed = (review_shown(review) == "pass" and not review.get("edited_tests")       # #1315: not the same vendor's
-                and not res.get("files_before"))         # half of the work was not in what the reviewer got
+                and not res.get("files_before") and not res.get("files_before_error"))     # not all was in what it got
     if a is not None:
         checked, reviewed = checked and a.get("check") == "passed", reviewed and a.get("review") == "passed"
     if status != "done" or not (checked or reviewed):

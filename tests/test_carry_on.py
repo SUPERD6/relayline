@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,8 @@ from test_ccx import FAKES
 from test_takeover import (CSID, DONE_CLAUDE, DONE_CODEX, HOUR, QUOTA_CLAUDE, QUOTA_CODEX, SID, TOOL, Base,
                            claude_lines, codex_lines)
 
-from ccx import folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts
+from ccx import delegate, folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts
+from ccx.cli import main
 from ccx.commands import carry_on
 from ccx.config import Paths
 from ccx.runners import pid_alive
@@ -1193,6 +1195,352 @@ class TestTheReceiptOfOneThatDied(Case):
         self.died("--again")
         left = carry_on._before(Paths(self.hub), SID, Path(self.cwd))
         self.assertEqual(left, {"run": died["run_id"], "files": ["b.py"]})
+
+    def resumed(self, run, *more, **env):
+        r = self.ccx("resume", run, "go on", *more, "--from", "user",
+                     env={"FAKE_WRITE": "a.py=1", "FAKE_FILES_CHANGED": "a.py", **env})
+        return json.loads(r.stdout or "null") or self.fail(r.stderr)
+
+    def edit(self, name="notes.md"):
+        """Somebody else at work in the folder: a resume then counts from its own start."""
+        Path(self.cwd, name).write_text("mine", encoding="utf-8")
+
+    def test_a_resume_that_counts_from_its_own_start_names_what_was_left(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        Path(self.cwd, "c.py").write_text("z = 1\n", encoding="utf-8")
+        for args in (["add", "c.py"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "c"]):
+            subprocess.run(["git", *args], cwd=self.cwd, check=True)
+        out = self.resumed(died["run_id"], "--review", "on")
+        self.assertEqual((out["files_before"]["run"], out["files_before"]["files"]), (died["run_id"], ["b.py"]), out)
+        self.assertEqual((out["review"]["verdict"], out["headline"]), ("pass", "UNVERIFIED"), out)
+        asked = [x["prompt"] for x in self.calls() if "[ccx review" in x["prompt"]][-1]
+        self.assertIn("these files were changed already, by the work it goes on with or by others: `b.py`", asked)
+        self.assertNotIn("+y = 2", asked)
+        # one that joins it has what it had, one that does not has its work too
+        joined = self.resumed(out["run_id"], "--review", "on", FAKE_WRITE="d.py=1")
+        self.assertEqual((joined["files_before"], joined["headline"]), (out["files_before"], "UNVERIFIED"), joined)
+        self.edit()
+        last = self.resumed(joined["run_id"], FAKE_WRITE="e.py=1")
+        self.assertEqual((last["files_before"]["run"], last["files_before"]["files"]),
+                         (died["run_id"], ["a.py", "b.py", "d.py"]), last)                # not the person's notes.md
+        self.assertNotIn("b.py", json.loads(self.ccx("undo", last["run_id"]).stdout)["restore"])
+
+    def test_a_resume_that_joins_has_it_in_its_own_review(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        out = self.resumed(self.died()["run_id"], "--review", "on")
+        self.assertNotIn("files_before", out)
+        self.assertEqual(out["headline"], "DONE", out)
+        self.assertIn("+y = 2", [x["prompt"] for x in self.calls() if "[ccx review" in x["prompt"]][-1])
+
+    def test_a_resume_of_one_that_was_settled_or_changed_nothing_names_nothing(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        for settled in ("review", "verify", "nothing"):
+            with self.subTest(settled):
+                if settled == "review":
+                    r = self.ccx(*TO_CODEX, "--mode", "write", "--review", "on", "write a parser",
+                                 env={"FAKE_WRITE": "a.py=1"})
+                    first = json.loads(r.stdout)["run_id"]
+                else:
+                    self.then = self.then if settled == "verify" else "pass"
+                    first = self.died("--again")["run_id"]
+                if settled == "verify":
+                    self.edit("first.md")
+                    self.assertIn("files_before", self.resumed(first))
+                    r = self.ccx("verify", first, "--ok", "1")
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.edit(f"{settled}.md")
+                self.assertNotIn("files_before", self.resumed(first), settled)
+
+    def test_only_what_the_run_before_can_have_changed_is_named_to_a_resume(self):
+        self.repo()
+        Path(self.cwd, "draft.md").write_text("mine", encoding="utf-8")
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        r = self.ccx("undo", died["run_id"], "--apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("files_before", self.resumed(died["run_id"]))             # nothing of its work is left
+        self.then = "open('draft.md', 'w').write('its')"
+        died = self.died("--again")
+        self.edit("more.md")
+        self.assertEqual(self.resumed(died["run_id"])["files_before"]["files"], ["draft.md"])
+
+    def test_a_review_alone_does_not_settle_one_that_edited_tests(self):
+        Path(self.cwd, "test_b.py").write_text("def test_b():\n    assert 1\n", encoding="utf-8")
+        self.repo("test_b.py")
+        r = self.ccx(*TO_CODEX, "--mode", "write", "--review", "on", "write a parser",
+                     env={"FAKE_WRITE": "test_b.py=def test_b(): pass"})
+        first = json.loads(r.stdout)
+        self.assertEqual((first["review"]["verdict"], first["headline"]), ("pass", "UNVERIFIED"), first)
+        self.edit()
+        self.assertEqual(self.resumed(first["run_id"])["files_before"]["files"], ["test_b.py"])
+
+    def test_once_it_is_accepted_a_resume_names_nothing(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        carried, _ = self.goes_on(died)
+        self.edit()
+        resumed = self.resumed(died["run_id"])
+        for out, more in (carried, "x.py=1"), (resumed, "y.py=1"):
+            self.assertIn("files_before", out)
+            self.assertEqual(self.ccx("verify", out["run_id"], "--ok", "1").returncode, 0)
+            again = self.resumed(out["run_id"], "--review", "on", FAKE_WRITE=more)
+            self.assertNotIn("files_before", again)
+            self.edit(f"{out['run_id']}.md")
+            self.assertNotIn("files_before", self.resumed(out["run_id"]))
+
+    def test_a_message_answered_in_between_does_not_hide_it(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        r = self.ccx("say", "--to", "codex", "--resume", died["run_id"], "how far?", "--cwd", self.cwd, "--from", "deepseek")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        side = json.loads(r.stdout)["resumed"]["run_id"]
+        self.assertEqual(self.resumed(side, "--review", "on")["files_before"]["files"], ["b.py"])
+
+    def commit(self, *names):
+        for args in (["add", *names], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x", "--", *names]):
+            subprocess.run(["git", *args], cwd=self.cwd, check=True)
+
+    def test_what_the_person_committed_and_edited_again_is_not_named_to_a_resume(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2'); open('new.py', 'w').write('1'); open('left.py', 'w').write('1')"
+        died = self.died()
+        self.commit("b.py", "new.py")
+        self.edit("b.py")
+        self.edit("new.py")
+        self.assertEqual(self.resumed(died["run_id"])["files_before"]["files"], ["left.py"])
+
+    def test_without_a_commit_they_are_named_too(self):
+        Path(self.cwd, "b.py").write_text("y = 1\n", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "b.py"]):
+            subprocess.run(["git", *args], cwd=self.cwd, check=True)
+        self.then = "open('b.py', 'w').write('y = 2'); open('new.py', 'w').write('1')"
+        died = self.died()
+        self.edit()
+        self.assertEqual(self.resumed(died["run_id"])["files_before"]["files"], ["b.py", "new.py"])
+        self.assertEqual(carry_on._before(Paths(self.hub), SID, Path(self.cwd))["files"],
+                         ["a.py", "b.py", "new.py", "notes.md"])
+
+    def test_accepting_the_run_that_is_named_clears_it(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        out = self.resumed(died["run_id"])
+        self.assertEqual(out["files_before"]["run"], died["run_id"])
+        self.assertEqual(self.ccx("verify", died["run_id"], "--ok", "1").returncode, 0)
+        self.assertNotIn("files_before", self.resumed(out["run_id"]))
+
+    def test_what_it_took_from_the_person_is_named_to_a_resume(self):
+        self.repo()
+        self.edit("b.py")
+        self.then = "import subprocess; subprocess.run(['git', 'checkout', '-q', 'b.py'])"
+        died = self.died()
+        self.edit()
+        self.assertEqual(self.resumed(died["run_id"])["files_before"]["files"], ["b.py"])
+
+    def test_the_others_left_are_named_when_the_first_is_accepted(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        second = self.resumed(died["run_id"], FAKE_WRITE="c.py=1", FAKE_FILES_CHANGED="c.py")
+        self.edit("more.md")
+        third = self.resumed(second["run_id"], "--review", "on")
+        self.assertEqual(third["files_before"]["files"], ["b.py", "c.py"])
+        self.assertEqual(self.ccx("verify", died["run_id"], "--ok", "1").returncode, 0)
+        last = self.resumed(third["run_id"], "--review", "on", FAKE_WRITE="z.py=1")        # joins the third
+        self.assertEqual((last["files_before"]["run"], last["files_before"]["files"], last["headline"]),
+                         (second["run_id"], ["c.py"], "UNVERIFIED"))
+
+    def test_what_one_in_the_middle_did_is_named_two_resumes_later(self):
+        """What the first one left alone, or found otherwise: the person's untracked file, an edit, a commit."""
+        for before, between, does in (
+                ("draft.md", None, "open('draft.md', 'w').write('of the agent')"),
+                (None, "edit", "import subprocess; subprocess.run(['git', 'checkout', '-q', 'b.py'])"),
+                (None, "commit", "open('b.py', 'w').write('y = 1\\n')")):
+            with self.subTest(does=does):
+                self.tearDown()
+                self.setUp()
+                self.repo()
+                if before:
+                    self.edit(before)
+                first = self.died()
+                self.edit("b.py" if between else "one.md")
+                if between == "commit":
+                    self.commit("b.py")
+                wrap = Path(self.tmp.name) / "does.py"
+                wrap.write_text(f"import sys\nif 'exec' in sys.argv:\n    {does}\n" + (FAKES / "fake_codex.py").read_text(
+                    encoding="utf-8"), encoding="utf-8")
+                second = self.resumed(first["run_id"], CCX_CODEX_BIN=str(wrap), FAKE_WRITE="", FAKE_FILES_CHANGED="")
+                self.edit("two.md")
+                third = self.resumed(second["run_id"], FAKE_WRITE="c.py=1", FAKE_FILES_CHANGED="c.py")
+                self.edit("three.md")
+                last = self.resumed(third["run_id"], "--review", "on")
+                self.assertEqual((last["files_before"]["run"], last["files_before"]["files"], last["headline"]),
+                                 (second["run_id"], sorted([before or "b.py", "c.py"]), "UNVERIFIED"))
+
+    def test_a_new_file_committed_in_part_is_named(self):
+        self.repo()
+        self.then = "open('new.py', 'w').write('good\\nbad\\n')"
+        died = self.died()
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=b"good\n", capture_output=True, cwd=self.cwd,
+                              check=True).stdout.decode().strip()
+        for args in (["update-index", "--add", "--cacheinfo", f"100644,{blob},new.py"],
+                     ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "part"]):
+            subprocess.run(["git", *args], cwd=self.cwd, check=True)
+        second = self.resumed(died["run_id"], FAKE_WRITE="new.py=good and more", FAKE_FILES_CHANGED="new.py")
+        self.assertEqual(second["files_before"]["files"], ["new.py"])
+        joined = self.resumed(second["run_id"], "--review", "on")               # that one wrote it too: still not committed
+        self.assertEqual((joined["files_before"]["files"], joined["headline"]), (["new.py"], "UNVERIFIED"))
+
+    def test_what_the_runs_before_a_takeover_left_is_named_after_it(self):
+        """Also what only the second one did: a file the first left alone, one it found otherwise."""
+        self.repo()
+        self.edit("draft.md")
+        first = self.died()
+        self.edit("b.py")
+        self.commit("b.py")
+        self.then = ("open('draft.md', 'w').write('of the agent'); open('b.py', 'w').write('y = 1\\n'); "
+                     "open('back.py', 'w').write('1')")
+        done, _ = self.goes_on(self.died("--again"))
+        self.assertEqual(done["files_before"]["files"], ["b.py", "back.py", "draft.md"])
+        self.assertEqual(self.ccx("verify", first["run_id"], "--ok", "1").returncode, 0)
+        Path(self.cwd, "back.py").unlink()
+        out = self.resumed(done["run_id"], "--review", "on", FAKE_WRITE="q.py=1", FAKE_CLAUDE_CHANGED="q.py",
+                           FAKE_REVIEW_BY="codex")
+        self.assertEqual(out["review"]["verdict"], "pass", out)
+        self.assertEqual((out["files_before"]["files"], out["headline"]), (["a.py", "b.py", "draft.md"], "UNVERIFIED"), out)
+        self.assertEqual(self.ccx("verify", done["run_id"], "--ok", "1").returncode, 0)
+        self.assertNotIn("files_before", self.resumed(done["run_id"], FAKE_WRITE="r.py=1", FAKE_CLAUDE_CHANGED="r.py"))
+
+    def test_what_was_committed_after_a_takeover_is_not_named(self):
+        """With a change of the person's, or in two commits: nothing is left to look at."""
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        done, _ = self.goes_on(self.died(), FAKE_WRITE="b.py=y = 3", FAKE_CLAUDE_CHANGED="b.py")
+        self.assertEqual(done["files_before"]["files"], ["b.py"])
+        for text in ("y = 4\n", "y = 5\n"):
+            Path(self.cwd, "b.py").write_text(text, encoding="utf-8")
+            self.commit("b.py")
+            out = self.resumed(done["run_id"], "--review", "on", FAKE_WRITE=f"q.py={text}", FAKE_CLAUDE_CHANGED="q.py",
+                               FAKE_REVIEW_BY="codex")
+            self.assertNotIn("files_before", out)
+            self.assertEqual((out["review"]["verdict"], out["headline"]), ("pass", "DONE"), out)
+
+    def test_what_one_in_the_middle_did_is_named_by_the_one_that_goes_on(self):
+        self.repo()
+        self.edit("draft.md")
+        self.died()
+        self.then = "open('draft.md', 'w').write('of the agent')"
+        self.died("--again")
+        self.then = "pass"
+        self.died("--again")
+        self.assertEqual(carry_on._before(Paths(self.hub), SID, Path(self.cwd))["files"], ["draft.md"])
+
+    def test_a_joined_one_without_its_snapshot_does_not_hide_what_was_before(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        second = self.resumed(died["run_id"])
+        third = self.resumed(second["run_id"], FAKE_WRITE="c.py=1", FAKE_FILES_CHANGED="c.py")
+        (self.hub / "ccx" / "runs" / second["run_id"] / "undo.json").unlink()
+        self.assertIn("b.py", self.resumed(third["run_id"], FAKE_WRITE="d.py=1")["files_before"]["files"])
+
+    def test_what_was_committed_since_is_not_named_one_resume_later(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        second = self.resumed(died["run_id"], FAKE_WRITE="c.py=1", FAKE_FILES_CHANGED="c.py")
+        self.assertEqual(second["files_before"]["files"], ["b.py"])
+        self.commit("b.py")
+        self.edit("b.py")
+        self.assertEqual(self.resumed(second["run_id"])["files_before"]["files"], ["c.py"])
+
+    def test_a_run_that_does_not_say_what_was_there_does_not_hide_it(self):
+        """By an older ccx, or git could not tell then. The first one made only a new file: both start from HEAD."""
+        self.repo()
+        self.then = "open('new.py', 'w').write('1')"
+        died = self.died()
+        self.edit()
+        second = self.resumed(died["run_id"])
+        file = self.hub / "ccx" / "runs" / second["run_id"] / "run.json"
+        rec = json.loads(file.read_text(encoding="utf-8"))
+        rec.pop("files_before")
+        file.write_text(json.dumps(rec), encoding="utf-8")
+        out = self.resumed(second["run_id"], "--review", "on", FAKE_WRITE="z.py=1")
+        self.assertEqual((out["files_before"]["files"], out["headline"]), (["new.py"], "UNVERIFIED"))
+        # the record of the first one is gone: what the second had written down is what is left to go by
+        file.write_text(json.dumps({**rec, "files_before": {"run": died["run_id"], "files": ["new.py"]}}), encoding="utf-8")
+        shutil.rmtree(self.hub / "ccx" / "runs" / died["run_id"])
+        self.assertEqual(self.resumed(out["run_id"])["files_before"]["files"], ["new.py"])
+
+    def test_an_answer_in_read_mode_settles_nothing(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        r = self.ccx("resume", died["run_id"], "what is left?", "--from", "user")
+        read = json.loads(r.stdout)["run_id"]
+        file = self.hub / "ccx" / "runs" / read / "run.json"
+        rec = json.loads(file.read_text(encoding="utf-8"))
+        file.write_text(json.dumps({**rec, "mode": "read"}), encoding="utf-8")
+        self.assertEqual(self.ccx("verify", read, "--ok", "1").returncode, 0)
+        self.edit()
+        # resumed in write mode: a read run is gone on with in read mode, unless its record says otherwise
+        got = delegate._left_by_the_ones_before(
+            Paths(self.hub), json.loads(file.read_text(encoding="utf-8")), {"repo": str(self.cwd)})
+        self.assertEqual(got["files"], ["b.py"])
+
+    def test_a_record_that_cannot_be_written_at_the_start_does_not_end_it(self):
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        write, refused = delegate._write_record, []
+
+        def once(run_dir, record):
+            if "files_before" in record and not refused:
+                refused.append(1)
+                raise PermissionError(13, "refused")
+            return write(run_dir, record)
+        env = {**self.env, "FAKE_WRITE": "a.py=1", "FAKE_FILES_CHANGED": "a.py"}
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.chdir(self.work), \
+                mock.patch.object(delegate, "_write_record", once), mock.patch("sys.stdout", io.StringIO()) as out:
+            main(["resume", died["run_id"], "go on", "--from", "user"])
+        self.assertTrue(refused)
+        self.assertEqual(json.loads(out.getvalue())["files_before"]["files"], ["b.py"])
+
+    def test_one_that_was_cut_off_at_its_start_does_not_hide_it(self):
+        """No files_before in its record yet; with and without the snapshot it is compared with."""
+        self.repo()
+        self.then = "open('b.py', 'w').write('y = 2')"
+        died = self.died()
+        self.edit()
+        cut = self.hub / "ccx" / "runs" / self.resumed(died["run_id"], FAKE_WRITE="")["run_id"]
+        rec = json.loads((cut / "run.json").read_text(encoding="utf-8"))
+        for k in ("files_before", "result", "diffstat", "kind"):
+            rec.pop(k, None)
+        (cut / "run.json").write_text(json.dumps({**rec, "ok": False, "attempts": []}), encoding="utf-8")
+        for i in range(2):
+            self.edit(f"more{i}.md")
+            left = self.resumed(cut.name)["files_before"]
+            self.assertEqual((left["run"], left["files"]), (died["run_id"], ["b.py"]))
+            (cut / "undo.json").unlink(missing_ok=True)
+
+    def test_when_git_cannot_tell_a_review_alone_is_not_enough(self):
+        rec = {"run_id": "x", "ok": True, "state": "done", "result": {"status": "done"}, "agent": "codex",
+               "review": {"verdict": "pass", "by": "claude"}}
+        self.assertEqual(leadview.record_headline(rec), "DONE")
+        self.assertEqual(leadview.record_headline({**rec, "files_before_error": "OSError: x"}), "UNVERIFIED")
 
     def test_the_same_agent_that_tries_again_does_not_hide_them(self):
         self.repo()

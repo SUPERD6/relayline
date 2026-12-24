@@ -26,6 +26,29 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     return r.returncode, z_names(r.stdout)
 
 
+def blobs(repo: Path, raw: list[str]) -> dict[str, str]:
+    """{name: the id git would give its text now} of these untracked files, to tell later which were committed as they
+    are; without those that are links or behind one, not there, too many or too long, and those after one that git
+    cannot read."""
+    left, names, real = MARK_HASH_TOTAL, [], [_unquote(x) for x in raw[:MARKS_MAX] if _readable(x)]
+    outside = _behind_link(repo, real)
+    for n in real:
+        if n in outside or n.startswith('"') or "\n" in n or "\r" in n:      # git takes one name a line, "..." as quoted
+            continue
+        try:
+            st = os.lstat(_undo_path(repo / n))
+        except (OSError, ValueError):
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_size <= left:
+            left -= st.st_size
+            names.append(n)
+    if not names:
+        return {}
+    r = subprocess.run([git_exe(repo), "hash-object", "--stdin-paths"], cwd=repo, capture_output=True, env=real_objects(),
+                       input="".join(f"{n}\n" for n in names).encode())
+    return dict(zip(names, r.stdout.decode("ascii", "replace").split()))
+
+
 def _undo_path(path: Path) -> Path:
     """#1467: use extended Windows names only for filesystem calls, never in Git or the undo result.
     Prefix the absolute spelling as-is: resolving it first would follow the very links we need to check."""
