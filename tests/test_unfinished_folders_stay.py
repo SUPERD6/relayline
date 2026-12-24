@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from ccx import closing, guardrails, ledger, project, queue
+from ccx import closing, guardrails, ledger, project, queue, workspace
 from test_guardrails_1500 import git
 from test_project_close import chat, proj, record, worktree  # noqa: F401
 from test_tidy import REPO
@@ -340,6 +340,22 @@ def test_a_queue_deleted_from_the_project_still_says_what_is_not_finished(proj, 
     assert [u["id"] for u in closing.preview(root, p)["unfinished"]] == ["q1"]
     put_away(root, p, way)
     assert wt.exists()
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_a_project_moved_with_its_worktrees_keeps_what_is_not_finished(proj, way):  # noqa: F811
+    root, p = proj
+    wt = done(root, root, p, "r-a")
+    queue.update(root, "q1", status="blocked", why="asks something")
+    new = root.parent / "elsewhere"
+    new.mkdir()
+    for x in (root, wt.parent.parent):
+        x.rename(new / x.name)
+    moved, there = new / root.name, new / wt.relative_to(root.parent)
+    git(moved, "worktree", "repair", str(there))
+    assert workspace.made_by_ccx(there) and [i["status"] for i in queue.load(moved)["items"].values()] == ["blocked"]
+    put_away(moved, p, way)
+    assert there.exists()
 
 
 def test_what_only_the_file_in_the_project_says_is_a_question_and_accepts_nothing(proj):  # noqa: F811
