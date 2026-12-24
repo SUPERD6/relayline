@@ -11,8 +11,12 @@ FULL = "no space left on device"        # one of envfail.DISK_FULL: how kind `en
 FILE, MARK = "disk-room", "disk-full"
 
 
-class DiskFull(RuntimeError):
-    """The run did not start, or could not go on, because the hub's disk is full."""
+class DiskFull(OSError):
+    """The run did not start because a disk is full: nothing was sent, nothing was spent."""
+
+    def __init__(self, said: str):
+        super().__init__(said)
+        self.errno = errno.ENOSPC
 
 
 def is_full(e: BaseException) -> bool:
@@ -39,6 +43,11 @@ class Room:
                 self.full = True
         return not self.full
 
+    def again(self) -> bool:
+        """Is there still space beside the room held? Asked after something that ran and failed."""
+        self.give()
+        return self.take()
+
     def give(self) -> None:
         drop(self.dir)
 
@@ -50,9 +59,29 @@ class Room:
             pass
 
 
+def write_end(path: Path, text: str) -> None:
+    """All of it, or on a full disk its end: the rest would take the space the run's record needs."""
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as e:
+        if not is_full(e):
+            raise
+        end = text[-ROOM // 16:]
+        path.write_text(end[end.find("\n") + 1:], encoding="utf-8")
+
+
 def drop(run_dir: Path) -> None:
     try:
         (run_dir / FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def drop_old(run_dir: Path, now: float) -> None:
+    """In a folder with no record yet: only one no live ccx can still be preparing."""
+    try:
+        if now - (run_dir / FILE).stat().st_mtime > 86400:
+            drop(run_dir)
     except OSError:
         pass
 

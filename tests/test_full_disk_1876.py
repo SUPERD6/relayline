@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 import unittest
@@ -19,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_ccx import Env  # noqa: E402
 
-from ccx import cli, delegate, diskroom, ledger, recover  # noqa: E402
+from ccx import cli, delegate, diskroom, ledger, metering, recover  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
 ANSWER = "the answer nobody may lose"
@@ -27,7 +28,8 @@ ANSWER = "the answer nobody may lose"
 
 class Disk:
     """The hub's disk, once `full`: a run's own room can be written only after it was given back, and not taken again.
-    `room` False: there is none in it either (another program took it at once)."""
+    `room` False: there is none in it either (another program took it at once). As on a real one, a file can still be
+    made (or emptied); what is refused is what goes in it."""
 
     def __init__(self, hub: Path):
         self.hub, self.full, self.room, self.refused = str(hub.resolve()), False, True, []
@@ -42,23 +44,33 @@ class Disk:
         held = f.name == diskroom.FILE or any(Path(self.hub).glob(f"ccx/runs/*/{diskroom.FILE}"))
         if held or not self.room:
             self.refused.append(f.name)
-            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(f))
+            return OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(f))
 
     @contextlib.contextmanager
     def mounted(self):
-        real, real_os = builtins.open, os.open
+        real, real_os, real_fdopen = builtins.open, os.open, os.fdopen
 
         def opened(path, mode="r", *a, **k):
-            if set(mode) & set("wax+"):
-                self._check(path)
-            return real(path, mode, *a, **k)
+            f = real(path, mode, *a, **k)
+            if set(mode) & set("wax+") and (refused := self._check(path)):
+                f.close()
+                raise refused
+            return f
 
         def os_opened(path, flags, *a, **k):
-            if flags & (os.O_WRONLY | os.O_RDWR):
-                self._check(path)
-            return real_os(path, flags, *a, **k)
+            fd = real_os(path, flags, *a, **k)
+            if flags & (os.O_WRONLY | os.O_RDWR) and not str(path).endswith(".lock") and (refused := self._check(path)):
+                os.close(fd)
+                raise refused
+            return fd
+
+        def fdopened(fd, mode="r", *a, **k):          # what a claim is written with
+            if "w" in mode and self.full and not self.room:
+                os.close(fd)
+                raise OSError(errno.ENOSPC, "full")
+            return real_fdopen(fd, mode, *a, **k)
         with mock.patch.object(builtins, "open", opened), mock.patch.object(io, "open", opened), \
-                mock.patch.object(os, "open", os_opened):
+                mock.patch.object(os, "open", os_opened), mock.patch.object(os, "fdopen", fdopened):
             yield
 
 
@@ -156,14 +168,15 @@ class TestFullDisk(Env):
         self.assertEqual((rc, out["summary"], out["kind"]), (2, ANSWER, "env"), out)
         self.assertIn("could not be written down", out["not_saved"])
         self.assertIn("could not be written down", self.err)
+        self.assertIn("its own answer is in the summary", out["hint"])
+        self.assertIsNone(out.get("cost_usd"), out)
         self.disk.full = False
         d = paths().runs / out["run_id"]
         self.assertTrue(diskroom.marked(d))
         rec = json.loads((d / "run.json").read_text(encoding="utf-8"))
         rec["ccx_pid"], rec["host"] = None, "gone"
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
-        for f in d.glob("final.*"):
-            f.unlink()
+        self.assertEqual(list(d.glob("final.*")), [])                 # an empty claim would keep everybody out
         recover.sweep(paths(), now=time.time() + 10 * 86400)
         self.assertIn("the disk was full when it ended", ledger.load_run(paths(), out["run_id"])["error"])
 
@@ -191,8 +204,117 @@ class TestFullDisk(Env):
         self.assertIn("could not be written down", out["not_saved"])
         self.assertIn("free some space", out["disk_full"])
 
-    def test_a_long_output_keeps_its_end(self):
-        log = delegate._EventLog(self.hub / "events.0.log")
+    def test_a_read_run_that_answered_stays_ok(self):
+        os.environ.pop("FAKE_WRITE")
+        rc, out = self.go(fills="execute", mode="read")
+        self.assertEqual((rc, out["ok"], out["summary"]), (0, True, ANSWER), out)
+        self.assertIn("free some space", out["disk_full"])
+
+    def test_it_fills_up_before_the_sub_agent_is_started(self):
+        """One of the files made for it (its receipt's schema, say): it never ran, and ccx was not interrupted."""
+        with mock.patch.object(delegate, "execute", side_effect=OSError(errno.ENOSPC, "full")):
+            rc, out = self.go()
+        self.assertEqual((rc, out["kind"], ledger.load_run(paths(), out["run_id"])["attempts"]), (2, "env", []), out)
+        self.assertIn("no sub-agent was started", out["hint"])
+
+    def test_it_was_running_and_its_answer_never_came(self):
+        def cut(*a, on_start, **k):
+            on_start(os.getpid())
+            raise OSError(errno.ENOSPC, "full")
+        with mock.patch.object(delegate, "execute", cut):
+            out = self.go()[1]
+        att, = ledger.load_run(paths(), out["run_id"])["attempts"]
+        self.assertEqual((out["kind"], att["kind"], metering.cost_unknown(att)), ("env", "env", True))
+
+    def test_a_check_that_filled_the_disk_says_nothing_of_the_work(self):
+        real = delegate.Checks.__call__
+
+        def failing(checks, *a, **k):
+            self.disk.full, self.disk.room = True, True
+            with mock.patch("ccx.check_baseline.save_logs"):
+                return {**real(checks, *a, **k), "passed": False, "exit": 1}
+        for more in ([], ["--no-escalate"]):
+            self.disk.full = False
+            os.environ["FAKE_WRITE"] = f"c{len(more)}.py=y = 1\n"
+            with mock.patch.object(delegate.Checks, "__call__", failing), \
+                    mock.patch.object(delegate.learn, "record_outcomes") as learned:
+                rc, out = self.go("--check", f'"{sys.executable}" -c "pass"', *more)
+            self.assertEqual((rc, out["kind"], out["summary"]), (2, "env", ANSWER), out)
+            self.assertIn("are not complete", out["hint"])
+            learned.assert_not_called()
+
+    def test_nobody_went_on_after_a_quota_stop(self):
+        """Another agent was chosen; the disk is full before it starts."""
+        os.environ["FAKE_STATUS_CLAUDE"] = "quota"
+        real, n = delegate._Heartbeat, []
+
+        def beat(*a, **k):
+            n.append(1)
+            if len(n) == 2:
+                raise OSError(errno.ENOSPC, "full")
+            return real(*a, **k)
+        with mock.patch.object(delegate, "_Heartbeat", beat):
+            out = self.go()[1]
+        rec = ledger.load_run(paths(), out["run_id"])
+        self.assertEqual((len(n), [a["agent"] for a in rec["attempts"]]), (2, ["claude"]))
+        self.assertNotIn("quota_fallback", rec)
+        self.assertEqual(rec["quota_no_switch"]["from"], "claude")
+
+    def test_the_fix_round_s_receipt_is_given(self):
+        os.environ.update(FAKE_REVIEW="issues,pass", FAKE_WRITE="b.py=y = 1\n")
+        real, seen = delegate._write_record, []
+
+        def write(run_dir, record):
+            if record.get("first_review"):
+                seen.append(record["run_id"])
+                raise OSError(errno.ENOSPC, "full")
+            return real(run_dir, record)
+        with mock.patch.object(delegate, "_write_record", write):
+            out = self.ccx_here("run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode",
+                                "write", "--review", "on", "write b.py")[1]
+        self.assertEqual(seen, [out["run_id"]], out)
+
+    def test_a_review_still_running_is_stopped(self):
+        """It began beside the check, which met the full disk."""
+        stopped = []
+
+        def going(*a, **k):
+            t = threading.Thread(target=lambda: time.sleep(1))
+            t.start()
+            return {"thread": t, "cancel": threading.Event(), "shadow": {}, "run_id": "r"}
+        with mock.patch.object(delegate, "_start_review", going), \
+                mock.patch.object(delegate, "_finish_review", lambda bg, rec, p, keep: stopped.append(keep)), \
+                mock.patch.object(delegate.Checks, "__call__", side_effect=OSError(errno.ENOSPC, "full")):
+            out = self.ccx_here("run", "--from", "user", "--to", "claude", "--mode", "write", "--review", "on", "--check",
+                                f'"{sys.executable}" -c "pass"', "write b.py")[1]
+        self.assertEqual((out["kind"], stopped), ("env", [False]), out)
+
+    def test_the_queue_stops_and_the_piece_is_not_failed(self):
+        for t in ("first", "second"):
+            self.assertEqual(self.ccx_here("q", "add", t, "--to", "claude")[0], 0)
+        with mock.patch.object(diskroom.Room, "take", return_value=False):
+            out = self.ccx_here("q", "run", "--max", "2")[1]
+        self.assertIn("disk full", json.dumps(out))
+        from ccx import queue
+        self.assertEqual({it["status"] for it in queue.load(self.work)["items"].values()}, {"todo"}, out)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_batch_gives_the_other_receipts(self):
+        real, n = diskroom.Room.take, []
+
+        def take(room):
+            n.append(room.dir)
+            return real(room) if room.dir == n[0] else False
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": x, "brief": f"look at {x}", "mode": "read", "to": "claude", "tier": "T2"} for x in "ab"]}),
+                        encoding="utf-8")
+        with mock.patch.object(diskroom.Room, "take", take):
+            rc, out = self.ccx_here("batch", str(plan), "--from", "user", "--force")
+        self.assertEqual((rc, sorted(r["ok"] for r in out["results"])), (2, [False, True]), out)
+        self.assertIn("no sub-agent ran", next(r["skipped"] for r in out["results"] if not r["ok"]))
+
+    def test_the_end_of_a_long_text_is_kept(self):
+        """The output's log and what it wrote to stderr."""
         real, seen = Path.write_text, []
 
         def write_text(path, text, *a, **k):
@@ -200,10 +322,29 @@ class TestFullDisk(Env):
             if len(text) > diskroom.ROOM:
                 raise OSError(errno.ENOSPC, "full")
             return real(path, text, *a, **k)
+        f = self.hub / "events.0.log"
         with mock.patch.object(Path, "write_text", write_text):
-            log.finish("".join(f"line {i}\n" for i in range(100_000)))
-        kept = (self.hub / "events.0.log").read_text(encoding="utf-8").splitlines()
+            delegate._EventLog(f).finish("".join(f"line {i}\n" for i in range(100_000)))
+        kept = f.read_text(encoding="utf-8").splitlines()
         self.assertEqual((kept[-1], kept[0].startswith("line "), len(seen)), ("line 99999", True, 2))
+
+    def test_the_undo_record_is_replaced_in_one_step(self):
+        from ccx.workspace import keep_snapshot
+        keep_snapshot(self.hub, {"head": "one"})
+        self.disk.full = self.disk.room = False
+        self.disk.full = True
+        with self.disk.mounted(), self.assertRaises(OSError):
+            keep_snapshot(self.hub, {"head": "two"})
+        self.assertEqual(json.loads((self.hub / "undo.json").read_text(encoding="utf-8")), {"head": "one"})
+
+    def test_room_left_by_a_run_that_never_got_a_record(self):
+        d = paths().runs / (time.strftime("%Y%m%d") + "-000000-aaaa")
+        d.mkdir(parents=True)
+        self.assertTrue(diskroom.Room(d).take())
+        recover.sweep(paths())
+        self.assertTrue((d / diskroom.FILE).exists())                 # its ccx may still be preparing it
+        recover.sweep(paths(), now=time.time() + 90000)
+        self.assertFalse((d / diskroom.FILE).exists())
 
     def test_any_other_write_error_is_not_taken_for_it(self):
         with mock.patch.object(delegate, "_left_unchanged", side_effect=OSError(errno.EIO, "broken")):

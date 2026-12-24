@@ -263,5 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         if not diskroom.is_full(e):
             raise
         from .commands.common import _out
-        _out({"ok": False, "error": f"a disk is full ({e}): free some space and run it again"})       # #1876
+        # #1876. It may have done a part of its work: "run it again" is not ccx's to say here
+        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.DiskFull) else
+              f"a disk is full, and this command stopped there ({e}). Free some space; what it had finished before is kept"})
         return 3

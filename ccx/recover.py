@@ -515,7 +515,10 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
     cutoff = time.strftime("%Y%m%d", time.localtime(now - SWEEP_DAYS * 86400))
     out, ledger_busy = [], False
     for d in p.runs.iterdir():
-        if d.name in done or d.name[:8] < cutoff or not (d / "run.json").exists():
+        if d.name in done or d.name[:8] < cutoff:
+            continue
+        if not (d / "run.json").exists():
+            diskroom.drop_old(d, now)      # #1876: its ccx was killed before the record was there
             continue
         try:
             rec = ledger.read_record(d / "run.json")
