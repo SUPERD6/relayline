@@ -129,7 +129,7 @@ class RenameMoves(Env):
 
     def doctor_rows(self, dists):
         out = io.StringIO()
-        with mock.patch.object(doctor, "ccx_dists", lambda: dists), mock.patch.object(doctor, "in_pipx", lambda: True), \
+        with mock.patch.object(doctor, "ccx_dists", lambda: dists), mock.patch.object(doctor, "tool_env", lambda: "pipx"), \
                 redirect_stdout(out):
             doctor.doctor(paths(), verbose=True)
         return out.getvalue().splitlines()

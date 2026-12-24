@@ -228,7 +228,8 @@ codex plugin add relayo@relayo
 - **用 pipx 装的 ccx，按这个先后：** `pipx uninstall relayline`、`pipx install --force relayo`、`ccx sync --apply`，再到 Codex
   里重新信任一次 hook（`/hooks`）。后两步不能省：ccx 写的 hook 和技能链接指向旧包的文件夹，pipx 会把它删掉。`--force`
   是给已经先装了 `relayo` 的人的：`ccx` 命令会跟着 `relayline` 一起没，普通安装找不回来。你自己从 `ccx doctor --codex-rule`
-  或 `mcp_handoff.py config`（[MCP 派活](mcp-jobs.zh.md)）贴到别处的内容也写着那个文件夹，要重新打印一次。
+  或 `mcp_handoff.py config`（[MCP 派活](mcp-jobs.zh.md)）贴到别处的内容也写着那个文件夹，要重新打印一次；
+  接过 MCP 的项目里再跑一次 `ccx mcp add --apply`。用 uv 装的，把 `pipx` 换成 `uv tool`，别的一样。
 - **用 pip 装的 ccx**（`~/.relayline` 这样的虚拟环境也算），用那个环境里的 Python：`python -m pip uninstall relayline`，
   再 `python -m pip install relayo`。环境的文件夹不动、叫什么名字都行，所以 hook 照常能用。两个包里是同一批文件，装了
   `relayo` 再卸 `relayline`，`ccx` 会跟着没了；已经这样了就 `python -m pip uninstall relayline relayo`，再

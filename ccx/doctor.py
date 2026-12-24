@@ -245,15 +245,17 @@ def ccx_dists() -> set[str]:
         return set()
 
 
-def in_pipx() -> bool:
-    """Whether this ccx runs in an environment pipx made (it leaves this file there)."""
-    return os.path.exists(os.path.join(sys.prefix, "pipx_metadata.json"))
+def tool_env() -> str | None:
+    """"pipx" or "uv tool" when this ccx runs in an environment one of them made (each leaves a file there)."""
+    files = {"pipx": "pipx_metadata.json", "uv tool": "uv-receipt.toml"}
+    return next((t for t, f in files.items() if os.path.exists(os.path.join(sys.prefix, f))), None)
 
 
 # Hooks and skill links point into the package's own environment, which goes with the old package: sync writes them anew.
 # --force: with both packages in pipx, `ccx` belongs to the first one and goes with it; a plain install changes nothing.
-_MOVE_PACKAGE = (f"`pipx uninstall {OLD_PLUGIN}`, then `pipx install --force {PLUGIN}`, then `ccx sync --apply` (your hub, "
-                 "settings and records stay; Codex asks to trust the rewritten hooks again, `/hooks`)")
+def _move_package(tool: str = "pipx") -> str:
+    return (f"`{tool} uninstall {OLD_PLUGIN}`, then `{tool} install --force {PLUGIN}`, then `ccx sync --apply` (your hub, "
+            "settings and records stay; Codex asks to trust the rewritten hooks again, `/hooks`)")
 
 
 def package_name_row(dists: set[str]) -> tuple[str, str] | None:
@@ -261,9 +263,9 @@ def package_name_row(dists: set[str]) -> tuple[str, str] | None:
     removing the old one after installing the new one takes the `ccx` command with it (checked with pip, 2026-12-24)."""
     if OLD_PLUGIN not in dists:
         return None
-    if in_pipx():
+    if tool := tool_env():
         return "WARN", (f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}. In this order: "
-                        + _MOVE_PACKAGE)
+                        + _move_package(tool))
     if PLUGIN in dists:
         said, gone = (f"both {OLD_PLUGIN} and {PLUGIN} are installed here and they hold the same files, so uninstalling "
                       f"{OLD_PLUGIN} alone removes ccx"), f"{OLD_PLUGIN} {PLUGIN}"
@@ -350,7 +352,7 @@ def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = F
     elif checkout:
         ccx = "`git pull` in its clone"
     elif dists is None:
-        ccx += f" (if it is still the {OLD_PLUGIN} package: {_MOVE_PACKAGE})"
+        ccx += f" (if it is still the {OLD_PLUGIN} package: {_move_package()})"
     pins = {a: p for a, p in (pins or {}).items() if a not in old}
     pinned = {a: p for a, p in sorted(pins.items()) if re.fullmatch(r"v\d+\.\d+\.\d+", str(p.get("ref") or ""))}
     moved = [f"for {a}: the `{a} plugin name` row below" for a in sorted(old)]

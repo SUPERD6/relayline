@@ -255,7 +255,8 @@ hooks next to the plugin's.
   `ccx sync --apply`, then trust the hook again in Codex (`/hooks`). The last two are needed: the hooks and skill links ccx
   wrote point into the old package's folder, which pipx deletes. `--force` is for the case that `relayo` is already there:
   the `ccx` command goes with `relayline`, and a plain install would not bring it back. What you pasted yourself from
-  `ccx doctor --codex-rule` or `mcp_handoff.py config` ([MCP jobs](mcp-jobs.md)) names that folder too: print it again.
+  `ccx doctor --codex-rule` or `mcp_handoff.py config` ([MCP jobs](mcp-jobs.md)) names that folder too: print it again, and run
+  `ccx mcp add --apply` again in the projects you connected. Installed with uv: the same with `uv tool` in place of `pipx`.
 - **ccx installed with pip** (a virtual environment such as `~/.relayline` too), with that environment's Python:
   `python -m pip uninstall relayline`, then `python -m pip install relayo`; the environment stays where it is, whatever its
   name, so the hooks go on working. Both packages hold the same files, so uninstalling `relayline` after installing
