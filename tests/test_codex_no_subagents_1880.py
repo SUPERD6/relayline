@@ -2,6 +2,9 @@
 A run that must not start agents of its own (--no-subagents, a provider run) gets a catalog without those keys where
 ccx can read Codex's; where it cannot, run.json and the receipt say it was only told (fake CLIs only)."""
 import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 import sys
 from pathlib import Path
 
@@ -55,7 +58,9 @@ def test_nothing_where_the_catalog_cannot_be_used(tmp_path, monkeypatch):
     _home(tmp_path, monkeypatch, {"client_version": "0.163.0", "models": "x"})
     assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path) == []       # another shape
     _home(tmp_path, monkeypatch, {**CACHE, "client_version": "0.162.0"})
-    assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path) == []       # written by another Codex
+    why = []
+    assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path, why) == []  # written by another Codex
+    assert why == ["models_cache.json was written by Codex 0.162.0, not the installed 0.163.0"]
     _home(tmp_path, monkeypatch, {k: v for k, v in CACHE.items() if k != "client_version"})
     assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path) == []
     _home(tmp_path, monkeypatch, CACHE)
@@ -65,6 +70,28 @@ def test_nothing_where_the_catalog_cannot_be_used(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_SQLITE_HOME", str(tmp_path / "sqlite"))
     assert cx.no_subagent_catalog("gpt-6.3-astra", tmp_path) == []
     assert not list(tmp_path.glob("model_catalog-*"))
+
+
+def test_threads_at_once_each_get_the_whole_file(tmp_path, monkeypatch):
+    _home(tmp_path, monkeypatch, {**CACHE, "models": [*CACHE["models"], {"slug": "big", "x": "y" * 200_000}]})
+    folder = tmp_path / "catalogs"
+    with ThreadPoolExecutor(8) as pool:                                   # `ccx batch` runs pieces as threads
+        got = list(pool.map(lambda _: cx.no_subagent_catalog("gpt-6.3-astra", folder), range(8)))
+    assert len({tuple(g) for g in got}) == 1 and got[0]
+    (f,) = folder.iterdir()                                               # no temp file left behind
+    assert len(json.loads(f.read_text(encoding="utf-8"))["models"]) == 3
+
+
+def test_files_of_earlier_catalogs_go_after_a_day(tmp_path, monkeypatch):
+    folder = tmp_path / "catalogs"
+    folder.mkdir()
+    stale, fresh = folder / cx.SUBAGENT_CATALOG_FILE.format("0" * 16), folder / cx.SUBAGENT_CATALOG_FILE.format("1" * 16)
+    for g in (stale, fresh):
+        g.write_text("{}", encoding="utf-8")
+    os.utime(stale, (time.time() - 2 * 86_400,) * 2)
+    _home(tmp_path, monkeypatch, CACHE)
+    assert cx.no_subagent_catalog("gpt-6.3-astra", folder)
+    assert not stale.exists() and fresh.exists() and len(list(folder.iterdir())) == 2
 
 
 class TestNoSubagentsRun(Env):
@@ -84,6 +111,7 @@ class TestNoSubagentsRun(Env):
         cat = [a for a in argv if a.startswith("model_catalog_json=")]
         self.assertEqual(len(cat), 1)
         self.assertEqual(rec["subagent_tools"], "removed")
+        self.assertNotIn("subagent_tools_why", rec)
         self.assertNotIn("subagent_tools", out)
 
     def test_a_cache_of_another_codex_version_is_not_used(self):
@@ -126,6 +154,7 @@ class TestNoSubagentsRun(Env):
             '[providers.deepseek-codex.env]\nDEEPSEEK_API_KEY = "$DEEPSEEK_API_KEY"\n'
             f'CODEX_HOME = "{other}"\nCODEX_SQLITE_HOME = "{other}"\n'))      # the child reads another catalog
         self.assertEqual((cat, rec["subagent_tools"]), ([], "told only"))
+        self.assertEqual(rec["subagent_tools_why"], "the sub-agent reads another CODEX_HOME")
 
     def test_a_provider_run_that_may_start_agents_is_not_said_to_be_told(self):
         self._cache_for("gpt-6.3-astra")

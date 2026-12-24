@@ -1667,6 +1667,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
         foreign = provider_of(cfg, to) is not None  # ... whether or not it has an env table (#954)
         record.pop("subagent_tools", None)
+        record.pop("subagent_tools_why", None)
 
         def no_agents(model: str, told: bool) -> list[str]:
             """#1880: what really leaves a Codex run without agents of its own; run.json subagent_tools says whether
@@ -1677,8 +1678,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             child = (extra or {}).get("CODEX_HOME") or os.environ.get("CODEX_HOME")
             same = (Path(child).expanduser() == codex_home() if child
                     else chome is not None or not os.environ.get("CCX_AGENT_HOME", "").strip())
-            args = no_subagent_catalog(model, p.state / "codex-catalogs") if same else []
+            why: list[str] = [] if same else ["the sub-agent reads another CODEX_HOME"]
+            args = no_subagent_catalog(model, p.state / "codex-catalogs", why) if same else []
             record["subagent_tools"] = "removed" if args else "told only" if told else "flags only"
+            if why:
+                record["subagent_tools_why"] = why[0]      # run.json only: what kept the catalog from being used
             return args
 
         cfg_perm = list(cfg["permissions"][cli][req.mode])
