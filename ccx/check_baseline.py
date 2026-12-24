@@ -125,7 +125,11 @@ def pinned(cwd: Path, tree: str) -> dict:
     root = Path(_git(cwd, "rev-parse", "--show-toplevel")).resolve()
     if any(line.startswith(("160000 ", "120000 ")) for line in _git(root, "ls-tree", "-r", tree).splitlines()):
         return {"status": "Unknown", "reason": "submodules or symlinks are not reproduced"}
-    head = _git(root, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit-tree", tree, "-p", "HEAD",
+    try:
+        parent = ["-p", _git(root, "rev-parse", "-q", "--verify", "HEAD")]
+    except OSError:
+        parent = []                          # no commit yet
+    head = _git(root, "-c", "user.name=ccx", "-c", "user.email=ccx@localhost", "commit-tree", tree, *parent,
                 "-m", "ccx: a copy to run a check in")
     return {"status": "ready", "repo": str(root), "head": head, "git_options": _options(root),
             "relative_cwd": cwd.resolve().relative_to(root).as_posix()}

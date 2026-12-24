@@ -78,7 +78,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
         return "unknown", start["reason"]
     # a new file is the run's when it was not there before; one that was there is, whatever Git calls the change (a rename)
     changed = {n: had for n, had in differing(start, base).items()
-               if (had or n in names) and not n.startswith(".ccx/")}
+               if (had or n in names) and not n.startswith(".ccx/") and not n.endswith((".pyc", ".pyo"))}
     if any(not had and n not in untracked and n in (snap.get("untracked") or []) for n, had in changed.items()):
         return "unknown", "Git tracks files now that were there before the run, untracked"
     if any(_BUILD.search(n) and not is_test_settings(n) for n in changed):
@@ -89,7 +89,7 @@ def _look(check: dict, checks: Checks, cwd: Path, snap: dict | None, found: tupl
     for module in re.findall(r"\s-m\s+([\w.]+)", check["cmd"]):              # python -m tools.verify
         path = "/" + module.replace(".", "/")
         named += [n for n in changed if f"/{n}".endswith((path + ".py", path + "/__main__.py"))]
-    kept = [n for n in named if changed[n] and not _a_test(n)]
+    kept = [n for n in named if not _a_test(n)]
     code = {n: had for n, had in changed.items() if not _a_test(n) and n not in named}
     if not code:
         return "unknown", "nothing but tests, or files the command names, was changed" if changed else "nothing was changed"

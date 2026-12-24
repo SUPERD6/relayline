@@ -167,21 +167,21 @@ the time of one or two more runs of the check.
   much as the code does;
 - the command names the folder by its full path, or still runs code from it; or it passes without the change and reaches
   outside the copy: `cd` to a full path, `docker`, `localhost`, or, when it is not Python, any full path;
-- it passes without the change, and the program the command names was changed as well (`python app.py --selftest`);
+- it passes without the change, and the program the command names is new or was changed as well (`python app.py
+  --selftest`);
 - it passes without the change, and a changed file holds tests as well as code (Rust's `#[cfg(test)]`, doctests): both
   were taken out together;
 - it does not pass in a copy at all, because something ignored by Git (installed packages, a virtual environment) is
   missing there.
 
-With the setting on, the receipt of `ccx run` has both fields under `check`, beside the command and its exit code; `ccx_show` (docs/mcp-jobs.md) says
-`check_reached`, and with `part: check` the command, the exit code and the reason. What another company's review said stays
-a field of its own: one is about who looked, the other about what ran.
+With the setting on, the receipt of `ccx run` has both fields under `check`, beside the command and its exit code;
+`ccx_show` (docs/mcp-jobs.md) says `check_reached`, and with `part: check` the command, the exit code and the reason. What
+another company's review said stays a field of its own: one is about who looked, the other about what ran.
 
-What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A new file is
-not there at all without the change, so a test that only imports it is enough for `yes`; `reached_why` then says how many
+What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A new file is not
+there at all without the change, so a test that only imports it is enough for `yes`; `reached_why` then says how many
 files were new. Where ccx does not recognise a test as one (an unusual name or place), it is taken out with the change,
-and the answer can be wrong either way. A check that asks
-a server or container which was running already sees the changed folder both times: `no` is then wrong, where ccx does not
-see it in the command. A command that
-fails now and then can give a wrong answer. The checks of single pieces in a merged batch are not looked at.
+and the answer can be wrong either way. A check that asks a server or container which was running already sees the
+changed folder both times: `no` is then wrong, where ccx does not see it in the command. A command that fails now and
+then can give a wrong answer. The checks of single pieces in a merged batch are not looked at.
 Evidence so far: engineering checks with fake agent CLIs and real Git; **not run** with real models.

@@ -89,7 +89,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
                   "(antigravity) or empty, not ['codex']"}),
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
-    "check.sensitivity": choice("check.sensitivity", "off, warn or escalate", "off", "warn", "escalate"),
+    "check.sensitivity": choice("check.sensitivity", "off, warn, escalate or reach", "off", "warn", "escalate", "reach"),
     "check.plan_commands": ({"pytest -q": ["pytest -q"], " pytest -q tests ; ruff check . ;;": ["pytest -q tests", "ruff check ."],
                              "": []}, {}),
     "check.no_cwd_exe": on_off("check.no_cwd_exe"),

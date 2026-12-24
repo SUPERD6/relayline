@@ -100,11 +100,14 @@ def test_a_rename_git_knows_of_puts_the_old_file_back(repo, by):
     ("verify.py", {"calc.py": FIXED, "verify.py": "print(1)\n"}),                          # new: not there without the change
     ("other.py", {"calc.py": FIXED, "other.py": "import calc\nassert calc.add(1, 1) == 2\n"}),
     ("-m tools.verify", {"calc.py": FIXED, "tools/verify.py": "print(1)\n"}),
-    ("-m tools.verify", {"calc.py": FIXED, "tools/verify/__main__.py": "print(1)\n"})])
+    ("-m tools.verify", {"calc.py": FIXED, "tools/verify/__main__.py": "print(1)\n"}),
+    ("-m tool", {"tool/__init__.py": "", "tool/__main__.py": "print(1)\n"})])        # the program is the change
 def test_what_the_command_names_is_kept_like_a_test(repo, cmd, files):
     check, _ = looked(repo, files, f"{PY} {cmd}")
-    assert check["reached"] == ("yes" if cmd == "other.py" else "no"), check
-    assert "1 changed file " in check["reached_why"]
+    if cmd == "other.py":
+        assert check["reached"] == "yes" and "1 changed file " in check["reached_why"]
+    else:
+        assert check["reached"] == "unknown" and "was not taken out" in check["reached_why"], check
 
 
 def test_the_program_the_command_runs_was_changed_too(repo):
@@ -255,12 +258,29 @@ def test_in_a_folder_of_the_repository(repo):
 
 
 def test_names_git_would_read_as_patterns(repo):
-    """`[o]ther.py` goes back; `other.py`, which it would match, is what the command names and stays."""
-    write(repo, {"[o]ther.py": "A = 0\n", "other.py": "raise SystemExit(1)\n"})
+    """`:other.py` goes back; `other.py`, which Git would take it for, is what the command names and stays."""
+    name = ":other.py" if os.name != "nt" else "[o]ther.py"
+    write(repo, {name: "A = 0\n", "other.py": "raise SystemExit(1)\n"})
     git(repo, "add", "--", ".")
     git(repo, "commit", "-qm", "names")
-    check, _ = looked(repo, {"[o]ther.py": "A = 1\n", "other.py": "print(1)\n"}, f"{PY} other.py")
+    check, _ = looked(repo, {name: "A = 1\n", "other.py": "print(1)\n"}, f"{PY} other.py")
     assert check["reached"] == "unknown" and "names other.py" in check["reached_why"], check
+
+
+def test_compiled_files_are_no_change(repo):
+    write(repo, {".gitignore": ""})
+    check, _ = looked(repo, {"__pycache__/calc.cpython-313.pyc": "x", "tests/test_new.py": "import calc\n"})
+    assert check["reached"] == "unknown" and "nothing but tests" in check["reached_why"], check
+
+
+def test_before_the_first_commit(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    git(root, "init", "-q")
+    write(root, {"calc.py": CALC})
+    git(root, "add", ".")
+    check, _ = looked(root, {"calc.py": FIXED, **NEW_TEST})
+    assert check["reached"] == "yes", check
 
 
 def test_a_new_folder_is_gone_with_its_files(repo):

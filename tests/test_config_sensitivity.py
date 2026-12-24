@@ -11,7 +11,7 @@ def test_sensitivity_default_off(tmp_path):
     assert "experimental" in SETTINGS["check.sensitivity"][1]
 
 
-@pytest.mark.parametrize("value", ["off", "warn", "escalate"])
+@pytest.mark.parametrize("value", ["off", "warn", "escalate", "reach"])
 def test_sensitivity_config_roundtrip(tmp_path, value):
     paths = Paths(tmp_path)
     set_setting(paths, "check.sensitivity", value)
@@ -20,7 +20,7 @@ def test_sensitivity_config_roundtrip(tmp_path, value):
 
 @pytest.mark.parametrize("value", ["on", "true", "WARN", "", "on_fail"])
 def test_sensitivity_config_rejects_other_values(tmp_path, value):
-    with pytest.raises(ValueError, match="must be off, warn or escalate"):
+    with pytest.raises(ValueError, match="must be off, warn, escalate or reach"):
         set_setting(Paths(tmp_path), "check.sensitivity", value)
 
 
@@ -32,4 +32,4 @@ class TestSensitivityConfigCLI(AdapterEnv):
         assert self.j("config", "get", "check.sensitivity")["check.sensitivity"] == "warn"
         invalid = self.ccx("config", "set", "check.sensitivity", "yes")
         assert invalid.returncode != 0
-        assert "must be off, warn or escalate" in invalid.stdout + invalid.stderr
+        assert "must be off, warn, escalate or reach" in invalid.stdout + invalid.stderr
