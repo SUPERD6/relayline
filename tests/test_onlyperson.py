@@ -10,8 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import cli, nested, now, onlyperson, queue, waitcount, waiting
+from ccx import cli, jobcost, nested, now, onlyperson, queue, waitcount, waiting
 from ccx.config import load_config, paths
+from ccx.request import Request
 
 ROOT = Path(__file__).resolve().parents[1]
 # Every other command, by why a sub-agent may give it. A new command goes here or into onlyperson.TABLE.
@@ -27,7 +28,7 @@ MAY = {
     "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
     "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
-        "task resume | batch | route | bench | way | stop",
+        "run | task resume | batch | route | bench | way | stop",
     "asks an AI or its program something small and changes nothing": "ask | quota | selftest",
     "asks for a person at a terminal itself": "held",
     "wires ccx into the tools or says who is good at what and which model works: none lands, opens nor deletes anything":
@@ -81,7 +82,7 @@ BIG = [("cap", "discuss --confirmed which database"), ("cap", "config set quota.
        ("merge", "autonomy merge r1 --apply"), ("write", "autonomy set L2 --project one"), ("write", "autonomy set L2"),
        ("merge", "q accept q1"), ("merge", "q accept --all-ready --into-protected"), ("cap", "q budget 50"),
        ("cap", "q run --max-usd 50"), ("cap", "q run --retry q1 --max-usd 0"), ("cap", "q resume --max-usd 50"),
-       ("cap", "resume r1 more --max-usd 50"), ("cap", "resume r1 more --max-tokens 9"), ("cap", "run --after r1 --max-usd 50 more"),
+       ("cap", "resume w-1 --max-usd 50"),
        ("cap", "config set run.max_usd 50"), ("write", "config set autonomy.level L2"),
        ("write", "config set security.env_scrub false"), ("settings", "config set review.mode off"), ("settings", "setup --yes"),
        ("delete", "project prune --apply"), ("delete", "archive --apply r1"), ("delete", "repair --apply"),
@@ -111,7 +112,7 @@ def test_a_sub_agent_gets_none_of_them_and_the_person_gets_the_line(repo, inside
 @pytest.mark.parametrize("line", ["autonomy", "autonomy merge r1", "q accept q1 --dry-run", "q budget 1 --lower-only",
                                   "config get run.max_usd", "archive r1", "project prune", "repair", "uninstall",
                                   "init", "undo r1", "skills install", "q run", "q resume", "resume r1 more",
-                                  "run --max-usd 1 more", "run --after r1 more"])        # refused where the work starts
+                                  "resume r1 more --max-usd 1", "run --after r1 --max-usd 1 more"])        # refused where the work starts
 def test_what_changes_nothing_of_the_kind_is_open_to_a_sub_agent(line):
     assert onlyperson.asked(cli.parse(line.split())) is None
 
@@ -205,24 +206,49 @@ def test_a_sub_agents_try_leaves_the_cap_of_a_piece(repo, inside, capsys):
     assert (it["max_usd"], it["status"], it["failures"]) == (0.5, "todo", 0)
 
 
-def test_a_higher_cap_is_told_and_a_lower_or_a_first_one_is_not(repo):
+def test_a_higher_cap_for_a_piece_is_told_and_a_lower_or_a_first_one_is_not(repo):
     queue.add(repo, "one", "one")
     queue.add(repo, "two", "two")
     queue.update(repo, "q1", max_usd=2)
-    for name, cap in (("r1", {"max_usd_cap": 2, "max_tokens_cap": 100}), ("r2", {})):
-        (paths().runs / name).mkdir(parents=True)
-        (paths().runs / name / "run.json").write_text(json.dumps({"run_id": name, "state": "ok", **cap}), encoding="utf-8")
     for line, tell in (("q run --retry q1 --max-usd 3", True), ("q run --retry 1 --max-usd 0", True), ("q run --max-usd 3", True),
                        ("q run --retry q1 --max-usd 2", False), ("q resume --max-usd 1", False), ("q run --retry q2 --max-usd 3", False),
-                       ("resume r1 x --max-usd 3", True), ("resume r1 x --max-usd 1", False), ("resume r1 x --max-tokens 200", True),
-                       ("resume r1 x --max-usd 1 --max-tokens 0", True), ("resume r2 x --max-usd 3", False),
-                       ("run --after r1 x --max-usd 3", True), ("resume w-1 --max-usd 3", True)):
+                       ("resume w-1 --max-usd 3", True)):
         assert onlyperson.asked(cli.parse(line.split())) == ("cap", tell), line
     assert cli.main(["config", "set", "run.max_usd", "1"]) == 0                              # the usual cap is one as well
     assert onlyperson.asked(cli.parse("q run --retry q2 --max-usd 3".split())) == ("cap", True)
     queue.update(repo, "q1", status="done", verdict=True)
     queue.update(repo, "q2", max_usd=5)
     assert onlyperson.asked(cli.parse("q run --max-usd 3".split())) == ("cap", False)        # a finished piece has no say
+
+
+def test_the_detached_half_of_a_batch_is_not_held_back_or_told_again(repo, monkeypatch, capsys):
+    """`q run --bg` types the line again in a process whose parent is gone: ccx cannot tell then, while any other job runs."""
+    monkeypatch.setattr(nested, "ancestors", lambda *a: None)
+    argv = ["q", "run", "--max-usd", "50"]
+    queue.add(repo, "one", "one")
+    queue.update(repo, "q1", max_usd=2)
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
+    monkeypatch.setenv("CCX_QUEUE_BG", "1")
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 0 and onlyperson.to_tell(paths()) == []
+    monkeypatch.setenv("CCX_DEPTH", "1")                                                     # for certain a sub-agent's
+    assert onlyperson.through(cli.parse(argv), argv, lambda a: 0) == 2
+
+
+@pytest.mark.parametrize("new, more, told", [
+    ({"max_usd": 3.5}, {}, ["ccx resume r1 --max-usd 3.5"]), ({"max_usd": None}, {}, ["ccx resume r1 --max-usd 0"]),
+    ({"max_usd": 3}, {"handover": True}, ["ccx run --after r1 --max-usd 3"]), ({"max_usd": 3}, {"resume_run": None}, ["ccx run --carry-on --max-usd 3"]),
+    ({"max_tokens": 200}, {}, ["ccx resume r1 --max-tokens 200"]), ({"max_usd": 1.5}, {}, []), ({}, {}, []),
+    ({"max_usd": 3}, {"usual_cap": True}, []), ({"max_usd": 3}, {"to": ""}, []), ({"max_usd": 3}, {"label": "q:q1"}, [])])
+def test_a_higher_cap_for_a_job_that_goes_on_is_told(repo, monkeypatch, new, more, told):
+    monkeypatch.setenv("CCX_LEAD", "claude")
+    prev = {"run_id": "r1", "state": "finished", "agent": "codex", "to": "codex", "caps_given": ["max_usd", "max_tokens"], "caps_named": [
+        "max_usd", "max_tokens"], "max_usd_cap": 2, "max_tokens_cap": 100}
+    (paths().runs / "r1").mkdir(parents=True)
+    (paths().runs / "r1" / "run.json").write_text(json.dumps(prev), encoding="utf-8")
+    req = Request(**{"to": "codex", "brief": "x", "resume_run": "r1", "caps_given": tuple(new), "caps_named": tuple(new), **new, **more})
+    jobcost.take_over(paths(), req, prev)
+    assert [x["line"] for x in onlyperson.to_tell(paths())] == told
 
 
 def test_an_old_request_is_gone_and_a_damaged_one_is_counted(repo, inside, monkeypatch, capsys):
