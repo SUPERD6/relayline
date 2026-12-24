@@ -273,6 +273,23 @@ class TestAccept(AcceptEnv):
         for text in (stuck["warning"], out["refused"][0]["why"]):
             self.assertIn("settings.toml", text)
             self.assertIn("ccx held --kind git --ok", text)
+            self.assertNotIn("run only the check again", text)
+
+    def test_so_they_are_for_pieces_in_the_project_folder(self):
+        self.repo()
+        both = Path(self.tmp.name) / "both.py"
+        both.write_text(f"open({str(self.work / '.git' / 'config')!r}, 'a').write('[core]\\n\\thooksPath = made\\n')\n"
+                        f"open({str(self.hub / 'ccx' / 'settings.toml')!r}, 'a').write('#')\n", encoding="utf-8")
+        for n in ("one", "two"):
+            self.q("add", n, "--brief", n, "--minutes", "5")
+        ids = sorted(self.items())
+        self.q("run", "--max", "1")
+        for i in ids:
+            wq.update(self.work, i, status="unverified")
+        out = self.accept(*ids, "--check", f'"{sys.executable}" "{both}"', code=2)
+        self.assertEqual(len(out["failed"]), 1, out)
+        self.assertIn("settings.toml", out["refused"][0]["why"])
+        self.assertIn("ccx held --kind git --ok", out["refused"][0]["why"])
 
     def test_a_check_that_passed_without_a_login_says_so(self):
         self.repo()
