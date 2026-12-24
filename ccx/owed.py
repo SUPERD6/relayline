@@ -16,7 +16,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import daymoney, ledger
-from .assessment import given_up, late_problems, review_status
+from .assessment import given_up, late_problems, receipt_ok, review_status
 from .config import Paths
 from .jsonfile import atomic_json
 from .writers import own_attempts
@@ -53,12 +53,13 @@ def waits(p: Paths, record: dict) -> bool:
 
 
 def _not_fixed(record: dict) -> bool:
-    """The fix round ccx began after a late review, which did not put the problems right, and nobody judged it."""
+    """The fix round ccx began after a late review, and it is not known to have put the problems right (it broke off, changed
+    nothing, failed the check, was not reviewed again ...), and nobody judged it."""
     verdict = record.get("verdict") or {}
     if not (record.get("first_review") or {}).get("late") or record.get("dismissed") or verdict and not verdict.get("soft"):
         return False
-    done = record.get("ok") and (record.get("result") or {}).get("status") == "done"
-    return record.get("state") != "running" and not (done and review_status(record) != "issues")
+    done = record.get("ok") and receipt_ok(record) and (record.get("result") or {}).get("status") == "done"
+    return record.get("state") != "running" and not (done and review_status(record) in ("passed", "mutual", "skipped"))
 
 
 def unsettled(p: Paths, record: dict) -> str:

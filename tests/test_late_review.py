@@ -955,21 +955,50 @@ class TestOneCompanyWroteIt(Late):
         self.assertNotIn("as it was", out["why"])
         self.assertEqual(said["fix"], f"run {out['run_id']} did not fix it")
 
-    def test_a_fix_that_did_not_succeed_leaves_the_project_unfinished(self):
-        for n, how in enumerate(({"status": "blocked"}, {"quota": True}, {})):         # {}: done, and the review says no again
-            with self.subTest(how):
-                self.quota("codex", 1.0)
-                _, rec = self.one_vendor(more=({"files": {"two.py": f"half = {n}\n"}, **how},))
-                self.quota("codex", 0.1)
-                self.says("codex", "issues", "issues")
-                self.pay(rec["run_id"])
-                fix = next(r for r in map(self.rec, os.listdir(self.p.runs)) if r.get("review_of") == rec["run_id"])
+    def fix_after(self, *says, steps, args=("--no-worktree",), first=None):
+        """A late review finds problems and the agent has its round of fixes: that run."""
+        self.quota("codex", 1.0)
+        _, rec = self.one_vendor(more=steps, args=args)
+        if first:
+            first(rec)
+        self.quota("codex", 0.1)
+        self.says("codex", "issues", *says)
+        self.pay(rec["run_id"])
+        return next(r for r in map(self.rec, os.listdir(self.p.runs)) if r.get("review_of") == rec["run_id"])
 
-                def named():
-                    return [u["id"] for u in closing.preview(self.repo, self.p)["unfinished"] if u["kind"] == "run"]
-                self.assertEqual(named(), [fix["run_id"]])
-                self.j("verify", fix["run_id"], "--ok", "1")
-                self.assertEqual(named(), [])
+    def unfinished(self):
+        return [u["id"] for u in closing.preview(self.repo, self.p)["unfinished"] if u["kind"] == "run"]
+
+    def test_a_fix_that_did_not_succeed_leaves_the_project_unfinished(self):
+        half = {"files": {"two.py": "half = 1\n"}}
+        check = """python -c "assert 'half' not in open('two.py').read()" """.strip()
+        for how, steps, says, args, answer in (
+                ("quota", [{**half, "quota": True}], (), (), ("--ok", "0")),
+                ("the review says no again", [half], ("issues",), (), ("--dismiss",)),
+                ("the check fails", [half], (), ("--check", check), ("--ok", "1")),
+                ("blocked", [{**half, "status": "blocked"}] * 2, (), (), ("--ok", "1"))):        # it is asked twice
+            with self.subTest(how):
+                fix = self.fix_after(*says, steps=steps, args=("--no-worktree", *args))
+                self.assertEqual(self.unfinished(), [fix["run_id"]])
+                self.j("verify", fix["run_id"], *answer)
+                self.assertEqual(self.unfinished(), [])
+
+    def test_a_fix_that_succeeded_is_not_named(self):
+        self.fix_after(steps=[{"files": {"two.py": TWO + "# fixed\n"}}])
+        self.assertEqual(self.unfinished(), [])
+
+    def test_merged_before_its_review_and_the_fix_changed_nothing_the_worktree_stays(self):
+        def merge(rec):
+            at = ["git", "-C", rec["cwd"]]
+            subprocess.run([*at, "add", "one.py", "two.py"], check=True)
+            subprocess.run([*at, "commit", "-qm", "by hand"], check=True)
+            self.git("update-ref", "refs/heads/main", subprocess.check_output([*at, "rev-parse", "HEAD"], text=True).strip())
+        fix = self.fix_after(steps=[{}], args=("--worktree",), first=merge)
+        self.assertEqual(fix["kind"], "no_changes")
+        self.assertEqual(self.unfinished(), [fix["run_id"]])
+        kept = guardrails.prune_project(self.repo, self.p, apply=True, prune_worktrees=True,
+                                        leave=closing.needed(self.repo, self.p)[0])["worktrees"]["kept"]
+        self.assertEqual([x["reason"] for x in kept], ["unfinished"])
 
     def test_stopping_the_review_leaves_the_work_as_it_is(self):
         self.there("gemini")
