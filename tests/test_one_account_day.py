@@ -449,7 +449,9 @@ class TestHeld(Day):
                                  stdout=subprocess.PIPE, text=True) for n in range(8)]
         try:
             got = [json.loads(k.stdout.readline())[0] for k in kids]
-            self.assertEqual(sorted(got, reverse=True), [round(0.5 ** n, 6) for n in range(1, 9)])
+            self.assertEqual(len(got), 8)
+            for n, part in enumerate(sorted(got, reverse=True), 1):  # the order of the sum decides the sixth decimal (#1961)
+                self.assertAlmostEqual(part, 0.5 ** n, places=5)
             self.assertAlmostEqual(self.left()[0], 1 - sum(got), places=5)
         finally:
             for k in kids:
