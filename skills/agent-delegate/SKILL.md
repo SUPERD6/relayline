@@ -194,7 +194,8 @@ ccx run ... --mode read          # analysis only (without --mode, ccx infers rea
 ccx run ... --check "CMD"        # acceptance command: the sub-agent runs it, ccx runs it again (failure = failure)
                                  # it should fail before the change (section 2, failing check first)
 ccx run ... --risk visible       # user-facing / critical work: another vendor's cheap model reviews the diff
-ccx run ... --max-usd 0.5        # start no further rung, review or fix round once $0.5 is spent (needs_lead)
+ccx run ... --max-usd 0.5        # start no further rung, review or fix round once $0.5 is spent (needs_lead);
+                                 # counts the whole job, with every resume and --after
 ccx run ... --review on|off      # force or skip it; default auto (risk, 50+ code lines, unsure, claims vs diff,
                                  # weak evidence: no check, a check running no tests, tests not naming the
                                  # changed files/functions, or a check that passed wrong work before;

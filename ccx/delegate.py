@@ -31,7 +31,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import handover, jobcost, metering, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -90,7 +90,7 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
         dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
     except OSError:
         return None
-    left = None
+    left, whole = None, jobcost.root(p, prev)
     for d in dirs:
         try:
             rec = ledger.read_record(d / "run.json") or {}
@@ -99,6 +99,9 @@ def _in_session(p: Paths, prev: dict, scan: int = 300, not_agent: tuple[int, ...
         if rec.get("ccx_pid") == os.getpid():
             continue
         same = d.name == rid or (sid and rec.get("session_id") == sid) or rec.get("resumed_from") == rid
+        if not same and (rec.get("state") == "running" or rec.get("pid")) and rec.get("cwd") == prev.get("cwd") \
+                and rec.get("mode") == prev.get("mode") == "write":       # another agent at work on the same job (`--after`)
+            same = whole is not None and jobcost.root(p, {**rec, "run_id": d.name}) == whole
         if not same:
             continue
         if rec.get("state") == "running" and ccx_alive(rec):
@@ -133,9 +136,10 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
     if found and found[1] is None:
         busy = found[0]
         raise SessionBusy(
-            f"run {busy} is still working in that session (its check, review or fix round included): wait for it "
+            f"run {busy} is still working in that session or on that job (its check, review or fix round included): wait for it "
             f"with `ccx show {busy} --wait`, or stop it with `ccx stop {busy}`, then resume. Starting another run "
-            "in the same session now would fail (Codex: 'thread already has an active writer').")
+            "in the same session now would fail (Codex: 'thread already has an active writer'), and beside it in the same "
+            "folder two agents would change the same files.")
     mine = prev.get("run_id")          # the run the person is resuming; `busy` is the one that left the process
     if found and found[1][1]:
         busy, (pid, _) = found
@@ -307,6 +311,10 @@ def _finish_review(bg: dict, record: dict, p: Paths, keep: bool, wait: float = 1
     while t.is_alive() and time.time() < end:
         _stop_reviews(p, bg["run_id"])
         t.join(0.5)
+    rv, was = shadow.get("review") or {}, record.get("review_dropped") or {}
+    if rv.get("usd") or rv.get("used"):              # what it cost all the same
+        record["review_dropped"] = {"usd": round((was.get("usd") or 0) + (rv.get("usd") or 0), 4),
+                                    "tokens": (was.get("tokens") or 0) + int((rv.get("used") or {}).get("tokens") or 0)}
 
 
 def _time_check(attempt: dict, chk: dict, started_at: str) -> None:
@@ -683,7 +691,7 @@ def _first_step(req: Request, requested: dict | None = None, p: Paths | None = N
         return f"the stricter first rung ccx picked (strict_escalate, raised from {requested['raised_from']})"
     if req.caller == REVIEW_CALLER and req.mode == "read":
         return "the independent review"
-    if req.resume_run and not req.continued:
+    if req.resume_run and not req.continued and not req.handover:
         try:        # `ccx resume ID --model X` names its own model; without it the run keeps its last attempt's
             prev = ledger.load_run(p, req.resume_run) if p is not None else {}
             kept = ((prev.get("attempts") or [{}])[-1]).get("model")
@@ -857,7 +865,7 @@ def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
           "tier": requested.get("tier")}
     why = {"planned_first_rung": planned, "first_rung": plan[0]["rung"],
            **pick_reasons(req.route, kw, req.caller, req.given)}
-    if req.resume_run and not req.continued:
+    if req.resume_run and not req.continued and not req.handover:
         why["model"] += "; resumed: keeps the last attempt's model"
     changes = plan_changes(planned, plan, cheap, requested, before_budget) + _allowlist_changes(req.allowlist_note)
     if req.reviewer_rungs:
@@ -911,9 +919,9 @@ class NothingToResume(ValueError):
     or another run already did that). Refused before anything is prepared; the text says what to do instead."""
 
 
-def _since_then(p: Paths, prev: dict) -> str:
+def _since_then(p: Paths, prev: dict, report: bool = True) -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
-    asked (follow-up.md) and what the last run reported. "" when there is nothing."""
+    asked (follow-up.md) and (`report`) what the last run reported. "" when there is nothing."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
@@ -922,11 +930,13 @@ def _since_then(p: Paths, prev: dict) -> str:
             asked.append((f.read_text(encoding="utf-8").strip(), f))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
+        if rec.get("went_on_from"):
+            break                           # its brief.md holds all that was asked before it
         try:
             rec = ledger.load_run(p, rec["resumed_from"]) if rec.get("resumed_from") else None
         except (OSError, ValueError):
             break
-    said = str((prev.get("result") or {}).get("summary") or "").strip()
+    said = str((prev.get("result") or {}).get("summary") or "").strip() if report else ""
     parts, room = [], 12000                 # the newest first; what does not fit is named, never dropped in silence
     for x, where in asked:
         take = min(room, 4000)
@@ -1101,7 +1111,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     not_held = None
     if prev:
         # #1216: held from here, before anything is prepared, until this call returns (_with_beat lets go)
-        hold = take_session(p, prev, claims=req.explicit_session, not_agent=req.not_agent)
+        hold = take_session(p, {**prev, "mode": req.mode} if req.handover else prev, claims=req.explicit_session, not_agent=req.not_agent)
         beat.after.callback(hold)
         not_held = getattr(hold, "not_held", None)   # #1216: this file system takes no lock: the run goes on as before
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
@@ -1110,8 +1120,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.reviewed_by, req.fix_writer = takeover.reviewers(prev), prev.get("agent")
     # #1215: the run to go on with was cut off before its sub-agent began a session: there is nothing to continue, so a
     # new session gets the task as first given (its brief.md) with these words; without that text, refuse
-    restart = bool(prev and not cont and not prev.get("session_id"))
+    next_leg = bool(prev and req.handover and not cont)       # the same job in a conversation of its own (ccx/handover.py)
+    restart = bool(prev and not cont and not next_leg and not prev.get("session_id"))
     restart_brief = _restart_brief(p, prev, req.brief, req.restart_task) if restart else None
+    # what came before is in the request, or no part of it, or the queue's own budget holds for it
+    told = bool(req.pipeline or req.review_round or req.side_message or req.queue_run or str(req.label).startswith("q:"))
     if cont:
         req.to = prev["to"]
         req.cwd = Path(prev["cwd"])
@@ -1119,19 +1132,21 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         prev_for_settings = prev
     if prev_for_settings:
-        req.to = prev["to"]
         req.cwd = Path(prev["cwd"])
-        req.mode = prev["mode"]
-        named_now = bool(req.model) if req.route is None else _model_named(req)      # the queue picks a model by its own route
-        req.route = req.route or prev.get("route")
+        if not next_leg:                         # who does the next leg, how and in which mode was said with it
+            req.to = prev["to"]
+            req.mode = prev["mode"]
+            named_now = bool(req.model) if req.route is None else _model_named(req)      # the queue picks a model by its own route
+            req.route = req.route or prev.get("route")
         req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
         from . import takeover_run
-        req.provider = req.provider or takeover_run.provider(prev, p, cfg, req.model)
+        if not next_leg:
+            req.provider = req.provider or takeover_run.provider(prev, p, cfg, req.model)
         if req.user_task is None:
             req.user_task = prev.get("user_task")
         # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its
         # acceptance command (a fix nobody checks is no evidence) and its risk, as ccx's own review fix round does
-        req.label = req.label or prev.get("label") or ""
+        req.label = req.label or (handover.label(prev) if next_leg else prev.get("label")) or ""
         # #1092: the lead conversation too, so the by-lead views count this run; one the caller named (a resume made
         # from another lead conversation) wins. Not for a board message answered in the session: it is no follow-up
         # of the task, and its row with a lead_session would be picked by find_continuable as the one to continue
@@ -1148,12 +1163,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.review != "off" and not req.side_message:
             if req.reviewer and req.review is None:
                 req.review = "on"         # named now: it wins over an `off` of the earlier run
-            if not req.reviewer and prev.get("reviewer"):
-                req.reviewer, req.reviewer_kept = prev["reviewer"], True
+            if not req.reviewer and (named := handover.reviewer(req, prev) if next_leg else prev.get("reviewer")):
+                req.reviewer, req.reviewer_kept = named, True
                 if req.review == "auto":
                     req.review = "on"     # as a name always does
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
+    if prev_for_settings and not next_leg:
         req.pinned = req.pinned or bool(prev.get("pinned"))
         req.pipeline = req.pipeline or prev.get("pipeline")
         if not req.review_round:                   # a fix round is told by the run it belongs to
@@ -1184,6 +1200,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    carried = ((req.route or {}).get("carried_on") or {}).get("session")
+    if not told and not cont:
+        jobcost.take_over(p, req, prev or jobcost.last_in(p, carried))
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
@@ -1246,7 +1265,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # [brief] slim (#428, experimental, default off): see prompts.PROMPT_SLIM. ccx's own reviewer has no builder advice to
     # move out, so for it nothing changes. If guidance.md cannot be written, the run gets the full text as before.
     slim_cfg = slim_brief(cfg)
-    fresh = not prev or cont or restart          # a new conversation is started (#1215: a restart too)
+    fresh = not prev or cont or restart or next_leg      # a new conversation is started (#1215: a restart too)
     slim, guidance_path, guidance_err = slim_cfg and not reviewer and fresh, None, None
     if slim:
         try:
@@ -1281,6 +1300,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if clean_claude and not reviewer:
         selfcheck += CLEAN_LANG
     chome = clean_home(p, run_id) if switches["clean"] else None    # one empty HOME for the whole run's attempts
+    asked = req.brief
+    if next_leg:                  # from here on its task is the whole job's: its review and whoever comes after read that
+        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, _since_then(p, prev, report=False))
     brief = (restart_brief or req.brief).strip()
     fork_turns = None                  # [subagents] fork_turns this --parallel native Codex run went with (B3 M3)
     if req.allow_subagents and req.parallel:
@@ -1322,22 +1344,22 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         first_prompt = (CONTINUE_SLIM if slim else CONTINUE).format(
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
-    elif prev and not restart:
+    elif prev and not restart and not next_leg:
         first_prompt = FOLLOWUP.format(run_id=run_id, brief=(
             "" if req.side_message else _unsent(p, prev, req.brief)) + req.brief)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
     words, words_meta = ("", {"source": None, "chars": 0}) if private and not req.user_words_file else \
-        user_words.capture(req, cfg, p, run_dir, prev_for_settings)
+        user_words.capture(req, cfg, p, run_dir, None if next_leg and req.user_words_file else prev_for_settings)
     first_prompt = user_words.attach(first_prompt, words)
     if fresh_prompt is not None:
         fresh_prompt = user_words.attach(fresh_prompt, words)
     (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
-    if not prev or restart or cont:
+    if not prev or restart or cont or next_leg:
         # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
         # (#1215: and `ccx resume`; a restart keeps what its new session was sent, so a restart of it finds the task)
-        (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
+        (run_dir / "brief.md").write_text(req.brief if next_leg else restart_brief or req.brief, encoding="utf-8")
     elif not req.side_message:             # for an agent of another vendor that has to go on with the task (_since_then)
         (run_dir / "follow-up.md").write_text(req.brief, encoding="utf-8")
 
@@ -1364,12 +1386,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
-        "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev else None,
+        "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev and not next_leg else None,
         **({"source_cwd": str(req.cwd.resolve())} if (req.route or {}).get("role") else {}),
         "resumed_from": req.resume_run, "attempts": [], "result": None, "ok": False,
         **({"branch": branch} if branch else {}),
         **({"branch_note": BRANCH_NOTE.format(was=prev["branch"], now=branch)}
            if prev and isinstance(prev.get("branch"), str) and branch and prev["branch"] != branch else {}),
+        **({"went_on_from": {"run": req.resume_run, "agent": prev.get("agent") or prev.get("to")}} if next_leg else {}),
         **({"fresh_session": FRESH_NOTE.format(run_id=req.resume_run)} if restart else {}),
         **({"session_not_held": SESSION_NOT_HELD.format(why=not_held)} if prev and not_held else {}),
         "review_round": req.review_round,      # >= 1: a review fix round (`ccx show` follows it; a later resume, 0, not)
@@ -1389,7 +1412,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # these rounds carry the lead conversation and find_continuable can pick them); a board message answered in
         # its session (side_message) keeps the depth too (#1105), or find_seat would pick that row and zero the cap
         "continue_depth": (int(prev.get("continue_depth") or 0) + 1) if cont
-        else (int(prev.get("continue_depth") or 0) if prev else 0),
+        else (int(prev.get("continue_depth") or 0) if prev and not next_leg else 0),
         # follow-ups of the same task in a row (ccx resume, review fix rounds, resuming an interrupted run); a
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
@@ -1401,6 +1424,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"model_named": True} if _model_named(req) else {}),
         **({"pipeline": req.pipeline} if req.pipeline else {}),
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
+        **({"caps_named": list(req.caps_named)} if req.caps_named else {}),
+        **({"caps_given": list(req.caps_given)} if req.caps_given or req.max_usd is not None or req.max_tokens is not None else {}),
+        **({"max_tokens_cap": req.max_tokens} if req.max_tokens is not None else {}),
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
         # #1616: with either cap, for the receipt's `cap_used`
@@ -1476,7 +1502,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if beat.wait(float(os.environ.get("CCX_BEAT_SEC", "60"))):
                 return
     threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
-    board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
+    board_run({**record, "label": req.label or asked}, "started")      # as the UI shows it: what was asked
     # #1656; there are values in it: never into the record. A read run too: its CLI's settings alone keep it from writing
     git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
     if git_config is None:
@@ -1541,8 +1567,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             learn.checkpoint(p, cwd, "session", req.task, str(req.step), sid)
 
     session = record["session_id"]
-    seen = _codex_seen(prev)          # Codex session -> running usage total already counted
-    kids = dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
+    seen = _codex_seen(None if next_leg else prev)          # Codex session -> running usage total already counted
+    kids = {} if next_leg else dict((prev or {}).get("codex_children") or {})   # child sessions it spawned -> totals counted
     record["codex_children"] = kids
     prompt, i, fell_back, swaps, policy_retried = first_prompt, 0, False, 0, False
     dispatch_phase = "first"
@@ -1556,12 +1582,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
-    follow_up = bool(prev and not cont and not restart)       # the task itself was given to an earlier run
+    follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
     stays = takeover.stays(req, prev, cfg)       # one switch a job, its fix round included
     reviewed_by = req.reviewed_by
     # who should stay free to review, if somebody else can go on: the reviewer named, and who reviewed the run resumed
     spared = () if fix_round else tuple(dict.fromkeys(
-        [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up else ())]))
+        [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up or next_leg else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
     ended = (None, None)                 # the last agent's process: (pid, its start)
@@ -2231,7 +2257,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 continue                          # same rung, same session
         if oc.kind == "capacity":
             remaining, envs, unfit = [], None, {}
-            if not prev or cont:
+            if not prev or cont or next_leg:
                 remaining, envs, fell_back = capacity.next_plan(
                     req, p, cfg, plan, i, record["attempts"], fell_back, unfit)
                 remaining = careful(req, p, cfg, remaining)
@@ -2790,7 +2816,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
                                                 or []),
                               merge_of=req.merge_of or (run_id if req.finish_note else None),
-                              finish_note=req.finish_note, max_usd=req.max_usd,
+                              finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given,
                               chain_usd=req.chain_usd + _spent(record),
                               max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
                               chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],

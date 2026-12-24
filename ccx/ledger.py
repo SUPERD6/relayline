@@ -514,6 +514,9 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim["actual_mode"] = "direct" if unchecked else "ccx2"
     if record.get("resume_chain"):
         slim["resume_chain"] = record["resume_chain"]     # follow-ups of the same task that led to this run
+    on = (record.get("route") or {}).get("carried_on")
+    if isinstance(on, dict) and on.get("session"):
+        slim["carried_on"] = on["session"]                # the conversation it took over (ccx/jobcost.py: one job, one cap)
     changed = sorted(k for k, v in (record.get("subagent_switches") or {}).items()
                      if k in SUBAGENT_SWITCHES and v != SUBAGENT_SWITCHES[k])
     if changed:            # [subagent] switches away from today's default (absent: every one at its default)
