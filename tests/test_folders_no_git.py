@@ -477,6 +477,15 @@ def test_an_undo_says_what_it_does_not_put_back_whichever_run_of_the_chain_did_i
     assert (home.work / "a.py").read_bytes() == FILES["a.py"]
 
 
+def test_an_undo_names_a_key_file_that_came_between_two_runs(home):
+    first, _ = home.run_it("open('a.py','w').write('1')")
+    home.put({".env": FAKE})
+    second, _ = home.run_it("open('a.py','w').write('2'); open('.env','a').write('MORE=1')", "resume", first["run_id"], "more")
+    for rec in (second, first):
+        said = ws.undo(Paths(home.hub), rec["run_id"])
+        assert said["restore"] == ["a.py"] and ".env (" in said["cannot_undo"], said
+
+
 def test_only_a_file_without_a_copy_was_changed(home):
     home.put({".env": FAKE, "same.env": FAKE})
     rec, r = home.run_it("open('.env','a').write('MORE=1')")

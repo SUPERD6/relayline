@@ -530,6 +530,30 @@ def test_an_undo_names_a_key_file_that_came_between_two_runs(p, repo, ignored):
     assert said["restore"] == ["a.py"] and ".env (" in said["cannot_undo"], said
 
 
+@pytest.mark.parametrize("then", ["edits it", "deletes it"])
+def test_an_undo_does_not_name_a_key_file_that_the_first_run_made(p, repo, then):
+    first = Run(p, repo)
+    f = put(repo, ".env.test", FAKE)
+    first.end()
+    second = Run(p, repo, after=first)
+    f.unlink() if then == "deletes it" else put(repo, ".env.test", "changed\n")
+    second.end()
+    said = ws.undo(p, first.id, apply=True)
+    assert not {"cannot_undo", "not_checked"} & said.keys() and not f.exists(), said
+    assert "there is nothing to undo" in ws.undo(p, second.id)["nothing_to_undo"]
+
+
+def test_an_ignored_key_file_that_came_and_went(p, repo):
+    put(repo, ".gitignore", ".env\n"), git(repo, "add", ".gitignore"), git(repo, "commit", "-qm", "i")
+    first = Run(p, repo)
+    f = put(repo, ".env", FAKE)
+    first.end()
+    second = Run(p, repo, after=first)
+    f.unlink(), second.end()
+    said = ws.undo(p, first.id)                          # by the run or by the person: nobody can tell
+    assert "cannot_undo" not in said and ".env" in said["not_checked"], said
+
+
 def test_an_undo_names_it_where_the_rest_was_changed_later(p, repo):
     put(repo, ".env", FAKE)
     run = Run(p, repo)

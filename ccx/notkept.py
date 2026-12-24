@@ -78,21 +78,26 @@ def touched(first: dict) -> tuple[list[dict], list[str]]:
     return out, unknown
 
 
-def not_back(runs: list[Path], told: set[str], tracked) -> dict[str, str]:
+def not_back(runs: list[Path], between: list[str], told: set[str], tracked) -> dict[str, str]:
     """For an undo of these runs, first to last: `cannot_undo`, the files it does not put back because there is no copy of
-    how they were, and `not_checked`, those of which nobody can tell. Each file is compared with the first of the starts
-    that has it on its list (one can appear between two runs), not with what was said when a run ended. `told`: the undo
-    says something of these itself. `tracked()`: the names git has a version of from before the runs."""
-    rows, unknown, more, seen, no_list = [], [], 0, set(), {}
+    how they were, and `not_checked`, those of which nobody can tell. Compared with the start of the first run, not with
+    what was said when a run ended. The list of a later run adds only what can have appeared since: the names `between`
+    two runs, and those git ignores; any other was made by a run before it, or the first start has a copy of it. `told`:
+    the undo says something of these itself. `tracked()`: the names git has a version of from before the runs."""
+    rows, unknown, more, seen, no_list = [], [], 0, set(), {}               # no_list: {why: [run]}
     try:
         for run_dir in runs:
             first = copies(run_dir)[0] or {"error": events.refused(run_dir)}
             if why := first.get("error") or first.get("no_tree"):
-                no_list[run_dir.name] = why
-            if fresh := [r for r in first.get("not_saved", []) if r["path"] not in seen]:
+                no_list.setdefault(str(why), []).append(run_dir.name)
+            if fresh := [r for r in first.get("not_saved", []) if r["path"] not in seen
+                         and (run_dir == runs[0] or r.get("ignored") or r["path"] in between)]:
                 seen.update(r["path"] for r in fresh)
                 changed, untold = touched({**first, "not_saved": fresh})
-                rows, unknown = rows + changed, unknown + untold
+                for row in changed:                 # not there now, and maybe not before the first run either
+                    maybe = run_dir != runs[0] and row.get("ignored") and not os.path.lexists(Path(first["folder"]) / row["path"])
+                    unknown.append(row["path"]) if maybe else rows.append(row)
+                unknown += untold
             more = max(more, first.get("not_saved_more") or 0)
         told = told | set(tracked() if rows or unknown else ())
         rows, unknown = [r for r in rows if r["path"] not in told], [n for n in unknown if n not in told]
@@ -102,8 +107,8 @@ def not_back(runs: list[Path], told: set[str], tracked) -> dict[str, str]:
     more = [f"{more} more whose names were not written down"] if more else []
     unsure = [*([f"no copy was kept, and ccx cannot tell whether they are as before the run: "
                  f"{', '.join([holds.listed(unknown)] * bool(unknown) + more)}"] if unknown or more else []),
-              *(f"the files were not all copied before run {i} ({holds.plain(str(x))}), so ccx cannot tell what else is not "
-                "as before it" for i, x in no_list.items())]
+              *(f"the files were not all copied before run {', '.join(ids)} ({holds.plain(why)}), so ccx cannot tell what "
+                "else is not as before" for why, ids in no_list.items())]
     return {**({"cannot_undo": f"not as before the run and not put back, for no copy was kept: {names} "
                                "(和开工前不一样了，没有副本，放不回去)"} if rows else {}),
             **({"not_checked": f"{'; '.join(unsure)} (没有副本，也看不出动没动)"} if unsure else {})}
