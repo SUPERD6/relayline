@@ -285,7 +285,8 @@ class TestWhatTheYesCovers(NodEnv):
 
     def test_a_stop_holds_for_all_of_it_however_it_was_started(self):
         self.answers(slow=[{**DONE, "hang": 30}], two=[DONE])
-        for args, killed in ((["--once", "--max", "1"], False), (["--max", "1", "--approved"], False), (["--max", "1"], True)):
+        for args, killed, all_ in ((["--once", "--max", "1"], False, False), (["--max", "1", "--approved"], False, False),
+                                   (["--max", "1"], True, False), (["--max", "1"], True, True)):
             slow, two = self.add("slow"), self.add("two")
             self.q("nod")
             before = len(self.asked("slow"))
@@ -297,8 +298,10 @@ class TestWhatTheYesCovers(NodEnv):
                 if killed:
                     run.kill()
                     run.wait()
-                self.assertEqual(self.ccx("stop", batch).returncode, 0)
+                self.assertEqual(self.ccx("stop", "--all" if all_ else batch).returncode, 0)
                 run.wait(60)
+                if all_:
+                    self.ccx("stop", "--lift", "--yes")
             finally:
                 if run.poll() is None:
                     run.kill()
