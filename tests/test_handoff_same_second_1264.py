@@ -8,6 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from _own_sleep import own_sleep  # noqa: E402
 from ccx import project  # noqa: E402
 
 
@@ -33,7 +34,7 @@ class SameSecond(unittest.TestCase):
 
     def write(self, clock, *pairs):
         with mock.patch.object(project.time, "strftime", clock.strftime), \
-                mock.patch.object(project.time, "sleep", clock.sleep):
+                mock.patch.object(project.time, "sleep", own_sleep(clock.sleep)):
             return [Path(project.handoff(self.root, by, to, f"- note {n}")["handoff"]).name
                     for n, (by, to) in enumerate(pairs)]
 

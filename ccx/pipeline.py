@@ -25,6 +25,7 @@ from .config import Paths, provider_env, provider_of
 from .metering import cost_words
 from .pipeline_lock import _Lock
 from .printed import file_name
+from .review_task import name_edit_of_run, rules_edited, rules_of_run
 from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
@@ -644,6 +645,7 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
           "done": [], "runs": {}, "costs": {}, "unsettled": {}, "recheck": [], "final": "",
           "tree": (began := full_tree(lineup.cwd)), "began": began, "head": head_of(lineup.cwd), "docs": {"start": None, "runs": []},
           "running": None, "max_usd": max_usd, "max_usd_from": max_usd_from if max_usd else ""}
+    rs["rules_commit"] = (rs["head"] or {}).get("sha") or ("HEAD" if began else None)      # whose REVIEW.md counts
     keep_listing(folder, lineup.cwd, rs["tree"])
     with _Lock(folder, wid) as lock:
         if lock.not_held:
@@ -894,7 +896,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             (folder / f"{slug}.brief.md").write_text(brief, encoding="utf-8")
         req = dict(to=s.agent, model=s.model, effort=s.effort, tier=s.tier, mode=s.mode, brief=brief, cwd=cwd,
                    caller=lead, pinned=True, fallback=False, escalate=False, review="off",
-                   allow_subagents=False, label=label, pipeline={"id": wid, "stage": name}, user_task=task, **kw)
+                   allow_subagents=False, label=label, user_task=task,
+                   pipeline={"id": wid, "stage": name, **({"began": rs["rules_commit"]} if rs.get("rules_commit") else {})}, **kw)
         if prior:
             req["resume_run"] = prior                       # the same run's session, model and effort go on
         req["caps_given"] = ("max_usd",)                    # none is the pipeline's to say, too, not a stage's to look up
@@ -1128,8 +1131,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
 
     def marked(build: dict, v: dict, rec: dict) -> dict:
         """The verdict `v` of the review run `rec`, saying so when it is no independent one."""
-        return rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
+        said = rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
                                usd=round(_usd(rec), 6))
+        name_edit_of_run(p, build, said, rs.get("rules_commit"))
+        return said
 
     def reviewed(build: dict, rnd: int) -> dict | None:
         name = ("review", "review (again)")[rnd]
@@ -1183,7 +1188,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
                         diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),
-                        plan=reference(plan) if plan else "", whole=True)
+                        plan=reference(plan) if plan else "", whole=True,
+                        static=rules_of_run(p, build, rs.get("rules_commit")))
         if said:                  # beside the diff, not in its max_diff budget
             head, sep, answer = text.rpartition("\n## Answer\n")
             text = head + "\n## About this change\n" + said + sep + answer if sep else said + text
@@ -1474,6 +1480,9 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
     out["summary"] = f"{out['headline']} preset={out['preset']} check={'given' if check else 'none'} cost={out['cost']}"
     if out.get("look_at"):            # #1265: files nobody can tell apart as a stage's or the person's
         out["summary"] += f"; look at the files in look_at ({len(out['look_at'])} stage(s))"
+    out.pop("review_rules", None)
+    if said := rules_edited(Path(out["cwd"]), {"head": rs.get("rules_commit")}):     # by any stage, the docs one too
+        out["review_rules"] = said
     if not check:
         out["unverified"] = "no executed check: nothing ran to verify the work"
     changed = [s for s in out["stages"] if s.get("files_changed")]
@@ -1552,7 +1561,7 @@ def receipt_lines(out: dict) -> list[str]:
     for s in out["stages"]:
         if s.get("undo_note"):
             tail.append(f"{s['stage']} {s['run_id']}: {s['undo_note']}")
-    tail += [f"look at: {x}" for x in out.get("look_at") or []]
+    tail += [f"look at: {x}" for x in [*(out.get("look_at") or []), out.get("review_rules")] if x]
     tail += (out.get("for_the_person") or "").splitlines()
     if out.get("resume"):
         tail.append(f"go on: {out['resume']}")
