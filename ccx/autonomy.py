@@ -29,6 +29,7 @@ from .assessment import assess
 from .config import Paths, load_config, paths
 from .jsonfile import atomic_json, read_json
 from .printed import _is_run_id, plain_name, shown
+from .project import find_root, git_dirs
 from .runners import git_exe, real_objects
 
 LEVELS = ("L0", "L1", "L2")
@@ -164,6 +165,98 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
         level, source = _norm(flag), "--autonomy"
     return {"level": level, "source": source, "auto_merge": own.get("auto_merge") is True and level == "L2",
             "project": name, "means": MEANS[level], **({"problem": said} if bad else {})}
+
+
+def git_tops(start: Path) -> list[Path]:
+    """The top folder of the working tree `start` is in and, for a linked worktree, its main checkout (one git call);
+    [] outside git. Each may hold the project's own .ccx/autonomy.toml; the main checkout is also the catalog entry."""
+    try:
+        r = subprocess.run([git_exe(start), "rev-parse", "--path-format=absolute", "--show-toplevel",
+                            "--git-common-dir"], cwd=start, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return _tops_from(r.stdout if r.returncode == 0 else "")
+
+
+def _tops_from(text: str) -> list[Path]:
+    """[the working tree's top, its main checkout when it is a linked worktree] from `git rev-parse` output. A line
+    that is not an absolute path is skipped: git before 2.31 does not know --path-format and prints it back."""
+    lines = [x for x in text.strip().splitlines() if Path(x).is_absolute()]
+    out = [Path(x) for x in lines[:1]]
+    if len(lines) == 2 and Path(lines[1]).name == ".git":
+        out.append(Path(lines[1]).parent)
+    return out
+
+
+def plain_l0(p, cfg, cwd) -> dict | None:
+    """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
+    catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
+    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). An L0
+    of a folder around this one counts too, although its queue and memory are not used here (#1425)."""
+    if lost := projects.problem(p):
+        return no_catalog(lost)
+    start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
+    dirs = git_dirs(start)
+    found, tops = find_root(start, git=dirs), git_tops(start)
+    cands, seen = [], set()
+    for c in ([found] if found else []) + [start] + tops:
+        k = os.path.normcase(str(c))
+        if k not in seen:
+            seen.add(k)
+            cands.append(c)
+    entry = None
+    for c in cands:
+        try:
+            entry = _entry(p, str(c))
+        except Exception:
+            entry = None
+        if entry:
+            if entry.get("path") and os.path.normcase(str(entry["path"])) not in seen:
+                cands.append(Path(entry["path"]))      # found by another name or path (also_at): its own folder too
+            break
+    name = entry["name"] if entry else None
+    for c in cands:
+        info = level_for({"name": name, "path": str(c)}, p, cfg)
+        if info["level"] == "L0":
+            return info
+    return _l0_around(p, cfg, [start, *tops], seen, name, own=found is not None,
+                      beside=dirs.common.parent if dirs.common else None)
+
+
+def _l0_around(p, cfg, inside: list[Path], seen: set[str], name: str | None, own: bool,
+               beside: Path | None) -> dict | None:
+    """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
+    default level is no such setting (level_for gets an empty config for them), except for the project around a folder
+    that is none itself (not `own`): runs here went by that one's level before #1425, and no fewer are asked about now.
+    So did those of a git folder kept in it (`beside`: `git init --separate-git-dir`). `name`: this folder's own entry,
+    whose level counts where the outer project has none."""
+    def key(x) -> str:
+        return os.path.normcase(os.path.normpath(x))
+    around: dict[str, Path] = {}
+    for d in dict.fromkeys(d for c in inside for d in c.parents):
+        # a linked worktree: its main checkout too
+        for x in [d, *(git_tops(d) if os.path.isfile(d / ".git") else [])]:
+            around.setdefault(key(x), x)
+    if beside is not None:
+        around.setdefault(key(beside), beside)
+    projects_around = [] if own else [d for d in (*inside[0].parents, *([beside] if beside else []))
+                                      if (d / ".ccx" / "context.md").exists()]
+    for d in {*projects_around[:1], *(x for x in projects_around if x == beside)}:
+        entry = _entry(p, str(d))
+        info = level_for({"name": entry["name"] if entry else name, "path": str(d)}, p, cfg)
+        if info["level"] == "L0":
+            return info
+    for k, d in around.items():
+        info = level_for({"name": None, "path": str(d)}, p, {}) if k not in seen else {}
+        if info.get("level") == "L0":
+            return info
+    for e in projects.load(p).get("projects") or []:
+        if any(key(x) in around for x in [e["path"], *(e.get("also_at") or [])]):
+            info = level_for({"name": e["name"], "path": None}, p, {})
+            if info["level"] == "L0":
+                return info
+    return None
 
 
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:

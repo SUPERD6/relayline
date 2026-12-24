@@ -160,7 +160,7 @@ def l0(d: Path):
 
 def test_under_a_default_of_l0_an_outer_folder_the_catalog_does_not_list_goes_by_the_inner_level(tmp_path, outer, monkeypatch):
     from ccx import autonomy, projects
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     from ccx.config import load_config, paths
     for k, v in run_env(tmp_path).items():
         monkeypatch.setenv(k, v)
@@ -190,7 +190,7 @@ def test_l0_of_a_home_folder_that_is_a_project_holds(tmp_path, outer):
 
 def test_l0_of_an_outer_folder_that_only_the_catalog_knows_holds(tmp_path, monkeypatch):
     from ccx import autonomy, projects
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     from ccx.config import load_config, paths
     for k, v in run_env(tmp_path).items():
         monkeypatch.setenv(k, v)
@@ -206,7 +206,7 @@ def test_l0_of_an_outer_folder_that_only_the_catalog_knows_holds(tmp_path, monke
 
 def test_under_a_default_of_l0_a_level_given_to_the_inner_project_holds_once_it_is_a_project_of_its_own(tmp_path, outer, monkeypatch):
     from ccx import autonomy, projects
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     from ccx.config import load_config, paths
     for k, v in run_env(tmp_path).items():
         monkeypatch.setenv(k, v)

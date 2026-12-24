@@ -416,7 +416,6 @@ class Jobs:
         """The project's own rules and level, for every way a job starts: a new one, one that goes on in a session and
         one that another AI takes over (`ccx run` alone looks at them only for `--project`)."""
         from . import autonomy, projects
-        from .commands.delegation import plain_l0
         cfg, places = config.load_config(self.p), [self.project]
         if last and Path(last["cwd"]).resolve() != self.project:   # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
@@ -442,7 +441,7 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
-            for info in (*infos, plain_l0(self.p, cfg, place)):
+            for info in (*infos, autonomy.plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
         return None
