@@ -485,6 +485,8 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
     todo += _login_todo([ad.name for ad in checked_agents() if find_bin(ad.name) and _login_ok(ad.name) is False])
     todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup and was not taken over, because it allows "
              f"ccx more than this computer does now: `ccx config set {key} ...` if you want it" for key, was in got["yes_not_taken"]]
+    todo += [f"{key} was {_plain(json.dumps(was, ensure_ascii=False))} in the backup: a folder outside ccx's own, which is not in it. This "
+             "computer keeps its own; bring that folder and set it in ccx/layout.toml if you want it" for key, was in got["elsewhere"]]
     todo += ["grants and the levels of your projects are not in a backup: say it again where it is asked for",
              "ccx sync (shows what it would connect to your tools), then ccx sync --apply"]
     w.say("  Left for you:")
@@ -496,6 +498,7 @@ def restore(pack: str, yes: bool = False, hub: str | None = None, advanced: bool
 _NOT_IN = {"key": "it holds a key or a password; fill that in yourself", "big": "too big; copy it yourself",
            "link": "it is a link; make it again (`ccx init` and `ccx sync --apply` make ccx's own)",
            "twice": "another file has the same name in other capitals; copy it yourself",
+           "unread": "it could not be read; copy it yourself",
            "outside": "it is outside the hub, or its name does not work on every system; copy it yourself"}
 
 

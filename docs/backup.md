@@ -10,8 +10,8 @@ The first command of another version of ccx packs ccx's own data into a zip file
 
 That takes well under a second, happens once per version (again when `pip` installs the same number anew; a checkout of the
 source counts by its version number alone), and needs nothing from you. pip replaces ccx without asking it, so the new
-version's first command is the earliest moment there is. Session hooks and sub-agents never pack; they leave it to the next
-ordinary command, so a hook of the new version may have added a row before that.
+version's first command is the earliest moment there is. Session hooks, what they start in the background, and sub-agents
+never pack; they leave it to the next ordinary command, so a hook of the new version may have added a row before that.
 
 **What is in it:** the ledger, shared memory, settings, model tables, learned routing, the MCP registry and your skills.
 **What is not:**
@@ -26,7 +26,7 @@ ordinary command, so a hook of the new version may have added a row before that.
 What "seems to hold a key" means: the usual shapes of keys (`sk-...`, `ghp_...`, private key blocks) in any file; in
 settings and the MCP registry also a value whose name says so (`api_key`, `password`, `Authorization`), one in an argument or
 an address, and a long random string; in a skill's scripts a value given to such a name; and files named like one (`.env`,
-`id_rsa`). `$MY_TOKEN` or `MY_API_KEY`, which only say where the key is, are not one. **A password written into a note in plain
+`id_rsa`). `$MY_TOKEN`, `MY_API_KEY` or `~/.ssh/id_rsa`, which only say where the key is, are not one. **A password written into a note in plain
 words is not recognized**, so treat a pack as private.
 
 Only you can read a pack (on Windows: whoever may read the hub). ccx never deletes one. `ccx doctor` says how many there
@@ -50,11 +50,13 @@ It shows first what in the pack can start programs here: the skills, the MCP ser
 2. What is there now goes into a pack of its own. If that fails, nothing is touched.
 3. Each file of the pack takes the place of the one that is there, of which a copy goes to `backups/replaced-<time>/`. A
    file the pack does not have stays. If one cannot be replaced, all are put back; if the power goes in the middle, the
-   next command of ccx finishes it and says so.
+   next command of ccx finishes what was going on and says so. What you or a tool wrote in between goes to
+   `backups/replaced-<time>-later/`, rows of the ledger into the ledger.
 4. The ledger keeps every row it has and gets those only the pack has, so what was spent stays counted, once. Notes are not
    merged: it says which file has the later ones, and where it is.
 5. Four settings let ccx do more by itself: `autonomy.level`, `policy.picked`, `check.plan_commands`, `routing.auto_paid`.
-   They come back only as far as the pack and this computer both allow, and it names each one it did not take.
+   They come back only as far as the pack and this computer both allow, and it names each one it did not take. So it does
+   with a folder for skills, MCP servers or notes that was outside the hub: that folder is not in the pack.
 6. It ends with a list for you: which files were not in the pack and have to be filled in by you, whom to log in to
    again, which of your project folders are not on this computer.
 

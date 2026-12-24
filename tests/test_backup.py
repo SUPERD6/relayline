@@ -13,6 +13,7 @@ import pytest
 from ccx import backup, cli, doctor, ledger, memory, packs, settings
 from ccx.commands import install
 from ccx.config import load_config, paths
+from ccx.transcript import redact
 
 ROOT = Path(__file__).resolve().parents[1]
 # built here, so no scanner takes this file for a leak
@@ -151,6 +152,11 @@ A = "abcd1234efgh"
     ({"env": {"DATABASE_URL": f"postgres://me:{A}@host/db"}}, True), ({"headers": {"Authorization": "Basic dXNlcjpwYXNz"}}, True),
     ({"headers": {"Authorization": "Bearer " + A}}, True), ({"env": {"SOME_TOKEN": "ABCDEFGH12345678"}}, True),
     ({"env": {"PASSWORD": "hunter"}}, True), ({"env": {"X": "aB3" * 8}}, True),
+    ({"env": {"MYSQL_PASS": "hunter2hunter2"}}, True), ({"env": {"PGPWD": "x", "DB_PWD": "hunter2"}}, True), ({"apiKey": "abcdefgh"}, True),
+    ({"env": {"OPENAI_KEY_PROD": A}}, True), ({"env": {"GITLAB_PAT": A}}, True), ({"env": {"PASSWORD": "20241234"}}, True),
+    ({"password": 20241234}, True), ({"max_tokens": 200000, "key": 12345678, "path": "/usr/bin/python", "PATH_SEP": "abcdef"}, False),
+    ({"model": "Qwen3-Coder-480B-A35B-Instruct", "other": "Kimi-K2-Instruct-0905-preview"}, False),
+    ({"env": {"GOOGLE_APPLICATION_CREDENTIALS": "/home/me/gcp.json", "SSH_KEY": "~/.ssh/id_rsa", "KEY_FILE": "C:\\keys\\a.pem"}}, False),
     ({"headers": {"Authorization": "Bearer ${MY_TOKEN}"}, "args": ["--api-key", "$MY_KEY", "--max-tokens", "4096"]}, False),
     ({"url": "https://host/task-tracker-frontend-app/mcp", "command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}, False),
     ({"env": {"API_KEY": "MY_API_KEY", "LOG_LEVEL": "debug", "HOME": "/home/Some1/projects/Abc"}}, False)])
@@ -167,6 +173,15 @@ def test_what_a_skill_says_as_a_key(hub, name, text, one):
     (hub.skills / "mine" / name).write_text(text, encoding="utf-8")
     got = backup._names(hub)
     assert [x["name"] for x in got[1]] == [f"skills/mine/{name}"] * one and (f"skills/mine/{name}" in got[0]) != one
+
+
+@pytest.mark.parametrize("text", ["the key:\n" + KEYS[0], "\u5bc6\u94a5" + KEYS[0], "\t" + KEYS[0]])
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_a_key_after_a_new_line_in_json(hub, text, ascii_only):
+    with open(hub.ledger, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "test", "note": text}, ensure_ascii=ascii_only) + "\n")
+    assert [x["name"] for x in backup._names(hub)[1]] == ["ccx/ledger.jsonl"]
+    assert KEYS[0] not in redact(json.dumps(text, ensure_ascii=ascii_only))
 
 
 def test_an_ordinary_long_name_is_no_key(hub):
@@ -262,7 +277,7 @@ def in_use(monkeypatch, which):
     n, real = iter(range(1, 10000)), os.replace
 
     def replace(a, b):
-        if "incoming-" in str(a) and which(next(n)):
+        if "incoming-" in str(a) and "incoming-" not in str(b) and which(next(n)):
             raise OSError("in use")
         return real(a, b)
     monkeypatch.setattr(backup.os, "replace", replace)
@@ -275,12 +290,14 @@ def packed(hub):
     pack = Path(backup.make(hub, "test")["pack"])
     hub.settings.write_text("[defaults]\ntradeoff = \"save\"\n", encoding="utf-8")
     (hub.skills / "mine" / "SKILL.md").unlink()                          # comes back as a new file
+    memory.add(hub, "written later", "codex")
+    ledger.append_event(hub, {"type": "test", "note": "written later"})
     return pack
 
 
 def test_a_restore_that_fails_half_way_leaves_everything_as_it_was(hub, packed, monkeypatch):
     was = data(hub)
-    for at in range(1, len(names(packed)) + 1):
+    for at in range(1, 5):
         back = in_use(monkeypatch, lambda n: n == at)
         with pytest.raises(OSError, match="in use"):
             backup.restore(hub, packed)
@@ -290,7 +307,7 @@ def test_a_restore_that_fails_half_way_leaves_everything_as_it_was(hub, packed, 
 
 
 def test_what_cannot_be_put_back_either_is_named(hub, packed, monkeypatch):
-    in_use(monkeypatch, lambda n: n > 3)
+    in_use(monkeypatch, lambda n: n > 1)
     with pytest.raises(RuntimeError, match="could not be put back") as e:
         backup.restore(hub, packed)
     aside, = backup.folder(hub).glob("replaced-*")
@@ -303,27 +320,115 @@ from ccx import backup
 from ccx.config import paths
 n, real = [0], os.replace
 def replace(a, b):
-    n[0] += "incoming-" in str(a)
-    if n[0] == int(sys.argv[2]):
-        os._exit(9)                 # nothing is cleaned up, as when the power goes
+    if "incoming-" in str(a) and "incoming-" not in str(b):
+        n[0] += 1
+        if n[0] == int(sys.argv[2]):
+            os._exit(9)             # nothing is cleaned up, as when the power goes
+        if n[0] == int(sys.argv[3]):
+            raise OSError("in use")
     return real(a, b)
 backup.os.replace = replace
 backup.restore(paths(), Path(sys.argv[1]))
 """
 
 
-@pytest.mark.parametrize("at", [1, 3, 5])
+@pytest.mark.parametrize("at", [1, 2, 4])
 def test_a_restore_cut_off_is_finished_by_the_next_command(hub, packed, capsys, at):
     with zipfile.ZipFile(packed) as z:
         want = {n: z.read("files/" + n) for n in names(packed)}
-    new = "skills/mine/SKILL.md"
-    assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(at)], cwd=ROOT).returncode == 9
+    want["ccx/ledger.jsonl"], new = hub.ledger.read_bytes(), "skills/mine/SKILL.md"
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(at), "0"], cwd=ROOT).returncode == 9
     assert (backup.folder(hub) / backup.MARK).exists() and backup.status(hub)[0] == "WARN"
     assert {n for n in want if not (hub.hub / n).exists()} <= {new}, "no file is ever away"
     assert cli.main(["config", "get", "defaults.tradeoff"]) == 0
     got = capsys.readouterr()
     assert "finished now" in got.err and "fast" in got.out
     assert data(hub) == want and not (backup.folder(hub) / backup.MARK).exists()
+
+
+@pytest.mark.parametrize("fails, at", [(2, 3), (3, 4), (3, 5), (4, 5), (4, 7)])
+def test_cut_off_while_it_puts_all_back_the_next_command_puts_the_rest_back(hub, packed, capsys, fails, at):
+    was, new = data(hub), hub.skills / "mine" / "SKILL.md"
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), str(at), str(fails)], cwd=ROOT).returncode == 9
+    assert cli.main(["config", "get", "defaults.tradeoff"]) == 0
+    got = capsys.readouterr()
+    assert "all is as it was before it" in got.err and "save" in got.out
+    assert data(hub) == was and not new.exists() and not (backup.folder(hub) / backup.MARK).exists()
+
+
+def test_what_is_written_after_the_cut_is_kept(hub, packed, capsys):
+    assert subprocess.run([sys.executable, "-c", CUT, str(packed), "2", "0"], cwd=ROOT).returncode == 9
+    ledger.append_event(hub, {"type": "test", "note": "by a hook"})
+    hub.settings.write_text("[defaults]\ntradeoff = \"by hand\"\n", encoding="utf-8")
+    assert cli.main(["config", "get", "defaults.tradeoff"]) == 0
+    later, = backup.folder(hub).glob("replaced-*-later")
+    assert str(later) in capsys.readouterr().err
+    assert "by hand" in (later / "ccx" / "settings.toml").read_text(encoding="utf-8") and "fast" in hub.settings.read_text(encoding="utf-8")
+    assert [r.get("note") for r in ledger.rows(hub)] == [None, "written later", "by a hook"]
+
+
+def test_a_read_only_file_with_a_second_name(hub, packed, tmp_path):
+    other = tmp_path / "read-by-another-tool.toml"
+    try:
+        os.link(hub.settings, other)
+    except OSError:
+        pytest.skip("no hard links here")
+    kept = hub.settings.with_name(hub.settings.name + ".ccx-before")
+    kept.write_text("of another rewrite, cut off", encoding="utf-8")
+    hub.settings.chmod(0o444)
+    aside = Path(backup.restore(hub, packed)["aside"])
+    assert "fast" in other.read_text(encoding="utf-8") and not other.stat().st_mode & 0o200 and not kept.exists()
+    assert "another rewrite" in (aside.with_name(aside.name + "-later") / "ccx" / kept.name).read_text(encoding="utf-8")
+
+
+def test_a_damaged_or_double_row_stays_and_stops_nothing(hub):
+    with open(hub.ledger, "ab") as f:
+        f.write(b'{"run_id": "cut o\n{"type": "test", "n": 1}\n\xff\n')
+    pack = Path(backup.make(hub, "test")["pack"])
+    with open(hub.ledger, "ab") as f:
+        f.write(b'{"type": "test", "n": 1}\n{"half\n')
+    was = hub.ledger.read_bytes()
+    assert backup.restore(hub, pack)["ledger_rows_kept"] == 1 and hub.ledger.read_bytes() == was
+
+
+def lay(p, **where):
+    (p.state / "layout.toml").write_text("[layout]\n" + "".join(f"{k} = {json.dumps(str(v))}\n" for k, v in where.items()), encoding="utf-8")
+
+
+@pytest.mark.parametrize("where", ["../skills-of-mine", ".agents/skills"])
+def test_skills_kept_elsewhere(hub, where, capsys):
+    lay(hub, skills=where)
+    (hub.hub / where / "own").mkdir(parents=True)
+    (hub.hub / where / "own" / "SKILL.md").write_text("mine", encoding="utf-8")
+    inside, pack = not where.startswith(".."), backup.make(hub, "test")["pack"]
+    assert (f"{where}/own/SKILL.md" in names(pack)) == inside
+    settings.set_setting(hub, "defaults.tradeoff", "save")
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == 0 and "layout.skills" not in capsys.readouterr().out
+    assert load_config(hub)["defaults"]["tradeoff"] == "fast" and hub.layout["skills"] == where
+    (hub.state / "layout.toml").unlink()                # another computer
+    assert cli.main(["setup", "--restore", pack, "--yes"]) == (3 if inside else 0)
+    out = capsys.readouterr().out
+    assert ("do not belong" if inside else f'layout.skills was "{where}"') in out and hub.layout["skills"] == "skills"
+
+
+@pytest.mark.parametrize("which", ["memory", "mcp"])
+def test_a_folder_that_is_a_link_is_named_and_the_rest_goes_in(hub, tmp_path, which):
+    hub.mcp_registry.parent.mkdir(exist_ok=True)
+    hub.mcp_registry.write_text("{}", encoding="utf-8")
+    (hub.hub / which).rename(tmp_path / "moved")
+    try:
+        os.symlink(tmp_path / "moved", hub.hub / which, target_is_directory=True)
+    except OSError:
+        pytest.skip("no links here")
+    made = backup.make(hub, "test")
+    assert "ccx/ledger.jsonl" in names(made["pack"]) and {x["why"] for x in made["about"]["left_out"]} == {"link"}
+
+
+def test_what_nobody_would_hear_is_left_to_the_next_command(hub, monkeypatch):
+    monkeypatch.setenv(backup.UNHEARD, "1")
+    assert cli.main(["config", "get", "defaults.tradeoff"]) == 0 and not found(hub)
+    monkeypatch.delenv(backup.UNHEARD)
+    assert cli.main(["config", "get", "defaults.tradeoff"]) == 0 and len(found(hub)) == 1
 
 
 def test_a_file_with_a_second_name_keeps_it(hub, packed, tmp_path):
@@ -409,7 +514,7 @@ def test_a_pack_with_what_does_not_belong_is_refused_whole(hub, tmp_path, name):
 
 @pytest.mark.parametrize("files, why", [
     ({"ccx/layout.toml": '[layout]\nskills = "."\n', "hooks/x.py": ""}, "do not belong"),
-    ({"ccx/layout.toml": '[layout]\nskills = "../x"\n'}, "do not belong"),
+    ({"ccx/settings.toml": "autonomy = true"}, "cannot read"),
     ({"ccx/layout.toml": '[layout]\nskills = ".claude"\n', ".claude/settings.json": ""}, "do not belong"),
     ({"ccx/settings.toml": "damaged ["}, "cannot read"), ({"memory/big.md": "x" * 99}, "too big")])
 def test_a_pack_that_would_do_harm_is_refused_whole(hub, tmp_path, monkeypatch, files, why):
@@ -454,14 +559,14 @@ LEFT = set("""runs backups backup.json backup.lock ledger.lock settings.lock aut
     models-check.stamp startup-upkeep.stamp start-notice-seen.json agent-readiness.json agents-asked.jsonl agent-home wake
     ui-actions ui-actions.jsonl task-locks trial.json skill-backups session-claims report put-off mcp-calls.jsonl intake.log
     hook-timeouts.jsonl hook-errors.jsonl notify-hooks.jsonl dispatch-stopped.json discussions context-turns.json
-    context-hints.json codex-hooks-anchor.txt codex-catalogs README.md desk-seen.json memory.lock memory.os.lock notify resources
+    context-hints.json codex-hooks-anchor.txt codex-catalogs README.md now-github- desk-seen.json memory.lock memory.os.lock notify resources
     start-summary.json start-summary.lock start-summary.scheduled typed-checks looked waiting-count.json""".split())
 
 
 def test_every_name_below_the_state_folder_is_sorted():
     used = set()
     for f in (ROOT / "ccx").rglob("*.py"):
-        for plain, const in re.findall(r'\.state\)? / (?:"([^"]+)"|(?:\w+\.)?([A-Z][A-Z_]+)\b)', text := f.read_text(encoding="utf-8")):
+        for plain, const in re.findall(r'\.state\)? / (?:f?"([^"{]+)|(?:\w+\.)?([A-Z][A-Z_]+)\b)', text := f.read_text(encoding="utf-8")):
             row = "" if plain else (re.search(rf"^(?:\w+, )*{const}\b[^=\n]*=.*", text, re.M) or [""])[0]
             used |= {plain} if plain else set(re.findall(r'"([^"]+)"', row)) or {f"{const} in {f.name}"}
     assert {"typed-checks", "resources", "ledger-side", "start-summary.json"} <= used

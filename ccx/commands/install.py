@@ -78,12 +78,12 @@ def cmd_sync(a) -> int:
 
 def _migrate_hub(p) -> list[str]:
     """Bring an older hub up to HUB_FORMAT. Each step is idempotent and only adds/renames ccx's own files."""
+    from .. import backup
     from ..doctor import HUB_FORMAT, hub_format
     vf, cur, done = p.state / "version.json", hub_format(p), []
     if type(cur) is not int or cur > HUB_FORMAT:        # not an older ccx's: putting the number back would hide it
         return done
     if cur < HUB_FORMAT and (vf.exists() or p.ledger.exists()):
-        from .. import backup
         try:
             backup.whole(p, "format", since=cur, to=HUB_FORMAT)
         except Exception as e:  # noqa: BLE001 — whatever it was: no way back, no way on
