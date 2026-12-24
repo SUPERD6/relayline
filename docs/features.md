@@ -625,12 +625,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
      it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program
      whose parent has already exited, so nothing keeps the folder's files open. That includes a background service it
-     started and a delegation it began with `ccx run --bg`; `ccx resume` goes on with the latter. A sub-agent that ends
-     by itself leaves what it started running. The job lets no process leave it: a program that asks to break away
-     (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5). Not covered: a run whose own ccx has
-     died (the job is gone with it, the process tree is still ended), and a program another service starts for the
-     sub-agent. If the job cannot be made, the process tree alone is ended and `tree_job` in that attempt of the run
-     record says why.
+     started and a delegation it began with `ccx run --bg`: that one's record is closed as `interrupted` by the next `ccx show
+     <run_id> --wait` or session start (one that was still preparing: after 10 minutes), and `ccx resume` goes on with it. A sub-agent
+     that ends by itself leaves what it started running. If such a service still holds the sub-agent's output, though,
+     ccx waits for it until the time limit, as before, and then ends it. The job lets no process leave it: a program that
+     asks to break away (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5). Not covered: a run
+     whose own ccx has died (the job is gone with it, the process tree is still ended), a program another service starts
+     for the sub-agent, and one that left the process tree in the moment before the job held it. If the job cannot be made
+     or joined, or something in it is not gone after 5 seconds, `tree_job` in that attempt of the run record says why.
 
      `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
      to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use

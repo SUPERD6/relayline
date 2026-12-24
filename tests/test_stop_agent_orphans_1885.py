@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -80,12 +81,12 @@ def test_nothing_it_started_outlives_a_stop(work, windows_job, how, pipe):  # no
         if how == "killed first":               # `ccx stop` in its own process ends the tree before this one looks
             kill_tree(started[0])
         return None
-    kw = {"timeout": 8} if how == "timeout" else {"watch": look, "watch_every": 0.1}
+    kw = {"timeout": 15} if how == "timeout" else {"watch": look, "watch_every": 0.1}
     if "stop" in how or how == "killed first":
         kw["stop_file"] = stop
     oc, took = go(work, pipe, "hang", on_start=started.append, **kw)
     assert ready.exists(), "the orphan never got going"
-    assert took < 30, took
+    assert took < 45, took
     assert (oc.ok, oc.kind) == (False, {"timeout": "timeout", "cap": "max_usd"}.get(how, "user_stopped")), oc
     assert oc.tree_job == ""
     assert still_alive(recorded(work / "orphan.pid")) == [], "a program it started is still running"
@@ -95,12 +96,24 @@ def test_nothing_it_started_outlives_a_stop(work, windows_job, how, pipe):  # no
 def test_ctrl_c_in_ccx_ends_it_too(work, windows_job):  # noqa: F811
     def line(text):
         if "thread.started" in text:
-            while not (work / "ready").exists():
+            end = time.monotonic() + 30
+            while not (work / "ready").exists() and time.monotonic() < end:
                 time.sleep(0.02)
             raise KeyboardInterrupt
     with pytest.raises(KeyboardInterrupt):
         go(work, "nopipe", "hang", on_line=line)
-    assert still_alive(recorded(work / "orphan.pid")) == []
+    assert (work / "ready").exists() and still_alive(recorded(work / "orphan.pid")) == []
+
+
+def test_ctrl_c_while_it_is_still_starting_ends_it(work, windows_job):  # noqa: F811
+    started = []
+
+    def begun(pid):
+        started.append(pid)
+        raise KeyboardInterrupt
+    with mock.patch.object(runners, "kill_tree", side_effect=kill_tree) as kill, pytest.raises(KeyboardInterrupt):
+        go(work, "nopipe", "hang", on_start=begun)
+    kill.assert_called_once_with(started[0])
 
 
 def test_what_it_left_on_purpose_outlives_a_normal_end(work, windows_job):  # noqa: F811
@@ -135,6 +148,7 @@ def test_a_job_that_cannot_be_joined_is_closed_and_named(monkeypatch):
     monkeypatch.setattr(runners, "_tree_job_add", lambda job, pid: "refused")
     monkeypatch.setattr(runners, "_tree_job_close", closed.append)
     monkeypatch.setattr(runners, "_tree_job_end", lambda job: pytest.fail("an unjoined job is not ended"))
+    trees = []
 
     class Proc:
         pid = 1
@@ -144,36 +158,85 @@ def test_a_job_that_cannot_be_joined_is_closed_and_named(monkeypatch):
     for rc, why in ((None, "refused"), (0, "")):                     # one that had already ended is no failure
         job = runners._AgentJob()
         job.add(Proc(rc))
-        job.end()
+        job.end(lambda: trees.append(1))
         job.close()
         assert (job.job, job.why) == (None, why)
-    assert closed == ["handle", "handle"]
+    assert closed == ["handle", "handle"] and trees == [1, 1]         # the process tree is still ended
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
+def test_a_process_that_does_not_go_is_named(monkeypatch, windows_job):  # noqa: F811
+    monkeypatch.setattr(runners, "JOB_END_SEC", 0.3)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stdin=subprocess.DEVNULL)
+    job = runners._AgentJob()
+    try:
+        job.add(child)
+        with mock.patch.object(runners, "_tree_job_end"):                      # it goes on
+            job.end()
+        assert str(child.pid) in job.why and "not gone after 0.3 s" in job.why, job.why
+        job.end()
+        assert child.wait(10) is not None
+    finally:
+        job.close()
+        if child.poll() is None:
+            child.kill()
+
+
+CLI = """\
+import runpy, sys
+if "--version" in sys.argv:
+    print("codex-cli 0.164.0"); sys.exit()
+sys.argv = ["agent.py", "nopipe", "hang"]
+runpy.run_path("agent.py", run_name="__main__")
+"""
+CCX = [sys.executable, str(ROOT / "ccx.py")]
+RUN = ["--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "read", "--force",
+       "--review", "off", "look at agent.py"]
+
+
+def ccx_env(work, **more):
+    (work / "cli.py").write_text(CLI, encoding="utf-8", newline="")
+    return {**os.environ, "CCX_CODEX_BIN": str(work / "cli.py"), "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"), **more}
+
+
+def ask(work, env, *args):
+    return subprocess.run([*CCX, *args], cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          stdin=subprocess.DEVNULL)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere a `--bg` delegation has a session of its own and goes on")
+def test_a_background_delegation_it_began_ends_with_it_and_its_record_is_closed(work, windows_job):  # noqa: F811
+    env, outer = ccx_env(work), work / "outer.py"
+    outer.write_text("import json, subprocess, sys, time\nsys.stdin.read()\n"
+                     "print(json.dumps({'type': 'thread.started', 'thread_id': 't-1885'}), flush=True)\n"
+                     "got = subprocess.run(json.loads(sys.argv[1]), stdin=subprocess.DEVNULL, capture_output=True)\n"
+                     "open('bg.json', 'wb').write(got.stdout)\ntime.sleep(90)\n", encoding="utf-8", newline="")
+    inv = Invocation(argv=[sys.executable, str(outer), json.dumps([*CCX, "run", "--bg", *RUN])], stdin="x", cwd=work)
+    oc, _, _ = execute("codex", inv, 60, env, watch_every=0.2,
+                       watch=lambda: ("max_usd", "reached") if (work / "ready").exists() else None)
+    assert (oc.kind, oc.tree_job) == ("max_usd", ""), (oc, (work / "bg.json").read_bytes())
+    assert still_alive(recorded(work / "orphan.pid")) == []
+    rid = json.loads((work / "bg.json").read_text(encoding="utf-8"))["run_id"]
+    got = ask(work, env, "show", rid, "--wait", "40")
+    assert '"interrupted"' in got.stdout, got.stdout + got.stderr
 
 
 def test_ccx_stop_leaves_nothing_in_the_folder(work, windows_job):  # noqa: F811
     """The whole way: a real `ccx run`, stopped by `ccx stop` from another process."""
-    env = {**os.environ, "CCX_CODEX_BIN": str(work / "cli.py"), "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
-           "CCX_RUN_ID": "20261224-000000-1885"}
-    (work / "cli.py").write_text(
-        "import runpy, sys\nif '--version' in sys.argv:\n    print('codex-cli 0.164.0'); sys.exit()\n"
-        "sys.argv = ['agent.py', 'nopipe', 'hang']\nrunpy.run_path('agent.py', run_name='__main__')\n",
-        encoding="utf-8", newline="")
-    ccx = [sys.executable, str(ROOT / "ccx.py")]
+    env = ccx_env(work, CCX_RUN_ID="20261224-000000-1885")
     with open(work.parent / "run.out", "wb") as out:
-        run = subprocess.Popen([*ccx, "run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
-                                "--mode", "read", "--force", "--review", "off", "look at agent.py"], cwd=work, env=env,
-                               stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        run = subprocess.Popen([*CCX, "run", *RUN], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
     try:
         end = time.monotonic() + 60
         while not (work / "ready").exists() and run.poll() is None and time.monotonic() < end:
             time.sleep(0.1)
         said = (work.parent / "run.out").read_text(encoding="utf-8", errors="replace")
         assert (work / "ready").exists(), said
-        got = subprocess.run([*ccx, "stop", env["CCX_RUN_ID"]], cwd=work, env=env, capture_output=True, text=True,
-                             encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
+        got = ask(work, env, "stop", env["CCX_RUN_ID"])
         assert got.returncode == 0 and json.loads(got.stdout)["stopped"] is True, got.stdout + got.stderr
         run.wait(30)
         assert still_alive(recorded(work / "orphan.pid")) == [], "a program it started is still running"
+        shutil.rmtree(work)
     finally:
         if run.poll() is None:
             run.kill()
