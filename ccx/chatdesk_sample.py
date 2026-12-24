@@ -7,7 +7,7 @@ import secrets
 import threading
 import time
 
-from . import chatdesk_hear as hear, modes
+from . import apispec, chatdesk_hear as hear, modes, transcript
 
 
 def _w(zh: str, en: str) -> dict:
@@ -25,8 +25,8 @@ PROJECTS = [{"id": "p-shop", "name": "shop-api", "git": True}, {"id": "p-docs", 
 BIG = ("重构", "支付", "付款", "迁移", "数据库", "登录", "结算", "整个", "refactor", "payment", "migrat", "database", "login", "checkout", "whole")
 
 
-def _files(*rows) -> list[dict]:
-    return [{"path": p, "change": "changed", "added": a, "removed": r} for p, a, r in rows]
+def _files(*rows: str) -> list[dict]:
+    return [{"path": p} for p in rows]
 
 
 def _by(agent: str, model: str) -> dict:
@@ -35,9 +35,8 @@ def _by(agent: str, model: str) -> dict:
 
 def _question() -> dict:
     return {"id": "n-41", "kind": "question", "ask": _w("折扣码过期按哪个时区算？", "Which time zone decides when a code expires?"),
-            "options": [{"key": "shop", "say": _w("店铺当地时间", "The shop's local time"), "means": _w("按店铺所在地的半夜过期", "codes end at midnight where the shop is"), "recommended": True},
-                        {"key": "utc", "say": _w("统一用 UTC", "UTC everywhere"), "means": _w("所有人同一刻过期", "codes end at the same moment for everybody"), "recommended": False}],
-            "meanwhile": _w("先按店铺当地时间写着，你选了别的再改。", "it goes on with the shop's local time and changes it if you choose otherwise.")}
+            "options": [{"key": "shop", "say": _w("店铺当地时间", "The shop's local time")},
+                        {"key": "utc", "say": _w("统一用 UTC", "UTC everywhere")}]}
 
 
 def _seed(now: float) -> list[dict]:
@@ -59,19 +58,18 @@ def _seed(now: float) -> list[dict]:
          "started": now - 71 * m, "at": now - 62 * m, "ended": now - 62 * m, "usd": .11, "proof": "own_word", "check": "passed",
          "proof_why": _w("测试跑过了，但看不出有没有测到改的那几行。", "The tests passed; whether they touch the changed lines is not known."),
          "result": {"said": _w("没填折扣码时直接跳过，不再去算过期时间。", "With no code, the expiry is no longer looked up."),
-                    "check_ran": "pytest tests/test_checkout.py", "files": _files(("checkout.py", 4, 1), ("tests/test_checkout.py", 12, 0))}},
-        {"id": "s5", "project": "p-docs", "title": _w("重写安装说明第一页", "Rewrite the first install page"), "state": "not_reviewed_yet",
+                    "check_ran": "pytest tests/test_checkout.py", "files": _files("checkout.py", "tests/test_checkout.py")}},
+        {"id": "s5", "project": "p-docs", "title": _w("重写安装说明第一页", "Rewrite the first install page"), "state": "said_done",
          "by": sonnet, "started": now - 160 * m, "at": now - 140 * m, "ended": now - 140 * m, "usd": .22, "proof": "not_reviewed",
-         "proof_why": _w("能审它的两家现在都没空。有空了会自动补审。", "Neither AI that could review it is free. The review follows by itself."),
-         "owed": {"since": now - 140 * m, "waiting_for": ["codex", "antigravity"]},
-         "moved": {"from": _by("antigravity", "gemini-pro"), "to": sonnet, "why": _w("额度用完了", "its quota ran out")},
+         "proof_why": _w("能审它的两家现在都没空，没有人审过。", "Neither AI that could review it was free, so nobody did."),
+         "check": "passed", "moved": {"from": _by("antigravity", "gemini-pro"), "to": sonnet, "why": _w("额度用完了", "its quota ran out")},
          "result": {"said": _w("第一页改成三步，补上了 Windows 的做法。", "The first page is now three steps and covers Windows."), "why_review": "none_free",
-                    "files": _files(("install.md", 41, 67))}},
+                    "files": _files("install.md")}},
         {"id": "s6", "title": _w("没有地址的订单不收", "Refuse orders without an address"), "by": codex, "reviewer": sonnet,
          "started": now - 300 * m, "at": now - 270 * m, "ended": now - 280 * m, "usd": .58, "taken": "yes", "proof": "checked", "check": "passed",
          "proof_why": _w("另一家审过，通过了；ccx 自己跑的测试也过了。", "Another company reviewed and passed it; the tests ccx ran passed too."),
          "result": {"said": _w("没有地址的订单会被拒绝，并说明缺了哪一项。", "Orders without an address are refused, and the message names what is missing."), "why_review": "big",
-                    "check_ran": "pytest tests/test_orders.py", "files": _files(("orders.py", 14, 2), ("tests/test_orders.py", 21, 0)),
+                    "check_ran": "pytest tests/test_orders.py", "files": _files("orders.py", "tests/test_orders.py"),
                     "reviewer_said": _w("改过以后是对的，提示也说得清楚。", "Right after the fix, and the message is clear."),
                     "findings": [{"say": _w("只填了空格的地址还是会收。", "An address of only spaces was still taken."), "found_by": sonnet, "must": True, "fixed": "yes"}]}},
     )]
@@ -90,7 +88,7 @@ BAD = Problem("bad_request", _w("请求写得不对。", "The request is not wri
 
 class Sample:
     def __init__(self, now=time.time):
-        self.now, self.n = now, 0
+        self.now, self.n, self.spec = now, 0, apispec.load()
         self.jobs = _seed(now())
         self.plans: dict[str, dict] = {}
         self.confirms: dict[str, dict] = {}
@@ -99,39 +97,50 @@ class Sample:
         self.news = 0
         self.lock = threading.RLock()
 
+    def kind(self, name: str) -> None:
+        """No call here needs the person's yes: nothing real happens."""
+
+    def not_you(self, name: str, asked: dict) -> dict:
+        raise NotImplementedError("asked only where a call needs a yes")
+
     def call(self, name: str, asked: dict) -> dict:
         lang = "zh" if asked.get("lang") == "zh" else "en"
-        head = {"version": 1, "at": self.now(), "made_up": True}
+        head = {"version": self.spec["version"], "at": round(self.now()), "stage": "trial", "made_up": True}
         try:
+            if faults := apispec.asked_faults(self.spec, name, asked):
+                raise Problem("bad_request", _w("; ".join(faults), "; ".join(faults)))
+            words = [asked.get("say"), asked.get("wish", {}).get("task")]
+            if not asked.get("not_secret") and any(transcript.redact(w, *transcript.COMMAND_SECRETS) != w for w in words if w):
+                raise Problem("secret", _w("里面像是有密码或密钥。", "This looks like it holds a password or a key."))
             if name == "changes":
                 out = self._changes(asked)
             else:
                 with self.lock:
-                    rid = asked.get("request_id")
-                    if rid is not None and (not isinstance(rid, str) or not rid):
-                        raise BAD
-                    sign = repr((name, sorted((k, v) for k, v in asked.items() if k != "lang")))
-                    if rid in self.answered:
-                        before, out = self.answered[rid]
-                        if before != sign:                               # one id, two different wishes
-                            raise BAD
-                        out = {**out, "again": True}
-                    else:
-                        out = getattr(self, "_" + name)(asked)
-                        if rid:
-                            self.answered[rid] = sign, out
-                            while len(self.answered) > KEEP:
-                                del self.answered[next(iter(self.answered))]
+                    out = self._once(name, asked)
         except Problem as e:
             return {**head, "ok": False, "error": {"code": e.code, "say": e.say[lang]}}
         return {**head, "ok": True, "data": _said(out, lang)}
+
+    def _once(self, name: str, asked: dict) -> dict:
+        rid = asked.get("request_id") if name != "job" else None
+        sign = repr((name, sorted((k, v) for k, v in asked.items() if k != "lang")))
+        if rid not in self.answered:
+            out = getattr(self, "_" + name)(asked)
+            if rid:
+                self.answered[rid] = sign, out
+                while len(self.answered) > KEEP:
+                    del self.answered[next(iter(self.answered))]
+            return out
+        if self.answered[rid][0] != sign:                        # one id, two different wishes
+            raise BAD
+        return self.answered[rid][1]
 
     # -- reading
 
     def _look(self, asked: dict) -> dict:
         self._tell()
         only, limit = asked.get("only"), asked.get("limit", 30)
-        if type(limit) is not int or not 0 < limit <= 200 or not (only is None or isinstance(only, list)):
+        if not 0 < limit <= 200:
             raise BAD
         order = ["needs_you", "doing", "reviewing", "ended"]
         rows = sorted(map(self._row, self.jobs), key=lambda r: (order.index(r["lane"]), "taken" in r or "undone" in r, -r["changed_at"]))
@@ -150,7 +159,7 @@ class Sample:
         return {**out, "upto": str(self.news)}
 
     def _job(self, asked: dict) -> dict:
-        j = self._tick(self._find(asked.get("id")))
+        j = self._tick(self._find(asked["id"]))
         r = j.get("result") or {}
         return {"job": self._row(j), "asked": j["asked"] or j["title"], "files": r.get("files", []), "files_from": "record", "steps": self._steps(j, r),
                 "why_review": r.get("why_review") or j.get("why_review") or ("big" if j["reviewer"] else "small"),
@@ -158,7 +167,7 @@ class Sample:
 
     @staticmethod
     def _steps(j: dict, r: dict) -> list[dict]:
-        over = j["state"] in ("done", "said_done", "not_reviewed_yet")
+        over = j["state"] in ("done", "said_done")
         return [{"what": "wrote", "who": "ai", "by": j["by"], "at": j["started"], "say": r.get("said") or _w("开始做。", "It began.")},
                 *([{"what": "handed_over", "who": "ccx", "by": j["moved"]["to"], "say": j["moved"]["why"]}] if j.get("moved") else []),
                 *([{"what": "checked", "who": "ccx", "say": r["check_ran"], "ok": True}] if over and r.get("check_ran") else []),
@@ -166,9 +175,15 @@ class Sample:
                 *([{"what": "taken", "who": "page", "at": j["at"], "say": _w("你收下了。", "You took it.")}] if j["taken"] in ("yes", "unreviewed") else []),
                 *([{"what": "undone", "who": "page", "at": j["at"], "say": _w("你撤回了。", "You undid it."), "ok": True}] if j["undone"] else [])]
 
+    def _text(self, asked: dict) -> dict:
+        r = self._find(asked["id"]).get("result") or {}
+        what = {"answer": r.get("said"), "check": r.get("check_ran"), "review": r.get("reviewer_said"),
+                "diff": "\n".join(f"diff --git a/{f['path']} b/{f['path']}\n@@ -1 +1 @@\n-(sample) before\n+(sample) after" for f in r.get("files", []))}
+        return {"text": what[asked["what"]] or ""}
+
     def _changes(self, asked: dict) -> dict:
         since, wait = asked.get("since"), asked.get("wait", 0)
-        if not isinstance(since, str) or not since.isdigit() or type(wait) is not int:
+        if not since.isdigit():
             raise BAD
         until = time.monotonic() + min(max(wait, 0), 50)
         while True:
@@ -201,7 +216,7 @@ class Sample:
 
     @staticmethod
     def _lane(j: dict) -> str:
-        return "needs_you" if j["need"] else "reviewing" if j["state"] == "not_reviewed_yet" and not (j["taken"] or j["undone"]) or (j["state"] == "running" and j["phase"] == "reviews") \
+        return "needs_you" if j["need"] else "reviewing" if j["state"] == "running" and j["phase"] == "reviews" \
             else "doing" if j["state"] == "running" else "ended"
 
     def _row(self, j: dict) -> dict:
@@ -210,7 +225,7 @@ class Sample:
         row = {"id": j["id"], "rev": self._rev(j), "project": j["project"], "title": j["title"], "state": j["state"], "lane": self._lane(j), "proof": j["proof"],
                "by": j["by"], "asked_by": "user", "mode": j["mode"], "check": j["check"], "review": self._review(j), "spent": {} if j["usd"] is None else {"usd": j["usd"]},
                "changed_at": j["at"], "started_at": j["started"], "can": can}
-        for k in ("reviewer", "step", "proof_why", "taken", "undone", "moved", "owed"):
+        for k in ("reviewer", "step", "proof_why", "taken", "undone", "moved"):
             if j.get(k):
                 row[k] = j[k]
         if j["need"]:
@@ -220,7 +235,7 @@ class Sample:
     @staticmethod
     def _review(j: dict) -> str:
         if j["proof"] == "not_reviewed":
-            return "owed"
+            return "not_run"
         return "skipped" if not j["reviewer"] else "passed" if j["state"] == "done" else "not_yet"
 
     @staticmethod
@@ -252,7 +267,7 @@ class Sample:
         j["step"] = {"does": _w("在看相关的文件，准备动手。", "Reading the files it needs.") if t < 5 else _w("改到一半，在补测试。", "Half way, adding a test."),
                      "check": _w("ccx 在跑测试，不听 AI 自己说。", "ccx runs the tests itself."), "reviews": _w("只看改动的那部分。", "Reads only what changed.")}.get(phase)
         if phase == "done":
-            state, proof, why = ("done", "read_only", None) if j["mode"] == "read" else \
+            state, proof, why = ("said_done", "own_word", _w("只看不改的活，没有另一家核对过它说的。", "It only looked: nobody else went over what it says.")) if j["mode"] == "read" else \
                 ("done", "checked", _w("另一家审过，通过了；ccx 自己跑的测试也过了。", "Another company reviewed and passed it; the tests ccx ran passed too.")) if j["reviewer"] else \
                 ("said_done", "own_word", _w("测试跑过了，但看不出有没有测到改的那几行。", "The tests passed; whether they touch the changed lines is not known."))
             j.update(state=state, proof=proof, proof_why=why, ended=now, usd=round((j["usd"] or 0) + j["expected"] * .9, 2), result=self._result(j))
@@ -267,14 +282,14 @@ class Sample:
         found = {"reviewer_said": _w("改好以后又看了一遍，可以。", "Looked at again after the fix: fine."),
                  "findings": [{"say": _w("有一处没处理空值。", "An empty value was not handled."), "found_by": j["reviewer"], "must": True, "fixed": "yes"}]} if j["reviewer"] else {}
         return {"said": _w("（示例）按你说的改好了，补了 1 个测试。", "(Sample) Done as you asked, with one new test."), **found, "check_ran": "pytest -q",
-                "files": _files(("app/main.py", 23, 6), ("tests/test_main.py", 14, 0))}
+                "files": _files("app/main.py", "tests/test_main.py")}
 
     # -- a plan and its start
 
     def _plan(self, asked: dict) -> dict:
         """From a wish that says what is to be done. What a sentence means was settled before (chatdesk.py)."""
-        wish, key, now = asked.get("wish"), asked.get("picked"), self.now()
-        if not isinstance(wish, dict) or not isinstance(wish.get("task"), str) or not wish["task"].strip() or not isinstance(key, (str, type(None))):
+        wish, key, now = asked["wish"], asked.get("picked"), self.now()
+        if not wish["task"].strip():
             raise BAD
         self._known(wish)
         if key in [p["id"] for p in PROJECTS]:
@@ -335,18 +350,15 @@ class Sample:
     def _known(wish: dict) -> None:
         """Only AIs there are."""
         for k in ("to", "reviewer"):
-            who = wish.get(k)
-            if who is not None and not (isinstance(who, dict) and who.get("agent") in MODELS and isinstance(who.get("model", ""), str)):
+            if k in wish and wish[k]["agent"] not in MODELS:
                 raise BAD
-        if not isinstance(wish.get("not_these", []), list) or not isinstance(wish.get("task", ""), str):
-            raise BAD
 
     @staticmethod
     def _which(text: str, asked: dict) -> dict | None:
         """Picked by hand, else named in the text, else the one the page has open."""
         known = {p["id"]: p for p in PROJECTS}
         for k in ("project", "open"):
-            if asked.get(k) is not None and (not isinstance(asked[k], str) or asked[k] not in known):
+            if k in asked and asked[k] not in known:
                 raise GONE
         named = [p for p in PROJECTS if p["name"].lower() in text.lower()]
         return known[asked["project"]] if asked.get("project") else named[0] if len(named) == 1 else None if named else known.get(asked.get("open"))
@@ -378,20 +390,20 @@ class Sample:
         cost = next(m for m in MODELS[agent] if m[0] == model)[1 if size == "small" else 2]
         usd = cost * (.4 if reads or first else 1) + (.3 * cost if reviewer and not first else 0)
         notes = [*(["quota_out"] if agent == "antigravity" else []), *(["not_split"] if wish.get("split") else []), *(["says_first"] if first else []),
-                 *([] if reads or first or project["git"] else ["copy_first"])]
+                 *([] if reads or first or project["git"] else ["no_undo"])]
         return {"mode": "read" if reads or first else "write", "by": _by(agent, model), "why": "named" if wish.get("to") else "read" if reads else size,
                 "why_review": "read" if first else why_review, **({"reviewer": reviewer} if reviewer and not first else {}), "cost": {"usd": round(usd, 2)}, "cost_from": "defaults",
-                "can_undo": "no" if reads or first else "yes", "notes": notes, "others": [_by(a, MODELS[a][0][0]) for a in others]}, reviewer, why_review
+                "can_undo": "yes" if reads or first or project["git"] else "no", "notes": notes, "others": [_by(a, MODELS[a][0][0]) for a in others]}, reviewer, why_review
 
     def _start(self, asked: dict) -> dict:
-        kept = self.plans.pop(asked.get("plan"), None) if isinstance(asked.get("plan"), str) else None
+        kept = self.plans.pop(asked["plan"], None)
         if kept is None or kept["plan"]["until"] <= self.now():
             raise Problem("changed", _w("刚才那份打算放太久了。", "That plan is too old."))
         self.n += 1
         plan, wish, now = kept["plan"], kept["wish"], self.now()
         j = {"id": f"n{self.n}", "project": plan["project"]["id"], "title": plan["title"], "asked": kept["asked"], "state": "running", "phase": "does", "mode": plan["mode"],
              "by": plan["by"], "reviewer": plan.get("reviewer"), "why_review": plan["why_review"], "started": now, "at": now, "ended": None, "usd": None, "expected": plan["cost"]["usd"],
-             "step": None, "result": None, "need": None, "taken": None, "live": now, "proof": "not_yet", "check": "missing", "undone": False, "undoable": plan["mode"] == "write",
+             "step": None, "result": None, "need": None, "taken": None, "live": now, "proof": "not_yet", "check": "missing", "undone": False, "undoable": plan["mode"] == "write" and plan["can_undo"] == "yes",
              "first": "says_first" in plan["notes"], "then": (kept["reviewer"], kept["why_review"])}
         self.jobs.append(j)
         return self._did(_w("开工了。", "Started."), j)
@@ -407,8 +419,6 @@ class Sample:
 
     def _allowed(self, asked: dict, action: str) -> dict:
         j = self._tick(self._find(asked.get("job")))
-        if not isinstance(asked.get("seen"), str):
-            raise BAD
         if asked["seen"] != self._rev(j) or action not in self._row(j)["can"]:
             raise LATE
         return j
@@ -426,7 +436,7 @@ class Sample:
 
     def _accept(self, asked: dict) -> dict:
         j = self._allowed(asked, "accept")
-        self._touch(j, taken="no" if asked.get("ok") is not True else "unreviewed" if j["proof"] == "not_reviewed" else "yes")
+        self._touch(j, taken="no" if not asked["ok"] else "unreviewed" if j["proof"] == "not_reviewed" else "yes")
         return self._did(_w("收下了。", "Accepted.") if j["taken"] != "no" else _w("记下了：这个不要。", "Noted: not taken."), j)
 
     def _go_on(self, asked: dict) -> dict:
@@ -435,8 +445,12 @@ class Sample:
             return self._did(_w("还是要你先回答。", "It still needs your answer first."), self._touch(j, state="blocked", need=j.pop("held")))
         if asked.get("mode") == "write" and j["mode"] == "read":
             reviewer, why = j.get("then") or (None, "small")
-            j.update(mode="write", first=False, reviewer=reviewer, why_review=why, undoable=True)
+            j.update(mode="write", first=False, reviewer=reviewer, why_review=why, undoable=self._git(j))
         return self._did(_w("接着做了。", "It goes on."), self._run(j, asked.get("say")))
+
+    @staticmethod
+    def _git(j: dict) -> bool:
+        return next(p["git"] for p in PROJECTS if p["id"] == j["project"])
 
     def _undo(self, asked: dict) -> dict:
         if asked.get("back") is True:
@@ -453,13 +467,13 @@ class Sample:
 
     def _confirm(self, asked: dict) -> dict:
         """Made up: two seconds after it was asked for, the check on the person has passed."""
-        token = asked.get("token")
-        c = self.confirms.get(token) if isinstance(token, str) else None
+        token = asked["token"]
+        c = self.confirms.get(token)
         if not c:
             raise GONE
         j, now = self._find(c["job"]), self.now()
         if now > c["until"] or c["seen"] != self._rev(j):
-            return self._did(_w("什么都没做。", "Nothing was done."), j, did=False, confirm=self._confirming(token, "too_late"))
+            raise LATE
         c["asked"] = c["asked"] or now
         if now - c["asked"] < 2:
             return self._did(_w("（示例）假装电脑正在核对是不是你。", "(Sample) Pretending that the computer checks that it is you."), j, did=False, confirm=self._confirming(token, "asked"))
@@ -479,7 +493,7 @@ class Sample:
         j.setdefault("first", False)
         if say:
             j["asked"] = say
-        return self._touch(j, state="running", phase="does", live=self.now(), need=None, held=None, result=None, taken=None, undone=False, ended=None, proof="not_yet", proof_why=None, owed=None)
+        return self._touch(j, state="running", phase="does", live=self.now(), need=None, held=None, result=None, taken=None, undone=False, ended=None, proof="not_yet", proof_why=None)
 
 
 def _said(value, lang: str):

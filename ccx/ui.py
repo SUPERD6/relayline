@@ -1836,6 +1836,7 @@ def judge(p: Paths, run_id: str) -> dict:
 
 
 # ------------------------------------------------------------------ U2 / I1: the agents' conversation (the board)
+API_BODY_MAX = 256 * 1024     # one call of the shared interface: a job's text may be 24000 characters
 SAY_BODY_MAX = 64_000         # bytes of the JSON body that carries it (escapes included)
 CONV_PROJECTS_MAX = 30        # projects with a board in /api/data
 CONV_TODOS_MAX = 40           # to-dos of one project in /api/data
@@ -2344,14 +2345,15 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False, chat=None, parse=None):
+                 *, workbench: bool = False, chat: bool = False, parse=None, api=None):
         self.p, self.project, self.days = p, project, days
+        self._api, self._api_lock = api, threading.Lock()   # makes the shared interface (docs/api.md) when it is first asked
         self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
         # boards (observe_runs).
         self.workbench = workbench
-        self.chat = chat          # `ccx ui --chat` (experimental): a chatdesk.Page, which then answers everything but the heartbeat
+        self.chat = chat          # `ccx ui --chat` (experimental): its own files, the heartbeat and the shared interface, nothing else
         if workbench:
             from .workbench import Desk
             from .workbench_actions import Clerk
@@ -2565,14 +2567,16 @@ class UI:
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
-                if ui.chat:
-                    return self._chat_page(urlsplit(self.path).path, write=True)
                 if ui.workbench:                  # its own writes only; the overview's buttons are not here
                     if urlsplit(self.path).path == "/api/workbench/seen":
                         return self._seen()
                     step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
                         urlsplit(self.path).path)
                     return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
+                if urlsplit(self.path).path.startswith("/api/v1/") and ui.api:
+                    return self._v1(urlsplit(self.path).path.removeprefix("/api/v1/"))
+                if ui.chat:
+                    return self._send(404, b'{"error":"not found"}')
                 if urlsplit(self.path).path == "/api/agent-friendly":
                     return self._agent_setting()
                 if urlsplit(self.path).path == "/api/suggestion":
@@ -2585,39 +2589,15 @@ class UI:
                     return self._act(urlsplit(self.path).path.rsplit("/", 1)[1], chat=True)
                 return self._send(404, b'{"error":"not found"}')
 
-            def _chat_page(self, path: str, write: bool = False):
-                """`ccx ui --chat`: its files, and the shared interface's calls behind the same checks as the other pages."""
+            def _chat_page(self, path: str):
+                """The files of `ccx ui --chat`. What it asks goes to the shared interface, like any page's (_v1)."""
                 from .chatdesk import FILES
                 name = "chat.html" if path == "/" else path.lstrip("/")
-                if not write:
-                    try:
-                        kind = FILES[name]
-                        return self._send(200, _static(name), kind)
-                    except (KeyError, FileNotFoundError):              # not one of its files, or the page was deleted
-                        return self._send(404, b'{"error":"not found"}')
-                if not self._token_ok():
-                    return self._deny("token")
-                if not self._same_origin():
-                    return self._deny("origin")
-                if not path.startswith("/api/v1/"):
+                try:
+                    kind = FILES[name]
+                    return self._send(200, _static(name), kind)
+                except (KeyError, FileNotFoundError):                  # not one of its files, or the page was deleted
                     return self._send(404, b'{"error":"not found"}')
-                if not self.headers.get("Content-Type", "").startswith("application/json"):
-                    return self._send(415, b'{"error":"json only"}')
-                try:
-                    asked = self._body(SAY_BODY_MAX)
-                    if not isinstance(asked, dict):
-                        raise ValueError("not an object")
-                except (ValueError, TypeError):
-                    return self._send(400, b'{"error":"bad request"}')
-                try:
-                    out = json.dumps(ui.chat.call(path.removeprefix("/api/v1/"), asked), ensure_ascii=True, allow_nan=False)
-                except Exception:  # noqa: BLE001 - an odd record answers 500 and is written down, the server keeps going
-                    _log_failure(path)
-                    return self._send(500, b'{"error":"server"}')
-                try:
-                    return self._send(200, out.encode("utf-8"))
-                except ConnectionError:                                # the page was closed while "changes" waited: nobody to tell
-                    self.close_connection = True
 
             def _drain(self):
                 """Read a POST body nobody read before answering: closing with unread data makes Windows reset the
@@ -2636,6 +2616,31 @@ class UI:
                 if not isinstance(body, dict):
                     raise ValueError("a JSON object")
                 return body
+
+            def _v1(self, name: str):
+                """The shared interface, as the page of this computer has it: what it answers is passed on as it is."""
+                if not self._same_origin():
+                    return self._deny("origin")
+                if not self.headers.get("Content-Type", "").startswith("application/json"):
+                    return self._send(415, b'{"error":"json only"}')
+                try:
+                    asked = self._body(API_BODY_MAX)
+                except (ValueError, TypeError, RecursionError):
+                    return self._send(400, b'{"error":"bad_request"}')
+                ui.beat(hidden=ui.hidden)                  # a page that asks is open, whatever else it sends
+                try:
+                    ui._person_gate("/api/v1/" + name[:40], ui.api.kind(name))
+                    out = ui.api.call(name, asked)
+                except _PersonCheckRefused:
+                    out = ui.api.not_you(name, asked)
+                except Exception:  # noqa: BLE001 - the interface itself never raises; what a page's server adds may
+                    _log_failure("/api/v1/" + name[:40])
+                    return self._send(500, b'{"error":"server"}')
+                ui.beat(hidden=ui.hidden)                  # `changes` may have waited for most of a minute
+                try:
+                    return self._send(200, json.dumps(out).encode())
+                except ConnectionError:                    # the page was closed while `changes` waited: nobody to tell
+                    self.close_connection = True
 
             def _act(self, step: str, say: bool = False, chat: bool = False):
                 """K6, a button that runs a ccx command, in two requests. prepare {project, task, piece|null, btn,
@@ -2831,6 +2836,13 @@ class UI:
         if not isinstance(enabled, bool):
             raise ValueError("ui.agent_friendly must be true or false")
         return enabled
+
+    @property
+    def api(self):
+        with self._api_lock:
+            if self._api and not hasattr(self._api, "call"):
+                self._api = self._api()
+            return self._api
 
     def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
                      argv: list[str] | None = None, given: dict | None = None,

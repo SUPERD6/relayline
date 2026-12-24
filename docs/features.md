@@ -1522,8 +1522,9 @@ DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, dee
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
 (default $1); a provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
-a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
-calibration and prices), the others need `--provider` / `--to` until they are calibrated.
+a quota fallback or as a reviewer on their own; automatic routing leaves them out
+as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
+and prices); the others need `--provider` / `--to` until they are calibrated.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
@@ -1802,7 +1803,7 @@ yourself or wait for the earliest known usable reset (Unknown if unavailable). E
 as requested; `--quota` readings override disk values. This ordering does not remove the existing quota
 shadow pricing in the cost model.
 Quota pressure does not opt into Gemini or dsh; dsh still requires an explicit `--to dsh`. Only the existing
-Claude/Codex candidates and already eligible configured providers can be picked automatically. Keyword routing
+Claude/Codex candidates, and with `routing.auto_paid = true` the eligible configured providers, can be picked automatically. Keyword routing
 keeps its original candidates; `quota.routing = "off"` restores the original selection behaviour.
 
 A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
@@ -1838,7 +1839,8 @@ other agent with its own reason. The rules:
   Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
-  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` and
+  the agents in `[providers.*]` never take over (they are paid per token). A
   name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
   midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
   `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
@@ -2000,7 +2002,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into.
     The folder is looked up in every working tree of the repository the run is in and in their submodules: a relative
     `core.hooksPath` is another one in each (the one of your global config counts even where a repository has its own). A hook that one of these folders of the same repository had before the run,
-    word for word, does not count: `npm install` with husky in a new worktree stops nothing. husky's hooks only call the
+    word for word, does not count: `npm install` with husky in a new worktree stops nothing. It has to be the same file,
+    too, or the one in the same place of its own working tree: a link in place of a hook, or of a hooks folder, counts
+    although the text there is the same, and so does a link that leads elsewhere now. A folder that became one is named
+    `hooks`; for a folder among the project's own files, the hooks in it are named instead. A link both have, to what a new
+    working tree has not installed yet, does not. husky's hooks only call the
     scripts in `.husky/`, which each working tree has its own of: those are files of the project, so look at them in the
     diff (another working tree's: with `git status` there). Where the hooks are files of the
     project (`core.hooksPath = .githooks`), another version of one, by a change of branch in any of these working trees or in a new one, stops a run too. Installing hooks

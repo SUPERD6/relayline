@@ -18,6 +18,7 @@ moving = [
 base = [
     "__init__",
     "allowlist",
+    "apispec",
     "cmdline",
     "config",
     "fence",
@@ -26,6 +27,7 @@ base = [
     "holds",
     "hookbudget",
     "hooktimeout",
+    "inplace",
     "jsonfile",
     "lang",
     "lead_slim",
@@ -84,6 +86,7 @@ tools = [
     "quota_signals",
     "readguard",
     "readmcp",
+    "readsearch",
     "reqstats",
     "rolloutcache",
     "runners",
@@ -151,6 +154,7 @@ work = [
     "delegate",
     "dispatch",
     "envfail",
+    "filemoves",
     "fixrounds",
     "folderhold",
     "whereabouts",
@@ -170,6 +174,7 @@ work = [
     "namecheck",
     "nested",
     "newmodels",
+    "paidreview",
     "pieces",
     "pipeline",
     "pipeline_lock",
@@ -241,12 +246,18 @@ views = [
 # command line, web page, MCP, hooks and set-up; no earlier layer should import these
 shells = [
     "__main__",
+    "api",
+    "apidoes",
+    "apijobs",
+    "apiread",
+    "apistart",
     "chatdesk",
     "chatdesk_hear",
     "chatdesk_sample",
     "cli",
     "commands",
     "commands.ability",
+    "commands.api",
     "commands.autonomy",
     "commands.board",
     "commands.carry_on",
@@ -294,3 +305,25 @@ shells = [
 # optional features that can be installed and removed: no earlier layer may import them, so that a missing or broken one
 # never stops ccx; they are found by name at run time and use what the layers before offer
 extras = []
+
+# The one way in, ccx/api.py (docs/api.md, tests/test_api_ways.py).
+[one_way]
+# what answers its calls: nobody else may use these
+behind = ["apidoes", "apijobs", "apiread", "apistart", "filemoves"]
+# files in ccx/ui_static/ that ask ccx/api.py alone. A new page goes here
+pages = ["chat-strings.json", "chat.css", "chat.html", "chat.js"]
+# the files there that were before it, and ask the older server. Nothing may be added
+old_pages = ["agent-strings.json", "agent.css", "agent.html", "agent.js", "app.css", "app.js", "index.html", "stream_surface.js",
+             "strings.json", "workbench.css", "workbench.html", "workbench.js"]
+# makes the connection of the page's server and hands it over
+hands_over = ["commands.ui"]
+
+# modules through which somebody calls it, and what else of ccx each may use. A new page's module goes here
+[one_way.front]
+"commands.api" = ["config", "lead", "nested"]
+
+# These still find their answers themselves. Nothing may be added; one that uses the interface moves to `front`
+[one_way.not_yet]
+mcp_jobs = "the MCP tools: start, stop and going on are the same code already (apistart uses it), what they tell is not"
+ui = "the older pages; it passes on what the interface answers (/api/v1/...)"
+workbench_actions = "the older workbench page"

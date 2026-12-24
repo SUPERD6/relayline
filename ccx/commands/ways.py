@@ -71,7 +71,7 @@ def _preset(a, p) -> int:
     if a.brief_file:
         brief = read_user_text(a.brief_file, "--brief-file", or_text=True).strip()
     if not brief:
-        raise ValueError("give the task: ccx way --preset NAME \"...\" (or --brief-file)")
+        raise ValueError("give the task: ccx way --preset NAME --brief-file FILE, or one line in quotes")
     cfg = load_config(p)
     from .delegation import _refused_off, max_usd
     given = getattr(a, "max_usd", None) is not None
@@ -145,7 +145,7 @@ def cmd_way(a) -> int:
     if a.brief_file:
         brief = read_user_text(a.brief_file, "--brief-file", or_text=True).strip()
     if not brief:
-        raise ValueError("give the task: ccx way \"...\" (or --brief-file)")
+        raise ValueError("give the task: ccx way --brief-file FILE, or one line in quotes")
     from ..learn import task_kind
     cfg = load_config(p)
     if not a.dry_run:

@@ -15,7 +15,7 @@ class TestQlsPartialHint(PartialEnv):
         self.q("run", env=PARTIAL)
         run = self.items()[a]["run"]
         line = self.line(a)
-        self.assertIn(f'ccx resume {run} "what is left"', line)
+        self.assertIn(f'ccx resume {run} --brief-file FILE', line)
         self.assertNotIn(f"ccx resume {run},", line)                     # the old form, which exits for lack of text
         self.assertIn(f"ccx q done {a} --ok 1", line)
         self.assertNotIn("ccx q accept", line)                           # ran in the project folder
@@ -38,4 +38,4 @@ class TestQlsPartialHint(PartialEnv):
         a, _ = self.pair()
         self.q("run", env=PARTIAL)
         wq.update(self.work, a, run=None)
-        self.assertIn('ccx resume <run> "what is left"', self.line(a))
+        self.assertIn('ccx resume <run> --brief-file FILE', self.line(a))

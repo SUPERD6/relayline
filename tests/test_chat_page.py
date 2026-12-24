@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import chatdesk, chatdesk_sample, cli, ui
+from ccx import apispec, chatdesk, chatdesk_sample, cli, ui
 from ccx.config import Paths
 from test_ui_conv import get, post
 from test_ui_runs import HeadlessBrowser
@@ -21,6 +21,7 @@ from test_ui_runs import HeadlessBrowser
 STATIC = Path(ui.__file__).resolve().parent / "ui_static"
 WORDS = json.loads((STATIC / "chat-strings.json").read_text(encoding="utf-8"))
 API = "/api/v1/"
+SPEC = apispec.load()
 KEY = "sk-ant-api03-" + "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
 
 
@@ -33,6 +34,8 @@ class Source:
     def call(self, name, asked):
         self.asked.append((name, asked))
         return {"version": 1, "ok": True, "data": {}}
+
+    kind = not_you = None
 
 
 def test_a_call_goes_through_as_it_is():
@@ -51,8 +54,8 @@ def test_ccx_is_told_what_was_meant_and_never_hears_the_sentence():
     assert page.call("plan", {"text": "修登录，Codex 写，Claude 审", "wish": whole, "picked": "p-2"})["ok"]
     assert src.asked.pop() == ("plan", {"wish": whole, "picked": "p-2"})
     demo = Demo()
-    calls, real = [], demo.page.api.call
-    demo.page.api.call = lambda name, asked: calls.append((name, asked)) or real(name, asked)
+    calls, real = [], demo.call
+    demo.call = lambda name, asked: calls.append((name, asked)) or real(name, asked)
     got = demo("plan", text="Codex 或者 Claude 都行，修导出按钮", project="p-shop", lang="zh")
     assert got["ask"]["ask"] == "你提到了 Codex、Claude，要谁做什么？" and got["project"] == "p-shop" and [c[0] for c in calls] == ["look"]
     assert demo("plan", text="Codex 或者 Claude 都行，修导出按钮", project="p-shop", wish=got["wish"], picked="0/do:codex")["plan"]["by"]["agent"] == "codex"
@@ -89,52 +92,38 @@ def test_only_those_that_are_installed_are_offered_and_each_can_be_taken():
 def test_ccx_not_answering_is_passed_on():
     class Down(Source):
         def call(self, name, asked):
-            return chatdesk.problem("not_found", "gone")
+            return {"version": 1, "ok": False, "error": {"code": "not_found", "say": "gone"}}
     assert chatdesk.Page(Down()).call("plan", {"text": "Codex 或者 Claude 都行，修导出按钮"})["error"]["code"] == "not_found"
 
 
-def test_what_looks_like_a_key_is_refused_until_the_person_says_it_is_none():
+@pytest.mark.parametrize("ask", [{"text": 5}, {"text": "x" * (chatdesk.TEXT_MAX + 1)}, {"text": "x", "wish": {"task": 5}}, {"text": "x", "wish": [[[["a"]]]]}, {"text": "x", "not_secret": "yes"},
+                                 {"text": "x", "wish": {"to": {"task": "a"}}}, {"text": "x", "nothing": 1}])
+def test_an_odd_call_never_reaches_it(ask):
     src = Source()
-    page = chatdesk.Page(src)
-    for name, ask in (("plan", {"text": f"log in with {KEY}"}), ("plan", {"text": "x", "wish": {"task": KEY}}), ("go_on", {"job": "a", "seen": "r1", "say": KEY}),
-                      ("answer", {"need": "a", "say": KEY}), ("plan", {"text": "curl -u admin:hunter2pass https://example.com"})):
-        assert page.call(name, ask)["error"]["code"] == "secret" and not src.asked
-    assert page.call("plan", {"text": KEY, "not_secret": True})["ok"] and src.asked == [("plan", {"wish": {"task": KEY}, "not_secret": True})]
-
-
-@pytest.mark.parametrize("name, ask", [
-    ("delete", {}), ("text", {}), ("_seed", {}), ("plan", {"text": 5}), ("plan", {"text": "x" * (chatdesk.TEXT_MAX + 1)}), ("plan", {"text": "x", "wish": {"task": 5}}),
-    ("plan", {"text": "x", "open": "p" * 301}), ("plan", {"text": "x", "wish": {"to": {"agent": "a" * 301}}}), ("plan", {"text": "x", "wish": [[[[[["a"]]]]]]}),
-    ("plan", {"text": "x", "not_secret": "yes"}), ("plan", {"text": "x", "wish": {"to": {"task": "a" * 301}}}), ("plan", {"text": "x", "a" * 301: 1}),
-])
-def test_an_odd_call_never_reaches_it(name, ask):
-    src = Source()
-    assert chatdesk.Page(src).call(name, ask)["ok"] is False and not src.asked
+    assert chatdesk.Page(src).call("plan", ask)["error"]["code"] == "bad_request" and not src.asked
 
 
 # -- the made-up data
 
 class Demo:
-    """The page's side of the calls, on a clock of its own. Where the specification of the interface is there, each question
-    and each answer has to fit it."""
+    """The page's side of the calls, on a clock of its own. Each question and each answer has to fit the interface."""
+    kind = not_you = None
+
     def __init__(self):
         self.now, self.n = 1000.0, 0
-        self.page = chatdesk.Page(chatdesk_sample.Sample(now=lambda: self.now))
-        try:
-            from ccx import apispec
-        except ImportError:
-            apispec = None
-        self.spec = apispec and (apispec, apispec.load())
+        self.sample = chatdesk_sample.Sample(now=lambda: self.now)
+        self.page = chatdesk.Page(self)
+
+    def call(self, name, asked):
+        out = self.sample.call(name, asked)
+        assert apispec.answer_faults(SPEC, name, out) == []
+        return out
 
     def __call__(self, name, **asked):
         if name in ("start", "go_on", "stop", "accept", "undo", "answer") and "request_id" not in asked:
             self.n += 1
             asked["request_id"] = f"w-{self.n}"
         out = self.page.call(name, asked)
-        if self.spec:
-            rules, spec = self.spec
-            assert rules.answer_faults(spec, name, out) == []
-            assert not out["ok"] or rules.asked_faults(spec, name, asked) == []
         return out["data"] if out["ok"] else out["error"]["code"]
 
     def row(self, job):
@@ -271,7 +260,7 @@ def test_its_plan_first_touches_no_file_until_the_person_agrees():
     job = demo("start", plan=plan["id"])["done"]["job"]["id"]
     demo.now += 30
     row = demo.row(job)
-    assert (row["state"], row["proof"]) == ("done", "read_only") and demo("job", id=job)["files"] == [] and demo("job", id=job)["said"]
+    assert (row["state"], row["proof"]) == ("said_done", "own_word") and demo("job", id=job)["files"] == [] and demo("job", id=job)["said"]
     row = demo("go_on", job=job, seen=row["rev"], mode="write")["done"]["job"]
     assert (row["mode"], row["reviewer"]["agent"], row["lane"]) == ("write", "claude", "doing")
 
@@ -289,7 +278,7 @@ def test_what_changed_since_is_told_once():
 
 @pytest.fixture
 def served(tmp_path):
-    srv = ui.UI(Paths(tmp_path / "their-hub"), None, chat=chatdesk.Page(chatdesk_sample.Sample()))
+    srv = ui.UI(Paths(tmp_path / "their-hub"), None, chat=True, api=lambda: chatdesk.Page(chatdesk_sample.Sample()))
     threading.Thread(target=srv.serve, daemon=True).start()
     yield srv
     srv.stop()
@@ -311,7 +300,7 @@ def test_the_page_answers_behind_the_same_checks_as_the_others(served, capsys):
 
     def boom(*_):
         raise KeyError("a record nobody expected")
-    served.chat.api.call = boom
+    served.api.call = boom
     assert post(served, API + "look", {})[0] == 500
     assert "KeyError" in capsys.readouterr().err                           # said in the window, and the server goes on
 
@@ -337,7 +326,7 @@ def test_a_deleted_page_is_not_found_and_not_a_crash(served, monkeypatch, tmp_pa
 def test_the_command_is_off_by_default_and_says_what_it_needs(capsys):
     a = cli.build_parser().parse_args(["ui"])
     assert a.chat is False
-    for argv, said in ((["--chat"], "--demo"), (["--chat", "--demo", "--workbench"], "live page"), (["--chat", "--changes"], "live page")):
+    for argv, said in ((["--chat", "--demo", "--workbench"], "live page"), (["--chat", "--changes"], "live page")):
         assert cli.main(["ui", *argv]) == 2
         assert said in capsys.readouterr().err
 

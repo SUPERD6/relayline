@@ -25,6 +25,7 @@ from pathlib import Path
 from . import ledger, projects
 from .assessment import assess
 from .config import Paths, load_config, paths
+from .jsonfile import atomic_json
 from .printed import _is_run_id, plain_name, shown
 from .runners import git_exe, real_objects
 
@@ -130,8 +131,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         row["level"] = _norm(level)
     if auto_merge is not None:
         row["auto_merge"] = auto_merge
-    store(p).parent.mkdir(parents=True, exist_ok=True)
-    store(p).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json(store(p), data)
     return {"project": e["name"], **row}
 
 
@@ -226,7 +226,7 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
 
 def _next_step(wt: Path, run_id: str) -> str:
     return (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself. `ccx resume {run_id} "
-            "\"<follow-up>\" --review on` runs the check and a review again, but after an edit or a commit made outside a "
+            "--brief-file FILE --review on` runs the check and a review again, but after an edit or a commit made outside a "
             "run the merge is still yours: that review sees only what the resume itself changes (#1071)")
 
 

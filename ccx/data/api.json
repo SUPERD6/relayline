@@ -1,0 +1,857 @@
+{
+ "version": 1,
+ "old": {},
+ "words": {
+  "why": {
+   "en": "Why this AI",
+   "zh": "为什么是它",
+   "words": {
+    "named": {"en": "you named it", "zh": "你点名的"},
+    "small": {"en": "a small job", "zh": "小活"},
+    "big": {"en": "a big or risky job", "zh": "大活、要紧的活"},
+    "read": {"en": "only reads", "zh": "只看不改"},
+    "best_placed": {"en": "has quota and did well at this kind", "zh": "有额度，这类活做得好"},
+    "only_one": {"en": "nobody else can work now", "zh": "现在只有它能干"}
+   }
+  },
+  "why_review": {
+   "en": "Why this reviewer, or why nobody",
+   "zh": "为什么由它审，或为什么不审",
+   "words": {
+    "named": {"en": "you named it", "zh": "你点名的"},
+    "big": {"en": "a big change gets another company's review", "zh": "大改动要别家审"},
+    "if_big": {"en": "a small change is only tested, a big one gets the reviewer named here", "zh": "改动小就只跑测试，大了才由这家审"},
+    "always": {"en": "your settings have every change reviewed", "zh": "你设了每次都审"},
+    "small": {"en": "a small change is only tested", "zh": "小改动只跑测试"},
+    "told_not_to": {"en": "you asked for no review", "zh": "你说不用审"},
+    "read": {"en": "nothing is changed", "zh": "不改文件"},
+    "none_free": {"en": "nobody else can review it now", "zh": "现在没有别家能审"},
+    "same_company": {"en": "only the same company can: does not count as reviewed", "zh": "只有同一家能审，不算审过"}
+   }
+  },
+  "note": {
+   "en": "What you should know before it starts",
+   "zh": "开工前要知道的",
+   "words": {
+    "quota_low": {"en": "the one you want has little quota left", "zh": "你要的那家额度不多了"},
+    "quota_out": {"en": "the one you want has none left", "zh": "你要的那家没额度了"},
+    "no_undo": {"en": "it cannot be taken back afterwards", "zh": "做完撤不回"},
+    "cost_unknown": {"en": "its cost cannot be told", "zh": "说不准要花多少"},
+    "not_split": {"en": "you asked to divide it: ccx cannot do that yet, one AI does all of it", "zh": "你要拆开做：ccx 还不会拆，由一家全做"},
+    "says_first": {"en": "it only says what it means to do and changes nothing; when you agree, go on from there", "zh": "这次它只说打算，不动文件；你同意了再接着做"}
+   }
+  },
+  "pace": {
+   "en": "What matters most to you this time",
+   "zh": "这次你最看重什么",
+   "words": {
+    "fast": {"en": "soon", "zh": "快"},
+    "cheap": {"en": "little spending", "zh": "省"},
+    "best": {"en": "the best result", "zh": "最好"}
+   }
+  },
+  "part": {
+   "en": "What an AI does in a job",
+   "zh": "在这件活里干什么",
+   "words": {
+    "does": {"en": "does it", "zh": "做"},
+    "reviews": {"en": "reviews it", "zh": "审"}
+   }
+  },
+  "state": {
+   "en": "What became of a job",
+   "zh": "一件活的状态",
+   "words": {
+    "running": {"en": "in progress", "zh": "正在做"},
+    "needs_the_person": {"en": "not started: something needs you first", "zh": "还没开始，要你先点头"},
+    "done": {"en": "over, and `proof` is `checked`", "zh": "做完了，而且 `proof` 是 `checked`"},
+    "said_done": {"en": "the AI at work calls it done, and that is not proven: `proof` says what is missing", "zh": "干活的 AI 说做完了，凭据还不够；缺什么看 proof"},
+    "partial": {"en": "the AI says it did part of it", "zh": "它自己说只做了一部分"},
+    "blocked": {"en": "it could not go on, or it waits for your answer (see `need`)", "zh": "做不下去，或者在等你回答（看 need）"},
+    "failed": {"en": "ended without a usable result", "zh": "没做成"},
+    "check_failed": {"en": "the check did not pass", "zh": "检查没过"},
+    "review_found_problems": {"en": "the reviewer found problems and they are not corrected", "zh": "审的人查出问题，还没改好"},
+    "stopped": {"en": "stopped on request or by its cap", "zh": "被叫停，或到了花费上限"},
+    "interrupted": {"en": "its ccx process ended in the middle", "zh": "中途断了"},
+    "not_started": {"en": "nothing ran", "zh": "没跑"},
+    "unreadable": {"en": "its record cannot be read: nothing else about it is certain", "zh": "记录读不出来，别的都说不准"}
+   }
+  },
+  "lane": {
+   "en": "Where a job is listed; also the order of the list",
+   "zh": "清单里归哪一栏，也是清单的先后",
+   "closed": true,
+   "words": {
+    "needs_you": {"en": "it has a `need`", "zh": "有事等你（带着 need）"},
+    "doing": {"en": "an AI is at work on it", "zh": "在做"},
+    "reviewing": {"en": "being checked or reviewed", "zh": "在检查、在审"},
+    "ended": {"en": "over, taken or not", "zh": "结束了，不管你收没收"}
+   }
+  },
+  "proof": {
+   "en": "How sure a result is. ccx works it out from its records, never from what an AI says. When two fit, the one further up counts",
+   "zh": "这个结果有几分把握。ccx 从记录里算，不听 AI 自己说；两个都合适时，算排在前面的那个",
+   "words": {
+    "not_yet": {"en": "not over", "zh": "还没做完"},
+    "unknown": {"en": "the records do not say", "zh": "记录里看不出来"},
+    "unfinished": {"en": "it ended without being finished: stopped, broke off, blocked, partial or failed", "zh": "没做完就结束了：被停、断了、卡住、只做了一部分、没做成"},
+    "failed": {"en": "a check or a review found a problem that is not corrected", "zh": "检查或审查查出问题，还没改好"},
+    "not_reviewed": {"en": "a change like this needs a review by another AI company and has none that counts, also when you asked for none, whatever the check says", "zh": "这样的改动该由别家审，还没有算数的审查；检查过了、或者是你说不用审的，也算这个"},
+    "checked": {"en": "another company reviewed it and passed it, or a check ccx ran passed that is known to run the changed lines and that the AI did not write itself", "zh": "检查过了：别家审过并通过；或者 ccx 自己跑的检查过了，而且确实跑到了改的那几行，又不是干活的 AI 这次自己写的"},
+    "own_word": {"en": "only the AI that did it says so. Also a passed check it wrote itself, or one not known to run the changed lines (ccx does not record that yet)", "zh": "只是它自己说做完。检查是它自己写的，或者不知道有没有跑到改的那几行（ccx 现在还不记这个），也算这个"}
+   }
+  },
+  "check": {
+   "en": "The check ccx ran itself",
+   "zh": "ccx 自己跑的检查",
+   "words": {
+    "not_yet": {"en": "there is one and it has not run yet", "zh": "有，还没跑"},
+    "passed": {"en": "passed", "zh": "过了"},
+    "self_checked": {"en": "passed, on tests the AI wrote itself", "zh": "过了，但测试是它自己写的"},
+    "weak": {"en": "passed, but it proves little", "zh": "过了，但说明不了什么"},
+    "failed": {"en": "failed", "zh": "没过"},
+    "broken": {"en": "the command tested nothing", "zh": "命令没测到东西"},
+    "missing": {"en": "none was asked for", "zh": "没有安排检查"},
+    "unknown": {"en": "cannot tell", "zh": "不知道"}
+   }
+  },
+  "review": {
+   "en": "The review by another AI",
+   "zh": "另一家 AI 的审查",
+   "words": {
+    "not_yet": {"en": "there will be one, or it is under way", "zh": "会审，或正在审"},
+    "passed": {"en": "an AI of another company read the change and found no problem. Whether it ran anything is not recorded", "zh": "别家审过，没查出问题。它有没有真跑，记录里没有"},
+    "not_independent": {"en": "passed, but by the same company or by one that wrote part of it: counts as not reviewed", "zh": "通过了，但审的是同一家，或者审的人自己也写过一部分：不算审过"},
+    "issues": {"en": "found problems", "zh": "查出问题"},
+    "skipped": {"en": "the rules did not ask for one (a small change, no change)", "zh": "按规则不用审（小改动、没改动）"},
+    "not_run": {"en": "was due and did not run", "zh": "该审没审成"},
+    "missing": {"en": "nobody was asked, and no rule skipped it", "zh": "没安排审，也不是按规则免的"},
+    "unknown": {"en": "cannot tell", "zh": "不知道"}
+   }
+  },
+  "yes_no": {
+   "en": "Yes, no, or not known; never read the last as one of the others",
+   "zh": "是、否、不知道；「不知道」不许当成前两个",
+   "closed": true,
+   "words": {
+    "yes": {"en": "yes", "zh": "是"},
+    "no": {"en": "no", "zh": "否"},
+    "unknown": {"en": "not known", "zh": "不知道"}
+   }
+  },
+  "mode": {
+   "en": "May the job change files",
+   "zh": "会不会改文件",
+   "closed": true,
+   "words": {
+    "read": {"en": "changes no files", "zh": "只看不改"},
+    "write": {"en": "may change files", "zh": "会改文件"}
+   }
+  },
+  "need": {
+   "en": "What waits for you",
+   "zh": "等你的是哪种事",
+   "words": {
+    "look": {"en": "settings in the repository want a look first", "zh": "项目里带的设置要先看一眼"},
+    "question": {"en": "the AI at work asks something. The answer goes back to it as words: it never permits anything", "zh": "干活的 AI 有事问你。答的话只带回给它，不等于批准什么"},
+    "out_of_quota": {"en": "nobody who could go on has quota left", "zh": "没有一家有额度能接"},
+    "sign_in": {"en": "an AI needs you to sign in or set it up", "zh": "有一家要你登录或设好"},
+    "cap": {"en": "a job reached its spending cap", "zh": "到了花费上限"},
+    "unclear": {"en": "only in an answer of `plan`: it cannot be done as you want it, or the project is not clear", "zh": "只出现在 plan 的回答里：照原样办不了，或认不准哪个项目"}
+   }
+  },
+  "action": {
+   "en": "What the one who asks may do with a job now",
+   "zh": "问的这一方现在能对这件活做什么",
+   "words": {
+    "stop": {"en": "stop", "zh": "停下"},
+    "accept": {"en": "accept", "zh": "收下或不收"},
+    "go_on": {"en": "go_on", "zh": "再改改、接着做、换一家做"},
+    "undo": {"en": "undo", "zh": "撤回"},
+    "bring_back": {"en": "undo with `back`", "zh": "把撤回的找回来"},
+    "answer": {"en": "answer", "zh": "回答它在等的事"}
+   }
+  },
+  "taken": {
+   "en": "What you said to a result",
+   "zh": "你收没收",
+   "closed": true,
+   "words": {
+    "yes": {"en": "you took it", "zh": "收下了"},
+    "unreviewed": {"en": "you took it before it was reviewed; `review` says what came of that", "zh": "没审你就收了，后来审得怎样看 review"},
+    "no": {"en": "you turned it down", "zh": "没收"}
+   }
+  },
+  "files_from": {
+   "en": "Where a list of files comes from",
+   "zh": "文件清单从哪来",
+   "words": {
+    "record": {"en": "ccx compared the folder before and after", "zh": "ccx 比过前后"},
+    "now": {"en": "how the folder is now: later edits may be in it", "zh": "按文件夹现在的样子，后来的改动也可能算进去了"},
+    "own_word": {"en": "the AI's own list", "zh": "AI 自己列的"}
+   }
+  },
+  "step": {
+   "en": "One step of a job",
+   "zh": "一件活里的一步",
+   "words": {
+    "wrote": {"en": "an AI worked on it", "zh": "写"},
+    "handed_over": {"en": "another AI took over", "zh": "换人接手"},
+    "checked": {"en": "ccx ran the check", "zh": "检查"},
+    "reviewed": {"en": "an AI reviewed it", "zh": "审查"},
+    "fixed": {"en": "corrected after a check or review", "zh": "返工"},
+    "stopped": {"en": "stopped or broke off", "zh": "停了或断了"},
+    "taken": {"en": "you took it", "zh": "你收下了"},
+    "turned_down": {"en": "you turned it down", "zh": "你没收"},
+    "undone": {"en": "taken back; `ok` false: not all of it", "zh": "撤回了；ok 是否，就是没撤全"}
+   }
+  },
+  "text_of": {
+   "en": "Which long text",
+   "zh": "哪种长内容",
+   "words": {
+    "diff": {"en": "the change", "zh": "改动原文"},
+    "answer": {"en": "the AI's full answer", "zh": "完整回答"},
+    "check": {"en": "what the check printed", "zh": "检查打印的"},
+    "review": {"en": "the full review", "zh": "完整审查"}
+   }
+  },
+  "cost_from": {
+   "en": "What an estimate rests on",
+   "zh": "估价的依据",
+   "words": {
+    "records": {"en": "this computer's own records", "zh": "这台电脑的记录"},
+    "defaults": {"en": "built-in numbers", "zh": "自带的估计数"},
+    "unknown": {"en": "there is none", "zh": "估不出"}
+   }
+  },
+  "list": {
+   "en": "Parts of the first page",
+   "zh": "第一屏的几块",
+   "words": {
+    "projects": {"en": "projects", "zh": "项目"},
+    "agents": {"en": "agents", "zh": "各家 AI"},
+    "spend": {"en": "spend", "zh": "花费"},
+    "jobs": {"en": "jobs", "zh": "清单"},
+    "needs": {"en": "needs", "zh": "等你的事"}
+   }
+  },
+  "confirm": {
+   "en": "How your yes is given",
+   "zh": "怎么确认",
+   "closed": true,
+   "words": {
+    "tap": {"en": "one tap on what is shown. It keeps a slip of the hand out, not an AI that works on this computer", "zh": "在显示的内容上点一下。防的是手滑，防不了这台电脑上的 AI"},
+    "person": {"en": "the computer checks that it is you (PIN, finger, face)", "zh": "电脑核对是你本人（PIN、指纹、脸）"}
+   }
+  },
+  "confirm_state": {
+   "en": "How far a confirmation is",
+   "zh": "确认走到哪了",
+   "words": {
+    "yours": {"en": "send `confirm`", "zh": "等你点"},
+    "asked": {"en": "the question is on the screen of that computer; send the same token again to hear how it went", "zh": "那台电脑的屏幕上正在问，拿同一个 token 再问结果"},
+    "refused": {"en": "turned down: nothing happened", "zh": "没通过，什么都没做"},
+    "not_built": {"en": "that computer cannot check it yet, so it is not done, and there is no command that does it instead", "zh": "那台电脑还不会核对本人，所以办不了，也没有命令能绕过去"}
+   }
+  },
+  "error": {
+   "en": "Why a call was turned down; nothing happened, except with `unsure`",
+   "zh": "为什么没办成；除了 unsure，都是什么也没做",
+   "words": {
+    "bad_request": {"en": "not written as described, or a request_id used before for something else", "zh": "写得不对，或这个 request_id 已经用在别的事上"},
+    "not_found": {"en": "no such project, job or need", "zh": "没有这个项目、活或事"},
+    "not_allowed": {"en": "this caller may not do it", "zh": "这个调用方不能做这件事"},
+    "changed": {"en": "it is not as you saw it any more: look again", "zh": "已经不是你看到的样子了，再看一次"},
+    "cannot": {"en": "it cannot be done as things are, `say` has why: the files were changed since, there is no copy, ...", "zh": "照现在的情况办不了，原因在 say 里：文件后来又改过、没存过副本等等"},
+    "busy": {"en": "another change is under way: try again soon", "zh": "正有别的改动，过一会儿再试"},
+    "secret": {"en": "the text holds what looks like a key; it was not kept and not sent on", "zh": "里面像是有密钥，没存也没往外传"},
+    "unreadable": {"en": "a record cannot be read", "zh": "记录读不出来"},
+    "unsure": {"en": "it may have happened: send the same request_id again to hear", "zh": "说不准办没办成，拿同一个 request_id 再发一次就知道"},
+    "not_built": {"en": "described here, not built yet", "zh": "写好了格式，还没做出来"}
+   }
+  },
+  "who": {
+   "en": "Where a step came from, as far as ccx can tell. It is no proof of who it was",
+   "zh": "这一步从哪来的，按 ccx 看得到的说，不能证明是谁",
+   "words": {
+    "ai": {"en": "an AI", "zh": "AI"},
+    "ccx": {"en": "ccx itself", "zh": "ccx 自己"},
+    "page": {"en": "a click on ccx's own page", "zh": "在 ccx 的网页上点的"},
+    "line": {"en": "a command typed on that computer, by you or by an AI", "zh": "那台电脑上敲的命令，可能是你，也可能是 AI"},
+    "unknown": {"en": "not recorded", "zh": "没记"}
+   }
+  },
+  "stage": {
+   "en": "May a call still change",
+   "zh": "一个调用还会不会变",
+   "closed": true,
+   "words": {
+    "trial": {"en": "on trial: it may change with any release", "zh": "试用：哪一版都可能变"},
+    "settled": {"en": "settled: what is there stays", "zh": "正式：有的不会变"}
+   }
+  }
+ },
+ "objects": {
+  "envelope": {
+   "en": "What every answer comes in",
+   "zh": "每个回答外面的一层",
+   "fields": {
+    "version": {"type": "number", "en": "The version of the interface", "zh": "接口是第几版"},
+    "at": {"type": "time", "en": "When it was made", "zh": "什么时候做的"},
+    "stage": {"type": "word:stage", "optional": true, "en": "Of the call. Missing: there is no such call", "zh": "这个调用还在试用还是正式。没有就是没这个调用"},
+    "ok": {"type": "flag", "en": "False: it was turned down, see `error`", "zh": "否：没办成，看 error"},
+    "data": {"type": "out", "optional": true, "en": "What the call gives, when `ok`", "zh": "办成了，这里是结果"},
+    "error": {"type": "problem", "optional": true, "en": "When not `ok`", "zh": "没办成的原因"},
+    "made_up": {"type": "flag", "optional": true, "en": "Practice data: show that it is", "zh": "练习用的假数据，要写明"}
+   }
+  },
+  "asked": {
+   "en": "What may go with any call, next to its own arguments",
+   "zh": "每个调用都可以另外带上的",
+   "fields": {
+    "lang": {"type": "text", "optional": true, "en": "en or zh: the language of the sentences ccx writes; missing: your setting", "zh": "en 或 zh，ccx 写的句子用哪种语言；不写就按你的设置"},
+    "trial": {"type": "flag", "optional": true, "en": "Send true with a call on trial, or it is turned down: so whoever leans on one can find it in their own code", "zh": "调还在试用的调用要带上 true，不带就不办：这样谁用了试用的东西，在自己的代码里搜得到"}
+   }
+  },
+  "problem": {
+   "en": "Why a call was turned down",
+   "zh": "没办成的原因",
+   "fields": {
+    "code": {"type": "word:error", "en": "Which kind", "zh": "哪一种"},
+    "say": {"type": "text", "en": "One sentence", "zh": "一句话"},
+    "next": {"type": "text", "optional": true, "en": "What to do now", "zh": "接下来怎么办"}
+   }
+  },
+  "project": {
+   "en": "A project ccx knows",
+   "zh": "ccx 认识的一个项目",
+   "fields": {
+    "id": {"type": "id", "en": "Stays the same while the folder does", "zh": "文件夹不变它就不变"},
+    "name": {"type": "text", "en": "Short name", "zh": "名字"},
+    "folder": {"type": "text", "optional": true, "en": "Its folder on this computer", "zh": "它在这台电脑上的文件夹"},
+    "last_at": {"type": "time", "optional": true, "en": "Last time something happened in it", "zh": "最近一次有动静"},
+    "git": {"type": "flag", "optional": true, "en": "Is it a Git repository", "zh": "是不是 Git 仓库"},
+    "open": {"type": "number", "optional": true, "en": "Jobs not over", "zh": "没结束的活有几件"}
+   }
+  },
+  "worker": {
+   "en": "Who does or reviews something",
+   "zh": "谁来做、谁来审",
+   "fields": {
+    "agent": {"type": "text", "en": "claude, codex, antigravity, ...; more may come", "zh": "哪家"},
+    "model": {"type": "text", "optional": true, "en": "Missing: the account's own choice, or not known", "zh": "哪个模型；没有就是它自己定的，或不知道"},
+    "effort": {"type": "text", "optional": true, "en": "How hard it thinks", "zh": "想多深"}
+   }
+  },
+  "money": {
+   "en": "API-equivalent dollars: an estimate, never a bill",
+   "zh": "折算金额：是估的，不是账单",
+   "fields": {
+    "usd": {"type": "usd", "optional": true, "en": "Missing: not known, never 0", "zh": "没有就是不知道，别当成 0"},
+    "unpriced": {"type": "number", "optional": true, "en": "Steps whose cost is not known and not in `usd`", "zh": "有几步不知道价钱、没算进去"}
+   }
+  },
+  "quota": {
+   "en": "One quota window of one AI",
+   "zh": "一家的一个额度窗口",
+   "fields": {
+    "minutes": {"type": "number", "optional": true, "en": "Its length: 300, 10080, ...; missing: the tool does not say", "zh": "多长一个窗口，300 是五小时，10080 是一周"},
+    "models": {"type": "text", "optional": true, "en": "Only for this group of models", "zh": "只管这一组模型"},
+    "left_pct": {"type": "number", "optional": true, "en": "0 to 100; missing: not known, also when it has started again since it was read", "zh": "还剩百分之几；没有就是不知道，读完之后又重置过也算不知道"},
+    "resets_at": {"type": "time", "optional": true, "en": "When it starts again", "zh": "几点重置"},
+    "read_at": {"type": "time", "en": "When this was read", "zh": "几点读的"},
+    "old": {"type": "flag", "en": "Too old to go by", "zh": "读数太旧，不能当准"}
+   }
+  },
+  "agent": {
+   "en": "One AI on that computer",
+   "zh": "那台电脑上的一家 AI",
+   "fields": {
+    "agent": {"type": "text", "en": "Its name in ccx", "zh": "在 ccx 里的名字"},
+    "installed": {"type": "flag", "en": "Installed", "zh": "装了没有"},
+    "version": {"type": "text", "optional": true, "en": "Its version", "zh": "版本"},
+    "signed_in": {"type": "word:yes_no", "en": "`yes` only when it answered itself or a job of it worked since; a login file alone is `unknown`", "zh": "它自己答了、或后来真跑成过才是 yes；只看到登录文件算 unknown"},
+    "checked_at": {"type": "time", "optional": true, "en": "When `signed_in` was last seen to be so. A job that ends signed out or out of quota counts at once", "zh": "signed_in 是什么时候看到的。有活因为没登录或额度用完而停，马上算进去"},
+    "usable": {"type": "word:yes_no", "en": "Can it take work now", "zh": "现在能不能接活"},
+    "last": {"type": "flag", "en": "Used only when nobody else can: little quota left, or running out too fast", "zh": "没别家能干时才用它：额度不多，或用得太快"},
+    "why": {"type": "text", "en": "Why, in one sentence", "zh": "一句话说为什么"},
+    "fix": {"type": "text", "optional": true, "en": "What you can do about it", "zh": "你可以怎么办"},
+    "back_at": {"type": "time", "optional": true, "en": "When it can work again", "zh": "几点恢复"},
+    "quota": {"type": "list:quota", "en": "Empty: nothing is known, not nothing left", "zh": "空的是「不知道」，不是「没额度」"},
+    "no_new_work_below": {"type": "number", "optional": true, "en": "Percent left under which new work goes elsewhere", "zh": "剩百分之几就不再派新活给它"},
+    "models": {"type": "list:text", "en": "Models ccx would use", "zh": "ccx 会用它的哪些模型"},
+    "doing": {"type": "list:at_work", "en": "What it is at now, reviews too", "zh": "手上的活，含在审的"},
+    "handed_to": {"type": "handover", "optional": true, "en": "While it cannot work: the last job that went to another AI", "zh": "它停着的时候：最近一件转出去的活给了谁"}
+   }
+  },
+  "at_work": {
+   "en": "A job an AI is at",
+   "zh": "它手上的一件活",
+   "fields": {
+    "job": {"type": "id", "en": "Which", "zh": "哪件"},
+    "title": {"type": "text", "en": "Its title", "zh": "标题"},
+    "part": {"type": "word:part", "en": "Does it or reviews it", "zh": "在做还是在审"}
+   }
+  },
+  "handover": {
+   "en": "A job that changed hands",
+   "zh": "一件活换了人",
+   "fields": {
+    "job": {"type": "id", "optional": true, "en": "Which job; missing: the one this is in", "zh": "哪件活；没有就是带着它的这件"},
+    "from": {"type": "worker", "en": "Who had it", "zh": "原来是谁"},
+    "to": {"type": "worker", "en": "Who has it. When you had named the first one, say so: the rest was not done by the one you named", "zh": "现在是谁。原来那个要是你点名的，要写明后半段不是它做的"},
+    "named": {"type": "flag", "optional": true, "en": "You had named the first one", "zh": "原来那个是你点名的"},
+    "at": {"type": "time", "optional": true, "en": "When", "zh": "什么时候"},
+    "why": {"type": "text", "optional": true, "en": "Why", "zh": "为什么"}
+   }
+  },
+  "job": {
+   "en": "One job as a row of the list",
+   "zh": "清单里的一行",
+   "fields": {
+    "id": {"type": "id", "en": "Stays the same through fix rounds and take-overs", "zh": "返工、换人都不变"},
+    "rev": {"type": "text", "en": "Changes when its state, files, check, review, `taken` or `undone` do, not with the time, the spending or somebody's quota; send it back as `seen`", "zh": "状态、文件、检查、审查、收没收、撤没撤一变它就变，时间、花费、额度变了不算；动手时当 seen 传回来"},
+    "state": {"type": "word:state", "en": "What became of it", "zh": "状态"},
+    "lane": {"type": "word:lane", "en": "Where it is listed", "zh": "归哪一栏"},
+    "proof": {"type": "word:proof", "en": "How sure the result is", "zh": "几分把握"},
+    "title": {"type": "text", "en": "At most 80 characters; its id when nothing is known", "zh": "标题，最多 80 字；什么都不知道时就是编号"},
+    "can": {"type": "list:word:action", "en": "What the one who asks may do now; show no other button", "zh": "问的这一方现在能做的，别的按钮不要显示"},
+    "project": {"type": "id", "optional": true, "en": "Its project", "zh": "哪个项目"},
+    "proof_why": {"type": "text", "optional": true, "en": "Why that sure, in one sentence", "zh": "为什么是这个把握，一句话"},
+    "by": {"type": "worker", "optional": true, "en": "Who does it, or did it last", "zh": "谁在做，或最后是谁做的"},
+    "reviewer": {"type": "worker", "optional": true, "en": "Who reviews or reviewed it, or is to", "zh": "谁审、审过，或打算让谁审"},
+    "asked_by": {"type": "text", "optional": true, "en": "Who asked for it, by the name the records have: no proof", "zh": "谁派的，照记录里的名字写，不是证明"},
+    "mode": {"type": "word:mode", "optional": true, "en": "May it change files", "zh": "会不会改文件"},
+    "check": {"type": "word:check", "en": "The check", "zh": "检查"},
+    "review": {"type": "word:review", "en": "The review", "zh": "审查"},
+    "spent": {"type": "money", "en": "So far, with reviews and the AI's own helpers", "zh": "到现在花了多少，审查和它自带的小帮手都算"},
+    "cap": {"type": "usd", "optional": true, "en": "Its spending cap", "zh": "花费上限"},
+    "changed_at": {"type": "time", "optional": true, "en": "This row last changed", "zh": "这一行最近一次变的时间"},
+    "started_at": {"type": "time", "optional": true, "en": "It began", "zh": "开始时间"},
+    "ended_at": {"type": "time", "optional": true, "en": "It ended", "zh": "结束时间"},
+    "step": {"type": "text", "optional": true, "en": "What is being done now, one sentence from the records; no AI is asked for it", "zh": "现在在干什么，从记录里拼的一句话，不另问 AI"},
+    "stopping": {"type": "flag", "optional": true, "en": "A stop was asked for and it has not ended yet", "zh": "已经叫停，还没停下来"},
+    "moved": {"type": "handover", "optional": true, "en": "The last change of hands", "zh": "最近一次换人"},
+    "need": {"type": "id", "optional": true, "en": "What waits for you", "zh": "等你的那件事"},
+    "files": {"type": "number", "optional": true, "en": "How many files it changed", "zh": "改了几个文件"},
+    "in_folder": {"type": "word:yes_no", "optional": true, "en": "Are all its changes in your project folder; `no`: the last ones are in a copy until you take it, or were taken back", "zh": "改动是不是都在你的项目文件夹里；no 就是最近的还在副本里，你收下才放进来，或者已经撤回"},
+    "taken": {"type": "word:taken", "optional": true, "en": "What you said to it", "zh": "你收没收"},
+    "undone": {"type": "flag", "optional": true, "en": "You took its changes back, all of them: do not show them as there. Were some left, this stays away, `in_folder` stays `yes` and a step names them", "zh": "改动全部撤回了，别再显示成还在。有没撤掉的，这里就不写，in_folder 还是 yes，经过里写明剩下哪些"}
+   }
+  },
+  "need": {
+   "en": "One thing that waits for you",
+   "zh": "一件等你的事",
+   "fields": {
+    "id": {"type": "id", "en": "Its number", "zh": "编号"},
+    "kind": {"type": "word:need", "en": "What kind", "zh": "哪种"},
+    "ask": {"type": "text", "en": "The question, one sentence", "zh": "问你什么，一句话"},
+    "options": {"type": "list:option", "en": "What you can pick; empty: answer in words, or see `yourself`", "zh": "能选的答案；空的就用话回答，或看 yourself"},
+    "project": {"type": "id", "optional": true, "en": "Its project", "zh": "哪个项目"},
+    "job": {"type": "id", "optional": true, "en": "Its job", "zh": "哪件活"},
+    "since": {"type": "time", "optional": true, "en": "Since when", "zh": "从什么时候起"},
+    "why": {"type": "text", "optional": true, "en": "What it is about", "zh": "为什么要问"},
+    "yourself": {"type": "text", "optional": true, "en": "The step only you can take, and where", "zh": "只有你能做的那一步，在哪做"}
+   }
+  },
+  "option": {
+   "en": "One answer you can pick",
+   "zh": "一个可以选的答案",
+   "fields": {
+    "key": {"type": "text", "en": "Send this back", "zh": "选它就传这个"},
+    "say": {"type": "text", "en": "What it says", "zh": "显示的字"}
+   }
+  },
+  "wish": {
+   "en": "What you want",
+   "zh": "你要的",
+   "fields": {
+    "task": {"type": "text", "en": "The job itself, without who is to do it", "zh": "活本身，不带「让谁做」这些话"},
+    "to": {"type": "worker", "optional": true, "en": "Who does it", "zh": "谁做"},
+    "reviewer": {"type": "worker", "optional": true, "en": "Who reviews. The same company as `to`: `plan` asks, it does not just go without a review", "zh": "谁审。和做的是同一家时 plan 会反问，不会悄悄不审"},
+    "no_review": {"type": "flag", "optional": true, "en": "No review by another AI; not taken from an AI", "zh": "不另请人审；AI 这么要求不算"},
+    "not_these": {"type": "list:text", "optional": true, "en": "AIs that take no part", "zh": "别用哪几家"},
+    "split": {"type": "flag", "optional": true, "en": "Divide it, or do not", "zh": "拆，或不拆"},
+    "pace": {"type": "word:pace", "optional": true, "en": "What matters most", "zh": "快、省，还是最好"},
+    "mode": {"type": "word:mode", "optional": true, "en": "May files change", "zh": "会不会改文件"},
+    "check": {"type": "text", "optional": true, "en": "The name of a check you registered, never a command", "zh": "你登记过的检查的名字，不能是命令"},
+    "tell_first": {"type": "flag", "optional": true, "en": "It says what it means to do and waits for your yes", "zh": "先说说打算，等你点头再动手"}
+   }
+  },
+  "plan": {
+   "en": "What would happen, before anything does",
+   "zh": "开工前说清楚的那一行",
+   "fields": {
+    "id": {"type": "id", "en": "Send it to `start`", "zh": "开工时传它"},
+    "project": {"type": "project", "en": "Which project", "zh": "哪个项目"},
+    "title": {"type": "text", "en": "The job in a few words", "zh": "标题"},
+    "mode": {"type": "word:mode", "en": "Will files change", "zh": "会不会改文件"},
+    "by": {"type": "worker", "en": "Who does it", "zh": "谁做"},
+    "why": {"type": "word:why", "en": "Why this one", "zh": "为什么是它"},
+    "why_say": {"type": "text", "optional": true, "en": "The same in a sentence with its numbers", "zh": "同一个意思，写成一句带数字的话"},
+    "reviewer": {"type": "worker", "optional": true, "en": "Who reviews; missing: nobody, `why_review` says why", "zh": "谁审；没有就看 why_review"},
+    "why_review": {"type": "word:why_review", "en": "Why this one, or why nobody", "zh": "为什么由它审，或为什么不审"},
+    "cost": {"type": "money", "en": "Expected cost", "zh": "大概花多少"},
+    "cost_from": {"type": "word:cost_from", "en": "What the estimate rests on", "zh": "估价的依据"},
+    "can_undo": {"type": "word:yes_no", "en": "Can it be taken back afterwards", "zh": "做完能不能撤回"},
+    "notes": {"type": "list:word:note", "en": "What you should know first", "zh": "开工前要知道的"},
+    "others": {"type": "list:worker", "en": "Who else could do it now", "zh": "还能换成谁"},
+    "until": {"type": "time", "en": "Not valid after this", "zh": "过了这个时间要重新算"}
+   }
+  },
+  "spending": {
+   "en": "What today has cost, for all projects on that computer",
+   "zh": "今天花了多少，那台电脑上所有项目加起来",
+   "fields": {
+    "day": {"type": "text", "en": "YYYY-MM-DD, on that computer's clock", "zh": "哪天，按那台电脑的时间"},
+    "spent": {"type": "money", "en": "Everything ccx started today", "zh": "今天 ccx 派出去的全部"},
+    "job_cap": {"type": "usd", "optional": true, "en": "For one job", "zh": "一件的上限"},
+    "by_agent": {"type": "list:share", "en": "By AI", "zh": "各家各花多少"}
+   }
+  },
+  "share": {
+   "en": "What one AI cost",
+   "zh": "一家花了多少",
+   "fields": {
+    "agent": {"type": "text", "en": "Which", "zh": "哪家"},
+    "spent": {"type": "money", "en": "How much", "zh": "多少"}
+   }
+  },
+  "counts": {
+   "en": "How many jobs are in each lane, also those not sent",
+   "zh": "每栏几件，没传的也算",
+   "fields": {
+    "needs_you": {"type": "number", "en": "Wait for you", "zh": "等你"},
+    "doing": {"type": "number", "en": "At work", "zh": "在做"},
+    "reviewing": {"type": "number", "en": "In review", "zh": "在审"},
+    "ended": {"type": "number", "en": "Over", "zh": "结束的"}
+   }
+  },
+  "file": {
+   "en": "One changed file",
+   "zh": "改动的一个文件",
+   "fields": {
+    "path": {"type": "text", "en": "In the project", "zh": "在项目里的路径"}
+   }
+  },
+  "finding": {
+   "en": "One problem a check or review found",
+   "zh": "查出的一个问题",
+   "fields": {
+    "say": {"type": "text", "en": "The problem", "zh": "什么问题"},
+    "found_by": {"type": "worker", "optional": true, "en": "Who found it; missing: the check", "zh": "谁查出的；没有就是检查查出的"},
+    "must": {"type": "flag", "optional": true, "en": "Has to be corrected", "zh": "是不是非改不可"},
+    "fixed": {"type": "word:yes_no", "en": "Was it corrected; `yes` only when a later check or review says so", "zh": "改好没有；后来的检查或审查说好了才算 yes"}
+   }
+  },
+  "event": {
+   "en": "One step of a job",
+   "zh": "一件活里的一步",
+   "fields": {
+    "what": {"type": "word:step", "en": "What happened", "zh": "发生了什么"},
+    "who": {"type": "word:who", "en": "Where it came from", "zh": "从哪来的"},
+    "say": {"type": "text", "en": "One sentence", "zh": "一句话"},
+    "at": {"type": "time", "optional": true, "en": "When", "zh": "什么时候"},
+    "by": {"type": "worker", "optional": true, "en": "Which AI", "zh": "哪个 AI"},
+    "ok": {"type": "flag", "optional": true, "en": "Did it go well; missing: does not apply or not known", "zh": "顺不顺利；没有就是谈不上或不知道"}
+   }
+  },
+  "session": {
+   "en": "A conversation it worked in",
+   "zh": "它干活的一段对话",
+   "fields": {
+    "agent": {"type": "text", "en": "Whose", "zh": "哪家的"},
+    "id": {"type": "text", "en": "Its id there", "zh": "在那家的编号"}
+   }
+  },
+  "view": {
+   "en": "What an AI said to a result; never your verdict",
+   "zh": "一家 AI 对结果的看法，不是你的决定",
+   "fields": {
+    "by": {"type": "text", "en": "Which", "zh": "哪家"},
+    "ok": {"type": "flag", "en": "For or against", "zh": "赞成还是反对"},
+    "say": {"type": "text", "optional": true, "en": "Why", "zh": "为什么"}
+   }
+  },
+  "done": {
+   "en": "What came of a call that does something",
+   "zh": "一次动作的结果",
+   "fields": {
+    "did": {"type": "flag", "en": "It has happened. False only with `confirm`: not yet, it waits for your yes. What cannot be done is an `error`", "zh": "办了。只有带 confirm 时才会是否：还没办，等你确认。办不了的回 error"},
+    "say": {"type": "text", "en": "One sentence", "zh": "一句话"},
+    "job": {"type": "job", "optional": true, "en": "The job as it is now", "zh": "这件活现在的样子"},
+    "confirm": {"type": "confirm", "optional": true, "en": "What is still needed", "zh": "还差哪步确认"}
+   }
+  },
+  "confirm": {
+   "en": "A yes that is still needed",
+   "zh": "还差的一次确认",
+   "fields": {
+    "token": {"type": "text", "en": "Send it to `confirm`. It acts once; sent again it tells what came of it", "zh": "确认时传它。只办一次，再传就是问结果"},
+    "kind": {"type": "word:confirm", "en": "Tap or check. A `start` from the page never comes back with `tap`: the tap was the one on the plan", "zh": "点一下，还是要本人确认。从网页开工不会再要点一下，刚才点的就算"},
+    "state": {"type": "word:confirm_state", "en": "How far it is", "zh": "走到哪了"},
+    "say": {"type": "text", "en": "Exactly what will happen", "zh": "会发生什么，一字不差"},
+    "until": {"type": "time", "en": "Not valid after this", "zh": "过期时间"}
+   }
+  },
+  "cannot_stop": {
+   "en": "A job that was not stopped",
+   "zh": "一件没停成的活",
+   "fields": {
+    "job": {"type": "id", "en": "Which", "zh": "哪件"},
+    "why": {"type": "text", "en": "Why", "zh": "为什么"},
+    "yourself": {"type": "text", "optional": true, "en": "How you stop it", "zh": "你自己怎么停"}
+   }
+  }
+ },
+ "calls": {
+  "look": {
+   "stage": "trial",
+   "kind": "read",
+   "who": "anyone",
+   "en": "The first page: what each AI does, quota, spending, the list, what waits for you. No model is asked",
+   "zh": "第一屏：各家在干什么、额度、花费、清单、等你的事。不调模型",
+   "confirm": [],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed"],
+   "in": {
+    "only": {"type": "list:word:list", "optional": true, "en": "Only these parts; missing: all", "zh": "只要这几块；不写就全要"},
+    "project": {"type": "id", "optional": true, "en": "Jobs and needs of this one only; quota and spending stay for all", "zh": "清单和等你的事只看这个项目；额度和花费还是全部的"},
+    "lane": {"type": "word:lane", "optional": true, "en": "Jobs of this lane only", "zh": "清单只看这一栏"},
+    "before": {"type": "text", "optional": true, "en": "The `more` of the last answer", "zh": "清单往后翻"},
+    "limit": {"type": "number", "optional": true, "en": "Jobs at most: 30 when missing, 200 is the most", "zh": "最多几件活，不写是 30，最多 200"},
+    "fresh": {"type": "flag", "optional": true, "en": "Have the tools' own commands say their quota again", "zh": "让各家自己的命令再报一次额度"}
+   },
+   "out": {
+    "projects": {"type": "list:project", "optional": true, "en": "Last used first", "zh": "项目，最近用的在前"},
+    "agents": {"type": "list:agent", "optional": true, "en": "The best placed to take work first, those not installed last", "zh": "各家 AI，现在最适合接活的在前，没装的在后"},
+    "spend": {"type": "spending", "optional": true, "en": "Today", "zh": "今天的花费"},
+    "jobs": {"type": "list:job", "optional": true, "en": "By lane, newest first in each", "zh": "清单，按栏排，每栏新的在前"},
+    "counts": {"type": "counts", "optional": true, "en": "For the same project", "zh": "每栏几件"},
+    "more": {"type": "text", "optional": true, "en": "There are more jobs: send it as `before`", "zh": "清单还有，翻页时传它"},
+    "needs": {"type": "list:need", "optional": true, "en": "Oldest first", "zh": "等你的事，等得久的在前"},
+    "upto": {"type": "text", "en": "Where `changes` goes on from", "zh": "之后问变化从这里起"},
+    "unread": {"type": "list:word:list", "optional": true, "en": "Something in these parts could not be read: what is there may not be all", "zh": "这几块里有读不出来的东西，给出来的可能不全"}
+   }
+  },
+  "changes": {
+   "stage": "trial",
+   "kind": "read",
+   "who": "anyone",
+   "en": "What is new since then. After one `look`, this is enough to keep a page right",
+   "zh": "从那以后有什么变化。先 look 一次，之后只问它，页面就一直是对的",
+   "confirm": [],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found"],
+   "in": {
+    "since": {"type": "text", "en": "The `upto` of the last answer", "zh": "上次的 upto"},
+    "project": {"type": "id", "optional": true, "en": "Only this one", "zh": "只看一个项目"},
+    "wait": {"type": "number", "optional": true, "en": "Seconds to wait for something, 0 when missing, 50 is the most", "zh": "没有变化时最多等几秒，不写是 0，最多 50"}
+   },
+   "out": {
+    "jobs": {"type": "list:job", "en": "Rows that changed in any way, as they are now, oldest change first", "zh": "哪里变了都算，给现在的样子，先变的在前"},
+    "again": {"type": "list:word:list", "en": "Parts of `look` that changed too: ask for these again. With `jobs` in it, a job is gone or `since` was too old: ask for the list again as well", "zh": "第一屏还有哪几块变了，用 look 的 only 再要一次。里面有 jobs，就是有活不见了，或 since 太旧了，清单也要重新要"},
+    "upto": {"type": "text", "en": "Send it next time", "zh": "下次传它"},
+    "more": {"type": "flag", "en": "Ask again at once", "zh": "还有，马上再问"}
+   }
+  },
+  "job": {
+   "stage": "trial",
+   "kind": "read",
+   "who": "anyone",
+   "en": "One job in full",
+   "zh": "一件活的详情",
+   "confirm": [],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "cannot"],
+   "in": {
+    "id": {"type": "id", "optional": true, "en": "Which", "zh": "哪件"},
+    "request_id": {"type": "text", "optional": true, "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
+   },
+   "out": {
+    "job": {"type": "job", "en": "Its row", "zh": "清单那一行"},
+    "asked": {"type": "text", "optional": true, "en": "What was asked for, as it was said", "zh": "当时那句话"},
+    "said": {"type": "text", "optional": true, "en": "What the AI says it did: its word, not proof", "zh": "干活的 AI 自己怎么说，不算凭据"},
+    "problem": {"type": "text", "optional": true, "en": "Why it did not work", "zh": "没做成的原因"},
+    "why_review": {"type": "word:why_review", "optional": true, "en": "Why it was reviewed, or why not", "zh": "为什么审，或为什么没审"},
+    "files": {"type": "list:file", "optional": true, "en": "At most 200, `job.files` has the number; missing: not known, not none", "zh": "最多列 200 个，总数看 job.files；没有是「不知道」，不是「没改」"},
+    "files_from": {"type": "word:files_from", "optional": true, "en": "Where that list comes from", "zh": "文件清单从哪来"},
+    "check_ran": {"type": "text", "optional": true, "en": "The check that ran", "zh": "跑的是哪个检查"},
+    "findings": {"type": "list:finding", "en": "Problems found, also the corrected ones. Empty: it was looked at and none was found. Missing: nobody looked", "zh": "查出的问题，改好没改好都列。空的是看过、没查出；没有这一项是没人看过", "optional": true},
+    "reviewer_said": {"type": "text", "optional": true, "en": "What the reviewer says", "zh": "审的人怎么说"},
+    "views": {"type": "list:view", "en": "What other AIs said to it", "zh": "别的 AI 的看法", "optional": true},
+    "steps": {"type": "list:event", "en": "What happened, oldest first", "zh": "经过，按时间", "optional": true},
+    "folder": {"type": "text", "optional": true, "en": "The copy it worked in", "zh": "它干活用的副本"},
+    "sessions": {"type": "list:session", "en": "Its conversations, the last one first", "zh": "它干活的那几段对话，最近的在前", "optional": true}
+   }
+  },
+  "text": {
+   "stage": "trial",
+   "kind": "read",
+   "who": "anyone",
+   "en": "A long text of a job, a part at a time",
+   "zh": "一件活的长内容，分段取",
+   "confirm": [],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "cannot"],
+   "in": {
+    "id": {"type": "id", "en": "Which job", "zh": "哪件"},
+    "what": {"type": "word:text_of", "en": "Which text", "zh": "要哪种"},
+    "from": {"type": "text", "optional": true, "en": "`next` of the part before; missing: from the start", "zh": "上一段给的 next；不写就从头"}
+   },
+   "out": {
+    "text": {"type": "text", "en": "At most 20,000 characters", "zh": "最多 2 万字"},
+    "next": {"type": "text", "optional": true, "en": "There is more: send it as `from`, as it is", "zh": "还有，下次原样当 from 传"}
+   }
+  },
+  "plan": {
+   "stage": "trial",
+   "kind": "read",
+   "who": "anyone",
+   "en": "From what you want to what would happen. Nothing starts",
+   "zh": "把你要的变成开工前那一行，不会开工",
+   "confirm": [],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "secret", "cannot"],
+   "in": {
+    "wish": {"type": "wish", "en": "What you want. ccx takes it as it stands and does not listen to sentences: a page that lets you just say it makes a `wish` of that first. To change one thing, send the last answer's `wish` back with that thing changed or left out", "zh": "你要什么。ccx 照它办，不听大白话：能让你随口说的页面，先自己把话变成 wish。改主意时，把上次回来的 wish 改一项或删一项，整份送回来"},
+    "project": {"type": "id", "optional": true, "en": "Which project; goes before what the task says", "zh": "哪个项目，比活里提到的优先"},
+    "open": {"type": "id", "optional": true, "en": "The project the page has open: counts only when the task names none", "zh": "页面上开着的项目，活里没提项目时才用它"},
+    "picked": {"type": "text", "optional": true, "en": "The key you picked from `ask`, sent with the `wish` and `project` of that answer", "zh": "ask 的选项里你选了哪个，连同那次回来的 wish、project 一起送"},
+    "not_secret": {"type": "flag", "optional": true, "en": "You looked: what was taken for a key is none. Not taken from an AI", "zh": "你看过了，被当成密钥的那段不是密钥。AI 说的不算"}
+   },
+   "out": {
+    "wish": {"type": "wish", "en": "The wish, with what you picked", "zh": "你的要求，选过的已经改进去"},
+    "project": {"type": "id", "optional": true, "en": "Which project, when that is clear", "zh": "哪个项目，认准了才有"},
+    "plan": {"type": "plan", "optional": true, "en": "The line to show; missing: `ask` has to be answered first", "zh": "要显示的那一行；没有就要先回答 ask"},
+    "ask": {"type": "need", "optional": true, "en": "It cannot be done as it stands (somebody or a model that is not here, one reviewing its own work), or the project is not clear: pick one and send `plan` again with `picked`. It is in no list and nothing waits for it", "zh": "照原样办不了（点的那家或型号这里没有、自己审自己），或认不准哪个项目：选一个，带 picked 再调一次 plan。它不进清单，也没有活在等它"}
+   }
+  },
+  "start": {
+   "stage": "trial",
+   "kind": "write",
+   "who": "anyone",
+   "en": "Start exactly what the plan showed. If that is not possible any more, or its time is over, the answer is `changed` and nothing starts. When the rules want your yes, your own call gets `confirm`; an AI's call gets a job that waits, with a `need`",
+   "zh": "照开工前那一行开工，一样不差。那家现在不能用了、或过了时间，就回 changed，不开工。按规则要你点头时：你自己开的回 confirm，AI 开的先成一件等着的活，带 need",
+   "confirm": ["person"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "secret", "cannot", "busy", "unsure"],
+   "in": {
+    "plan": {"type": "id", "en": "Its id", "zh": "哪一份"},
+    "request_id": {"type": "text", "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
+   },
+   "out": {
+    "done": {"type": "done", "en": "With the job", "zh": "带上这件活"}
+   }
+  },
+  "go_on": {
+   "stage": "trial",
+   "kind": "write",
+   "who": "anyone",
+   "en": "Go on with a job: corrections, one more sentence, or another AI. It keeps its id; the ids ccx gave the later rounds mean the same job. Changing files, another AI, another reviewer or another check goes by the same rules as `start`. A job that is at work answers `cannot`: what you say cannot reach it before it ends, and ccx does not pretend it did. Stop it first, then go on with what you say. A later version may let it through",
+   "zh": "再改改、再说一句、换一家接着做。编号不变，后面几轮的编号也认得出是这件。换成会改文件、换人做、换人审、换检查，都照 start 的规矩。活正在干的时候回 `cannot`：话现在送不到它那里，不会假装送到了；先停下，再带着这句话接着做。以后的版本可能变成办得成",
+   "confirm": ["person"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "secret", "cannot", "busy", "unsure"],
+   "in": {
+    "job": {"type": "id", "en": "Which", "zh": "哪件"},
+    "seen": {"type": "text", "en": "The `rev` you saw", "zh": "你看到的 rev"},
+    "say": {"type": "text", "optional": true, "en": "What to change; missing: go on where it stopped", "zh": "改什么；不写就从断的地方接着"},
+    "not_secret": {"type": "flag", "optional": true, "en": "You looked: what was taken for a key is none. Not taken from an AI", "zh": "你看过了，被当成密钥的那段不是密钥。AI 说的不算"},
+    "to": {"type": "worker", "optional": true, "en": "Another AI or model; missing: the same one in the same conversation", "zh": "换谁、换哪个模型；不写就是原来那家、原来那段对话"},
+    "reviewer": {"type": "worker", "optional": true, "en": "Another reviewer", "zh": "换谁审"},
+    "mode": {"type": "word:mode", "optional": true, "en": "Another mode: read first, then write", "zh": "换成会改文件，或只看：先看后改时用"},
+    "check": {"type": "text", "optional": true, "en": "Another check, by its name", "zh": "换个检查，写它的名字"},
+    "request_id": {"type": "text", "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
+   },
+   "out": {
+    "done": {"type": "done", "en": "With the job", "zh": "带上这件活"}
+   }
+  },
+  "stop": {
+   "stage": "trial",
+   "kind": "write",
+   "who": "anyone",
+   "en": "Stop a job, a project's jobs, or all; those that wait for another job too. Never asks for a check of the person. Every job meant is in exactly one of the three lists",
+   "zh": "停一件、停一个项目、全部停，在排队的也停，从不要求本人确认。该停的每一件都在三张单子里的一张上",
+   "confirm": [],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "cannot"],
+   "in": {
+    "job": {"type": "id", "optional": true, "en": "This job. Give exactly one of the three; none is turned down, never read as all", "zh": "停这一件。三样只给一样；一样都没给就不办，绝不当成全部停"},
+    "project": {"type": "id", "optional": true, "en": "The jobs of this project", "zh": "停这个项目的"},
+    "all": {"type": "flag", "optional": true, "en": "True: everything", "zh": "填 true 才是全部停"},
+    "request_id": {"type": "text", "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
+   },
+   "out": {
+    "stopped": {"type": "list:id", "en": "Have stopped", "zh": "已经停了的"},
+    "stopping": {"type": "list:id", "en": "Asked, not ended yet", "zh": "叫停了，还没停下来的"},
+    "failed": {"type": "list:cannot_stop", "en": "Were not stopped, or the one you named was over already", "zh": "没停成的；你点名的那件本来就结束了，也写在这里"}
+   }
+  },
+  "accept": {
+   "stage": "trial",
+   "kind": "write",
+   "who": "anyone",
+   "en": "Take a result, or turn it down. What was done in a copy comes into your project folder; nothing is ever pushed. From an AI it is only a view (`views`): nothing is taken or moved",
+   "zh": "收下或不收。在副本里做的，收下时放进你的项目文件夹；从不往外推。AI 来点只记成看法（views），不算收，也不搬文件",
+   "confirm": ["person"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "cannot", "secret", "busy", "unsure"],
+   "in": {
+    "job": {"type": "id", "en": "Which", "zh": "哪件"},
+    "seen": {"type": "text", "en": "The `rev` you saw", "zh": "你看到的 rev"},
+    "ok": {"type": "flag", "en": "True: take it", "zh": "收不收"},
+    "say": {"type": "text", "optional": true, "en": "Why; needed when you turn it down", "zh": "原因，不收时要写"},
+    "request_id": {"type": "text", "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
+   },
+   "out": {
+    "done": {"type": "done", "en": "With the job", "zh": "带上这件活"}
+   }
+  },
+  "undo": {
+   "stage": "trial",
+   "kind": "write",
+   "who": "person",
+   "en": "Take a job's changes back. They are kept aside first; `back` brings them back",
+   "zh": "撤回一件活的改动。先存一份，带 back 就是找回来",
+   "confirm": ["tap", "person"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "cannot", "busy", "unsure"],
+   "in": {
+    "job": {"type": "id", "en": "Which", "zh": "哪件"},
+    "seen": {"type": "text", "en": "The `rev` you saw", "zh": "你看到的 rev"},
+    "back": {"type": "flag", "optional": true, "en": "True: take the undo back", "zh": "填 true 就是把撤回的找回来"},
+    "request_id": {"type": "text", "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
+   },
+   "out": {
+    "done": {"type": "done", "en": "`say` names what could not be taken back", "zh": "撤不回的写在 say 里"}
+   }
+  },
+  "answer": {
+   "stage": "trial",
+   "kind": "write",
+   "who": "person",
+   "en": "Answer something that waits for you",
+   "zh": "回答一件等你的事",
+   "confirm": ["person"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "secret", "cannot", "busy", "unsure"],
+   "in": {
+    "need": {"type": "id", "en": "Which", "zh": "哪件事"},
+    "option": {"type": "text", "optional": true, "en": "The key you picked; missing: `say` is the answer", "zh": "选了哪个；不选就用 say 回答"},
+    "say": {"type": "text", "optional": true, "en": "Words of your own", "zh": "你自己的话"},
+    "not_secret": {"type": "flag", "optional": true, "en": "You looked: what was taken for a key is none. Not taken from an AI", "zh": "你看过了，被当成密钥的那段不是密钥。AI 说的不算"},
+    "request_id": {"type": "text", "en": "Yours, a new one for each wish; ccx keeps it apart for each caller", "zh": "你编的号，每个愿望一个新的；各个调用方分开记"}
+   },
+   "out": {
+    "done": {"type": "done", "en": "With its job, if it has one", "zh": "有活就带上"}
+   }
+  },
+  "confirm": {
+   "stage": "trial",
+   "kind": "write",
+   "who": "person",
+   "en": "Your yes to what was shown",
+   "zh": "你确认刚才显示的那件事",
+   "confirm": ["tap", "person"],
+   "errors": ["bad_request", "not_allowed", "unreadable", "not_built", "not_found", "changed", "cannot", "busy", "unsure"],
+   "in": {
+    "token": {"type": "text", "en": "From `confirm`. With kind `person` the first one makes that computer ask; the next ones tell how it went", "zh": "刚才给的那个。要本人确认时，第一次会让那台电脑开始问，之后再传就是问结果"}
+   },
+   "out": {
+    "done": {"type": "done", "en": "How it stands now", "zh": "现在怎样了"}
+   }
+  }
+ }
+}

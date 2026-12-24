@@ -793,13 +793,13 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
         said_now = assess(rec(new))
         if said_now["decision"] == "rejected":
             it["rejected"] = (f"you rejected this run (`ccx verify {new} --ok 0`): send it back "
-                              f"(`ccx resume {new} \"...\"`) or verify it ok first")
+                              f"(`ccx resume {new} --brief-file FILE`) or verify it ok first")
         elif new != first:
             why = why_stop(said_now, ok=_run_ok(rec(new)))
             if why:
                 why = why.replace("the previous step's", "its").replace("the previous step", "it")
                 it["rejected"] = (f"an earlier run of it was rejected and the newer run {new} has not passed ({why}): "
-                                  f"wait for it or go on with `ccx resume {new} \"...\"`; once you checked the "
+                                  f"wait for it or go on with `ccx resume {new} --brief-file FILE`; once you checked the "
                                   f"work, `ccx verify {new} --ok 1`")
     return q
 

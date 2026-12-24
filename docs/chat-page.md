@@ -4,12 +4,12 @@ English · [中文](chat-page.zh.md)
 
 One box to say what you want done, and one screen of who is doing what.
 
-**Experimental, off by default, and on made-up data only so far.** Nothing on it starts an AI, reads your records or
-costs anything yet. It will be connected to the same requests that the command line and the [job tools](mcp-jobs.md)
-use; until then `ccx ui --chat` without `--demo` only says so.
+**Experimental and off by default.** It works on your real projects through ccx's [shared interface](api.md), itself on trial.
+So far it was tried with fake AIs only. With `--demo` everything on it is made up: no AI starts, nothing is read, nothing costs.
 
 ```sh
-ccx ui --chat --demo
+ccx ui --chat          # your projects; a job starts when you click Start
+ccx ui --chat --demo   # to look around
 ```
 
 `ccx ui`, `ccx ui --workbench` and `ccx demo` are unchanged.
@@ -27,7 +27,7 @@ ccx ui --chat --demo
   Click a name to change it. **Start** takes only the plan that was shown, once.
 - **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
   of its quota, and what today cost.
-- **When it is done:** what the AI says it did, which files changed, what the reviewer found, and how it was checked.
+- **When it is done:** first how sure it is, then what the AI says it did, which files changed, what the reviewer found, and how it was checked. The changed lines, its answer, the check and the review are one click away as they are.
   *Checked* means more than its own word: another company's AI reviewed it, or ccx's own check touched the changed lines.
   *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
   (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
@@ -35,7 +35,7 @@ ccx ui --chat --demo
 - **Stop** one piece, one project or everything.
 - English and Chinese, light and dark, and phone width.
 
-A text that looks like it holds a key or a password is stopped at the page's server and goes no further, until you take it
+A text that looks like it holds a key or a password is refused before a job is made of it, until you take it
 out or say that it is none. Only the usual shapes are known: a password that looks like a word is not noticed.
 
 ## What it is not
@@ -47,16 +47,15 @@ out or say that it is none. Only the usual shapes are known: a password that loo
 - **It is not remote yet.** It listens on this machine only, with the same access token and request checks as the other
   `ccx ui` pages; keep its link to yourself. The page itself names no address, so it can be served another way later.
 - **It does not check who you are yet.** The page shows where such a check stands (yours to click, being asked, refused); on
-  the made-up data it only pretends. The check itself belongs to the computer, never to the page.
+  the made-up data it only pretends. The check itself belongs to the computer, never to the page. While
+  `ui.agent_friendly` is on (an AI may be clicking here), Start, Accept and Undo are refused: use the command line.
 
 ## Behind it
 
-The page asks and acts only through `POST /api/v1/<call>`, the shared interface that the command line and the job tools are to
-use as well (being written, on trial). What you say is turned into a plain request here, on the page's side
+The page asks and acts only through `POST /api/v1/<call>`, the [shared interface](api.md). What you say is turned into a plain request here, on the page's side
 (`ccx/chatdesk_hear.py`), and what is unclear is asked here; ccx itself gets "this task, by that AI" and hears no sentences.
-It uses eleven calls: `look`, `changes`, `job`, `plan`, `start`, `go_on`, `stop`, `accept`,
+It uses all twelve calls: `look`, `changes`, `job`, `text`, `plan`, `start`, `go_on`, `stop`, `accept`,
 `undo`, `answer`, `confirm`. It shows only the buttons a job's `can` allows, and shows a word it does not know as "cannot tell".
 
-`chatdesk.Page` takes one object with `call(name, asked)`, which answers in the interface's envelope. The made-up one is
-`ccx/chatdesk_sample.py`; the real one takes its place later. Until then `ccx/chatdesk.py` looks for
-keys itself; `not_secret`, the person's word that a text holds none, is passed on.
+`chatdesk.Page` stands in front of the interface and has the same `call(name, args)`. With `--demo` the made-up one
+(`ccx/chatdesk_sample.py`) stands behind it instead, held to the same specification.

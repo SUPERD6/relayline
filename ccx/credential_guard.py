@@ -10,6 +10,7 @@ import tomllib
 from pathlib import Path
 
 from .config import loads_deep_safe
+from .readsearch import keep_out
 
 
 MAX_SETTINGS_CHARS = 22000
@@ -238,6 +239,7 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict, state: Path | No
     if not isinstance(deny, list) or any(not isinstance(rule, str) for rule in deny):
         raise ValueError("Claude permissions.deny must be a list of strings")
     paths = protected_dirs(project, inv.cwd, env, extra)
+    keep_out(inv.argv, inv.cwd or project, paths)            # ccx's own search is an MCP server: no deny rule holds it
     for path in paths:
         # Generic eval-home shell denies below already cover all absolute roots.
         deny.extend(_rules(path, shell=not path.endswith("/.ccx/eval-codex-home")))

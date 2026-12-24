@@ -1,0 +1,679 @@
+"""The calls of the one interface that only ask (ccx/api.py): real jobs by fake AIs, and made-up records for what is hard to
+bring about. Every answer is held against ccx/data/api.json. No model call."""
+import contextlib
+import json
+import os
+import sqlite3
+import subprocess
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from ccx import apijobs, apiread, apispec, available, ledger, projects, queue, viewdata
+from ccx import api as interface
+from ccx.api import Caller
+from ccx.config import Paths
+from test_adapters import AdapterEnv
+
+SPEC = apispec.load()
+ME = Caller("person")
+
+
+class Api(interface.Api):
+    """As a caller that knows that these calls are on trial."""
+
+    def call(self, name, args, caller):
+        return super().call(name, {"trial": True, **args} if isinstance(args, dict) else args, caller)
+
+
+class TestReads(AdapterEnv):
+    def setUp(self):
+        super().setUp()
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                     ["commit", "-q", "--allow-empty", "-m", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        self.p = Paths(self.hub)
+        self.api = Api(self.p)
+
+    def ask(self, name, args=None, caller=ME, api=None, **more):
+        answer = (api or self.api).call(name, {**(args or {}), **more}, caller)
+        self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+        self.assertTrue(answer["ok"], answer)
+        return answer["data"]
+
+    def no(self, code, name, args, caller=ME):
+        answer = self.api.call(name, args, caller)
+        self.assertFalse(answer["ok"], answer)
+        if name in SPEC["calls"]:
+            self.assertEqual(apispec.answer_faults(SPEC, name, answer), [])
+        self.assertEqual(answer["error"]["code"], code, answer)
+        return answer["error"]["say"]
+
+    def go(self, *args, to="codex", mode="write", code=0, **env):
+        """A job by a fake AI, to its end."""
+        r = self.ccx("run", "--from", "claude" if to == "codex" else "codex", "--to", to, "--tier", "T2", "--new", "--mode", mode, *args, env=env)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return json.loads(r.stdout)["run_id"]
+
+    def record(self, **more):
+        rid = ledger.new_run_id(self.p)
+        ledger.write_record(self.p.runs / rid, {
+            "run_id": rid, "cwd": str(self.work), "to": "codex", "agent": "codex", "tier": "T2", "first_rung": "codex:gpt-x:low", "mode": "write",
+            "state": "finished", "ok": True, "kind": None, "review_mode": "auto", "label": f"job {rid}", "caller": "claude",
+            "result": {"status": "done", "summary": "added"}, "attempts": [], "ts": time.time() - 90, **more})
+        return rid
+
+    def row(self, rid, caller=ME):
+        return self.ask("job", {"id": rid}, caller)["job"]
+
+    # ---- real jobs ----
+
+    def test_a_reviewed_change(self):
+        rid = self.go("--review", "on", "--check", "exit 0", "add x to a.py", FAKE_WRITE="a.py=x = 1")
+        look = self.ask("look")
+        row, = look["jobs"]
+        self.assertEqual((row["id"], row["state"], row["lane"], row["proof"], row["review"], row["title"]),
+                         (rid, "done", "ended", "checked", "passed", "add x to a.py"))
+        self.assertEqual((row["by"]["agent"], row["reviewer"]["agent"], row["files"], row["in_folder"]), ("codex", "claude", 1, "yes"))
+        self.assertGreater(row["ended_at"], row["started_at"] - 1)
+        self.assertEqual(look["counts"], {"needs_you": 0, "doing": 0, "reviewing": 0, "ended": 1})
+        full = self.ask("job", {"id": rid})
+        self.assertEqual(full["asked"], "add x to a.py")
+        self.assertEqual((full["files"], full["files_from"]), ([{"path": "a.py"}], "record"))
+        self.assertEqual([s["what"] for s in full["steps"]], ["wrote", "checked", "reviewed"])
+        self.assertIn("+x = 1", self.ask("text", {"id": rid, "what": "diff"})["text"])
+        self.assertEqual(look["spend"]["spent"].get("usd", 0) > 0 or look["spend"]["spent"].get("unpriced", 0) > 0, True)
+
+        before = look["upto"]
+        self.assertNotIn("taken", row)
+        self.ccx("verify", rid, "--ok", "1", "--note", "good")
+        news = self.ask("changes", {"since": before})
+        self.assertEqual([(j["id"], j["taken"]) for j in news["jobs"]], [(rid, "yes")])
+        self.assertNotEqual(news["jobs"][0]["rev"], row["rev"])
+        self.assertEqual(self.ask("job", {"id": rid})["steps"][-1]["what"], "taken")
+
+    def test_a_fix_round_and_a_correction_are_the_same_job(self):
+        rid = self.go("--review", "on", "add x to a.py", FAKE_WRITE="a.py=x = 1", FAKE_REVIEW="issues,pass")
+        rid = self.rec(rid)["resumed_from"]                              # the command tells of the last round
+        row, = self.ask("look")["jobs"]
+        self.assertEqual((row["id"], row["proof"]), (rid, "checked"))
+        rounds = [d.parent.name for d in self.p.runs.glob("*/run.json") if self.rec(d.parent.name).get("resumed_from") == rid]
+        self.assertEqual(self.row(rounds[0])["id"], rid)              # the id ccx gave the round means the same job
+        full = self.ask("job", {"id": rid})
+        self.assertEqual([(f["must"], f["fixed"], f["found_by"]["agent"]) for f in full["findings"]], [(True, "yes", "claude")])
+        self.assertEqual([s["what"] for s in full["steps"]], ["wrote", "reviewed", "fixed", "reviewed"])
+        self.assertGreater(len(self.ask("text", {"id": rid, "what": "review"})["text"]), 10)
+
+        again = json.loads(self.ccx("resume", rounds[0], "and y", env={"FAKE_WRITE": "b.py=y = 1"}).stdout)["run_id"]
+        row, = self.ask("look")["jobs"]
+        self.assertEqual(row["id"], rid)
+        self.assertEqual(self.row(again)["id"], rid)
+
+    def test_rounds_that_began_in_the_same_second(self):
+        for n in range(6):                                              # an id says nothing about which came first
+            ts = 1798000000 + n * 60
+            rids = [self.record(ts=ts)]
+            for _ in range(3):
+                rids.append(self.record(ts=ts, resumed_from=rids[-1], result={"status": "done", "summary": f"round of {rids[-1]}"}))
+            job = self.ask("job", {"id": rids[-1]})
+            self.assertEqual((job["job"]["id"], job["said"]), (rids[0], f"round of {rids[2]}"))
+
+    def test_a_question_only_reads(self):
+        rid = self.go("what is here?", mode="read")
+        row = self.row(rid)
+        self.assertEqual((row["proof"], row["review"], row["files"]), ("own_word", "skipped", 0))
+        self.assertNotIn("in_folder", row)
+        self.assertNotIn("files", self.ask("job", {"id": rid}))
+
+    def test_no_model_is_asked(self):
+        self.go("add x", FAKE_WRITE="a.py=x = 1")
+        before = len(self.calls())
+        self.ask("look")
+        with mock.patch.object(available.quotaprobe, "refresh", side_effect=AssertionError("asks a model")):
+            self.ask("look", fresh=True)
+        self.assertFalse([c for c in self.calls()[before:] if c.get("prompt")])
+
+    # ---- how sure ----
+
+    def test_how_sure_a_result_is(self):
+        passed = {"passed": True, "exit": 0, "cmd": "t"}
+        by = {"by": "claude:sonnet:medium"}
+        for more, state, proof in (
+                ({"state": "running", "ccx_pid": os.getpid()}, "running", "not_yet"),
+                ({"kind": "refused", "ok": False, "result": None}, "not_started", "not_yet"),
+                ({"kind": "interrupted", "ok": False, "result": None}, "interrupted", "unfinished"),
+                ({"result": {"status": "partial", "summary": "half"}}, "partial", "unfinished"),
+                ({"kind": "check_failed", "ok": False, "check": {**passed, "passed": False}}, "check_failed", "failed"),
+                ({"kind": "review_failed", "review": {**by, "verdict": "issues", "issues": ["x"]}}, "review_found_problems", "failed"),
+                ({"review": {**by, "verdict": "pass", "independent": False}, "check": passed}, "said_done", "not_reviewed"),
+                ({"review": {"verdict": "not-run", "error": "nobody"}, "check": passed}, "said_done", "not_reviewed"),
+                ({"review_mode": "off", "check": passed}, "said_done", "not_reviewed"),
+                ({"review_mode": None, "check": passed}, "said_done", "not_reviewed"),            # an old record: nobody knows why not
+                ({"check": passed}, "said_done", "own_word"),
+                ({}, "said_done", "own_word"),
+                ({"review": {**by, "verdict": "pass"}}, "done", "checked"),
+                ({"review": {**by, "verdict": "odd"}}, "said_done", "unknown"),
+                ({"mode": "read"}, "said_done", "own_word")):
+            with self.subTest(more=more):
+                row = self.row(self.record(**more))
+                self.assertEqual((row["state"], row["proof"]), (state, proof))
+
+    def test_taken_before_it_was_reviewed(self):
+        verdict = {"ok": True, "note": "", "ts": time.time()}
+        self.assertEqual(self.row(self.record(review={"verdict": "not-run"}, verdict=verdict))["taken"], "unreviewed")
+        self.assertNotIn("taken", self.row(self.record(verdict={**verdict, "soft": True})))           # ccx's own guess
+        self.assertEqual(self.row(self.record(verdict={**verdict, "ok": False}))["taken"], "no")
+
+    def test_an_undo_that_left_something_is_not_called_undone(self):
+        rid = self.record()
+        d = self.p.runs / rid
+        (d / "undone.json").write_text(json.dumps({"ts": time.time(), "not_undone": ["a.py"]}), encoding="utf-8")
+        row = self.row(rid)
+        self.assertNotIn("undone", row)
+        self.assertEqual(row["in_folder"], "yes")
+        step = self.ask("job", {"id": rid})["steps"][-1]
+        self.assertEqual((step["what"], step["ok"]), ("undone", False))
+        self.assertIn("a.py", step["say"])
+        (d / "undone.json").write_text(json.dumps({"ts": time.time(), "not_undone": []}), encoding="utf-8")
+        row = self.row(rid)
+        self.assertEqual((row["undone"], row["in_folder"]), (True, "no"))
+
+    # ---- a job is what went on from it ----
+
+    def test_a_new_task_in_the_same_conversation_is_another_job(self):
+        first = self.record()
+        follow, other = self.record(resumed_from=first, resume_chain=1), self.record(resumed_from=first, continued=True)
+        aside = self.record(resumed_from=first, resume_chain=0, result={"status": "blocked", "summary": "x", "open_questions": ["?"]})
+        self.assertEqual({j["id"] for j in self.ask("look")["jobs"]}, {first, other})
+        self.assertEqual([self.row(x)["id"] for x in (follow, aside, other)], [first, first, other])
+        self.assertEqual(self.row(first)["state"], "said_done")            # a message answered on the side says nothing of the result
+
+    def test_records_that_name_each_other_in_a_ring_end(self):
+        a = self.record()
+        b = self.record(resumed_from=a, resume_chain=1)
+        rec = self.rec(a)
+        ledger.write_record(self.p.runs / a, {**rec, "resumed_from": b, "resume_chain": 1})
+        self.assertTrue(self.ask("look")["jobs"])
+
+    def test_one_damaged_record_hides_no_other(self):
+        good, bad = self.record(), self.record()
+        (self.p.runs / bad / "run.json").write_text('{"state": "runn', encoding="utf-8")
+        rows = {j["id"]: j for j in self.ask("look", api=Api(self.p))["jobs"]}
+        self.assertEqual((rows[good]["state"], rows[bad]["state"], rows[bad]["proof"]), ("said_done", "unreadable", "unknown"))
+        self.no("unreadable", "job", {"id": bad})
+
+    def test_strange_values_in_a_record_give_no_invalid_answer(self):
+        rid = self.record(check={"cmd": "t", "exit": 0, "passed": True, "tail": "x"}, takeover={"from": "codex", "to": "claude"}, error="e",
+                          review={"verdict": "pass", "by": "claude:sonnet:medium", "issues": ["x"]}, verdict={"ok": True, "ts": 1.0, "note": "n"},
+                          attempts=[{"agent": "codex", "rung": "codex:g:low", "ae_usd": 0.1}], max_usd={"cap": 1}, session_id="s", max_usd_cap=1)
+        whole = self.rec(rid)
+
+        def places(at, before=()):
+            for k, v in at.items() if isinstance(at, dict) else enumerate(at):
+                yield (*before, k)
+                yield from places(v, (*before, k)) if isinstance(v, (dict, list)) else ()
+        for *way, last in places(whole):
+            for odd in (5, [], {"a": [1]}, None, float("nan")):
+                if [*way, last] == ["run_id"]:
+                    continue
+                rec = at = json.loads(json.dumps(whole))
+                for k in way:
+                    at = at[k]
+                at[last] = odd
+                ledger.write_record(self.p.runs / rid, rec)
+                for name, args in (("look", {"only": ["jobs"]}), ("job", {"id": rid})):
+                    answer = self.api.call(name, args, ME)
+                    self.assertEqual(apispec.answer_faults(SPEC, name, answer), [], (way, last, odd))
+                    self.assertNotIn("Error", json.dumps(answer.get("error")), (way, last, odd))
+
+    # ---- who is at it, and what waits ----
+
+    def test_a_job_that_changed_hands(self):
+        rid = self.record(takeover={"from": "codex", "to": "claude", "why": "cut off"}, model_named=True, attempts=[
+            {"agent": "codex", "rung": "codex:gpt-x:low", "ae_usd": 0.1}, {"agent": "claude", "rung": "claude:sonnet:medium", "started_at": 1798000000}])
+        row = self.row(rid)
+        self.assertEqual(row["moved"], {"from": {"agent": "codex", "model": "gpt-x", "effort": "low"}, "at": 1798000000, "why": "cut off",
+                                        "to": {"agent": "claude", "model": "sonnet", "effort": "medium"}, "named": True})
+        self.assertEqual((row["by"]["agent"], row["spent"]), ("claude", {"usd": 0.1, "unpriced": 1}))
+        self.assertIn("handed_over", [s["what"] for s in self.ask("job", {"id": rid})["steps"]])
+
+    def test_a_review_under_way(self):
+        rid = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())
+        self.record(state="running", label=f"review:{rid}", caller="ccx-review", ephemeral=True, to="claude", first_rung="claude:sonnet:medium",
+                    ccx_pid=os.getpid(), mode="read")
+        look = self.ask("look")
+        row, = look["jobs"]                                            # the review is no job of its own
+        self.assertEqual((row["lane"], row["reviewer"]["agent"], row["review"]), ("reviewing", "claude", "not_yet"))
+        self.assertIn("claude is reviewing", row["step"])
+        doing = {a["agent"]: a["doing"] for a in look["agents"]}
+        self.assertEqual((doing["claude"][0]["part"], doing["codex"]), ("reviews", []))
+
+    def test_what_waits_for_the_person(self):
+        asks = self.record(result={"status": "blocked", "summary": "x", "open_questions": ["Which zone?"]})
+        cap = self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False, ts=time.time() - 50)
+        self.record(result={"status": "blocked", "summary": "x", "open_questions": ["old"]}, ts=time.time() - 30 * 86400)
+        look = self.ask("look")
+        needs = {n.get("job"): n for n in look["needs"]}
+        self.assertEqual((needs[asks]["kind"], needs[asks]["ask"], needs[cap]["kind"]), ("question", "Which zone?", "cap"))
+        rows = {j["id"]: j for j in look["jobs"]}
+        self.assertEqual((rows[asks]["lane"], rows[asks]["need"], rows[asks]["state"]), ("needs_you", needs[asks]["id"], "blocked"))
+        self.assertEqual(look["counts"]["needs_you"], 2)
+        self.assertEqual(self.ask("look")["needs"], look["needs"])      # the ids stay
+        self.ccx("verify", asks, "--ok", "0", "--reason", "other")
+        self.assertNotIn(asks, {n.get("job") for n in self.ask("look")["needs"]})
+
+    # ---- who asks ----
+
+    def test_an_ai_sees_its_own_project_only(self):
+        other = self.work.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        mine, theirs = self.record(), self.record(cwd=str(other), state="running", ccx_pid=os.getpid())
+        ai = Caller("ai", "claude", self.work)
+        look = self.ask("look", caller=ai)
+        self.assertEqual(([j["id"] for j in look["jobs"]], len(look["projects"]), look["counts"]["doing"]), ([mine], 1, 0))
+        self.assertNotIn(theirs, json.dumps(look))
+        self.assertEqual(self.no("not_found", "job", {"id": theirs}, ai), self.no("not_found", "job", {"id": "20200101-000000-aaaa"}, ai))
+        self.no("not_found", "text", {"id": theirs, "what": "answer"}, ai)
+        self.no("not_allowed", "look", {"project": viewdata._pid(other)}, ai)
+        news = self.ask("changes", {"since": "x.0"}, ai)
+        self.assertNotIn(theirs, json.dumps(news))
+        self.assertEqual({j["id"] for j in self.ask("look")["jobs"]}, {mine, theirs})
+        self.assertEqual([j["id"] for j in self.ask("look", project=viewdata._pid(other))["jobs"]], [theirs])
+        self.no("not_found", "look", {"project": "p-none"})
+
+    def test_no_button_that_does_not_work_yet(self):
+        rid = self.record()
+        self.assertEqual(apiread.Reads(self.p).job({"id": rid}, ME)["job"]["can"], [])
+        self.assertEqual(self.row(rid)["can"], ["accept", "go_on"])
+        self.assertEqual(self.row(rid, Caller("ai", "claude", self.work))["can"], ["accept"])
+        with self.assertRaises(ValueError):
+            Caller("ai")
+
+    def test_keys_are_blacked_out(self):
+        key = "sk-ant-api03-" + "a1B2" * 12
+        rid = self.record(label=f"use {key}", error=f"token={key}", ok=False, kind="error", result={"status": "failed", "summary": f"said {key}"},
+                          check={"cmd": f"t --token {key}", "exit": 1, "passed": False, "tail": key}, verdict={"ok": False, "note": key, "ts": 1.0})
+        told = [self.ask("look"), self.ask("job", {"id": rid}), *(self.ask("text", {"id": rid, "what": w}) for w in ("answer", "check", "review"))]
+        self.assertNotIn(key, json.dumps(told))
+
+    def test_what_was_seen_by_one_is_still_news_to_the_other(self):
+        """Two programs with the page open, or two threads of one: whoever notes a change first, both are told of it."""
+        rids = [self.record() for _ in range(3)]
+        apis = [self.api, Api(self.p)]
+        upto = [self.ask("look", api=a)["upto"] for a in apis]
+        told, wrong = [{}, {}], []
+
+        def follow(n, api, since):
+            try:
+                until = time.monotonic() + 60
+                while len(told[n]) < 3 and time.monotonic() < until:
+                    got = self.ask("changes", {"since": since, "wait": 1}, api=api)
+                    since = got["upto"]
+                    told[n] |= {j["id"]: 1 for j in got["jobs"] if j.get("taken")}
+            except Exception as exc:  # noqa: BLE001 — shown below, in the test's own thread
+                wrong.append(exc)
+        both = [threading.Thread(target=follow, args=(n, api, upto[n])) for n, api in enumerate(apis)]
+        for t in both:
+            t.start()
+        for rid in rids:
+            ledger.write_record(self.p.runs / rid, {**self.rec(rid), "verdict": {"ok": True, "note": "", "ts": time.time()}})
+            time.sleep(0.3)
+        for t in both:
+            t.join()
+        self.assertEqual((wrong, [set(x) for x in told]), ([], [set(rids)] * 2))
+
+    def test_calls_at_once(self):
+        """One of them waits for news: the others neither wait for it nor read its half-made answer."""
+        rids = {self.record() for _ in range(4)}
+        rids.add(self.record(max_usd={"cap": 1, "spent": 1.2, "stopped_before": "attempt"}, ok=False))
+        upto, wrong, n = self.ask("look")["upto"], [], []
+        said = [self.ask("look", lang=x)["needs"][0]["ask"] for x in ("en", "zh")]
+        self.assertNotEqual(*said)
+
+        def ask(k):
+            try:
+                for _ in range(5):
+                    got = self.ask("look", lang=("en", "zh")[k % 2])
+                    n.append({j["id"] for j in got["jobs"]} == rids and "unread" not in got and said[k % 2] in json.dumps(got, ensure_ascii=False))
+            except Exception as exc:  # noqa: BLE001
+                wrong.append(exc)
+        waits = threading.Thread(target=lambda: self.ask("changes", {"since": upto, "wait": 8}))
+        waits.start()
+        began = time.monotonic()
+        many = [threading.Thread(target=ask, args=(k,)) for k in range(6)]
+        for t in many:
+            t.start()
+        for t in many:
+            t.join()
+        took = time.monotonic() - began
+        self.assertEqual((wrong, n), ([], [True] * 30))
+        self.assertLess(took, 8)
+        self.assertTrue(waits.is_alive())
+        waits.join()
+        self.assertLessEqual(len(self.api.free), 4)
+
+    def test_what_cannot_be_read_hides_only_itself(self):
+        rid = self.record()
+        whole = self.ask("look")
+        self.assertNotIn("unread", whole)
+        for file, text, part in ((self.p.state / "tiers.toml", "[tiers\n", "agents"), (self.p.state / "api.db", "no database", "jobs"),
+                                 (self.p.ledger, '[1]\n"x"\n{"ts": 5, "ae_by_agent": [1], "ae_unknown": "x"}\n{"ts": %f, "ae_by_agent": 3}\n' % time.time(), "spend")):
+            with self.subTest(file=file.name):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                before = file.read_bytes() if file.exists() else None
+                file.write_text(text, encoding="utf-8")
+                got = self.ask("look", api=Api(self.p))
+                self.assertEqual(([j["id"] for j in got["jobs"]], part in got["unread"]), ([rid], True))
+                self.assertNotIn("unread", self.ask("look", api=Api(self.p), only=["projects"]))
+                file.unlink() if before is None else file.write_bytes(before)
+        self.assertEqual(self.ask("look", api=Api(self.p))["jobs"], whole["jobs"])
+
+    def test_what_is_half_there_is_said_to_be_unread(self):
+        self.record()
+        upto = self.ask("look")["upto"]
+        now, store, journal = time.time(), projects.store(self.p), queue.journal(self.work.resolve())
+        for file, text, part in (
+                (self.p.ledger, '{"ts": %f, "run_id": "x", "ae_by_agent": {"codex": 5\n' % now, "spend"),
+                (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": "five"}}\n' % now, "spend"),
+                (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": NaN}}\n' % now, "spend"),
+                (journal, '{"broken": \n', "needs"), (journal, None, "needs"),
+                (self.p.ledger, '{"ae_by_agent": {"codex": 5}}\n', "spend"), (self.p.ledger, '{"ts": %f, "ae_by_agent": {"codex": -5}}\n' % now, "spend"),
+                *((store, x, "projects") for x in ('{"projects": [', "[]", '{"projects": 5}', '{"projects": [5]}'))):
+            with self.subTest(file=file.name, text=text):
+                file.parent.mkdir(parents=True, exist_ok=True)
+                before = file.read_bytes() if file.exists() else None
+                file.unlink(missing_ok=True)
+                file.mkdir() if text is None else file.write_text(text, encoding="utf-8")
+                it = Api(self.p)
+                self.assertIn(part, self.ask("changes", since=upto, api=self.api)["again"])        # who only asks for news hears of it
+                for _ in range(2):                         # a second look does not take it for read
+                    got = self.ask("look", api=it)
+                    self.assertEqual((got.get("unread"), len(got["jobs"])), ([part], 1))
+                    if text and text.endswith("}}\n"):
+                        self.assertNotEqual(got["spend"]["spent"].get("usd"), 0)
+                self.assertEqual(len(self.ask("look", api=it, project=viewdata._pid(self.work))["jobs"]), 1)
+                file.rmdir() if text is None else file.unlink()
+                if before is not None:
+                    file.write_bytes(before)
+                upto = self.ask("look")["upto"]
+
+    def test_an_amount_that_is_no_number_is_not_nothing(self):
+        rid = self.record(attempts=[{"agent": "codex", "rung": "codex:gpt-x:low", "ae_usd": "x"}])
+        self.assertEqual(self.row(rid)["spent"], {"unpriced": 1})
+
+    def test_a_record_that_breaks_is_not_shown_as_it_was(self):
+        good, bad = self.record(), self.record()
+        upto = self.ask("look")["upto"]
+        (self.p.runs / bad / "run.json").write_text('{"state": "runn', encoding="utf-8")
+        got = self.ask("look")
+        self.assertEqual({j["id"]: j["state"] for j in got["jobs"]}, {good: "said_done", bad: "unreadable"})
+        for caller, more in ((Caller("ai", "claude", self.work), {}), (ME, {"project": viewdata._pid(self.work)})):
+            mine = self.ask("look", caller=caller, **more)
+            self.assertEqual(([j["id"] for j in mine["jobs"]], mine["unread"]), ([good], ["jobs"]))     # whose it is nobody can tell
+            news = self.ask("changes", caller=caller, since=upto, **more)
+            self.assertEqual((news["jobs"], "jobs" in news["again"]), ([], True))
+
+    def test_settings_that_make_no_sense(self):
+        self.record()
+        file = self.p.state / "tiers.toml"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        for text in ("review = 3\n", "agents = 3\n", "[quota]\navoid_above = 'x'\n", "[providers]\nx = 1\n"):
+            with self.subTest(text=text):
+                file.write_text(text, encoding="utf-8")
+                self.assertEqual(len(self.ask("look", api=Api(self.p))["jobs"]), 1)
+
+    def test_many_who_wait_look_once(self):
+        self.record()
+        upto, looks = self.ask("look")["upto"], []
+        real = apiread.Reads._now
+
+        def now(*args, **more):
+            looks.append(1)
+            return real(*args, **more)
+        with mock.patch.object(apiread.Reads, "_now", now):
+            waits = [threading.Thread(target=lambda: self.ask("changes", {"since": upto, "wait": 6})) for _ in range(5)]
+            for t in waits:
+                t.start()
+            for t in waits:
+                t.join()
+            self.assertLessEqual(len(looks), 5 + 5)        # one look each, then one for all of them every 1.5 s; else 20 and more
+            looks.clear()
+            self.ask("changes", since=upto, wait=5)
+            self.assertGreaterEqual(len(looks), 3)         # who waits alone looks each time: its own look is not another's
+
+    def test_news_that_somebody_else_saw_first(self):
+        """The one who waits passes over its own look then, not the news."""
+        self.record()
+        upto, got = self.ask("look")["upto"], []
+        slowly = mock.patch.object(apiread, "POLL", 3)
+        slowly.start()
+        self.addCleanup(slowly.stop)
+        waits = threading.Thread(target=lambda: got.append((self.ask("changes", {"since": upto, "wait": 20}), time.monotonic())))
+        waits.start()
+        time.sleep(0.7)
+        rid, began = self.record(), time.monotonic()
+        self.ask("look")                                   # notes it
+        waits.join()
+        self.assertEqual([j["id"] for j in got[0][0]["jobs"]], [rid])
+        self.assertLess(got[0][1] - began, 4.5)            # at the next look, not the one after it
+
+    def test_two_at_once_read_with_two_of_them(self):
+        """What one has read half is never in the answer of the other."""
+        self.record()
+        real, at, inside = apiread.Reads._now, [], threading.Barrier(2, timeout=20)
+
+        def now(reads, *args, **more):
+            at.append(reads)
+            inside.wait()                                  # both are in the middle of it
+            return real(reads, *args, **more)
+        with mock.patch.object(apiread.Reads, "_now", now):
+            both = [threading.Thread(target=self.ask, args=("look",)) for _ in range(2)]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join()
+        self.assertEqual(len({id(x) for x in at}), 2)
+
+    def test_a_quota_that_moved_is_one_piece_of_news(self):
+        self.record()
+        real, used = available.survey, [0.5]
+
+        def survey(*a, **k):
+            r = json.loads(json.dumps(real(*a, **k), default=str))
+            r["agents"][0]["quota"] = [{"window": "5h", "used": used[0], "resets_at": 1900000000, "at": 1798000000, "old": False}]
+            return r
+        shared = apiread.Shared()
+        two = [(apiread.Reads(self.p, shared=shared), x) for x in ("en", "zh")]
+        with mock.patch.object(available, "survey", survey):
+            upto = [r._now(x)["upto"] for r, x in two]
+            used[0], shared.agents["at"] = 0.6, -1e9
+            told = []
+            for _ in range(4):
+                for n, (r, x) in enumerate(two):
+                    got = r._now(x, since=upto[n])
+                    upto[n] = got["upto"]
+                    told.append(any(k == "agents" for _, k, _ in got["news"]))
+        self.assertEqual(told, [True, True] + [False] * 6)
+
+    def test_two_languages_read_the_same_quota(self):
+        """One that has just been read is not older news for whoever asks in another language."""
+        self.record()
+        real, used, shared = available.survey, [0.5], apiread.Shared()
+
+        def survey(*a, **k):
+            r = json.loads(json.dumps(real(*a, **k), default=str))
+            r["agents"][0]["quota"] = [{"window": "5h", "used": used[0], "resets_at": 1900000000, "at": 1798000000, "old": False}]
+            used[0] += 0.01                                # every reading is another
+            return r
+        first, second = apiread.Reads(self.p, shared=shared), apiread.Reads(self.p, shared=shared)
+        with mock.patch.object(available, "survey", survey):
+            upto = first._now("en")["upto"]
+            second._now("en")
+            self.assertEqual(first._now("en", since=upto)["news"], [])
+
+    def test_without_its_own_file_it_still_shows_and_stops(self):
+        rid = self.record()
+        file = self.p.state / "api.db"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("no database", encoding="utf-8")
+        self.api = Api(self.p)
+        got = self.ask("look")
+        self.assertEqual(([j["id"] for j in got["jobs"]], got["unread"]), ([rid], ["jobs"]))
+        self.assertEqual(self.ask("stop", {"all": True, "request_id": "1"})["failed"], [])
+        self.assertIn("state/api.db", self.no("unreadable", "start", {"plan": "x", "request_id": "2"}))
+
+    def test_a_file_in_use_is_not_called_damaged(self):
+        self.record()
+        self.ask("look")
+        with closing(sqlite3.connect(self.p.state / "api.db", isolation_level=None)) as db, mock.patch.object(apiread.Seen, "hurry", contextlib.nullcontext):
+            db.execute("BEGIN EXCLUSIVE")
+            for desk in self.api.free:
+                desk.reads.seen.patience = 0.2
+            self.assertIn("same request again", self.no("unsure", "start", {"plan": "x", "request_id": "2"}))
+        with mock.patch.object(self.api.free[0].reads, "_now", side_effect=sqlite3.DatabaseError("file is not a database")):       # another file of ccx's
+            self.assertNotIn("api.db", self.no("unreadable", "look", {}))
+
+    def test_an_ai_in_a_folder_of_its_project(self):
+        rid = self.record()
+        (self.work / "a" / "b").mkdir(parents=True)
+        self.assertEqual([j["id"] for j in self.ask("look", caller=Caller("ai", "claude", self.work / "a" / "b"))["jobs"]], [rid])
+
+    def test_an_ai_may_stop_what_it_asked_for(self):
+        live = {"state": "running", "ok": False, "result": None, "ccx_pid": os.getpid()}
+        claude = Caller("ai", "claude", self.work)
+        mine = self.record(**live)
+        persons = self.record(**live, caller="user", asked_by="user")
+        first = self.record()
+        took_over = self.record(resumed_from=first, resume_chain=1, caller="user", asked_by="user", **live)      # the person went on with it
+        self.assertEqual([self.row(x, claude)["can"] for x in (mine, persons, took_over)], [["stop"], [], []])
+
+    # ---- what is new ----
+
+    def test_news_of_others_is_passed_over(self):
+        """Much that changed elsewhere, then one thing here: an AI hears of it with one question."""
+        other = self.work.parent / "other"
+        (other / ".git").mkdir(parents=True)
+        mine, ai = self.record(), Caller("ai", "claude", self.work)
+        upto = self.ask("look", caller=ai)["upto"]
+        for _ in range(5):
+            self.record(cwd=str(other))
+            self.ask("look")
+        ledger.write_record(self.p.runs / mine, {**self.rec(mine), "verdict": {"ok": True, "note": "", "ts": time.time()}})
+        self.ask("look")
+        with mock.patch.object(apiread, "NEWS", 1):
+            seen = []
+            for _ in range(20):
+                got = self.ask("changes", {"since": upto}, ai)
+                upto = got["upto"]
+                seen += [j["id"] for j in got["jobs"]]
+                if got["jobs"] or not got["more"]:
+                    break
+        self.assertEqual(seen, [mine])
+
+    def test_nothing_new_is_nothing(self):
+        self.record()
+        upto = self.ask("look")["upto"]
+        self.assertEqual(self.ask("changes", {"since": upto}), {"jobs": [], "again": [], "upto": upto, "more": False})
+        zh = self.ask("look", lang="zh")
+        self.assertEqual(zh["upto"], upto)                             # another language is no news
+        self.assertNotEqual(zh["jobs"][0]["proof_why"], self.ask("look", lang="en")["jobs"][0]["proof_why"])
+        self.assertEqual(self.ask("changes", {"since": upto}, api=Api(self.p))["jobs"], [])          # nor is another program that asks
+
+    def test_an_upto_from_elsewhere_asks_for_everything_again(self):
+        self.record()
+        upto = self.ask("look")["upto"]
+        store, _, n = upto.partition(".")
+        for since in ("x.0", "", "nonsense", f"{store}.{int(n) + 1}", f"{store}.-1"):
+            got = self.ask("changes", {"since": since})
+            self.assertEqual((got["again"], got["upto"]), (list(apiread.PARTS), upto), since)
+
+    def test_waiting_ends_with_the_news(self):
+        rid = self.record(state="running", ok=False, result=None, ccx_pid=os.getpid())
+        upto = self.ask("look")["upto"]
+        began = time.monotonic()
+        self.assertEqual(self.ask("changes", {"since": upto, "wait": 0.2})["jobs"], [])
+        done = {**self.rec(rid), "state": "finished", "ok": True, "result": {"status": "done", "summary": "x"}}
+        later = threading.Timer(0.5, ledger.write_record, (self.p.runs / rid, done))
+        later.start()
+        got = self.ask("changes", {"since": upto, "wait": 30})
+        later.join()
+        self.assertEqual([j["state"] for j in got["jobs"]], ["said_done"])
+        self.assertLess(time.monotonic() - began, 20)
+
+    def test_much_news_comes_in_parts_and_none_is_lost(self):
+        upto = self.ask("look")["upto"]
+        ids = {self.record() for _ in range(5)}
+        seen = set()
+        with mock.patch.object(apiread, "NEWS", 2):
+            for _ in range(9):
+                got = self.ask("changes", {"since": upto})
+                seen |= {j["id"] for j in got["jobs"]}
+                upto = got["upto"]
+                if not got["more"]:
+                    break
+        self.assertEqual(seen, ids)
+
+    def test_a_job_that_is_gone_makes_the_list_new(self):
+        rid = self.record()
+        upto = self.ask("look")["upto"]
+        ledger.write_record(self.p.runs / rid, {**self.rec(rid), "dismissed": True})
+        got = self.ask("changes", {"since": upto})
+        self.assertEqual((got["jobs"], "jobs" in got["again"]), ([], True))
+
+    def test_the_list_in_pages(self):
+        ids = [self.record(ts=time.time() - n) for n in range(5)]
+        first = self.ask("look", limit=2, only=["jobs"])
+        self.assertEqual(set(first), {"upto", "jobs", "counts", "more"})
+        second = self.ask("look", limit=2, before=first["more"])
+        third = self.ask("look", limit=2, before=second["more"])
+        self.assertEqual([j["id"] for x in (first, second, third) for j in x["jobs"]], ids)
+        self.assertNotIn("more", third)
+        self.assertEqual(self.ask("look", lane="doing")["jobs"], [])
+        self.no("changed", "look", {"before": "gone"})
+
+    def test_a_long_text_in_parts(self):
+        said = "ä" * 25000
+        rid = self.record(result={"status": "done", "summary": said})
+        first = self.ask("text", {"id": rid, "what": "answer"})
+        rest = self.ask("text", {"id": rid, "what": "answer", "from": first["next"]})
+        self.assertEqual((first["text"] + rest["text"], "next" in rest), (said, False))
+
+    # ---- what is turned down ----
+
+    def test_what_is_not_in_the_interface_is_turned_down(self):
+        ai = Caller("ai", "claude", self.work)
+        for args in ({"x": 1}, {"limit": 0}, {"limit": 201}, {"limit": 1.5}, {"only": ["all"]}, {"lang": "fr"}, [], None):
+            self.no("bad_request", "look", args)
+        for name, args in (("nope", {}), (None, {}), ("job", {}), ("job", {"id": "a", "request_id": "b"}), ("changes", {}),
+                           ("changes", {"since": "x", "wait": 51}), ("text", {"id": "a", "what": "secret"}), ("text", {"id": "a", "what": "diff", "from": "12"})):
+            self.no("bad_request", name, args)
+        self.no("not_found", "job", {"id": "../../etc"})
+        self.no("not_allowed", "undo", {"job": "a", "seen": "r", "request_id": "r"}, ai)
+
+    def test_what_goes_wrong_inside_is_still_an_answer(self):
+        with mock.patch.dict(self.api.free[0].calls, {"look": mock.Mock(side_effect=RuntimeError("C:/secret/path"))}):
+            self.assertNotIn("secret", self.no("unreadable", "look", {}))
+
+
+def test_every_sentence_is_there_in_both_languages():
+    import re
+
+    from ccx.lang import table
+    here = Path(apijobs.__file__).parent
+    used = {m for f in ("api.py", "apidoes.py", "apijobs.py", "apiread.py", "apistart.py") for m in re.findall(r'say\("api_(\w+[a-z])"', (here / f).read_text(encoding="utf-8"))}
+    used |= set(re.findall(r'self\.say\("(\w+[a-z])"', (here / "apijobs.py").read_text(encoding="utf-8")))
+    does = (here / "apidoes.py").read_text(encoding="utf-8")
+    # every word of a line that says something, whichever branch it takes; `known` are those that are no key
+    said = {k for row in does.splitlines() if re.search(r"_say\(|_done\(|_began\(|key, words =|key = ", row) for k in re.findall(r'"([a-z]+_[a-z_]+|undone|started)"', row)}
+    used |= said - {"bad_request", "not_found", "not_allowed", "request_id"} | {"request_id"}
+    assert {"moved_on", "taken_in", "taken_before", "brought_back", "undo_rules"} <= used
+    for lang in ("zh", "en"):
+        assert [k for k in used if "api_" + k not in table()[lang]] == []
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

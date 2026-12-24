@@ -45,7 +45,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
 | `verify` | record your verdict (`--ok 1/0`, `--note`, `--reason`, `--dismiss`); the spot-check and sweep options are below | Shipped |
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
-| `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--chat --demo` opens the [chat page](chat-page.md) on made-up data (experimental); `--workbench` opens the [workbench](workbench.md) instead, where a reply, an accept or a return is previewed, then written on a second click (experimental) | Shipped (`--workbench`: experimental) |
+| `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--chat` opens the [chat page](chat-page.md), with `--demo` on made-up data (experimental); `--workbench` opens the [workbench](workbench.md) instead, where a reply, an accept or a return is previewed, then written on a second click (experimental) | Shipped (`--workbench`: experimental) |
 | `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
 | `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--skip-session`, `--no-model`, `--max-chars`), `--unfinished` (read-only: lists every piece of work that stopped mid-task in this folder in the last 72 h), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
 | `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
@@ -75,8 +75,8 @@ and [Measured](measured.md). They are historical results on older code, not a te
 |---|---|---|
 | `peek` | read-only look at another tool's open session in this project (`--session`, `--turns`, `--max-chars`, `--json`, `--cwd`) | Shipped |
 | `board` | unread board messages: `--as`, `--thread`, `--all`, `--limit`, `--peek`, `--init`, `--sync`, `--force`, `--cwd` | Shipped |
-| `say` | write to other open sessions: `--to`, `--thread`, `--from`, `--now`, `--codex-thread`, `--wait`, `--resume`, `--cwd` | Shipped; `--now` in the Codex desktop app Experimental (not run live) |
-| `reply` | answer one board message: `--from`, `--cwd` | Shipped |
+| `say` | write to other open sessions: `--to`, `--file`, `--thread`, `--from`, `--now`, `--codex-thread`, `--wait`, `--resume`, `--cwd` | Shipped; `--now` in the Codex desktop app Experimental (not run live) |
+| `reply` | answer one board message: `--file`, `--from`, `--cwd` | Shipped |
 
 ### Advanced (work queue, hub, several projects, wiring)
 
@@ -171,6 +171,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `defaults.tradeoff` (`save`) | `save`, `balanced`, `fast`, `cheapest`, or a 0..1 knob | `save` is the shipped default (no measurement compares it with the other tiers) |
 | `policy.picked` (empty) | the tier you pick for all work; pre-authorises what it delegates; empty offers first | Shipped |
 | `routing.require_ready` (`true`) | prefer installed CLIs with local login evidence | Shipped |
+| `routing.auto_paid` (`false`) | An agent billed per token works only when you name it, or as a reviewer you wrote in `[review]`; `true`: `--to auto` may pick it too once its key is set (within its `daily_usd`) | Experimental (fakes only) |
 | `routing.default` (`auto`) | `self_first`: self-first delegation gate ([self-first](self-first.md)) | Experimental (not measured) |
 | `routing.small_self` (`false`) | `route` and `propose` advise doing a small task yourself ([small tasks](small-tasks.md)) | Experimental (until a measured round backs it) |
 | `routing.small_self_by` (`files`), `routing.small_self_files` (1) | what "small" is sized by: files, or `cost` | `cost`: Experimental |
@@ -219,8 +220,16 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 `context = true` (replay: 11 of 28 known bugs caught, 19 without it), `must_needs_repro` (conclusion open),
 `cache_ttl` (not A/B measured); their evidence is the comments in `config/tiers.toml`, not the Features table.
 `by` and `also` take `agent:model:effort` with an agent that can review: `codex`, `claude`, `gemini`, `dsh`, `antigravity`
-(a `[providers.*]` name can be given work, not a review). One you wrote that cannot be asked (misspelt, not installed, of
-the company that did the work) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr say why.
+or a `[providers.*]` name such as `deepseek:deepseek-flash:high` (experimental: fake CLIs, and the real Claude Code against
+a local fake API; no paid review yet). One billed per token (`dsh`, every provider) reviews only where you wrote it, or
+named it with `--reviewer`: written in `by`, for any writer, it goes first; in `also` it comes after every subscription
+that can still review, and is asked too when two of those could not. One review may cost at most what is left of its
+`daily_usd` that day and of the run's `--max-usd`: it is stopped after the request that reaches that, and not started with
+nothing left (two at the same moment each count what is left). The diff goes to that company's servers. A provider that
+runs through Claude Code only reads: it has no shell, but a search of ccx's own (`ccx/readsearch.py`); with
+`mode = "tests"` no provider is asked. One you wrote that cannot be asked (misspelt, not installed, of the company that did
+the work, no key, no `daily_usd`, today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr
+say why.
 
 ### Limits, time and sessions
 

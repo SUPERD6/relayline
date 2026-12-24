@@ -122,8 +122,8 @@ main.open #job {position:sticky; top:14px; max-height:calc(100vh - 28px); overfl
 .way li small {display:block; font-weight:400}
 .proof {border-radius:9px; padding:9px 13px; font-size:15px}
 .proof b {display:block} .proof small {color:inherit}
-.files li {display:flex; justify-content:space-between; gap:12px; border-bottom:1px solid var(--line); padding:4px 0; font:14px/1.6 Consolas,ui-monospace,monospace}
-.files span:last-child {white-space:nowrap}
+.files li {overflow-wrap:anywhere; border-bottom:1px solid var(--line); padding:4px 0; font:14px/1.6 Consolas,ui-monospace,monospace}
+pre {margin:8px 0; padding:10px 12px; max-height:26em; overflow:auto; background:var(--rail); border-radius:8px; font:13px/1.6 Consolas,ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere}
 .plus {color:var(--good)} .minus {color:var(--danger)}
 code {background:var(--rail); border-radius:6px; padding:1px 7px; font:14px/1.6 Consolas,ui-monospace,monospace; overflow-wrap:anywhere}
 .steps {display:grid; gap:6px; padding:4px 0; font-size:15px}
