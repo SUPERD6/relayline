@@ -13,8 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 from ccx import queue as wq
-from ccx import (agents, archive, assessment, automerge, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota, review, stop, ui,
-                 workbench)
+from ccx import (agents, archive, assessment, automerge, closing, delegate, guardrails, jobcost, latereview, ledger, owed, paidreview, quota,
+                 review, stop, ui, workbench)
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
@@ -954,6 +954,22 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual((out["stopped"], out["followed_from"]), (True, rec["run_id"]))
         self.assertNotIn("as it was", out["why"])
         self.assertEqual(said["fix"], f"run {out['run_id']} did not fix it")
+
+    def test_a_fix_that_did_not_succeed_leaves_the_project_unfinished(self):
+        for n, how in enumerate(({"status": "blocked"}, {"quota": True}, {})):         # {}: done, and the review says no again
+            with self.subTest(how):
+                self.quota("codex", 1.0)
+                _, rec = self.one_vendor(more=({"files": {"two.py": f"half = {n}\n"}, **how},))
+                self.quota("codex", 0.1)
+                self.says("codex", "issues", "issues")
+                self.pay(rec["run_id"])
+                fix = next(r for r in map(self.rec, os.listdir(self.p.runs)) if r.get("review_of") == rec["run_id"])
+
+                def named():
+                    return [u["id"] for u in closing.preview(self.repo, self.p)["unfinished"] if u["kind"] == "run"]
+                self.assertEqual(named(), [fix["run_id"]])
+                self.j("verify", fix["run_id"], "--ok", "1")
+                self.assertEqual(named(), [])
 
     def test_stopping_the_review_leaves_the_work_as_it_is(self):
         self.there("gemini")

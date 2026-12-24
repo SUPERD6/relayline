@@ -52,12 +52,21 @@ def waits(p: Paths, record: dict) -> bool:
     return is_owed(record) and not given_up(record) and not undone(p, record["run_id"])
 
 
+def _not_fixed(record: dict) -> bool:
+    """The fix round ccx began after a late review, which did not put the problems right, and nobody judged it."""
+    verdict = record.get("verdict") or {}
+    if not (record.get("first_review") or {}).get("late") or record.get("dismissed") or verdict and not verdict.get("soft"):
+        return False
+    done = record.get("ok") and (record.get("result") or {}).get("status") == "done"
+    return record.get("state") != "running" and not (done and review_status(record) != "issues")
+
+
 def unsettled(p: Paths, record: dict) -> str:
     """What is open about the review of this run: "owed", "problems" (one that came later found some, and nobody has said
     what is to become of the work), or "". Goes by the record alone, for those that look at all runs: a mark whose file is
     gone counts, and nothing is dropped."""
     try:
-        return "owed" if waits(p, record) else "problems" if late_problems(record) else ""
+        return "owed" if waits(p, record) else "problems" if late_problems(record) or _not_fixed(record) else ""
     except (AttributeError, KeyError, TypeError):           # a record of another shape
         return "owed" if is_owed(record) else ""
 
