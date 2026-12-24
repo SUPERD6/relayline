@@ -99,11 +99,13 @@ def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
 
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                     memories: bool = True, repo_settings: bool = True) -> Invocation:
+                     memories: bool = True, repo_settings: bool = True, poll_ms: int = 0) -> Invocation:
     """memories=False ([subagent] codex_memories = false): Codex memories off with the same three settings the
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
     provider and sandbox settings.
-    repo_settings=False (a read run): see without_repo_settings."""
+    repo_settings=False (a read run): see without_repo_settings.
+    poll_ms > 0 ([subagent] codex_long_poll = true): the first message also says how long to wait in one empty poll
+    (long_poll_note); a resumed session has it already."""
     last = run_dir / "last_message.json"
     common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
@@ -118,7 +120,8 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
         common += ["--ignore-rules", *ISOLATE_SETTINGS]
     elif not memories:
         common += list(MEMORIES_OFF)
-    prompt = EXEC_NOTE + prompt                  # every system, fresh exec and exec resume alike
+    # EXEC_NOTE on every system, fresh exec and exec resume alike; the waiting line once, the session keeps it
+    prompt = EXEC_NOTE + (long_poll_note(poll_ms) if poll_ms > 0 and not resume_id else "") + prompt
     if resume_id:
         argv = [*bin_argv("codex"), "exec", "resume", resume_id, *common, "-"]
     else:
@@ -137,6 +140,28 @@ EXEC_NOTE = ("[ccx note: commands] When you run a command with exec_command, pri
              "(text(JSON.stringify(r))) or at least its exit_code and session_id, not only r.output. No exit_code "
              "means the command is still running: continue it with write_stdin({session_id, chars: ''}) and do not "
              "start the same command again.\n\n")
+
+# A still-running command is waited for with empty write_stdin polls; its tool description says an empty poll waits
+# 5000-300000 ms and returns as soon as the command ends (codex-cli 0.177.3, read 2026-12-24). In 347 Codex runs
+# (2026-12-17..22) the polls asked for 15-30 s, 980 requests (18%) only polled, each re-reading the whole
+# conversation, and 11 of 20 long polls whose command ended returned before their time was up.
+LONG_POLL_MAX_MS = 300_000
+
+
+def long_poll_ms(stall_sec: float) -> int:
+    """How long one empty poll may wait: the most its tool allows, or a minute under run.stall_minutes when that is
+    on (a silent poll prints no event, and the stall watchdog would take it for a hang); at least 10 s."""
+    if stall_sec <= 0:
+        return LONG_POLL_MAX_MS
+    return max(10_000, min(LONG_POLL_MAX_MS, int(stall_sec * 1000) - 60_000))
+
+
+def long_poll_note(ms: int) -> str:
+    return ("[ccx note: waiting] When a command is still running and you only wait for it to end, poll with "
+            f"write_stdin({{session_id, chars: '', yield_time_ms: {ms}}}): an empty poll returns as soon as the "
+            "command ends, so a long wait loses no time, and each short poll makes you re-read the whole "
+            "conversation. Poll sooner only when you will act on partial output.\n\n")
+
 
 # Codex runs its commands in Windows PowerShell 5.1 (checked on codex-cli 0.164). Round 5: `Get-Content` without
 # -Encoding read a UTF-8 file as the ANSI code page, its Chinese turned to mojibake, the patch context never matched,

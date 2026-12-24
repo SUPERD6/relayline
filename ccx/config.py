@@ -371,7 +371,7 @@ def worktree_fetch_timeout(cfg: dict) -> int:
 # [subagent] (config/tiers.toml): experimental switches for what a sub-agent loads, each at today's behaviour until a
 # before / after measurement passes (scripts/eval/r5.py, arms ccx2daily*). Not [subagents]: that one caps the
 # sub-agent's own sub-agents.
-SUBAGENT_SWITCHES = {"codex_memories": True, "clean": False, "codex_lean_tools": False}
+SUBAGENT_SWITCHES = {"codex_memories": True, "clean": False, "codex_lean_tools": False, "codex_long_poll": False}
 
 
 def subagent_switches(cfg: dict) -> dict:

@@ -189,7 +189,8 @@ def test_lean_tools_leave_claude_alone():
 def test_shipped_config_has_every_switch_at_its_default():
     from ccx.config import load_config
     assert subagent_switches(load_config()) == SUBAGENT_SWITCHES
-    assert SUBAGENT_SWITCHES == {"codex_memories": True, "clean": False, "codex_lean_tools": False}
+    assert SUBAGENT_SWITCHES == {"codex_memories": True, "clean": False, "codex_lean_tools": False,
+                                 "codex_long_poll": False}
 
 
 def test_clean_home_is_one_per_run_and_starts_empty(tmp_path):

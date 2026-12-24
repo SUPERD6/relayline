@@ -1771,8 +1771,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # write (the subscription default for -p runs) is paid for and never read; lead and builder runs untouched
         ttl = str((cfg.get("review") or {}).get("cache_ttl") or "").strip()
         kw = {"cache_ttl": ttl} if (cli == "claude" and not foreign and reviewer and ttl in ("5m", "1h")) else {}
-        if cli == "codex" and not switches["codex_memories"]:
-            kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
+        if cli == "codex":
+            if not switches["codex_memories"]:
+                kw["memories"] = False         # [subagent] codex_memories = false: every Codex rung
+            if switches["codex_long_poll"]:
+                from .agents.codex import long_poll_ms
+                kw["poll_ms"] = long_poll_ms(stall_sec)   # [subagent] codex_long_poll = true (experimental)
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
         if cli == "codex" and req.mode == "read":

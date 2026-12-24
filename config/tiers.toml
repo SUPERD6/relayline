@@ -407,6 +407,9 @@ clean = false             # experimental（true 一侧实测 Fail）。true = "�
 codex_lean_tools = false  # experimental（true 一侧按规则 Fail、事后未定）。true = 写入任务（不含只读/调研）的 Codex 关掉用不上的工具：-c web_search="disabled"、
 # --disable image_generation、--disable goals，直连 OpenAI 时再加 --disable apps/plugins（codex-cli 0.164.0 核对过）。
 # 只读任务保留网页搜索；要查最新文档的写入任务会受影响
+codex_long_poll = false   # experimental（只用假 CLI 核对过，没用真实模型跑过）。true = Codex 第一条消息多一句：命令还在跑、只是等它结束时，
+# 一次空等就设 yield_time_ms 300000（工具允许的最长值，命令一结束就提前返回），少几次「跑完没有」的空问，每次空问都要重读整段对话。
+# run.stall_minutes 开着时改成比它短一分钟（至少 10 秒），免得一次长等被当成卡住。30 分钟总时限和 ccx stop 照旧，和等多久无关
 
 [subagents]
 # 子智能体自己再开子智能体（--parallel 时才会让它开）。花费上限 max_usd 默认 2 美元（代码里，ccx/subagents.py）。
