@@ -113,7 +113,7 @@ def look(p, cfg: dict, only: str = "due") -> dict[str, dict]:
             version = _version(agent)
             same = bool(old) and old.get("program") == program and (       # a version nobody could read is no other version
                 not version or not old.get("version") or old["version"] == version)
-            if only == "due" and same and version and old.get("result") == "ok" and (
+            if only == "due" and same and version and old.get("version") and old.get("result") == "ok" and (
                     old.get("readonly") or not agents.stand_in(agent).runs_commands()):
                 row = {**old, "looked": now}                      # the same program, a day later
             else:

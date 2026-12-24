@@ -1,6 +1,7 @@
 """The self-check after an update (ccx/selfcheck.py, routing.self_check): what counts as broken, what follows from it, and
 that it stays in its own folder. Fake programs only; the real Claude Code and Codex were looked at by hand."""
 import json
+import os
 import shutil
 import sys
 import time
@@ -10,6 +11,7 @@ import pytest
 from ccx import agents, available, plan, selfcheck, startup_maintenance
 from ccx.agents import standin, standin_codex
 from ccx.config import load_config, paths
+from ccx.gitpaths import remove_tree
 from ccx.osproc import pid_alive
 from test_ccx import FAKES
 
@@ -131,6 +133,35 @@ def test_two_installations_each_keep_what_was_found(tool, monkeypatch, tmp_path)
     assert selfcheck.look(p, cfg)["claude"]["result"] == "ok"
     monkeypatch.setenv("CCX_CLAUDE_BIN", str(tool.home / "claude.py"))
     assert agents.broken(p, cfg, "claude") == "args" and "claude" not in selfcheck.look(p, cfg)
+
+
+def test_a_folder_still_written_to_is_gone_at_the_next_try(tmp_path, monkeypatch):
+    """A folder that is not empty yet stays one that can be read, and nothing is raised."""
+    inner = tmp_path / "box" / "inner"
+    inner.mkdir(parents=True)
+    real, late = os.rmdir, []
+
+    def written_meanwhile(path, **kw):
+        if len(late) < 2:
+            late.append(path)
+            raise OSError(39, "Directory not empty", str(path))
+        return real(path, **kw)
+    monkeypatch.setattr(os, "rmdir", written_meanwhile)
+    remove_tree(tmp_path / "box")
+    if inner.exists():
+        assert os.name == "nt" or inner.stat().st_mode & 0o700 == 0o700
+    selfcheck._remove(tmp_path / "box")
+    assert not (tmp_path / "box").exists()
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs a folder one may not read")
+def test_a_folder_that_may_not_be_read_goes_too(tmp_path):
+    inner = tmp_path / "box" / "inner"
+    inner.mkdir(parents=True)
+    (inner / "f").write_text("x", encoding="utf-8")
+    inner.chmod(0o200)
+    selfcheck._remove(tmp_path / "box")
+    assert not (tmp_path / "box").exists()
 
 
 @pytest.mark.parametrize("first", ["args", "output", "reads"])
@@ -314,6 +345,8 @@ def test_a_day_later_only_the_version_is_asked_unless_it_had_failed(tool):
     assert "claude" not in selfcheck.look(p, cfg)                          # not due any more
     broken(p, result="ok", version="2.8.0 (Claude Code, fake)", looked=0)  # the same file starts another version
     assert selfcheck.look(p, cfg)["claude"]["version"].startswith("2.9.0") and len(starts(tool)) == 2
+    broken(p, result="ok", version="", looked=0, readonly=True)            # nobody knows which version that was
+    assert selfcheck.look(p, cfg)["claude"]["version"].startswith("2.9.0") and len(starts(tool)) == 4
     broken(p, looked=0)
     assert selfcheck.look(p, cfg)["claude"]["result"] == "ok"              # it passes again: used again
     assert agents.broken(p, cfg, "claude") is None

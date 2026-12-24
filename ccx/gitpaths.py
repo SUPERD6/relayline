@@ -24,13 +24,16 @@ def canonical(path: str | Path) -> Path:
 def remove_tree(d: Path) -> list[str]:
     """shutil.rmtree that also removes read-only files (git keeps its objects read-only on Windows) and paths past
     260 characters (removed through the Windows long-path prefix). Return paths and errors that persist after clearing
-    read-only flags."""
+    read-only flags; a folder that could not be read can be on the next call."""
     failures = []
     if os.name == "nt" and not str(d).startswith("\\\\"):
         d = Path("\\\\?\\" + str(canonical(d)))
-    def again(fn, path, _exc):
+    def again(fn, path, exc):
         try:
-            os.chmod(path, stat.S_IWRITE)
+            if not os.path.islink(path):
+                os.chmod(path, stat.S_IRWXU if os.path.isdir(path) else stat.S_IWRITE)
+            if fn not in (os.unlink, os.rmdir):         # os.open, os.scandir: they do not delete
+                raise exc if isinstance(exc, OSError) else exc[1]
             fn(path)
         except OSError as error:
             failures.append(f"{path}: {error}")

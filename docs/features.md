@@ -1875,7 +1875,8 @@ in, on Linux, on GitHub's Windows machines and, Codex only, on its macOS ones; n
 
 - It happens by itself (`routing.self_check`, on as shipped; `ccx config set routing.self_check off`): at session start
   and at `ccx run`, ccx looks at the program files (nobody waits) and, when one changed or was last looked at a day ago,
-  checks it in the background (a day later, the same version that passed is only asked for its version). `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
+  checks it in the background (a day later, the same version that passed is only asked for its version, unless its
+  read-only limit could not be looked at). `CCX_NO_SELF_CHECK=1` or `CCX_NO_QUOTA_PROBE=1` leaves it out for one environment.
 - A tool that clearly failed, twice in a row (a file written in read-only work counts at once), gets no new work: `--to auto`, a takeover and the choice of a reviewer go to
   the others, and the receipt, `ccx agents --now` and the next session start say why. One you name (`--to codex`) still
   runs, with a warning; only when its read-only limit did not hold is read-only work refused, named or not. When all
