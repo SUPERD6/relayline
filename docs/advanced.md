@@ -220,8 +220,11 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 `context = true` (replay: 11 of 28 known bugs caught, 19 without it), `must_needs_repro` (conclusion open),
 `cache_ttl` (not A/B measured); their evidence is the comments in `config/tiers.toml`, not the Features table.
 `by` and `also` take `agent:model:effort` with an agent that can review: `codex`, `claude`, `gemini`, `dsh`, `antigravity`
-or a `[providers.*]` name such as `deepseek:deepseek-flash:high` (experimental: fake CLIs, and the real Claude Code against
-a local fake API; no paid review yet). One billed per token (`dsh`, every provider) reviews only where you wrote it, or
+or a `[providers.*]` name such as `deepseek:deepseek-flash:high` (experimental: fake CLIs, the real Claude Code against
+a local fake API, and one paid review. That one was DeepSeek `deepseek-flash` through Claude Code on Windows, 2026-12-24:
+a 24-line Python change with 3 planted mistakes, all 3 reported, no false alarm, 0.0027 USD, 9 seconds. ccx's own words to
+every reviewer hint at one of the three. One small change does not show how well it reviews: other languages, large
+changes, mistakes across files and a change with nothing wrong were not tried). One billed per token (`dsh`, every provider) reviews only where you wrote it, or
 named it with `--reviewer`: written in `by`, for any writer, it goes first; in `also` it comes after every subscription
 that can still review, and is asked too when two of those could not. One review may cost at most what is left of its
 `daily_usd` that day and of the run's `--max-usd`: it is stopped after the request that reaches that, and not started with
