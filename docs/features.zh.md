@@ -1230,7 +1230,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   ccx 替一块活提交它的 worktree 时（`ccx q run`、batch lanes、`ccx autonomy merge --apply`、`ccx q accept`），文件名像密钥或
   密码文件的新文件不提交（`.env`、`*.pem`、`id_rsa`、`credentials.json` 这类，名单在 `ccx/keyfiles.py`）。文件还在 worktree 里，
   回答的 `left_out` 会点名（你手动合并后说 `ccx q done` 时也会）；确实该进项目的，你自己在那里提交。运行和检查的时候这个文件是在的。
-  git 里已经有的文件照旧提交，挪了位置的也算，`.env.example` 和公钥也照旧；同时改名又改内容的，算新文件。
+  git 里已经有的文件照旧提交，只挪了位置的也算，`.env.example` 和公钥也照旧；复制出来的、挪了又改过的，算新文件。
   只看文件名：写在普通文件里的密钥认不出来，子智能体自己提交进去的也不管。一块活没提交成时，`not_committed` 说明原因。
   共用一个 worktree 的两块（warm lanes）在同一条分支上：先 accept 前一块再 accept 后一块，或一条命令一起。
   合并出来的结果要和 git 事先算出的一样；`branch.<名>.mergeOptions` 或合并钩子让它变了样，就撤回，这时那一行用

@@ -601,7 +601,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         earlier["why"] = it["why"]
 
     def stale():
-        return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
+        return {"id": it["id"], "status": "ignored", "why": "stale_receipt", **lanes.commit_said(rec or {})}
 
     try:
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):

@@ -2102,7 +2102,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   `credentials.json` and the like; the list is in `ccx/keyfiles.py`). They stay in the worktree, and the answer names
   them in `left_out` (`ccx q done` too, after a merge by hand); when one does belong in the project, commit it there
   yourself. The run and its check could use the file while it was there. A file git has already is committed as before,
-  also after a move, and so are `.env.example` and public keys; one that was renamed and changed at once counts as new.
+  also one that was only moved, and so are `.env.example` and public keys; a copy, or one that was moved and changed,
+  counts as new.
   Only names are looked at: a key written into an ordinary file is not noticed, and neither is what a sub-agent
   committed itself. When a piece cannot be committed, `not_committed` says why.
   Two pieces in one worktree (warm lanes) share a branch: accept the first one before the second, or both in one call.

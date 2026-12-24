@@ -1,8 +1,9 @@
 """What ccx puts into a commit it makes for somebody (a piece's work, the automatic merge, `ccx q accept`): everything in
 the worktree that git does not ignore, except new files that look like they hold a key (ccx/keyfiles.py). Those stay on
-disk, uncommitted, and every answer names them. A file git has already is committed as before, moved ones too."""
+disk, uncommitted, and every answer names them. A file git has already is committed as before, also one that was only moved."""
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from pathlib import Path
@@ -40,44 +41,53 @@ def _blobs(wt: Path, env: dict | None, *args: str) -> dict[str, str] | None:
     return {name: next(x for x in about.split() if len(x) >= 40) for about, _, name in split}
 
 
-def _on_disk(top: Path, names: set[str], env: dict | None) -> dict[str, str]:
+def _on_disk(top: Path, names: list[str], env: dict | None) -> dict[str, str]:
     """path -> the id git would give the file's content now. Nothing is written; one that cannot be read is absent."""
-    ask = sorted(n for n in names if "\n" not in n and not n.startswith('"')
-                 and (top / n).is_file() and not (top / n).is_symlink())
+    ask = [n for n in names if "\n" not in n and "\r" not in n and not n.startswith('"')
+           and (top / n).is_file() and not (top / n).is_symlink()]
     if not ask:
         return {}
     r = subprocess.run([git_exe(top), "hash-object", "--stdin-paths"], cwd=top, capture_output=True,
                        input="".join(n + "\n" for n in ask).encode("utf-8", "surrogateescape"), env=real_objects(env))
     ids = r.stdout.decode("ascii", "replace").split()
-    return dict(zip(ask, ids)) if r.returncode == 0 and len(ids) == len(ask) else {}
+    if r.returncode == 0 and len(ids) == len(ask):
+        return dict(zip(ask, ids))
+    if len(ask) == 1:
+        return {}
+    return {k: v for n in ask for k, v in _on_disk(top, [n], env).items()}      # one that cannot be read ends them all
 
 
 def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = False) -> set[str] | None:
-    """Those that git does not have: leaving out one it has would take the file out of the project. It has a path that is
-    in the worktree's last commit, in the commit being merged into it, in the project's, or in the one the worktree
-    started from (a run may have taken it out of git since); the same content at any path there; and a file of the same
-    name whose old place is empty now, which was moved. `staged`: ask about what is staged, not what is on disk."""
+    """Those that git does not have. It has a path that is in the worktree's last commit or in the commit being merged
+    into it, and a file of this kind that was only moved: the very content of one that is gone now, one new place for
+    each. Leaving that one out would take the file out of the project. A copy is new, and so is one that was moved and
+    changed: nobody can tell that from another key under the same name, and a key that got out cannot be taken back.
+    `staged`: ask about what is staged, not what is on disk."""
     if not names:
         return names
-    began = (_names(wt, env, "log", "-g", "-z", "--format=%H", "HEAD") or [""])[-1].strip()
-    content: set[str] = set()
-    was: set[str] = set()                    # paths that were in the worktree itself
-    for ref in dict.fromkeys(x for x in ("HEAD", "MERGE_HEAD", "main-worktree/HEAD", began) if x):
-        have = _blobs(wt, env, "ls-tree", "-r", "-z", "--full-tree", ref)
-        if have is None:
-            if ref == "HEAD":
-                return None
-            continue
-        names = names - set(have)
-        if not names:
-            return names
-        content.update(have.values())
-        if ref in ("HEAD", began):
-            was.update(n for n in have if is_key(n))
+    have = _blobs(wt, env, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
+    if have is None:
+        return None
+    names = names - set(have)
+    if names:
+        names = names - set(_names(wt, env, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "MERGE_HEAD") or ())
+    if not names or not any(is_key(n) for n in have):
+        return names
     top = Path((_names(wt, env, "rev-parse", "--show-toplevel") or [str(wt)])[0].rstrip("\r\n"))
-    now = (_blobs(wt, env, "ls-files", "-s", "-z", "--full-name", "--", ":/") or {}) if staged else _on_disk(top, names, env)
-    moved = {n.rpartition("/")[2] for n in was if not os.path.lexists(top / n)}
-    return {n for n in names if now.get(n) not in content and n.rpartition("/")[2] not in moved}
+    # by git, for a file a sparse checkout left out is not gone; and on disk, for one only taken out of the index is not
+    gone = [have[n] for n in _names(wt, env, "diff", "--no-relative", "--no-renames", "--diff-filter=D", "--name-only", "-z",
+                                    "HEAD") or () if n in have and is_key(n) and not os.path.lexists(top / n)]
+    empty = {hashlib.new(kind, b"blob 0\0").hexdigest() for kind in ("sha1", "sha256")}
+    gone = [x for x in gone if x not in empty]
+    if not gone:
+        return names
+    ask = sorted(names)
+    now = (_blobs(wt, env, "ls-files", "-s", "-z", "--full-name", "--", ":/") or {}) if staged else _on_disk(top, ask, env)
+    for n in ask:
+        if now.get(n) in gone:
+            gone.remove(now[n])
+            names = names - {n}
+    return names
 
 
 def left_out(wt: Path, env: dict | None = None) -> list[str] | None:

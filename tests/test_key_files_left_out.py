@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -14,7 +15,7 @@ from test_accept_own_changes import OwnEnv, line  # noqa: E402
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 from test_queue_pipeline import QEnv  # noqa: E402
 
-from ccx import automerge, autonomy, lanes, queue as wq, staging  # noqa: E402
+from ccx import automerge, autonomy, holds, lanes, queue as wq, staging  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.keyfiles import is_key  # noqa: E402
 from ccx.leadview import compact_commit_state  # noqa: E402
@@ -155,39 +156,54 @@ def test_one_that_comes_while_git_is_adding_is_taken_out_again(repo):
     assert staging.add_all(late, repo) == (0, "", [".env"]) and staged(repo) == ["A\tb.py"]
 
 
-@pytest.mark.parametrize("how", ["moved", "renamed", "moved and changed", "copied"])
-def test_one_git_has_that_was_moved_is_not_lost(repo, how):
-    new = {"moved": "certs/server.pem", "renamed": "tls.pem", "moved and changed": "certs/server.pem", "copied": "b.pem"}[how]
-    put(repo, new, "new\n" if how == "moved and changed" else "old\n")
-    if how != "copied":
-        (repo / "server.pem").unlink()
+@pytest.mark.parametrize("new", ["certs/server.pem", "tls.pem"])
+def test_one_git_has_that_was_only_moved_is_not_lost(repo, new):
+    put(repo, new, "old\n"), (repo / "server.pem").unlink()
     assert staging.left_out(repo) == []
     assert staging.add_all(autonomy._git, repo) == (0, "", [])
-    assert sorted(staged(repo)) == [f"A\t{new}", *([] if how == "copied" else ["D\tserver.pem"])]
+    assert sorted(staged(repo)) == [f"A\t{new}", "D\tserver.pem"]
 
 
-def test_a_move_does_not_let_another_new_one_in(repo):
-    put(repo, "certs/server.pem", "old\n"), put(repo), put(repo, "other.pem", "not the old one\n")
+def test_a_move_lets_nothing_else_in(repo):
+    """Not a second copy, not another one under the same name, whether it was staged already or not."""
+    put(repo, "a.pem", "old\n"), put(repo, "b.pem", "old\n"), put(repo, "certs/server.pem", "another\n"), put(repo)
     (repo / "server.pem").unlink()
-    git(repo, "add", "-A")                   # what is staged is asked about by its content too
-    assert staging.add_all(autonomy._git, repo) == (0, "", [".env", "other.pem"])
-    assert staged(repo) == ["A\tcerts/server.pem", "D\tserver.pem"]
+    out = [".env", "b.pem", "certs/server.pem"]
+    assert staging.left_out(repo) == out
+    git(repo, "add", "-A")
+    assert staging.add_all(autonomy._git, repo) == (0, "", out)
+    assert staged(repo) == ["A\ta.pem", "D\tserver.pem"]
 
 
-@pytest.mark.parametrize("project_is_a_worktree", [False, True])
-def test_one_a_run_took_out_of_git_stays_in_the_project(repo, tmp_path, project_is_a_worktree):
-    """Its worktree's last commit does not have it any more; the project, or the commit the worktree began at, does."""
-    project = repo
-    if project_is_a_worktree:
-        project = tmp_path / "p"
-        git(repo, "worktree", "add", "-q", "-b", "project", str(project))
-        git(repo, "rm", "-q", "server.pem"), git(repo, "commit", "-qm", "not in the main folder")
+@pytest.mark.parametrize("first", ["TOKEN=\n", ""])
+def test_one_made_from_the_sample_stays_out_before_and_after_it_is_filled_in(repo, first):
+    put(repo, ".env.example", first), put(repo, "empty.pem", ""), git(repo, "add", "."), git(repo, "commit", "-qm", "sample")
+    (repo / "empty.pem").unlink()
+    for text in (first, FAKE):
+        put(repo, ".env", text), put(repo, "b.py", text)
+        assert staging.add_all(autonomy._git, repo) == (0, "", [".env"])
+        git(repo, "commit", "-qm", "piece")
+        assert ".env" not in names_in(repo)
+
+
+def test_a_file_that_is_not_checked_out_is_not_gone(repo):
+    git(repo, "update-index", "--skip-worktree", "server.pem"), (repo / "server.pem").unlink()
+    put(repo, "b.pem", "old\n")
+    assert staging.left_out(repo) == ["b.pem"]
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="every file can be read here")
+def test_one_that_cannot_be_read_does_not_hide_a_move(repo):
+    put(repo, "tls.pem", "old\n"), (repo / "server.pem").unlink(), put(repo, "a.pem").chmod(0)
+    assert staging.left_out(repo) == ["a.pem"]
+
+
+def test_one_that_was_taken_out_of_git_does_not_come_back(repo, tmp_path):
     wt = tmp_path / "w"
-    git(project, "worktree", "add", "-q", "-b", "piece", str(wt))
-    git(wt, "rm", "-q", "--cached", "server.pem"), git(wt, "commit", "-qm", "the run did this")
-    put(wt, "server.pem", "changed since\n"), put(wt, "new.pem")
-    assert staging.left_out(wt) == ["new.pem"]
-    assert staging.add_all(autonomy._git, wt) == (0, "", ["new.pem"]) and staged(wt) == ["A\tserver.pem"]
+    git(repo, "worktree", "add", "-q", "-b", "piece", str(wt))
+    git(wt, "rm", "-q", "--cached", "server.pem"), git(wt, "commit", "-qm", "it should not have been there")
+    put(wt, "server.pem", "changed since\n"), put(wt, "x/server.pem"), put(wt, "b.py", "y = 1\n")
+    assert staging.add_all(autonomy._git, wt) == (0, "", ["server.pem", "x/server.pem"]) and staged(wt) == ["A\tb.py"]
 
 
 def test_one_that_a_merge_brings_in_is_not_new(repo):
@@ -287,7 +303,13 @@ class TestAccept(OwnEnv):
     def test_a_piece_you_merged_yourself_names_it_when_you_say_so(self):
         q, wt = self.one(put)
         git(self.work, "merge", "-q", "--no-edit", git(wt, "rev-parse", "--abbrev-ref", "HEAD"))
+        wq.update(self.work, q, verdict=True)
         self.assertEqual(finish_done(self.work, [q], [])["left_out"][q]["files"], [".env"])
+        with mock.patch.object(staging, "left_out", side_effect=holds.Held({})):     # git may not be asked here
+            self.assertNotIn("left_out", finish_done(self.work, [q], []))
+        wq.update(self.work, q, verdict=False)
+        with mock.patch.object(staging, "left_out", side_effect=AssertionError):     # nor is there a need to
+            self.assertNotIn("left_out", finish_done(self.work, [q], []))
 
 
 class TestQueueRun(QEnv):
