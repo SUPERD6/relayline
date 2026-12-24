@@ -23,7 +23,7 @@ from . import hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
-from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
+from .metering import (_bad_num, _count, is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
                        attempts_of, billing_config, cost_unknown, quota_units, usage_unread)
 from .rungs import model_of
 
@@ -553,7 +553,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))
+    elapsed = [a["seconds"] for a in atts if is_finite_num(a.get("seconds"))
                and not (a.get("recovered") and a.get("seconds_unknown") is True)]
     slim["seconds"] = round(sum(elapsed), 1)
     if len(elapsed) < len(atts):
@@ -735,8 +735,8 @@ def spent_today(p: Paths, agent: str) -> float:
     # A row whose `ts` is not a finite number (it cannot be dated: `inf` would count as today) and an amount that is
     # `inf` / `NaN` / too large for a float (it would make the sum `inf` / `NaN`, or raise) are left out (#1151).
     amounts = ((r.get("ae_by_agent") or {}).get(agent, 0.0) for r in rows(p)
-               if _is_finite_num(r.get("ts")) and r["ts"] >= midnight)
-    return sum(v for v in amounts if _is_finite_num(v))
+               if is_finite_num(r.get("ts")) and r["ts"] >= midnight)
+    return sum(v for v in amounts if is_finite_num(v))
 
 
 EVAL_PREFIX = "eval-"                       # runs an evaluation script made (scripts/eval, A/B rounds)

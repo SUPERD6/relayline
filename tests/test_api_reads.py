@@ -278,11 +278,11 @@ class TestReads(AdapterEnv):
         self.assertNotIn(theirs, json.dumps(look))
         self.assertEqual(self.no("not_found", "job", {"id": theirs}, ai), self.no("not_found", "job", {"id": "20200101-000000-aaaa"}, ai))
         self.no("not_found", "text", {"id": theirs, "what": "answer"}, ai)
-        self.no("not_allowed", "look", {"project": viewdata._pid(other)}, ai)
+        self.no("not_allowed", "look", {"project": viewdata.project_key(other)}, ai)
         news = self.ask("changes", {"since": "x.0"}, ai)
         self.assertNotIn(theirs, json.dumps(news))
         self.assertEqual({j["id"] for j in self.ask("look")["jobs"]}, {mine, theirs})
-        self.assertEqual([j["id"] for j in self.ask("look", project=viewdata._pid(other))["jobs"]], [theirs])
+        self.assertEqual([j["id"] for j in self.ask("look", project=viewdata.project_key(other))["jobs"]], [theirs])
         self.no("not_found", "look", {"project": "p-none"})
 
     def test_no_button_that_does_not_work_yet(self):
@@ -398,7 +398,7 @@ class TestReads(AdapterEnv):
                     self.assertEqual((got.get("unread"), len(got["jobs"])), ([part], 1))
                     if text and text.endswith("}}\n"):
                         self.assertNotEqual(got["spend"]["spent"].get("usd"), 0)
-                self.assertEqual(len(self.ask("look", api=it, project=viewdata._pid(self.work))["jobs"]), 1)
+                self.assertEqual(len(self.ask("look", api=it, project=viewdata.project_key(self.work))["jobs"]), 1)
                 file.rmdir() if text is None else file.unlink()
                 if before is not None:
                     file.write_bytes(before)
@@ -414,7 +414,7 @@ class TestReads(AdapterEnv):
         (self.p.runs / bad / "run.json").write_text('{"state": "runn', encoding="utf-8")
         got = self.ask("look")
         self.assertEqual({j["id"]: j["state"] for j in got["jobs"]}, {good: "said_done", bad: "unreadable"})
-        for caller, more in ((Caller("ai", "claude", self.work), {}), (ME, {"project": viewdata._pid(self.work)})):
+        for caller, more in ((Caller("ai", "claude", self.work), {}), (ME, {"project": viewdata.project_key(self.work)})):
             mine = self.ask("look", caller=caller, **more)
             self.assertEqual(([j["id"] for j in mine["jobs"]], mine["unread"]), ([good], ["jobs"]))     # whose it is nobody can tell
             news = self.ask("changes", caller=caller, since=upto, **more)

@@ -149,7 +149,7 @@ class Caller:
         if kind not in ("person", "line", "ai") or kind == "ai" and not (name and project):
             raise ValueError("no such caller")
         self.kind, self.name = kind, name
-        self.project = viewdata._pid(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
+        self.project = viewdata.project_key(viewdata.shown_root(str(project)) or viewdata.shown_project(project)) if project else None
 
     def scope(self, asked: str | None, lang: str | None = None) -> str | None:
         """The one project an answer is about; None: all."""
@@ -199,7 +199,7 @@ class Reads:
             return {}
         if got and not all(isinstance(e, dict) and e.get("path") for e in got.get("projects") or []):
             self.unread.add("projects")
-        return self._try("projects", lambda: viewdata._catalog(self.rd), {})
+        return self._try("projects", lambda: viewdata.catalog_of(self.rd), {})
 
     def _ledger(self) -> list[dict]:
         rows = self.rd.ledger_rows()
@@ -291,7 +291,7 @@ class Reads:
         named = {}
         for folder, e in self.catalog().items():
             root = viewdata.shown_project(folder)
-            pid = viewdata._pid(root)
+            pid = viewdata.project_key(root)
             roots.setdefault(pid, root)
             last[pid] = max(last.get(pid, 0), when(e.get("last_active")) or 0)
             if root == folder or pid not in named:
@@ -356,7 +356,7 @@ class Reads:
                 self.unread.add("spend")
                 by, n = {}, 1
             for x in by.values():
-                if ledger._is_finite_num(x) and x >= 0:
+                if ledger.is_finite_num(x) and x >= 0:
                     usd = (usd or 0) + x
                 else:
                     self.unread.add("spend")
@@ -367,7 +367,7 @@ class Reads:
                 if rec.get("state") == "running" and (when(rec.get("ts")) or day.timestamp()) >= day.timestamp():
                     for a in ledger.attempts_of(rec):
                         x = a.get("ae_usd")
-                        if ledger._is_finite_num(x) and x >= 0 and not cost_unknown(a):
+                        if ledger.is_finite_num(x) and x >= 0 and not cost_unknown(a):
                             usd = (usd or 0) + x
                         elif x is not None or cost_unknown(a):
                             unpriced += 1
@@ -413,7 +413,7 @@ class Reads:
             for it in q["items"].values():
                 if held := queue.open_question(it):
                     need("question", f"{root} {held['id']}", clean(held.get("question")) or describe(held), said=True, to=("queue", root, held["id"]),
-                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata._pid(viewdata.shown_project(root)),
+                         options=[{"key": o, "say": clean(o)} for o in held.get("options") or []], project=viewdata.project_key(viewdata.shown_project(root)),
                          job=of_run.get(it.get("run")), since=when(it.get("updated")), why=line(it.get("title"), 200),
                          yourself=f'ccx q decide {held["id"]} --answer "..."')
         return sorted(out, key=lambda n: n.get("since", 0))

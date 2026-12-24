@@ -46,7 +46,7 @@ def _load(p, rid) -> dict | None:
 def _when(r: dict) -> tuple:
     """Which of a job's runs began first: an id says it to the second, and what follows in it is random."""
     ts = r.get("ts")
-    return r["run_id"][:15], ts if ledger._is_finite_num(ts) else 0, r["run_id"]
+    return r["run_id"][:15], ts if ledger.is_finite_num(ts) else 0, r["run_id"]
 
 
 def last_in(p, session: str | None, until: dict | None = None) -> dict | None:

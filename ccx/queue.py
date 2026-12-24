@@ -389,15 +389,15 @@ def _events(lines, *, skip_damaged=True, file: Path | None = None):
 def read_event(line: str) -> dict | None:
     """One queue line for a reader that shows the rest and counts what it could not read (the page, the workbench,
     `ccx now`): an event `from_events` can replay, or None. `load`, which writers trust, refuses instead (#1447)."""
-    from .ledger import _is_finite_num
+    from .ledger import is_finite_num
     from .memory import loads_line
     try:
         ev = loads_line(line.strip())
     except json.JSONDecodeError:
         return None
-    if not isinstance(ev, dict) or not _is_finite_num(ev.get("ts")) or not _is_finite_num(ev.get("updated", 0)):
+    if not isinstance(ev, dict) or not is_finite_num(ev.get("ts")) or not is_finite_num(ev.get("updated", 0)):
         return None
-    if (ev.get("cost_usd") is not None and not _is_finite_num(ev["cost_usd"])
+    if (ev.get("cost_usd") is not None and not is_finite_num(ev["cost_usd"])
             or any(not isinstance(ev.get(k), (str, type(None))) for k in ("run", "worktree"))):
         return None                     # it would stop whoever adds the costs up or looks the run or its folder up (#1667)
     known = ev.get("ev") in ("meta", "queue") or ev.get("ev") in ("add", "update") and isinstance(ev.get("id"), str)

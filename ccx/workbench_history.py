@@ -123,7 +123,7 @@ def same_work(observed):
         latest = tips[0] if len(tips) == 1 else None
         if len(tips) > 1:
             times = [observed[i][1].get("ts") for i in tips]
-            if all(ledger._is_finite_num(t) for t in times) and times.count(max(times)) == 1:
+            if all(ledger.is_finite_num(t) for t in times) and times.count(max(times)) == 1:
                 latest = tips[times.index(max(times))]
         found.append((group, latest))
     return derived, found

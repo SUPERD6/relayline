@@ -226,7 +226,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         cli = recorded_name(cur.get("cli")) or agent
         sid = recorded_name(rec.get("session_id"))
         since = cur.get("t0")
-        if not ledger._is_finite_num(since) or since <= 0:
+        if not ledger.is_finite_num(since) or since <= 0:
             since = None
         u, total, lines = {}, None, []
         if cli and sid and since is not None:  # a zero start would count the whole resumed session

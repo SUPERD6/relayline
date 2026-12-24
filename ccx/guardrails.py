@@ -380,7 +380,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             active_cwds.append(cwd_path)
         else:
             ts = rec.get("ts")
-            if ledger._is_finite_num(ts) and ts < cutoff:
+            if ledger.is_finite_num(ts) and ts < cutoff:
                 old_finished += 1
 
     return {

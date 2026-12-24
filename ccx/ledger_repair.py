@@ -10,7 +10,7 @@ from . import learn, ledger, oslock
 from .config import Paths, load_config
 from .ledger import Patience, read_record, record_files, recorded_name, unreadable_lines
 from .logfile import replace
-from .metering import _bad_num, _is_finite_num, _is_num, _no_price, billing_config
+from .metering import _bad_num, is_finite_num, _is_num, _no_price, billing_config
 
 REPAIR_LOCK_TIMEOUT = 10.0     # seconds `repair --apply` waits for the ledger lock before leaving the ledger alone
 
@@ -66,7 +66,7 @@ def _usage_readable(rec: dict) -> bool:
             for k, x in v.items():
                 if x is None and key == "usage" and k not in _USAGE_CORE:
                     continue
-                if not _is_finite_num(x):      # inf / NaN / a string / a bool, and an integer too large for a float (#1158)
+                if not is_finite_num(x):      # inf / NaN / a string / a bool, and an integer too large for a float (#1158)
                     return False
     return True
 
@@ -137,7 +137,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
             continue
         # #1111, #1482: a missing duration or an unattributed charge can block a rewrite,
         # but cannot erase readable usage. The next run still needs this session total.
-        if any(not _is_finite_num(a.get("seconds")) or
+        if any(not is_finite_num(a.get("seconds")) or
                (a.get("ae_usd") is not None and not a.get("recovered") and not recorded_name(a.get("agent")))
                for a in rec.get("attempts", [])):
             skipped += 1
