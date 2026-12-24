@@ -136,7 +136,7 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
 
 def _request(run_dir, host: str) -> None:
     atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host, **lead.behind()})
-    happened.keep(run_dir, ledger.look_record(run_dir / "run.json")[0])        # now: the next one to ask writes over it
+    ledger.keep_told(run_dir)               # now: the next one to ask writes over it
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:
@@ -473,7 +473,8 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     if _no_record_yet(p, run_id):
         # #1049: the id is handed out before run.json is written (--bg prints it, `ccx q ls` shows it as `live`). The
         # run looks for the request before it starts the sub-agent, so leave it; there is no record to close
-        _request(run_dir, host)
+        if not (run_dir / "stop.request").exists():         # there is no record yet to tell of the first one who asked
+            _request(run_dir, host)
         # looked at again after the request went in: still no record means the run has not looked for one yet. A
         # record that appeared meanwhile is handled below like any other
         if not (run_dir / "run.json").exists():

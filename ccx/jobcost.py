@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import sys
 
-from . import daymoney, ledger, livecap, onlyperson
+from . import daymoney, happened, ledger, livecap, onlyperson
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 
@@ -153,6 +153,22 @@ def runs(p, prev: dict) -> tuple[dict[str, dict], dict[str, str | None]]:
     while more := {n: r for n, r in others.items() if n not in found and up[n] in found}:
         found.update(more)
     return found, first_ones
+
+
+def past_damaged(p, found: dict, up: list[str]) -> dict:
+    """The runs of a job, {id: record}, with those that records do not lead to: one whose own is gone or damaged is None,
+    and events.jsonl says what it went on from. up: what the first ones went on from."""
+    found = dict(found)
+    while up:
+        if (rid := up.pop()) not in found:
+            found[rid] = _load(p, rid)
+            up += [x for x in [happened.after(p.runs / rid)] if x]
+    first, rows = min(found)[:15], {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
+    later = {d.name: happened.after(d) for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found
+             and (d.name not in rows or rows[d.name].get("resume_chain"))}
+    while more := [rid for rid, came in later.items() if came in found and rid not in found]:
+        found.update({rid: _load(p, rid) for rid in more})
+    return found
 
 
 def before(p, prev: dict, job=None) -> dict:

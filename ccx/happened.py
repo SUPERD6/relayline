@@ -61,7 +61,7 @@ def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
         return []
     who, more = _by(began)
     out = [("start", who, _data(
-        ts=rec.get("ts"), mode=rec.get("mode"), **more, parent=rec.get("parent_run"), after=rec.get("resumed_from"),
+        ts=rec.get("ts"), mode=rec.get("mode"), **more, parent=rec.get("parent_run"), after=rec.get("resumed_from") or rec.get("review_of"),
         fix=rec.get("review_round") or None, new_task=bool(rec.get("continued")) or None))]
     for n, a in enumerate(_rows(rec.get("attempts")), 1):
         out.append(("attempt", "ccx", _data(n=n, **{k: a.get(k) for k in (
@@ -112,15 +112,17 @@ def job(rec: dict, run_dir: Path) -> str:
     return rec.get("task_id") or run_dir.name
 
 
-def keep(run_dir: Path, rec: dict | None) -> None:
-    """Add what the record says and events.jsonl does not. Never raises: the record is written, and the run goes on."""
-    _never_fails(run_dir, lambda: _keep(run_dir, rec or {}))
+def keep(run_dir: Path, look) -> None:
+    """Add what the record that `look()` gives (None: there is none to be had) says and events.jsonl does not. Never
+    raises: the record is written, and the run goes on. Asked again when nobody else can write there: a record read from
+    the disk may be an older one by then."""
+    def new():
+        return missing(events.read(run_dir)[0], facts(run_dir, look() or {}))
 
-
-def _keep(run_dir: Path, rec: dict) -> None:
-    said = facts(run_dir, rec)
-    if missing(events.read(run_dir)[0], said):
-        events.add(run_dir, lambda: missing(events.read(run_dir)[0], said), job=job(rec, run_dir), wait=hookbudget.lock_wait(WAIT))
+    def add():
+        if new():
+            events.add(run_dir, new, job=job(look() or {}, run_dir), wait=hookbudget.lock_wait(WAIT))
+    _never_fails(run_dir, add)
 
 
 def note(run_dir: Path, rec: dict | None, kind: str, data: dict, behind: dict) -> None:
@@ -129,6 +131,16 @@ def note(run_dir: Path, rec: dict | None, kind: str, data: dict, behind: dict) -
     if facts(run_dir, rec or {}):
         _never_fails(run_dir, lambda: events.append(run_dir, kind, who, _data(**data, **more), job=job(rec, run_dir),
                                                     wait=hookbudget.lock_wait(WAIT)))
+
+
+def after(run_dir: Path) -> str | None:
+    """The run that this one went on from in the same job, for when its record does not say."""
+    try:
+        first = _dict(next((r for r in events.read(run_dir)[0] if r["kind"] == "start"), {}).get("data"))
+    except OSError:
+        return None
+    came = None if first.get("new_task") else first.get("after")
+    return came if isinstance(came, str) and Path(came).name == came else None
 
 
 def _never_fails(run_dir: Path, do) -> None:

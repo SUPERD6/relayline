@@ -146,12 +146,29 @@ def test_two_that_write_the_same_record_add_it_once(run, rec):
 
     def write():
         go.wait()
-        happened.keep(run, rec)
+        happened.keep(run, lambda: rec)
     all_ = [threading.Thread(target=write) for _ in range(6)]
     [t.start() for t in all_]
     [t.join() for t in all_]
-    happened.keep(run, rec)
+    happened.keep(run, lambda: rec)
     assert [r["kind"] for r in rows(run)] == ["start", *["attempt"] * 5, "end"]
+
+
+def test_an_older_copy_of_the_record_adds_nothing(run, rec):
+    """`ccx stop` read the record, and before it could write here the run wrote a newer one."""
+    old = {**rec, "attempts": [dict(TRY)]}
+    new = {**rec, "attempts": [{**TRY, "kind": "check_failed"}]}
+    seen = [old]
+
+    def look():
+        try:
+            return seen[-1]
+        finally:
+            if len(seen) == 1:
+                seen.append(new)
+                ledger.write_record(run, new)
+    happened.keep(run, look)
+    assert [x["kind"] for _, _, x in told(run, "attempt")] == ["check_failed"]
 
 
 @pytest.mark.parametrize("bad", [
@@ -159,8 +176,8 @@ def test_two_that_write_the_same_record_add_it_once(run, rec):
     {"verdict": {"ok": True, "ts": "soon", "who": ["line"]}, "dismissed": {"ts": 3}},
     {"ts": float("nan"), "mode": "\ud800", "parent_run": {"x": 1}}, {"started_by": {"who": "me"}}, {"state": ["x"]}])
 def test_a_damaged_record_never_stops_the_run(run, rec, bad, capsys):
-    happened.keep(run, {**rec, **bad})
-    happened.keep(run, {**rec, **bad})
+    happened.keep(run, lambda: {**rec, **bad})
+    happened.keep(run, lambda: {**rec, **bad})
     happened.lines(run, {**rec, **bad})
     assert len({json.dumps([r["kind"], r["who"], r["data"]]) for r in rows(run)}) == len(rows(run))
 
@@ -321,19 +338,24 @@ def test_a_job_from_its_start_to_the_undo(ai):
 
 def test_a_record_that_cannot_be_read(proj):  # noqa: F811
     run = proj.give("open('a.txt','w').write('two')", "change a")["run_id"]
-    (proj.runs / run / "run.json").write_text("{", encoding="utf-8")
-    r = proj.ccx("show", run)
-    out = json.loads(r.stdout)
-    assert (r.returncode, out["ok"]) == (3, False) and "attempt 1 by codex" in str(out["what_happened"]), r.stdout + r.stderr
+    for bad in "{", "[]", "null":
+        (proj.runs / run / "run.json").write_text(bad, encoding="utf-8")
+        r = proj.ccx("show", run)
+        out = json.loads(r.stdout)
+        assert (r.returncode, out["ok"]) == (3, False) and "attempt 1 by codex" in str(out["what_happened"]), r.stdout + r.stderr
 
 
 def test_one_of_the_job_whose_record_cannot_be_read(proj):  # noqa: F811
-    one = proj.give("open('a.txt','w').write('two')", "change a", "--force")["run_id"]
-    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
-    (proj.runs / one / "run.json").write_text("{", encoding="utf-8")
-    said = story(proj, two)
-    assert said[0].startswith(one) and "cannot be read" in proj.ccx("show", two, "--full").stdout
-    assert sum(x.startswith("attempt 1 by codex") for x in said) == 2, said
+    ids = [proj.give("open('a.txt','w').write('two')", "change a", "--force")["run_id"]]
+    for name in "bcd":
+        ids.append(proj.give(f"open('{name}.txt','w').write('b')", f"and {name}", after=ids[-1])["run_id"])
+    proj.give("open('z.txt','w').write('z')", "something else", "--force")
+    for n in 1, 2:
+        (proj.runs / ids[n] / "run.json").write_text("{", encoding="utf-8")
+    for asked in ids[0], ids[3]:                                    # from before them and from after
+        said = story(proj, asked)
+        assert [x for x in said if x in ids] == ids and sum("cannot be read" in x for x in said) == 2, said
+        assert sum(x.startswith("attempt 1 by codex") for x in said) == 4, said
 
 
 def test_a_fix_round_and_its_review_are_not_said_to_be_the_persons(ai):
@@ -360,6 +382,7 @@ def test_stopped_before_it_began(ai):
     proj, p = ai, Paths(ai.hub)
     run = ledger.new_run_id(p)
     proj.ccx("stop", run)
+    proj.ccx("stop", run, env={lead.BEHIND: "page"})                # the second one does not hide the first
     r = proj.ccx("run", "--to", "codex", "--mode", "read", "--no-escalate", "--force", "look", env={"CCX_RUN_ID": run})
     said = told(p.runs / run, "start", "stop", "end")
     assert [x[:2] for x in said] == [("start", "ai"), ("stop", "ai"), ("end", "ccx")], (said, r.stdout, r.stderr)

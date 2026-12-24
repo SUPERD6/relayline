@@ -3548,7 +3548,7 @@ def _undo_in(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, pi
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
         for x in (run_id, *joined):
-            ledger.keep_told(p, x)
+            ledger.keep_told(p.runs / x)
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):
             judged = verify(p, run_id, False, note="undone with ccx undo --wrong", reason="wrong")
             out["verdict"] = "recorded as wrong (undo --wrong)"

@@ -208,15 +208,14 @@ def _happened(p, rec: dict) -> list[str]:
     """What happened in the whole job of this run, from its first run on (ccx/happened.py)."""
     try:
         found, before = jobcost.runs(p, rec)
-    except (AttributeError, TypeError, KeyError, ValueError):               # an odd old record somewhere: this run at least
+    except (AttributeError, TypeError, KeyError, ValueError, RecursionError):       # an odd old record somewhere
         found, before = {rec["run_id"]: rec}, {}
+    found = jobcost.past_damaged(p, found, [Path(x).name for x in before.values() if x])
     out = ["what happened:"]
-    for gone in sorted({x for x in before.values() if x}):
-        out += [f"  {gone}", "    its record is gone or cannot be read: what came before it is not known",
-                *(f"    {when}  {what}" for when, what in happened.lines(p.runs / Path(gone).name, None))]
-    for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], happened.number(x[1].get("ts")))):
-        rows = happened.lines(p.runs / rid, one)
-        out += [f"  {rid}", *(f"    {when}  {what}" for when, what in rows or [("", "nothing was written down (a run of an older ccx)")])]
+    for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], happened.number((x[1] or {}).get("ts")))):
+        rows = [f"{when}  {what}" for when, what in happened.lines(p.runs / rid, one)]
+        out += [f"  {rid}", *(["    its record is gone or cannot be read"] if one is None else []),
+                *(f"    {x}" for x in rows or ["nothing was written down (a run of an older ccx)"])]
     return out
 
 
@@ -263,6 +262,8 @@ def cmd_show(a) -> int:
     snapshots.sweep(p)                    # a run whose ccx process is gone shows as interrupted, not running
     try:
         rec = ledger.load_run(p, run_id)
+        if not isinstance(rec, dict):
+            raise ValueError(ledger.cannot_read(run_id))
     except (OSError, ValueError, RecursionError) as e:
         if not isinstance(e, FileNotFoundError):
             e.what_happened = [f"{when}  {what}" for when, what in happened.lines(p.runs / run_id, None)]

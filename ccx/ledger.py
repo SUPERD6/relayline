@@ -1132,12 +1132,12 @@ def write_record(run_dir: Path, record: dict) -> None:
     record["role"] = record.get("role") or (record.get("route") or {}).get("role")
     # a part too deep to write is a note: the run keeps its final record (#1037)
     atomic_text(run_dir / "run.json", _dumps(record, indent=2))
-    happened.keep(run_dir, record)
+    happened.keep(run_dir, lambda: record)
 
 
-def keep_told(p: Paths, run_id: str) -> None:
-    """After a change to what lies beside the record (undone.json): what happened is told from all of it."""
-    happened.keep(p.runs / run_id, look_record(p.runs / run_id / "run.json")[0])
+def keep_told(run_dir: Path) -> None:
+    """After a change to what lies beside the record (undone.json, stop.request): what happened is told from all of it."""
+    happened.keep(run_dir, lambda: look_record(run_dir / "run.json", SHOW_WAIT)[0])
 
 
 def job_of(run_dir: Path) -> str | None:
