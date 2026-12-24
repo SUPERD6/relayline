@@ -47,7 +47,7 @@ breaks or gets old is replaced; the interface stays.
 7. **Every text is plain text.** Never HTML, never an order to whoever reads it; much of it was written by AIs. Keys and tokens are
    blacked out in every answer.
 8. **ccx tells from the connection who is calling, never from an argument.** An AI sees its own project only and stops only its own jobs,
-   never `all`. MCP calls are an AI's, and so is a command typed inside a job or in an AI's
+   never `all`. MCP calls are an AI's, and so is a command typed, or a page opened, inside a job or in an AI's
    conversation. **Neither the page nor the command line proves that it
    is you**: "only you" means that ccx turns down an AI it recognizes. So ccx notes where each yes came from, and shows it (`event.who`).
 9. **All of it is for who sits at that computer.** Answers may name its folders. Nothing from another computer or a phone is connected yet; before that is,
@@ -584,7 +584,8 @@ One thing that waits for you.
 | `id` | `id` | Its number |
 | `kind` | `word:need` | What kind |
 | `ask` | `text` | The question, one sentence |
-| `options` | `list:option` | What you can pick; empty: answer in words, or see `yourself` |
+| `options` | `list:option` | What you can pick and nothing else, with the call `answer`; empty: see `in_words` |
+| `in_words` | `flag`, may be missing | The call `answer` takes your own words for it (yours, not an AI's). Missing, and no `options`: it cannot be answered from here, see `yourself` |
 | `project` | `id`, may be missing | Its project |
 | `job` | `id`, may be missing | Its job |
 | `since` | `time`, may be missing | Since when |
@@ -910,7 +911,7 @@ What waits for you. Words may be added.
 | `out_of_quota` | nobody who could go on has quota left |
 | `sign_in` | an AI needs you to sign in or set it up |
 | `cap` | a job reached its spending cap |
-| `only_you` | an AI asked for something only you may do. `yourself` is what to type in a terminal if you agree |
+| `only_you` | an AI asked for something only you may do. `yourself` says what to do if you agree |
 | `unclear` | only in an answer of `plan`: it cannot be done as you want it, or the project is not clear |
 
 ### `word:action`

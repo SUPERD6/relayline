@@ -145,6 +145,8 @@ class Does:
         lang = a.get("lang")
         self.plans.no_secret((a.get("say"),), a, caller, lang)
         f, row = self.reads._one(a["job"], caller, lang)
+        if f.no_folder:
+            raise Refused("cannot", self._say("no_folder", a))
         jobs = self.plans.jobs(f.job.root, caller)
         if not args:
             rec, said_in = f.rec, lang or current(self.p)

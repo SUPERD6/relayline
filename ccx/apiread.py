@@ -16,7 +16,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import agents, available, ledger, projects, queue, review_tests, viewdata, waiting
+from . import agents, available, holds, ledger, projects, queue, review_tests, viewdata, waiting
 from .apijobs import LANES, Facts, clean, collect, kept, line, recent, unreadable, when
 from .decisions import describe
 from .lang import say
@@ -250,11 +250,12 @@ class Reads:
         good, bad = self._facts(lang)
         ais = self._try("agents", lambda: self._agents(good, lang), [])
         needs = self._try("needs", lambda: self._needs(good, ais, lang), [])
-        of = {n["job"]: n["id"] for n in needs if n.get("job")}
+        # a stop until they have looked comes before a question of the same job: nothing goes on before that
+        of = {n["job"]: (n["id"], bool(n["options"] or n.get("in_words"))) for n in sorted(needs, key=lambda n: n["kind"] == "look") if n.get("job")}
         rows = {}
         for jid, f in good.items():
             try:
-                rows[jid] = f.job.project, f.row(of.get(jid))
+                rows[jid] = f.job.project, f.row(*of.get(jid, ()))
             except DAMAGED:
                 rows[jid] = f.job.project, unreadable(f.job, lang, self.p)
         rows.update({jid: (None, unreadable(job, lang, self.p)) for jid, job in bad.items()})
@@ -385,13 +386,13 @@ class Reads:
 
         self.about = {}
 
-        def need(kind, about, key, to=None, **more):
+        def need(kind, about, key, to=None, now=True, **more):         # now: an answer would be taken as things stand
             asks = [key if more.get("said") else "", *(o["key"] for o in more.get("options", []))]        # other words: another need
             nid = "n-" + hashlib.sha256(json.dumps([kind, about, asks]).encode()).hexdigest()[:10]
             self.about[nid] = to
             out.append(kept({"id": nid, "kind": kind,
                              "ask": key if more.pop("said", False) else say("api_need_" + key, self.p, lang=lang, **more.pop("words", {})),
-                             "options": [], **more}))
+                             "options": [], "in_words": True if to and now and not more.get("options") else None, **more}))
         for a in ais:
             if a["installed"] and a["signed_in"] == "no":
                 need("sign_in", a["agent"], "sign_in", words={"who": a.get("name") or a["agent"]}, yourself=a["why"])
@@ -404,7 +405,8 @@ class Reads:
             if f.state == "needs_the_person":
                 need("look", rid, "look", **of, why=clean(rec.get("error")), yourself=clean(waits_for_the_person(rec) or rec.get("error")))
             elif asked := f._asks():
-                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), **of, yourself=f"Type `ccx resume {rid}` and your answer after it, in quotes.")
+                goes_on = "go_on" in f.can() and not f.no_folder and not any(holds.held(x, "git") for x in f.folders)
+                need("question", rid, " ".join(asked), said=True, to=("job", f.job.id), now=goes_on, **of, yourself=f"Type `ccx resume {rid}` and your answer after it, in quotes.")
             elif cap:
                 need("cap", rid, "cap", **of, yourself=f"ccx resume {rid} --max-usd N")
             elif rec.get("kind") == "quota":
@@ -424,10 +426,18 @@ class Reads:
                 job = of_run.get(x["id"]) if x["kind"] == "held" else None
                 need(KINDS[x["kind"]], f"{x['kind']} {x['id']} {x['of']}", x["kind"], words={"what": line(x["title"], 200), "who": x["who"] or "AI"},
                      project=viewdata.project_key(viewdata.shown_project(x["root"])) if x["root"] else None, since=when(x["at"]), why=clean(x["why"]),
-                     job=job if job and not good[job].running else None, yourself=clean(x["cmd"] or x["do"]))
+                     job=job if job and not good[job].running else None, yourself=self._to_do(x, lang))
         if lost:
             self.unread.add("needs")
         return sorted(out, key=lambda n: n.get("since", 0))
+
+    def _to_do(self, x: dict, lang) -> str:
+        """All that the person does about a row of `waiting.asks`, in the words of the page, with the line to type."""
+        words = {"w": x["who"] or "AI", "look": x["look_at"] or "", "do": x["do"], "path": x["path"] or ""}
+        after = "ask_leave" if x["kind"] == "big" else "ask_again" if x["kind"] == "job" and x["need"] not in ("job_other", "job_again") else None
+        return clean(" ".join(filter(None, (say("ask_" + x["need"], self.p, lang=lang, **words), x["cmd"] and f"`{x['cmd']}`",
+                                            x["url"] or x["kind"] == "issue" and x["id"],
+                                            after and say(after, self.p, lang=lang, **words)))))
 
     # ---- for one caller ----
 

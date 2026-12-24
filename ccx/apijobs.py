@@ -424,11 +424,21 @@ class Facts:
                 out.append("bring_back")
         return out
 
+    @property
+    def folders(self) -> list[Path]:
+        """Where going on with it would work: its project, and the folder of its last round where that is another."""
+        return [Path(x) for x in dict.fromkeys((str(self.job.root or ""), str(self.rec.get("cwd") or ""))) if x]
+
+    @property
+    def no_folder(self) -> bool:
+        return not all(x.is_dir() for x in self.folders)
+
     def lane(self, need: str | None) -> str:
         return ("needs_you" if need else "reviewing" if self.running and self.job.reviewer else "doing" if self.running
                 else "ended")
 
-    def row(self, need: str | None = None) -> dict:
+    def row(self, need: str | None = None, answers: bool = False) -> dict:
+        """answers: whether the call `answer` can answer that need."""
         rec, first = self.rec, self.job.runs[0]
         cap = rec.get("max_usd_cap")
         by = first.get("asked_by") or first.get("caller")
@@ -440,7 +450,7 @@ class Facts:
             "started_at": when(first.get("ts")), "ended_at": self.ended_at(), "step": self.step(),
             "stopping": True if self.running and (self.p.runs / rec["run_id"] / "stop.request").exists() else None,
             "moved": self.moved(), "need": need, "files": self.files(), "in_folder": self.in_folder(), "taken": self.taken,
-            "undone": True if self.undone else None, "can": [*(["answer"] if need else []), *self.can()]})
+            "undone": True if self.undone else None, "can": [*(["answer"] if answers else []), *self.can()]})
 
     def title(self) -> str:
         first = self.job.runs[0]
