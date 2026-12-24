@@ -370,9 +370,10 @@ class TestNoSessionToContinue(Base):
         text = delegate._restart_brief(self.p, {"run_id": "r1"}, "Resume the piece.\n\n" + task)
         self.assertEqual(text.count(task), 1)
         self.assertIn(delegate.RESTART_NOTE.format(run_id="r1"), text)
-        (d / "follow-up.md").write_text("AND-DOCS", encoding="utf-8")
-        text = delegate._restart_brief(self.p, {"run_id": "r1"}, "Resume the piece.\n\n" + task)
-        self.assertEqual((text.count(task), text.count("AND-DOCS")), (1, 1))
+        (d / "follow-up.md").write_text("AND-DOCS" + "x" * 5000 + "TO-THE-END", encoding="utf-8")
+        text = delegate._restart_brief(self.p, {"run_id": "r1"}, f"Resume the piece.\n\n{task}\n\nNOW")
+        self.assertEqual([text.count(x) for x in (task, "AND-DOCS", "TO-THE-END")], [1, 1, 1])
+        self.assertLess(text.index("AND-DOCS"), text.index("NOW"), "in the order they were asked")
 
 
 # ------------------------------------------------------------------ #1216

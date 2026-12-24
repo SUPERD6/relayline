@@ -1041,5 +1041,6 @@ def test_how_able_the_next_one_has_to_be():
     assert takeover_run.held_to(rec, {**a, "rung": "claude:m:high"}, True)["floor"] == a
     assert takeover_run.held_to(rec, {**b, "floor": a}, False)["floor"] == a
     assert takeover_run.held_to({"as_able_as": a}, {**b, "instead_of": "x"}, False)["floor"] == a       # picked by difficulty
+    assert takeover_run.held_to({"as_able_as": a}, {**b, "substituted_for": "x"}, False)["floor"] == a  # for one the account lacks
     assert takeover_run.held_to({"as_able_as": a}, b, True)["floor"] == a                # it waited, and goes on in b's conversation
     assert takeover_run.held_to(rec, c, False)["floor"] == c == rec["as_able_as"]        # it had climbed to this one since

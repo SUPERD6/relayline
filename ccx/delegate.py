@@ -1179,8 +1179,8 @@ def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: 
 
 def _since_then(p: Paths, prev: dict, report: bool = True, words: str = "") -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
-    asked (follow-up.md; not one that says what `words`, sent as well, say) and (`report`) what the last run reported. ""
-    when there is nothing."""
+    asked (follow-up.md; not one that says what `words`, sent as well, say) and (`report`) what the last run reported. "" when
+    there is nothing. Without the report it is for the same agent starting over: nothing is cut."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
@@ -1199,7 +1199,7 @@ def _since_then(p: Paths, prev: dict, report: bool = True, words: str = "") -> s
     said = str((prev.get("result") or {}).get("summary") or "").strip() if report else ""
     parts, room = [], 12000                 # the newest first; what does not fit is named, never dropped in silence
     for x, where in asked:
-        take = min(room, 4000)
+        take = min(room, 4000) if report else len(x)
         room -= min(len(x), take)
         parts.append(f"\n\nAsked after that:\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
     return ("".join(reversed(parts))
@@ -1313,7 +1313,7 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
             f"{prev.get('mode') or 'write'} --brief-file FILE` (look at `git status` first for anything it already changed)")
     note = RESTART_NOTE.format(run_id=rid)
     if first and first in words:
-        return f"{words}{task.removeprefix(first)}\n\n{note}"
+        return f"{words.replace(first, task, 1)}\n\n{note}"
     more = f"\n\n{words}" if words else ""
     return f"{first.removesuffix(more)}{task.removeprefix(first)}\n\n{note}{more}"            # said at an earlier start: once will do
 

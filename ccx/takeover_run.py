@@ -222,7 +222,8 @@ def held_to(record: dict, spec: dict, first: bool) -> dict:
     """`spec`, the rung that stopped, with the one the next may not be weaker than as its "floor" (plan._no_weaker): the one the job
     left its first agent with, or a stronger one it climbed to since. Kept in record["as_able_as"], so that a job that waits and
     goes on by itself, more than once perhaps, can go back to the model it began with and does not climb from vendor to vendor."""
-    if not record.get("as_able_as") or not (first or spec.get("floor") or spec.get("instead_of")):     # neither: it climbed
+    stands_in = spec.get("floor") or spec.get("instead_of") or spec.get("substituted_for")      # for another; it did not climb
+    if not record.get("as_able_as") or not (first or stands_in):
         record["as_able_as"] = {k: spec.get(k) for k in ("agent", "model", "effort")}
     return {**spec, "floor": record["as_able_as"]}
 
