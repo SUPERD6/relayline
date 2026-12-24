@@ -1,0 +1,36 @@
+# Not for main: a one-time run of the chat page on Windows with its own Chrome, and of the trial kit with fake AIs.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-chat"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+      CCX_UI_BROWSER: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -rs tests/test_chat_window.py tests/test_chat_files.py tests/test_chat_real.py tests/test_chat_page.py
+      - if: always()
+        run: python -m pytest -q -rs -n auto tests/test_api_reads.py tests/test_filemoves.py tests/test_words_in_a_file.py tests/test_journal_readers_1567.py
+      - if: always()
+        env:
+          CCX_AB_RATE: "0"
+          CCX_NO_BENCH_REFRESH: "1"
+          CCX_NO_QUOTA_PROBE: "1"
+          FAKE_WRITE: "index.html=<button>导出 K7QM</button>"
+        run: |
+          $env:CCX_CLAUDE_BIN = "$PWD\tests\fakes\fake_claude.py"
+          $env:CCX_ANTIGRAVITY_BIN = "$PWD\tests\fakes\fake_antigravity.py"
+          python trial\试用.py --ccx . --browser $env:CCX_UI_BROWSER --room $env:RUNNER_TEMP\room --tiers trial\tiers.toml --minutes 1 --yes --only claude

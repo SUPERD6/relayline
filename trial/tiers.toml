@@ -1,0 +1,4 @@
+[tiers.T1]
+antigravity = { model = "Gemini Test", effort = "low" }
+[tiers.T2]
+antigravity = { model = "Gemini Test", effort = "medium" }
