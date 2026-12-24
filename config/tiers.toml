@@ -35,8 +35,8 @@ hook_file = ""  # default: hub/ccx/notify-hooks.jsonl
 # [providers.*] in this file name models of their own. Your overrides: <hub>/ccx/tiers.toml.
 
 # Opt-in assignments: [roles] build = "codex:gpt-6.1-sol:auto". Empty keeps existing behaviour.
-# 可选角色表，默认空；项目 .ccx/roles.toml 优先。参考表见 docs/features.md。
-# [roles.defaults.<role>] 可配 / optional keys (no implicit defaults):
+# 可选角色表，默认空；项目 .ccx/roles.toml 优先，但它的默认值只能更严。参考表见 docs/features.md。
+# [roles.defaults.<role>] 可配 / optional keys (no implicit defaults; a project's own file can only be stricter):
 # mode = "read" | "write" (worker permission); worktree = true | false (isolate writes)
 # review = "auto" | "on" | "off" (independent review)
 # check = "command" (host-shell check; only global defaults or explicit --check are adopted)
@@ -200,6 +200,7 @@ auto_paid = false         # true: --to auto may also pick an agent billed per to
 small_self = false        # ccx config set routing.small_self on
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
+self_check = true         # experimental: after an AI tool was updated, check offline that ccx still works with it; broken -> new work goes elsewhere / 实验性：命令行更新后先离线自检，坏了新活先给别家
 find_models = false       # experimental: once a day ask the tools' own programs for new models; ccx models / 实验性：每天问一次官方工具有没有新型号
 cold_start = false        # experimental (#426): no learned history -> first tier from [cold_start]; see below / 实验性：无历史时首档查起步表
 small_self_by = "files"   # files（#200 的规则，默认）| cost（实验：自己做贵不贵）
@@ -391,6 +392,7 @@ read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着�
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
 
 [codex_subagent]
+mcp = false              # experimental（只用假模型核对过）。false = 你 ~/.codex/config.toml 里的 MCP 服务器这次不启动（每个加 -c mcp_servers.<名>.enabled=false），提示里写明关了哪些、真需要就在 open_questions 里说（没做完又点了其中一个名字时，ccx 开着它们接着做一次（有会话就在同一会话里），回执写 mcp_retry，续跑时照旧开着）；需要 MCP 时设 true 或 ccx run --mcp（接着用旧会话的运行沿用那个会话的 --mcp，含不加 --new 的新任务；Claude 也一样；子进程读的 Codex 家目录和 ccx 不同时不关）。名字不是纯字母、数字、_、- 的服务器照旧开着。仓库自己 .codex/ 里的服务器照旧按你信没信任那个文件夹。lean 档位、CCX_CODEX_ISOLATE=1 和参数里带 --ignore-user-config 的本来就不读你的 config.toml，不受影响（codex-cli 0.177.3 加假模型实测，2026-12-24）
 read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
 write_reach = "project"   # write 模式的 Codex 够得到哪里。"project"（默认）= 只能改任务所在的文件夹（和临时文件夹），命令不能联网，不管你的 ~/.codex/config.toml 给自己放开了什么；"network" = 同样只改这里，但能联网（要装依赖、下载东西的活）；"config" = 照你的 config.toml，和以前一样。都读得到别处的文件；[permissions.codex] write 或 provider 的 args 里自己写的参数优先。每次运行记在 run.json 的 codex_write_reach（codex-cli 0.180.0 加假模型实测）
 
@@ -464,6 +466,12 @@ max_tokens = 0
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。
 stall_minutes = 0
+# Experimental: an attempt lost its connection and no AI tool's service can be reached: stop, keep the work, try no other tool.
+# 实验性：断了连接、各家 AI 的服务一家都连不上时，停下并留着已做的，不换别家（换了也一样）。网好了用 ccx resume 接着做。
+offline_stop = true
+# Experimental: start no run while fewer MB than this are free where ccx's folder, the project or the temp folder is; 0 = do not look.
+# 实验性：ccx 的文件夹、项目、临时文件夹所在的盘剩余不到这么多 MB 就不开工，并说还差多少；0 = 不看。100 是估的，没有实测过一次运行要多少。
+min_free_mb = 100
 # Experimental: stop before any agent starts when a file the brief or --check names is missing; false = only warn (default).
 # 实验性：brief 或 --check 点名的文件不存在就在启动子 agent 之前停下（退出码 2）；false = 只警告（默认）。--no-preflight-files 单次跳过。
 preflight_files = false

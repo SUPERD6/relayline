@@ -18,6 +18,7 @@ from .prompts import is_policy_line
 # A full disk is the one plain error among them: every other rung would meet it too.
 DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
              "[winerror 112]", "not enough space on the disk")            # Windows, as Python and as Rust print it
+OFFLINE = "no network on this computer"      # ccx looked itself (ccx/netlook.py): no tool's service could be reached
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
                *DISK_FULL,
@@ -73,6 +74,8 @@ def env_cause(err: str | None, agent: str | None = "codex") -> str:
     err = err or ""
     if disk_full(err):
         return "the disk, or this user's disk quota, is full"
+    if err.startswith(OFFLINE):
+        return "this computer has no network: no AI tool's service could be reached"
     if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):
         return ""
     return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
@@ -105,6 +108,12 @@ def env_hint(record: dict) -> str:
                  f"`ccx resume {rid} --env-fixed` " + (
                      f"goes on and checks it, or `ccx verify {rid} --ok 1|0` says what came of it" if ran else
                      "starts it, with what this run was asked")))
+    if record.get("offline"):                   # as above
+        return ("the connection was lost and ccx could reach no AI tool's service, so it did not go on with another one: "
+                "they would fail the same way" + (". The files it wrote are where it left them" if
+                                                  record.get("mode") == "write" else "") +
+                ". Once the network is back, " + ("ask again: a one-shot run is not resumed" if record.get("ephemeral") else
+                                                  f"`ccx resume {rid} --env-fixed` goes on"))
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
