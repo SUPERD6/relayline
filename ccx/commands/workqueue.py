@@ -28,6 +28,7 @@ from ..verdicts import check_not_counted, receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve, user_file
 from ..gitconfig import said_held
+from ..jsonfile import atomic_json
 
 
 def cmd_q(a) -> int:
@@ -151,9 +152,9 @@ def _start(a, root: Path) -> int:
     jobcost.usd(a.max_usd), jobcost.from_settings(load_config(p))          # a bad amount fails here, not every piece
     if _refused_off(p, load_config(p), a, f"ccx q {a.q_cmd}"):
         return 0
-    from .delegation import dispatch_grant, dispatch_op, plain_l0
+    from .delegation import dispatch_grant, dispatch_op
     from .. import autonomy
-    info = plain_l0(p, load_config(p), root)
+    info = autonomy.plain_l0(p, load_config(p), root)
     approved = a.grant is not None or a.approved or bool(getattr(a, "nod", None))
     if a.grant is not None or (info and a.approved):
         from ..grant_dispatch import prepare
@@ -188,8 +189,8 @@ def _start(a, root: Path) -> int:
 
 def left_alone(root: Path):
     """For `nod.due` and the yes itself: asks whether the project is at L0 now."""
-    from .delegation import plain_l0
-    return lambda: bool(plain_l0(paths(), load_config(paths()), root))
+    from .. import autonomy
+    return lambda: bool(autonomy.plain_l0(paths(), load_config(paths()), root))
 
 
 def _with_nod(a, root: Path, yes: nod.Nod) -> int:
@@ -1777,10 +1778,11 @@ def _run(a, root: Path) -> int:
     if out.get("grant"):
         return _refused_batch(a, root, out, bg)
     try:
-        (wq.qdir(root) / LAST).write_text(json.dumps(
+        atomic_json(
+            wq.qdir(root) / LAST,
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
              "open": out.get("open"), "ask": out.get("ask"),
-             **{k: out[k] for k in ("held", "unverified", "list") if out.get(k)}}, ensure_ascii=False), encoding="utf-8")
+             **{k: out[k] for k in ("held", "unverified", "list") if out.get(k)}})
     except OSError:
         pass
     _out(out)

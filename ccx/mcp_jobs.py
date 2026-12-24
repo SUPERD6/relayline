@@ -24,6 +24,7 @@ from . import check_reach, config, diskroom, gitconfig, handdown, holds, ledger,
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
+from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
 from .takeover_run import last_move, went_through
 
@@ -415,7 +416,6 @@ class Jobs:
         """The project's own rules and level, for every way a job starts: a new one, one that goes on in a session and
         one that another AI takes over (`ccx run` alone looks at them only for `--project`)."""
         from . import autonomy, projects
-        from .commands.delegation import plain_l0
         cfg, places = config.load_config(self.p), [self.project]
         if last and Path(last["cwd"]).resolve() != self.project:   # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
@@ -441,7 +441,7 @@ class Jobs:
                     {"only_the_person": f"connect that project ({entry['name']}) by itself: this job is not part of the one "
                                         "connected here", "next": "tell the person; the job can go on from there"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
-            for info in (*infos, plain_l0(self.p, cfg, place)):
+            for info in (*infos, autonomy.plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
                     return self._refused(stop)
         return None
@@ -509,7 +509,7 @@ class Jobs:
             yield given_up
         for rid, request in given_up.items():
             with contextlib.suppress(OSError):             # only the words change with it; the new job has its place
-                (self.p.runs / rid / REPLACED).write_text(json.dumps(request), encoding="ascii")
+                atomic_json(self.p.runs / rid / REPLACED, request)
 
     def _give_up(self, db, rid: str, began: bool, given_up: dict[str, list]) -> None:
         """The request goes to a new job. Within `_writing`."""
@@ -862,14 +862,14 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import UNREADABLE
+        from .autonomy import NO_CATALOG, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
                     os.environ.get("CCX_PRACTICE") or (          # set by practice.py: there it is another command
                         "change the level in the project's own .ccx/autonomy.toml"
                         if own.get("source") == "project .ccx/autonomy.toml" else
-                        "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
+                        "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
@@ -1053,7 +1053,7 @@ class Jobs:
     def _instead(self, rid: str) -> str | None:
         """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
         try:
-            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="ascii"))
+            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):           # none, or one from before it said whose
             return None
         named, db = not AUTO.fullmatch(request), self._db()

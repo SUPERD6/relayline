@@ -58,6 +58,8 @@ def operation(p, a, files=None) -> dict:
             root = Path(a.cwd or ".")
             if a.project:
                 from . import projects
+                if lost := projects.problem(p):
+                    raise ValueError(lost)
                 root = Path(projects.resolve(projects.load(p), a.project)["path"])
             if a.mode == "write":
                 kind = "write_mode"

@@ -2,6 +2,7 @@
 reading past a damaged line, writing back, and replacing a file another program has open."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -95,6 +96,18 @@ def collect_lines(lines, collect) -> int:
         if not collect(record):
             bad += 1
     return bad
+
+
+def to_disk(f) -> None:
+    """What was written to the open file `f` is on the disk now, a power cut included. OSError when it may not be (a full
+    or failing disk). A file system that has no such call is not waited for. (After an input/output error the next call
+    may succeed all the same on Linux; ccx cannot see that.)"""
+    f.flush()
+    try:
+        os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", None)):
+            raise
 
 
 def replace(tmp: Path, dst: Path) -> None:

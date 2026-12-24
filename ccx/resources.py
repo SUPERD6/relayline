@@ -33,6 +33,7 @@ from pathlib import Path
 
 from . import oslock
 from .runners import ccx_alive, pid_alive, proc_start
+from .jsonfile import atomic_json
 
 SESSION = uuid.uuid4().hex          # this process: its own claims are the queue's / the batch's business, not a clash
 POLL = 2.0                          # seconds between two looks while a piece waits for a claim from another process
@@ -112,10 +113,7 @@ def _dir(p) -> Path:
 
 
 def _write(f: Path, c: dict) -> None:
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8", newline="")
-    os.replace(tmp, f)
+    atomic_json(f, c)
 
 
 class _Busy(Exception):
