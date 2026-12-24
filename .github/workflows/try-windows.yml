@@ -2,7 +2,7 @@
 name: try-windows
 on:
   push:
-    branches: ["try/windows-levels"]
+    branches: ["try/windows-levels-2"]
 permissions:
   contents: read
 jobs:
