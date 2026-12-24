@@ -345,11 +345,11 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     def reviewer(asked: Request, hub: Paths) -> dict:
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
-        out = run(asked, hub)
+        today, out = ledger.midnight(), run(asked, hub)
         cost.append({"usd": sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(out)), "usd_unknown": _unknown(out),
                      "used": _tokens(out) if capped else {}})
         if day := (out.get("max_usd") or {}).get("day"):
-            owed.day_over(p, day)
+            owed.day_over(p, day, today)
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked
         return out
@@ -497,8 +497,8 @@ class _Copy:
         there = self.old.union(n for n in shown if n.startswith(self.inside))
         left = set(self.git("ls-tree", "-r", "-z", "--name-only", "--full-tree", end).split("\0")) if self.moved else set()
         old = [n for n in untracked_changed(self.snap) if not n.startswith(self.inside)]
-        old += [n for n in self.moved if n not in left and "/.ccx/" not in "/" + n]     # gone, and git's diff has none of these
-        return old + [n for n in self.git("diff", "--name-only", "-z", "--no-renames", diff_base(self.top, self.snap), end).split("\0")
+        old += [n for n in self.moved if n not in left]           # gone; git's diff has none of these
+        return [n for n in old if "/.ccx/" not in "/" + n] + [n for n in self.git("diff", "--name-only", "-z", "--no-renames", diff_base(self.top, self.snap), end).split("\0")
                 if n and n not in there and not n.startswith(".ccx/")]
 
 

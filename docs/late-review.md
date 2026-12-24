@@ -34,7 +34,8 @@ ccx owed --run [ID]   # make the reviews that can be made now
 
 An agent billed per token gives late reviews only where you wrote it as a reviewer in `[review]`, and within its
 `daily_usd`, like any review by it. When that is used up for today and nobody else can, the work waits for tomorrow. When a late review runs into
-its share of the day's money, that agent is not asked again before the next day; another one that can work again is.
+its share of the day's money, that agent is not asked again before the next day, for no review at all, unless you raise its
+`daily_usd`; another one that can work again is.
 
 **What is reviewed.** The files as the run left them, in a temporary copy: work that goes on in the folder is neither
 stopped nor mixed in. The mark, the files, the run's record, its session and its worktree are kept until then, over a

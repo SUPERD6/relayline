@@ -187,7 +187,7 @@ class TestOneCompanyWroteIt(Late):
             self.assertIn("its share of today's money was not enough", got["why"])
             self.assertEqual((delegate.run.call_count, owed.read(self.p, rec["run_id"])["tries"]), (asked, 1))
             self.assertGreater(self.rec(rec["run_id"])["review"]["until"], ledger.midnight() + 86400)
-            self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high"), ("gemini", "m", "high")])[0][0][0], "gemini")
+            self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high"), ("claude", "m", "high")])[0][0][0], "claude")
             cfg["pay_per_token"]["codex"]["daily_usd"] = 2.0                     # the person allows more
             self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high")])[1], [])
 
@@ -1085,6 +1085,21 @@ class TestTwoCompaniesWroteIt(Late):
         self.assertEqual(self.pay()[0]["review"], "pass", self.rec(rec["run_id"])["review"])
         said = self.reviews()[0]["prompt"].split("Not in the diff above: ")[1].split(" (paths")[0]
         self.assertEqual(sorted(said.split(", ")), ["`new.py`", "`note.txt`", "`old.py`", "`sub/big.csv`"])
+
+    def test_what_only_the_second_one_changed_outside_the_folder_is_not_the_first_ones(self):
+        sub = self.repo / "sub"
+        sub.mkdir()
+        (sub / "in.py").write_text("a = 1\n", encoding="utf-8")
+        self.git("add", "sub")
+        self.git("commit", "-q", "-m", "sub")
+        (self.repo / "note.txt").write_text("mine", encoding="utf-8")
+        self.ignoring("*.log", {"run.log": "x"})                          # so ccx cannot tell that Codex did nothing at all
+        self.steps("codex", {"quota": True})
+        self.steps("claude", {"files": {"in.py": "a = 2\n", "../note.txt": "changed"}})
+        _, rec = self.write("--no-worktree", "--cwd", str(sub))
+        self.assertEqual(len(rec["written"] or []), 2)
+        self.bring_back("codex")
+        self.assertEqual(self.pay()[0]["review"], "reviewed by each other", self.rec(rec["run_id"])["review"])
 
     def forced(self, tree, name, *without):
         """`tree` as if the agent had added this ignored file with `git add -f`."""

@@ -52,9 +52,9 @@ def waits(p: Paths, record: dict) -> bool:
     return is_owed(record) and not given_up(record) and not undone(p, record["run_id"])
 
 
-def day_over(p: Paths, day: dict | None = None) -> dict:
+def day_over(p: Paths, day: dict | None = None, today: float = 0) -> dict:
     """{agent billed per token: {"until", "daily_usd"}}: a late review by it used up its share of this day's money
-    (`day`: the run's record of that), so the next one waits for tomorrow; the shares that are left today are smaller."""
+    (`day`: the run's record of that; `today`: the midnight before it began), so the next one waits for tomorrow; the shares that are left today are smaller."""
     f = p.state / FOLDER / "day-over"
     try:
         have = json.loads(f.read_text(encoding="utf-8"))
@@ -62,7 +62,7 @@ def day_over(p: Paths, day: dict | None = None) -> dict:
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         have = {}
     if day:                                               # 25 hours: tomorrow, also on the day the clocks change
-        have.update(dict.fromkeys(day.get("with") or [], {"until": int(ledger.midnight() + 25 * 3600), "daily_usd": day.get("daily_usd")}))
+        have.update(dict.fromkeys(day.get("with") or [], {"until": int(today + 25 * 3600), "daily_usd": day.get("daily_usd")}))
         atomic_json(f, have)
     return have
 
@@ -74,7 +74,7 @@ def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, 
     can, out, over = [], {}, day_over(p)
     for agent, model, effort in cands:
         if agent in over and over[agent]["daily_usd"] in [cap for cap, *_ in daymoney.limits(cfg, agent)]:     # not raised since
-            out.setdefault(agent, {"who": agent, "why": f"{agent}: its share of today's money was not enough for a review",
+            out.setdefault(agent, {"who": agent, "why": f"{agent}: its share of today's money was not enough for a review (a higher daily_usd counts at once)",
                                    "until": over[agent]["until"]})
             continue
         try:
