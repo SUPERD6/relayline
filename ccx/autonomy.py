@@ -377,8 +377,8 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
 
 
 def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> str | None:
-    """Why the person looks before `own` is merged into `tip`: its commits add files that look like keys, which ccx does
-    not commit itself, so a sub-agent or somebody by hand did. None when there is none."""
+    """Why the person looks before `own` is merged into `tip`: its commits add files that look like keys, or other content
+    to one that ccx took for moved. None when there is none."""
     keys = staging.committed(repo, tip, own)
     if keys == []:
         return None
@@ -388,8 +388,9 @@ def key_commits(repo: Path, tip: str, own: str, branch: str, wt: Path) -> str | 
     names = ", ".join(map(shown, keys[:staging.SHOWN])) + (
         f" and {len(keys) - staging.SHOWN} more" if len(keys) > staging.SHOWN else "")
     rc, meet = _git(repo, "merge-base", tip, own)
-    again = (f"If not, `git -C \"{wt}\" reset --soft {meet[:12]}` turns the commits back into uncommitted work; then "
-             "the same command again, and ccx commits that work without them. " if rc == 0 and meet else "")
+    again = (f"If not, `git -C \"{wt}\" reset --soft {meet[:12]}` turns the commits, all that are "
+             "not in the project yet, back into uncommitted work; then the same command again, and ccx commits that as one, "
+             "without them (of a file that was moved and changed, the old place is deleted all the same). " if rc == 0 and meet else "")
     return (f"the commits of {branch} add {names}, which by the name may hold a key; a merge brings the whole history, "
             "so also one that a later commit took out again (分支的提交里加了名字像密钥的文件，合进去连历史一起带进来，后来删掉"
             f"的也算). The person looks first whether they belong in the project (先请人看过再合). {again}"

@@ -101,10 +101,10 @@ def _new_to_git(wt: Path, names: set[str], env: dict | None, *, staged: bool = F
 
 def committed(repo: Path, tip: str, sha: str) -> list[str] | None:
     """The files that look like keys and that merging `sha` into `tip` would bring in new, in any commit that `tip` does
-    not have yet: one that a later commit took out again comes along in the history. Judged as in `_new_to_git`: a path
-    `tip` has is not new, nor is a file of this kind that was only moved and never had other content on the way. None:
-    git cannot say."""
-    r = subprocess.run([git_exe(repo), "rev-list", sha, f"^{tip}"], cwd=repo, capture_output=True,
+    not have yet: one that a later commit took out again comes along in the history. Judged as in `_new_to_git`: a file
+    of this kind that was only moved, and never had other content on the way, is not new. Nor is one that `tip` has by
+    now with the very same content; with another one it is, for that content comes along too. None: git cannot say."""
+    r = subprocess.run([git_exe(repo), "rev-list", sha, f"^{tip}", "--"], cwd=repo, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects(None))
     if r.returncode != 0:
         return None
@@ -129,7 +129,9 @@ def committed(repo: Path, tip: str, sha: str) -> list[str] | None:
         return None
     gone = _full(before[n] for n in before if is_key(n) and n not in after)
     known, new = set(gone), []
-    for n in sorted(added - set(before)):
+    for n in sorted(added):
+        if had[n] == {before.get(n)}:
+            continue
         if had[n] <= known and (n not in after or after[n] in gone):
             if n in after:
                 gone.remove(after[n])

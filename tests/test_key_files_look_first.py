@@ -1,7 +1,9 @@
 """A file that looks like a key and that somebody else than ccx committed on a piece's branch: the merge waits until a
 person looked, also when a later commit took the file out again. Git in temp folders."""
+import json
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -82,6 +84,18 @@ def test_what_the_project_has_since_is_not_new_and_what_a_merge_added_by_itself_
     assert found(repo) == ["late.pem"]
 
 
+def test_what_the_project_added_under_the_same_name_does_not_hide_it(repo):
+    """Settled for the project's one, or taken out before: the other content is in the history all the same."""
+    git(repo, "checkout", "-q", "-b", "piece"), put(repo, ".npmrc"), save(repo)
+    git(repo, "checkout", "-q", "project"), put(repo, ".npmrc", "color=false\n"), save(repo)
+    git(repo, "checkout", "-q", "piece"), git(repo, "merge", "-q", "-X", "theirs", "--no-edit", "project")
+    assert (repo / ".npmrc").read_text(encoding="utf-8") == "color=false\n" and found(repo) == [".npmrc"]
+    git(repo, "checkout", "-q", "-B", "piece", "project~1"), put(repo, ".npmrc"), save(repo), save(repo, ".npmrc")
+    assert found(repo) == [".npmrc"]
+    git(repo, "checkout", "-q", "-B", "piece", "project~1"), put(repo, ".npmrc", "color=false\n"), save(repo)
+    assert found(repo) == []                    # the very same, as after a cherry-pick
+
+
 def test_a_branch_with_no_common_start_counts_from_its_first_commit(repo):
     git(repo, "checkout", "-q", "--orphan", "alone"), put(repo), git(repo, "add", "-A"), git(repo, "commit", "-qm", "all")
     assert found(repo) == [".env"]
@@ -159,6 +173,50 @@ class TestAccept(OwnEnv):
 
     def test_it_waits_too_when_the_file_was_taken_out_again(self):
         self.goes_on_without_the_file(commit_and_take_out)
+
+    def test_it_goes_on_after_a_sync_and_a_resume_too(self):
+        q, wt = self.one(lambda wt: git(wt, "add", "-A") or git(wt, "commit", "-qm", "its own"))
+        git(wt, "merge", "-q", "--no-edit", git(self.work, "rev-parse", "HEAD"))
+        self.assertTrue(self.take(q, dry_run=True)[0].get("plan"))                     # nothing to look at so far
+        self.resume(q, commit_and_take_out)
+        self.stopped(q)
+        git(wt, "reset", "--soft", git(self.work, "rev-parse", "HEAD"))
+        out, code = self.take(q)
+        self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [q]), out)
+        self.assertNotIn(".env", git(self.work, "log", "--name-only", "--format=").split())
+
+    def test_two_pieces_in_one_worktree(self):
+        q, wt = self.one()
+        q2 = self.another(q, "continued", commit_it)
+        self.assertIn(".env", self.stopped(q))
+        why = self.stopped(q2)
+        self.assertIn("not in the project yet", why)
+        git(wt, *why.split(f'git -C "{wt}" ')[1].split("`")[0].split())
+        for i in (q, q2):
+            out, code = self.take(i)
+            self.assertEqual((code, [x["id"] for x in out["accepted"]]), (0, [i]), out)
+        self.assertNotIn(".env", git(self.work, "log", "--name-only", "--format=").split())
+
+    def test_an_earlier_piece_you_rejected_does_not_hide_it(self):
+        q, wt = self.one()
+        q2 = self.another(q, "continued", commit_it)
+        f = self.p.runs / self.item(q)["run"] / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": {"ok": False}}), encoding="utf-8")
+        why = {x["id"]: x["why"] for x in self.take(q2, dry_run=True)[0]["refused"]}[q2]
+        self.assertIn("an earlier piece", why)
+        self.assertIn(".env", why)
+
+    def test_one_that_comes_with_the_last_commit_is_seen_too(self):
+        q, wt = self.one()
+        head, real = git(self.work, "rev-parse", "HEAD"), autonomy.commit_sha
+
+        def late(*args, **kw):
+            commit_it(wt)
+            return real(*args, **kw)
+        with mock.patch.object(autonomy, "commit_sha", late):
+            out, code = self.take(q)
+        self.assertEqual((code, git(self.work, "rev-parse", "HEAD")), (2, head), out)
+        self.assertIn(".env", out["refused"][0]["why"])
 
     def test_the_person_can_merge_it_by_hand(self):
         q, wt = self.one(commit_it)
