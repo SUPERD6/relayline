@@ -174,6 +174,7 @@ def test_a_hub_that_cannot_be_written_to_still_refuses(repo, inside, capsys):
 def test_when_ccx_cannot_tell_it_is_refused_unless_a_person_sits_there(repo, monkeypatch, capsys):
     monkeypatch.setattr(nested, "ancestors", lambda *a: None)          # what nested.py itself says then
     assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 2
+    assert '"refused"' not in ask(capsys, "project", "prune", "--apply")[1]        # what can be put back is not held up
     monkeypatch.setattr("ccx.lead.a_person", lambda: True)
     assert ask(capsys, "config", "set", "run.max_usd", "50")[0] == 0
 

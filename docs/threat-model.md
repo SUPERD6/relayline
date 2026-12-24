@@ -94,8 +94,9 @@ limits are kept there).
 
 - **An AI ccx started** can type any ccx command. These are not done for it: ccx answers `only the person` (exit 2), writes
   down what it asked for, and shows it under "waiting for you" in `ccx now`, on both pages and in the line a session starts
-  with, with the line to type if you agree. If you do not, leave it: it is gone after 3 days. The same when ccx cannot tell
-  whether the command comes from inside a job, unless you sit at the terminal.
+  with, with the line to type if you agree. If you do not, leave it: it is gone after 3 days. When ccx cannot tell
+  whether a command comes from inside a job, it holds back only the ones it would tell you of below, unless you sit at the
+  terminal.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
   changes what may be spent, what AIs may do in a project or a safety setting, or lands work in a protected branch, the
   next session's start says so once.

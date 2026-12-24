@@ -33,7 +33,7 @@ def _setting(a) -> str:
 
 
 # command, subcommand (None: it has none) -> (what it would do, or None when these arguments do nothing of the kind; is it
-# one that the person is told of when a leading AI does it). tests/test_onlyperson.py names every other command.
+# one that the person is told of when a leading AI does it, and that is refused also when it is unclear who types). tests/test_onlyperson.py names every other command.
 TABLE = {
     ("autonomy", "merge"): (lambda a: a.apply and "merge", False),          # never into a protected branch (automerge.py)
     ("autonomy", "set"): (lambda a: "write", True),
@@ -77,7 +77,8 @@ def through(a, argv: list[str], run) -> int:
     what, tell = said
     p, row = paths(), _request(a, argv, what)
     why = nested.inside_job(p)
-    if why and not (why.startswith("ccx cannot tell") and a_person()):
+    unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
+    if why and not (unclear and (not tell or a_person())):
         kept = _keep(p, row, why)
         print(json.dumps({
             "ok": False, "refused": "only the person", "why": f"only the person may {WORDS[what]}, and {why}",
