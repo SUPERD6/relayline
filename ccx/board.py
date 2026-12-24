@@ -19,8 +19,9 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import ghpriv, hooktimeout, ledger, memory, oslock, printed
+from . import ghpriv, hooktimeout, memory, oslock, printed
 from .metering import cost_unknown, cost_words
+from .jsonfile import atomic_json
 
 ALIASES = {"dsh": "deepseek", "deepseek-codex": "deepseek", "human": "user", "person": "user"}
 
@@ -118,10 +119,7 @@ def _json(f: Path) -> dict:
 
 
 def _save(f: Path, data: dict) -> None:
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(f.suffix + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    ledger.replace(tmp, f)              # a reader may have it open (Windows)
+    atomic_json(f, data)                # a reader may have it open (Windows)
 
 
 # #1526: an OS lock (oslock.hold) the system releases when its holder dies, under its own name: an older ccx still

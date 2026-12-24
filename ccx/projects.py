@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from .jsonfile import atomic_json, read_json
 from .runners import git_exe
 
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
@@ -58,23 +59,31 @@ def _configured(cfg: dict, key: str) -> list[str]:
     return [str(x).strip() for x in v if str(x).strip()]
 
 
+def _read_catalog(p) -> tuple[dict, str]:
+    """(the catalog, "") or ({}, why it cannot be read). No catalog: ({}, "")."""
+    cat, wrong = read_json(store(p))
+    if cat and not (isinstance(cat.get("projects", []), list) and all(
+            isinstance(e, dict) and isinstance(e.get("path"), str) for e in cat.get("projects", []))):
+        cat, wrong = None, "it does not hold a list of projects"
+    return cat or {}, wrong
+
+
 def load(p) -> dict:
-    f = store(p)
-    if not f.exists():
-        return {}
-    try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    return _read_catalog(p)[0]
+
+
+def problem(p) -> str:
+    """What is wrong with a catalog that is there and cannot be read, and how to mend it; else ""."""
+    wrong = _read_catalog(p)[1]
+    return wrong and (
+        f"{store(p)} cannot be read ({wrong}), so ccx does not know which folder is which project, nor what was set for "
+        "it, and takes each as L0. Run `ccx projects scan`; if it says that there are no project roots, "
+        "`ccx projects scan --root DIR` with the folder your projects are in (项目目录读不出，先都按 L0 算：重新扫描一次就好)")
 
 
 def save(p, cat: dict) -> Path:
-    f = store(p)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cat, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, f)
-    return f
+    atomic_json(store(p), cat)
+    return store(p)
 
 
 # ---- reading one folder ----
@@ -501,6 +510,9 @@ def refresh(p, cfg: dict, roots: list[str] | None = None) -> dict:
     """Scan the given roots (else the configured ones, else the ones the last scan used) and save the catalog."""
     roots = roots or configured_roots(cfg) or load(p).get("roots") or []
     if not roots:
+        if wrong := _read_catalog(p)[1]:
+            raise ValueError(f"{store(p)} cannot be read ({wrong}) and projects.roots is not set, so the folders it was "
+                             "made from are not known: `ccx projects scan --root DIR` (项目目录读不出，请给出项目所在的文件夹)")
         raise ValueError('no project roots: `ccx config set projects.roots "DIR;DIR"`, or '
                          "`ccx projects scan --root DIR`")
     depth = int((cfg.get("projects") or {}).get("max_depth") or MAX_DEPTH)

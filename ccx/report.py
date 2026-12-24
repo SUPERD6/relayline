@@ -29,7 +29,6 @@ Numbers, and how each one is computed (kept simple so anyone can re-derive them)
 from __future__ import annotations
 
 import html
-import json
 import random
 import shutil
 import subprocess
@@ -40,6 +39,7 @@ from pathlib import Path
 from . import accuracy, learn, ledger, tiermodels, usage
 from .agents.codex_log import UNKNOWN_FORM
 from .config import Paths, load_config
+from .jsonfile import atomic_json
 from .readscope import once
 from .runners import git_exe
 from .rungs import model_of
@@ -866,7 +866,7 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_html(s), encoding="utf-8")
     s = output_summary(s)
-    (out.parent / "summary.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
+    atomic_json(out.parent / "summary.json", s)
     result = {"report": str(out), "summary": str(out.parent / "summary.json"), "totals": s["totals"]}
     if "billing" in s:
         result["billing"] = s["billing"]

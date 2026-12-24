@@ -21,14 +21,13 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 import tomllib
 from pathlib import Path
 
 from . import ledger, oslock, projects, staging
 from .assessment import assess
 from .config import Paths, load_config, paths
-from .jsonfile import atomic_json
+from .jsonfile import atomic_json, read_json
 from .printed import _is_run_id, plain_name, shown
 from .runners import git_exe, real_objects
 
@@ -67,26 +66,15 @@ def store(p: Paths) -> Path:
 
 # the `source` of a level that was set but cannot be read: the whole file, or one project's entry in it
 UNREADABLE, ODD_ENTRY = "hub autonomy.json, which cannot be read", "hub project, which cannot be read"
+NO_CATALOG = "hub projects.json, which cannot be read"             # so whose level counts here is not known either
 
 
 def hub_levels(p: Paths) -> tuple[dict, str]:
     """(<hub>/ccx/autonomy.json, "") or ({}, why it cannot be read). No file: nothing was set, no problem."""
-    f = store(p)
-    for i in range(10):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8-sig"))         # -sig: an editor may put a BOM there
-            break
-        except FileNotFoundError:
-            return {}, "it is a link that leads nowhere" if os.path.lexists(f) else ""
-        except PermissionError as e:             # Windows, for the moment another ccx replaces the file
-            if i == 9 or os.name != "nt":
-                return {}, type(e).__name__
-            time.sleep(0.05)
-        except (OSError, ValueError, RecursionError) as e:
-            return {}, " ".join(f"{type(e).__name__}: {e}".split())[:120]
-    if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
-        return {}, "it does not hold a table of projects"
-    return data, ""
+    data, wrong = read_json(store(p))
+    if data and not isinstance(data.get("projects", {}), dict):
+        data, wrong = None, "it does not hold a table of projects"
+    return data or {}, wrong
 
 
 def _mend(p: Paths, wrong: str) -> str:
@@ -147,7 +135,10 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     level, source = _norm(st["level"]), "config"
     e = _entry(p, project)
     name = e["name"] if e else (project if isinstance(project, str) else None)
-    own, bad, said = _hub_level(p, name) if name else ({}, "", "")
+    if lost := projects.problem(p):
+        own, bad, said = {}, NO_CATALOG, lost
+    else:
+        own, bad, said = _hub_level(p, name) if name else ({}, "", "")
     if bad:                                    # what it said is not known, so it counts as the strictest
         level, source = "L0", bad
     elif own.get("level"):
@@ -175,6 +166,8 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
         return set_setting(p, "autonomy.level", _norm(level))
     e = _entry(p, project)
     if not e:
+        if lost := projects.problem(p):
+            raise ValueError(f"nothing was set. {lost}")
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them")
     with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
         data, wrong = hub_levels(p)
@@ -206,7 +199,7 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
     if approved or lv == "L2" or (lv == "L1" and mode == "read"):
         return None
     why = ("L0, because the level set for this project cannot be read (级别读不出，按最严算): `ccx doctor` says what is wrong"
-           if info["source"] in (UNREADABLE, ODD_ENTRY)
+           if info["source"] in (UNREADABLE, ODD_ENTRY, NO_CATALOG)
            else "L0: the manager only proposes" if lv == "L0"
            else "L1: this run may edit files, and edits wait for the person")
     return {"delegated": False, "autonomy": {k: info[k] for k in ("level", "source", "project")}, "why": why,
@@ -457,7 +450,7 @@ def _merged_before(p: Paths, chain: list[str], repo: Path) -> set[str]:
 def keep_merge(p: Paths, run_id: str, row: dict) -> None:
     """Write the run's merge.json: where its work was merged (the row that also went into the ledger). Written only
     here; `ccx q accept` and `ccx autonomy merge` both call it."""
-    (p.runs / run_id / "merge.json").write_text(json.dumps(row), encoding="utf-8")
+    atomic_json(p.runs / run_id / "merge.json", row)
 
 
 def _counts_from(p: Paths, run_id: str, sha: str) -> bool:

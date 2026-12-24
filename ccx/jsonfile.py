@@ -11,6 +11,9 @@ from pathlib import Path
 from .logfile import replace
 
 
+LEFT_S = 3600.0          # a `.tmp` older than this was left by a process that was killed: no write takes that long
+
+
 def utc_now() -> str:
     """UTC ISO 8601 in a fixed form, `YYYY-MM-DDTHH:MM:SSZ`, for event times in packets and continue records."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -91,6 +91,7 @@ from . import uiactions
 from . import queue as wq
 from .assessment import receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
+from .jsonfile import atomic_json
 from .metering import _is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
@@ -2195,7 +2196,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
         env["CCX_DISCUSS_ID"] = did
     status = {"action": ident, "command": argv[1], "run_id": rid, "discussion_id": did,
               "log": str(log), "state": "starting", "show_run": argv[2] if argv[1] == "show" else None}
-    status_file.write_text(json.dumps(status), encoding="utf-8")
+    atomic_json(status_file, status)
     try:
         with open(log, "wb") as fh:
             proc = subprocess.Popen([*ccx_argv(), *argv[1:]], cwd=str(root), env=env, stdin=subprocess.DEVNULL,
@@ -2209,9 +2210,7 @@ def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
 
     def finish():
         rc = proc.wait()
-        tmp = status_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps({**status, "state": "finished", "exit": rc}), encoding="utf-8")
-        ledger.replace(tmp, status_file)
+        atomic_json(status_file, {**status, "state": "finished", "exit": rc})
         ledger.append_event(p, {"type": "ui_command_done", "via": "ui", "ts": time.time(),
                                 "run_id": rid, "command": argv[1], "exit": rc, "log": str(log)})
     threading.Thread(target=finish, daemon=True).start()
