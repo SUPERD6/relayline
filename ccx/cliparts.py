@@ -143,6 +143,7 @@ class Outcome:
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
     usage_unsaid: bool = False   # it worked and never said what it used: its cost is unknown, however it ended
     exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
+    tree_job: str = ""          # Windows: why no Job Object held its processes, so a stop may have missed one; "" = it did
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):
