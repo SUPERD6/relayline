@@ -1,0 +1,347 @@
+"""`ccx mcp`: connect the AI tools of this machine to the MCP job tools (ccx/mcp_jobs.py), look whether that works, undo it.
+
+What a tool has in its own settings is the only record of a connection: nothing is kept twice, and an entry somebody
+took out by hand is simply gone. ccx changes it through that tool's own commands (agents/mcp_entries.py). An entry is
+ccx's when it starts this server on this hub's `mcp` folder; every other one is left alone, whatever its name."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import queue
+import re
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import agents, mcp_handoff, nested
+from .agents.base import _load
+from .config import Paths, hub_dir
+from .handoff_store import Rejected, init
+from .mcp_jobs import LONG_WAIT, SHORT_WAIT
+from .plugintag import _in_plugin_cache
+from .project import git_dirs
+from .sync import Plan, _run_mcp
+
+LEVELS = {"look": "see the jobs of this project and leave notes; starts nothing",
+          "read": "also start jobs that change no files; each one uses the quota of the AI that does it",
+          "write": "also start jobs that change files here; each one uses the quota of the AI that does it"}
+LOOK = {"ccx_show", "ccx_note"}
+ALL = LOOK | {"ccx_run", "ccx_decide"}
+
+
+def clients() -> dict:
+    """{agent name: its mcp_entries.Client} for every AI tool ccx can connect."""
+    return {a.name: _load(a.mcp) for a in agents.all_adapters() if a.mcp}
+
+
+@dataclass
+class Entry:
+    """One connection of ccx's own, as it stands in a tool's settings."""
+    agent: str
+    name: str
+    raw: dict
+    options: object                   # what its arguments say (mcp_handoff.parser)
+    folder: Path | None = None        # for a tool that keeps its entries by folder
+
+
+class Refused(ValueError):
+    """Why nothing was done, in words for the person."""
+
+
+def state_dir(p: Paths) -> Path:
+    return p.state / "mcp"
+
+
+def _same(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+
+def _options(entry: dict):
+    """The options of an entry that starts mcp_handoff.py with `serve --jobs`, or None."""
+    args = entry.get("args")
+    if not isinstance(args, list) or not all(isinstance(x, str) for x in args):
+        return None
+    at = next((i for i, x in enumerate(args) if re.split(r"[/\\]", x)[-1] == "mcp_handoff.py"), None)
+    if at is None:
+        return None
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            got = mcp_handoff.parser().parse_args(args[at + 1:])
+    except SystemExit:
+        return None
+    return got if got.command == "serve" and got.jobs else None
+
+
+def ours(p: Paths, agent: str) -> list[Entry]:
+    """Every connection ccx made in this tool, of any project. Raises ValueError when its settings cannot be read."""
+    out = []
+    for folder, name, raw in clients()[agent].entries():
+        o = _options(raw)
+        if o and o.actor == agent and _same(o.state, state_dir(p).resolve()):
+            out.append(Entry(agent, name, raw, o, folder))
+    return out
+
+
+def project_of(folder: Path | None = None) -> tuple[Path, str | None]:
+    """The folder that is connected, and a word on it when it is not the one asked for."""
+    asked = (folder or Path.cwd()).expanduser()
+    if not asked.is_dir():
+        raise Refused(f"{asked} is not a folder")
+    git = git_dirs(asked)
+    if git.common and git.own != git.common and git.common.name == ".git":
+        main = git.common.parent.resolve()
+        return main, f"{asked.resolve()} is a git worktree of {main}: connecting that one"
+    return (git.top or asked).resolve(), None
+
+
+def room_of(project: Path) -> str:
+    """Names the project in the entry: readable, and another one for another folder of the same name."""
+    slug = re.sub(r"[^a-z0-9]+", "-", project.name.lower()).strip("-")[:16].strip("-") or "project"
+    if not slug[0].isalpha():
+        slug = "p-" + slug[:14].strip("-")
+    return f"{slug}-{hashlib.sha256(os.path.normcase(project).encode()).hexdigest()[:6]}"
+
+
+def _name(agent: str, room: str) -> str:
+    return "ccx" if clients()[agent].per_project else f"ccx-{room}"
+
+
+def _find(p: Paths, agent: str, project: Path, room: str) -> Entry | None:
+    per_project = clients()[agent].per_project
+    return next((e for e in ours(p, agent) if e.options.room == room
+                 and (not per_project or _same(e.folder, project))), None)
+
+
+def passing_copy(pkg: Path | None = None) -> str | None:
+    """Why an entry must not name this copy of ccx: it goes away by itself. None for an installed one."""
+    pkg = pkg or Path(__file__).resolve().parent
+    parts = [x.lower() for x in pkg.parts]
+    if _in_plugin_cache(pkg):
+        return "this ccx is the copy inside a plugin, which the next plugin update replaces"
+    if any(x.startswith("archive-v") for x in parts) and "uv" in parts or "pipx" in parts and "venvs" not in parts:
+        return "this ccx runs from a temporary copy (uvx or `pipx run`), which is deleted later"
+    return None
+
+
+def _wanted(p: Paths, agent: str, room: str, old: Entry | None, jobs, checks, max_usd) -> dict:
+    """The entry as it should be: what was asked for now, else what it says already, else the careful defaults."""
+    had = old.options if old else None
+    argv = ["serve", "--state", str(state_dir(p)), "--room", room, "--actor", agent, "--jobs", jobs or (had.jobs if had else "look")]
+    args = mcp_handoff.parser().parse_args(argv)
+    args.max_usd = max_usd if max_usd is not None else had.max_usd if had else args.max_usd
+    args.check = list(dict(checks or (had.check if had else ())).items())
+    args.rules_ok = bool(had and had.rules_ok)           # only the person adds it, by hand; kept, never offered
+    # a long wait only where the tool needs nothing extra for it: `mcp add` cannot write a time limit of its own
+    usual = LONG_WAIT if agents.get(agent).long_wait == {} else SHORT_WAIT
+    for args.wait_limit in ([had.wait_limit] if had and had.wait_limit is not None else []) + [usual]:
+        entry = {"command": sys.executable, "args": mcp_handoff.entry_args(args)}
+        if os.environ.get("CCX_HUB"):                    # Codex hands a server only what its entry names
+            entry["env"] = {"CCX_HUB": str(hub_dir().resolve())}
+        if old and _equal(old.raw, entry):               # nothing to write: a time limit set by hand stays as well
+            break
+    return entry
+
+
+def _equal(raw: dict, want: dict) -> bool:
+    return (raw.get("command"), raw.get("args"), raw.get("env") or {}) == (want["command"], want["args"], want.get("env", {}))
+
+
+def _run(agent: str, args: list[str], cwd: Path) -> None:
+    _run_mcp([*agents.bin_argv(agent), *args], f"{agents.get(agent).command or agent} {' '.join(args[:2])} ...", cwd)
+
+
+def _known(only: list[str] | None) -> list[str]:
+    known = clients()
+    if bad := [n for n in only or () if n not in known]:
+        raise Refused(f"ccx cannot connect {', '.join(bad)} by itself; it can: {', '.join(known)}. For another "
+                      "program see docs/mcp-jobs.md")
+    return only or list(known)
+
+
+def chosen(only: list[str] | None) -> list[str]:
+    known = _known(only)
+    if only:
+        if gone := [n for n in only if not agents.find_bin(n)]:
+            raise Refused(f"not installed here: {', '.join(gone)}")
+        return only
+    return [n for n in known if agents.find_bin(n)]
+
+
+def add(p: Paths, project: Path, only: list[str] | None = None, *, jobs: str | None = None, checks=(),
+        max_usd: float | None = None, apply: bool = False) -> Plan:
+    """Connect. Without `apply` it only says what would change."""
+    if why := nested.inside_job(p, lasting=True):
+        raise Refused(f"not from here: {why}. The person, or the AI they talk to, connects ccx")
+    if why := passing_copy():
+        raise Refused(f"{why}. Install ccx first (docs/install.md), then run this again")
+    if max_usd is not None and not 0 < max_usd < 1000:
+        raise Refused("--max-usd goes from above 0 to below 1000")
+    state = state_dir(p)
+    if state.resolve().is_relative_to(project):
+        raise Refused(f"ccx's own data lies inside {project}, so that folder is too wide for one project: run this in "
+                      "the folder of the project, or name it with --project")
+    names = chosen(only)
+    if not names:
+        raise Refused(f"none of the AI tools ccx can connect is installed here ({', '.join(clients())})")
+    room, plan = room_of(project), Changes(apply=apply)
+    if apply:                                            # also when the entries are right already: this file may be gone
+        try:
+            init(state, room, project, list(clients()), grow=True)
+        except (Rejected, sqlite3.Error, OSError) as e:
+            raise Refused(f"ccx cannot keep its records in {state} ({e})") from e
+    for agent in names:
+        client, label = clients()[agent], agents.get(agent).display()
+        try:
+            old, there = _find(p, agent, project, room), client.entries()
+        except ValueError as e:
+            plan.warnings.append(f"{label}: {e}; left alone")
+            continue
+        name = old.name if old else _name(agent, room)
+        if not old and any(n == name and (w is None or _same(w, project)) for w, n, _ in there):
+            plan.warnings.append(f"{label}: it already has an MCP server named {name} that ccx did not make here; left alone")
+            continue
+        want = _wanted(p, agent, room, old, jobs, checks, max_usd)
+        if old and _equal(old.raw, want):
+            continue
+        if old and (extra := sorted(set(old.raw) - {"command", "args", "env", "type", "disabled", "enabled"})):
+            plan.warnings.append(f"{label}: the entry is written anew, which drops what was added to it by hand "
+                                 f"({', '.join(extra)})")
+
+        def write(agent=agent, client=client, name=name, old=old, want=want):
+            if old:
+                _run(agent, client.remove(name), project)
+            try:
+                _run(agent, client.add(name, want), project)
+            except RuntimeError:
+                if old:                                  # its own command took the new one badly: the old one again
+                    _run(agent, client.add(name, old.raw), project)
+                raise
+        o = _options(want)
+        does = f"--jobs {o.jobs}{' --rules-ok' if o.rules_ok else ''}"
+        try:
+            plan.do(f"{label}: {'change' if old else 'add'} the MCP server {name} in {client.file()}, {does} ("
+                    + ("only in this folder" if client.per_project else
+                       "every conversation there sees it, in any folder; it works on this project only") + ")", write)
+            plan.levels.add(o.jobs)
+        except RuntimeError as e:
+            plan.actions.pop()
+            plan.warnings.append(f"{label}: not {'changed' if old else 'connected'}: {e}")
+    return plan
+
+
+@dataclass
+class Changes(Plan):
+    levels: set = field(default_factory=set)             # of the entries it writes, to say what they mean
+
+
+def remove(p: Paths, project: Path | None, only: list[str] | None = None, *, apply: bool = False) -> Plan:
+    """Take ccx's own entries out: of one project, or of all when `project` is None. The hub's records stay."""
+    plan, known = Plan(apply=apply), clients()
+    for agent in _known(only):
+        client, label = known[agent], agents.get(agent).display()
+        try:
+            found = ours(p, agent)
+        except ValueError as e:
+            plan.warnings.append(f"{label}: {e}; look there yourself for a server named ccx")
+            continue
+        for e in found:
+            if project and e.options.room != room_of(project):
+                continue
+            where = f" for {e.folder}" if e.folder else ""
+            if not agents.find_bin(agent):
+                plan.warnings.append(f"{label} is not installed, so its own command cannot remove the MCP server {e.name}"
+                                     f"{where}; it stays in {client.file()}")
+            elif e.folder and not e.folder.is_dir():
+                plan.warnings.append(f"{label}: the folder {e.folder} is gone; its entry stays in {client.file()} "
+                                     "and does nothing")
+            else:
+                plan.do(f"{label}: remove the MCP server {e.name}{where} from {client.file()}",
+                        lambda agent=agent, client=client, e=e: _run(agent, client.remove(e.name), e.folder or Path.cwd()))
+    return plan
+
+
+def try_entry(raw: dict, cwd: Path, seconds: float = 30) -> tuple[set[str], str]:
+    """Start the server just as the entry says, ask which tools it has, end it. No model is asked and no job started.
+    -> (their names, what it says about itself). Raises Refused with the reason when it does not answer."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CCX_")} | (raw.get("env") or {})
+    ask = [{"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                                        "clientInfo": {"name": "ccx-mcp-status", "version": "1"}}},
+           {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"}]
+    try:
+        proc = subprocess.Popen([raw["command"], *raw["args"]], cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except (OSError, ValueError) as e:
+        raise Refused(f"its program does not start ({type(e).__name__}): {raw.get('command')}") from e
+    lines, errors = queue.Queue(), []
+
+    def out():
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)
+    threading.Thread(target=out, daemon=True).start()
+    err = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)
+    err.start()
+    got, until = {}, time.monotonic() + seconds
+    try:
+        with contextlib.suppress(OSError):                 # it ended at once: its last words are read below
+            for m in ask:
+                proc.stdin.write(json.dumps({"jsonrpc": "2.0", **m}).encode() + b"\n")
+            proc.stdin.flush()
+        while 2 not in got:
+            line = lines.get(timeout=max(0.01, until - time.monotonic()))
+            if line is None:
+                err.join(2)
+                said = b"".join(errors).decode("utf-8", "replace").split("\n")
+                raise Refused("it ended at once: " + (next((x.strip() for x in reversed(said) if x.strip()), "no message")))
+            with contextlib.suppress(ValueError, AttributeError):
+                msg = json.loads(line)
+                got[msg.get("id")] = msg.get("result") or {}
+        return {t["name"] for t in got[2].get("tools", [])}, str(got.get(1, {}).get("instructions", ""))
+    except queue.Empty:
+        raise Refused(f"no answer within {seconds:.0f} seconds") from None
+    finally:
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def status(p: Paths, project: Path, only: list[str] | None = None) -> tuple[list[str], bool]:
+    """(lines for the person, is every connection of this project working?). Each one is started and asked."""
+    lines, fine, room = [], True, room_of(project)
+    for agent in _known(only):
+        label = agents.get(agent).display()
+        try:
+            e = _find(p, agent, project, room)
+            others = sum(1 for x in ours(p, agent) if x.options.room != room)
+        except ValueError as why:
+            lines.append(f"{label}: unknown, {why}")
+            fine = False
+            continue
+        more = f" ({others} other project{'s' if others > 1 else ''} connected)" if others else ""
+        if not e:
+            lines.append(f"{label}: not connected{'' if agents.find_bin(agent) else ' (not installed)'}{more}")
+            continue
+        level = e.options.jobs
+        try:
+            if e.raw.get("disabled") is True or e.raw.get("enabled") is False:
+                raise Refused(f"it is switched off in {clients()[agent].file()}")
+            tools, says = try_entry(e.raw, project)
+            if tools != (LOOK if level == "look" else ALL):
+                held = re.search(r"No jobs can be started from here: .*", says)
+                raise Refused(held[0] if held else f"it offers {', '.join(sorted(tools)) or 'no tools'}")
+            lines.append(f"{label}: works, {len(tools)} tools ({', '.join(sorted(tools))}), --jobs {level}{more}")
+        except Refused as why:
+            fine = False
+            lines.append(f"{label}: connected with --jobs {level}, but {why}{more}")
+    return lines, fine

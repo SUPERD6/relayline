@@ -35,8 +35,9 @@ def open_db(state: Path, mode: str):
     return db
 
 
-def init(state, room, project, members):
-    """Operator action only. A room cannot be silently rebound to a different audience or path."""
+def init(state, room, project, members, grow=False):
+    """Operator action only. A room cannot be silently rebound to a different audience or path. `grow` (`ccx mcp add`):
+    members the room does not have yet join it; nobody leaves, and the path stays."""
     validate_id(room)
     names = sorted({validate_id(x) for x in members})
     project = project.resolve(strict=True)
@@ -60,6 +61,10 @@ def init(state, room, project, members):
             db.execute("CREATE INDEX IF NOT EXISTS active ON notes(expires) WHERE reply IS NULL")
             db.execute("INSERT OR IGNORE INTO rooms VALUES(?,?,?)", (room, str(project), json.dumps(names)))
             saved = db.execute("SELECT * FROM rooms WHERE room=?", (room,)).fetchone()
+            if grow and saved and saved["project"] == str(project):
+                names = sorted({*names, *json.loads(saved["members"])})
+                db.execute("UPDATE rooms SET members=? WHERE room=?", (json.dumps(names), room))
+                return
             if not saved or (saved["project"], json.loads(saved["members"])) != (str(project), names):
                 raise Rejected("room_conflict")
     finally:

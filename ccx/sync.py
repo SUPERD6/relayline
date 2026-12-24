@@ -682,6 +682,8 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
     for name, s in (conf.get("mcp_servers") or {}).items():
         if name in HOST_SPECIFIC_MCP or name in reg["servers"] or s.get("enabled") is False:
             continue
+        if any(str(x).endswith("mcp_handoff.py") for x in s.get("args") or []):
+            continue  # ccx's own (`ccx mcp`): it names the tool that connects, so another tool must not use it
         if "command" not in s:
             continue  # URL servers: add manually with their auth settings
         # env values often hold tokens: never copy them into the hub or another tool (#645); keep key names only
@@ -702,13 +704,13 @@ def import_codex_mcp(p: Paths, plan: Plan, quiet_missing: bool = False) -> None:
                                  "add them yourself in the other tool if it needs them")
 
 
-def _run_mcp(argv: list[str], label: str) -> None:
-    """Run one `mcp add` command; a failure is a one-line error naming the command (cli.py prints a RuntimeError as
-    `error`), not a CalledProcessError traceback in the middle of setup."""
+def _run_mcp(argv: list[str], label: str, cwd: Path | None = None) -> None:
+    """Run one `mcp add` or `mcp remove` command of a tool; a failure is a one-line error naming the command (cli.py
+    prints a RuntimeError as `error`), not a CalledProcessError traceback in the middle of setup."""
     try:
         argv = direct_argv(argv)    # JSON/env text as arguments: never through a .cmd shim (#685)
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace")
+                           errors="replace", cwd=cwd)
     except ValueError as e:
         raise RuntimeError(f"`{label}` not run: {e}") from e
     except OSError as e:

@@ -1,0 +1,208 @@
+"""`ccx mcp add | status | remove`: with stand-ins for the AI tools' own `mcp` commands and the real server behind them."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from ccx import agents, mcp_connect as mc, sync
+from ccx.config import Paths
+
+ROOT = Path(__file__).resolve().parents[1]
+FAKE = ROOT / "tests" / "fakes" / "fake_mcp_client.py"
+MINE = 'model = "m"\n\n[mcp_servers.mine]\ncommand = "foo"\n'
+
+
+class Home:
+    """One person's machine: three AI tools, a hub and a project, all in a temporary folder."""
+    def __init__(self, tmp, monkeypatch):
+        self.tmp, self.project = tmp, tmp / "My Project"
+        for d in ("bin", "claude", "codex", "agy", "hub", "My Project/sub"):
+            (tmp / d).mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q"], cwd=self.project, check=True)
+        (tmp / "codex" / "config.toml").write_text(MINE, encoding="utf-8")
+        for k in [k for k in os.environ if k.startswith("CCX_")]:
+            monkeypatch.delenv(k)
+        env = {"CCX_HUB": tmp / "hub", "CLAUDE_CONFIG_DIR": tmp / "claude", "CODEX_HOME": tmp / "codex",
+               "CCX_AGY_HOME": tmp / "agy", "PYTHONUTF8": "1", "CCX_NO_LOCATE": "1"}
+        for tool, var in (("claude", "CLAUDE"), ("codex", "CODEX"), ("agy", "ANTIGRAVITY")):
+            env[f"CCX_{var}_BIN"] = shutil.copy(FAKE, tmp / "bin" / f"{tool}.py")
+        for k, v in env.items():
+            monkeypatch.setenv(k, str(v))
+        self.p = Paths(tmp / "hub")
+
+    def ccx(self, *args, cwd=None, code=0):
+        r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), *map(str, args)], cwd=cwd or self.project, text=True,
+                           capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120)
+        assert r.returncode == code, r.stdout + r.stderr
+        return r.stdout + r.stderr
+
+    def calls(self):
+        f = self.tmp / "bin" / "calls.jsonl"
+        return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+    def codex(self):
+        return tomllib.loads((self.tmp / "codex" / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    return Home(tmp_path.resolve(), monkeypatch)
+
+
+def test_the_preview_says_what_would_change_and_changes_nothing(home):
+    out = home.ccx("mcp", "add")
+    assert "nothing changed" in out and out.count("[dry-run]") == 3 and "--jobs look: see the jobs" in out
+    assert str(home.tmp / "codex" / "config.toml") in out                  # the person sees which file it is
+    assert not home.calls() and not (home.tmp / "hub" / "ccx").exists()
+
+
+def test_connect_look_and_undo(home):
+    out = home.ccx("mcp", "add", "--apply")
+    assert out.count("works, 2 tools (ccx_note, ccx_show), --jobs look") == 3, out
+    did = home.calls()
+    assert [c[:3] for c in did] == [["codex", "mcp", "add"], ["claude", "mcp", "add-json"], ["agy", "mcp", "add"]]
+    # from a folder inside the project it is the same connection; again changes nothing
+    again = home.ccx("mcp", "add", "--apply", cwd=home.project / "sub")
+    assert "Nothing had to be changed" in again and home.calls() == did
+    assert home.ccx("mcp", "status").count("works") == 3
+    assert "WARN" not in home.ccx("mcp", "remove") and home.calls() == did             # a preview
+    home.ccx("mcp", "remove", "--apply")
+    assert (home.tmp / "codex" / "config.toml").read_text(encoding="utf-8") == MINE
+    assert home.ccx("mcp", "status").count("not connected") == 3
+    assert "nothing to remove" in home.ccx("mcp", "remove", "--apply")
+    assert (home.tmp / "hub" / "ccx" / "mcp" / "receipts.sqlite3").exists()            # ccx's own records stay
+
+
+def test_a_level_is_raised_on_request_and_kept_after_that(home):
+    home.ccx("mcp", "add", "--only", "codex,claude", "--apply")
+    out = home.ccx("mcp", "add", "--only", "codex,claude", "--jobs", "write", "--check", "tests=python -m pytest -q \"a b\"",
+                   "--max-usd", "1.5", "--apply")
+    assert out.count("works, 4 tools") == 2 and "Antigravity" not in out
+    assert "nothing to change" in home.ccx("mcp", "add", "--only", "codex,claude")
+    for agent, wait in (("codex", 50), ("claude", 600)):          # the long wait only where the tool needs nothing for it
+        [e] = mc.ours(home.p, agent)
+        assert (e.options.jobs, e.options.max_usd, e.options.wait_limit) == ("write", 1.5, wait)
+        assert e.options.check == [("tests", 'python -m pytest -q "a b"')] and not e.options.rules_ok
+    # lowered again: the check and the cap stay
+    home.ccx("mcp", "add", "--only", "codex", "--jobs", "look", "--apply")
+    assert mc.ours(home.p, "codex")[0].options.max_usd == 1.5
+
+
+def test_what_the_person_added_by_hand_is_kept_or_named(home):
+    home.ccx("mcp", "add", "--only", "codex", "--jobs", "write", "--apply")
+    f = home.tmp / "codex" / "config.toml"
+    f.write_text(f.read_text(encoding="utf-8").replace('"--wait-limit", "50"]', '"--wait-limit", "600", "--rules-ok"]\n'
+                                                                                 'tool_timeout_sec = 660'), encoding="utf-8")
+    was = f.read_text(encoding="utf-8")
+    assert "660" in was and "nothing to change" in home.ccx("mcp", "add", "--only", "codex")
+    out = home.ccx("mcp", "add", "--only", "codex", "--max-usd", "1", "--apply", code=1)
+    assert "tool_timeout_sec" in out and "--rules-ok" in out
+    [e] = mc.ours(home.p, "codex")
+    assert e.options.rules_ok and e.options.wait_limit == 50              # a long wait would now run into Codex's own limit
+
+
+def test_an_entry_that_is_not_ccxs_is_left_alone(home):
+    f = home.tmp / "claude" / ".claude.json"
+    f.write_text(json.dumps({"projects": {str(home.project): {"mcpServers": {"ccx": {"command": "mine", "args": []}}}}}))
+    was = f.read_text()
+    out = home.ccx("mcp", "add", "--only", "claude", "--apply", code=1)
+    assert "ccx did not make" in out and f.read_text() == was
+    assert "nothing to remove" in home.ccx("mcp", "remove", "--only", "claude", "--apply") and f.read_text() == was
+    f.write_text("{ not json")
+    assert "not valid JSON" in home.ccx("mcp", "add", "--only", "claude", "--apply", code=1)
+    assert f.read_text() == "{ not json"
+
+
+def test_two_projects_do_not_touch_each_other(home):
+    other = home.tmp / "elsewhere" / "My Project"
+    other.mkdir(parents=True)
+    home.ccx("mcp", "add", "--apply")
+    home.ccx("mcp", "add", "--jobs", "read", "--project", other, "--apply")
+    assert len(home.codex()) == 3 and "1 other project connected" in home.ccx("mcp", "status")
+    home.ccx("mcp", "remove", "--apply")
+    assert home.ccx("mcp", "status", "--project", other).count("works, 4 tools") == 3
+    assert "ccx mcp:" in home.ccx("mcp", "remove", "--all", "--project", other, code=1)
+    home.ccx("mcp", "remove", "--all", "--apply")
+    assert list(home.codex()) == ["mine"]
+
+
+def test_uninstall_takes_the_connections_out_too(home):
+    home.ccx("mcp", "add", "--apply")
+    assert home.ccx("uninstall").count("remove the MCP server") == 3 and len(home.codex()) == 2
+    home.ccx("uninstall", "--apply")
+    assert list(home.codex()) == ["mine"] and not any(mc.ours(home.p, a) for a in mc.clients())
+    assert "nothing to remove" in home.ccx("uninstall")
+
+
+def test_status_tells_a_broken_connection(home):
+    home.ccx("mcp", "add", "--only", "codex", "--apply")
+    f = home.tmp / "codex" / "config.toml"
+    good = f.read_text(encoding="utf-8")
+    f.write_text(good.replace(json.dumps(sys.executable), json.dumps(str(home.tmp / "gone"))), encoding="utf-8")
+    assert "does not start" in home.ccx("mcp", "status", code=1)
+    out = home.ccx("mcp", "add", "--only", "codex", "--apply")             # the same command repairs it
+    assert "change the MCP server" in out and "works, 2 tools" in out
+    f.write_text(good, encoding="utf-8")
+    (home.tmp / "hub" / "ccx" / "mcp" / "receipts.sqlite3").unlink()
+    assert "it ended at once: ccx-handoff" in home.ccx("mcp", "status", code=1)
+    assert "Nothing had to be changed" in home.ccx("mcp", "add", "--only", "codex", "--apply")      # and this
+
+
+def test_a_change_the_tool_refuses_leaves_the_old_connection(home):
+    home.ccx("mcp", "add", "--only", "codex", "--apply")
+    was = home.codex()
+    (home.tmp / "bin" / "fail").write_text("")
+    out = home.ccx("mcp", "add", "--only", "codex", "--jobs", "write", "--apply", code=1)
+    assert "not changed: `codex mcp add ...` failed" in out and "Traceback" not in out and home.codex() == was
+
+
+def test_not_from_inside_a_job_nor_from_a_copy_that_goes_away(home, monkeypatch):
+    monkeypatch.setenv("CCX_DEPTH", "1")
+    assert "doing a job" in home.ccx("mcp", "add", "--jobs", "write", "--apply", code=1) and not home.calls()
+    for path in ("/h/.cache/uv/archive-v0/x/lib/python3.13/site-packages/ccx", "/h/.cache/pipx/ab12/lib/site-packages/ccx",
+                 "/h/.claude/plugins/cache/relayline/relayline/0.8.2/ccx"):
+        assert mc.passing_copy(Path(path)), path
+    for path in ("/h/.local/share/uv/tools/relayline/lib/python3.13/site-packages/ccx",
+                 "/h/.local/share/pipx/venvs/relayline/lib/python3.13/site-packages/ccx", "/h/src/relayline/ccx"):
+        assert mc.passing_copy(Path(path)) is None, path
+
+
+def test_a_folder_too_wide_for_one_project_is_refused(home):
+    (home.tmp / "plain").mkdir()
+    assert "too wide" in home.ccx("mcp", "add", "--project", home.tmp, "--apply", code=1)
+    assert "not a folder" in home.ccx("mcp", "add", "--project", home.tmp / "nowhere", code=1)
+    for verb in ("add", "status", "remove"):
+        assert "it can: " in home.ccx("mcp", verb, "--only", "gemini", code=1)
+    assert not home.calls()
+
+
+def test_a_worktree_connects_its_main_checkout(home):
+    g = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run([*g, "commit", "-q", "--allow-empty", "-m", "x"], cwd=home.project, check=True)
+    subprocess.run([*g, "worktree", "add", "-q", str(home.tmp / "wt")], cwd=home.project, check=True)
+    assert mc.project_of(home.tmp / "wt")[0] == mc.project_of(home.project / "sub")[0] == home.project
+
+
+def test_the_shared_registry_never_takes_up_a_connection(home):
+    """It names the tool that connects (`--actor codex`), so `ccx sync` must not give it to Claude Code."""
+    home.ccx("mcp", "add", "--only", "codex", "--apply")
+    plan = sync.Plan(apply=False)
+    sync.import_codex_mcp(home.p, plan)
+    assert len(plan.actions) == 1 and plan.actions[0].endswith(": mine")
+
+
+def test_every_tool_that_can_wait_long_can_be_connected():
+    assert set(mc.clients()) == {a.name for a in agents.all_adapters() if a.long_wait is not None}
+
+
+@pytest.mark.parametrize("name", ["My Project", "项目", "2048", "a" * 60, "x_y.z"])
+def test_the_name_in_the_entry_is_one_the_server_takes(name, tmp_path):
+    import re
+    from ccx.handoff_store import NAME
+    room = mc.room_of(tmp_path / name)
+    assert re.fullmatch(NAME, room) and room != mc.room_of(tmp_path / "b" / name)
