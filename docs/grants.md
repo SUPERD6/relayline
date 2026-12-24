@@ -50,7 +50,8 @@ close it. A PIN typed into it then does nothing: press Cancel in it.
 hello_verifier = true
 ```
 
-On the machine it was tried on, both windows came to the front by themselves. The dashboard runs in the background, so the
+On the machine it was tried on, both windows came to the front by themselves (before ccx's own small window was made unseen;
+not tried again since). The dashboard runs in the background, so the
 [Windows foreground lock](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) may
 keep its window behind: look for "ccx - Windows Hello" in the taskbar.
 
@@ -58,7 +59,8 @@ It shows that you are there, not that you meant it: an AI on your desktop can br
 your face. Read the text before you agree. It does not hold a program that changes ccx's files or environment.
 
 The PowerShell script is fixed and gets the text as data. Characters other than ASCII and common
-Chinese ones, with `，。、：；！？（）…`, are written as `\uXXXX`. A text that is over 512 characters with the words about the
+Chinese ones, with `，。、：；！？（）…`, are written as `\uXXXX`, and so is a backslash that
+would read as part of such a code. A text that is over 512 characters with the words about the
 minute is refused before any window opens. Only a finished `Verified` with this call's own number counts; an odd, extra or
 late reply does not.
 
@@ -173,7 +175,7 @@ fingerprint in the system dialog, then verify. The child command spends the gran
 confirms startup. Check the run or log before retrying. Chat `discuss` and `say`, board replies, workbench
 decisions and replies, and memory approvals remain copy-only. **While the [person check](#person-check-windows-hello) is
 off, all protected actions fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
-The preview lists each piece and its checks in separate fields. A newline in one undo path appears as `\n` inside a quoted name. In the system summary, `\u00b7` stands for a literal middle dot and `\\` for a backslash.
+The preview lists each piece and its checks in separate fields. A newline in one undo path appears as `\n` inside a quoted name. In the system summary, `\u00b7` stands for a literal middle dot. A backslash is shown as it is, and as `\u005c` where it would read as part of such a code.
 In a chat command preview, an invisible character such as a zero-width space appears as `\u200b`. A typed backslash followed by `u200b` appears as `\\u200b`.
 The system summary shortens long project paths and branch names after accounting for escaped characters. Check the complete ones on the page.
 Chat offers manual commands only for ordinary tasks, `ccx run`, `ccx discuss` and `ccx say`.

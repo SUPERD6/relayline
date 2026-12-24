@@ -1,6 +1,7 @@
 """When Windows Hello is asked and what its answer means (ccx/personcheck.py, called by ccx/onlyperson.py and the dashboard).
 A fake powershell answers (tests/fakes/fake_powershell.py); no case shows a real prompt."""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -124,9 +125,9 @@ def test_a_folder_is_named_once_and_a_backslash_is_one(project, ps):
     switch()
     here = str(project)
     for argv in (["q", "budget", "50", "--cwd", here], ["q", "budget", "50", f"--cwd={here}/"], ["q", "budget", "50"],
-                 ["q", "budget", "50", "--cwd", "elsewhere"]):
+                 ["q", "budget", "50", "--cwd", "elsewhere"], ["q", "--cwd", "elsewhere", "budget", "50", "--cwd", here]):
         assert personcheck.check("cap", argv, here)[0] == "ok"
-    assert [x["message"].count(project.name) for x in ps()] == [1, 1, 1, 1]
+    assert [x["message"].count(project.name) for x in ps()] == [1, 1, 1, 1, 2]              # two are typed: say which counts
     seen = [personcheck._word(x) for x in (
         r"D:\work\users", r"D:\my work\a", r"D:\my work" + "\\", r"a\u00b7b", "a·b", 'a b\\" c', 'a b" c', "a\nb", r"a\nb")]
     assert seen == [r"D:\work\users", r'"D:\my work\a"', r'"D:\my work\u005c"', r'"a\u005cu00b7b"', r'"a\u00b7b"',
@@ -283,11 +284,28 @@ def test_the_detached_half_of_a_batch_asks_no_second_time(project, ps, monkeypat
     monkeypatch.setenv("FAKE_PS_ANSWER", "Canceled")
     assert half(["q", "run", "--max-usd", "90"], "1") == 2 and len(ps()) == 2       # the variable alone says nothing
     assert half(child, "0" * 32) == 2 and half(child, "../x") == 2 and len(ps()) == 4
+    kept = personcheck._handed(paths(), word).read_text(encoding="utf-8")
+    monkeypatch.setenv("CCX_QUEUE_BG", word)                                        # the person was shown another folder
+    assert not personcheck.handed_on(paths(), child, str(project / "other"))
+    personcheck._handed(paths(), word).write_text(kept, encoding="utf-8")
     assert half(child, word) == 0 and ran == [child] and len(ps()) == 4
     assert half(child, word) == 2 and len(ps()) == 5                                # once
-    for change in ({"line": child, "at": 0}, {"line": ["q", "run"], "at": time.time()}, [], {"at": time.time()}):
+    now, here = time.time(), str(project)
+    for change in ({"line": child, "folder": here, "at": 0}, {"line": ["q", "run"], "folder": here, "at": now}, [],
+                   {"line": child, "at": now}):
         personcheck._handed(paths(), word).write_text(json.dumps(change), encoding="utf-8")
         assert half(child, word) == 2
+
+
+def test_a_word_that_was_never_used_is_cleared_away(project, ps):
+    switch()
+    old = personcheck._handed(paths(), "0" * 32)
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("{}", encoding="utf-8")
+    os.utime(old, (1, 1))
+    assert personcheck.check("cap", ["q", "run", "--bg"], str(project))[0] == "ok"
+    words = [personcheck.hand_on(paths(), ["q", "run", "--bg"]) for _ in range(2)]
+    assert {f.stem for f in old.parent.glob("*.agreed")} == set(words)
 
 
 def test_nobody_was_asked_and_nothing_is_handed_on(project, ps):

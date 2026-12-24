@@ -3,6 +3,7 @@ ccx/onlyperson.py) and for the dashboard (`status` and `verifier`). Off unless t
 [security]. When it is on, no answer is no yes: a machine that cannot ask refuses too."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -28,7 +29,7 @@ SAYS = {"merge": ("把活放进受保护的分支", "land work in a protected br
         "publish": ("把东西发到 GitHub", "put something of yours on GitHub")}
 _seen: dict = {}
 _asking = threading.Lock()
-_agreed: list = []          # the command lines the person agreed to in this process
+_agreed: list = []          # the commands the person agreed to in this process, and where
 
 
 def _on(repair: bool = False) -> bool:
@@ -118,7 +119,7 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
         return "unavailable", why
     zh, en = SAYS.get(what, (what, what))
     cwd = [y for x, y in zip(argv, argv[1:]) if x == "--cwd"] + [x[6:] for x in argv if x.startswith("--cwd=")]
-    named = any(_same(x) == _same(folder) for x in cwd)     # the command says it already
+    named = len(cwd) == 1 and _same(cwd[0]) == _same(folder)            # the command says it already
     text = " · ".join([f"同意 ccx {zh}吗？ / Let ccx {en}?", " ".join(["ccx", *map(_word, argv)]),
                        *([] if named else [_place(folder)])])
     if len(text) > hello.MAX_SUMMARY:                       # never a part of it: the rest may be what matters
@@ -127,7 +128,7 @@ def check(what: str, argv: list[str], folder: str) -> tuple[str, str]:
           "Windows 正在核对是不是你本人，窗口可能被挡在后面。", file=sys.stderr, flush=True)
     word = hello.HelloVerifier()(text)
     if word == hello.VERIFIED:
-        _agreed.append(_line(argv))
+        _agreed.append({"line": _line(argv), "folder": folder})
         return "ok", ""
     if word == "error:timeout":
         word += ": no yes within a minute. A window that is still open does nothing any more: press Cancel in it"
@@ -140,22 +141,27 @@ def _line(argv: list[str]) -> list[str]:
 
 def hand_on(p, argv: list[str]) -> str:
     """For the detached half of a command, which is the same line again: a word that saves it from asking twice, once."""
-    if _line(argv) not in _agreed:
+    said = [x for x in _agreed if x["line"] == _line(argv)]
+    if not said:
         return "1"
     word = secrets.token_hex(16)
-    write_json(_handed(p, word), {"line": _line(argv), "at": time.time()})
+    for old in _handed(p, word).parent.glob("*.agreed"):    # left behind by one that never started
+        with contextlib.suppress(OSError):
+            if time.time() - old.stat().st_mtime > HANDED_S:
+                old.unlink()
+    write_json(_handed(p, word), {**said[-1], "at": time.time()})
     return word
 
 
-def handed_on(p, argv: list[str]) -> bool:
-    """Did the person agree to this very line a moment ago, in the process that started this one?"""
+def handed_on(p, argv: list[str], folder: str) -> bool:
+    """Did the person agree to this very line in this folder a moment ago, in the process that started this one?"""
     word = os.environ.get("CCX_QUEUE_BG", "")
     if not p or not re.fullmatch("[0-9a-f]{32}", word):
         return False
     try:
         row = json.loads(_handed(p, word).read_text(encoding="utf-8"))
         _handed(p, word).unlink()                           # before the yes: what cannot be used up is none
-        return row["line"] == _line(argv) and 0 <= time.time() - row["at"] < HANDED_S
+        return row["line"] == _line(argv) and row["folder"] == folder and 0 <= time.time() - row["at"] < HANDED_S
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
 
