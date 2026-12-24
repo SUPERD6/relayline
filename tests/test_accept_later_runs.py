@@ -154,6 +154,25 @@ def test_a_resume_that_stopped_before_it_changed_anything(proj):  # noqa: F811
     assert proj.accept(a)["accepted"][0]["run"] == a and (proj.work / "a.txt").read_text() == "two\n"
 
 
+def test_a_run_that_put_the_files_of_an_older_one_back_did_change_something(proj):  # noqa: F811
+    one = proj.give(TWO, "change a")["run_id"]
+    two = go_on(proj, one, "open('a.txt','w').write('three\\n')")
+    verify(proj, two, "--ok", "1")
+    back = go_on(proj, one, TWO)                            # from the first run again: its files are the first one's
+    verify(proj, back, "--ok", "0", "--reason", "wrong")
+    before = proj.state()
+    assert back in why(proj.accept(two, code=2)) and proj.state() == before
+
+
+def test_a_question_about_a_good_run_does_not_stand_for_it(proj):  # noqa: F811
+    a = proj.give(TWO, "change a")["run_id"]
+    verify(proj, a, "--ok", "1")
+    rec, r = proj.run_it("", "run", "--after", a, "--to", "codex", "--mode", "read", "--review", "off", "is it fast?")
+    assert rec, r.stdout + r.stderr
+    proj.ccx("verify", rec["run_id"], "--ok", "1")
+    assert listed(proj, a) and proj.accept(a)["accepted"]
+
+
 def test_a_later_run_that_was_dismissed(proj):  # noqa: F811
     a = proj.give(TWO, "change a")["run_id"]
     verify(proj, a, "--ok", "1")

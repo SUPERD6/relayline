@@ -32,14 +32,22 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) else project
 
 
-def _end(run_dir: Path) -> tuple | None:
-    """How the run left the files (workspace.mark_run_end); None when that is not known of every one of them."""
+def _snapshot(run_dir: Path) -> dict:
     try:
         snap = json.loads((run_dir / "undo.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return snap if isinstance(snap, dict) else {}
+
+
+def _end(run_dir: Path) -> tuple | None:
+    """How the run left the files (workspace.mark_run_end); None when that is not known of every one of them."""
+    snap = _snapshot(run_dir)
+    try:
         after, new = snap["after"], snap.get("end_blobs") or {}
         whole = after["tree"] and not after.get("big") and len(new) == len(after["untracked"])
-        return (after["tree"], new) if whole else None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return (after["head"], after["tree"], new) if whole else None
+    except (KeyError, TypeError, AttributeError):
         return None
 
 
@@ -63,7 +71,9 @@ def stands(run_dir: Path, rec: dict) -> bool:
         return True
     if rec.get("no_changes") or rec.get("diffstat") == "no changes":
         return False
-    before = rec.get("resumed_from")                 # what a resume says it changed counts from the start of its chain
+    # In a chain it began from just what the run before it left, and what it says it changed counts from the chain's start.
+    # Outside one it counts from its own start: files like those of an older run can be a change (it put them back)
+    before = rec.get("resumed_from") if undo_group(run_dir) != run_dir.name else None
     if isinstance(before, str) and (end := _end(run_dir)) and end == _end(run_dir.parent / before):
         return False
     done = _undone(run_dir)
@@ -72,10 +82,7 @@ def stands(run_dir: Path, rec: dict) -> bool:
 
 def undo_group(run_dir: Path) -> str:
     """`ccx undo` of a run takes back all the runs of its chain at once: the first of them (workspace.chain_snapshot)."""
-    try:
-        first = json.loads((run_dir / "undo.json").read_text(encoding="utf-8")).get("chain_from")
-    except (OSError, ValueError, RecursionError, AttributeError):
-        first = None
+    first = _snapshot(run_dir).get("chain_from")
     return first if isinstance(first, str) else run_dir.name
 
 
@@ -105,7 +112,7 @@ def speaks(runs: Path, recs: dict, later: str, rid: str, latest: bool) -> bool:
     be looked at. One judged wrong, taken back, dismissed, or that changed nothing leaves `rid` as good as it was."""
     rec, said = recs[later], recs[later].get("verdict") or {}
     if (rid not in earlier(recs, later) or _undone(runs / later) is not None or rec.get("dismissed")
-            or rec.get("kind") == "no_changes"):
+            or rec.get("kind") == "no_changes" or rec.get("mode") != "write"):
         return False
     if type(said.get("ok")) is bool and not said.get("soft"):
         return said["ok"]                            # both are in the same copy: this one is listed, or was settled
