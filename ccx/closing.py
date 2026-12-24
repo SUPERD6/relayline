@@ -7,7 +7,7 @@ import os
 import time
 from pathlib import Path
 
-from . import archive, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
+from . import archive, assessment, guardrails, ledger, oslock, project, queue, recover, tailread, tidy, workspace
 from .config import Paths
 from .transcript import claude_project_dirs
 
@@ -160,6 +160,9 @@ def _pieces(root: Path, p: Paths) -> tuple[list[tuple[str, str, str]], list[Path
             state = "was rejected" if it.get("rejected") else (
                 "is done and not merged" if it.get("verdict") is not False else "was judged wrong and not put right")
             out.append((i, "queue", f"{it.get('title') or i}: {state}"))
+        elif (new := it.get("latest_run")) and new != (it.get("verdict_run") or it.get("run")) and (
+                assessment.assess(ledger.load_run(p, new))["decision"] != "accepted"):
+            out.append((i, "queue", f"{it.get('title') or i}: nobody judged its repair {new}"))
         else:
             continue
         if isinstance(it.get("worktree"), str):

@@ -919,9 +919,9 @@ def prune_project(
 # ------------------------------------------------------------------ worktrees that are the person's to decide on
 def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = frozenset()) -> list[dict]:
     """The linked worktrees of this repository that ccx never clears from here, whatever is in them, because the branch or
-    the place is not one it made, or the project is only a folder of the repository: {"path", "branch", "bytes", "state",
-    "next" when git would remove it and nothing is lost}. `state`: `merged` (nothing in it that is not elsewhere),
-    `unfinished` (something in `leave` lies in it), or a reason as in `kept`. Reads only."""
+    the place is not one it made, or the project is only a folder of the repository: {"path", "branch", "bytes", "state"}.
+    `state`: `merged` (nothing in it that is not elsewhere; another program may still be at work in it), `unfinished`
+    (something in `leave` lies in it), or a reason as in `kept`. Reads only."""
     root = workspace.canonical(root)
     top = root if (root / ".git").exists() else _top(root)
     listed = _git(top, "worktree", "list", "--porcelain") if top else None
@@ -956,13 +956,11 @@ def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = froze
                  else _work_in(top, wt, base))
         if state == "merged" and any(_same_or_inside(x, wt) for x in leave):
             state = "unfinished"
-        at, there = as_typed(top), as_typed(wt)
         try:
             size = _dir_size(wt)
         except OSError:                 # a folder this user may not look into
             size = 0
-        return {"path": str(wt), "branch": branch, "bytes": size, "state": state,
-                **({"next": f"git -C {at} worktree remove {there}"} if state == "merged" and at and there else {})}
+        return {"path": str(wt), "branch": branch, "bytes": size, "state": state}
     with ThreadPoolExecutor(max_workers=8) as pool:         # git is asked five times for each
         out = list(pool.map(look, found))
     return sorted(out, key=lambda w: (w["state"] != "merged", -w["bytes"]))
@@ -1043,8 +1041,9 @@ def summed_up(worktrees: list[dict]) -> dict:
     return {"count": len(worktrees), "bytes": sum(w["bytes"] for w in worktrees), "by_state": kinds,
             "list": worktrees[:_NAMED_MAX],
             "note": "ccx clears none of these from here: it did not make the branch or the folder, or the project is only a "
-                    "folder of the repository. Those with `next` hold nothing that is not in git elsewhere and no run needs "
-                    "them; that command removes the folder, the branch stays."}
+                    "folder of the repository. Those that are `merged` hold nothing that is not in git elsewhere, and no "
+                    "run of ccx needs them. Whether another program is still at work there ccx cannot tell: remove them in "
+                    "the program that opened them."}
 
 
 # ------------------------------------------------------------------ by itself, once a day

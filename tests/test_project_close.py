@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -530,7 +529,7 @@ def test_worktrees_ccx_did_not_make_are_listed_for_the_person_and_stay(proj):
         "r-1": "merged", "r-3": "dirty_working_tree", "away": "unmerged_commits"}
     assert said["count"] == 3 and said["by_state"]["merged"]["count"] == 1 and said["bytes"] > 18000
     assert [Path(w["path"]).name for w in said["list"]] == ["r-1", "r-3", "away"]       # what can go first, then the biggest
-    assert [bool(w.get("next")) for w in said["list"]] == [True, False, False] and not ours.exists()
+    assert not ours.exists() and all(w.keys() == {"path", "branch", "bytes", "state"} for w in said["list"])   # and no command
     (named / ".git-ignored").write_text("x", encoding="utf-8")
     (root / ".git" / "info").mkdir(exist_ok=True)
     (root / ".git" / "info" / "exclude").write_text(".git-ignored\n", encoding="utf-8")
@@ -538,8 +537,7 @@ def test_worktrees_ccx_did_not_make_are_listed_for_the_person_and_stay(proj):
     assert out["worktrees_you_decide"]["by_state"].keys() == {"ignored_files", "dirty_working_tree", "unmerged_commits"}
     assert all(d.exists() for d in (named, away, busy))
     (named / ".git-ignored").unlink()
-    say = next(w["next"] for w in closing.preview(root, p)["worktrees_you_decide"]["list"] if "next" in w)
-    assert subprocess.run(shlex.split(say)).returncode == 0 and not named.exists() and git(root, "branch", "--list", "mine").strip()
+    assert closing.preview(root, p)["worktrees_you_decide"]["by_state"]["merged"]["count"] == 1
 
 
 def test_a_project_inside_is_left_alone(proj):
@@ -657,13 +655,11 @@ def test_on_windows_no_command_is_better_than_one_for_another_folder(proj, monke
         assert guardrails.as_typed(s) is None, s
     monkeypatch.setattr(guardrails, "as_typed", lambda _: None)
     assert closing.preview(root, p, cwd=root.parent)["next"] == f"ccx project close --apply  (typed in {root})"
-    git(root, "worktree", "add", "-q", "-b", "side", str(root.parent / "side"))
-    assert "next" not in closing.preview(root, p)["worktrees_you_decide"]["list"][0]
 
 
 # ------------------------------------------------------------------ what lies in a worktree, and who needs it
 def theirs(root, p) -> dict:
-    return {Path(w["path"]).name: (w["state"], "next" in w) for w in guardrails.not_ccxs(root, leave=closing.needed(root, p)[0])}
+    return {Path(w["path"]).name: w["state"] for w in guardrails.not_ccxs(root, leave=closing.needed(root, p)[0])}
 
 
 def test_a_worktree_a_run_needs_gets_no_command(proj):
@@ -677,11 +673,11 @@ def test_a_worktree_a_run_needs_gets_no_command(proj):
     record(p, root.parent / "went-on", "r-5", resumed_from="r-4")
     it = queue.add(root, "paint", "blue")
     queue.update(root, it["id"], status="done", worktree=str(root.parent / "piece"), branch="piece")
-    want = {"free": ("merged", True), "busy": ("unfinished", False), "cut": ("unfinished", False), "over": ("merged", True),
-            "went-on": ("merged", True), "piece": ("unfinished", False)}
+    want = {"free": "merged", "busy": "unfinished", "cut": "unfinished", "over": "merged",
+            "went-on": "merged", "piece": "unfinished"}
     assert theirs(root, p) == want
     r = cli(p, "project", "prune", "--cwd", str(root))
-    assert {Path(w["path"]).name: (w["state"], "next" in w) for w in json.loads(r.stdout)["worktrees_you_decide"]["list"]} == want
+    assert {Path(w["path"]).name: w["state"] for w in json.loads(r.stdout)["worktrees_you_decide"]["list"]} == want
 
 
 def test_those_ccx_made_for_another_checkout_are_not_listed(proj):
@@ -689,7 +685,7 @@ def test_those_ccx_made_for_another_checkout_are_not_listed(proj):
     worktree(root, "r-1")
     git(root, "worktree", "add", "-q", "-b", "side", str(root.parent / "side"))
     of_side = worktree(root.parent / "side", "r-2")
-    assert theirs(root, p) == {"side": ("merged", True)} and of_side.exists()
+    assert theirs(root, p) == {"side": "merged"} and of_side.exists()
     assert theirs(root.parent / "side", p) == {}                # the main checkout is no worktree to clear, nor is it itself
 
 
@@ -712,7 +708,7 @@ def test_locked_the_current_one_and_one_with_a_submodule_stay(proj):
     git(root, "commit", "-qm", "a part")
     git(root, "worktree", "add", "-q", "-b", "mine", str(root.parent / "mine"))
     ours = worktree(root, "r-1")
-    assert theirs(root, p) == {"mine": ("has_submodules", False)}
+    assert theirs(root, p) == {"mine": "has_submodules"}
     out = closing.preview(root, p)
     assert ["submodule" in u["text"] for u in out["unfinished"]] == [True] and "errors" not in out
     git(root, "rm", "-qf", "part")
@@ -746,7 +742,7 @@ def test_an_odd_record_of_any_project_stops_nothing(proj):
     record(p, root.parent, "r-2", resumed_from={"a": 1})
     record(p, 5, "r-3")
     (p.runs / "r-3" / "run.json").write_text('{"run_id": "r-3", "cwd": 5}', encoding="utf-8")
-    assert theirs(root, p) == {"mine": ("merged", True)} and closing.close(root, p)["mode"] == "applied"
+    assert theirs(root, p) == {"mine": "merged"} and closing.close(root, p)["mode"] == "applied"
 
 
 def test_one_inside_another_gets_no_command_for_the_outer(proj):
@@ -754,7 +750,7 @@ def test_one_inside_another_gets_no_command_for_the_outer(proj):
     mine = root.parent / "mine"
     git(root, "worktree", "add", "-q", "-b", "mine", str(mine))
     git(root, "worktree", "add", "-q", "-b", "inner", str(mine / "node_modules" / "inner"))
-    assert theirs(root, p) == {"mine": ("has_nested_worktree", False), "inner": ("merged", True)}
+    assert theirs(root, p) == {"mine": "has_nested_worktree", "inner": "merged"}
 
 
 @pytest.mark.parametrize("how", ["submodule", "separate"])

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -91,11 +92,11 @@ def test_commits_that_are_not_pushed_keep_their_folder(proj, way, branch):  # no
     assert (wt / "r-2.py").exists() and (root.parent / "mine" / "mine.py").exists() and pushed.exists() is (way == "auto")
     left = closing.preview(root, p)
     assert ("not pushed" if branch == "trunk" else "not merged") in next(u["text"] for u in left["unfinished"] if u["id"] == "ccx/r-2")
-    assert all("next" not in w for w in left["worktrees_you_decide"]["list"])
+    assert all(w["state"] != "merged" for w in left["worktrees_you_decide"]["list"])
     git(root, "push", "-q", "origin", f"{here}:refs/heads/{branch}")
     git(root, "fetch", "-q", "origin")
     left = closing.preview(root, p)
-    assert left["unfinished"] == [] and "next" in left["worktrees_you_decide"]["list"][0]
+    assert left["unfinished"] == [] and left["worktrees_you_decide"]["list"][0]["state"] == "merged"
     assert closing.close(root, p)["worktrees_cleared"] == (2 if way == "auto" else 1) and not wt.exists()
 
 
@@ -122,7 +123,7 @@ def test_the_queue_of_every_project_in_the_repository_counts(proj, way):  # noqa
         record(p, wt, wt.name, label="q:q1", parent_run="q-1")      # its record names no subfolder: all say q1, each of its own
     record(p, free, free.name)
     listed = closing.preview(sub, p)["worktrees_you_decide"]["list"]
-    assert {os.path.basename(w["path"]): "next" in w for w in listed} == {
+    assert {os.path.basename(w["path"]): w["state"] == "merged" for w in listed} == {
         "r-sub": False, "r-root": False, "r-its": False, "r-lead": False, "r-free": True}    # r-lead: its queue is only there
     put_away(root, p, way)
     assert [d.exists() for d in (of_sub, of_root, of_lead, free)] == [True, True, True, False]
@@ -208,6 +209,12 @@ def done(at, root, p, rid: str, **more):
     return wt
 
 
+def verify(root, p, rid: str, ok: str) -> None:
+    said = subprocess.run([sys.executable, str(REPO / "ccx.py"), "verify", rid, "--ok", ok, "--note", "looked at"], cwd=root,
+                          capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)}, timeout=60)
+    assert said.returncode == 0, said.stdout + said.stderr
+
+
 @pytest.mark.parametrize("after_the_yes", [False, True])
 @pytest.mark.parametrize("way", ["prune", "close"])
 def test_a_piece_judged_wrong_keeps_its_folder_until_it_is_given_up(proj, way, after_the_yes):  # noqa: F811
@@ -219,13 +226,34 @@ def test_a_piece_judged_wrong_keeps_its_folder_until_it_is_given_up(proj, way, a
         put_away(root, p, way)
         assert wt.exists()
         return
-    said = subprocess.run([sys.executable, str(REPO / "ccx.py"), "verify", wt.name, "--ok", "0", "--note", "send it back"], cwd=root,
-                          capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CCX_HUB": str(p.hub)}, timeout=60)
-    assert said.returncode == 0, said.stdout + said.stderr
+    verify(root, p, wt.name, "0")
     assert "rejected" in str(closing.preview(root, p)["unfinished"])
     put_away(root, p, way)
     assert wt.exists()                                              # ccx said to go on with that run: there
     queue.update(root, "q1", status="failed", verdict=False)        # as `ccx q done q1 --ok 0` writes it
+    put_away(root, p, way)
+    assert not wt.exists()
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_a_repair_nobody_judged_keeps_the_folder(proj, way):  # noqa: F811
+    root, p = proj
+    a, b, c = (f"20261224-1{n}1010-aaaa" for n in range(3))
+    wt = done(root, root, p, a)
+    queue.update(root, "q1", verdict=True, verdict_run=a)           # accepted; then b goes on with it and is judged wrong
+
+    def run(rid, up):
+        record(p, wt, rid, label="q:q1", resumed_from=up, state="finished", ok=True, kind="ok", result={"status": "done"},
+               attempts=[{"agent": "codex", "kind": "ok"}])
+        with open(p.ledger, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"run_id": rid, "label": "q:q1", "cwd": str(wt), "ts": time.time(), "to": "codex"}) + "\n")
+    run(b, a)
+    verify(root, p, b, "0")
+    run(c, b)                                                       # the repair of that: passed, nobody said yes
+    assert "nobody judged" in str(closing.preview(root, p)["unfinished"])
+    put_away(root, p, way)
+    assert wt.exists()
+    verify(root, p, c, "1")
     put_away(root, p, way)
     assert not wt.exists()
 
@@ -261,7 +289,10 @@ def test_a_worktree_whose_run_has_no_record_stays(two, what):
         shutil.rmtree(p.runs / "r-1")
         if what == "not written yet":
             (p.runs / "r-1").mkdir()
-    assert ["next" in w for w in closing.preview(sub, p)["worktrees_you_decide"]["list"]] == [False]
+    other = root / "other"                                          # its queue knows nothing of this run
+    other.mkdir()
+    project.init(other)
+    assert [w["state"] for w in closing.preview(other, p)["worktrees_you_decide"]["list"]] == ["unfinished"]
     for way in ("prune", "close") if what == "gone" else ("prune",):        # (close waits: a run may be just starting)
         put_away(root, p, way)
         assert wt.exists()
