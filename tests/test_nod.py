@@ -315,9 +315,9 @@ class TestWhatTheYesCovers(NodEnv):
         self.q("nod")                                       # beside a record that makes no sense, the others are still held
         left = paths().state / "queue-runs"
         good = json.loads(next(left.glob("q-*.json")).read_text(encoding="utf-8"))
-        for i, pid in ("0", 2 ** 70), ("1", "x"):
-            (left / f"q-{i * 32}.json").write_text(json.dumps({**good, "run_id": f"q-{i * 32}", "pid": pid}), encoding="utf-8")
-        self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "01"})
+        for i, rec in ("0", {**good, "run_id": "q-" + "0" * 32, "pid": 2 ** 70}), ("1", {**good, "run_id": "q-" + "1" * 32, "pid": "x"}), ("2", []):
+            (left / f"q-{i * 32}.json").write_text(json.dumps(rec), encoding="utf-8")
+        self.assertEqual({r["run_id"] for r in json.loads(self.ccx("stop", "--all").stdout)["stop_unknown"]}, {f"q-{i * 32}" for i in "012"})
         self.ccx("stop", "--lift", "--yes")
         self.assertIn("was stopped", self.due()["say"])
 
@@ -738,11 +738,15 @@ class TestTheNextStart(NodEnv):
         self.now = self.start = time.mktime((2026, 1, 12, 9, 0, 0, 0, 0, -1))         # no clock is changed in that week
         row = {"id": "q1", "status": "todo", "skipped": "deepseek: today's budget is used up", "refused": "day_money"}
         self.assertEqual(self.starts(lambda now: {"results": [row]}), [0.2, 15.0, 39.0, 63.0, 87.0, 111.0])
-        self.now = self.start
         self.add("two")
-        self.q("nod")
         other = {"id": "q2", "status": "todo", "skipped": "codex is not installed", "refused": "not_installed"}
-        self.assertEqual(self.starts(lambda now: {"results": [row, other]})[:3], [0.2, 0.5, 1.2])
+        for rows in ([row, other], [row]):                  # the other has a reason of its own, or was not tried
+            self.now = self.start
+            self.q("nod")
+            self.assertEqual(self.starts(lambda now: {"results": rows})[:3], [0.2, 0.5, 1.2])
+        self.assertEqual(self.due()["next"], "no")
+        self.assertEqual(self.ccx("config", "set", "run.paid_daily_usd", "5").returncode, 0)
+        self.assertEqual(self.due()["next"], "now")         # more money a day: that is news
 
     def test_starts_by_hand_do_not_use_up_a_named_end(self):
         end = self.start + 5 * 3600

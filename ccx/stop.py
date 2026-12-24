@@ -314,9 +314,9 @@ def _single(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -> dic
 
 def _runner_gone(rec: dict) -> bool:
     """Has the runner of this queue ended, on this computer? A number no process can have is not asked for (Windows)."""
-    if type(pid := rec.get("pid")) is not int or not 1 < pid < 2 ** 31:
+    if not isinstance(rec, dict) or type(pid := rec.get("pid")) is not int or not 1 < pid < 2 ** 31:
         raise ValueError("invalid queue PID")
-    return rec["host"] == socket.gethostname() and _exited(pid, rec.get("pid_start"))
+    return rec.get("host") == socket.gethostname() and _exited(pid, rec.get("pid_start"))
 
 
 def _no_more_yes(rec: dict) -> None:

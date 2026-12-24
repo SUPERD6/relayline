@@ -17,7 +17,8 @@ import re
 import time
 from pathlib import Path
 
-from . import decisions, queue as wq
+from . import daymoney, decisions, queue as wq
+from .config import daily_cap
 from .fence import block
 from .ledger import midnight
 from .printed import one_line
@@ -304,12 +305,13 @@ def due(p, root: Path, cfg: dict, left_alone=lambda: False, *, mine: bool = Fals
 
 
 def _view(p, q: dict, cfg: dict) -> dict:
-    return wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg))
+    day = [(cfg.get("run") or {}).get("paid_daily_usd"), *(daily_cap(cfg, a) for a in daymoney.paid(cfg))]
+    return {**wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(cfg)), "day_money": day}
 
 
 def _stands(view: dict, nod: Nod) -> str:
-    """How far the list is: what a try, an answer, a verdict or another budget changes, and starting in vain does not."""
-    said = [view["budget_usd"], nod.l0, (view["meta"].get("nod") or {}).get("at"), *(
+    """How far the list is: what a try, an answer, a verdict or another budget (the day's too) changes, and starting in vain does not."""
+    said = [view["budget_usd"], view["day_money"], nod.l0, (view["meta"].get("nod") or {}).get("at"), *(
         [i, _hash(it), *(it.get(k) for k in ("status", "failures", "cuts", "questions", "verdict", "rejected"))]
         for i, it in view["items"].items())]
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()[:32]
@@ -337,7 +339,7 @@ def ends(p, root: Path, cfg: dict, yes: Nod, before: str, stop: dict, say: str |
         return now
     left = [r for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]]
     say = say or stop.get("ask") or stop.get("stopped") or next((r["skipped"] for r in left), None)
-    no_money = not stop.get("kind") and left and all(r.get("refused") == "day_money" for r in left)
+    no_money = not stop.get("kind") and set(now["ids"]) <= {r["id"] for r in left if r.get("refused") == "day_money"}
 
     def make(q):
         if not (rec := _record(q)):
