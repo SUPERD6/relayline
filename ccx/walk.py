@@ -127,10 +127,11 @@ KEPT = " The steps of the run before are there already: change them where the pa
 class Plan:
     """One run's: what the person had set when it began, so that a change made during the run does not count."""
 
-    def __init__(self, setup: dict, cwd: Path, run_id: str):
+    def __init__(self, setup: dict, cwd: Path, run_id: str, runs: Path):
         self.setup, self.cwd, self.top = setup, cwd, git_dirs(cwd).top or cwd
         self.folder = cwd / ".ccx" / "walk"
         self.file = self.folder / f"{run_id}.json"
+        self.copy = runs / run_id / "walk" / "steps.json"
         self.kept = b""             # the steps of the run before, which this one starts from
 
     def ask(self) -> str:
@@ -143,7 +144,7 @@ def begin(p: Paths, cwd: Path, run_id: str, before: Path | None = None, setup: d
     setup = set_up(p, cwd) if setup is None else setup
     if not setup:
         return None
-    plan = Plan(setup, cwd, run_id)
+    plan = Plan(setup, cwd, run_id, p.runs)
     if not _inside(plan.folder, cwd):
         return plan                                      # a link leads out of the project: nothing is written there
     plan.folder.mkdir(parents=True, exist_ok=True)
@@ -181,9 +182,16 @@ def take(plan: Plan, to: Path) -> tuple[list[dict], str]:
 
 
 def tidy(plan: Plan) -> None:
-    """Leave the project as it was: this run's file, and the folder when nobody else's is in it."""
+    """Leave the project as it was: this run's file, and the folder when nobody else's is in it. The steps are kept with the
+    run, also of one that never came to its page (out of quota, a check that failed): whoever goes on starts from them."""
     if not _inside(plan.folder, plan.cwd):
         return
+    try:
+        if plan.file.is_file() and not plan.copy.exists():
+            plan.copy.parent.mkdir(parents=True, exist_ok=True)
+            take(plan, plan.copy.parent)
+    except OSError:
+        pass
     try:
         plan.file.unlink(missing_ok=True)
         if not {x.name for x in plan.folder.iterdir()} - {".gitignore"}:

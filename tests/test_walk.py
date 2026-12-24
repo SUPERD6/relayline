@@ -90,8 +90,8 @@ class Shop(Env):
         os.environ.pop("AGENT_STEPS", None)
         if steps is not None:
             os.environ["AGENT_STEPS"] = steps if isinstance(steps, str) else json.dumps(steps)
-        rec = run(Request(to="codex", brief=task, cwd=self.work, caller="user", check=check,
-                          **{"mode": "write", "review": "off", **kw}), self.p)
+        rec = run(Request(brief=task, cwd=self.work, caller="user", check=check,
+                          **{"to": "codex", "mode": "write", "review": "off", **kw}), self.p)
         assert not (self.work / ".ccx" / "walk").exists(), "ccx left its folder in the project"
         return rec
 
@@ -254,6 +254,21 @@ def test_an_agent_that_takes_over_is_asked_too(shop):
     os.environ["FAKE_STATUS_CODEX"] = "quota"
     rec = shop.go({"index.html": "<h1>New</h1>"}, fallback=True)
     assert rec["agent"] == "claude" and f".ccx/walk/{rec['run_id']}.json" in shop.said_to("claude")[-1]
+
+
+def test_the_steps_of_a_run_that_was_cut_off_are_there_for_the_agent_that_goes_on(shop):
+    shop.playwright(False)
+    walk.set_for(shop.p, shop.work, SERVE, URL)
+    left = [{"see": "New"}]
+    first = shop.go({"index.html": "<h1>New</h1>"}, left, check=f'"{sys.executable}" -c "raise SystemExit(1)"')
+    assert "walk" not in first
+    never = walk.begin(shop.p, shop.work, "never-began", shop.p.runs / first["run_id"])        # one between that did nothing
+    walk.tidy(never)
+    assert not (shop.work / ".ccx" / "walk").exists()
+    rec = shop.go({"index.html": "<h1>Newer</h1>"}, resume_run=first["run_id"], handover=True, to="claude")
+    assert walk.KEPT in "".join(shop.said_to("claude")) and "walk" not in rec  # its check is the same one
+    for run_id in ("never-began", rec["run_id"]):
+        assert json.loads((shop.p.runs / run_id / "walk" / "steps.json").read_text(encoding="utf-8")) == left
 
 
 def test_a_fix_round_keeps_what_was_set_when_the_work_began(shop):
