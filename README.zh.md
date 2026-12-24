@@ -10,25 +10,55 @@
 
 # relayline
 
-**让 Claude Code 和 Codex 互相接力，并在你信它之前先由 ccx 检查：** 目标和项目便签随任务带过去，ccx 自己重跑你的验收（Windows 上验收里的裸程序名仍可能指到子 agent 留在任务目录里的同名未跟踪或被改过的文件，收据会标出，
-见[威胁模型](docs/threat-model.zh.md)），另一家的模型读改动，一本账记两家的用量（金额是 API 等价估算，订阅实际消耗额度）。命令是 `ccx`，只用 Python 标准库。
+**Claude Code 的额度用完了，Codex 还有，你只好自己把活抄过去重讲一遍。装上 relayline（命令叫 `ccx`），一家 AI 就能把活交给另一家做，做完先查过，再给你。**
+不用换界面：在你平时用的 Claude Code 里说一句「让 Codex 做」就行。想看进度，有一个网页（`ccx ui`），不开也行。
 
-<!-- 演示占位：真实事件的 60 秒录屏是 #553，还没做。在那之前保留下面的动画，并标明是替身 CLI、编的花费。 -->
-<p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
+### 活做到一半，额度用完了会怎样？
 
-**先试一次交接，不用安装**（实验功能）。准备好可信源码和 Python 3.11 以上版本，在源码目录运行
-`python -I -S -B scripts/demo/mcp_handoff.py`。Windows 也可双击 `scripts/demo/try-handoff.cmd`。
-两个脚本客户端用 MCP 传一个问题。看发起端关掉再回来，能否用同一个编号找回回复。
-全程无需登录或调用模型。[接入方法和限制](docs/mcp-handoff.zh.md)。
+**额度用完，活不断。** 通过 ccx 派出去的活，会带着任务和已经写好的文件，换另一家 AI 接着做。有两条限制：
 
-**再试两份改动各自通过、合在一起出错。** 备好 Git 和 Python 3.11 或更新版本，运行
-`python -I -S -B scripts/demo/joint_check.py`。Windows 也可双击 `scripts/demo/try-joint-check.cmd`。
-两个助手由脚本扮演。看 ccx 在临时商店项目里保留币种改动，只退回标错的价格，改对后再验收。
+- **你自己开着的那个对话不会自动换。** 在同一个文件夹里打开另一家的工具，说「接着做」，ccx 会告诉它刚才做到哪。
+- **只有两家 AI 时，独立审查要等。** 该来审的那家正好没额度。这时 ccx 会写明没有审，或者把同一家审的标成 `not independent: counts as not reviewed`（不算审过）。等额度回来，你再让它审。
+
+<p align="center"><img alt="ccx demo 打印内容的示意图：你让 Claude Code 把写一个函数和测试的活交给 Codex；Codex 写完 slug.py，额度用完停下；ccx 把活交给 Claude Code，它写完 test_slug.py；ccx 自己跑验收，通过。AI 是假的，ccx 是真的" src="docs/assets/takeover-zh.svg" width="100%"></p>
+
+默认在 Claude Code 和 Codex 之间换。Antigravity 要先在 `tiers.toml` 里填上型号才会加入。
+**试到什么程度：** Antigravity 真的撞上额度上限、由 Claude Code 接手，有过一次，当时还没开始写文件；我们故意掐断的六件小活里，这两家也都互相接上了，都在同一台 Windows 电脑上。
+Claude Code 和 Codex 之间，目前只用假的 AI 试过，还没在真的额度用完时试过。
+
+### 什么时候该用？
+
+- 你有两家或更多的 AI 编程工具，常常其中一家先用完额度。
+- 你希望改动先由另一家公司的 AI 看过，再决定要不要。
+- 你想有一份总账：谁做了什么、验收过没过、用了多少。
+
+### 什么时候别用？
+
+- **你只用一家 AI。** 它自带的子智能体更合适。
+- **你只是想省钱。** 我们不保证：小活派出去更慢，有几轮实测里还更贵（[全部数字](docs/measured.zh.md)）。
+- **你的改动只有一两行。** 自己改更快。
+- **你不能接受 AI 在自己电脑上跑命令。** 派出去的活会跑，见[安全边界](#安全边界)。
+
+### 怎么先看一眼，怎么装？
+
+不用账号，用假的 AI 看一遍：先演上面那一段，再打开放着编造项目的网页（按 Ctrl+C 结束；0.8.2 版只有网页）。不会改你的任何东西。要有 [uv](https://docs.astral.sh/uv/)，演那一段还要有 git：
+
+```bash
+uvx --from relayline ccx demo
+```
+
+安装（要有 Python 3.11 以上、git，和登录好的 Claude Code 或 Codex）：
 
 ```bash
 pipx install relayline      # 没有 pipx：python -m pip install relayline（详见下面「快速开始」）
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
 ```
+
+[安装页](docs/install.zh.md)一步步写了敲什么、应该看到什么、没看到怎么办，还有怎么拆掉。
+也可以把下面这段贴给你的 AI：
+
+> 照 https://github.com/SUPERD6/relayline/blob/main/docs/install.zh.md 里的「一步步装好 ccx」替我装 relayline。
+> 改它自己文件夹以外的任何文件之前，先把 `ccx sync` 列出的清单给我看，等我说可以。
 
 ### 三条承诺，各带证据
 
@@ -38,7 +68,7 @@ ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始�
 | **「做完」是验收通过，收据写明验过多少。** ccx 自己跑你的 `--check`，另一家审查改动，收据写明验收覆盖了什么。 | **代码和测试**（替身 CLI，[`tests/`](tests)）；限制有实测：[pg3b 审计](docs/research/2026-11-03-pg3b-receipts.zh.md)里 29 张自检回执有 15 张没过隐藏测试。 | 验收只有你写的那么好；通过不等于做对。 |
 | **你能随时停，也能撤回。** `ccx stop`、`ccx resume`、`ccx undo`、`--worktree`、自主度 L0–L2。 | **代码和测试**（[`tests/test_stop.py`](tests/test_stop.py)、[`tests/test_adapters.py`](tests/test_adapters.py)）；`stop`、`resume`、`undo` 也在一台 Windows 机器上真机跑过（见 [STATUS](docs/STATUS.zh.md)），除此之外没有实测。 | `undo` 按 ccx 自己的快照还原，只在 git 仓库里（[细节](#你随时能停)）。 |
 
-**不承诺：** 省钱或省时间（先用便宜模型是否省钱仍是 Unknown；[各轮实测](docs/measured.zh.md)里每一轮做过对比的评测里派活都比自己做慢，从约 2.5 倍（开发集）到约 5.5 倍（P4，它的验收有已知的污染限制），[逐轮列表](docs/measured.zh.md#wall-time)；小而严格接口的任务不值得派）；额度用完后无缝接管（有交接记录，但接管是**实验性**的，没在真实额度耗尽时验证过，见 [docs/relay.zh.md](docs/relay.zh.md)）；
+**不承诺：** 省钱或省时间（先用便宜模型是否省钱仍是 Unknown；[各轮实测](docs/measured.zh.md)里每一轮做过对比的评测里派活都比自己做慢，从约 2.5 倍（开发集）到约 5.5 倍（P4，它的验收有已知的污染限制），[逐轮列表](docs/measured.zh.md#wall-time)；小而严格接口的任务不值得派）；额度用完时你自己开着的对话会自动换过去（会换的只有派出去的活，[试到什么程度](#活做到一半额度用完了会怎样)）；
 Claude 子智能体的沙箱（它只是工具白名单，见[安全边界](#安全边界)）；也不承诺验收通过就一定做对。
 所有命令和开关按「实测 / 实验性 / 不推荐」标注，集中在一页：[docs/advanced.zh.md](docs/advanced.zh.md)。先配好一次「谁做方案、谁实现、谁审查、谁写文档」，之后一句话跑完的固定流水线 `ccx way --preset`，是实验性的、效果未知：[docs/pipeline.zh.md](docs/pipeline.zh.md)。
 
@@ -68,6 +98,8 @@ Codex 的 `AGENTS.md` 里的一段受管内容，技能的链接，经各工具�
 没有 pipx？`python -m pip install relayline` 效果一样（系统自带的 Python 不让装包时，用虚拟环境，见
 [安装说明](docs/install.zh.md)）。shell 提示找不到 `ccx` 时（pip 的脚本目录可能不在 PATH 里），把本页的 `ccx` 都写成
 `python -m ccx`：是同一个程序，由你装它时用的那个 Python 运行。
+
+**让 AI 直接有 ccx 的工具（实验性，要比 0.8.2 新的版本）。** 在项目文件夹里运行 `ccx mcp add`，看过它列的改动，再加 `--apply`。它替你的 AI 工具接上这个项目，并当场查一遍能不能用；`ccx mcp remove --apply` 拆掉。[说明](docs/mcp-jobs.zh.md)。
 
 插件是可选的：`ccx run` 不需要它，`ccx setup` 也不会替你装（只有 `--advanced` 会提出代装，并且先问你）。Codex 也有插件
 （见[安装说明](docs/install.zh.md)）；插件已启用的工具，`ccx setup` 把技能（Claude Code 里还有 hook）留给插件。
@@ -102,6 +134,23 @@ ccx run --to codex --brief-file task.md
 
 `ccx -h` 只列日常命令（run、resume、show、verify、undo、ui、mem 等）；`ccx advanced`（等于 `ccx -h --all`）列出所有分组：智能体之间互相调用的（board、say、reply、peek）、进阶（工作队列 `q`、hub、多个项目、安装）、维护，开发者用的（trial、ab、bench 等）放在最后，也可以写成 `ccx dev <命令>`。一个命令都没删，旧写法照常能用（[命令](docs/features.zh.md#命令日常的在前一个不删)）。
 
+
+### 更多可以先试的演示
+
+**验收能证明多少。** ccx 自己重跑你的验收（Windows 上验收里的裸程序名仍可能指到子 agent 留在任务目录里的同名未跟踪或被改过的文件，收据会标出，
+见[威胁模型](docs/threat-model.zh.md)），另一家的模型读改动，一本账记两家的用量（金额是 API 等价估算，订阅实际消耗额度）。只用 Python 标准库。
+
+<!-- 演示占位：真实事件的 60 秒录屏是 #553，还没做。在那之前保留下面的动画，并标明是替身 CLI、编的花费。 -->
+<p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
+
+**先试一次交接，不用安装**（实验功能）。准备好可信源码和 Python 3.11 以上版本，在源码目录运行
+`python -I -S -B scripts/demo/mcp_handoff.py`。Windows 也可双击 `scripts/demo/try-handoff.cmd`。
+两个脚本客户端用 MCP 传一个问题。看发起端关掉再回来，能否用同一个编号找回回复。
+全程无需登录或调用模型。[接入方法和限制](docs/mcp-handoff.zh.md)。
+
+**再试两份改动各自通过、合在一起出错。** 备好 Git 和 Python 3.11 或更新版本，运行
+`python -I -S -B scripts/demo/joint_check.py`。Windows 也可双击 `scripts/demo/try-joint-check.cmd`。
+两个助手由脚本扮演。看 ccx 在临时商店项目里保留币种改动，只退回标错的价格，改对后再验收。
 
 ## 你随时能停
 

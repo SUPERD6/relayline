@@ -2,6 +2,123 @@
 
 English · [中文](install.zh.md) · back to the [README](../README.md)
 
+## Install ccx, step by step
+
+For a person, and for an AI that installs it for one. It takes about five minutes. Each step says what to type, what you
+should see and what to do if you don't. Everything after this section is reference.
+
+**If you are an AI installing this for someone:** steps 1 to 4 only add a program and a folder of ccx's own. Show the person
+the list of step 4 and wait for their yes before step 5; ask again before step 7, which also writes settings outside the
+project. Leave logging in to them, and never ask for a key. Do not use `ccx setup --yes`: it says yes to every step for them,
+and ends with a small real job for each AI, which uses some of their quota.
+
+**0. What you need.** Python 3.11 or later, git, and Claude Code or Codex, logged in. Most of what ccx does needs two AI
+tools of different companies. ccx uses the logins these tools have; it wants no account or key of its own.
+
+```bash
+python --version
+```
+
+**1. Install the program.**
+
+```bash
+pipx install relayline
+ccx --version
+```
+
+You should see `ccx` and a number.
+If `pipx` is not found: `uv tool install relayline` does the same, or [a virtual environment](#install).
+If `ccx` is not found: run `pipx ensurepath` and open a new terminal.
+Step 7 and the first part of `ccx demo` need a version later than 0.8.2. Until it is out, get them with
+`pipx install git+https://github.com/SUPERD6/relayline`.
+
+**2. Look what this machine needs.**
+
+```bash
+ccx setup
+```
+
+In a terminal it asks one question and, after your yes, does steps 3 to 6 for you: go on with step 7. Run by an AI, or anywhere that is not a
+terminal, it changes nothing: you should see the steps for this machine and at the end `Nothing was changed.`
+If it says `NOT logged in`: open that tool and log in yourself, then run it again.
+
+**3. Make ccx's own folder.**
+
+```bash
+ccx init
+```
+
+It only adds files, in `~/.ccx-hub` (another place: `ccx init --hub FOLDER`): shared memory, skills and the record of every job. You should see a few lines with `"hub"` and the folder.
+If it says `this machine already uses another hub`: keep that one, and go on.
+
+**4. See what would change outside it.**
+
+```bash
+ccx sync
+```
+
+You should see lines that begin with `[dry-run]`, each with the file it is about, and at the end `(dry run`: nothing is
+changed yet. These are links to the skills and a short block in the settings and instruction files of the AI tools you
+have, so that they know ccx. If a line names a file you want left alone, stop here: `ccx run` works without this.
+
+**5. After the person's yes, make those changes.**
+
+```bash
+ccx sync --apply
+```
+
+You should see the same lines without `[dry-run]`. A copy of each file that was there is kept beside it, with `.ccx-backup-` and
+the date in its name.
+
+**6. Check it.**
+
+```bash
+ccx doctor
+```
+
+You should see `ok` or `info` in most lines. `WARN` can wait. `FAIL` comes with what to do, and the end lists it in order.
+Then open a new conversation in your AI tool: one that is already open does not know ccx yet. Codex asks once whether you trust
+the new hooks (`/hooks`).
+
+**7. Optional, experimental: connect a project over MCP.** The AI you talk to then has ccx's tools as tools of its own. In the
+folder of your project:
+
+```bash
+ccx mcp add
+ccx mcp add --apply
+```
+
+The first line shows what would change, the second does it and then looks whether it works. You should see
+`works, 2 tools (ccx_note, ccx_show)` for each AI tool you have. They only look at jobs and leave notes. To let the AI
+give out jobs as well, which use the quota of the AI that does them:
+
+```bash
+ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply
+```
+
+You should see `works, 4 tools`. This is for one project; do it again in the next one. If it says `but` and a reason:
+`ccx mcp status` looks again, and [the guide](mcp-jobs.md#connect-it) explains the options.
+
+**8. Give out a first job.** In a git project that has a `README.md`, say to your AI "let Codex summarise the README", or type:
+
+```bash
+ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
+```
+
+You should see a few lines of JSON with `"ok": true` and the summary. It changes no file and uses a little of your Codex quota.
+
+**Take it out again.**
+
+```bash
+ccx uninstall
+ccx uninstall --apply
+pipx uninstall relayline
+```
+
+The first line shows what would be removed, the second removes it from the settings of your AI tools, the MCP connections of
+all projects included. What stays: your own data in `~/.ccx-hub`, the setting `~/.ccx/config.toml`, the `.ccx-backup-` copies,
+and files that ccx had to create, now empty. Delete them yourself when you don't want them.
+
 ## Windows source ZIP stops partway through extraction
 
 If the extractor reports a missing file deep under `scripts/eval/`, the full path may be too long for that

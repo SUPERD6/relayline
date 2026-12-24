@@ -2,6 +2,112 @@
 
 [English](install.md) · 中文 · 回到 [README](../README.zh.md)
 
+## 一步步装好 ccx
+
+给人看，也给替人装的 AI 看，是同一份。大约五分钟。每一步都写了敲什么、应该看到什么、没看到怎么办。这一节之后都是查阅用的细节。
+
+**如果你是替别人装的 AI：** 第 1 到第 4 步只会多一个程序和一个 ccx 自己的文件夹。第 5 步之前，把第 4 步列出的清单给本人看，等他说可以；
+第 7 步也会改项目之外的设置，做之前再问一次。登录让本人自己来，不要向他要密钥。不要用 `ccx setup --yes`：它替本人对每一步都答「是」，
+最后还会让每家 AI 真跑一件小活，要用掉他一点额度。
+
+**0. 要有什么。** Python 3.11 或更新、git，还有登录好的 Claude Code 或 Codex。ccx 的大部分功能要有两家不同公司的 AI 工具才用得上。
+ccx 用的就是这些工具自己的登录，不用另外注册，也不要密钥。
+
+```bash
+python --version
+```
+
+**1. 装程序。**
+
+```bash
+pipx install relayline
+ccx --version
+```
+
+应该看到 `ccx` 和一个版本号。
+提示找不到 `pipx`：用 `uv tool install relayline` 也一样，或者用[虚拟环境](#安装)。
+提示找不到 `ccx`：运行 `pipx ensurepath`，再开一个新终端。
+第 7 步和 `ccx demo` 开头那一段要比 0.8.2 更新的版本。新版发布之前，可以用 `pipx install git+https://github.com/SUPERD6/relayline` 装。
+
+**2. 看这台电脑还差哪几步。**
+
+```bash
+ccx setup
+```
+
+在终端里，它只问一个问题，你答应后替你做完第 3 到第 6 步，接着看第 7 步就行。由 AI 来跑，或者不在终端里，它什么都不改：应该看到这台电脑要做的几步，最后一行是 `Nothing was changed.`
+看到 `NOT logged in`：本人打开那个工具登录，再跑一次。
+
+**3. 建 ccx 自己的文件夹。**
+
+```bash
+ccx init
+```
+
+只会新增文件，放在 `~/.ccx-hub`（想换地方：`ccx init --hub 文件夹`）：共享记忆、技能、每件活的记录。应该看到几行字，里面有 `"hub"` 和这个文件夹。
+看到 `this machine already uses another hub`：这台电脑已经有一个了，就用那个，接着往下做。
+
+**4. 先看它会改外面的哪些文件。**
+
+```bash
+ccx sync
+```
+
+应该看到一行行以 `[dry-run]` 开头的字，每行写着是哪个文件，最后有 `(dry run`：这时什么都没改。
+要改的是技能的链接，和你装了的 AI 工具的设置、说明文件里的一小段，让它们知道有 ccx。里面有你不想让它碰的文件，就停在这里：不做这一步，`ccx run` 照样能用。
+
+**5. 本人说可以之后，真的改。**
+
+```bash
+ccx sync --apply
+```
+
+应该看到同样的几行，没有了 `[dry-run]`。原来就有的文件，改之前会在旁边留一份，名字里带 `.ccx-backup-` 和日期。
+
+**6. 检查一遍。**
+
+```bash
+ccx doctor
+```
+
+大多数行应该是 `ok` 或 `info`。`WARN` 可以先放着。`FAIL` 后面写着怎么办，最后还会按顺序列一遍。
+然后在你的 AI 工具里开一个新对话：已经开着的对话还不知道有 ccx。Codex 会问一次信不信任新加的钩子（`/hooks`）。
+
+**7. 可选，实验性：用 MCP 接上一个项目。** 接上以后，和你说话的 AI 就直接有了 ccx 的工具。在你的项目文件夹里：
+
+```bash
+ccx mcp add
+ccx mcp add --apply
+```
+
+第一行只列出会改什么，第二行才改，改完自己查一遍能不能用。每个装了的 AI 工具都应该显示 `works, 2 tools (ccx_note, ccx_show)`。
+这两个工具只能看活、留话。想让 AI 也能派活（派出去的活用的是干活那家的额度）：
+
+```bash
+ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply
+```
+
+应该看到 `works, 4 tools`。这只管一个项目，换一个项目要再做一次。看到 `but` 和一句原因：`ccx mcp status` 可以再查一遍，选项的意思见[说明](mcp-jobs.zh.md#接入)。
+
+**8. 派第一件活。** 在一个有 `README.md` 的 git 项目里，对你的 AI 说「让 Codex 总结一下 README」，或者自己敲：
+
+```bash
+ccx run --to codex --mode read "Summarise README.md in three lines for a new user: what this project does, how to install it, and the first command to try"
+```
+
+应该看到几行 JSON，里面有 `"ok": true` 和总结。它不改任何文件，会用掉一点 Codex 的额度。
+
+**拆掉。**
+
+```bash
+ccx uninstall
+ccx uninstall --apply
+pipx uninstall relayline
+```
+
+第一行只列出会拆什么，第二行才从各个 AI 工具的设置里拿掉，所有项目的 MCP 接入也一起拿掉。会留下的：`~/.ccx-hub` 里你自己的数据、
+`~/.ccx/config.toml` 这份设置、`.ccx-backup-` 的备份，还有当初由 ccx 新建、现在已经清空的文件。不想要就自己删。
+
 ## Windows 解压源码 ZIP 时中途报错
 
 如果解压工具报 `scripts/eval/` 深处某个文件找不到，完整路径可能超过了该工具的限制。保留原来可信的 ZIP 和

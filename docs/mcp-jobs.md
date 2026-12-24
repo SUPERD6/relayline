@@ -15,7 +15,32 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 
 ## Connect it
 
-In a trusted copy of the source, outside of which `../private-state` lies:
+In the folder of your project, with ccx [installed](install.md) (a version later than 0.8.2):
+
+```sh
+ccx mcp add            # shows what it would change
+ccx mcp add --apply    # changes it, then starts each connection once to see whether it works
+```
+
+It connects this project to the Claude Code, Codex and Antigravity it finds, each through that tool's own `mcp add` command, and says for each
+one `works, 2 tools (ccx_note, ccx_show)` or what is wrong. No model is asked. Open a new conversation in the folder to see the tools.
+
+| Command | What it does |
+|---|---|
+| `ccx mcp add --jobs write --check "tests=python -m pytest -q" --apply` | lets the AI give out jobs as well. Without `--jobs` it can only look and leave notes. Run it again with other options to change a connection; what you don't name stays |
+| `ccx mcp add codex --apply` | only that tool (`claude`, `codex`, `antigravity`) |
+| `ccx mcp status` | looks again whether each connection of this project works |
+| `ccx mcp remove --apply` | takes them out again. `ccx uninstall --apply` does it for all projects |
+
+- **One project at a time.** Do it again in the next project. In Claude Code the tools show in this folder only. Codex and
+  Antigravity keep one list for all folders, so there every conversation sees them, under a name with the project in it; they still work on this project only.
+- **An entry you wrote yourself** under the same name is left alone, and `add` says so.
+- **Waiting.** For Claude Code one look may wait up to 10 minutes, for the other two 50 seconds, because their longer limit is not something their
+  `mcp add` can set. To have it there, use `config` below.
+
+### By hand
+
+For another MCP client or [a program of your own](#connect-a-program-of-your-own). In a trusted copy of the source, outside of which `../private-state` lies:
 
 ```sh
 python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../private-state --room work --members claude codex
@@ -23,7 +48,9 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 ```
 
 `config` prints the entry for that client; it does not edit your settings. Make one entry per client. `--actor` is the
-AI that connects, by its name in ccx, or [a program of your own](#connect-a-program-of-your-own).
+AI that connects, by its name in ccx, or the name of your own program.
+
+### Options
 
 | Option | Meaning |
 |---|---|
@@ -140,6 +167,7 @@ should happen, for example `{"task": "Add a file. practice: issues", "to": "code
 | `practice: issues` | the reviewer finds a problem, it is corrected, the second review passes |
 | `practice: issues-stay` | the reviewer keeps finding it: `review found problems` |
 | `practice: no-quota` | `codex` has no quota left and `claude` takes over (`moved`) |
+| `practice: half` | `codex` writes one file of two, then has no quota left; `claude` takes over and writes the other (`moved`) |
 
 Two checks can be named: `passes` and `fails`. With `--ask`, jobs that change files answer `needs the person` first; run the same command
 once with `--agree` to be the person who agrees. Both hold for the folder from then on, also without the option; to start afresh, take a new one. The costs shown are made up. It shows whether your program handles the answers, not how good a real AI's work is.
@@ -184,3 +212,6 @@ both ways, never what was said. It shows how often a job was asked about; a call
 Over real stdio with fake AI programs: the whole job, the same request sent twice, stopping while another call waits,
 cancelling, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. Not yet tried with a
 real model or a desktop client. Unknown: how each client treats a long wait.
+
+`ccx mcp add`, `status` and `remove`: with the real Claude Code 2.1.358, Codex 0.180.0 and Antigravity 1.6.4 on Linux, in a home folder made for it, not logged in
+(2026-12-24). All three listed the tools, and after `remove` the settings held no trace of ccx. Not tried on Windows or macOS, nor in a conversation with a real model.

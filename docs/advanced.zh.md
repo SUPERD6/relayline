@@ -46,7 +46,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep`；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
 | `mem` | 共享记忆：`add`、`verify`、`search`、`stale`、`delta`、`show`、`status`、`compact`、`kinds`、`report`、`suggest`、`suggestions`、`accept`、`reject` | 普通功能；“照项目笔记做”的效果有实测（[seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1：9/9 对 0/9，3 个任务；经启动钩子的 hub 记忆未测） |
 | `handoff` | 把接力棒交给另一个主导：`--to`（必填）、`--by`、`--file`、`--next`、`--title`、`--from-transcript`（从旧会话文件拼出来；配 `--session`、`--skip-session`、`--no-model`、`--max-chars`）、`--unfinished`（只读：列出这个文件夹 72 小时内断在半路的全部活）、`--cwd`；`--minutes`、`--difficulty`、`--risk` 只在开了 `lead.model_by_task` 时有用 | 普通功能 |
-| `demo` | 用虚构数据看 `ccx ui`，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep`、`--workbench`（实验性） | 普通功能 |
+| `demo` | 先在终端里演一小段（两个假 AI，一个半路用完额度；`--page-only` 跳过），再用虚构数据看 `ccx ui`，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep`、`--workbench`（实验性） | 普通功能 |
 
 ### 记忆和上下文
 
@@ -87,7 +87,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `intake` | 不推荐（直接把 issue 链接给总管会话）。你在自己的私有 GitHub 仓库里提 issue 当任务：`status`、`list`、`pull`、`ask`、`done`（`--pr`、`--branch`、`--cost`、`--unverified`、`--close`） | 实验性（需要 `intake.github`；没在真实仓库上验证过） |
 | `sync` | 把技能、记忆、钩子、MCP 接进两个工具；不带 `--apply` 只演练；`--only skills,memory,hooks,mcp` | 普通功能 |
 | `config` | `set`、`get`、`list` | 普通功能 |
-| `uninstall` | 移除 ccx 的钩子、标记块和链接；不带 `--apply` 只演练 | 普通功能 |
+| `mcp add`、`mcp status`、`mcp remove` | 用各家自己的命令，把当前文件夹的项目通过 MCP 接到这台电脑上的 Claude Code、Codex 和 Antigravity，并查一遍能不能用；不带 `--apply` 只演练；`--jobs look`（默认）、`read` 或 `write`，`--check 名字=命令`，`--max-usd`（[说明](mcp-jobs.zh.md#接入)） | 实验性 |
+| `uninstall` | 移除 ccx 的钩子、标记块、链接和 MCP 接入；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
 | `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |

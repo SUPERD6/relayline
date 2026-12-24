@@ -10,29 +10,57 @@
 
 # relayline
 
-**Let Claude Code and Codex hand work to each other, and have ccx check it before you trust it:** the goal and project
-notes travel with the task, ccx re-runs your check itself (on Windows a bare program name in it can still resolve to a same-named untracked or changed file the
-sub-agent left in the task directory; the receipt labels that, see the
-[threat model](https://github.com/SUPERD6/relayline/blob/main/docs/threat-model.md)), another vendor reads the diff,
-and one ledger counts the usage of both (costs are API-equivalent estimates; a subscription spends quota). The command is `ccx`; Python standard library only.
+**Claude Code runs out of quota, Codex still has some, and you end up copying the task over by hand. With relayline (the command is `ccx`) one of them
+gives the other the job, and ccx checks the result before you trust it.** You do not switch tools: in the Claude Code you already use, you
+say "let Codex do this". There is a page to watch the work on (`ccx ui`), and you can do without it.
 
-<!-- Demo placeholder: the real 60-second recording of a real event is #553 and is not made yet. Until then the
-     animation below stays, labelled as stand-in CLIs and made-up costs. -->
-<p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
+### What happens when the quota runs out in the middle of a job?
 
-**Try a handoff before setup** (experimental). From the trusted source tree with Python 3.11+, run
-`python -I -S -B scripts/demo/mcp_handoff.py` or double-click `scripts/demo/try-handoff.cmd` on Windows.
-Two scripted clients exchange one question over MCP. Watch the first client reconnect and recover the same ticket.
-No login or model call. See `docs/mcp-handoff.md` for client setup and limitations.
+**Out of quota, work goes on.** A job given out through ccx moves to the other AI, with the task and the files that are there already. Two limits:
 
-**Watch two changes fail together.** With Git and Python 3.11+, run `python -I -S -B scripts/demo/joint_check.py`
-or double-click `scripts/demo/try-joint-check.cmd` on Windows. Two scripted workers pass their own checks.
-In a temporary shop project, ccx rolls back the wrong price, keeps the currency change and accepts the repair.
+- **The conversation you have open yourself does not move.** Open the other tool in the same folder and say "continue"; ccx tells it what was going on.
+- **With only two AI companies, the independent review waits.** The company that should read the change is the one without quota. ccx then
+  says that there was no review, or marks one by the same company `not independent: counts as not reviewed`. Ask for a review when the quota is back.
+
+<p align="center"><img alt="Drawing of what ccx demo prints: you ask Claude Code to let Codex write a function with a test; Codex writes slug.py and stops, usage limit reached; ccx gives the job to Claude Code, which writes test_slug.py; ccx runs the check itself and it passes. Pretend AIs, the real ccx" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/takeover.svg" width="100%"></p>
+
+By default jobs move between Claude Code and Codex. Antigravity joins once you name a model for it in `tiers.toml`.
+**How far this is tested:** Claude Code took over at Antigravity's real quota limit once, before any file was written, and the two took over from each other in six small jobs we cut off on purpose, all on one Windows machine.
+Between Claude Code and Codex it has only run with pretend AIs, not at a real limit.
+
+### When is it for you?
+
+- You use two or more AI coding tools and often hit the limit of one of them.
+- You want an AI of another company to read a change before you accept it.
+- You want one record of who did what, whether the check passed and what it used.
+
+### When is it not?
+
+- **You use only one AI tool.** Its own sub-agents do more for you.
+- **You only want to save money.** ccx does not promise that: small jobs take longer when given away, and in some of our rounds they also cost more ([all numbers](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md)).
+- **Your changes are one or two lines.** Doing them yourself is quicker.
+- **You cannot have an AI run commands on your computer.** The jobs do; see [Safety boundary](#safety-boundary).
+
+### How do I try it, and how do I install it?
+
+Watch it without an account, with pretend AIs: first the story above, then the page with made-up projects (Ctrl+C ends it; version 0.8.2 has the page only). It changes nothing of yours. Needs [uv](https://docs.astral.sh/uv/), and git for the story:
+
+```bash
+uvx --from relayline ccx demo
+```
+
+Install it (Python 3.11+, git, and Claude Code or Codex logged in):
 
 ```bash
 pipx install relayline      # no pipx: python -m pip install relayline (details under "Quick start")
 ccx setup     # setup asks one question; the full steps are under "Quick start"
 ```
+
+[The install page](https://github.com/SUPERD6/relayline/blob/main/docs/install.md) goes step by step: what to type, what you should see, what to do if you don't, and how to take it out again.
+Or paste this to your AI:
+
+> Install relayline for me by following "Install ccx, step by step" in https://github.com/SUPERD6/relayline/blob/main/docs/install.md.
+> Before you change any file outside its own folder, show me the list from `ccx sync` and wait for my yes.
 
 ### Three promises, each with its evidence
 
@@ -43,8 +71,8 @@ ccx setup     # setup asks one question; the full steps are under "Quick start"
 | **You can stop and take it back.** `ccx stop`, `ccx resume`, `ccx undo`, `--worktree`, autonomy levels L0–L2. | **Code and tests** ([`tests/test_stop.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_stop.py), [`tests/test_adapters.py`](https://github.com/SUPERD6/relayline/blob/main/tests/test_adapters.py)); `stop`, `resume` and `undo` have also been run for real on one Windows machine (see [STATUS](https://github.com/SUPERD6/relayline/blob/main/docs/STATUS.md)), but not measured beyond that. | `undo` restores from ccx's own snapshot, in a git repository ([details](#you-can-stop-at-any-point)). |
 
 **Not promised:** saving money or time (whether starting on a cheap model saves money is still Unknown; in the
-[measured rounds](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) delegating was slower than doing it yourself in every round that compared the two, from about 2.5× (dev set) to about 5.5× (P4, whose acceptance had a known contamination limit), listed [round by round](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#wall-time), and small strict-interface tasks were not worth delegating); a seamless takeover when a quota runs out (handoff records exist, but the takeover is
-**experimental** and not verified on a real quota stop, see [docs/relay.md](https://github.com/SUPERD6/relayline/blob/main/docs/relay.md)); a sandbox for Claude
+[measured rounds](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md) delegating was slower than doing it yourself in every round that compared the two, from about 2.5× (dev set) to about 5.5× (P4, whose acceptance had a known contamination limit), listed [round by round](https://github.com/SUPERD6/relayline/blob/main/docs/measured.md#wall-time), and small strict-interface tasks were not worth delegating); that the conversation you have open moves by itself when a quota runs out
+(only jobs given out do, [how far that is tested](#what-happens-when-the-quota-runs-out-in-the-middle-of-a-job)); a sandbox for Claude
 sub-agents (an allow-list, see [Safety boundary](#safety-boundary)); or that a passing check means the work is right.
 Every command and switch, labelled measured / experimental / not recommended, is on one page:
 [docs/advanced.md](https://github.com/SUPERD6/relayline/blob/main/docs/advanced.md). A fixed pipeline you set up once
@@ -83,6 +111,8 @@ virtual environment, see the
 [install guide](https://github.com/SUPERD6/relayline/blob/main/docs/install.md)). If the shell says `ccx` is not found
 (pip's scripts folder may not be on your PATH), write `python -m ccx` wherever this page says `ccx`: it is the same program, run by the Python you installed it with.
 
+**Give your AI the ccx tools themselves (experimental, later than 0.8.2).** In the folder of a project, run `ccx mcp add`, read what it would change, then add `--apply`. It connects this project to your AI tools and looks at once whether that works; `ccx mcp remove --apply` takes it out. [Guide](https://github.com/SUPERD6/relayline/blob/main/docs/mcp-jobs.md).
+
 The plugin is optional: `ccx run` does not need it, and `ccx setup` never installs it (only `--advanced` offers to, and asks
 first). Codex has a plugin too ([install guide](https://github.com/SUPERD6/relayline/blob/main/docs/install.md)); where a plugin is enabled, `ccx setup`
 leaves it the skills (in Claude Code also the hooks).
@@ -119,6 +149,26 @@ ccx run --to codex --brief-file task.md
 
 `ccx -h` lists the everyday commands (run, resume, show, verify, undo, ui, mem, ...); `ccx advanced` (same as `ccx -h --all`) lists every group: the ones agents call to each other (board, say, reply, peek), the advanced ones (work queue `q`, hub, several projects, install), maintenance, and the developer ones (trial, ab, bench) last, which also run as `ccx dev <command>`. Nothing was removed: old command lines work as before ([commands](https://github.com/SUPERD6/relayline/blob/main/docs/features.md#commands-everyday-first-nothing-removed)).
 
+
+### More demos to try first
+
+**How much the check proves.** ccx re-runs your check itself (on Windows a bare program name in it can still resolve to a same-named untracked or changed file the
+sub-agent left in the task directory; the receipt labels that, see the
+[threat model](https://github.com/SUPERD6/relayline/blob/main/docs/threat-model.md)), another vendor reads the diff,
+and one ledger counts the usage of both (costs are API-equivalent estimates; a subscription spends quota). Python standard library only.
+
+<!-- Demo placeholder: the real 60-second recording of a real event is #553 and is not made yet. Until then the
+     animation below stays, labelled as stand-in CLIs and made-up costs. -->
+<p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
+
+**Try a handoff before setup** (experimental). From the trusted source tree with Python 3.11+, run
+`python -I -S -B scripts/demo/mcp_handoff.py` or double-click `scripts/demo/try-handoff.cmd` on Windows.
+Two scripted clients exchange one question over MCP. Watch the first client reconnect and recover the same ticket.
+No login or model call. See `docs/mcp-handoff.md` for client setup and limitations.
+
+**Watch two changes fail together.** With Git and Python 3.11+, run `python -I -S -B scripts/demo/joint_check.py`
+or double-click `scripts/demo/try-joint-check.cmd` on Windows. Two scripted workers pass their own checks.
+In a temporary shop project, ccx rolls back the wrong price, keeps the currency change and accepts the repair.
 
 ## You can stop at any point
 

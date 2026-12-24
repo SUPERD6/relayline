@@ -364,7 +364,7 @@ conversation (not on resume or compact), and not once the tool named has answere
 Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
 to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
-**`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
+**`ccx demo`** (or `ccx ui --demo`) shows all of this without an account (`ccx demo` first runs one small job in the terminal, with two pretend AIs, where one runs out of quota half way; `--page-only` leaves that out): it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
 review — the reviews as runs of their own, a work queue, a stopped board thread and an `@person` question, a month of
 costs, per-request numbers and a Codex helper session for the token page) into a new folder in the system's temporary folder, points only its own process there, and serves the same

@@ -9,7 +9,7 @@
 
 | 页面 | 内容 |
 |---|---|
-| [install](install.zh.md) | 安装、最初几条命令，以及从克隆出发、不需要任何凭据的走查 |
+| [install](install.zh.md) | 一步步安装（敲什么、应该看到什么）和拆掉、最初几条命令，以及从克隆出发、不需要任何凭据的走查 |
 | [faq](faq.zh.md) | 常见问题，以及 relayline 和名字相近的项目有什么不同 |
 | [advanced](advanced.zh.md) | 所有命令、选项和配置键集中一页，每项标明普通功能、实验性或已测 |
 | [features](features.zh.md) | ccx 做什么、怎么做，逐个功能讲，并写明各自的局限 |
@@ -59,5 +59,6 @@
 | [engineering-regressions](engineering-regressions.zh.md) | 用假 CLI 的回归测试覆盖了哪些路径 |
 | [maintenance](maintenance.zh.md) | 停了一阵后重新接手 ccx：状态写在哪、什么没验证、怎样老实地跑评测 |
 | [map](map.zh.md) | 取舍地图：什么时候把活交给另一个智能体划算，什么时候不划算 |
+| [mcp-jobs](mcp-jobs.zh.md) | `ccx mcp add`（实验性）：让你的 AI 直接有 ccx 的工具，通过 MCP 把活派给别的 AI；你自己的程序也能接 |
 | [measured](measured.zh.md) | 已发布的实测及其局限，另见[研究报告](research/README.zh.md) |
 | [threat-model](threat-model.zh.md) | 能影响智能体的文字从哪来、ccx 做了什么、哪些留给你 |
