@@ -584,8 +584,8 @@ One thing that waits for you.
 | `id` | `id` | Its number |
 | `kind` | `word:need` | What kind |
 | `ask` | `text` | The question, one sentence |
-| `options` | `list:option` | What you can pick; empty: see `in_words` |
-| `in_words` | `flag`, may be missing | The call `answer` takes your answer to it, also in your own words. Missing: only you can settle it, see `yourself` |
+| `options` | `list:option` | What you can pick and nothing else, with the call `answer`; empty: see `in_words` |
+| `in_words` | `flag`, may be missing | The call `answer` takes your own words for it (yours, not an AI's). Missing, and no `options`: it cannot be answered from here, see `yourself` |
 | `project` | `id`, may be missing | Its project |
 | `job` | `id`, may be missing | Its job |
 | `since` | `time`, may be missing | Since when |

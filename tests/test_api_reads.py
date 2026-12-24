@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import apijobs, apiread, apispec, available, ledger, projects, queue, queuecopy, viewdata
+from ccx import apijobs, apiread, apispec, available, holds, ledger, projects, queue, queuecopy, viewdata
 from ccx import api as interface
 from ccx.api import Caller
 from ccx.config import Paths
@@ -308,6 +308,15 @@ class TestReads(AdapterEnv):
         ledger.write_record(self.p.runs / rec["run_id"], {**rec, "result": {"status": "blocked", "open_questions": ["Which zone?"]}})
         needs = self.ask("look", api=Api(self.p))["needs"]
         self.assertEqual((sorted(n["kind"] for n in needs), {n["job"] for n in needs}), (["look", "question"], {rec["run_id"]}))
+        # nothing goes on before they have looked, so the row names that, whichever is older, and offers no answer
+        asks = next(n for n in needs if n["kind"] == "question")
+        stop, = holds.holds()
+        for at in (time.time() - 3600, time.time() + 3600):
+            os.utime(stop["file"], (at, at))
+            look = self.ask("look", api=Api(self.p))
+            self.assertEqual((look["jobs"][0]["need"], "answer" in look["jobs"][0]["can"]), (need["id"], False))
+            self.assertEqual([n.get("in_words") for n in look["needs"]], [None, None])
+        self.no("cannot", "answer", {"need": asks["id"], "say": "the shop's", "request_id": "1"})
 
     # ---- who asks ----
 

@@ -566,8 +566,8 @@ ccx 认识的一个项目。
 | `id` | `id` | 编号 |
 | `kind` | `word:need` | 哪种 |
 | `ask` | `text` | 问你什么，一句话 |
-| `options` | `list:option` | 能选的答案；空的就看 in_words |
-| `in_words` | `flag`, 可能没有 | 可以用 answer 回答，也能自己写一句。没有这一项：只能你自己去办，看 yourself |
+| `options` | `list:option` | 能选的答案，用 answer 回，只能从这里选；空的就看 in_words |
+| `in_words` | `flag`, 可能没有 | 可以自己写一句，用 answer 回（只认你，不认 AI）。没有这一项、也没有 options：不能在这里回答，看 yourself |
 | `project` | `id`, 可能没有 | 哪个项目 |
 | `job` | `id`, 可能没有 | 哪件活 |
 | `since` | `time`, 可能没有 | 从什么时候起 |

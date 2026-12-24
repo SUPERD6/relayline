@@ -247,6 +247,18 @@ class TestAccept(Writes):
         got = self.ask("undo", job=row["id"], seen=out["rev"], back=True, request_id="3")["done"]["job"]
         self.assertEqual((got["in_folder"], (self.work / "b.py").exists()), ("yes", True))
 
+    def test_a_question_of_a_job_that_cannot_go_on(self):
+        """Its files are half in the folder: that comes first, so no box for an answer is shown."""
+        row = self.copied("b.py=y = 2")
+        with self.last_note(KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.api.call("accept", {"job": row["id"], "seen": row["rev"], "ok": True, "request_id": "1"}, ME)
+        rec = ledger.load_run(self.p, row["id"])
+        ledger.write_record(self.p.runs / row["id"], {**rec, "result": {"status": "blocked", "summary": "", "open_questions": ["Which zone?"]}, "ok": False})
+        look = self.ask("look")
+        need, = look["needs"]
+        self.assertEqual((need["kind"], need.get("in_words"), look["jobs"][0]["can"]), ("question", None, ["accept", "undo"]))
+        self.no("cannot", "answer", need=need["id"], say="the shop's", request_id="2")
+
     @staticmethod
     def last_note(exc):
         """It stops when the files are in place and that is to be written down."""
@@ -616,11 +628,17 @@ class TestAnswer(Writes):
         r = self.ccx("q", "hold", "q1", "--question", "Which one?", "--options", "old,new")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         need, = self.ask("look")["needs"]
-        self.assertEqual(([o["key"] for o in need["options"]], need["in_words"]), (["old", "new"], True))
+        self.assertEqual(([o["key"] for o in need["options"]], need.get("in_words")), (["old", "new"], None))
+        self.no("cannot", "answer", need=need["id"], say="neither", request_id="0")
         self.no("bad_request", "answer", need=need["id"], option="none", request_id="1")
         for _ in range(2):
             self.assertTrue(self.ask("answer", need=need["id"], option="new", request_id="2")["done"]["did"])
         self.assertEqual(self.ask("look")["needs"], [])
+        self.ccx("q", "add", "bell", "--brief", "fix the bell")
+        self.ccx("q", "hold", "q2", "--question", "How loud?")
+        need, = self.ask("look")["needs"]
+        self.assertEqual((need["options"], need["in_words"]), ([], True))
+        self.assertTrue(self.ask("answer", need=need["id"], say="not at all", request_id="3")["done"]["did"])
 
     def test_what_only_the_person_can_do(self):
         rid = self.made()["id"]
