@@ -29,8 +29,8 @@ WORDS = {"merge": "land work in the project's branch", "cap": "change what may b
 CAPS = ("run.", "billing.", "policy.", "routing.auto_paid", "quota.paid_overflow", "quota.avoid_above",
         "defaults.max_escalations", "board.max_machine_turns")
 # What an AI may do or start, and what leaves this machine for GitHub.
-RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe", "check.skip_new_programs", "acp.agents",
-          "wake.trust_socket", "board.github", "intake.github", "report.publish_dir")
+RIGHTS = ("autonomy.", "security.", "routing.mode", "relay.enabled", "check.plan_commands", "check.no_cwd_exe",
+          "check.skip_new_programs", "acp.agents", "wake.trust_socket", "board.github", "intake.github", "report.publish_dir")
 
 
 def _setting(a) -> str:
@@ -52,7 +52,7 @@ TABLE = {
     ("q", "budget"): (lambda a: not a.lower_only and "cap", lambda a: _raises(a)),
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
-    ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),      # several paid calls, on the person's yes
+    ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
     ("config", "set"): (_setting, lambda a: _setting(a) != "settings"),
     ("setup", None): (lambda a: "settings", lambda a: a.hub),
     ("init", None): (lambda a: _hub(a) and "settings", True),

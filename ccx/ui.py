@@ -1169,7 +1169,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         roots.setdefault(root_of(r), {})
     catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and wq.journal(root).exists():
+        if root not in roots and wq.journal(root, p).exists():
             roots[root] = {}
     tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
 
@@ -1184,7 +1184,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
     for root in roots:
-        q = wq.from_events(root, rd.records(wq.journal(root), wq.read_event))
+        q = wq.from_events(root, rd.records(wq.journal(root, p), wq.read_event))
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())

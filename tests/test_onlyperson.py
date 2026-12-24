@@ -24,6 +24,7 @@ MAY = {
         q hold | q decide | q ls | q tree | q done | verify | ab done | notify | now | ui | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
+    "refused in its own code (_confirm), and what it is about is on the person's list by itself (waiting._queues)": "q confirm",
     "a message, as `ccx say --now`: it reaches a session, which goes by its own rights": "send",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops its own":
         "run | task resume | resume | batch | route | bench | q run | q resume | way | stop",

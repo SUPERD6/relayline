@@ -260,8 +260,8 @@
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
   }
   /* what waits for the person and is no piece or message (ccx/waiting.py): a job an AI wants to start, what only they may
-     decide, a stop until they
-     have looked, a question on a GitHub issue. Nothing here can be answered on the page, so each says what to do or type */
+     decide, a stop until they have looked, a question on a GitHub issue, a line in a work queue that ccx did not write.
+     Nothing here can be answered on the page, so each says what to do or type */
   function asks() { return ((D && D.asks) || []).filter(a => TESTS || !a.test); }
   function askHTML(list) {
     return list.map(a => {

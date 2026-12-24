@@ -213,6 +213,7 @@ def check_run_verdict(record: dict, p=None) -> None:
     for root, item_id in _verdict_queues(record):
         it = wq.items_or(root, "so the verdict was not written").get(item_id, {})
         if record.get("run_id") in (it.get("run"), _settled(it)) or _redone(p, record, it)[0]:
+            wq.writable(root)
             return
 
 
@@ -225,7 +226,7 @@ def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
         return []
     repo = worktree_repo(cwd)
     roots = dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None))
-    return [(root, label[2:]) for root in roots if root is not None and wq._file(root).is_file()]
+    return [(root, label[2:]) for root in roots if root is not None and wq.journal(root).is_file()]
 
 
 def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:

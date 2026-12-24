@@ -11,7 +11,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, own_files, plan_check, printed, \
-    queue as wq, resources, verdicts
+    queue as wq, resources, verdicts, waitcount
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -45,12 +45,13 @@ def cmd_q(a) -> int:
             _out(out)
             return 0
         # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
-        # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
+        # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed). Not while the piece
+        # waits for `ccx q confirm`: nobody can tell then who typed it, so its check is held to the rules for a plan's
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
                     minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
                     request_id=a.request_id)
-        if a.check:
+        if a.check and not it.get("to_confirm"):
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
     elif a.q_cmd == "hold":
@@ -61,16 +62,19 @@ def cmd_q(a) -> int:
         from ..recover import sweep
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
+        strange = _strange(root)
         if a.q_cmd == "tree":
-            print("\n".join(wq.tree(q)) or "(queue empty)")
+            print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
-            print(compact_ls(root, q, bool(getattr(a, "gate", False))))
+            print("\n".join([compact_ls(root, q, bool(getattr(a, "gate", False))), *strange]))
         else:
             gate = bool(getattr(a, "gate", False))
             out = {"items": [q["items"][i] for i in q["order"]], "ready": [x["id"] for x in wq.ready(q, gate)],
                    "spent_usd": wq.spent(q), **wq.spent_unknown(q), "budget_usd": q["budget_usd"]}
             if questions := decisions.held(q):
                 out["held"] = questions
+            if waits := wq.to_confirm(root):
+                out["to_confirm"] = {"items": waits, "next": "ccx q confirm"}
             held = runner(root)
             if held:
                 out["runner"] = held                 # a `q run` (--bg or not) is working on it now
@@ -83,6 +87,8 @@ def cmd_q(a) -> int:
             except (OSError, ValueError):
                 pass
             _out(out)
+    elif a.q_cmd == "confirm":
+        return _confirm(a, root)
     elif a.q_cmd == "budget":
         try:
             wq.set_budget(root, a.usd, lower_only=a.lower_only)
@@ -157,6 +163,73 @@ def cmd_q(a) -> int:
                 return 0
         return _run(a, root)
     return 0
+
+
+def _strange(root: Path) -> list[str]:
+    """One line for `q ls` and `q tree` when the queue file in the project holds what ccx did not write."""
+    waits = wq.to_confirm(root)
+    if not waits:
+        return []
+    if waits[0]["what"] == "deleted":
+        return ["the queue file is gone from the project; the queue goes on as ccx has it, and the next change puts the "
+                "file back. For a new, empty queue: ccx q confirm deleted"]
+    if waits[0]["what"] == "moved":
+        says = waits[0]["says"]
+        which = (f"the folder that was at {says['was']} before" if says["known_by"] == "name" else
+                 f"this folder may be {says['was']} under a new name, and that one")
+        return [f"{which} has a queue; until you say so nothing goes on here: ccx q confirm"]
+    names = ", ".join(w["id"] for w in waits[:8]) + (f" and {len(waits) - 8} more" if len(waits) > 8 else "")
+    return [f"to confirm: {names} (in the project's queue file, but not written by ccx here, so it does nothing yet): "
+            "ccx q confirm"]
+
+
+def _moved_words(says: dict, ok) -> tuple[str, str]:
+    """Why ccx asks whether a queue is the one of this folder, and what the other answer means."""
+    was, by, missing = says.get("was"), says.get("known_by"), says.get("missing_lines")
+    why = {"number": f"this folder has the number on the disk that {was} had",
+           "name": f"the folder that was at {was} had a queue, and by its number on the disk ccx cannot tell that this "
+                   "is still that one (it can have been made anew, or put back from a copy)"
+           }.get(by, f"there is no folder at {was} now, and the queue file here begins like the one it had")
+    return (why + (f"; {missing} lines that ccx wrote to its queue are missing here" if missing else "") + ". "
+            + ("A disk can give the number of a deleted folder to a new one: if this is a new project, say --ok 0. "
+               if by == "number" and missing else "")
+            + (f"Queues it could be besides this one: {says['others']}; --ok 0 leads to the next. "
+               if says.get("others") else "")
+            + ("With this its queue goes on here, and no longer there" if ok else
+               "With this ccx does not ask about that one again, and its queue stays as it is")), "it is another project"
+
+
+def _confirm(a, root: Path) -> int:
+    """`ccx q confirm`: shown first, then done with the code for exactly what was shown. Not for a sub-agent: its own
+    lines are what this is about."""
+    from ..nested import inside_job
+    if why := inside_job(paths()):
+        raise ValueError(f"only the person or the lead can confirm this, not a job of ccx: {why}")
+    if a.all and a.ids:
+        raise ValueError("name the pieces or give --all, not both")
+    out = wq.confirm(root, a.ids, ok=bool(a.ok), code=a.code if a.ids or a.all else None)
+    if "to_confirm" not in out:
+        waitcount.outdated(paths())
+        _out({**out, **wq.settle(root)} if a.ok else out)
+        return 0
+    if not out["to_confirm"]:
+        _out({"to_confirm": []})
+        return 0
+    ask = " ".join(["ccx q confirm", *([f'--cwd "{root}"'] if a.cwd else []), *(a.ids or ["--all"])])
+    what = out["to_confirm"][0]["what"]
+    why, no = {
+        "deleted": ("the queue file is gone from the project, and ccx has its own copy. " + (
+            "With this the queue is empty and has no spending limit; the old content is kept in ccx's folder" if a.ok else
+            "With this the file is put back"), "to put the file back"),
+        "moved": what == "moved" and _moved_words(out["to_confirm"][0]["says"], a.ok),
+    }.get(what, ("these lines are in the project's queue file, but this ccx did not write them (an AI at work there, a "
+                 "clone, an older ccx or another ccx folder did). They do nothing until you take them over: look at each "
+                 "first", "not yours"))
+    _out({"to_confirm": out["to_confirm"], "why": why,
+          **({"changed": "the lines are not the ones that code was for: look again"} if out["changed"] else {}),
+          "next": f"{ask} --ok {int(a.ok)} --code {out['code']}",
+          **({"else": f"{no}: {ask} --ok 0"} if a.ok else {})})
+    return 1 if a.code else 0
 
 
 def _grant_refusal(p, a, exc):
@@ -1317,6 +1390,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
     questions = decisions.held(q)
     if questions:
         out["held"] = questions
+    if waits := wq.to_confirm(root):
+        out["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm"}
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
     if pending:
         out["unverified"] = pending
@@ -1596,6 +1671,12 @@ def register(sub) -> None:
             ls.add_argument("--gate", action="store_true", help="list as ready what `q run --gate` would start")
             ls.add_argument("--long", action="store_true", help="every field of every item as JSON (the default is "
                             "one line per piece: id, state, agent, seconds, $)")
+    cf = qs.add_parser("confirm", help="take over what the project's queue file holds that ccx did not write: it lists "
+                       "it, with the command that does it")
+    cf.add_argument("ids", nargs="*", help="piece ids (q1 or 1), `budget`, `deleted` or `moved`")
+    cf.add_argument("--all", action="store_true", help="everything that is listed")
+    cf.add_argument("--ok", type=int, choices=[0, 1], default=1, help="1 = it counts from now on, 0 = set it aside")
+    cf.add_argument("--code", help="the code the list gave: only exactly those lines are taken over")
     bu = qs.add_parser("budget", help="stop `q run` when the queue has spent this much (API-equivalent USD)")
     bu.add_argument("usd", type=float)
     bu.add_argument("--lower-only", action="store_true", help="set a limit or lower it, never raise an existing limit")
