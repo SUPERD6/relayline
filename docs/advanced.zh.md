@@ -25,7 +25,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 - `ccx config list | get | set <键> <值>` 改下面表里的键，写进你的个人配置（`~/.ccx/config.toml`，或 `CCX_CONFIG`
   指向的文件）。默认值在 `config/tiers.toml`；`<hub>/ccx/tiers.toml` 用同样的结构，只写你要改的键。`config set`
   不认识的键（分级表、角色表、provider、`[review] also` 等）直接改这个文件。
-- 项目级设置：项目里的 `.ccx/`（`ccx project init`）、`.ccx/roles.toml`（角色）、`.ccx/autonomy.toml`
+- 项目级设置：项目里的 `.ccx/`（`ccx project init`）、`.ccx/roles.toml`（角色；默认值只能比你的严）、`.ccx/autonomy.toml`
   （项目只能把自主档位调低）。
 
 ## 命令

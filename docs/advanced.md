@@ -27,8 +27,8 @@ and [Measured](measured.md). They are historical results on older code, not a te
   (`~/.ccx/config.toml`, or the file `CCX_CONFIG` names). Defaults are in `config/tiers.toml`; the same structure in
   `<hub>/ccx/tiers.toml` overrides only the keys you write there. Keys that `config set` does not know (the tier table,
   role table, providers, `[review] also` ...) are edited in that file.
-- Project settings: `.ccx/` in the project (`ccx project init`), `.ccx/roles.toml` for roles, `.ccx/autonomy.toml`
-  (a project can only lower the autonomy level).
+- Project settings: `.ccx/` in the project (`ccx project init`), `.ccx/roles.toml` for roles (its defaults can only be
+  stricter than yours), `.ccx/autonomy.toml` (a project can only lower the autonomy level).
 
 ## Commands
 

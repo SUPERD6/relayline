@@ -82,8 +82,14 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
   `ccx now`、两个网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
   ccx 分不清命令是不是从活里面来的时候也一样，除非你本人坐在终端前。
+- **替你说「同意」、替你判活做得对不对**，ccx 派出去的 AI 也办不了：`ccx run` 的 `--approved`、`--autonomy`、
+  `--proposal`、`--rules-ok`，`ccx q run`、`ccx q resume` 的 `--approved`，`ccx q done`、`ccx q decide`、`ccx q add --check`，
+  `ccx verify` 的 `--ok 1`、`--dismiss`、`--sample`，`ccx held --ok`。ccx 让它把问题写进结果，不列进「等你处理」。这几件分不清时放行，因为你用来主导的 AI 整天在敲。
 - **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少、AI 在
   项目里能做什么、安全设置，或把活放进受保护的分支，下次开工会说一次。
+- **命令行里的「同意」只是记一笔，不证明是你本人。**「只有你」的意思是 ccx 认得出是 AI 就不办。
+- **跟着仓库来的：** 它的 `.ccx/roles.toml` 里的 `mode`、`review`、`worktree`、`check` 不会让一次运行比你设的更松；角色用哪家、
+  哪个模型仍可以由它定。用它的 `.ccx/briefs/templates/` 时，你的任务一定在简报里；指到项目外面的模板不读（`ccx/roles.py`）。
 - **管不到的：** 存心绕开 ccx 的程序，比如直接改 ccx 自己的文件，或自己跑 `git`；它们都用你的权限运行。
 
 ## 3. 你能做的

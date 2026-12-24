@@ -96,9 +96,18 @@ limits are kept there).
   down what it asked for, and shows it under "waiting for you" in `ccx now`, on both pages and in the line a session starts
   with, with the line to type if you agree. If you do not, leave it: it is gone after 3 days. The same when ccx cannot tell
   whether the command comes from inside a job, unless you sit at the terminal.
+- **Saying yes for you, or judging work** is not done for an AI ccx started either: `--approved`, `--autonomy`,
+  `--proposal` and `--rules-ok` on `ccx run`, `--approved` on `ccx q run` and `ccx q resume`, `ccx q done`, `ccx q decide`,
+  `ccx q add --check`, `ccx verify` with `--ok 1`, `--dismiss` or `--sample`, `ccx held --ok`. It is told to put the question in its result; nothing waits for you. Here ccx lets a command
+  through when it cannot tell, because the AI you lead with gives these all day.
 - **The AI you lead with** types at your own terminal, and ccx cannot tell it from you for certain. It is not stopped. When it
   changes what may be spent, what AIs may do in a project or a safety setting, or lands work in a protected branch, the
   next session's start says so once.
+- **A yes on the command line is a note, not proof that it is you.** "Only you" means that ccx turns down an AI it
+  recognizes.
+- **What a repository brings:** the `mode`, `review`, `worktree` and `check` in its `.ccx/roles.toml` never make a run looser
+  than you set it; which agent and model a role uses may still come from there. With its `.ccx/briefs/templates/` your task
+  is always in the brief, and a template that leads out of the project is not read (`ccx/roles.py`).
 - **Not covered:** a program that sets out to pass ccx by, for example by writing ccx's own files or by running `git` itself;
   all of them run as you.
 

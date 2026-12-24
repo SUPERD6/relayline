@@ -19,13 +19,12 @@ MAY = {
         task status | fresh | handoff | mem add | mem verify | mem search | mem stale | mem delta | mem show | mem status
         mem compact | mem kinds | mem report | mem suggest | mem suggestions | mem accept | mem reject | ctx init | ctx show
         ctx add | project init | project status | project compact | inbox | skills find | skills stats | improve add
-        improve list | selftest | doctor | sum | agents | lead | show | stats | report | config get | config list | q add
-        q hold | q decide | q ls | q tree | q done | verify | ab done | notify | now | ui | demo | peek | turn | say | reply
+        improve list | selftest | doctor | sum | agents | lead | show | stats | report | config get | config list
+        q hold | q ls | q tree | ab done | notify | now | ui | demo | peek | turn | say | reply
         board | where | projects scan | projects show | intake status | intake list | intake pull | intake ask | intake done
         ability show | ability rebuild | roles show | trial start | trial stop | trial tag | trial report | relay capture""",
     "starts work, which a sub-agent is refused where the work starts (delegate.py), or stops or takes back its own":
-        "run | task resume | send | resume | batch | route | bench | q run | q resume | discuss | way | relay continue | stop | undo",
-    "asks for a person at a terminal itself": "held",
+        "task resume | send | resume | batch | route | bench | discuss | way | relay continue | stop | undo",
     "wires ccx into the tools or says who is good at what: neither spends, lands, opens nor deletes anything":
         "init | sync | skills install | roles set | roles unset | ability set | models use | models back",
 }
