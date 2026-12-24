@@ -6,7 +6,7 @@ import threading
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from ccx import ledger
+from ccx import ledger, ledger_repair
 from ccx.ability import _lock
 from ccx.commands import records
 from ccx.config import Paths
@@ -22,7 +22,8 @@ class DeadStderr:
 
 
 class TestAppendFallback(Env):
-    """The two follow-ups of #1062 on `_append_row`."""
+    """The two follow-ups of #1062 on `_append_row`. #1679: without the lock the row goes to a side file, not the
+    ledger."""
     EVENT = {"type": "verify", "run_id": "r9", "ok": True}
 
     def setUp(self):
@@ -32,16 +33,19 @@ class TestAppendFallback(Env):
         self.p.ledger.write_bytes(b'{"run_id": "old"}')          # no final newline: the row must not be glued on
 
     def check_row_written(self):
-        data = self.p.ledger.read_bytes()
-        self.assertEqual([json.loads(x)["run_id"] for x in data.splitlines()], ["old", "r9"])
-        self.assertTrue(data.endswith(b"\n"))
+        self.assertEqual(self.p.ledger.read_bytes(), b'{"run_id": "old"}')     # not appended without the lock
+        self.assertEqual([r["run_id"] for r in ledger.rows(self.p)], ["old", "r9"])
+        for f in ledger.side_dir(self.p).glob("*.jsonl"):                       # each subtest starts with none
+            f.unlink()
 
     def test_lock_file_cannot_be_opened(self):
-        with patch("ccx.ability._lock", side_effect=PermissionError("denied")), \
+        with patch("ccx.oslock.wait_lock", side_effect=PermissionError("denied")), \
                 patch("sys.stderr", new_callable=io.StringIO) as err:
             ledger.append_event(self.p, self.EVENT)
         self.check_row_written()
-        self.assertEqual(err.getvalue().splitlines(), ["ccx: ledger lock could not be opened, appended row without it"])
+        [said] = err.getvalue().splitlines()
+        self.assertTrue(said.startswith("ccx: ledger lock could not be opened (PermissionError: denied), row kept in "),
+                        said)
 
     def test_write_error_inside_the_lock_is_not_retried_without_it(self):
         with patch("ccx.ledger.open_append") as opened:
@@ -51,7 +55,7 @@ class TestAppendFallback(Env):
             opened.return_value.__enter__.return_value.write.assert_called_once()
 
     def test_no_stderr_prints_nothing_to_stdout(self):
-        with patch("ccx.ability._lock") as lock, patch("sys.stderr", None), \
+        with patch("ccx.oslock.wait_lock") as lock, patch("sys.stderr", None), \
                 patch("sys.stdout", new_callable=io.StringIO) as out:
             lock.return_value.__enter__.side_effect = TimeoutError
             ledger.append_event(self.p, self.EVENT)
@@ -65,7 +69,7 @@ class TestAppendFallback(Env):
             for exc in (TimeoutError, PermissionError):
                 with self.subTest(stderr=name, lock=exc.__name__):
                     self.p.ledger.write_bytes(b'{"run_id": "old"}')
-                    with patch("ccx.ability._lock") as lock, patch("sys.stderr", err):
+                    with patch("ccx.oslock.wait_lock") as lock, patch("sys.stderr", err):
                         lock.return_value.__enter__.side_effect = exc
                         ledger.append_event(self.p, self.EVENT)
                     self.check_row_written()
@@ -103,7 +107,7 @@ class TestRepairLock(Env):
             real(tmp, dst)
 
         with patch("ccx.ledger.replace", replace_after_append):
-            result = ledger.repair(self.p, apply=True)
+            result = ledger_repair.repair(self.p, apply=True)
         writers[0].join(15)
         self.assertFalse(writers[0].is_alive())
         self.assertEqual(result["runs_fixed"], 1)
@@ -116,22 +120,22 @@ class TestRepairLock(Env):
 
     def test_busy_ledger_is_not_rewritten(self):
         before, runs = self.p.ledger.read_bytes(), self.run_jsons()
-        with patch.object(ledger, "REPAIR_LOCK_TIMEOUT", 0.2), _lock(self.p, name="ledger.lock"):
-            result = ledger.repair(self.p, apply=True)
+        with patch.object(ledger_repair, "REPAIR_LOCK_TIMEOUT", 0.2), _lock(self.p, name="ledger.lock"):
+            result = ledger_repair.repair(self.p, apply=True)
         self.assertTrue(result["locked"])
         self.assertFalse(result["applied"])
         self.assertIn("again", result["next"])
         self.assertEqual(self.p.ledger.read_bytes(), before)
         self.assertEqual(self.run_jsons(), runs)
         self.assertEqual(list(self.p.state.glob("ledger.jsonl.*")), [])             # no backup, no half-written tmp
-        out = ledger.repair(self.p, apply=True)                                      # lock released: it works at once
+        out = ledger_repair.repair(self.p, apply=True)                                      # lock released: it works at once
         self.assertEqual(out["runs_fixed"], 1)
         self.assertNotIn("locked", out)
 
     def test_lock_file_cannot_be_opened(self):
         before, runs = self.p.ledger.read_bytes(), self.run_jsons()
-        with patch("ccx.ability._lock", side_effect=PermissionError("denied")):
-            result = ledger.repair(self.p, apply=True)
+        with patch("ccx.oslock.wait_lock", side_effect=PermissionError("denied")):
+            result = ledger_repair.repair(self.p, apply=True)
         self.assertTrue(result["locked"])
         self.assertFalse(result["applied"])
         self.assertIn("could not be opened", result["note"])
@@ -142,34 +146,34 @@ class TestRepairLock(Env):
     def test_error_inside_the_lock_is_not_reported_as_locked(self):
         with patch("ccx.ledger._rewrite_ledger", side_effect=TimeoutError("slow disk")):
             with self.assertRaises(TimeoutError):
-                ledger.repair(self.p, apply=True)
+                ledger_repair.repair(self.p, apply=True)
 
     def test_busy_result_counts_unreadable_lines(self):
         with self.p.ledger.open("a", encoding="utf-8", newline="") as f:
             f.write('["private-marker"]\n')
-        with patch.object(ledger, "REPAIR_LOCK_TIMEOUT", 0.2), _lock(self.p, name="ledger.lock"):
-            result = ledger.repair(self.p, apply=True)
+        with patch.object(ledger_repair, "REPAIR_LOCK_TIMEOUT", 0.2), _lock(self.p, name="ledger.lock"):
+            result = ledger_repair.repair(self.p, apply=True)
         self.assertTrue(result["locked"])
         self.assertEqual(result["unreadable_lines"], 1)
         self.assertNotIn("private-marker", json.dumps(result))
 
     def test_exit_code(self):
         for res, code in (({"locked": True}, 1), ({"applied": True}, 0)):
-            with patch("ccx.commands.records.ledger.repair", return_value=res), \
+            with patch("ccx.commands.records.ledger_repair.repair", return_value=res), \
                     patch("ccx.commands.records.paths"), redirect_stdout(io.StringIO()):
                 self.assertEqual(records.cmd_repair(argparse.Namespace(apply=True)), code)
 
     def test_dry_run_does_not_take_the_lock(self):
         before = self.p.ledger.read_bytes()
-        with patch.object(ledger, "REPAIR_LOCK_TIMEOUT", 0.2), _lock(self.p, name="ledger.lock"):
-            result = ledger.repair(self.p)
+        with patch.object(ledger_repair, "REPAIR_LOCK_TIMEOUT", 0.2), _lock(self.p, name="ledger.lock"):
+            result = ledger_repair.repair(self.p)
         self.assertEqual(result["runs_fixed"], 1)
         self.assertNotIn("locked", result)
         self.assertEqual(self.p.ledger.read_bytes(), before)
 
     def test_without_concurrency_result_is_unchanged(self):
         with patch("ccx.ledger.time.strftime", return_value="X"):
-            result = ledger.repair(self.p, apply=True)
+            result = ledger_repair.repair(self.p, apply=True)
         self.assertEqual(sorted(result), ["ae_after", "ae_before", "applied", "ledger_backup", "runs", "runs_fixed",
                                           "unreadable_lines"])
         lines = self.p.ledger.read_bytes().splitlines()

@@ -15,7 +15,9 @@ import sys
 from pathlib import Path
 
 from .config import hub_dir, paths, user_config_file
-from .runners import bin_argv, find_bin
+from .plugintag import (PLUGIN_COMMANDS, plugin_commands, plugin_manual, plugin_pin_note,  # noqa: F401
+                        plugin_switch_manual, release_tag, tag_problem, unpinned_reason)     # (moved there, #1589)
+from .agents import bin_argv, find_bin
 
 STEPS = 7
 COLD_DAYS = 7          # L6: how far back the first run looks for preferences and pitfalls
@@ -42,7 +44,7 @@ def first_target(agents: list[str]) -> str:
     """Whom the suggested first delegation goes to: who `--to auto` picks among the installed tools (Codex, else
     Claude Code, as before), else the first installed tool that ccx has a model for, else codex (#1199)."""
     from .agents import has_model
-    from .commands.common import auto_pool
+    from .pickable import auto_pool
     from .config import load_config
     try:
         cfg = load_config(paths())
@@ -55,9 +57,9 @@ def first_target(agents: list[str]) -> str:
 
 
 def first_lines(agents: list[str], indent: str) -> list[str]:
-    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none
-    (Antigravity), the line saying how to give one: the command alone would stop at "no model"."""
-    from .agents import has_model, model_hint
+    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none and that
+    cannot run on the account's own, the line saying how to give one: the command alone would stop at "no model"."""
+    from .agents import has_model, model_hint, own_model
     from .config import load_config
     to = first_target(agents)
     out = [indent + first_command(to)]
@@ -65,7 +67,7 @@ def first_lines(agents: list[str], indent: str) -> list[str]:
         cfg = load_config(paths())
     except (OSError, ValueError):
         cfg = {}
-    if not has_model(to, cfg) and model_hint(to):
+    if not has_model(to, cfg) and not own_model(to) and model_hint(to):
         out.append(f"{indent}first give {to} a model{model_hint(to)}")
     return out
 
@@ -122,9 +124,10 @@ class Wizard:
 
 def _login_ok(agent: str) -> bool | None:
     import subprocess
-    from .agents import get
+    from .agents import can_ask, get
+    from .agents import cli_version
     cmd = get(agent).login_argv            # its login-status command; None: ccx can't tell
-    if not cmd:
+    if not cmd or not can_ask(agent, cli_version(agent) if get(agent).asks_since else None):
         return None
     try:
         r = subprocess.run([*bin_argv(agent), *cmd], capture_output=True, text=True, timeout=30,
@@ -135,136 +138,9 @@ def _login_ok(agent: str) -> bool | None:
     try:
         return bool(json.loads(r.stdout).get("loggedIn"))
     except (json.JSONDecodeError, AttributeError):
-        return r.returncode == 0 and "not logged in" not in out.lower()
-
-
-PLUGIN_SOURCE = "SUPERD6/relayo"     # the repository is its own marketplace (.claude-plugin/marketplace.json)
-# The install commands, checked against `claude plugin install --help` (Claude Code 2.1.316) and
-# `codex plugin add|marketplace add --help` (codex-cli 0.164.0 / 0.172.0). Needs the network; no login, no credentials.
-# This is the unpinned form (the repository's default branch): the fallback when the release tag is not there.
-PLUGIN_COMMANDS = {
-    "claude": [["plugin", "install", "relayo", "--marketplace", PLUGIN_SOURCE, "--json"]],
-    "codex": [["plugin", "marketplace", "add", PLUGIN_SOURCE], ["plugin", "add", "relayo@relayo"]],
-}
-# How each tool pins a marketplace to a git ref (checked for real, #686): Claude Code takes `owner/repo#ref` (or `@ref`)
-# in `marketplace add` and in `install --marketplace`; Codex takes `owner/repo@ref` (or `--ref`). Both record the ref.
-_PIN_SEP = {"claude": "#", "codex": "@"}
-
-
-def _in_plugin_cache(path: Path) -> bool:
-    """True for a copy the tools put in their plugin cache (`.../plugins/cache/...`): Codex's copy even carries a `.git`
-    (checked 2026-11-30, #686), but it is a tagged release, not a working checkout."""
-    parts = [x.lower() for x in path.parts]
-    return any(a == "plugins" and b == "cache" for a, b in zip(parts, parts[1:]))
-
-
-def _in_source_checkout(pkg_dir: Path | None = None) -> bool:
-    """True when this ccx runs from a git checkout (editable install): its __version__ is then the last release number
-    while the code is newer, so pinning the plugin to that tag would install an older plugin than the code. A `.git`
-    (directory, or file in a worktree) right above the package counts, unless the package sits in a tool's plugin
-    cache. `pkg_dir` is for tests."""
-    pkg = (pkg_dir or Path(__file__).resolve().parent).resolve()
-    return (pkg.parent / ".git").exists() and not _in_plugin_cache(pkg)
-
-
-def tag_problem(version: str, checkout: bool = False) -> str | None:
-    """Why ccx `version` has no release tag to pin the plugin to, or None when `v<version>` is one. Shared with doctor."""
-    import re
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        return f"ccx {version} is not a plain release number (dev, pre-release, .post or local build): it has no tag"
-    if checkout:
-        return f"this ccx runs from a source checkout, whose code can be newer than its version number {version}"
-    return None
-
-
-def unpinned_reason() -> str | None:
-    """Why the plugin cannot be pinned to this ccx's tag, or None when it can."""
-    from . import __version__
-    return tag_problem(__version__, _in_source_checkout())
-
-
-def release_tag() -> str | None:
-    """`v<version>` for a plain release number (0.8.2) installed as a package, the tag the release flow pushes; None
-    for a dev, pre-release, `.post`, local (`+local`) version or a source checkout (see `unpinned_reason`)."""
-    from . import __version__
-    return None if unpinned_reason() else f"v{__version__}"
-
-
-def plugin_commands(agent: str, pinned: bool = True, tag: str | None = None) -> list[list[str]]:
-    """The install commands of one tool; with `pinned` (the default) and a release version, the marketplace is fixed to
-    the git tag of this ccx version (or to `tag`, when given) instead of following the default branch."""
-    tag = (tag or release_tag()) if pinned else None
-    if not tag:
-        return [list(c) for c in PLUGIN_COMMANDS[agent]]
-    pin = PLUGIN_SOURCE + _PIN_SEP[agent] + tag
-    return [[pin if c == PLUGIN_SOURCE else c for c in cmd] for cmd in PLUGIN_COMMANDS[agent]]
-
-
-def plugin_manual(agent: str, tag: str | None = None) -> list[str]:
-    """The commands to run by hand, one per line (no `&&`: Windows PowerShell 5.1 has none); --json is for ccx's own use."""
-    return [f"{agent} " + " ".join(c for c in cmd if c != "--json") for cmd in plugin_commands(agent, tag=tag)]
-
-
-def plugin_switch_manual(agent: str, tag: str | None, old: str | None = None) -> list[str]:
-    """Moving an installed plugin to another tag (checked 2026-11-30, #686): both tools refuse to add the relayo
-    marketplace again from another source, and `plugin update` stays on the pinned tag, so the marketplace is removed
-    first. Claude Code: removing it also uninstalls the plugin (and its saved options and data), the install brings it
-    back, 2 commands. Codex: removal keeps the plugin enabled in config.toml, add + plugin add bring it back, 3.
-    `old`: the name it was installed under, when that is the one before the rename (#1384, relayline): its marketplace
-    goes, and in Codex its plugin entry too (`codex plugin remove`, codex-cli 0.177.3), since the new plugin has another
-    name and would leave the old one enabled. `tag` None: the unpinned commands."""
-    from .sync import PLUGIN
-    name = old or PLUGIN
-    first = [f"codex plugin remove {name}@{name}"] if agent == "codex" and name != PLUGIN else []
-    return [*first, f"{agent} plugin marketplace remove {name}",
-            *(plugin_manual(agent, tag=tag) if tag else [f"{agent} " + " ".join(c for c in cmd if c != "--json")
-                                                       for cmd in plugin_commands(agent, pinned=False)])]
-
-
-_RELEASE_REF = r"v\d+\.\d+\.\d+"
-
-
-def plugin_pin_note(agent: str, pins: dict | None = None) -> str | None:
-    """For a plugin that is already enabled: where it stands against this ccx (None = nothing to say, or unreadable).
-    Marketplace record gone (Codex, half a switch): the commands that finish it. Pinned to another tag: how to move it.
-    Not pinned: it follows the default branch, how to pin it (optional)."""
-    import re
-    from . import __version__
-    from .sync import PLUGIN, plugin_pins
-    pin = (plugin_pins() if pins is None else pins).get(agent)
-    if not pin:
-        return None
-    name = pin.get("name") or PLUGIN
-    if pin.get("missing"):
-        first = [f"codex plugin remove {name}@{name}"] if name != PLUGIN else []
-        return "\n".join([f"{agent}: the {name} plugin is enabled but its marketplace record is gone (a `{agent} "
-                           f"plugin marketplace remove {name}` not followed by the add?), so it cannot be updated "
-                           "until the marketplace is added again. To finish, in order:",
-                           *[f"    {c}" for c in [*first, *plugin_manual(agent)]]])
-    tag = release_tag()
-    if name != PLUGIN:
-        # installed before the rename (#1384): it keeps working from the old marketplace (GitHub redirects the old
-        # repository name), but updates come only under the new name
-        return "\n".join([f"{agent}: the plugin is installed under its old name {name}; the project is now {PLUGIN}. "
-                           f"To move it to {PLUGIN}, in order:",
-                           *[f"    {c}" for c in plugin_switch_manual(agent, tag, old=name)]])
-    if not tag or pin.get("ref") == tag:
-        return None
-    ver = f" (version {pin['version']})" if pin.get("version") else ""
-    steps = {"claude": "removing the marketplace also uninstalls the plugin and its saved data, the install brings it "
-                       "back: 2 commands", "codex": "removing the marketplace keeps the plugin enabled, then add and "
-                                                    "plugin add bring it back: 3 commands"}[agent]
-    ref = pin.get("ref")
-    if ref and re.fullmatch(_RELEASE_REF, ref):
-        head = (f"{agent}: the plugin is pinned to {ref}{ver}, this ccx is {__version__}; `plugin update` stays "
-                f"on {ref}. To move it to {tag} ({steps}), in order:")
-    elif ref:
-        head = (f"{agent}: the plugin is pinned to {ref}{ver}, which is not a release tag, this ccx is {__version__}. "
-                f"To move it to {tag} ({steps}), in order:")
-    else:
-        head = (f"{agent}: the plugin follows the repository's default branch{ver}, not a tag. Optional: to pin it to "
-                f"{tag} ({steps}), in order:")
-    return "\n".join([head, *[f"    {c}" for c in plugin_switch_manual(agent, tag)]])
+        if "not logged in" in out.lower():
+            return False
+        return {0: True, 1: False}.get(r.returncode)       # another exit code is no answer (as available.login_answer)
 
 
 def _install_plugin(agent: str) -> tuple[str, str]:
@@ -322,10 +198,14 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
     """Optional, `--advanced` only: install the relayo plugin where `claude` / `codex` is on PATH. It goes over the
     network (git clone from GitHub), so it is never part of the one-question path or --yes. Any failure only prints
     the command to run by hand; setup goes on (wiring with `ccx sync` needs nothing from the marketplace)."""
+    from .agents import get
     from .sync import plugin_tools
     have = plugin_tools()
-    todo = [a for a in ("claude", "codex") if a in agents and a not in have]
-    for a in ("claude", "codex"):
+    todo = [a for a in PLUGIN_COMMANDS if a in agents and a not in have]
+    for a in agents:
+        if a not in PLUGIN_COMMANDS:
+            w.say(f"  {get(a).display()}: the relayline plugin is not supported there")
+    for a in PLUGIN_COMMANDS:
         if a in have:
             w.say(f"  {a}: the relayo plugin is already enabled")
             note = plugin_pin_note(a)
@@ -389,9 +269,19 @@ def cold_start(w: Wizard, p) -> None:
     for agent, f in recent_sessions():
         try:
             d = sessions.read(agent, f)
-            added += memsuggest.add(p, memsuggest.gather(d, f))
+            candidates = memsuggest.gather(d, f)
         except Exception:  # noqa: BLE001 — one odd session file must not stop setup
             continue
+        # All sessions share the store. Stop this step on failure and keep private text out of diagnostics.
+        try:
+            added += memsuggest.add(p, candidates)
+        except (OSError, UnicodeEncodeError):
+            w.say("  could not write mem-suggestions.json. Check storage and permissions, then try again.")
+            return
+        except (ValueError, KeyError, TypeError, AttributeError):
+            # load wraps read errors in ValueError. Malformed records can also fail during deduplication.
+            w.say("  could not read mem-suggestions.json. File left unchanged. Fix or move it, then try again.")
+            return
     if not added:
         w.say("  nothing found — fine; ccx suggests notes again when work is handed over")
         return
@@ -582,7 +472,7 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
              "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
              "health check: ccx doctor",
              *[f"optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): {line}"
-               for a in ("claude", "codex") if a in agents and a not in _plugged() for line in plugin_manual(a)]]
+               for a in PLUGIN_COMMANDS if a in agents and a not in _plugged() for line in plugin_manual(a)]]
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
     w.say("  Then your first delegation:")

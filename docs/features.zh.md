@@ -7,6 +7,26 @@
 
 收据也会列出 [Git 未完成步骤](git-pending.zh.md)；可选的主进程冲突暂存功能是实验性、默认关闭。
 
+## `ccx ui` 桌面助手模式（实验性，默认关闭）
+
+运行 `ccx config set ui.agent_friendly on`，再打开或刷新 `ccx ui` 的实时首页。
+也可以先打开终端打印的完整网址，在同一标签页保留主机和端口，把路径改为 `/settings`。
+桌面助手模式的首页底部也有开关。改完后重新打开首页生效。
+只能在终端运行 `ccx config set ui.agent_friendly off` 恢复普通首页。
+`ccx config set ui.lang zh` 选中文，换成 `en` 选英文，不设置就跟随浏览器。
+
+顶部显示等你决定的事、最近的独立审查结论和每个已设上限的队列还剩多少预算。
+在中间选项目、填写只读任务，可以查看派给 Codex 和 Claude 的命令。
+[本人验证](grants.zh.md#控制面板实验功能)不可用时，敏感操作仅供复制，预算不能调高。
+显示新任务或留言板回复的复制命令前，页面会向本机服务器核对项目目录。核对时只发项目编号，回复时再带上消息编号。
+如果无法确认目录或回复目标，当前页面会保留草稿、收起命令。核对后目录仍可能变化，执行复制的命令前请在终端再确认一次。
+回复草稿只跟随原消息。页面会核对发送人和包括首行后文字在内的完整内容。
+聊天预览要求原项目目录保持不变。用同名文件夹替换原目录后要重新预览。
+仍可执行的操作先核对预览，再点确认。回执留在原处直到下一步。
+点底部「刷新任务和进度」会更新卡片、取消当前预览，页面不会自动重排。
+某一块的数据读不到时，只有那一块显示「这一块暂时读不到」，其余各块和刷新按钮照常可用（任务的分片数据坏了时，读分片的任务、决定、审查、进度几块一起显示读不到）。
+`/runs`、静态导出和 `--workbench` 保留原有界面。尚未用桌面助手实机验证。ccx 不读屏，也不操作键鼠。
+
 ## 看得见派活
 
 `ccx ui` 的“运行”（`/runs` 或 `/#/runs`）列出所有保存的运行，也包含正在跑的；支持按项目、状态、日期筛选，
@@ -39,7 +59,7 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
 | | 做什么 | 现在的状态 |
 |---|---|---|
 | **1. 互为主子** | Claude Code 当主、Codex 干活，或者反过来；DeepSeek 也能当主导（`dsh`，或跑 DeepSeek 模型的 Claude Code），也能接活（经 Claude Code、经 Codex 或 `dsh`）；Gemini CLI 可以接活（实验性，未实测）。每家一个适配器，`ccx agents` 列出每家能做什么、测过哪个版本、官方还是社区。 | 两个方向真机跑通；DeepSeek 当主导（dsh、跑 DeepSeek 的 Claude Code）和当子智能体（三条路）都真跑过；Gemini 实验性、未实测 |
-| **2. 两个模型直接对话** | `ccx ask` 让另一家快速给个第二意见；`ccx resume` 在同一个子会话里追问；`ccx say --to codex --now` 把消息推进正在运行的 Codex 会话（Codex 桌面应用里还没实际跑过；`ccx send` 也可以）；`ccx say` / `ccx board` 让同一项目里开着的 Claude Code、Codex、DeepSeek 会话互相留言（每轮只看到给自己的新内容；Claude Code 桌面端只能下一轮看到，DeepSeek 会话要自己跑 `ccx board`）；`ccx discuss` 让 2–3 家不同厂商的模型把选错代价高的决定讨论清楚（出方案、挑错、裁判，最多 3 轮），在 `ccx ui` 里显示成对话。从外面派活：手机用 Remote Control，或用 `ccx intake` 把你在私人仓库开的带标签 issue 当任务取走、做完在 issue 里回报（[说明](intake.zh.md)）。 | 前三个真机可用；`ccx discuss` 真跑过两次，先两家、后三家（Codex、Claude、DeepSeek；[记录](research/2026-10-25-discuss-three-vendors.zh.md)）；`ccx intake` 实验性：只用假 `gh` 测过，没对真实 GitHub 跑过 |
+| **2. 两个模型直接对话** | `ccx ask` 让另一家快速给个第二意见；`ccx resume` 在同一个子会话里追问；`ccx say --to codex --now` 把消息推进正在运行的 Codex 会话（Codex 桌面应用里还没实际跑过；`ccx send` 也可以）；`ccx say` / `ccx board` 让同一项目里开着的 Claude Code、Codex、DeepSeek 会话互相留言（每轮只看到给自己的新内容；Claude Code 桌面端只能下一轮看到，DeepSeek 会话要自己跑 `ccx board`）；`ccx discuss` 让 2–3 家不同厂商的模型把选错代价高的决定讨论清楚（出方案、挑错、裁判，最多 3 轮），在 `ccx ui` 里显示成对话。从外面派活：手机用 Remote Control，或用 `ccx intake` 把你在私人仓库开的带标签 issue 当任务取走、做完在 issue 里回报（[说明](intake.zh.md)；`ccx intake` 不推荐，直接把 issue 链接给总管）。 | 前三个真机可用；`ccx discuss` 真跑过两次，先两家、后三家（Codex、Claude、DeepSeek；[记录](research/2026-10-25-discuss-three-vendors.zh.md)）；`ccx intake` 实验性：只用假 `gh` 测过，没对真实 GitHub 跑过 |
 | **3. 共享记忆** | 个人层（你的 hub：记忆、技能、MCP、账本）和项目层（`.ccx/`：背景、日志、交接、断点）。开局 hook 只推对方新写的几行；`ccx handoff` 换主导接力，`ccx fresh` 把长对话交给同一工具的新对话。**共享工作上下文**（[说明](shared-context.zh.md)）：用代码从各家会话记录摘出“最近在做什么”，派活时附上（`ccx run --context`）、按需看（`ccx peek`）、每轮推一行——各家仍各有自己的上下文。 | 真机可用；共享工作上下文：在专门需要它的任务上一次做对 36/36，不带 7/36（[A/B](research/2026-10-25-shared-context-ab.zh.md)） |
 | **4. 分工合作** | 5 个问题打出难度 → 选智能体、模型、强度并给出成功率；算下来自己做更划算或该先拆，就直接说不派。`ccx batch` / `ccx q` 并行（热车道是实验性、已测不推荐，见下方结果），长任务断了 `ccx task resume` 接着做。 | 选模型真机可用，但先验没校准；队列只有模拟测试 |
 | **5. 省和高效** | 子智能体精简启动；另列的 B3 精简开关是实验性、已测不推荐（见下方结果）；`ccx lead` 看主导每轮重读多少（`--breakdown` 拆开看、`--cache` 找缓存断在哪、`--suggest` 给主导自己的档位建议）；`ccx sum` 只把大段输出里要紧的给主导。 | 工具都在，省多少取决于用法；另列的 B3 未证明可靠节省 |
@@ -53,10 +73,10 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
 
 ## 命令：日常的在前，一个不删
 
-`ccx -h` 只列日常命令：`setup`、`doctor`、`run`、`ask`、`resume`、`stop`、`undo`、`verify`、`show`、`ui`、
+`ccx -h` 只列日常命令：`setup`、`doctor`、`run`、`resume`、`stop`、`undo`、`verify`、`show`、`ui`、
 `mem`、`handoff`（以及 `demo`）。`ccx advanced`（等于 `ccx -h --all`）列出所有分组：记忆和上下文、账本和报告（含 `lead`）、
 智能体之间（开着的会话互相调用的 `peek`、`board`、`say`、`reply`）、进阶（工作队列、hub、多个项目、安装接线：`q`、`init`、
-`projects`、`where`、`intake`、`sync`、`config`、`uninstall`、`repair`、`agents`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
+`projects`、`where`、`intake`、`sync`、`config`、`uninstall`、`repair`、`agents`、`ask`、`now`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
 （`trial`、`ab`、`bench`、`improve`、`namecheck`）；`ccx dev trial ...` 就是 `ccx trial ...`。`ccx run -h`、
 `ccx resume -h`、`ccx verify -h`、`ccx lead -h` 里不常用的选项放在 "advanced" 标题下。只改帮助排版：每个命令和选项
 名字不变、照旧解析（`tests/data/cli_surface.json` 冻结了完整清单，有测试核对）。
@@ -68,6 +88,8 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
 归 `read`；其余按任务文字里最先出现的中英文动作词判断，例如“修复错误再测试”归 `fix`，“添加测试”归 `test`。
 显式任务类型优先于关键词。没有动作词时，已有五问记录的 `novelty = new` 提示 `plan`，否则归 `code`；
 文件数、耦合和风险本身不能判断任务类型。
+
+`ccx ability set` 不推荐：它不影响路由；要选模型，给 `ccx run` 加 `--to` / `--model`。
 
 ```bash
 ccx ability show --vendor codex --task fix
@@ -138,6 +160,11 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 在项目里运行 `ccx now` 查看只读现状卡。先列等你回答的问题，再列卡住、在做、排队和已交付待验收的事项。
 每次都重新读取本地运行、队列、留言板和未结束的断点任务，七天前的未结事项也保留。检查通过只说明当时那一版，
 当前版本显示为未知。`incomplete` 统计读不了的工作记录条数，再加上会话列表读取不完整的工具数，每种工具只计一次。
+在跑的活，行尾写它的 AI 还没跑完的那条命令，没有就写最近做的一件事（`running pytest -q`、`read a.py`，密钥遮掉），和 `ccx show <id>` 的 `doing` 一样：
+每次现读它的程序打印的内容，那里看不出来、或 ccx 正在检查或审查时就不写（#1835）。
+断点任务最后一条进度（`progress.jsonl`，没有时用计划文件的保存时间）比之后更新过的派活或 PR 早十分钟以上时，
+会写“N runs or PRs updated since its last entry: may be out of date”（JSON 里是 `later`）。这些派活和 PR
+不一定是同一件事。会话不算在内，因为发起查询的会话总是更新；正在跑的断点也不标。不会改写任何东西。
 
 “Sessions in this folder” 涵盖当前目录或项目根目录下最近 24 小时内写过记录的本机主会话。本机看不到云端会话。
 短卡用一行显示各工具的会话数和最近活动时间，优先展示待验收的交付。用 `--all` 时，会话组排在 “Running” 后面，
@@ -145,9 +172,46 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 “有改文件的迹象”只表示发起过编辑调用，调用可能失败。JSON 用 `source: "session"`、`group: "active"`
 和 `facts.edit_call` 表示。遇到读不了的会话（例如 Python 缺少内置 zstd 解码器，无法读取压缩的
 Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具，其余结果照常显示。
+Antigravity 的对话（实验性，按 Antigravity CLI 1.6.1 核对过）来自它自己的索引：`~/.gemini/antigravity-cli` 和
+`~/.gemini/antigravity` 里的 `conversation_summaries.db`，只读。工作区是当前目录或项目根目录、且索引记的修改时间在最近
+24 小时内的才算。状态显示为 `not linked, idle|busy|stopped`；对话内容本身不读，所以卡片写“edits not read”，
+JSON 里 `facts.edit_call` 为 `null`。子对话不列；有读不了的行时，Antigravity 记为读取不完整。
 
-短卡约 1200 字符，`ccx now --all` 列出全部事项，`ccx now --json` 输出全部事项、分组和证据（留言没有运行证据）。
-不调用模型、不联网、不标记已读。仅用虚构项目做过离线测试。
+只有 GitHub 来源会联网。卡片只查询本项目的 GitHub.com 远端 `origin`（或唯一远端）。`gh pr list` 先查最多
+100 个开放 PR，再查最近 7 天合并的最多 30 个 PR，每次最多等 4 秒。已合并的 PR 只在 `--all` 和 `--json` 中显示。
+开放 PR 中，CI 失败的归入“卡住或失败”。已就绪且 CI 通过或没有检查（`facts.ci: "none"`）的归入“已交付待验收”。
+其余草稿和仍在等检查结果的 PR 归入“进行中”。
+检查都已结束、有取消且没有失败时，`facts.ci` 显示 `cancelled`。这类开放 PR 放在“卡住或失败”里，摘要单列取消数。
+同名检查可能来自不同的工作流，验收前要看具体记录。有失败时先报失败，没有失败但仍有检查在跑时显示等待。
+
+`ccx now` 只认仓库本地 Git 配置里为 `origin` 或唯一远端直接声明的第一个拉取地址。关联工作树使用仓库的公共配置。
+选中远端的空 `url` 可能清空之前的地址。即使后面又写了新地址，卡片也会跳过 GitHub 查询和缓存，来源显示为
+`not applicable`。遇到 `include` 或 `includeIf`、启用了 `extensions.worktreeConfig`、拉取地址匹配
+`url.<base>.insteadOf` 改写规则，或无法可靠解析配置时，卡片也会跳过查询和缓存。只影响推送的规则
+不改变拉取地址。识别远端时，卡片不运行 Git，不读取引用文件、`config.worktree`、用户或系统配置，
+因此无法识别仓库配置之外的地址改写。
+
+PR 正文的 `Fixes #N` 或 `Refs #N` 与本地事项提到的 issue 编号一致，或分支名含运行或队列编号，就会关联。
+例如 `release/q1-report` 会关联队列事项 `q1`。`external, not linked` 表示没有匹配到明确引用，标题相似也不会关联。
+
+JSON 顶层的 `github` 字段用 `live` 表示刚查询成功，`cached` 表示命中 hub 缓存，`not applicable` 表示没有识别到
+本项目的 GitHub 远端。另有三种状态会让 `incomplete` 增加 1。`limited` 表示开放 PR 达到 100 条上限或已合并列表查询失败，
+仍会显示已查到的开放 PR。已合并列表有意只取 30 条，按创建时间从新到旧（GitHub 搜索不能按合并时间排序）；这不算不完整，`github_merged_capped: true` 表示更早的合并可能没列出。`stale` 表示刷新失败时沿用旧快照，或离线时使用已过期的快照。`unavailable` 表示没有
+可显示的快照。缓存快照必须是 JSON 对象，其中的 `pulls` 必须是数组。`--offline` 只读缓存。
+即使原缓存已损坏，查询失败后也会等 5 分钟再重试。`--refresh` 跳过 5 分钟缓存和失败后的等待时间，立即重查。
+
+短卡约 1200 字符，`ccx now --all` 列出全部事项，`ccx now --json` 输出全部事项（已合并 PR 受上面的条数限制）、分组和证据（留言没有运行证据）。
+不调用模型、不标记已读。用虚构项目和模拟的 `gh` 做过离线测试；两条 `gh pr list` 查询也用 gh 2.106.1 对真实仓库只读跑过（2026-12-19）。
+
+用 `ccx config set lead.now_inject true` 开启实验性提示（默认关闭，尚未在真实桌面应用中验证）。
+会话启动时，`ccx mem delta` 附上最多 1200 字符的现状卡，开启 `lead.slim_context` 时只列各组数量。
+每轮 `ccx turn` 只提示本会话上次看到卡片以来的变化，最多 300 字符。没有会话 ID 或没有变化时不加提示。
+两项上限都计入实际输出的换行符。只有会话短编号的显示长度变化时，不会触发提示。
+钩子拿得到会话号时，两个钩子都排除当前会话；GitHub 数据只读缓存。启动时先做维护，再用钩子剩余时间计算卡片（总时限默认 2 秒）。
+每轮卡里第一条变化太长时会截短；用 `ccx now --all` 查看省略的事项。同一会话的另一个钩子在 100 毫秒后仍未释放锁时，本次跳过卡片，待提示的变化留到下一轮。
+活跃会话即使没有变化，也会在记录满一天后刷新。定期启动维护会清理共享数据目录 `ccx/now-readers/` 下超过 7 天的会话记录和超过 1 小时的临时文件。
+没有启动钩子的工具可用 `ccx sync --only memory --apply` 更新托管规则，提醒它在会话开始时运行 `ccx now`。
+运行 `ccx config set lead.now_inject false` 关闭后，下次应用记忆同步时会移除这行提醒。
 
 共享数据目录里的一条坏记录可能让所有项目的卡片都显示不完整，另设 `CHECKPOINT_ROOT` 或在子目录里建了
 `.ccx/queue` 则可能让部分断点任务消失，且没有提示。
@@ -156,16 +220,22 @@ Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具
 ## 实时看：`ccx ui`
 
 首页的**今天**一行保留本周汇总，增加派活记录的 API 等价费用（`[billing] mode = "subscription"` 时同时
-显示配额单位）、各家配额用量和 `ui.waiting()` 返回的待判定条数（复用页面 Reader，只在账本或近期运行文件
+显示配额单位）、各家配额用量和 `needsyou.waiting()` 返回的待判定条数（复用页面 Reader，只在账本或近期运行文件
 变化时重算）。链接分别打开选中**全部项目**的今天 token 页、配额详情和
 待处理总览。费用按所有项目中运行开始时的本机日期计入，包含该运行的审查；不含主导对话、评测和测试，
 也不把一次跨午夜的运行拆到两天。
+
+账本、留言板或队列里有读不出来的行时（坏了、不是 UTF-8，或缺了每行都该有的字段），首页和总览会写明有多少行没算进去
+（`/api/data` 里的 `unreadable_lines`），工作台的提示也写出条数，`ccx now` 把它们计入 `incomplete`。留言板里有编号但缺话题、发送者或收件人的消息，首页照常显示，
+所以不计；工作台和 `ccx now` 没法列出它，会计入。
+队列命令因为这样的行拒绝读某个队列时，工作台仍列出它的条目，但不给「验收」「退回」；对这个队列的运行用 `ccx verify`，
+也会在写入任何东西之前停下。
 
 运行列表和详情显示 `max_usd` 预算停下及未跑的审查、`review.error` 原因，并从 `quota_fallback` 或 quota
 尝试显示配额改派；原请求智能体取首个 attempt，实际智能体取最终 `to`，兼容已落盘的旧记录。
 `substituted_for` 本身不证明配额原因，跨厂家也一样：没有显式原因或配额证据时保留 `unknown`。
 原有状态筛选与预算、审查显示状态筛选均保留。
-页面从 `/api/data` 获取配额；只读且需要认证的 `GET /api/quota` 返回同一批缓存读数，首次扫描不阻塞请求。
+总览顶部的额度面板读 `GET /api/panel/quota`（见 [只读面板](panels.zh.md)），侧栏从 `/api/data` 获取配额；只读且需要认证的 `GET /api/quota` 返回同一批缓存读数，首次扫描不阻塞请求。
 字段包含用量、重置时间、`read_at`、`freshness`（分钟）、`stale`、`auto_refresh_min`、`unknown`、`loading`、
 `read_error`、`reader`、
 `refresh_command`，以及最近探针的 `error` /
@@ -186,7 +256,7 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 
 <img alt="ccx ui 首页：一个项目一张图——顶上花费，共享记忆、智能体和对话、收据（演示数据）" src="assets/ui/map-zh.png" width="100%">
 
-`ccx ui` 在本机打开一个页面：有什么等你处理（红框 = 要你拍板，橙框 = 要你 review）、谁在干什么（每个智能体一列，新加的自动多一列）、额度按现在的速度够不够。点任何一块，右边显示原因、依据和按钮（因本机环境停下的运行，`kind: env`，显示修复提示和 `ccx doctor`，不给“再试一次”；hub 还是空的时，首页说第一步该运行什么）。它也是总管看板：`ccx projects` 目录里的所有项目（项目里有工作队列，就算这里最近没派过活也会显示；没动静的项目只占一行；项目页摘出它规则文件里讲审批的原句），以及这个月子智能体花了多少；省了多少要等 `ccx trial` 实测之后才显示（到目前为止实测总花费基本持平，见 docs/measured.zh.md；和 `ccx report` 同一规则）。会改东西的按钮——停下运行、记对错、再改一轮、续跑、允许它改、改队列预算——先显示要运行的完整 `ccx` 命令，再点一次才运行；会启动子智能体的按钮会写明要花钱，并在后台跑。页面只告诉服务端“按了哪个按钮”，从不发命令；服务端只运行固定几条 ccx 命令，按参数列表运行（不经过 shell），只接受这个页面自己的请求（同源、口令、一次性确认）。“建议记下的事”每条有同意/拒绝按钮。显示页面只读 ccx 和各工具本来就写下的文件，不调用任何模型；只监听 127.0.0.1，页面关掉约一分钟后自己退出（若当时在后台标签页，最多 5 分钟）。要你 review 的卡片并排显示“它说”（它的总结、它说自己怎么验证的）和“ccx 实际跑了”（验收命令、退出码、最后约 800 字的输出），下面是实际改动的文件和 diff：用 ccx 自己给这次运行记的快照算（运行前的树 `undo.json` 到运行结束时的树 `end.json` 或 `undo.json` 里的 `after`），从不对着现在的目录算；它报的文件和实际改动对不上时，用红框列出差别。diff 太长会截断并写明“已截断”；没有这些快照的旧运行照旧只显示它自己报的文件，并加一句说明。运行本身或接续它的运行还在跑时，撤销按钮和终端里的 `ccx undo <id> --apply` 都会拒绝（#888）：先 `ccx stop`（进程已经没了、记录却停在“运行中”的，它通常也会收掉；收不掉的情形见 #1045）。撤销过的运行，卡片显示“已撤销”；`undone.json` 里记着原样留下、因复制失败没还原、运行新建但结束后又加进 git 而留下、或没挪走的文件时显示“部分撤销”并点名（文件多时只列前面的并给总数）；记录读不了时如实说明，不当成撤全了。旧版本写的记录不一定有这些项，这类卡片可能仍显示“已撤销”。总览（`#/all`）列出所有正在跑的运行（谁在跑、跑了多久、知道的话还有 token 数），每条带“停下它”按钮，同样要再点一次确认。页面在后台标签页时，“还开着”的信号会说明这一点，服务端这时等 5 分钟而不是 1 分钟才退出。待办小标签改成按钮（键盘可达），新待办会通过读屏播报。“智能体对话”页面显示各智能体在对话板上互相写的话（`ccx say`），最新的话题在前；被机器连续条数上限停下的话题、在问你的消息（`@person`）会出现在待办里，你可以直接在页面上回复：先给你看，再点一次才以你的身份写入（via ui），最多 4000 字，永远不会运行（[对话板](board.zh.md#在-ccx-ui-里看和回复)）。`ccx ui --export 快照.html` 生成静态副本；`ccx config set ui.lang zh|en` 选语言。**实测与 token 去向**页面（只读）分三部分。(1) 已发布的数字（留出集和第 5 轮两张表：做法、做对、每次成功的花费、用时中位数；留出集里只看外部仓库的那几行是干净的，单独成一张小表；每张表的限制写成一行，并链接 [实测](measured.zh.md)；有测试按做法和轮次逐格对照 measured.md 和 measured.zh.md 里的表），下面是你自己账本里的数字（运行次数、成功率、每次成功的 API 等价花费，按模式和智能体分），标明“你自己的运行，不是对照比较”。(2) token 去向：Claude 和 Codex 记在同一本账上，按任务分组（没有任务按标签，再没有按单次运行）；每次运行显示新读入、读缓存、写缓存、输出 token 和 API 等价花费（日志里读得到时，还有它自己这段对话发了几次请求、首请求的输入、平均每次请求的输入——也就是每次重发的那段前缀，省 token 的改动要降的就是这几个数；这里不算子会话的请求，而 token 那几列含子会话），下面是它自己开的子会话（Codex 的来自运行记录里的 `codex_children`，Claude 的来自子运行的 `<session>/subagents/*.jsonl`）及其占这次运行的比例；一次运行的总数本来就含这些子会话。续跑或接着做的运行只显示它的子会话新增的部分（减掉前一次运行自己的记录，不受筛选和分组影响）；几次运行共用一个 Claude 会话时，每次运行只算自己那段时间里的子智能体轮次。比例不封顶：超过 100% 时页面会说明两边的数对不上。可按今天 / 7 天 / 全部和项目筛选（用了 `ccx ui --project` 时，“全部项目”也真的是全部）。按智能体的合计大的在前。只列最新的 40 个任务，并写明省掉了多少，以及它们的 token 和金额。(3) 主导对话：派过活的主导会话，最新的在前；打开一个时才读它的会话文件，用的就是 `ccx lead --breakdown` 和 `ccx lead --cache` 的函数：每一轮重读的内容按部分有多大、建议，以及提示缓存断开的那几轮和可能的原因。只读账本里点名的会话；返回内容有大小上限；所有标签和会话文字都转义；hub 为空时说明该先运行什么。每个项目页（以及任务的“经过”下面）有**谁在主导**：现在由谁主导、每段时间由谁主导（来自 `.ccx/handoffs/` 里的交接记录），以及“交给 Codex 继续”/“交给 Claude 继续”（装了 `dsh` 的机器上还有 DeepSeek）。按钮同样要再点一次才运行 `ccx handoff --to <另一个> --by <当前> --cwd <项目>`；当前主导在这个目录的对话文件存在时加上 `--from-transcript <当前> --no-model`（只用代码整理，不调模型）。结果是交接文件和一行话：在那个工具里打开这个项目时贴给它（Claude Code 和 Codex 启动时也会自动显示一次这份交接；DeepSeek 不会，这一行让它去读那份文件）。找不到那个对话文件时，交接是空白模板，页面在确认前和完成后都会说明：先自己填好。任务时间线标出任务开始时由谁主导、之后每次换主导。页面上没有别的新写入。**`ccx demo`**（或 `ccx ui --demo`）不用账号就能看到这些：它在系统临时目录新建一个文件夹，写入编好的数据（两个项目、各种状态的运行且带真实快照 diff、一次派活的完整收据——花了多少、ccx 跑的检查、另一家的审查——审查本身也记成运行、一个工作队列、一个被停下的对话话题和一个 `@person` 提问、一个月的花费，以及给 token 去向页用的每次请求数和一个 Codex 子会话），只让它自己的进程指向那里，用同一个页面显示并标明“演示数据”。离线可用，不启动任何智能体：会启动智能体的按钮只显示命令；记对错或交接只写进演示文件夹，页面关掉后文件夹会删掉（`--keep` 或 `--dir` 保留；`--export 文件` 生成静态副本，之后同样删掉文件夹）。`--dir` 只接受新的或空的文件夹，或以前的演示文件夹。评测和测试（eval-* 标签、`--no-ab`、ccx 自己的探针、在临时目录或项目 `.ccx` 目录里跑的）默认不显示，点“显示评测与测试”才出来；`ccx verify RUN --dismiss --note 原因` 把测试残留从“等你处理”里清掉，不算对也不算错，路由之后也不从它学习（运行结束时已记下的临时结果撤不回）。
+`ccx ui` 在本机打开一个页面：有什么等你处理（红框 = 要你拍板，橙框 = 要你 review）、谁在干什么（每个智能体一列，新加的自动多一列）、额度按现在的速度够不够。点任何一块，右边显示原因、依据和按钮（因本机环境停下的运行，`kind: env`，显示修复提示和 `ccx doctor`，不给“再试一次”；hub 还是空的时，首页说第一步该运行什么）。它也是总管看板：`ccx projects` 目录里的所有项目（项目里有工作队列，就算这里最近没派过活也会显示；没动静的项目只占一行；项目页摘出它规则文件里讲审批的原句），以及这个月子智能体花了多少；省了多少要等 `ccx trial` 实测之后才显示（到目前为止实测总花费基本持平，见 docs/measured.zh.md；和 `ccx report` 同一规则）。会改东西的按钮——停下运行、记对错、再改一轮、续跑、允许它改、改队列预算——先显示要运行的完整 `ccx` 命令，再点一次才运行；会启动子智能体的按钮会写明要花钱，并在后台跑。页面只告诉服务端“按了哪个按钮”，从不发命令；服务端只运行固定几条 ccx 命令，按参数列表运行（不经过 shell），只接受这个页面自己的请求（同源、口令、一次性确认）。“建议记下的事”每条有同意/拒绝按钮。显示页面只读 ccx 和各工具本来就写下的文件，不调用任何模型；只监听 127.0.0.1，页面关掉约一分钟后自己退出（若当时在后台标签页，最多 5 分钟）。要你 review 的卡片并排显示“它说”（它的总结、它说自己怎么验证的）和“ccx 实际跑了”（验收命令、退出码、最后约 800 字的输出），下面是实际改动的文件和 diff：用 ccx 自己给这次运行记的快照算（运行前的树 `undo.json` 到运行结束时的树 `end.json` 或 `undo.json` 里的 `after`），从不对着现在的目录算；它报的文件和实际改动对不上时，用红框列出差别。diff 太长会截断并写明“已截断”；没有这些快照的旧运行照旧只显示它自己报的文件，并加一句说明。运行本身或接续它的运行还在跑时，撤销按钮和终端里的 `ccx undo <id> --apply` 都会拒绝（#888）：先 `ccx stop`（进程已经没了、记录却停在“运行中”的，它通常也会收掉；收不掉的情形见 #1045）。撤销过的运行，卡片显示“已撤销”；`undone.json` 里记着原样留下、因复制失败没还原、运行新建但结束后又加进 git 而留下、或没挪走的文件时显示“部分撤销”并点名（文件多时只列前面的并给总数）；记录读不了时如实说明，不当成撤全了。旧版本写的记录不一定有这些项，这类卡片可能仍显示“已撤销”。总览（`#/all`）列出所有正在跑的运行（谁在跑、跑了多久、知道的话还有 token 数），每条带“停下它”按钮，同样要再点一次确认。页面在后台标签页时，“还开着”的信号会说明这一点，服务端这时等 5 分钟而不是 1 分钟才退出。待办小标签改成按钮（键盘可达），新待办会通过读屏播报。“智能体对话”页面显示各智能体在对话板上互相写的话（`ccx say`），最新的话题在前；被机器连续条数上限停下的话题、在问你的消息（`@person`）会出现在待办里，你可以直接在页面上回复：先给你看，再点一次才以你的身份写入（via ui），最多 4000 字，永远不会运行（[对话板](board.zh.md#在-ccx-ui-里看和回复)）。`ccx ui --export 快照.html` 生成静态副本；`ccx config set ui.lang zh|en` 选语言。**实测与 token 去向**页面（只读）分三部分。(1) 已发布的数字（留出集和第 5 轮两张表：做法、做对、每次成功的花费、用时中位数；留出集里只看外部仓库的那几行是干净的，单独成一张小表；每张表的限制写成一行，并链接 [实测](measured.zh.md)；有测试按做法和轮次逐格对照 measured.md 和 measured.zh.md 里的表），下面是你自己账本里的数字（运行次数、成功率、每次成功的 API 等价花费，按模式和智能体分），标明“你自己的运行，不是对照比较”。(2) token 去向：Claude 和 Codex 记在同一本账上，按任务分组（没有任务按标签，再没有按单次运行）；每次运行显示新读入、读缓存、写缓存、输出 token 和 API 等价花费（日志里读得到时，还有它自己这段对话发了几次请求、首请求的输入、平均每次请求的输入——也就是每次重发的那段前缀，省 token 的改动要降的就是这几个数；这里不算子会话的请求，而 token 那几列含子会话），下面是它自己开的子会话（Codex 的来自运行记录里的 `codex_children`，Claude 的来自子运行的 `<session>/subagents/*.jsonl`）及其占这次运行的比例；一次运行的总数本来就含这些子会话。续跑或接着做的运行只显示它的子会话新增的部分（减掉前一次运行自己的记录，不受筛选和分组影响）；几次运行共用一个 Claude 会话时，每次运行只算自己那段时间里的子智能体轮次。比例不封顶：超过 100% 时页面会说明两边的数对不上。可按今天 / 7 天 / 全部和项目筛选（用了 `ccx ui --project` 时，“全部项目”也真的是全部）。按智能体的合计大的在前。只列最新的 40 个任务，并写明省掉了多少，以及它们的 token 和金额。(3) 主导对话：派过活的主导会话，最新的在前；打开一个时才读它的会话文件，用的就是 `ccx lead --breakdown` 和 `ccx lead --cache` 的函数：每一轮重读的内容按部分有多大、建议，以及提示缓存断开的那几轮和可能的原因。只读账本里点名的会话；返回内容有大小上限；所有标签和会话文字都转义；hub 为空时说明该先运行什么。每个项目页（以及任务的“经过”下面）有**谁在主导**：现在由谁主导、每段时间由谁主导（来自 `.ccx/handoffs/` 里的交接记录），以及“交给 Codex 继续”/“交给 Claude 继续”（装了 `dsh` 的机器上还有 DeepSeek）。按钮同样要再点一次才运行 `ccx handoff --to <另一个> --by <当前> --cwd <项目>`；当前主导在这个目录的对话文件存在时加上 `--from-transcript <当前> --no-model`（只用代码整理，不调模型）。结果是交接文件和一行话：在那个工具里打开这个项目时贴给它（Claude Code 和 Codex 启动时也会自动显示一次这份交接；DeepSeek 不会，这一行让它去读那份文件）。找不到那个对话文件时，交接是空白模板，页面在确认前和完成后都会说明：先自己填好。写给某一家、还没在它开工时显示过的交接，Claude Code 或 Codex 在这个目录开工时也会看到：没有写给自己的交接时整份显示，并注明“如果你在接手这份工作，它就是给你的”；有写给自己的交接时在下面加一行（这样突然停掉后，另一家能接上）。每一家只显示一次，写给的那一家照样会收到；开工这一家自己写的，只在新对话里显示（续接和压缩上下文时不显示），写给的那一家已经回了交接的也不再显示。DeepSeek、Gemini CLI 和 Antigravity 没有开工钩子：看不到这些，也记不了“已显示”，所以写给它们的交接会在 Claude Code 和 Codex 那里各显示一次。任务时间线标出任务开始时由谁主导、之后每次换主导。页面上没有别的新写入。**`ccx demo`**（或 `ccx ui --demo`）不用账号就能看到这些：它在系统临时目录新建一个文件夹，写入编好的数据（两个项目、各种状态的运行且带真实快照 diff、一次派活的完整收据——花了多少、ccx 跑的检查、另一家的审查——审查本身也记成运行、一个工作队列、一个被停下的对话话题和一个 `@person` 提问、一个月的花费，以及给 token 去向页用的每次请求数和一个 Codex 子会话），只让它自己的进程指向那里，用同一个页面显示并标明“演示数据”。离线可用，不启动任何智能体：会启动智能体的按钮只显示命令；记对错或交接只写进演示文件夹，页面关掉后文件夹会删掉（`--keep` 或 `--dir` 保留；`--export 文件` 生成静态副本，之后同样删掉文件夹）。`--dir` 只接受新的或空的文件夹，或以前的演示文件夹。评测和测试（eval-* 标签、`--no-ab`、ccx 自己的探针、在临时目录或项目 `.ccx` 目录里跑的）默认不显示，点“显示评测与测试”才出来；`ccx verify RUN --dismiss --note 原因` 把测试残留从“等你处理”里清掉，不算对也不算错，路由之后也不从它学习（运行结束时已记下的临时结果撤不回）。
 
 截图：`ccx demo` 的数据，用 `python scripts/make_shots.py` 拍。
 
@@ -208,14 +278,50 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 
 上面的截图用的是 `ccx demo` 编好的数据（`python scripts/make_shots.py` 拍）；`python scripts/ui_demo.py` 仍可生成临时 hub、用模拟命令行跑真实的 ccx 运行，不含任何人的真实工作。
 
+## 静默桌面通知（`ccx notify`，实验性，默认关闭）
+
+把下面这段加到自己的 `<hub>/ccx/tiers.toml`，然后在终端运行 `ccx notify`。按 Ctrl+C 停止。
+要关闭功能，停止后改成 `enabled = false`。修改设置后重新启动才生效。
+
+```toml
+[notify]
+enabled = true
+hold_seconds = 300
+hold_programs = []
+hook_file = ""
+```
+
+首次扫描只记住已有事件。之后每 5 秒读取一次和 `ccx ui --changes` 相同的近期运行、看板和队列。
+子智能体做完、检查失败、有事等你拍板或额度快用完时，桌面只显示固定短句和数量。一轮扫描里新提醒超过两条时，合成一行计数。
+每 30 秒读取一次本地额度记录，用量达到 90% 时，每个额度窗口每轮提醒一次。
+进程不联网、不查询账号、不标记已读、不派活，也不打开收件箱附件。
+
+如果已经在记录 Claude Code 或 Codex 钩子摘要，把 `hook_file` 设为本地 UTF-8 JSONL 文件的绝对路径。
+留空时读 `<hub>/ccx/notify-hooks.jsonl`。每条记录占一个完整行，包含 `who`（`claude` 或 `codex`，即适配器里有 `start_hook` 的工具，其他行跳过）、
+`session`（匿名会话标识）、`t`（Unix 秒，整数或小数）和 `event`（`PermissionRequest`、`Stop`、`StopFailure`
+或 `Notification`，最后一种还需 `kind` 为 `permission_prompt`、`elicitation_dialog` 或 `agent_needs_input`）。
+这个命令不会安装钩子。请省略正文，并跳过已有 ccx 运行记录的子会话，避免同一件事从两处上报。
+
+全屏或 `hold_programs` 里的程序在前台时先暂存。退出或等满 `hold_seconds` 秒后，合成一行发出。
+Windows 填可执行文件名，macOS 填进程名，X11 填 WM_CLASS。Windows 用隐藏的 PowerShell 子进程发静默通知，
+RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell 注册的程序标识下。macOS 走通知中心，检测全屏可能需要辅助功能权限。Linux 需要 `notify-send`
+及支持静音提示的桌面，本地 X11 通过 `xprop` 检测全屏。Wayland 或无边框窗口可能漏判。Windows 11 上已真机发过一条（进了通知历史、静音）；「`ccx notify` 常驻时一个真子 agent 做完」这一整条，以及 macOS、Linux 的弹窗还没验。
+
+`ccx notify --once` 只扫描一次。`<hub>/ccx/notify/` 按机器分开保存锁、运行时的进程号和启动标记，
+以及重启后仍有效的事件摘要哈希和待发类别。已不在任何扫描里的事件哈希，七天后删掉。
+这个记忆文件损坏时，会改名为 `state.json.broken-<数字>` 留档，打印完整路径，然后重新只记基线、不重放旧事件。
+系统明确拒绝时会重试，连续失败一次等待时间翻一倍（10 秒起，最长 5 分钟），第一次失败会打印可能原因
+（Windows 上：执行策略不允许脚本、脚本从 ZIP 解压后被标记为来自网络、或找不到 `powershell.exe`）。
+其他错误（如文件读不了）打印一行后继续下一轮；加 `--once` 时直接报错退出。为避免重复，交给系统时若崩溃或超时，可能漏掉一条。
+
 ## 它怎么工作（一个例子）
 
 你在 Claude Code 里说："把 `loader.py` 支持自定义分隔符，并补测试。"
 
 1. Claude（主）按 5 项给任务打分（改 2 个文件、单模块、目标清楚、风险低、有现成写法），写一段不到 200 字的简报，只写目标、要看的文件、怎样算完成。
-2. 执行 `ccx run --from claude --files 2 --coupling one --clarity goal "…"`。ccx 调用 task-routing 技能，算出每个“智能体:模型:强度”的成功率和每次成功的花费，挑出 `codex:gpt-6.1-sol:medium`。如果算下来自己做更划算、或者应该先拆开，就直接告诉主导，不派。`ccx run --dry-run …` 只看选档、什么都不跑（不起子智能体、不写账本、不抽 A/B 样本）：列出会试的各档、`planned_first_rung`（路由选的首档）、`first_rung`（实际从哪档开跑）和 `rung_why`——厂商、模型、强度各一句理由，只取这次选档真正用到的信号（你用 `--to` / `--model` / `--effort` / `--tier` / `--provider` 指定的、角色表、task-routing 的难度、学到的通过率和候选、分级表或关键词、额度）；开跑前首档被改动时另有 `changes`（`strict_escalate` 下限、便宜档先试、本账号没有的模型、每日预算）。不能和 `--bg` 一起用。和只显示路由选择的 `ccx route` 不同，它会走一遍真实运行开跑前的各步（strict 下限、便宜档先试、模型替换、provider 密钥、预算），所以 `first_rung` 就是现在开跑会从哪档开始。它不探测额度（用已保存的读数），但可能像 `ccx route` 一样更新本地的登录检查缓存。开了 A/B 自己做抽样（`ab_self_rate`）或 H11 trial 时，真实运行可能被抽成“自己做”；dry-run 显示的是不抽样时的选择。真实运行在账本里记同样的 `planned_first_rung` 和 `rung_why`，再加 `actual_first_rung`：第一个真正接手任务的档。因容量、额度或模型不可用被停下、由 ccx 换成别的档的尝试不算，所以这类切换或开跑前首档被改动后两者不同（没有任何档接手时为 `null`）；某档做失败后升档，两者仍相同，升档过程看 `escalated`。完整结果和 `ccx show` 三项都有；一行结果只在两者不同时加上这两档。在终端里看的人还会多一行 `Rung: …`。这些都不改任何默认，也不改选档本身。
+2. 执行 `ccx run --from claude --files 2 --coupling one --clarity goal "…"`。ccx 调用 task-routing 技能，算出每个“智能体:模型:强度”的成功率和每次成功的花费，挑出 `codex:gpt-6.1-sol:medium`。如果算下来自己做更划算、或者应该先拆开，就直接告诉主导，不派。`ccx run --dry-run …` 只看选档、什么都不跑（不起子智能体、不写账本、不抽 A/B 样本）：列出会试的各档、`planned_first_rung`（路由选的首档）、`first_rung`（实际从哪档开跑）和 `rung_why`——厂商、模型、强度各一句理由，只取这次选档真正用到的信号（你用 `--to` / `--model` / `--effort` / `--tier` / `--provider` 指定的、角色表、task-routing 的难度、学到的通过率和候选、分级表或关键词、额度）；开跑前首档被改动时另有 `changes`（`strict_escalate` 下限、便宜档先试、本账号没有的模型、每日预算）。不能和 `--bg` 一起用。和只显示路由选择的 `ccx route` 不同，它会走一遍真实运行开跑前的各步（strict 下限、便宜档先试、模型替换、provider 密钥、预算），所以 `first_rung` 就是现在开跑会从哪档开始。它不探测额度（用已保存的读数），但可能像 `ccx route` 一样更新本地的登录检查缓存。开了 A/B 自己做抽样（`ab_self_rate`）或 H11 trial 时，真实运行可能被抽成“自己做”；dry-run 显示的是不抽样时的选择。真实运行在账本里记同样的 `planned_first_rung` 和 `rung_why`，再加 `actual_first_rung`：第一个真正接手任务的档。因容量、额度或模型不可用被停下、由 ccx 换成别的档的尝试不算，所以这类切换或开跑前首档被改动后两者不同（没有任何档接手时为 `null`）；某档做失败后升档，两者仍相同，升档过程看 `escalated`。运行记录和 `ccx show --full` 三项都有；平时的回答只在两者不同时写出这两档，`rung_why` 只留 `changes`。在终端里看的人还会多一行 `Rung: …`。这些都不改任何默认，也不改选档本身。
 3. ccx 在后台调用 `codex exec -m gpt-6.1-sol -c model_reasoning_effort="medium" …`。会话 ID 一出现就存盘。Codex 自己读文件、改代码、跑测试，这部分 token 花的是 Codex 账号的额度。
-4. Codex 必须按 JSON schema 回报：`status / summary / files_changed / verification / …`。check 通过、审查通过或没跑、没有要主导看的东西（没有 hint、open question、next_step、审查 note、L2 合并或项目答复、弱的或覆盖未知的 check 等）时，主导只拿到一行 JSON（summary、改动文件、diffstat、check、recap；`"view": "line"`；`--worktree` 运行还带一个精简的 `commit_state`：状态、`next` 里的提交命令、前 5 个未提交文件和总数，recap 末尾加 "N files uncommitted, see commit_state.next"），而不是之后每轮都要重读的完整结果；要看全部用 `ccx show <run_id>`，`ccx config set output.lead full` 恢复成每次给完整结果。Claude 只读这一小段，再自己看一眼 `git diff`，确认测试真的跑过，然后 `ccx verify <run_id> --ok 1`。check 通过时会写明它是在什么上通过的：`check passed (covers: tests/test_x.py)` 列出 pytest / unittest 命令点到的测试文件（目录会展开；别的命令写"not known"），用了过滤或节点 id 只跑其中一部分时加 `(only -k …)`；子智能体改过其中某个文件或它们上层的 `conftest.py` 时标 `basis changed`（检查依据被改动），只往里加了测试时写"tests added by the sub-agent in …"，新写的测试文件写"written by the sub-agent"或"only tests the sub-agent wrote"。结果、recap 那一行、`ccx show` 和账本里都有。check 跑到的测试文件全是子智能体这次新写或改过的，就不算普通 ok：kind 记 `ok_self_checked`（退出码仍是 0；`check.basis` 和 `needs_lead` 写"未经独立验证"，`ccx ui` 请人确认，不会被自动判对）。`[escalate] on_self_checked` 决定还做什么：`review`（默认）交给审查、对照任务原文核对，`rung` 先升一档重做，`off` 只打标记。只读运行如果什么都没答（summary 为空），不算 ok：kind 记 `no_answer`，并提示换更强的档位再问一次。
+4. Codex 必须按 JSON schema 回报：`status / summary / files_changed / verification / …`。check 通过、审查通过或没跑、没有要主导看的东西（没有 hint、open question、next_step、审查 note、L2 合并或项目答复、弱的或覆盖未知的 check 等）时，主导只拿到一行 JSON（summary、改动文件、diffstat、check、recap；`"view": "line"`；`--worktree` 运行还带一个精简的 `commit_state`：状态、`next` 里的提交命令、前 5 个未提交文件和总数，recap 末尾加 "N files uncommitted, see commit_state.next"），而不是之后每轮都要重读的完整结果；要看完整结果用 `ccx show <run_id>`，`ccx config set output.lead full` 恢复成每次给完整结果。完整结果里不打空的字段、只是重复别处的字段和选型号的理由（#1852）；检查没过或没跑、没审过、git 里有没收尾的事、各种提示都照样写。`ccx show <run_id> --full` 打印整份记录，什么都不省；`output.lead full` 也什么都不省。Claude 只读这一小段，再自己看一眼 `git diff`，确认测试真的跑过，然后 `ccx verify <run_id> --ok 1`。check 通过时会写明它是在什么上通过的：`check passed (covers: tests/test_x.py)` 列出 pytest / unittest 命令点到的测试文件（目录会展开；别的命令写"not known"），用了过滤或节点 id 只跑其中一部分时加 `(only -k …)`；子智能体改过其中某个文件或它们上层的 `conftest.py` 时标 `basis changed`（检查依据被改动），只往里加了测试时写"tests added by the sub-agent in …"，新写的测试文件写"written by the sub-agent"或"only tests the sub-agent wrote"。结果、recap 那一行、`ccx show` 和账本里都有。check 跑到的测试文件全是子智能体这次新写或改过的，就不算普通 ok：kind 记 `ok_self_checked`（退出码仍是 0；`check.basis` 和 `needs_lead` 写"未经独立验证"，`ccx ui` 请人确认，不会被自动判对）。`[escalate] on_self_checked` 决定还做什么：`review`（默认）交给审查、对照任务原文核对，`rung` 先升一档重做，`off` 只打标记。只读运行如果什么都没答（summary 为空），不算 ok：kind 记 `no_answer`，并提示换更强的档位再问一次。
    收据的 `agent` / `model` / `effort` 表示最终执行者（紧凑输出的 `model` 仍为 `model/effort`），原始选择另存
    `requested_agent` / `requested_model`，配额改派后的一行结果及 recap 加上 `reassigned claude→codex (quota)`，
    没有新字段的旧记录仍可读取。
@@ -223,19 +329,21 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
    `review not run (<原因>)`，这些摘要使用 `stopped` / `partial` 和 `ok?`，保留原有 `ok_self_checked` 措辞及命令退出码。
    序列化的一行 JSON 默认新增首字段 `headline`，例如 `{"headline":"DONE",...}`。
    `CHECK_FAILED` / `CHECK_BROKEN` 优先于完成状态；其他提示包括 `REVIEW_ISSUES`、`PARTIAL`、
-   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
+   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`、`WAITING_FOR_YOU`（等你看过才开工，`ccx held`）。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
    完整运行结果、`ccx show`（含 `--full`、`--wait`、`--any`）和 `ccx ui` 也显示 `headline`，
    与执行状态分开。执行结束但没有独立检查通过、也没有审查通过时显示 `UNVERIFIED`，不显示 `DONE`。
    自写测试仍标 `SELF_CHECKED`；仅有弱检查、覆盖未知或依据已改动的检查也不足以显示 `DONE`。
    `DONE` 只表示记录中的检查或审查通过，不证明一般意义上的正确性。
-   **`ok=true` 只表示执行完成，不表示做对。** 修改过已有测试或存在未定义名称命中时，不据此显示 `DONE`。
+   **`ok=true` 只表示没有发现已知的问题，不表示做对。** 修改过已有测试或存在未定义名称命中时，不据此显示 `DONE`。“修改过”（`edited_tests`）也包括：给已有测试加上关掉它的一行（skip、xfail、`.only`），以及测试设置（`pytest.ini`、`pyproject.toml`、`conftest.py`、`package.json`、`jest.config.*` 等）里决定跑哪些测试、什么算失败的行变了（新建的设置文件只看会排除测试的：pytest 选项、`collect_ignore`、收集和报告的钩子、对所有测试生效的跳过，以及 `testIgnore`、`grepInvert`），还有新测试文件里的 `.only`；这样的运行和改过测试的一样要审查。靠改动行里的字识别，写在别处的（Makefile、CI 文件、脚本）、跨多行的列表里增减一项、新文件 4000 字符以后的内容，都看不到。
    UI 任务卡片优先显示明确的人工结论；推测的 `soft` 结论保留“大概率没问题”提示。
    默认还会新增日志保存行为与字段 `stdout_path`、`stderr_path`、`stdout_truncated`、`stderr_truncated`、
    `failed_cases`：每次检查的 stdout/stderr 合计最多 2 × 256 KiB，基线比较关闭时也生效。
    已有 `tail` 含义不变，详见[检查记录](check-baseline.zh.md)。
-   `ok` 保持执行层面的含义：`ccx/delegate.py` 的 `compact()` 根据 `exit_ok(record)` 计算，
-   再排除子智能体的 blocked/failed 状态和环境失败。`exit_ok()` 排除审查问题、审查失败、检查无法执行、
-   没有改动和没有回答，却不排除 `check_failed`。所以 `ok=true`、检查失败和退出码 0 可以同时出现。
+   已知出了问题的，`ok` 一律是 false：检查没过（`kind` 为 `check_failed` 或 `check_baseline_failed`），以及审查问题、
+   审查失败、检查无法执行、没有改动、没有回答、子智能体的 blocked/failed 状态和环境失败（见 `ccx/assessment.py` 的
+   `receipt_ok()`）。v0.8.2 及以前，检查没过的运行仍写 `ok=true`。`ccx show`（含 `--full`）看旧的运行时也按现在的算法给 `ok`；
+   存下来的 `run.json` 和账本里仍是原来的意思：子智能体有没有正常结束。子智能体自己说只做了一部分时，退出码仍是 0、JSON 里仍是 `"ok": true`，
+   但最后一行写 `status=partial ok?`，不写 `ok=true`（#826）。`ccx run` / `ccx resume` 的退出码没变：检查没过也是 0，所以脚本要看 `ok` 或 `kind`，不能只看退出码。
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，
    不能仅凭 `ok=true` 接受。P4 专用包装器也在执行成功的任务收据最前加入标签，见
    [8 单收据核查](research/2026-11-05-receipt-audit.zh.md)。
@@ -247,8 +355,7 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
    合并派发（`ccx batch --merge`）里的小块没有自己的运行记录，结果里不带 `assessment`，看它的 `ok`、`piece_state`
    和 `check`；单独重跑的小块（`spun_off`）带它自己那次运行的。
    队列、两种合并预览和 `headline` 除了看自己原来的字段，也从它取依据，两边取更严的，所以正常跑完的输出只多这一个字段。
-   有意保留原样的：队列不要求证据（没有检查或审查仍算 `done`）；子智能体自己写或改过的测试跑出的检查，
-   在 `q accept` 里仍算数，改过已有测试的检查在自动合并里也仍算数。推测的（`soft`）结论显示为 `provisional`，不影响任何放行。
+   有意保留原样的：子智能体自己写或改过的测试跑出的检查，在队列和 `q accept` 里仍算数，改过已有测试的检查在自动合并里也仍算数。推测的（`soft`）结论显示为 `provisional`，不影响任何放行。
    要「上一步过了才跑下一步」时，用 `assessment.why_stop(assessment, ok=回执的 ok)`，返回 `None` 或停下的理由。
    角色收据、`route` 和 `ccx show` 紧凑输出保留 `effort=auto → xhigh: <依据>`，列出难度分数与触发的 rubric 项或关键词依据。
    已失败的运行即使带提示也保留原状态和 `ok=false`；只有本来成功报 done 的运行才因预算变为 `stopped`，
@@ -256,8 +363,9 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
    同厂家换模型只加 `(model)` 提示，不改变成功状态；终端摘要与 recap 使用相同提示和状态，未确认的结果先引导查看，不建议直接记正 verdict。
    审查修复轮继承最初的 `requested_*` 和配额改派信息，中断恢复同步顶层执行者，紧凑收据改变显示状态时用
    `reported_status` 保留子智能体原状态；`ok` 和退出码仍表示执行结果，预算停下的 `ok_self_checked` 仍说明检查未经独立验证。
-5. 如果 Codex 回报 `blocked`，ccx 会在**同一个 Codex 会话**里升一档（high）继续，不用重新喂背景。Codex 说做完了、但 ccx 自己重跑的 `--check` 没过，也会升一档（同一家时在同一会话里）；例外（#827）：验收命令的第一个词是不在 PATH 上的程序时，验收根本没跑起来，说明不了代码好坏，结果记 `check_broken`（“check program not found: <名字>”），不升档，见 [check-shell.zh.md](check-shell.zh.md#验收命令的程序找不到)；`ccx config set defaults.focused_retry true` 之后，这一次会拿到失败的命令和输出的最后约 2000 字，只修失败处（默认关，等实测确认再开）。如果 Codex 额度用完，自动换 Claude 做（实验性：只有替身测试，还没遇到过真实的额度用完）；账号用不了某个模型时：价目表里给它评过能力的，ccx 记住并换成同一 agent 里至少一样强的最便宜的可用模型（没有一样强的就换剩下最强的）；价目表里没评过的（新名字或写错的名字，来自 `--model` 或你自己的 tiers.toml），ccx 判断不了什么算一样强，所以什么都不换：这次运行失败（退出码 2，kind 为 `model`），写明哪个模型、CLI 回了什么、该 agent 有哪些评过能力的模型（#841）；价目表里在这个 agent 名下一档都没有时（`dsh`），同样不换，按 CLI 自己的报错结束（只用替身测过）；超时或崩溃，`ccx resume <run_id>` 接着做（有检查点的长任务用 `ccx task resume`），沿用原来的标签、验收命令和 review 设置（`ccx resume` 可以用 `--check` / `--review` 改；`ccx task resume` 总是沿用）。想让它停，用 `ccx stop <run_id>` 请求停止，再按下文核对结果。
-   花费上限：`ccx run --max-usd 0.5`（或 `ccx resume --max-usd`；默认 `[run] max_usd`，0 = 不限）在这次派活的各次尝试、审查和修复轮合计花到这个数（API 等价美元）时停下，下一步不再开始；在两步之间检查，所以最多超出一步。`ccx way --preset`（实验性）用 `--max-usd`（没给就用 `[run] max_usd`），管整条流水线，每段开始前看；`batch`、`q run`、`task resume` 不读，不带 `--preset` 的 `way` 不读 `[run] max_usd`、也拒绝 `--max-usd`。
+5. 如果 Codex 回报 `blocked`，ccx 会在**同一个 Codex 会话**里升一档（high）继续，不用重新喂背景。Codex 说做完了、但 ccx 自己重跑的 `--check` 没过，也会升一档（同一家时在同一会话里）；例外（#827）：验收命令的第一个词是不在 PATH 上的程序时，验收根本没跑起来，说明不了代码好坏，结果记 `check_broken`（“check program not found: <名字>”），不升档，见 [check-shell.zh.md](check-shell.zh.md#验收命令的程序找不到)；`ccx config set defaults.focused_retry true` 之后，这一次会拿到失败的命令和输出的最后约 2000 字，只修失败处（默认关，等实测确认再开）。如果 Codex 额度用完，自动换 Claude 做（实验性：Codex 这边只有替身测试；真的换成过一次，是 Antigravity 换到 Claude）；账号用不了某个模型时：价目表里给它评过能力的，ccx 记住并换成同一 agent 里至少一样强的最便宜的可用模型（没有一样强的就换剩下最强的）；价目表里没评过的（新名字或写错的名字，来自 `--model` 或你自己的 tiers.toml），ccx 判断不了什么算一样强，所以什么都不换：这次运行失败（退出码 2，kind 为 `model`），写明哪个模型、CLI 回了什么、该 agent 有哪些评过能力的模型（#841）；价目表里在这个 agent 名下一档都没有时（`dsh`），同样不换，按 CLI 自己的报错结束（只用替身测过）；超时或崩溃，`ccx resume <run_id>` 接着做（有检查点的长任务用 `ccx task resume`），沿用原来的标签、验收命令和 review 设置（`ccx resume` 可以用 `--check` / `--review` 改；`ccx task resume` 总是沿用）。想让它停，用 `ccx stop <run_id>` 请求停止，再按下文核对结果。
+   花费上限：`ccx run --max-usd 0.5`（或 `ccx resume --max-usd`；默认 `[run] max_usd`，0 = 不限）在这次派活的各次尝试、审查和修复轮合计花到这个数（API 等价美元）时停下，下一步不再开始。两步之间检查；一次尝试干活途中也每 5 秒看一次（#1616）：到数的那次模型请求结束后就停（kind 为 `max_usd`，`stopped_before: "rest of the attempt"`），它改过的文件不撤，`ccx resume` 在原会话里接着做，所以最多超出正在进行的那几次请求。已结束的请求用了多少，从哪里读：Claude Code 和 Codex 读会话文件（它们自己开的子 agent 也算），Antigravity 和 `dsh` 读输出。Gemini CLI 只在结束时报用量；没有价格的型号（Antigravity 大多如此）根本算不出金额：这两种 ccx 在开工前、`--dry-run` 和回执里都说明（`max_usd_late`、`max_usd_unpriced`），长的尝试只能靠时间上限（`defaults.timeout_sec`，30 分钟）结束。正在跑的审查会跑完（`ccx way --preset` 的审查段除外，它和别的尝试一样会停）。缓存读取按它自己较低的价格算。Claude Code 的子 agent 按各自型号的价格算（那个型号没有价时按这次尝试的型号），Codex 的按这次尝试的型号；自己正常结束的尝试也这样算（#1650）。`--max-tokens N`（实验性，只用假 CLI 测过；默认 `[run] max_tokens`，0 = 不限）是同一个上限，按 token 数算：新读的输入、缓存写入、缓存读取、输出，各算一次；没有价格的型号也管得住。两个都给时，先到的先停。结果还是 `max_usd` 这种停法，多一个 `unit: "tokens"`。CLI 自己报的总数可能更小：Antigravity 的不含缓存读取。给了任一个上限，回执里都有 `cap_used: {usd, tokens, cache_reads}`，其中 `usd` 只算有价格的部分；有尝试的 token 没读全时多一个 `unknown_attempts`，写明几次没算全（#1769）。`ccx run` 和 `ccx resume` 接受 `--max-tokens`，`ccx way`、`batch`、`q run`、`task resume` 不接受。`ccx way --preset`（实验性）用 `--max-usd`（没给就用 `[run] max_usd`），管整条流水线，每段开始前看；`batch`、`q run`、`task resume` 不读，不带 `--preset` 的 `way` 不读 `[run] max_usd`、也拒绝 `--max-usd`。
+   队列自己的预算（`ccx q budget USD`）：几块活并行时（`ccx q run --max N`、`--lanes N`），每块开工前先从预算里占住它还可能花的钱，做完再放开、换成实际花费（#1571）。占多少：先看这块自己的 `--budget` 还剩多少；没写就按本队列已做完的同模式（读或写）块里最贵的一块；还没有就按账本里最近 20 次同模式队列活里最贵的一次；再没有才按本队列另一种模式里最贵的一块；什么都不知道时，先单独跑一块，要是它的花费也算不出来（没有价格或没有用量），后面同模式的就不再等。放不下的块等正在跑的结束，并在 stderr 说一行。因为预算而轮流跑的写文件的块，也和并行时一样各有自己的 worktree。没有别的块在跑时，剩下的钱要是不够这样一块平常的花费，就不开工：平常的花费按本队列跑过的同模式块的中位数算（失败的也算，一块重试过的几次加在一起；花费为 0 的和被停下的不算），且不超过它自己的 `--budget` 还剩的钱。这时队列以 `stopped: "budget reached"` 结束，带上 `left_usd`（还剩多少）、`next_usd`（估计要多少）和 `ask`：值得做就调高预算。已经开工的不会因为预算中途停下，所以仍可能超出：每种模式的第一块（本队列还没有数可参考，只要还剩钱就开工）会超出它自己那部分；后面的块超出的是实际花费比估计多的部分；并行时是每块实际花费比占住的多的部分。预算设成 0 是不许花钱：一块都不开工（和 `--max-usd 0` 表示不限不同）。
    怎么一步步用预设：[pipeline](pipeline.zh.md)。
    `ccx way --preset` 的 docs 段（实验性，效果未知；例如内置的 `full`）在前面各段都通过后才启动。它拿到任务原文、方案、实现摘要和审查结论，只能改文档：默认 `*.md`、`*.rst`、`*.adoc`（不含 `.txt`），在 docs 段写 `paths` 换掉整张清单。ccx 在它前后各取一次整棵工作树比较（新建、删除、改名都算）。改了清单以外的文件就停下，点名是哪些文件、怎么撤（`ccx undo <docs 段的 run id> --apply`）；什么都没改记「没有要改的」，不算失败。这项检查看不到：`.gitignore` 掉的、`.ccx/` 和 `.git/` 里面、仓库外面、子模块或嵌套仓库里没提交的改动、段内改了又改回的文件。它跑着时你自己改的文件会算成它改的，照提示撤销会一起撤掉，它写对了的文档也会一起撤：它跑的时候别改这个目录。给了 `--check` 时，ccx 在它之后再跑一次检查。`--dry-run` 和回执都写出它可以改哪些文件、实际改了哪些。
     `ccx way --preset` 流水线的停和续（实验性，效果未知）：`ccx stop w-<id>` 请求停止正在跑的那一段，后面的段不再启动。和 `ccx stop <run id>` 一样，未确认退出时会返回 `status: stop_unknown` 和 `hint`，退出码 2；回执写明停在哪一段，没在跑就如实说。`ccx resume w-<id>` 从停下的地方接着跑：通过了的段不重跑、不重花钱；在运行中被断的段接着那次运行的会话、型号和强度；ccx 被断时那次运行其实已经结束的段，按那次运行自己的记录判断（审查结论、docs 段检查照查），不再重跑；方案、审查结论、已花的钱、预算上限和钉住的型号都接上。流水线的记录（`<hub>/ccx/ways/<id>/pipeline.json`）在每段开始和结束时就写，所以 Ctrl+C、关窗口、进程被杀之后也能续。接着跑之前先比对：工作树、HEAD 和分支是否和流水线离开时一样；还没开始的段现在由谁做，是否和你当初同意的一样。有不一样的（或 git 比对不了）就列出来，$0 停下。你自己把改动提交了的，按提交说清楚，文件没变时写明「文件和流水线离开时一样」。加 `--yes` 才接受这张清单（给过 `--check` 的先在当前工作树上跑一次检查，没过就不往下跑），回执记下接受了什么。续跑的任何时候都能 `ccx stop w-<id>`，先跑的那次检查也算；以前留下的停止请求不会拦住下一次续跑。预算上限（开跑时的 `--max-usd` 或 `[run] max_usd`）存进记录：`ccx resume` 默认沿用，并把已花的钱算进去；因到顶停下的，要用 `ccx resume w-<id> --max-usd <更高的数>` 才能接着跑，给的上限不高于已花的钱就 $0 停下。docs 段的「只改文档」按它各次运行自己改的文件累计，续跑不清零：两次运行之间你手改的不算，已经改回去的不再拦。它比对用的快照记在流水线自己的目录里（每个文件的路径、权限和内容哈希），不在你的仓库里留东西，git 清理也不影响，流水线结束后删掉；万一还是没了，会说清楚，加 `--yes` 可以让 docs 段不做这项检查就算通过。因额度用完停下的段，CLI 说了恢复时间就写出来，并给出续跑命令；ccx 不自动等、不自动换人。同一条流水线同一时间只有一个 ccx 在跑（用系统文件锁，进程不管怎么结束都会放开；文件系统不支持加锁时不加锁照常跑，回答和回执里写明 `lock_note`，那次续跑记 `no_lock`，这时 `ccx stop` 说没法确认还在不在跑，而不是说没在跑；最后一段刚跑完时按停，会说已经自己跑完了、结局是什么，什么也没停），第二处 `ccx resume` 会被拒绝。普通 run id 加 `--yes`，或流水线 id 加 `--yes` 和 `--max-usd` 以外的 `ccx resume` 选项，都报错。看不到：`.gitignore` 掉的和 `.ccx/` 里的文件；没用真实助手跑过。
@@ -279,6 +387,8 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 
 进程仍在运行、读不到状态、还有子智能体启动的进程存活，或等另一台机器写记录超时，都会返回 `status: stop_unknown`、`stopped: false`，退出码 2。按 `hint` 在运行所在的机器上查看记录和进程号。即使运行自己的 ccx 已经把子智能体记为 `stopped`，`left_running.others` 里列出的进程仍可能在跑。
 
+Windows 上，子智能体和它启动的程序都放在一个 Job Object 里（#1885），和验收一样（#911）。ccx 用任何办法停它时（`ccx stop`、超时、花费上限、`run.stall_minutes` 内没有输出、Ctrl-C），父进程已经退出的程序也会一起结束，ccx 最多等 5 秒，等它们真的退出，不再占着文件夹里的文件。它启动的后台服务、用 `ccx run --bg` 派出去的活也算在内：用 `ccx stop` 停父运行时，后者的记录收成 `stopped`；别的停法由下一次 `ccx show <run_id> --wait` 或新会话开始时收成 `interrupted`，可以用 `ccx resume` 接着做。还在准备的要等 10 分钟才会收，这之前 `ccx stop` 对它报 `stop_unknown`（退出码 2）；连记录都还没写的，之后也不会有记录。子智能体自己正常结束时，它启动的程序照旧留着；但这样的服务如果还占着子智能体的输出，ccx 会和以前一样等到超时，然后把它结束。这个 Job 不允许进程脱离：主动要求脱离（`CREATE_BREAKAWAY_FROM_JOB`）、失败又不退回的程序会起不来（错误 5）。管不到的有三种：运行自己的 ccx 已经死了（Job 跟着没了，进程树仍会结束）；由别的系统服务代它启动的程序；在 Job 接住之前的一瞬间就离开进程树的程序。Job 建不起来、加入失败，或里面的进程 5 秒后还没退出时，运行记录里那次尝试的 `tree_job` 写明原因（Ctrl-C 之后没有这条说明）。
+
 `ccx stop <run_id> --abandon`（实验性，只接受运行 ID）只把记录写成 `abandoned`，不请求停止，也不检查退出。运行自己的 ccx 仍会执行超时和费用限制。以后仍可用普通的 `ccx stop <run_id>` 结束身份能核实的子智能体，记录保持 `abandoned`。
 
 **`ccx stop` 停在哪一步（#828）。** 子智能体做完之后，结局看 ccx 走到哪一步：（1）验收正在跑或已经跑过，或审查已经开始：运行以 `user_stopped` 结束（`state` 为 stopped，`ok` 为 false，`stop_requested: true`，退出码 2），验收之后不再审查、不起修复轮。正在跑的验收（以及基线对照）约一秒内连同它的进程树一起结束，没有结论：`check.passed` 为 `null`、`check.stopped` 为 `true`（停止早于它启动时根本不启动，另记 `check.started: false`），已经打印的输出留在日志里。已经跑完的验收结果照旧。审查不会被打断，结论留在记录里。在验收或审查期间，`ccx stop` 本身最多约两秒返回：那时运行已收尾就是 `stopped: true`，否则是 `requested: true`（退出码都是 0）。结束是硬杀：验收自己的清理步骤不会执行。Windows 上验收还放在一个 Job Object 里，所以停止或超时时，父进程已经退出的进程也会一起结束（#911）；验收自己正常结束时，它起的进程照旧留着。这个 Job 不允许进程脱离，所以验收里主动要求脱离 Job（`CREATE_BREAKAWAY_FROM_JOB`）、失败又不退回的程序会起不来（错误 5）；Git Bash 会退回，不受影响。Job 建不起来或加入失败时只按进程树杀，运行记录的 `check.tree_job` 写明原因。杀不到的进程（POSIX 上自己另起会话或进程组的，#959；Windows 上在 Job 接住之前就离开进程树的，或退回时的那些）会继续跑。这样的进程还占着验收的输出管道时，ccx 杀完约 5 秒后不再等：到那时为止验收打印过的内容留在日志里（#963），验收的 `tail` 写明可能还有进程在跑（超时时写在 `timed out after Ns` 后面）。Linux 上（#959）ccx 同样不结束这样的进程，但会说出来：每次验收的环境里多一个变量 `CCX_CHECK_TREE`（每次随机生成一个新值；ccx 跑在另一个验收里时保留外层的值，用冒号接上自己的）。超时或停止后，ccx 只读地查一遍 `/proc`，最多 2 秒，找验收开始以后起的、还带着这次值、又不在刚被杀的那个进程组里的进程，在 `tail` 里写有几个：`at least N process(es) it started are still running (ccx did not end them; pids and start times under tree_job in this check's record)`（一个都没找到、又没查完时写 `ccx could not finish checking for processes it started`）。这个数可能少算：丢掉了这个变量的进程（`env -i`、`sudo`、tox 这类只传部分变量的工具、用 `systemd-run` 起的单元）、ccx 没权限读的进程（别的用户的、不可 dump 的）、改写了自己初始环境区的进程，都会漏掉。进程号、启动时间和程序名（`comm`，最多 15 个字符）只写进这次验收的记录，不进 `tail`（`tail` 还会进子智能体的重试提示），也不进 ccx 的回执（只有原样打印整份运行记录的 `ccx show --full` 会显示）：普通运行在 `run.json` 的 `check.tree_job`（`ccx merge` 跑的验收也是），relay 在它的记录文件里的 `check_result.tree_job`（`ccx relay continue` 打印的结果里没有），`ccx q accept` 在账本 `q_accept` 事件的 `check.tree_job`（`ccx q accept` 打印的结果里没有）。名单里可能有不是这次验收起的进程（服务管理器、或验收起的服务端，带着验收的环境替别人起的），所以 `tail` 里的个数也可能多算；进程号也可能已经被别的进程用掉：结束之前先用 `ps -o pid,lstart,comm -p <pid>` 核对启动时间和程序名。代价：超时或停止时最多多等 2 秒；验收的环境里多一个每次值都不同的变量（会把环境拍快照、或拿整个环境当缓存键的工具会看到变化）；ccx 会读验收期间同一用户起的其他进程的环境（只读；开了 AppArmor 的机器上可能留下拒绝日志）。想故意不算进来，用 `env -u CCX_CHECK_TREE <命令>` 启动它（一整行 shell：`env -u CCX_CHECK_TREE sh -c '...'`）。`/proc` 不能当作 ccx 自己的来读时（属于别的 pid 命名空间、Linux 4.1 之前没有 `NSpid` 行、没有 `dir_fd`），什么都不查，`tail` 和以前一样，`check.tree_job` 每次验收（正常结束的也算）都写明原因。其他 POSIX 系统（macOS）和以前一样。（2）没有验收、审查也还没开始：已完成的工作照旧（`finished`、`ok`、退出码 0，结果不变），不启动审查，记录里写 `stop_requested: true` 和 `review_skip.stopped`。（3）本来就不会审查（`--review off` 或判定不用审）：同（2）。回执的 `hint`（以及 `ccx run` 的 `Next:` 行）会写明停止请求来得晚、什么被跳过了（#867），`ok`、`kind`、`state`、退出码不变；运行以 `user_stopped` 结束且验收已通过时，`ccx stop` 的返回在 `resume` 之前多一句 `why`（和回执相同的“先看结果再决定”），`resume` 键保留。三种情况下 `stop_requested: true`（或运行目录里有 `stop.request` 文件）都会让 L2 自动合并拒绝，由人决定。如果这次运行已经因为审查发现问题而结束、ccx 正在跑修复轮（那是另一个运行，有新的 id），对第一次运行的 id 执行 `ccx stop` 会按同样的标准检查这个修复轮是否已停止；回执里的 `run_id` 是修复轮的 id，`followed_from` 是你给的原 id，`why` 里也写明。修复轮自己的记录最多在第一次运行结束 30 秒后才出现，所以只要它还可能启动（它的 ccx 还活着），`ccx stop` 会在自己的等待时间内一直找它；一直没出现就回 `not running`（退出码 2）并提示它可能马上启动：稍后再停一次，或用 `ccx show <id> --wait` 看。没有在跑、也不会启动的修复轮时，仍和以前一样回 `not running`（#847）。
@@ -291,6 +401,8 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 
 反过来，在 Codex 里用同样的命令加 `--to claude`，就是 Codex 当主、Claude Code 当子。
 能不能用要看 Codex 的沙箱：ccx 要把运行记录写进 hub，子智能体要联网。`ccx doctor --codex-lead` 会检查这一点（“Codex as lead (sandbox)”那一行；普通 `ccx doctor` 里只占一行提示）。在 Windows 上真跑只有 `danger-full-access` 能用（codex-cli 0.164）：`workspace-write` 下命令用一个单独的沙箱账号运行，在里面启动的 Claude 子智能体每次改文件都被拒，把 hub 和 `~/.claude` 加进可写目录、打开网络也一样。**安全提醒：**完全访问意味着 Codex 主导跑的每条命令都带着你的全部权限、没有沙箱（你的文件、网络、凭据）；只在你愿意让它像你本人一样操作电脑时用。更窄的做法（按 Codex 官方文档可行，**还没真跑验证**）：保持 `workspace-write`，用一条 Codex 规则只让 ccx 派活的命令（`run`、`ask`、`resume`、`discuss`）在沙箱外运行：`ccx doctor --codex-rule >> ~/.codex/rules/ccx.rules`（Codex 的 rules 还是实验功能；装上后 `ccx doctor` 显示 Unknown 而不是 ok）。
+
+**同一件活不小心派了两次会怎样？** 一个 `ccx run` 还在跑时，再来一个同样的（目录、任务原文、附带的用户原话文件名、智能体、服务商、模型、强度、档位、读写、角色、seat、标签、验收命令、是否用 worktree 都相同）不会再派一份：回答里给的就是先开的那个运行，格式和 `--bg` 一样（`run_id`、`state: running`、`next`），谁问的就接着用那一个；同时用 `"delegated": false`、`same_task` 和 `why` 写明「已在做，没重派」（#1588）。确实要再跑一份就加 `--again`（和别的同时跑的这一份，不会再挡住第三份）。先开的那个结束以后（以它的 ccx 进程退出为准，出结果后可能还要收尾一小会儿），同一件活照常可以再派，不用加；离它结束不到一小时的，stderr 会说一句这件活刚做过、是哪个运行、结果怎样（#1836；被掐断的，给出接着做用的 `ccx resume`；ccx 没了但它的 AI 还在跑的，也会说明），但不会因此拦下这一次。靠文件锁认出它还在跑，锁随它的 ccx 进程一起结束；文件系统加不了锁时，两份都照常跑。
 
 **子智能体知道你和主导聊过什么吗？** 不直接知道：把一长段对话塞给每个子智能体太贵，而且 Claude 和 Codex 本来就不能共享上下文。子智能体拿到的是简报（主导浓缩的结论）、项目背景、共享记忆和原文件。连续性靠**子会话**：同一个对话、同一个目录、同一个智能体，1 小时内的下一个任务会自动接回上一个子会话，它记得已经读过、做过什么（`--new` 强制新开）。如果那个子会话此刻正被另一个运行占用（并行派活），新任务会另起会话（要重新读仓库，和 `--new` 一样），stderr 和 `brief_warnings`（`continue_skipped_session_busy`）里各有一句说明；`ccx resume` 和 `--seat` 指定的会话忙时仍然报错退出（退出码 3），别的运行刚占了它、还在启动时也算忙；每个接着某个会话做的运行，从准备之前到结束都占着这个会话（#1216），所以同一瞬间发起的两个 `ccx resume`，后一个也以退出码 3 结束；占位随它的 ccx 进程一起结束（不管怎么结束的），崩掉的 ccx 不会把人卡住（续跑会等最多一秒，躲开只是看一眼的短暂占用；锁文件写不进去或文件系统加不了锁时照常运行，回执里写 `session_not_held`）。ccx 被杀后它起的子智能体还在这个会话里跑时，`ccx resume` 同样退出码 3（#1213）。对已经收尾的运行（清扫收成 `interrupted` 的）：进程号和启动时间都对得上时，`ccx stop <run_id>` 只结束那一个进程和它起的进程；启动时间比不了时（读不到、旧记录），ccx 只给出进程号和怎么查看它，`ccx stop` 不结束任何进程，确认不是子智能体后用 `ccx resume <run_id> --not-agent <pid>` 接着做（几个号码就写几次 `--not-agent`）。超过 14 天的记录不做这种猜测。清扫写的 `interrupted` 说明里也会提到。记录还是 `running`、ccx 已经不在的，`ccx stop` 也按这两档处理（#1233；以前读不到启动时间时会把这个号码结束掉）；无法核实存活进程的身份时，命令行保留原来的 `running` 记录，不结束进程，返回 `status: stop_unknown`、`stopped: false`（退出码 2），不给 `resume`。ccx 不判断的记录（没有 `host`、超过 14 天）号码还在跑时，也这样点名（所以旧格式记录的 ccx 不在了，就只点名、不结束）。回答里的 `left_running` 写着进程号、记录里的命令和 `ended: false`，`why` 和 `hint` 里写怎么查看。子智能体自己已经结束、它起的进程还在跑时，也算还在跑（#1236）。Linux：看它的进程组；主进程没人回收、启动时间对得上的，`ccx stop` 连同这个进程组一起结束，主进程已被回收的只点名、不结束。macOS（实验性）：同一个进程组，经 libproc 读（没有 Mac 可跑，写好后只在主线 CI 上第一次运行）。Windows 没有进程组可查，所以 ccx 顺着每个进程记着的「父进程号」找（父进程结束后它仍记着）：从记录里的子智能体往下，经过还活着的父进程，只留下比父进程晚启动的进程；记录里没有子智能体的启动时间就不判断。进程号会被复用，所以 Windows 和 macOS 上这些进程只点名、绝不结束：`ccx resume` 退出码 3 并列出它们（进程号、程序名、启动时间），`ccx stop` 不结束任何进程，回答里的 `left_running.others` 列出它们，看过之后用 `--not-agent <子智能体的进程号>` 接着做。如果这些进程的父进程也已结束，它们就和子智能体连不上了，找不到。没有会话就结束的运行（被打断，或开会话之前就失败），续跑时开新会话，发给它最初的任务（`brief.md`）加这次的话，回执里写明（`fresh_session`）；读不到最初的任务就拒绝，并说明怎么重新派；这样重开过一次以后，再续旧的那个会指向新的那个（#1215）。项目当前检出的分支和上次运行时不同时，回执里说一句（`branch_note`），ccx 不切换分支（#1217）。加 `--bg` 时，`resume` 自己就以退出码 3 结束；`run --seat` 仍打印 `started`、退出 0，运行记录以 `refused` 结束。从 Claude Code 派给 Claude 子智能体时，还可以用 `--fork` 让它从你整段对话的副本开始。
 
@@ -306,7 +418,7 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 | MCP | `mcp/servers.json` | `ccx sync` 用 `claude mcp add-json` / `codex mcp add` 分别注册 |
 | 项目背景 | `<项目>/.ccx/context.md` | 每个子任务的简报都会指向它，子智能体开局自己读 |
 | 运行记录/账本 | `ccx/runs/`、`ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
-| 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新 |
+| 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新。`routing-state.json`、`cursors.json`、`context-hints.json` 损坏时，原件改名留成 `<名字>.bad-<时间>`，再新建一份 |
 | 设置 | `ccx/settings.toml` | `ccx config set ...` |
 | 待办队列 | `<项目>/.ccx/queue/` | `ccx q tree`；开局会提示还没做完的活 |
 
@@ -329,35 +441,81 @@ I1 的白名单、同源检查、限长和一次性确认仍然有效，确认�
 卡在哪一步）。`ccx doctor` 显示最近 7 天的硬超时次数。开局归档改由脱离钩子的无窗口后台进程执行；
 重叠进程用 OS 锁，遇忙跳过，失败不影响提示。开局收尾里要读全部历史的两步（给没人判的旧运行记“大概率对”，
 以及 `ccx ability` 的表）每个 hub 最多每 10 分钟做一次（#1288）：它们的耗时随账本增长。唯一看得见的差别：刚过 12 小时线的运行，会比以前多算 10 分钟以内“等你处理”
-（开局那句“N 件等你处理”和页面里），要马上判就跑 `ccx verify --sweep`。`CCX_NO_AUTO_ARCHIVE=1` 只关闭运行后归档；
+（开局那句“N 件等你处理”和页面里），要马上判就跑 `ccx verify --sweep`。从 #1689 起，这两步（连同清理过期的 `ccx now` 读取记录）、跑分、项目目录和新型号的检查，
+以及开局的两个数（等你处理的件数、目录里的项目数）改由另一个带自己锁的小后台进程做，hook 一开始就启动它；
+hook 只读它写的文件（等你处理件数的缓存和 `ccx/start-summary.json`），每个数都标明是几点算的（“14:05 统计”），
+所以数字可能晚一次开工。和 #1520 一样，账本变过、或者超过 10 分钟，等你处理的件数当场重算（后台进程每次开工后都会重算，
+所以很少过期；从 #1746 起，在这次开工之后有后台进程接着算、而且以前算过的情况下，当场重算最多占 2 秒里的 0.6 秒，超了就显示上一次的数和它的时间，新数由后台进程写给下一次；2026-12-22 在真实 hub 的副本上真跑过，数字见 `changes/fix-1746-waiting-share.decision.md`）；项目目录变过、或者摘要超过 6 小时，项目数当场重算（收尾仍在后台进程里做）。进程还在算时，下一次开工不另起、
+不打扰它。它最多跑 5 分钟就自己退出；上一次开工起的进程没写出结果就退了时，hook 像以前一样自己做收尾。这三种情况下开局会
+用一行说明原因，以及这次当场统计了哪些数。进程的出错和写不进的文件都记进 `ccx/hook-errors.jsonl`
+（“start summary”，`ccx doctor` 能看到）；第二个进程等半秒仍拿不到锁就直接退出，不算出错。
+`CCX_NO_START_SUMMARY=1` 让这些全部留在 hook 里。`CCX_NO_AUTO_ARCHIVE=1` 只关闭运行后归档；
 `CCX_NO_START_ARCHIVE=1` 关闭会话启动的归档 worker。设置、命令选项和 JSON 字段不变。
 这些路径只有离线 engineering check，尚未验证真实客户端行为。用 `python scripts/benchmark_hook_report.py`
 复现合成计时，见[结果](research/hook-report-speed.zh.md)。
 
 **另一家断在半路时，换一家打开会被告知（实验性，#1201）。** Codex 在一个文件夹里做到一半停了（额度用完、出错、崩溃、
-关了窗口），用户在同一个文件夹打开 Claude Code，或者反过来，开场钩子会提示一次，用户不用提 ccx。它只读另一家在这个工作区
-最新一次主会话文件的末尾（Codex 看开始日期在 30 天内的 `sessions/`，Claude Code 看 `projects/<文件夹>/`；ccx 派出去的和其他
-被派出的会话不算；这一家是被另一家直接启动的也不算）。工作区是当前文件夹本身，在仓库里时再加上这个工作树的顶层：不跳到
-worktree 的主检出或别的 worktree，不算上层别的仓库，家目录不算；会话记录里的 `cwd` 必须正好是其中一个文件夹。判断部分最多 0.5 秒、16 MB，不起模型、不联网。只有那个会话的最后一轮
+关了窗口），用户在同一个文件夹打开 Claude Code，或者反过来，开场钩子会提示一次，用户不用提 ccx。它只读另一家在这个工作区的
+主会话文件的末尾，从新到旧最多看 12 段（Codex 看开始日期在 30 天内的 `sessions/`，Claude Code 看 `projects/<文件夹>/`；Antigravity 看 `brain/<对话>/.system_generated/logs/transcript.jsonl`，靠它的对话索引知道哪段对话属于哪个文件夹（#1220，按记录格式写的，还没在真的停下上见过）；ccx 派出去的和
+没有窗口的后台运行不算，只认 ccx 自己写的开头标记和 Claude Code 写的 `entrypoint`，不看第一句话像不像派活，#1790；这一家是被另一家直接启动的也不算）。工作区是当前文件夹本身，在仓库里时再加上这个工作树的顶层：不跳到
+worktree 的主检出或别的 worktree，不算上层别的仓库，家目录不算；会话要正好开在其中一个文件夹（记录里的 `cwd`）；开在上级文件夹（最多到家目录）的，断掉的那一轮最后在这个工作区里干活才算：看停下时站在哪个文件夹；还站在打开时那个文件夹、或站在它外面的，看改过的文件在哪（#1790）。新的一家也开在那个上级文件夹时，提示会写出当时在做哪个项目（写完整的那段文件夹，不只写到上一层）；不会从上级往下翻各个项目里开的会话。判断部分最多 1 秒，不起模型、不联网（在一个文件里往前找一次最多读 16 MB）；时间先用完（或整个钩子到了时限）时，会用一行说没查完（已经找到一段的，提示后面再加这一行），并给出只读的 `ccx handoff --from-transcript ... --print` 命令去看（每条都能直接复制运行），而不是一声不吭（#1741）；看这一家自己上一段对话的那条会加 `--skip-session <这段对话>`，读到的是上一段，不是刚开的这段。只有会话的最后一轮
 改过文件或跑过命令（Codex 读文件也靠跑命令，所以读过文件的 Codex 轮次也算），并且以额度用完或出错
 结束（「断在半路」：读进度，和 `git status` / `git diff` 核对，用户说继续就接着做），或者根本没有收尾标记（「崩了、关了，
-也可能还在跑」：只读，先问那个会话是不是停了，确认前不改文件；额度用满会写进提示，但没有收尾标记永远不当作已停）时才提示。正常做完的、用户自己按停的（Esc / Ctrl+C）、
+也可能还在跑」：只读，先问那个会话是不是停了，确认前不改文件；额度用满会写进提示，但没有收尾标记永远不当作已停）时才提示。那一轮之后又说了话、但没动过手就停了的（马上又撞到额度），不挡住它；中间有一轮答完了、或用户按停过，就不再往前找（#1790；Codex 分不清按停和关窗口，所以照提示、先问）。有两段这样的活时各列一行，让用户选；看到更多时会说还有几段（没往前看完时说可能还有），并给出 `ccx handoff --unfinished`（只读，不改「提示过」的记录），列出 72 小时内的全部；没列的下次开场也会接着提示。两个名额先给在这里动过手、最近断的；几分钟内一起断了好几段的，停下时正好站在这个文件夹的排前面。更旧又没有收尾标记的、开在这里但命令、读的和改的全在别处的（提示会写明在哪；临时文件夹不算），有空位才列。之后这里还有更新的对话时，提示会说这件活可能已经接着做了。更旧的对话没有收尾标记的，安静满 30 分钟才算。说完话停下、但自己起的后台命令、子 agent 或定时器（从上次做完或被按停之后算起）还没看到结束的，也算没做完；这时撞到额度或出错停下的，提示会把这一点也说出来、先问：那段对话要是还开着，等那个结束，Claude Code 和 Antigravity 会自己醒来接着做（#1842；Codex 不会醒，所以它的不提示）；这一条提示只看记录最后的 256 KB，`ccx run --carry-on` 会看整份。正常做完的、用户自己按停的（Esc / Ctrl+C；Codex 把关窗口也写成一样，所以提示会说分不出来、先问）、
 在等用户回答的、只读过文件的、停了超过 72 小时的都不提示。提示里引用用户在那边最后说的一句（去敏、压成一行、标明是数据），
 并给一条只读命令：`ccx handoff --from-transcript <那一家> --session <id> --to <这一家> --print`（拼出目标、计划、最后几句话、改过的文件和
-git 状态；什么都不写，也不起模型）。同一轮只提示一次，只在新开对话时（`resume` / `compact` 不算）；
-真的显示了才记成已提示（这次已有交接或接力包提示时不显示，留到下次开场）；子智能体看不到。这会把一家会话里用户的话交给另一家的模型；用
+git 状态，以及用户要求交回时怎么交，#1828；什么都不写，也不起模型；那个会话第一句只说了「继续」时，目标从它接着做的那个会话里取，#1694）。同一家自己上一段停在半路的对话，新开对话时也提示：按钩子传来的会话 id 排除正在开的这段，所以手动跑（没有钩子输入）只看别家；自己那段没做完的，要它的文件 2 分钟没再写入才算（可能是另一个还开着的窗口），提示里也这样说（#1693）。所以崩了以后 2 分钟内重开的那段不会被提示；崩掉的那段安静满 30 分钟后，再开新的就会提示；额度用完或出错停下的，马上就会提示。一段停下的活，给停下的那一家提示一次，给别家也提示一次（#1827），谁先开都行。先看到的那段对话当时只被告知这一段时，有两种情况后一家不再提示：先看到的那一家后来用 `ccx handoff` 交过东西给后一家（不看交的是什么）；或者那段对话自己也断在半路，那就只提示它，它的那一页会指到前一段。只在新开对话时（`resume` / `compact` 不算）；
+真的显示了才记成已提示（这次已有写给这一家（或写给 any）的交接或接力包提示时不显示，留到下次开场）；ccx 派的子智能体看不到（在会话里手动起的 CLI 不算子智能体）。这会把一家会话里用户的话交给另一家的模型；用
 `ccx config set hooks.takeover false` 关掉（`[relay]` 那套另算，不变）。关掉的只是自动提示：用户说「继续」时，task-checkpoint
 技能仍会让模型跑读进度的命令。Claude Code 靠插件自带的钩子或 `ccx sync`；Codex 靠
-`ccx sync`（Codex 插件里的钩子要用户手动信任才会跑，所以插件不带 Codex 钩子）；没有钩子时，task-checkpoint 技能让模型在
+`ccx sync`（Codex 插件里的钩子要用户手动信任才会跑，所以插件不带 Codex 钩子）；Antigravity 不能当主导，靠它自己的
+SessionStart 钩子，要用户打开才装（`ccx config set hooks.antigravity_start true`，再 `ccx sync --apply`：ccx 只往
+`~/.gemini/config/hooks.json` 里加自己的 `ccx-takeover` 一组，设回 `false` 再同步或 `ccx uninstall` 就拿掉；实验性，#610，还没在真的 Antigravity
+上跑过）。这个钩子只给接手提示、写给 Antigravity 或 any 的交接，以及写给别家还没看的交接一行提示，用 `injectSteps` 输出，没有可接的活时什么都不输出；它的输入里
+没有 `source`，所以见过的对话 id 算续接。没有钩子时，task-checkpoint 技能让模型在
 用户说「继续」时跑同一条命令。分两层：上面这些规则在 `ccx/takeover.py` 里只写一份；每一家只说明自己在这个文件夹的会话记录在哪、
-最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code 和 Codex 有读取器；
-没有读取器的一家直接跳过，接新的一家只加它的读取器（有测试注册一个编出来的第三家来验证）。`ccx handoff --from-transcript`
-仍只读 Claude Code 和 Codex，所以新的一家提示会出来，但提示里的读进度命令要等 #1220 才能用。收尾标记按真实记录认：2026-12-16 在一台机器上只读地查过本机会话（只数数，不改文件）：Codex Desktop 额度停写的是带
+最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code、Codex 和 Antigravity 有读取器；
+没有读取器的一家直接跳过，接新的一家只加它的读取器（有测试注册一个编出来的第三家来验证）。读进度的命令能读适配器里填了
+`sessions` 的一家，或只填了 `handoff` 的一家（Antigravity：它的用量还不读）。Antigravity 的读取器还分不出「在等用户批准」
+「用户自己取消了」和「没做完」，也没见过真的停下的记录，所以它只给「可能还在跑，先问」那种只读提示；在一台机器的 51 段记录上
+只读地数过（2026-12-22，只数数），用户自己开的对话一段都没被提示。收尾标记按真实记录认：2026-12-16 在一台机器上只读地查过本机会话（只数数，不改文件）：Codex Desktop 额度停写的是带
 `error.codex_error_info = "usage_limit_exceeded"` 的 `task_complete`（26 个会话里 7 次），Claude Code 的接口出错记录带
 `error: "rate_limit"`。在这台机器最近 14 天的主会话上跑一遍：Codex 10 个，判成断在半路 1 个（它的收尾正是那次额度停），
 正常做完 9 个；Claude Code 563 个，断在半路 0 个，没有收尾标记 1 个（超过 72 小时，不会提示），正常做完 527 个，其余是没动手
 或用户自己按停；每个会话不到 6 毫秒。提示能不能到模型、模型会不会照着做，还没在真实会话里试过。从另一家会话里开出来的终端
 （它的命令行启动的窗口）算作被它启动，不提示。
+
+**让另一家用一次运行接着做（实验性）。** `ccx run --carry-on claude --to codex` 把 Claude Code 在这个文件夹里断在半路的那段对话交给
+Codex 当任务。任务由代码拼：先是你在那边提过的要求（密钥遮掉；超过约 24000 字符时省掉中间的，并写明省了），再是上面那条只读命令拼出来的那一页，只当参考；
+你另外写了话（直接写、`--brief-file`，不带 `--bg` 时也可用 `-` 从标准输入读）也加在里面。它和别的运行一样（检查、审查、`--bg`、撤销都有）。
+检查上的标记（`edited_tests` 这类）、审查和撤销，都只算接手以后的改动，前面那段对话改过的不在里面。那段对话改过或新写的测试文件和测试设置，会在结果里点名
+（`edited_tests_before`，所以不会显示 `DONE`），ccx 决定要不要审查时当作改过测试，也会告诉读改动的审查者（`[review] mode = "tests"` 时不会）；
+只认用编辑工具改的，用命令改的（`sed -i`）看不出是哪些文件。
+前面那段里有 ccx 派的运行时，从其中最早一次开工到现在改了又没提交的文件，都在 `files_before` 里点名（最早那个运行、哪些文件；中间你自己改的也在内；git 说不清从何时算起时，列出所有没提交的），
+要你自己看一眼。读改动的审查者会知道这些文件名；有它们在，只有审查通过不算 `DONE`，要验收命令通过才算（#1860）。`ccx resume` 也一样：上次停下之后有人在这个文件夹里提交或改过东西，这次的审查和撤回就只从自己开工算起，
+前一次改过、到现在既没提交也没改回去的文件，会在 `files_before` 里点名；前一次已经是 `DONE`，或你认可过（`ccx verify`），就不点。点了名的，同样要验收命令通过才算 `DONE`。认可被点名的那一次，下次恢复就不再点它的，还有别的几次留下的就接着点那些；用 `--carry-on` 接手的那次点过的，要认可接手的那次才不再点。ccx 说不清时，结果里会写 `files_before_error`，这时也不能只靠审查算 `DONE`。只看你恢复的这一次和它前面的，从它另外接出去的不看（#1861）。
+原来那段只能看、不能改的（ccx 派的只读活、Codex 的只读模式、Claude Code 的计划模式），接手的也只看不改；不是，或者查不到的，接手的可以改文件。
+开跑前会说清是哪种，`--mode read` 或 `--mode write` 由你定。
+下面这些情况它不猜，什么也不启动，并说明缺什么：
+- 这个文件夹里有人在干活：另一个 `--carry-on`（或对它的 `ccx resume`）、一次可能改文件的运行，或者 ccx 已经被结束、自己还在跑的 AI。一个文件夹
+  同时只许一个接着做：仓库按工作树算（worktree 算单独一个），不在仓库里就按文件夹连同下面的一起算。占用随占着它的进程一起结束，所以崩了不会挡住后来的；
+  锁不上时也不启动。留下的进程是不是这样的 AI 分不清时，会写出它的编号：看过不是，再加 `--not-agent 编号`；
+- 不清楚是哪段对话：没有、有好几段，或者后面有更新的对话可能已经接着做了。回答里带着清单，用 `--carry-on claude:会话` 点名，编号要写全；
+- 已经有一次运行接过这段了：对那次运行用 `ccx resume`，或者加 `--again`；
+- 那段对话可能没停：没有写收尾（窗口被强行关掉也是这样），在等你回答，或者它起过的后台命令、子 agent、定时器（不管哪一轮起的）没看到结束
+  （#1842：它可能还在改文件；Claude Code 和 Antigravity 要是还开着，它一结束就会自己醒来接着做。一直开着的服务也算；没有写下结束就没了的
+  也算，比如程序被关掉时）。确认停了，再加 `--old-stopped`。看不出来的：Codex 的子 agent，命令自己留下的进程，以及这段对话自己就是子 agent 时，上级之后可能再发来的话。Antigravity 的 swarm 成员在被结束之前一直算，因为有人发帖它就会醒；
+- 它是在别的文件夹里干活（同一项目的另一个 worktree 也算别的）：回答会写出是哪个，和在那边接着做的命令；
+- 分不清它在哪一个文件夹里干活。看的是上一次做完以后改过的文件和跑过的命令，只看不改的（`cat`、`rg`、`git status` 这类）不算。它们必须都在同一个
+  文件夹里，不提到别的仓库（`~/.nvm` 这类装工具的不算），去的地方也不能是已经没了的、或者只有命令行自己知道的（`cd $DIR`；同一条命令里给 `DIR` 设过一次固定的值、又一定会执行到的，会代进去看）；从那以后什么都没做的，也就无从判断。回答会列出最可能的一两个
+  文件夹（你所在的这个在里面就排第一），各带一条可以直接粘贴的完整命令（原命令太长、带密码，或引号在 bash 和 PowerShell 里读法不同时，只给一条短的，并写明还要补什么；原来写了 `--project` 的，换成那个项目的自主级别，最高 L1；那个文件夹是 L0 的就写 L0）；写明会话和 `--cwd` 就表示你确定是那里。看不出来的：程序改了别处、命令里又没写；只写了路径、又不在任何仓库里的文件夹；子 agent 在交代之外做的事；
+  别的会写文件的工具（比如 MCP 服务的）；写法里没有斜杠的去处（`cp a.py $OUT`）。所以也会把最后跑过的命令（只看不改的不列；全是只看的才列）和各自从哪个文件夹开始的交给接手的
+  AI，叫它先看这些、再和文件夹里的东西对一遍，活在别处就什么都不改；
+- 看不出要做什么。
+
+普通的 `ccx run` 不占文件夹（同时开几个仍由主导决定），你自己打开的窗口 ccx 也不知道：旧窗口请关着，有的工具额度一恢复会自己接着跑。
+不在仓库里时，在一个文件夹和它的下级文件夹里同一瞬间各开一个，分辨不出来。它不能和 `--worktree`、`--role`、`--seat`、`--fork`、
+`--proposal`、`--grant` 一起用。目前只用假 CLI 试过。
 
 **钩子里吞掉的错误有计数。** `ccx turn`、`ccx mem delta`、`ccx lead --hint` 里某一步出错被跳过，或跳过了坏记录，
 会在 hub 的 `ccx/hook-errors.jsonl` 记一行：时间、钩子命令、步骤、异常类型名、条数；不记异常内容、记录内容或路径。
@@ -429,6 +587,10 @@ Electron），四条命令会把它们算进数字里：
   照旧算进去，所以它和 `CCX_ZSTD_DECODER=none`（完全不读缓存）并不完全一样。
 - 没能完整读完的文件（损坏、被截断、超过上限、超时、没有解码器）记在 `codex_compressed_unread` 里；被截断的文件已读到
   的部分照用。`ccx trial report` 还把主导会话没读全的那次委派运行列在 `unmeasured` 里（那个文件同时也算进 `codex_compressed_unread`）。
+- 没压缩的会话文件，如果用量的写法这个版本的 ccx 不认识（比如新版 Codex 给字段改了名，#1564），上面这几个报告把它记在
+  `codex_format_unread` 里：读得懂的部分照用，其余说明缺了，不当成 0。运行的用量读不懂时，这次运行的费用记为未知。
+  如果只是这次运行自己开的子智能体读不懂，这次尝试保留已知部分、标 `usage_partial`，花费上限按已知部分算；运行记录里的
+  `subagents_unread` 和运行中 stderr 的一行会说明哪个花费上限都没算进这些会话。
 
 下面这些输出会说有几个压缩文件没有完整读到（`codex_compressed_unread`）：
 
@@ -524,12 +686,14 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 不存在、读不开或窗口里没有行；Windows 路径太长、普通 `open` 打不开的，现在经 `usage._scan_path` 打开）、走 provider
 的运行、Codex 和 DeepSeek、其他 Claude 模型，以及 10 万 token 以下的 Haiku 请求。仍有的限制：内置子 agent 的请求不
 逐条加价（它们在别的文件里，按统一价算；Haiku 请求全是子 agent 的运行，如上面那三条流，不会因这次改动而变，#814）；
-被截停（`over_budget`、超时、`ccx stop`）或中途消失的尝试，用量只从 transcript 读回，不用 stream 的占位值；
+被截停（`over_budget`、超时、`ccx stop`、中途额度用完）或中途消失的尝试，用量只从 transcript 和它自己的子智能体的文件读回，不用 stream 的占位值（#1734）；
 没有 transcript（ephemeral 运行、审查、`ccx ask`）时花费记「未知」，不记 0：这次尝试保留输出流里确定的部分（输入和
-缓存数；输出记 0）作为已知下限，标 `usage_partial`；没有会话文件的 Codex 没有下限。花费上限（`--max-usd`、队列预算）
+缓存数；输出记 0）作为已知下限，标 `usage_partial`；没有会话文件的 Codex 没有下限（自己的子智能体用量读不懂的 Codex 尝试也这样标，#1564）。花费上限（`--max-usd`、队列预算）
 按这个已知下限算，不会因为花费未知就停下；回执里的 `max_usd_unpriced` 写明上限只按已知部分算。CLI 自己说明了原因
 的失败（例如当场 API 400）照旧算没花钱（#818、#1214；账本行用 `ae_unknown` 记这类尝试数；`ccx stats` 的
-`cost_unknown_runs` 是整本账里有花费未知的运行数，`--summary` 的 `runs_cost_unknown` 是 `--days` 范围内的同一计数）；进程被硬杀时 transcript 最后几行是否已写盘无法验证（没写盘的那条消息就漏算）；核对过的 Claude Code
+`cost_unknown_runs` 是整本账里有花费未知的运行数，`--summary` 的 `runs_cost_unknown` 是 `--days` 范围内的同一计数）；用量没读到的尝试
+（CLI 新版把字段改了名、被杀掉又没有 transcript 等）不会显示成 0 个 token 或 $0（#1564）：回执的 `tokens` 是 `null`（或已知部分），旁边有 `usage_unread`，
+`recap` 写 `cost=unknown` 或 `cost=~$0.0026 + unknown`；`ccx stats` 不把它算进平均数，另记在 `usage_unread_runs`；花费未知的运行，`ccx report` 不拿它估省了多少，`ccx trial` 不拿它比；网页写「用量没读到」；进程被硬杀时 transcript 最后几行是否已写盘无法验证（没写盘的那条消息就漏算）；核对过的 Claude Code
 版本是 2.1.308 到 2.1.316；长 Haiku 请求的真实输出没有对着留存的 transcript 核过（没留下）。
 
 哪些路径按请求分档计价（#794）：正常结束的运行的各次尝试（包括在 ccx 进程还活着时被停掉的）、ccx 进程已经没了、
@@ -565,6 +729,60 @@ selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：
 `review_timing`。`scripts/eval/handover_overhead.py` 用这些算启动和检查/审查的墙钟；之前写的行没有这些字段，
 仍标 `Unknown`。回执（一行和完整结果）不变，不改任何默认。
 
+### 只读运行之后文件变了
+
+只读运行（`--mode read`）靠各家命令行自己的设置拦着不让写，而不是每一家都保证得了。所以 ccx 自己也看一眼（#1228）：
+命令行启动前和结束后各看一次，比较 git 知道的文件（已跟踪的，和未跟踪但没被忽略的）的大小和时间，以及 HEAD 在哪个提交。
+有变化时，回执最后一行写 `N files were written or removed (…) while this read-only run worked: by it, or by someone else here`
+（这次只读运行期间有 N 个文件被写过或删掉：是它干的，或是这里的别人干的），回执和 `run.json` 里的 `changed_meanwhile`
+最多列八个名字。这只是提醒：你或别的会话可能正好在同一个文件夹里干活，ccx 分不出是谁，所以什么都不撤回，`ok` 也不变。
+仓库自己的 git 设置和钩子（不含分支条目的 `.git/config`、
+`config.worktree`、`info/attributes`、`info/exclude`、`hooks/`）也在内。改了钩子，或改了会让 git 启动程序的设置，就不只是提醒：和能改文件的运行一样，运行停在那里，等本人看过（见「安全边界」里 `.git/config` 那条）；普通设置、`info/attributes` 和 `info/exclude` 仍然只是提醒。
+运行因此停下时，只再看一遍开始时已有的文件，那一行会写明没有看新文件和 HEAD（`known_only`）。
+内容没变、只是重新保存过的文件也算写过；只是加进暂存区、提交了、或刚被忽略的不算。ccx 自己跑的检查在这之后，它写的不算进来。
+看不到的有：`.gitignore` 忽略的文件、子模块或里面另一个仓库的文件、`.ccx/`、大小和时间都没变的改动或移进来的文件、放在被 git 忽略的 `core.hooksPath` 文件夹里的钩子、仓库外面的东西、不是 git 仓库的文件夹、ccx 自己发起的审查。
+git 20 秒内没有回答时，什么也不说。
+
+### 换厂商接手后，谁能独立审查？（#1475）
+
+普通审查、确认审查和测试审查都会避开参与编写这份补丁的厂商。每次尝试会在 `run.json` 里记录当时配置的
+`vendor`，以后改了代理别名指向的厂商，也不会改写过去的记录。续跑或自动返修时，如果无法确定全部参与厂商，
+只读审查仍可进行，结果标为 `independent: false`。测试审查会返回 `unknown`，不启动审查者。
+如果早期运行记录丢失或不完整，仍会根据已保存的作者信息，从独立审查候选中排除已知的参与厂商。
+中断时若同一次尝试记录了两个不同的厂商，ccx 会保留双方。若代理名缺失，仍会排除已记录的厂商。
+这两种情况都会标记作者记录不完整。
+如果只读审查回退到作者所属厂商，同时作者记录又不完整，回执和合并预览都会写明这两个原因。
+只读审查以最终采纳的答复为准，无法确认答复者时不算独立。如果实际答复者与请求的代理不同，`run.json` 和
+完整结果中的 `by` 会写实际答复者，`requested_by` 保留原请求的 `代理:模型:推理强度`。实际答复者缺少的模型或
+推理强度写为 `unknown`。采纳确认审查的结论后，`by` 也随之更新。测试审查会在 `reviewer_calls` 中分别记录
+每次实际答复的助手、模型和推理强度。如果记录把成功答复归给失败的尝试，ccx 就无法确认答复者身份。
+如果部分测试作者身份不明，另有作者和实现方来自同一厂商，ccx 会同时列出两个原因。
+执行生成的测试前，ccx 会核对最终答复者和参与编写测试的所有厂商。
+只要有用量或其他运行证据，即使缺少启动时间，这次尝试也仍可能是作者。
+如果无法确认测试作者与实现方相互独立，测试审查会停止并返回 `unknown`。
+
+交接时能确认没有留下改动的厂商仍可审查。审查后的返修轮例外：最后作答的那一家算作者，
+哪怕它只是反驳审查意见、没有改文件。若能确认工作树已回到审查基线，后续续跑和返修只追溯此后参与的厂商。
+查看差异和撤销仍使用原来的基线。原先就有的未跟踪文件最多只记了哈希，即使修改时间相同，也要保留可能改写过它的厂商。
+Git 可能漏报带有 `assume-unchanged` 或 `skip-worktree` 标记的文件改动。交接时，审查范围内只要有这类标记，
+就无法确认作者没有留下改动。暂存内容与当前提交和磁盘文件都不同时也一样。例如，新文件暂存后又从磁盘移除
+（`AD`），下一位作者仍可从暂存区恢复它。如果这次尝试期间 HEAD 指向的提交变了，或快照缺少起始提交，
+前后磁盘文件相同也无法证明没有留下改动。续跑时，即使快照齐全，也无法据此判断旧版是否核对过文件内容。
+对已启动的尝试，只有 `contribution_check` 记下了内容核对依据，ccx 才采信 `contributed: false`。
+对比交接前后的完整文件树只能排除这一次尝试。要停止追溯更早的运行，还要有完整的基线和对应的重置核对记录
+`writer_base_reset_check`。确认未启动的尝试仍不算作者。
+
+文件改写后，如果大小相同、修改时间也被还原，Git 可能报告文件没有变化。跨厂商交接时，ccx 会先用全新的
+临时索引，核对磁盘内容是否与审查基线或交接快照一致，再决定能否排除作者。第一层本地子模块也要核对。
+如果无法读取或检查超时，就保留可能的作者。只有一家厂商参与时，跳过这些额外检查。
+
+子模块里有被忽略的文件时，父仓库仍可能显示干净。交接时，即使 `core.worktree` 指向别处，ccx 也会按父仓库
+记录的路径检查第一层本地子模块。如果子模块有隐藏改动或被忽略的文件、尚未初始化、路径经过链接、Git 目录
+无法确认，或含有更深一层的子模块，就保留可能的作者。每次检查文件覆盖范围时，所有 Git 命令共用 10 秒。
+基线比较的每条 Git 命令各有 10 秒，生成完整工作树快照和复核内容各有 10 秒。子模块复核用的是文件覆盖范围
+检查的时间。因此整个交接可能超过 10 秒。
+作者追溯只用模拟 CLI 验证过。
+
 ## 分级（`config/tiers.toml`，可在 `hub/ccx/tiers.toml` 覆盖）
 
 固定分级是后备方案；带打分参数时由 task-routing 按成功率和每次成功的花费来选，并且会根据实际结果自动校准（只用带难度、结果明确或已检查的运行，见“它怎么工作”第 6 步）。
@@ -588,7 +806,7 @@ tier 表模型，why 写明实际模型和对应 tier。
 `ccx doctor` 已执行的登录检查也可提供带时间的布尔缓存，覆盖系统钥匙串登录；路由不读取凭据内容，
 不执行登录请求。快照写在 `<hub>/ccx/agent-readiness.json`；只有 doctor 结果与规范化的工具 home 关联、
 按 `quota.auto_refresh_min` 复用（0/false 时不复用）。文件存在性每次重新检查；文件 mtime 晚于 doctor
-结果时立即使缓存失效，包括否定缓存。doctor 超时或启动异常记 Unknown，不缓存成未登录。
+结果时立即使缓存失效，包括否定缓存。没有登录文件的工具（Antigravity），「没登录」最多算 5 分钟，之后又是不明。doctor 超时或启动异常记 Unknown，不缓存成未登录。
 文件存在不保证令牌仍有效；provider 原密钥和预算门槛保留。
 
 | 级 | 任务 | Codex | Claude Code | Gemini CLI（实验性） |
@@ -600,21 +818,58 @@ tier 表模型，why 写明实际模型和对应 tier。
 | T4 | 关键/研究级 | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini 用的是 CLI 的别名，新型号出来不用改配置；Gemini CLI 没有推理强度参数。
+
+**换新模型不用更新 ccx（实验性）。** `ccx models` 列出每个工具各级现在用哪个模型。
+`ccx models use gpt-7-sol --for gpt-6.1-sol`：凡是用来启动模型的表里写着旧模型的，都改跑新的：上面的分级（你自己的
+tiers.toml 也算）、按难度选模型用的那张表、`[review] by` 和 `also`、各 provider 的模型。`ccx models back` 退回上一次改动，再执行
+一次就再退一步；`--agent codex` 只管这一个工具。这个选择单独存在 `<hub>/ccx/models.json`，和程序分开；没有这个文件时一切照旧。
+- 新模型先按被它换掉的那个的能力估计起步，没有任何学到的结果。旧模型学到的东西留着，退回后继续算数。
+- 价格先看 ccx 自己的表；没有就看你自己写的价格（`deepseek` 这类 provider 写在 `[providers.<名字>] prices`，`dsh` 写在
+  `[pay_per_token.dsh] prices`，别的工具没有），再看 task-routing 本来就存着的公开价目（models.dev，每次刷新都会重新查）。
+  都没有之前，它的花费显示为未知，只有两处先按旧模型的价估：选模型，和子 agent 自己再派 agent 时的花费上限。按 token
+  付费的工具会拒绝运行它，按难度选时仍用旧的。Claude 的全名（`claude-opus-5-5`）在那之前按它的别名计价，和以前一样。
+- 新模型用不了时（Codex 自己的清单里没有，或账号被拒绝过），按难度选和换模型都会退回旧的那个（`dsh` 没有自己的能力档，
+  不会退回，看到的是它自己的报错）。
+- 换上后有没有变差，从你判过对错的运行里看：换上以来「没有一次做对」的件数，和旧模型在换之前 90 天的比，同类的活、同样的强度
+  才放在一起比。新的每判满 10 件，`ccx verify` 看一次，只看一次；旧的至少要有 20 件，最近 12 小时还没判的先等着；一样好的模型
+  碰巧差这么多的机会不到 5% 才提醒（`model_note`，之后错的比例更高了才再说）。超过 12 小时还没判的，先照开新会话时的做法记成
+  「大概做对了」（项目里别的运行也一起）。`ccx models` 显示最近一次看的结果和怎么退回；ccx 不会自己退回。新模型做的活都算，换之前表里就归它做的也算。下面是按只有一类活算出来的，不是实测：只凭运气，一样好的模型在
+  200 件以内被说成变差的，旧的有 40 件时最多约一成，有几百件时约 15%；
+  错的比例从 10% 变成 30% 的，60 件以内大约抓得到六成（旧的 20 件）到八成（旧的 40 件）。
+- 你自己点名的模型（`--model`、角色）照点名的跑。设了 `security.allowed_models` 的，只有名单里的模型能换上，名单只有你能加；
+  没设名单时，agent 也能自己执行 `ccx models use`。
+- 不跟着换的：`[lead]` 和 `[lead_by_task]`（你自己的对话用什么模型），以及 task-split 里每个模型的时长估计
+  （`ccx plan size --rung` 不认识新模型）；还有你自己点名写了模型的 `[review] tests_model` 和 preset 里的各步。
+- `opus`、`sonnet`、`haiku` 一直指 Claude Code 里最新的那个。想固定在某一版：`ccx models use claude-opus-5-5 --for opus`。
+
+**发现新型号（实验性）。** `ccx models --check` 去问官方工具自己的程序，你的账号有哪些型号：Codex（`codex app-server` 的
+model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后 `ccx models` 在每个工具下面，把以前的型号表里没有的
+（或当时还隐藏的）列为「to try」（待试），留 30 天，再列出其余 ccx 没在用的。找到的型号不会自己上岗：用 `--model` 试，或让它和
+旧型号各做五道固定的小题（[bench/try_model.py](../bench/README.zh.md#新型号值不值得换实验性)），再用 `ccx models use` 换上。
+- `ccx config set routing.find_models on`：每天第一次开会话时在后台问一次（会话不等它），下一次开会话时说一声有新型号，只说一次
+  （开了 `lead.slim_context` 时不说，自己看 `ccx models`）。
+  出厂是关的。
+- 第一次问到的那张表是起点，里面的不算新。不能确定已登录的工具不问。Claude Code 和 Gemini CLI 没有这种表；`opus`、`sonnet`、
+  `haiku` 和 `pro`、`flash` 自己就跟着最新的走。
+- `ccx agents --now --refresh` 也会问型号表，一天一次。问到的表最多算 8 天：配置的型号一个都不在表里、也没在这里跑成功过的工具，
+  在 `ccx agents --now` 里是 `unknown`，接手时排得靠后。
+- 问到的表存在 `<hub>/ccx/agents-asked.jsonl`。Codex 的回答格式是照它公开的源码写的，用假程序测过，还没在真账号上跑过。
+
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
-**Antigravity CLI（`agy`，实验性）。** 只能当子智能体；按 Google 的文档页写成、只用替身测过，从没用真的 `agy` 跑过，
-下面每一条都还要真机核对。`agy` 由你自己安装和登录，型号名从 `agy models` 里取，然后
-`ccx run "任务" --to antigravity --model <型号名>`。没有内置型号：不想每次写 `--model`，就在自己的 tiers.toml 里给
-`[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。加之前 ccx 不会自己挑它
-（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它只可能被请去审查、以及被 `ccx selftest` 跑到。点名它（`--to`、`--with`、
-角色）又没给型号时，会说明该加什么。点名一个价格表里没有评分的智能体（它，还有 `dsh`：它的型号按另一个名字评分）并给了难度（`--b`、量表参数或 `--minutes`）时，按难度在 `[cold_start]` 档位表里对应的那一档运行（不论 `routing.cold_start` 开没开都读这张表；界限是暂定值，见下），型号取 `[tiers]` 里给它配的；`route.unrated` 会写明原因。那一档它没配型号时，用离得最近、配了型号的一档；`security.allowed_models` 仍然限制型号（型号被挡的那一档跳过；都被挡就拒绝，退出码 3）。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
-只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
+**Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
+也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
+`ccx run "任务" --to antigravity` 就行：用账号里设的那个型号。`--model <型号名>`（从 `agy models` 里取）能另外指定；想固定用一个，就在自己的 tiers.toml 里给
+`[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。没加时 ccx 不会自己挑它
+（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它可能被请去审查、被 `ccx selftest` 跑到，还会接手 T1 的活（见下）。某一档填了它，原来那家没给结果就断掉或额度用完时，它也会接手这一档或更低的活，可写的也算（[在哪几家之间换](#配额感知)）；只想让它审查，就别把它写进 `defaults.crash_fallback`，`quota.routing` 也别关（`ccx config set defaults.crash_fallback false` 是突然断掉时一律不换）。点名一个价格表里没有评分的智能体（它，还有 `dsh`：它的型号按另一个名字评分）并给了难度（`--b`、量表参数或 `--minutes`）时，按难度在 `[cold_start]` 档位表里对应的那一档运行（不论 `routing.cold_start` 开没开都读这张表；界限是暂定值，见下），型号取 `[tiers]` 里给它配的；`route.unrated` 会写明原因。那一档它没配型号时，用离得最近、配了型号的一档；`security.allowed_models` 仍然限制型号（型号被挡的那一档跳过；都被挡就拒绝，退出码 3）。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
+只读运行传 `--mode plan --sandbox`（plan 不保证只读；只读运行期间文件被写过，ccx 会说出来，见[下面](#只读运行之后文件变了)）。这个模式下 `agy` 会拒绝一切命令（连 `git status` 也算），用它自己的参数时还会不给答案就结束（1.6.1 上见到），
+所以 ccx 会叫它只用读文件的工具：要跑命令才能做的任务请派给别的智能体。这些工具只能打开文件：`agy` 从 1.2.7 起默认不带搜索文字和列文件夹的工具，所以派只读任务时把要看的文件写出来；改动涉及大文件时，审查先交给 Claude：派可写的活时加 `--reviewer claude:sonnet:medium`，单独派一个只读的审查任务时用 `--to claude`。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
 `--dangerously-skip-permissions` 是全部放行。`auto` 需要 CLI 的终端沙箱和个人账号，而且会改任务目录之外的其他 git 仓库；
 想只让它改任务目录，设 `[permissions.antigravity] write = ["--mode", "accept-edits"]`。ccx 只看任务目录，
-别处的改动它看不到、不审查、也撤销不了。可写运行什么都没改时，看运行目录里的 `stderr.<n>.log`：`auto` 用不了的警告会在那里。没获批准的工具调用会被拒绝、但
-`agy` 仍以 0 退出，所以可写任务请带 `--check`。用 API key（`GEMINI_API_KEY`）的话，要把这个变量名写进
+别处的改动它看不到、不审查、也撤销不了。可写运行什么都没改时，看运行目录里的 `stderr.<n>.log`：`auto` 用不了的警告会在那里。没获批准的工具调用会被拒绝，ccx 从不点同意，
+所以可写任务请带 `--check`。用 API key（`GEMINI_API_KEY`）的话，要把这个变量名写进
 `security.env_pass`。
 
 ## 实验性、已测不推荐
@@ -638,6 +893,12 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 B3 每组只有 30 个干净配对（nomem 有效 29 对），不是登记的 50 对，且共用一个基线。
 B3 三组的中位数比分别较低（0.645、0.565、0.538），但配对统计不支持可靠节省；见[报告“中位数和配对结果相反”一节](research/2026-10-31-b3-lean-switches.zh.md)。
 本次文档不改变任何命令、选项、JSON 含义、退出码或运行默认值。
+
+### 审查里别的会话的文件（#832）
+
+同一个文件夹里还有别的会话在写时，它在这次运行期间写的文件也会进这次的 diff：git 不记是谁写的。审查会被告知哪些改动的文件
+子 agent 没有在 `files_changed` 里报，并且不能只凭它们在那里就给 `[must]`。这些文件仍留在 diff 里，真的越界照样看得到。
+运行中途换过 agent 或会话时不说这句（已知前一个什么都没改的除外）：那些文件可能是它写的。想分开，就用 `--worktree` 开这次运行。
 
 ### 实验性：运行干净时跳过审查（`[review] skip_when_clean`，实测前不开）
 
@@ -770,6 +1031,10 @@ Fail（做对 29 对 30），事后解读为未定。按配对看，三个都没
 不是刷新尝试距今多久。`projected_at_reset`（兼容原来的 `projected`）在有至少六小时历史后才按最近消耗
 速度外推；不足六小时时等于当前用量。
 
+`sources` 按每家写明这次读得怎样。`state`：`ok` 正常；`partial` 有些文件读不了，其余文件的读数照用；`empty` 读到了，但没有
+可用的读数；`unreadable` 全都读不了。`bad_lines` 是形状不对、被跳过的额度记录条数，所以 `empty` 且 `bad_lines` 大于 0 表示有记录、
+但没有一条能用；Codex 只统计读到的那几段文件。这时 `ccx doctor` 的额度行会写 `quota could not be read`，或加上 `(partial read)`。
+
 刷新对 Claude 发一次最小的 `claude -p` 请求（用分级表的 T1 模型，默认 haiku，low 强度），不带会话历史、工具或项目上下文，并传入
 $0.005 的 CLI 预算；Codex 优先免费重读磁盘，读数缺失、超过刷新间隔或窗口已经重置时，
 才从空临时目录发一次只读 `codex exec`，
@@ -807,12 +1072,37 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 所有候选都紧时，建议自己做或等最早已知可用的重置时间；没有重置时间就写 Unknown。
 显式指定的目标或模型保持原选择；`--quota` 优先于文件读数。关闭新增排序不影响原成本模型已有的
 配额影子定价。
-配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选及
-已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
+配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选；打开
+`routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，只向另一家可用候选改派一次；
 `--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
-鉴权、超时等非配额错误不触发这条回退。每次运行只在 `run.json` 保存 `quota_at_start`；
+没有人接手时，`quota_no_switch`（运行记录、收据里都有，MCP 派活工具里叫 `not_moved`）写明为什么，每一家各写各的理由。规则：
+
+- **接手的不能比你点名的型号弱。** 接手那家的型号按 task-routing 的能力值不能更低，思考强度也不能更低：`opus` / `xhigh` 换成
+  `gpt-6-astra` / `xhigh`，不会因为任务只有一句话就换成便宜型号。能力值里没有的那家（Antigravity），看你在 tiers.toml 里给它填了哪一档：
+  填在哪一档，就算它够格接那一档的活。点名的型号算在它自家型号不比它弱的最低那一档（同一个型号填在好几档时，算最高的那档）；填在 T4，T4 管得到的都能接。那一档没填时，理由里会写明要加哪一行。没有够格的，或者说不清点名的型号有多强，就不换。比的是额度用完时正在干活的那个型号，
+  升过档的、因为账号用不了而顶替上来的也这样算。接手后才发现账号也用不了接手的型号时，换它家另一个同样够格的，没有就停下
+  （按难度挑的活用剩下里最好的）。
+- 指定了档位的活，用接手那家在那一档的型号（续跑的活：用和它原来一样够格的）；按难度挑的活仍按难度挑，除非它已经升到更强的型号。
+  `security.allowed_models` 都照样拦。型号一时满载时的切换也按这些规则，但续跑时、只点名型号没给难度时，和以前一样不换别家
+  （`capacity_recovery` 的 `why` 会写明）。
+- **`ccx resume` 续跑时也会换**，带上最初的任务、后来追加的要求和上一次的汇报。第一次运行写的 `--no-fallback` 会存下来
+  （`run.json` 的 `no_fallback`），以后每次续跑都算数；早于这条规则的旧记录没写，就留在原来那家。`ccx resume --no-fallback` 从那次起不许换。
+  额度用完后的 `ccx task resume` 是你下令把这一步交出去：另一家按 T2 来做，比原来那家弱时，回答里的 `weaker` 会写明。因为是你下的令，用 `--no-fallback` 开始的步骤也会交出去；想留在原来那家用 `--same`。
+- `defaults.crash_fallback` 决定突然断掉时（续跑也算）在哪几家之间换：默认是 Claude 和 Antigravity
+  （`["claude", "antigravity"]`），`true` 是都换，`false` 是不换。额度用完时，除了 Claude、Codex，也问这几家里现在能接活的；
+  `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮，写的那家写了名字才换：突然断掉时只换给另一家写了名字的，额度用完时换给上面说的会问的任何一家。
+  Antigravity 要 `tiers.toml` 里有它的型号（和这件活同一档或更高）才接得了；出厂没有填，所以在你填上之前，只能从 Antigravity
+  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 和 `[providers.*]`
+  里的各家从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
+  它改到一半的文件按 git 看到的列进 `files_changed`（#1860），失败回执的 `next` 里给出整条 `ccx run --carry-on ...` 命令，让现在能接活的另一家从断的地方接着做，`hint` 里写接之前先确认什么；
+  派活时给的验收命令、上限、审查者都带上（上限从头算）；各家 shell 读法不一或含密钥的不写进去，在 `hint` 里点名让你再给一次。
+  给不出命令时 `hint` 写明原因：没有谁能接、读不到它的对话、是队列里的块（用 `ccx q run` 重新开始）、派活时要求只留在这一家（#1853；只用假 CLI 试过）。
+- **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
+  （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
+
+鉴权、超时等错误不算额度用完；突然断掉看上面的 `defaults.crash_fallback`。每次运行只在 `run.json` 保存 `quota_at_start`；
 读取快照不增加账本行、不修改已有运行，也不写 Codex 读数缓存。route/run 在单次调用内复用读数，结束即清除；
 探针会替换刚刷新的那家读数。探针不是派活，不创建运行目录或账本行，也不计入账本的
 attempts/requests 统计。`ccx doctor` 多一行只读配额摘要。
@@ -823,6 +1113,46 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ### 每日页里的真实使用补充（`ccx report --daily --real-use`，#541）
 
 默认关闭；不加这个选项，页面和 JSON 都不变。只读账本，多一个 `real_use` 对象和一节：当天的接力回执（`relay_check` 行：通过 / 失败 / 没法测）、当天派活里人判定被改过的次数（`ccx verify`），以及截至当天累计的可比真实派活数（不含评测、审查、内部运行和还在跑的；其中带人判定的有几次），对照 #541 的 20 次门槛。接上没有仍由 `--quota-events` 逐事件判定，两个选项可以一起用。门槛按样本数，不按天数。
+
+### 现在哪几家 AI 能接活（`ccx agents --now`）
+
+装了的每家一行：版本、登录、额度、ccx 会用的模型，都写明从哪读的、什么时候读的；最后一行说现在可以派给谁和理由。
+百分数一律是剩下的（「周额度剩 36%，12-26 17:33 重置」），旧读数会写明是旧的。
+`--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`，给需要知道「谁能接手」的代码用）。
+
+- `usable` 为 `no`：真用不了，没装、没登录、没配模型（Antigravity 可以不配，见下），或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
+  读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
+  刚成功回答过（ccx 派的活，或你自己的 Claude Code 对话）、之后没有出错或被拒的，说明用得了，算 `yes`，理由里写明
+  剩多少不明；额度已知的排在它前面。（经网关或 API key 用 Claude 型号的，ccx 分不出来。）
+  你自己的 Claude Code 对话在最近一次读数和回答之后说额度用完了，就算 `no`，直到有更新的读数或回答，或那个窗口重置；
+  不知道何时重置时，保持到读数会过期的时长（至少一小时，五小时额度最多五小时）。ccx 派的活和你自己的对话各撞到一种限额时，按较晚重置的那个算（两边的重置时间都知道时）。
+  被拒的说法 ccx 认不出时算 `unknown`；这种和「因登录被拒」只有那个对话里在它之前最近一次回答来自 Claude 型号时才算数，因为 Claude Code 背后也可能接着别家的型号。
+  `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
+- 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行或你自己对话里的回答（成功过的
+  7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
+- 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
+  `--version` 和登录状态命令。Antigravity 不在这台电脑上留额度记录，所以上次的回答过期时也会运行它自己的额度命令
+  （型号表一天一次）；`auto_refresh_min` 设为 0 时不运行。
+- 加 `--refresh` 会现在就读一次额度。Codex（`codex app-server`）和 Antigravity（`agy usage`，1.6.1 起）能自己报，
+  不调模型，约 2 到 5 秒；型号表也一起问，一天一次。自己报不了的（Claude），或 Codex 这次
+  没报成，并且没有读数或读数过期，才发一次上面说的极小请求，输出里写明发给了谁（`requests`）。回答存在
+  `<hub>/ccx/agents-asked.jsonl`，不含账号、套餐和邮箱。
+- 最后一行给出的那家如果还没确认能用，会写明「可以先试」（`pick.usable: unknown`）。和派活一样，不明的排在额度紧的前面。
+- `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。只有断掉换人
+  （`defaults.crash_fallback`，打开后额度用完时也一样）按这里当时的答案挑：`usable: no` 的不启动，不明的和额度紧的，等没有额度够的能接时才用
+  （你用 `--reviewer` 点名的审查者不管额度多少都排最后）。`quota.routing` 或 `routing.require_ready` 关着时，仍按原来的办法选。
+  结果里写明选中的那家当时是什么情况（`takeover.chosen`）；没人能接时，写明每一家为什么不行。
+- 接手的那家用它自己的型号，规则和上面额度用完那一段一样：不比你点名的弱；按难度；或者从它的档位或最近的更强一档里
+  取给那家配的型号（配了一档就够，但排在每档都配了的后面）。
+- 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
+- Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
+  一份时仍算能用，标 `tight`（换给它接手时用另一份额度的型号）；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
+- Claude 的某个型号也可能单独用完（“You've hit your Opus limit”），别的型号还能用。这时只跳过这个名字的型号，直到它重置，
+  或其中一个又跑成功过：数据里是 `models_stopped`。你设置里的型号全都这样了，这一家才是 `no`。（按官方文档里的提示写的，还没在真运行里碰到过。）
+- 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
+  工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。这时那一行写「还没配型号」，
+  不写「用不了」，下面附上怎么配（数据里的 `set_model`；只有几档没配时写「型号没配全」）。Antigravity 没配型号时也能点名用，跑的是账号自己的型号（数据里标 `by_name`，
+  最后一行不会推荐它）；事先不知道那个型号用哪份额度，所以两份都有剩才写 `yes`，两份都用完、或 `security.allowed_models` 没放行 `antigravity:default` 时才写 `no`。
 
 ### 每日页里的额度事件（`ccx report --daily --quota-events`，#480）
 
@@ -846,6 +1176,11 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ## 安全边界
 
 - 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`（Codex 的是沙箱；Claude 的是允许清单，加执行前的命令检查（#706）和部分禁止规则（#672），仍不是写入屏障，见 #650、#682）。多个并行写任务自动放进不同 git worktree。
+- `.git/config` 仍然写得进去：`git push -u`、`git checkout --track`、`git branch -m` 都要写它，所以 ccx 不拦（Codex 的 `workspace-write` 沙箱自己就把 `.git` 设成只读）。每次运行（只读的也一样）改成前后各读一次，除这几条命令、`git submodule` 和编辑器平常会写的以外，别的键变了就在回执里写出键名（`git_config_changed`，并写进 `needs_lead`）：它不在任何 diff 里，`ccx undo` 也不会还原。只写键名，不写值（#1656）。同一段时间里别人改的、验收命令改的（比如安装依赖时顺带装钩子）也会列出来，当时在这里干活的每个运行各算一次，本人放行之后才结束的那个也算；配置引用的其他文件变了也算（用 `includeIf` 按条件引用的不算）。不比较的有：你的全局 git 配置、钩子调用的、不直接放在钩子文件夹里的脚本，下面这些地方由 `core.hooksPath` 指的钩子文件夹：运行所在仓库外面的那层仓库、子模块的其他工作树、运行从其他工作树开始时裸仓库自己或 git 文件夹放在别处的仓库的主文件夹、手动挪走的工作树（`.git/worktrees` 里的登记对不上它）、除运行所在处以外用 `includeIf` 设的或带 git 自己的前缀（`%(prefix)`）的，以及 ccx 被强行结束、用 `--abandon` 关掉、或在验收和审查时按 Ctrl+C 打断的运行。
+- 其中有些设置会让 git **自己去跑程序**，或去别处读东西：`core.hooksPath`、`core.fsmonitor`、`core.sshCommand`、`credential.helper`、别名、filter/diff/merge 的外部命令、`include.path`、`url.*.insteadOf`，以及 git 官方文档里其余同类的（完整清单是 `ccx/gitconfig.py` 里的 `RISKY`）。这类设置被加上、改掉或去掉之后，在那里再跑一条 git 命令，就可能跑起子 agent 写进去的东西。所以运行就停在那里，类型是 `env`，并带 `git_held`：不验收、不审查、不换人接手、不算通过也不合并；在本人看过之前，ccx **不在这个仓库里跑 git，也不派子 agent**（同一仓库的其他工作树也一样）。git 不用任何设置就会跑的**钩子**也一样（#1674）：`.git/hooks` 或 `core.hooksPath` 指的文件夹里，除示例以外的文件被加上、改掉或去掉，回执里写成 `hooks/<名字>`；子模块（不管它的 git 文件夹放在 `.git/modules` 里还是别处）和暂存区里记着的其他仓库，自己的设置和钩子也算，因为在外层跑 `git status` 会进到子模块里。这个文件夹在运行所在仓库的每个工作树和它们的子模块里各查各的：`core.hooksPath` 写相对路径时，每处都是另一个文件夹；全局配置里设的那个，就算仓库自己另设了也一起比。同一仓库的这些文件夹里，有一个在运行前就有的、内容一字不差的钩子不算：在新工作树里跑 `npm install` 装 husky 不会停。还要是同一个文件，或各自工作树里同一个位置的那个：钩子或钩子文件夹被换成了链接，就算那里的文字一样也算改了；链接改指别处也算。整个文件夹成了链接时，回执里写成 `hooks`；是项目自己的文件夹时，改为写出里面的钩子。两边都有、指向新工作树里还没装好的东西的链接不算。husky 的钩子只是去调用 `.husky/` 里的脚本，每个工作树各有一份：那些是项目自己的文件，要在 diff 里看；别的工作树里的，到那边看 `git status`。钩子本身是项目文件时（`core.hooksPath = .githooks`），这些工作树里有一个切了分支、或新建的工作树里，钩子是另一个版本，也会停。装钩子（`pre-commit install`、`git lfs install`）会停一次。用编辑器打开 `ccx held` 指出的文件，多半是 `.git/config`（先别在那里跑 git），把不要的改回去，再在终端里输入 `ccx held --kind git --ok`；之后 `ccx resume <运行编号>` 会接着做并验收。agent 不能替你放行：这条命令只认外面没有 agent 的终端。如果 ccx 在自己的文件夹里哪儿都写不进「已停手」（例如硬盘满了），它会当场说、也写在回执上：出事的那个进程照样不再跑 git，但下一个进程不会知道。ccx 不会自动把文件改回去。带 husky 的项目第一次 `npm install` 会设 `core.hooksPath`，也会停一次。你自己、主导 agent 或已经在跑的子 agent 直接敲的 git，ccx 拦不住；验收命令还在跑时就开始的审查，它的第一条 git 也拦不住。某个子 agent 刚改了设置、它这一轮还没结束时，ccx 正好为同一仓库里另一个运行跑的 git，同样拦不住。运行中新建的仓库也算在内；外面一层的仓库里这类设置变了也算，因为 git 可能会接着用到它。不是派活跑起来的验收（流水线、合并派活、`ccx q accept`、`ccx relay continue`）和 relay 接手的会话也这样比对：改了这类设置的验收不算通过。那时在同一个仓库里干活的别的运行也这样结束：回执留着，放行之前不验收、不算通过。
+- **仓库自带的设置**（hooks、MCP 服务器、命令规则）能启动程序。Claude 和 Codex 的只读任务不加载它们。Antigravity 和 Gemini
+  做不到，所以在这种仓库里，你看过那些文件并输入 `ccx held . --kind <工具> --ok` 之前，ccx 不用它们跑只读任务；文件变了重新问。
+  写任务会打印一行，说明里面写了要启动什么；上一次 ccx 运行改过的设置要先等你看过。详见[威胁模型](threat-model.zh.md#仓库自带的设置)。
 - Worktree 位置：`[worktree] location = "sibling"` 保留原默认目录
   `<repo 父目录>/.ccx-worktrees/<repo 名>/<run_id>`。用 `ccx config set worktree.location inside` 把新 worktree 放到
   `<repo>/.ccx/worktrees/<run_id>`，位于项目文件夹内；设回 `sibling` 即恢复默认。复用 hub 的覆盖顺序
@@ -882,6 +1217,12 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   只是项目那边这时变了，或者 git 一时读不出提交的内容时，拒绝说明会让你把同一条合并命令再跑一次。
   改动大小和审查看到的 diff 按运行起点的 `.gitattributes` 算（要 git 2.41 以上；更旧的 git 按现在的文件算），大小不会比按现在的属性算更小。
   新文件超过审查材料里给的 4000 字、或 diff 超过 `[review] max_diff_chars` 时，末尾有一行写明只显示了多少。git 读不出改动时，这次审查记 `not-run` 并写明原因。
+  运行前 git 还没跟踪的文件，被这次运行改了或删了也算改动（#1558）。它原来的内容没有留存，只记了哈希（或
+  大小和写入时间），所以审查者拿到的是它现在的全文（同样最多 4000 字），并有一行说明。含密钥的文件如果既没忽略也没跟踪，
+  被运行改了以后，内容也会像新文件一样发给审查者：请把它写进 `.gitignore`。
+  要求了审查（`--review on` 或 `[review] mode = "on"`，或任务标了 `visible`、`critical`）却没找到改动时，记 `not-run`
+  并写明原因。这样的运行以前显示 `DONE`，现在显示 `PARTIAL`，退出码不变。ccx 看不到的有：`.gitignore` 排除的文件、
+  运行所在文件夹以外的未跟踪文件、仓库外或嵌套在里面的另一个仓库里的改动、没有 git 的文件夹里的改动，这些要自己检查。
   `ccx q accept` 合并前先核对：合进去后项目里变的，和这一块从起点算起自己的改动是否一致。不一致时不合并，列出文件和手动合
   的步骤（`--dry-run` 也会说）。在 worktree 里做的没有冲突的同步或 rebase 照常能过。报冲突后，由你自己把项目分支合进
   worktree 解掉，再 accept；如果是运行解的（`ccx resume` 也算），或运行又改了它从项目同步来的那一行，就看过后手动合。
@@ -895,6 +1236,31 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   `--dry-run` 在合并之前看，可能放过真正验收时会拒的一块，例如同一个 worktree 里的前一块还没给结论、又不在同一条命令里。
   某次运行在 worktree 里留下了没合完的合并，这一块就算你自己重新解过再提交，也不会自动合，请手动合。ccx 没有记下某次运行
   有没有留下这种合并时，只要这一块和项目都改过、合并会冲突的文件，也一样手动合。
+  普通的 `q accept` 在合并前、记录验收前都会重读队列和判定。联合检查期间，如果你拒绝当前项或它所依赖的
+  任一项的最新运行，ccx 会停止验收当前项，尝试只撤回它刚合入的内容，保留之前已验收的提交。
+  用 `ccx resume` 续跑后，点名验收未验证项时也会这样检查。同一会话里另做的新任务单独处理。
+  本次验收中，ccx 如果读不到先前已确认属于当前项或依赖项的运行记录，就会停下这一项。请恢复对该记录的访问后再重试。
+  拒绝只写进运行记录、没写进账本时也算数。后续修复可以通过验收，原来的拒绝记录会保留。
+  这种情况下，`q done` 和它的预览也会对准最近一次续做的结果。保存前，`q done` 会加锁核对队列项和相关运行。
+  如果目标已经变了或无法确认，命令会停下，保留原来的判定。请核对运行记录后重试。
+  ccx 会在上一次运行的目录里记下续跑编号。即使续跑还没写入账本，也能发现记录缺失。
+  预览人工判定时，ccx 也可以给旧的续跑补记这条关联。关联本身不能作为批准依据。
+  联合检查前后，每个依赖项都必须对应同一次交付。队列会记下实际判定的运行编号（`verdict_run`）。
+  另一次运行单独获得的好评不能替代队列对它的批准。旧队列的批准对原运行仍然有效。
+  如果要换成修复版，请先核对它的内容，再用 `ccx q done <id> --ok 1` 确认。
+  只有一个例外：用 `ccx verify` 判为不通过的项，`ccx verify <续跑的运行编号> --ok 1` 也会批准它。
+  中间某次运行的记录读不了时，这一项仍然是不通过，`not_updated` 会说明原因。
+  只有对最新那次续跑说「对」才算数：对较早的一次说「对」，这一项仍是不通过，`not_updated` 会写出该去看哪一次，或哪一次的记录读不了（#1652）。
+  用 `ccx q done <id> --ok 0` 判为不通过的项，仍要用 `ccx q done <id> --ok 1` 批准。
+  对 worktree 里的块说「对」（`ccx verify <run> --ok 1` 或 `ccx q done <id> --ok 1`），说的是活做对了：等它的块要到
+  合并后才开始，也就是 `ccx q accept` 之后，或者你先手工合并、再说 `ccx q done <id> --ok 1`。先说了「对」后来才手工合并，
+  或者 git 看不出你合并过（手工压成一个提交又改过，活是你自己做的，或 worktree 里还有没提交的文件），就再说一次 `ccx q done <id> --ok 1`；worktree
+  已经不在时说一次就够。说了第二次，不管改动在不在项目里，等它的块都会开始，所以别在合并之前说。`ccx q done` 回执的
+  `not_merged` 会写明哪些还在等、哪些不等了（#1219）。
+  最后写入时，ccx 会锁定当前项和依赖项的判定，包括这些任务的续跑，然后再核对队列和运行记录。
+  其他命令没能拿到锁时，会提示对应运行的判定没有写入。请核对现状后重试。后台检查会跳过正在写入的运行。
+  如果保存判定失败，ccx 会在解锁前核对记录。记录没变时会尝试撤回本次合并。若可能只写了一部分，
+  会保留合并以便恢复。请先核对分支、判定和队列再重试。
   `ccx q accept` 在项目目录里合并，再在那里跑联合验收，所以跑完之前别动项目。期间有人把项目切到别的分支，或在同一个分支上
   提交了东西：检查通过也不算验收，从确认过的那个分支上撤回这次合并（不动别的分支；本来就在分支里的提交留着），这一批停下；该行多出 `project_moved`
   （发生了什么）和 `warning`（怎么办）。只是改了文件或 `git add` 了的：仍算验收，这一批停下，和以前一样。`rolled_back`
@@ -921,17 +1287,24 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   这一块也不会再往那次合并上面合新东西：它的工作树之后又有新提交时，验收会被拒，直到那次合并处理掉为止（照给出的命令撤回，
   再验收这一块，新旧改动一起合并、一起检查；用 revert 撤回的，先撤销那次 revert）。分支改名后记录照样认。
   验收之前给过的结论（`ccx q done --ok 1`）不算处理完，只有队列里记了 `merged` 才算。
+  中断之后才给的结论（`ccx q done` 或 `ccx verify`，#1521）也一样：结论会写下，`not_merged` 说明检查还没做完，
+  等这一块的活要到 `ccx q accept` 把检查跑完才会开始。
   记录已经对不上时（合并已撤回或被 revert、这一块后来已记为合并、分支没了），会删掉它，并用 `unfinished_cleared` 说一次。
   工作台的合并按钮也显示同样的 `next`。`ccx autonomy merge --apply`（含 L2 自动合并和运行后的 `--auto`）拿到同一把锁后，在提交、合并之前先看同样的记录（#1254）：
   有属于当前分支的就停下（退出码 2，什么都不提交、不合并，输出和上面一样的 `unfinished`）；不带 `--apply` 的预览只说、不删记录
   （有验收正在跑时不看）；记录对不上时和验收一样删掉并用 `unfinished_cleared` 提示一次。
+  一个仓库里有两个 ccx 项目时，它们合进同一个分支，所以一个项目留下的这种合并也会让另一个项目的验收停下：
+  `unfinished.queue` 和 `next` 写明要到哪个文件夹里处理（#1290）。
+  `ccx autonomy merge` 合进派活时所在的那个工作树，项目是 linked worktree 或 submodule 时也一样；认不出是哪个就什么都不合并，并说明原因（#1289）。
   运行结果、队列跟踪与接收、lane 提交、自动合并、验收可信度分组和 UI 项目归类同时识别两种布局，改设置后也能识别已有运行。
   inside 仍为实验性：已用假智能体 CLI 和 Git 验证，尚未用真实智能体 CLI 或 Codex 项目信任继承验证。
 - 子智能体不能再派子智能体（`CCX_DEPTH`）。
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。
 - 子智能体启动时不带别家的登录：按固定的变量名单（`ccx/childenv.py`），默认开。原生 Claude / Codex / dsh / Gemini 子智能体保留自家的；接第三方模型的运行（以及主导跑在第三方模型上、且 ccx 认得出它的地址时起的 Claude 子智能体）一家的都不带。run.json 每次尝试记下用的哪条规则（`env_rule`）和扣掉的变量名（`env_withheld`）。
-- 接第三方模型的运行（包括没有 `env` 表的自定义 provider）不读你的 Codex `config.toml`：名单上的 key 名（别家 provider 的，或 `OPENAI_API_KEY`）只写在那里的，也要写进这个 provider 的 `env` 表（provider key 也可以用 `security.env_pass` 放行）。
+- 接第三方模型的运行（包括没有 `env` 表的自定义 provider）不从你的 Codex `config.toml` 取变量名：名单上的 key 名（别家 provider 的，或 `OPENAI_API_KEY`）只写在那里的，也要写进这个 provider 的 `env` 表（provider key 也可以用 `security.env_pass` 放行）。
+- 名字在 `[providers.*]` 里就算第三方模型，有没有写 `env` 表都一样：怎么启动、给它什么、花费和额度记在谁名下，都只看这一条（#954）。`env` 和 `args`（走 `claude` 命令行的看有没有 `--settings` 文件）都没说用哪个服务器和密钥的，启动前就拒绝：把地址和密钥写进它的 `env` 表。走 `codex` 命令行的，服务器由 `args` 里的 `-c model_provider=...` 选（照 `[providers.deepseek-codex]` 写）；没有它、`env` 里也没有自己的 `CODEX_HOME` 的，同样拒绝。其实想用那个工具本身，就写 `--to claude` / `--to codex`。
+- 走 `codex` 命令行的服务商，可以设成用 Codex 的 OpenAI 登录（写了 `requires_openai_auth = true` 又没有自己的密钥，或只给了 `CODEX_HOME`）。这是你自己选的，照常运行；启动前在 stderr 说一句用哪个文件夹里的登录（环境里有 `CODEX_API_KEY` 时它优先，就写它）、发到哪个服务器，`run.json` 里记在 `provider_login`（#954）。依据是 `args`、那个文件夹的 `config.toml` 和 `--profile` 点名的配置；`CODEX_HOME` 是相对路径时不读这些文件，可能没有这句。
 - `ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理，启动记录里记同样两个字段（[接力](relay.zh.md)）。
 - `security.env_pass` 写要照样传下去的变量名：`ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`（整个名单被替换；只写变量名，不支持通配符；对所有子智能体生效；`env_scrub = false` 时 `env_pass` 不起作用，那时本来就按原来的方式继承）。接第三方模型的运行和第三方主导起的 Claude，拿不到这样放行的 Claude / OpenAI 登录和地址。子智能体里的任务或 MCP 服务器要别家的 key（比如在 Claude 子智能体里跑调 OpenAI 的测试）就写在这里；不写的话，这类测试可能在子智能体里静默跳过，而 ccx 自己的 `--check` 用的是你的完整环境，两边结果会不一致。
 - 原生 Codex 还会拿到你的 Codex `config.toml`（`CODEX_HOME` 下，没设则 `~/.codex`）里任一 provider 的、或它命令行上的 `env_key` / `env_http_headers` 指到的变量；选用 Amazon Bedrock 时拿到 `AWS_BEARER_TOKEN_BEDROCK`。不读：任务目录的 `.codex/config.toml`、相对路径的 `CODEX_HOME`、profile 文件，以及用 `--ignore-user-config` 启动 Codex 的运行（低推理强度）里的用户配置。解析不了的配置什么都不额外放行，并给一行告警。已知代价：只在单独的 profile 文件（`<名>.config.toml`，用 `--profile` 选）里选了 Bedrock 时，要自己把 `AWS_BEARER_TOKEN_BEDROCK` 写进 `security.env_pass`；回执不会点名它。

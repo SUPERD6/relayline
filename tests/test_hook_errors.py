@@ -15,7 +15,7 @@ from unittest import mock
 
 from test_ccx import Env, ROOT
 from ccx import (archive_worker, board, cli, context, delegate, hookbudget, hooktimeout, learn, memory, memsuggest,
-                 project, projects, queue, relay_hint, startup_maintenance, ui, wake)
+                 needsyou, project, projects, queue, relay_hint, startup_maintenance, wake)
 from ccx import commands
 from ccx.ability import _lock
 from ccx.commands import memory as cmd_memory
@@ -47,6 +47,8 @@ class Hooks(Env):
         super().setUp()
         os.environ["CCX_HOOK_TIMEOUT_S"] = "20"      # conftest sets 0, which skips the worker thread and its budget
         os.environ.pop("CCX_NO_BENCH_REFRESH", None)  # the maintenance code runs; nothing is started (below)
+        os.environ["CCX_NO_START_SUMMARY"] = "1"      # #1689: the upkeep steps run in the hook, as they record here;
+        #                                               test_start_summary_1689 records them from the process
         cwd = os.getcwd()
         os.chdir(self.work)
         self.addCleanup(os.chdir, cwd)
@@ -97,6 +99,7 @@ class Hooks(Env):
     def forget(self):
         hooktimeout.error_log(self.p).unlink(missing_ok=True)
         startup_maintenance.stamp_file(self.p).unlink(missing_ok=True)      # #1288: the upkeep is due again at the next start
+        (self.p.state / "waiting-count.json").unlink(missing_ok=True)       # #1520: count the waiting items again
 
     def make_project(self):
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
@@ -172,7 +175,7 @@ class TestWhatIsRecorded(Hooks):
         for step, target, name, kind in (
                 ("memory suggestions", memsuggest, "ranked", "RuntimeError"),
                 ("work queue", queue, "unfinished_line", "RuntimeError"),
-                ("waiting items", ui, "waiting", "RuntimeError"),
+                ("waiting items", needsyou, "waiting", "RuntimeError"),
                 ("project catalog", projects, "load", "RuntimeError"),
                 ("unfinished tasks", cmd_memory, "data_dir", "SystemExit"),
                 ("implicit verdicts", delegate, "soft_verdicts", "RuntimeError"),
@@ -329,7 +332,7 @@ class TestTheLog(Hooks):
 
     def test_the_hooks_own_control_flow_is_not_swallowed(self):
         for stop in (hookbudget.Exhausted, KeyboardInterrupt):
-            with self.subTest(stop=stop.__name__), mock.patch("ccx.ability._lock", side_effect=stop):
+            with self.subTest(stop=stop.__name__), mock.patch("ccx.oslock.wait_lock", side_effect=stop):
                 with self.assertRaises(stop):
                     self.inside(lambda: hooktimeout.note("KeyError", "a step"), timeout=0)
 
@@ -339,9 +342,9 @@ class TestTheLog(Hooks):
         # longer than the 0.2 s note() allows, and a line dropped for that reason is not what this test is about
         code = ("import sys, time\n"
                 f"sys.path.insert(0, {str(ROOT)!r})\n"
-                "from ccx import ability, hooktimeout\n"
-                "real = ability._lock\n"
-                "ability._lock = lambda p, *, name, timeout: real(p, name=name, timeout=30)\n"
+                "from ccx import hooktimeout, oslock\n"
+                "real = oslock.wait_lock\n"
+                "oslock.wait_lock = lambda p, *, name, timeout: real(p, name=name, timeout=30)\n"
                 "from ccx.config import paths\n"
                 "p = paths()\n"
                 "while time.time() < float(sys.argv[1]):\n"

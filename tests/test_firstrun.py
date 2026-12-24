@@ -13,7 +13,9 @@ from test_ccx import Env
 
 from ccx import router, setup
 from ccx.commands.common import human_tail, person_named_to
-from ccx.delegate import compact, env_failure, exit_ok, human_summary, recap
+from ccx.assessment import exit_ok
+from ccx.envfail import env_failure
+from ccx.receipt import compact, human_summary, recap
 
 ROOT = Path(__file__).resolve().parent.parent
 CJK = re.compile(r"[一-鿿]")
@@ -51,6 +53,34 @@ class TestFirstDelegation(FirstEnv):
         out = self.j("run", "--to", "codex", "--mode", "read", "Summarise README.md in three lines",
                      env={"CLAUDECODE": "1"})                  # detected, not named: the same
         self.assertFalse(out["delegated"])
+
+    def test_a_small_task_handed_into_a_listed_project_is_kept_and_says_why(self):
+        # #1662: the same words start outside the catalog, so the refusal says what is different here
+        root = Path(self.tmp.name) / "ws"
+        (root / "alpha" / ".git").mkdir(parents=True)
+        self.ccx("config", "set", "projects.roots", str(root))
+        self.j("projects", "scan")
+        small = ("run", "--from", "user", "--to", "codex", "--mode", "read", "Summarise README.md in three lines")
+        for more in (("--project", "alpha"), ("--autonomy", "L1"), ("--project", "alpha", "--b", "1"),
+                     ("--project", "alpha", "--tier", "T0")):
+            out = self.j(*small, *more)                       # by its words, or by a difficulty that was given
+            self.assertIn("too small" if "--b" in more else "costs more than the task", out["advice"])
+            self.assertFalse(out["delegated"], more)
+            self.assertIn("counts as a manager's", out["advice"])
+            self.assertIn("--force", out["hint"])
+        lead = self.j(*(x if x != "user" else "claude" for x in small), "--project", "alpha")
+        self.assertNotIn("manager", lead["advice"])           # a lead is refused either way: nothing to explain
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("delegated", self.j(*small, "--project", "alpha", "--force"))
+        self.assertEqual(len(self.calls()), 1)
+        edit = [x if x != "read" else "write" for x in small]                 # --force is no yes to edits
+        self.assertIn("wait for the person", self.j(*edit, "--project", "alpha", "--force")["why"])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertNotIn("delegated", self.j(*small, "--cwd", str(root / "alpha")))      # a plain call there starts
+        self.assertEqual(len(self.calls()), 2)
+        for n, more in enumerate((("--tier", "T1"), ("--model", "gpt-6-luna")), 3):      # and so does a named choice
+            self.assertNotIn("delegated", self.j(*small, "--project", "alpha", *more), more)
+            self.assertEqual(len(self.calls()), n)
 
     def test_the_cheaper_self_note_needs_a_person_and_a_very_small_task(self):
         # #741: README promises the stderr note only for a person at a terminal with a task that scores T0
@@ -175,8 +205,8 @@ class TestEnvFailure(FirstEnv):
         self.assertEqual(shown["kind"], "env")
         self.assertIn("sandbox authorization was cancelled", shown["hint"])
         self.assertEqual(len(self.calls()), 1)
-        from ccx import ui
-        act = ui._act(rec | {"verdict": None}, None, 0.0, None)            # the page: its own words, both languages
+        from ccx import needsyou
+        act = needsyou._act(rec | {"verdict": None}, None, 0.0, None)            # the page: its own words, both languages
         self.assertEqual(act["why"][0], "w_env_codex_uac")
         strings = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
         self.assertIn("子智能体环境问题：沙箱授权被取消", strings["zh"]["w_env_codex_uac"])
@@ -278,9 +308,10 @@ class TestEnvFailure(FirstEnv):
         led.write_text(json.dumps(row) + "\n", encoding="utf-8")
         self.assertEqual(find_continuable(p, "L", self.work, "codex", "read"), "r1")
         self.assertEqual(find_seat(p, "rev", self.work, "codex"), "r1")
-        led.write_text(json.dumps({**row, "kind": "env"}) + "\n", encoding="utf-8")
-        self.assertIsNone(find_continuable(p, "L", self.work, "codex", "read"))     # starts fresh instead
-        self.assertIsNone(find_seat(p, "rev", self.work, "codex"))
+        for kind in ("env", "max_usd"):                                 # max_usd: stopped in the middle of a task (#1616)
+            led.write_text(json.dumps({**row, "kind": kind}) + "\n", encoding="utf-8")
+            self.assertIsNone(find_continuable(p, "L", self.work, "codex", "read"))     # starts fresh instead
+            self.assertIsNone(find_seat(p, "rev", self.work, "codex"))
 
     def test_the_queue_starts_nothing_after_an_environment_failure(self):
         for i in range(3):

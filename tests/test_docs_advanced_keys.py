@@ -1,4 +1,4 @@
-"""#919 A4: every key `ccx config set` accepts (ccx/config.py SETTINGS) is written on the advanced page, English and
+"""#919 A4: every key `ccx config set` accepts (ccx/settings.py SETTINGS) is written on the advanced page, English and
 Chinese, so the page that says "nothing was removed" is also a complete list of what can be changed."""
 import re
 import sys
@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from ccx.config import SETTINGS  # noqa: E402
+from ccx.settings import SETTINGS  # noqa: E402
 
 PAGES = ("docs/advanced.md", "docs/advanced.zh.md")
 

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/eval"))
 import common  # noqa: E402
 import preflight as PF  # noqa: E402
+from _own_procs import noted  # noqa: E402
 
 # A parent that starts a grandchild (POSIX: in a session of its own, as ccx starts its CLI), writes both pids, says
 # so on stdout and stderr, then hangs. The grandchild hangs too.
@@ -41,7 +42,6 @@ def test_run_tree_returns_what_subprocess_run_did(tmp_path):
 
 def test_run_tree_timeout_ends_the_whole_tree(tmp_path):
     pids_file = tmp_path / "pids"
-    pids = []
     try:
         with pytest.raises(subprocess.TimeoutExpired) as caught:
             common.run_tree([sys.executable, "-c", TREE, str(pids_file)], cwd=tmp_path, timeout=10)
@@ -52,9 +52,7 @@ def test_run_tree_timeout_ends_the_whole_tree(tmp_path):
         # as with subprocess.run, the exception carries what was read so far (as text: text mode)
         assert "started" in (caught.value.stdout or "") and "on stderr" in (caught.value.stderr or "")
     finally:                    # never leave a stray process behind, even when an assertion above failed
-        if not pids and pids_file.exists():
-            pids = [int(x) for x in pids_file.read_text().split()]
-        PF.kill([p for p in pids if PF.alive(p)])
+        PF.kill(noted(pids_file))
 
 
 def gone(pids: list[int], wait: float = 10) -> list[int]:
@@ -71,7 +69,7 @@ def test_stop_running_ends_trees_in_worker_threads(tmp_path):
     """Review of #332: the child runs in a group of its own and no longer gets the terminal's Ctrl+C, so a run_tree
     in a worker thread is ended by stop_running(); that worker raises KeyboardInterrupt, and so does a later call."""
     pids_file = tmp_path / "pids"
-    seen, pids = [], []
+    seen = []
     def work():
         try:
             common.run_tree([sys.executable, "-c", TREE, str(pids_file)], cwd=tmp_path, timeout=120)
@@ -95,7 +93,7 @@ def test_stop_running_ends_trees_in_worker_threads(tmp_path):
             common.run_tree([sys.executable, "-c", "pass"], timeout=60)
     finally:
         common._STOPPING.clear()
-        PF.kill([p for p in pids if PF.alive(p)])
+        PF.kill(noted(pids_file))
         worker.join(60)
 
 
@@ -153,6 +151,7 @@ def _release_stuck_condition_locks(threads, frames):
         th.join(5)
 
 
+@pytest.mark.serial
 def test_map_stopping_gets_ctrl_c_while_workers_run(monkeypatch):
     """Review of #332: on Windows an untimed wait on a future lets no Ctrl+C through until that work item ends;
     map_stopping waits in short sleeps instead, so the KeyboardInterrupt comes at once, the queue is dropped and
@@ -176,6 +175,7 @@ def test_map_stopping_gets_ctrl_c_while_workers_run(monkeypatch):
     assert len(started) == 2                    # the 4 queued items were dropped
 
 
+@pytest.mark.serial
 def test_map_stopping_ctrl_c_leaves_no_future_locked(monkeypatch):
     """Issue #373: the Ctrl+C arrives at a random moment of the wait loop. It used to land, now and then, while the main
     thread held a future's lock inside concurrent.futures.wait; that lock was never released, the worker finishing

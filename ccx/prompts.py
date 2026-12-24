@@ -1,49 +1,7 @@
 """The text ccx gives a sub-agent: the task prompt, follow-ups, escalation and retry notes (from delegate.py)."""
 from __future__ import annotations
 
-import json
-
 NEEDS_WRITE = "NEEDS_WRITE"    # a read-only run that can't finish without edits says so; the lead decides
-
-
-def bind_receipt(inv, ids: dict) -> None:
-    """Add the per-launch receipt to the wire prompt and its schema. The reusable task
-    text (including a retry's original prompt) must never carry an earlier attempt's IDs."""
-    from .config import RESULT_SCHEMA
-
-    note = ("\nFor these IDs, use null if you do not know them. "
-            "Return these two fields unchanged in the final JSON result: " + json.dumps(ids) + "\n")
-    schema = RESULT_SCHEMA.read_text(encoding="utf-8")
-    extended = json.loads(schema)
-    fields = {k: {"type": ["string", "null"]} for k in ids}
-    extended["properties"].update(fields)
-    extended["required"].extend(ids)
-    encoded = json.dumps(extended)
-    # The adapters send the schema as a file, inline on argv, or in the task text.
-    for flag in ("--output-schema", "--json-schema"):
-        if flag not in inv.argv:
-            continue
-        i = inv.argv.index(flag) + 1
-        if inv.argv[i] == str(RESULT_SCHEMA):
-            directory = inv.last_message_file.parent if inv.last_message_file else inv.spill_dir
-            if directory is None:
-                continue  # no per-run file location: keep the original schema and still send the note
-            path = directory / "receipt.schema.json"
-            path.write_text(encoded, encoding="utf-8")
-            inv.argv[i] = str(path)
-        else:
-            # Keep the inline adapter's relaxed required list.
-            inline = json.loads(inv.argv[i])
-            inline["properties"].update(fields)
-            inv.argv[i] = json.dumps(inline)
-    if "--input-format" in inv.argv and inv.argv[inv.argv.index("--input-format") + 1] == "stream-json":
-        msg = json.loads(inv.stdin)
-        msg["message"]["content"] = msg["message"]["content"].removesuffix(schema) + encoded + note
-        inv.stdin = json.dumps(msg) + "\n"
-    else:
-        if inv.stdin.endswith(schema):
-            inv.stdin = inv.stdin.removesuffix(schema) + encoded
-        inv.stdin += note
 
 
 # Kept tight: these lines are paid for on every run.
@@ -162,6 +120,10 @@ def with_project_notes(prompt: str, slim: bool) -> str:
     return prompt[:i] + (PROJECT_NOTES_SLIM if slim else PROJECT_NOTES) + prompt[i:]
 
 
+READ_PERMISSION = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
+                   "modify files")
+
+
 # ccx's independent reviewer (review.py, caller "ccx-review", read mode) runs no tests: the builder's "run the
 # tests" Finish text contradicted its brief. Reading stays allowed through the shell, because a Codex reviewer reads
 # files only that way ("read-only" alone made gpt-6-luna/low say it had no tool to read files, E8 2026-10-24).
@@ -201,6 +163,54 @@ def review_permission(cli: str) -> str:
     return REVIEW_PERMISSION_CLAUDE if cli == "claude" else REVIEW_PERMISSION
 
 
+# Antigravity in read mode (`--mode plan --sandbox`) is refused every command, `git status` included, and the run ends
+# right there with an empty answer (agy 1.6.1, 2026-12-22, one real run: told "your shell tool works" and "run the
+# relevant tests", it ran `Get-ChildItem; git status; python -m unittest`, was denied, and returned response "" with
+# status SUCCESS). So it is told to use its file tools and run nothing. The permissions stay as they are.
+# Those tools only open files: since agy 1.2.7 (its changelog) grep_search, find_by_name and list_dir are not among the
+# tools it starts with, and the requests of a real 1.6.2 list none of them. Told it could search, it read large files
+# from top to bottom until the run was stopped for what it used (three reviews, 2026-12-23).
+READ_ANTIGRAVITY = ("run no command at all, git and tests included, even where the task asks for one: here any command "
+                    "is refused and ends your run with no answer. Read with your file tools. Unless one of them says it "
+                    "searches text or lists a folder, you cannot do either here: go by the paths and line numbers in the "
+                    "task, the diff and the files you open (with none, start from README.md or AGENTS.md). Open only the "
+                    "range of lines you need, not a large file from top to bottom. A name you did not see in those lines "
+                    "may still be defined elsewhere: look at the file's imports and the likely file first, and say in "
+                    "your answer what you could not find or check, rather than calling it missing")
+SELFCHECK_READ_ANTIGRAVITY = (ANSWER + "Before you finish, re-read your answer against the task. Leave commands_run empty "
+                              "and say in verification what you read and what you could not check without a command; put "
+                              "anything you are unsure of, or that the lead must decide, in open_questions.")
+
+
+# A read run through a provider on Claude Code has no shell (agents/claude_start.py no_shell).
+READ_NO_SHELL = ("you have no shell here: run no command, git and tests included, even where the task asks for one. Read "
+                 "files with Read, find text and files with mcp__ccx_read__search and mcp__ccx_read__files, and say in "
+                 "verification what you could not check that way")
+
+
+def for_no_shell_read(prompt: str) -> str:
+    """The same for a read run through a provider on Claude Code."""
+    return for_antigravity_read(prompt, READ_NO_SHELL)
+
+
+def for_antigravity_read(prompt: str, how: str = READ_ANTIGRAVITY) -> str:
+    """A read-mode prompt as Antigravity is sent it: the Permission line and the Finish text ask for no command. Made
+    from the common prompt for each attempt, so a run that changes agent, either way, gets the text of the CLI it is on.
+    What does not carry those texts (a follow-up in the same conversation) is returned as it is."""
+    line = "\nPermission: "
+    for old, new in ((READ_PERMISSION, "read-only: do not modify files; "),
+                     (REVIEW_PERMISSION, "read-only review: modify nothing; "),
+                     (REVIEW_PERMISSION_CLAUDE, "read-only review: modify nothing; ")):
+        prompt = prompt.replace(line + old, line + new + how, 1)
+    if how in prompt:
+        prompt = prompt.replace(READ_GIT_NOTE, "", 1)             # written for a first attempt on Claude
+    for old in (SELFCHECK, SELFCHECK_SLIM):
+        before, found, after = prompt.rpartition("\n" + old)      # the last one: a task may quote it
+        if found:
+            return before + "\n" + SELFCHECK_READ_ANTIGRAVITY + after
+    return prompt
+
+
 REVIEW_FINISH = ("Do not run tests or builds: the Checks section above says what ccx ran, if anything. Judge from "
                  "the task, the diff and the code; when you need more, open all the files you need at once "
                  "(several reads in one turn), not one per turn. Leave commands_run empty and set verification to "
@@ -211,6 +221,13 @@ FOLLOWUP = """[ccx follow-up {run_id}] Same task, continue in this session.
 {brief}
 Rules still apply; """ + KEEP_TESTS + """
 Finish with the JSON result again."""
+
+
+UNSENT = """Asked earlier, in a run that ended before you were started, so you have not seen it yet:
+{said}
+
+Asked now (where the two disagree, this counts):
+"""
 
 
 CONTINUE = """[ccx sub-task {run_id}, same session] The previous task in this session is finished. New task for {caller}; reuse what you already read and know.
@@ -309,10 +326,13 @@ POLICY_MARKERS = ("blocked by policy",)
 
 def is_policy_line(line: str) -> bool:
     """A line of the CLI's own output saying its sandbox policy refused a command (any case: the policy retry and
-    delegate.env_failure read the same lines the same way)."""
+    envfail.env_failure read the same lines the same way)."""
     low = line.lower()
     return any(m in low for m in POLICY_MARKERS)
 
 
 def _policy_rejections(text: str) -> list[str]:
     return [ln.strip()[:300] for ln in text.splitlines() if is_policy_line(ln)][:3]
+
+# ccx batch --merge: added to the fix round of a merged run (`Request.finish_note`)
+REVIEW_LINE = " Begin the summary with one `[id] done|partial|failed: ...` line for each piece the fix touched."

@@ -8,14 +8,14 @@ import subprocess
 from pathlib import Path
 
 from .config import git_auto_stage
-from .runners import exe_path
+from .runners import git_exe
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 
 
 def guard_env(scratch: Path | None) -> dict[str, str] | None:
     """#766: the environment for these git calls during a read-mode run. The task folder's own `core.fsmonitor` and
-    `post-index-change` hook would otherwise run when ccx asks git for its status, before and after the sub-agent.
+    `post-index-change` hook would otherwise run when ccx asks git about the folder, before and after the sub-agent.
     The same entries the read-mode sub-agent gets (`readguard.git_guard_env`; `scratch` is a folder ccx owns).
     None = the caller's environment, unchanged (write mode, or `[claude_subagent] read_guard = false`)."""
     if scratch is None:
@@ -29,7 +29,7 @@ def guard_env(scratch: Path | None) -> dict[str, str] | None:
 
 
 def _git(cwd: Path, *args: str, input_data: bytes | None = None, env: dict[str, str] | None = None) -> str:
-    r = subprocess.run([exe_path("git"), "--literal-pathspecs", *args], cwd=cwd, capture_output=True,
+    r = subprocess.run([git_exe(cwd), "--literal-pathspecs", *args], cwd=cwd, capture_output=True,
                        input=input_data, **({"stdin": subprocess.DEVNULL} if input_data is None else {}),
                        timeout=15, env=env)
     if r.returncode:
@@ -41,21 +41,18 @@ def _paths(cwd: Path, *args: str, only: str | None = None, env: dict[str, str] |
     return set(filter(None, _git(cwd, *args, "-z", *(["--", only] if only else []), env=env).split("\0")))
 
 
+# the stages of a conflicted path (1 the common version, 2 ours, 3 theirs: 1, 2 and 4 added up) as `git status` says it
+STAGES = {7: "UU", 6: "AA", 3: "UD", 5: "DU", 2: "AU", 4: "UA", 1: "DD"}
+
+
 def _types(root: Path, only: str | None = None, env: dict[str, str] | None = None) -> dict[str, str]:
-    fields = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=no",
-                  *(["--", only] if only else []), env=env).split("\0")
-    out, index = {}, 0
-    while index < len(fields):
-        entry = fields[index]
-        index += 1
-        if len(entry) < 4:
-            continue
-        code = entry[:2]
-        if code in ("UU", "AA", "DU", "UD", "AU", "UA", "DD"):
-            out[entry[3:]] = code
-        if "R" in code or "C" in code:
-            index += 1
-    return out
+    """{conflicted path: its two letters in `git status`}. The index says it: no file is compared with it, so
+    none of the programs git runs to compare one is started."""
+    stages: dict[str, int] = {}
+    for entry in filter(None, _git(root, "ls-files", "-u", "-z", *(["--", only] if only else []), env=env).split("\0")):
+        head, name = entry.split("\t", 1)
+        stages[name] = stages.get(name, 0) | 1 << int(head[-1]) - 1
+    return {name: STAGES[found] for name, found in stages.items()}
 
 
 def _file(root: Path, name: str, size: int) -> dict:
@@ -92,13 +89,14 @@ def inspect(cwd: Path, before: dict | None = None, *, only: str | None = None, s
     try:
         env = guard_env(scratch)
         root = cwd if only is not None else Path(_git(cwd, "rev-parse", "--show-toplevel", env=env).strip())
-        unmerged = _paths(root, "diff", "--name-only", "--diff-filter=U", only=only, env=env)
-        unstaged = _paths(root, "diff", "--name-only", only=only, env=env)
         types = _types(root, only, env)
+        unmerged = set(types)
         known = set(before.get("unmerged") or [])
         scan = unmerged | known
         if only:
             scan &= {only}
+        # A conflict staged since the dispatch and edited again. A guarded read run does not look: it stages none.
+        unstaged = _paths(root, "diff", "--name-only", only=only, env=env) if scan - unmerged and scratch is None else set()
         sizes = {}
         if scan:
             attrs = _git(root, "check-attr", "-z", "--stdin", "conflict-marker-size",

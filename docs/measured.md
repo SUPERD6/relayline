@@ -420,8 +420,8 @@ measured or extrapolated.
   bound: a lead with a long conversation re-reads its whole context on every request, so doing a task itself can
   cost more than either figure. `ccx ui`, `ccx report` and `ccx stats --summary` show the spend
   first and this estimate after it, labelled. A `ccx trial` with enough tasks replaces it with a measured value.
-- **Measured A/B:** about 10% of tasks that would have been delegated are randomly handed back to the lead
-  (`defaults.ab_self_rate`; 0 turns it off). Costs are compared at the same difficulty, which tests the estimate
+- **Measured A/B (off by default):** with `defaults.ab_self_rate` above 0 (e.g. 0.1), that share of the tasks that
+  would have been delegated is randomly handed back to the lead. Costs are compared at the same difficulty, which tests the estimate
   above.
 - **The lead's own usage** is read from each tool's session logs (Claude `~/.claude/projects`, Codex
   `~/.codex/sessions`). Sub-agent sessions are excluded so nothing is counted twice.
@@ -472,7 +472,8 @@ CLIs work on your machine.** Run `ccx selftest` there; the acceptance list is in
   - model aliases `flash-lite / flash / pro`.
 - **DeepSeek docs:** Claude Code uses `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` and the key; ccx passes
   it as `ANTHROPIC_API_KEY` with `--bare`, so the caller's own Claude login never reaches DeepSeek (2026-10-24).
-  Peak prices per 1M tokens (input / cache hit / output), off-peak half:
+  Peak prices per 1M tokens (input / cache hit / output), off-peak half (read again 2026-12-23: the same; peak is
+  01:00-04:00 and 06:00-10:00 UTC, Monday to Friday):
   - deepseek-flash $0.30 / $0.006 / $1.20;
   - deepseek-v4-pro $1.32 / $0.044 / $3.96.
 - **DeepSeek Harness** (`dsh`, github.com/deepseek-ai/deepseek-harness, tag dsh-v0.2.1-rc.3, source read 2026-10-24,

@@ -114,7 +114,7 @@ def test_other_cross_vendor_and_same_vendor_different_model(project):
     with mock.patch('ccx.agents.others', return_value=['claude']):
         kw, route = plan.resolve_role({'role': 'review', 'cwd': str(root)}, 'claude', p, cfg, picked)
         assert kw['to'] == 'claude' and 'role_fallback' not in route
-    with mock.patch('ccx.agents.others', return_value=[]), mock.patch('ccx.runners.find_bin', return_value='fake'):
+    with mock.patch('ccx.agents.others', return_value=[]), mock.patch('ccx.agents.find_bin', return_value='fake'):
         kw, route = plan.resolve_role({'role': 'review', 'cwd': str(root)}, 'claude', p, cfg, picked)
         assert kw['to'] == 'codex' and kw['model'] != 'gpt-6.1-sol'
         assert 'same vendor, different model' in route['role_fallback']
@@ -606,6 +606,19 @@ def test_fixed_role_empty_ladder_does_not_restore_another_model(project):
     assert [r['rung'] for r in rungs] == ['codex:gpt-6.1-sol:xhigh']
 
 
+def test_a_role_that_leaves_the_effort_to_ccx_does_not_guess_low_for_reviews_and_critical_work(project):
+    p, root = project
+    source = configure(p, root)
+    source.write_text(source.read_text(encoding='utf-8') + 'review="codex:gpt-6.3-astra:auto"\n'
+                      'docs="codex:gpt-6.3-astra:auto"\n', encoding='utf-8')
+    def picked(spec, *args):
+        return {'to': 'codex', 'tier': 'T2'}, {}
+    def effort(role, **spec):
+        return plan.resolve_role({'role': role, 'cwd': str(root), **spec}, 'claude', p, load_config(p), picked)[0]['effort']
+    assert [effort('docs'), effort('docs', risk='critical'), effort('review')] == ['medium', 'xhigh', 'xhigh']
+    assert effort('review', effort='low') == 'low'                 # named by the person
+
+
 @pytest.mark.parametrize('layout', ['sibling', 'inside'])
 def test_other_uses_actual_build_vendor_across_removed_worktrees(project, layout):
     from ccx.workspace import worktree_path
@@ -683,7 +696,7 @@ def test_roles_api_parses_each_configuration_document_once(server):
     assert read.call_args_list == [mock.call(canonical(root / '.ccx' / 'roles.toml'))]
 
 
-@pytest.mark.skipif(not os.environ.get('CCX_UI_BROWSER'), reason='set CCX_UI_BROWSER for role button browser smoke')
+@pytest.mark.CCX_UI_BROWSER(reason='set CCX_UI_BROWSER for role button browser smoke')
 def test_browser_role_buttons_prefill_preview_and_confirm(server, tmp_path):
     from test_ui_runs import HeadlessBrowser
     srv, p, root = server
@@ -712,7 +725,7 @@ def test_browser_role_buttons_prefill_preview_and_confirm(server, tmp_path):
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get('CCX_UI_BROWSER'), reason='set CCX_UI_BROWSER for project check preview smoke')
+@pytest.mark.CCX_UI_BROWSER(reason='set CCX_UI_BROWSER for project check preview smoke')
 def test_browser_project_check_notice_and_effective_defaults(server, tmp_path):
     from test_ui_runs import HeadlessBrowser
     srv, p, root = server

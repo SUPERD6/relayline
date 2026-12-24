@@ -1,13 +1,15 @@
 """The person's project catalog: every project under the roots they name, found by code (no model, no network).
 
     [projects] roots = [...]    in <hub>/ccx/tiers.toml or `ccx config set projects.roots "DIR;DIR"` (default empty)
+    [projects] exclude = [...]  folders to leave out, with everything under them (absolute, `~` expands; default empty)
     <hub>/ccx/projects.json     the catalog; this machine only, never in a repository, never uploaded
 
 A project is a folder with `.git`, or with AGENTS.md / CLAUDE.md / a build file (pyproject.toml, package.json, ...),
 or with a README right under a root. A folder marked only by rule files that holds projects of its own is a group
 (its rules are inherited by the projects inside, so they are listed as "read first" too). Git repositories are not
 entered; dependency, build, worktree, topics and archive folders are skipped. A link or junction to a folder
-already seen is recorded once, under `also_at`.
+already seen is recorded once, under `also_at`. Temporary folders are skipped too: anything under the system temp
+folder (unless the root itself is inside it) and folders with a temp name (TEMP_NAME).
 
 Each entry: name, path, a one-line summary (README / AGENTS first paragraph), aliases (folder, titles, git remote,
 package name, Chinese names in titles), rule files, state files (STATUS, handoff, .ccx/context.md, topics/),
@@ -19,9 +21,10 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
-from .runners import exe_path
+from .runners import git_exe
 
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
 BUILD_FILES = ("pyproject.toml", "package.json", "Cargo.toml", "go.mod", "setup.py", "pom.xml", "build.gradle",
@@ -30,6 +33,11 @@ README_NAMES = ("README.md", "README.zh.md", "README_zh.md", "README.rst", "READ
 SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dist", "build", "target", "worktrees",
              "archives", "archive", "topics", "docs", "tests", "test", "src", "lib", "outputs", "data", "scripts",
              "assets", "vendor", "backups", "backup", "third_party", "bin", "obj", "out", "logs", "tmp", "temp", "cache"}
+# temp folder names: pytest-of-<user>, and "tmp" + exactly 8 of [a-z0-9_] with a digit among them (what Python's
+# mkdtemp makes). So tmpl_engine, tmpfile_ops, tmpwatch and tmp_scripts are ordinary folders. The cost: about 8% of
+# mkdtemp names hold no digit and pass, and so do the folders of a `pytest --basetemp` directory (any name):
+# outside the system temp folder those need projects.exclude.
+TEMP_NAME = re.compile(r"pytest-of-.*|tmp(?=[a-z_]*[0-9])[a-z0-9_]{8}", re.I)
 STATE_FILES = ("docs/STATUS.md", "STATUS.md", ".ccx/handoff.md", ".ccx/context.md", "HANDOFF.md", "TODO.md")
 MAX_DEPTH = 5
 CJK = re.compile(r"[㐀-鿿豈-﫿]{2,}")
@@ -40,7 +48,11 @@ def store(p) -> Path:
 
 
 def configured_roots(cfg: dict) -> list[str]:
-    v = (cfg.get("projects") or {}).get("roots") or []
+    return _configured(cfg, "roots")
+
+
+def _configured(cfg: dict, key: str) -> list[str]:
+    v = (cfg.get("projects") or {}).get(key) or []
     if isinstance(v, str):
         v = [x for x in re.split(r"[;\n]", v)]
     return [str(x).strip() for x in v if str(x).strip()]
@@ -168,7 +180,7 @@ def title_and_summary(text: str) -> tuple[str, str]:
 
 def _git(d: Path, *args: str) -> str:
     try:
-        r = subprocess.run([exe_path("git"), "-C", str(d), *args], capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([git_exe(d), "-C", str(d), *args], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -237,7 +249,7 @@ def _commands(d: Path, files: set[str]) -> list[str]:
 
 
 def _journal_tail(d: Path, n: int = 3, limit: int = 400000) -> list[str]:
-    from .memory import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
+    from .logfile import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
     out = []
     for line in log_lines(_read_tail(d / ".ccx" / "journal.jsonl", limit))[-n:]:
         try:
@@ -286,7 +298,7 @@ def _worked_in(d: Path, files: set[str], dirs: list[str]) -> bool:
     return ".ccx" in dirs or "topics" in dirs or any((d / f).exists() for f in STATE_FILES)
 
 
-def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], kind: str) -> dict:
+def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], kind: str, left_out=None) -> dict:
     readme = next((d / f for f in README_NAMES if f in files), None)
     titles, summary = [], ""
     for f in [readme] + [d / r for r in RULE_FILES if r in files] + \
@@ -300,6 +312,8 @@ def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], ki
     for name in dirs:
         if name.startswith(".") or name.casefold() in SKIP_DIRS - {"docs", "src"}:
             continue
+        if TEMP_NAME.fullmatch(name) or (left_out and left_out(str(d / name))):
+            continue                    # a folder the scan leaves out says nothing about its parent either
         sf, _ = _names(d / name)
         sr = next((d / name / f for f in README_NAMES if f in sf), None)
         if sr:
@@ -324,7 +338,8 @@ def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], ki
     last = max(last, _mtime(d, files))
     topics = []
     if "topics" in dirs:
-        topics = _names(d / "topics")[1][:40]
+        topics = [n for n in _names(d / "topics")[1]
+                  if not (TEMP_NAME.fullmatch(n) or (left_out and left_out(str(d / "topics" / n))))][:40]
     return {
         "name": d.name,
         "path": str(d),
@@ -349,15 +364,55 @@ def _same(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
-def scan(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
+def _inside(path: str, base: str) -> bool:
+    """path is base or under it; both as `_real` spells them."""
+    return path == base or path.startswith(os.path.join(base, ""))
+
+
+def exclusions(entries: list[str]) -> tuple[list[str], list[str]]:
+    """projects.exclude split into (absolute once `~` is expanded, the rest). A relative one is not used: it would
+    mean another folder in every directory a scan is started from."""
+    ok, bad = [], []
+    for x in entries:
+        full = os.path.expanduser(x)
+        if os.path.isabs(full):
+            ok.append(full)
+        else:
+            bad.append(x)
+    return ok, bad
+
+
+def _left_out(roots: list[str], exclude: list[str]):
+    """A test on a folder: under an excluded one, or under the system temp folder. A root that is itself inside the
+    temp folder was named on purpose, so the temp rule does not apply below it."""
+    temp = _real(tempfile.gettempdir())             # real path: Windows may give the 8.3 short form
+    banned = [_real(x) for x in exclusions(exclude)[0]]
+    named = [r for r in (_real(os.path.expanduser(x)) for x in roots) if _inside(r, temp)]
+
+    def left_out(path: str) -> bool:
+        k = _real(path)
+        return any(_inside(k, b) for b in banned) or (_inside(k, temp) and not any(_inside(k, n) for n in named))
+    return left_out
+
+
+def scan(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None = None) -> dict:
     """The catalog of every project under the roots; a linked Git worktree is listed under its repository."""
-    cat = dict(fold(_scan_raw(roots, max_depth)))
+    cat = dict(fold(_scan_raw(roots, max_depth, exclude)))
     cat.pop("_folded", None)                    # the marks are for this process only, never saved
     cat.pop("_raw", None)
     return cat
 
 
-def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
+def _full(path: str) -> Path:
+    """The whole path without "..", because the catalog is read from other folders and compared as text. A link stays as
+    given, unless a ".." after it leads elsewhere: then the real folder."""
+    p = Path(path).expanduser().absolute()
+    flat = Path(os.path.normpath(p))
+    return flat if os.path.realpath(flat) == os.path.realpath(p) else Path(os.path.realpath(p))
+
+
+def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None = None) -> dict:
+    left_out = _left_out(roots, exclude or [])
     found: dict[str, dict] = {}         # normcase(real path) -> entry
     links: list[tuple[Path, int, list[str]]] = []
     missing: list[str] = []
@@ -369,10 +424,12 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
         real_d = os.path.realpath(d)
         _, dirs = _names(d)
         for name in dirs:
-            if name.startswith(".") or name.casefold() in SKIP_DIRS:
+            if name.startswith(".") or name.casefold() in SKIP_DIRS or TEMP_NAME.fullmatch(name):
                 continue
             c = d / name
             real = os.path.realpath(c)
+            if left_out(real):
+                continue
             if not _same(real, os.path.join(real_d, name)):
                 links.append((c, depth + 1, inherited))
                 continue
@@ -383,7 +440,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
             kind = _kind(files, sub, depth + 1)
             rules = [str(c / r) for r in RULE_FILES if r in files]
             if kind == "git":
-                found[key] = describe(c, files, sub, inherited, kind)
+                found[key] = describe(c, files, sub, inherited, kind, left_out)
                 direct += 1
                 continue
             before = set(found)
@@ -391,16 +448,18 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
             if kind and (not inner or _worked_in(c, files, sub)):
                 # a project (its own repositories inside, e.g. shared/source/X, stay projects of their own); a
                 # folder with projects right inside it and no work of its own (.ccx, topics, STATUS) is a group
-                found[key] = describe(c, files, sub, inherited, kind)
+                found[key] = describe(c, files, sub, inherited, kind, left_out)
                 direct += 1
                 for k in set(found) - before - {key}:
                     found[k].setdefault("parent", found[key]["name"])
         return direct
 
     for r in roots:
-        root = Path(r).expanduser()
+        root = _full(r)
         if not root.is_dir():
             missing.append(str(root))
+            continue
+        if left_out(str(root)):
             continue
         walked.append(os.path.realpath(root))
         files, _ = _names(root)
@@ -418,12 +477,12 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
         files, sub = _names(c)
         kind = _kind(files, sub, depth)
         if kind:
-            e = describe(Path(real), files, sub, inherited, kind)
+            e = describe(Path(real), files, sub, inherited, kind, left_out)
             e["also_at"] = [str(c)]
             found[key] = e
     projects = sorted(found.values(), key=lambda e: -e["last_active"])
     _unique_names(projects)
-    return {"scanned_at": int(time.time()), "roots": [str(Path(r).expanduser()) for r in roots],
+    return {"scanned_at": int(time.time()), "roots": [str(_full(r)) for r in roots],
             "missing_roots": missing, "projects": projects}
 
 
@@ -445,7 +504,11 @@ def refresh(p, cfg: dict, roots: list[str] | None = None) -> dict:
         raise ValueError('no project roots: `ccx config set projects.roots "DIR;DIR"`, or '
                          "`ccx projects scan --root DIR`")
     depth = int((cfg.get("projects") or {}).get("max_depth") or MAX_DEPTH)
-    cat = scan(roots, depth)
+    exclude = _configured(cfg, "exclude")
+    cat = scan(roots, depth, exclude)
+    ignored = exclusions(exclude)[1]
+    if ignored:
+        cat["ignored_exclude"] = ignored
     save(p, cat)
     return cat
 
@@ -468,9 +531,9 @@ def _is_dir(path: str) -> bool:
 
 def _worktree_home(path: str) -> str | None:
     """The repository whose linked worktree (`git worktree add`) this folder is, or None. It is the judgement the
-    live workbench uses to show a worktree under its repository (`workbench._group`): a file read, no git process;
+    live workbench uses to show a worktree under its repository (`gitpaths._group`): a file read, no git process;
     a submodule, a bare repository's worktree and a broken `.git` file are not worktrees here."""
-    from .workbench import _group
+    from .gitpaths import _group
     home = Path(path)
     repo = _group(home)
     return str(repo) if repo != home else None
@@ -542,6 +605,23 @@ def _in_worktree(e: dict, w: dict) -> dict:
     return {**rest, "path": new, "worktree_of": old, "rules": [swap(f) for f in e.get("rules") or []]}
 
 
+def by_folder(cat: dict) -> dict[str, dict]:
+    """The entries by the folder they really are (`_real`), a project's worktrees too (with their own rule files): the
+    catalog keeps a path as `scan` was given it, which may go through a link. Of two for one folder the first listed
+    counts. `also_at` is left out: those are other names of the same folder, and one that points elsewhere by now would
+    name the wrong project. So is a path that is not absolute (an old scan of `--root .`): it says nothing here."""
+    out, listed = {}, cat.get("projects") or []
+    for of in (lambda e: [e], lambda e: [_in_worktree(e, w) for w in e.get("worktrees") or []]):    # its own first
+        for e in listed:
+            try:
+                for x in of(e):
+                    if Path(x["path"]).is_absolute():       # not os.path.isabs: before 3.13 it takes a path without a drive
+                        out.setdefault(_real(x["path"]), x)
+            except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
+                continue
+    return out
+
+
 def _hits(cat: dict, raw: str) -> list[dict]:
     want = raw.casefold()
 
@@ -550,7 +630,10 @@ def _hits(cat: dict, raw: str) -> list[dict]:
     entries = cat.get("projects") or []
     hits = [e for e in entries
             if want == e["name"].casefold() or want in (a.casefold() for a in e.get("aliases") or [])
-            or is_path(e["path"]) or any(is_path(x) for x in e.get("also_at") or [])]
+            or is_path(e["path"])]
+    if not hits and os.path.isabs(raw):         # the same folder by another way (#1578); before a name kept from the scan
+        hits = [e for e in [by_folder(cat).get(_real(raw))] if e]
+    hits = hits or [e for e in entries if any(is_path(x) for x in e.get("also_at") or [])]
     if hits:
         exact = [e for e in hits if e["name"].casefold() == want]
         return exact or hits
@@ -561,8 +644,15 @@ def _hits(cat: dict, raw: str) -> list[dict]:
 
 
 def find(cat: dict, name: str) -> dict | None:
-    """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several. A folder
+    """The entry whose name, alias or path is exactly `name` (case-insensitive), or whose folder an absolute path
+    leads to, through links on either side; None if none or several. A folder
     that is gone loses to one that is there; a project whose folder is gone is still found when nothing else is."""
+    entry, _ = lookup_exact(cat, name)
+    return entry
+
+
+def lookup_exact(cat: dict, name: str) -> tuple[dict | None, str | None]:
+    """Return the exact match and any reason to refuse a fuzzy fallback."""
     raw = name.strip()
     hits = _hits(fold(cat), raw)
     if hits:
@@ -572,10 +662,13 @@ def find(cat: dict, name: str) -> dict | None:
             gone = [e for e in fold(cat.get("_raw", cat), live=False).get("projects") or []
                     if e["name"].casefold() == want and not _is_dir(e["path"])]
             if gone:
-                return None
+                holders = ", ".join(h["name"] for h in hits)
+                return None, (f"the folder of the project named exactly {gone[0]['name']!r} is gone "
+                              f"({gone[0]['path']}). "
+                              f"That name is also an alias for {holders}. Give the intended project name or path.")
     else:
         hits = _hits(fold(cat.get("_raw", cat), live=False), raw)
-    return hits[0] if len(hits) == 1 else None
+    return (hits[0] if len(hits) == 1 else None), None
 
 
 def brief_row(e: dict) -> dict:
@@ -722,15 +815,54 @@ def where(cat: dict, text: str, limit: int = 5) -> dict:
 APPROVAL = re.compile(r"审批|批准|授权|同意后|冻结|签字|approv|authori[sz]|sign-?off|frozen|freeze", re.I)
 
 
+def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
+    """Where `name` stands in the sentence. In doubt it counts, also inside a path (that may be the folder that is
+    gone): a needless refusal asks for the exact name, a miss starts work in the wrong project. It does not count
+    - as part of a longer word: a letter, digit, "_", "-" or "+" beside it. Chinese has no spaces, so a Chinese
+      character beside it ends the word, except for a name that is itself a Chinese verb ("改" in "改一下");
+    - as a file ("name.ext"), and a one-letter name as a language or a drive ("C#", "C:\\"; "v#42" is an issue of v);
+    - when the name is only a filler word ("old", "the")."""
+    text, want = (" ".join(x.casefold().split()) for x in (sentence, name))
+    if not want or want in STOP_EN or want in STOP_ZH:
+        return []
+
+    def cjk(ch: str) -> bool:
+        return bool(CJK.fullmatch(ch * 2))
+
+    def joins(a: str, b: str) -> bool:
+        return all((ch.isalnum() or ch in "_-+") and (want in tuple(VERB_ZH) or not cjk(ch)) for ch in (a, b))
+    out, i = [], text.find(want)
+    while i >= 0:
+        j = i + len(want)
+        before, after = text[:i].rstrip("."), text[j:]
+        other = (after[:1] == "." and after[1:2].isalnum() and not cjk(after[1])
+                 or len(want) == 1 and re.match(r"#(?!\d)|:[\\/]", after))
+        if not other and not (before and joins(before[-1], want[0])) and not (after and joins(want[-1], after[0])):
+            out.append((i, j))
+        i = text.find(want, i + 1)
+    return out
+
+
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
     when there is none or more than one."""
-    e = find(cat, words)
+    e, refusal = lookup_exact(cat, words)
+    if refusal:
+        raise ValueError(f"--project {words!r}: {refusal}")
     if e:
         return e
     r = where(cat, words)
     if r["pick"]:
-        return find(cat, r["pick"]) or {}
+        picked = find(cat, r["pick"]) or {}
+        said = {n: _said_at(n, words) for n in [r["pick"], *(picked.get("aliases") or [])]}
+        for alias, spots in said.items():
+            # "Widget" inside "Old Widget" is not said on its own; next to the project's real name it is, and is refused
+            alone = [(i, j) for i, j in spots if not any(x <= i and j <= y and y - x > j - i
+                                                         for other in said.values() for x, y in other)]
+            refusal = lookup_exact(cat, alias)[1] if alone else None
+            if refusal:
+                raise ValueError(f"--project {words!r}: {refusal}")
+        return picked
     names = ", ".join(f"{c['name']} ({c['confidence']})" for c in r["candidates"])
     raise ValueError(f"--project {words!r} does not name one project: "
                      + (f"candidates {names}; give the name" if names else "nothing in the catalog fits; "

@@ -10,8 +10,7 @@ from unittest import mock
 
 from test_ccx import Env
 
-from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
-from ccx import quota
+from ccx import quota, quotaprobe
 from ccx.config import Paths
 
 # JSON text of values that are not a usable utilization
@@ -52,7 +51,7 @@ class TestProbe(Base):
         fake.write_text(FAKE, encoding="utf-8", newline="")
         env = {"CCX_CLAUDE_BIN": str(fake), "FAKE_1115_LINES": "\n".join(lines)}
         with mock.patch.dict(os.environ, env):
-            return quota._probe_agent(self.p, "claude")
+            return quotaprobe._probe_agent(self.p, "claude")
 
     def test_bad_utilization_window_is_skipped_others_kept(self):
         for bad in BAD_UTIL:

@@ -1,13 +1,24 @@
 """Exercise real ccx subprocess entry points outside the repository with fake CLIs only."""
 import json
+import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_ccx import Env, FAKES
 from ccx.config import Paths
 from ccx.sync import Plan, sync_hooks
 from ccx.relay import continue_packet, sync_hook
+
+
+
+@contextmanager
+def no_git_config():
+    """For a test that replaces subprocess.Popen for the whole process: git's settings (#1656) and tree (#774) are not read."""
+    with (patch.multiple("ccx.gitconfig", state=lambda *a, **k: {}, settle=lambda *a, **k: False),
+          patch("ccx.workspace.full_tree", return_value=None)):
+        yield
 
 
 class TestRelay(Env):
@@ -190,6 +201,27 @@ class TestRelay(Env):
         self.assertIn("--force-unconfirmed", rejected.stdout)
         self.assertFalse((self.work / "relay-fake-call.json").exists())
 
+    def test_settings_a_run_changed_stop_the_launch_before_the_packet_is_used(self):
+        from ccx import holds, relay, repofiles
+        self.enable()
+        packet = self.capture()
+        settings = self.work / ".codex" / "config.toml"
+        with patch.dict(os.environ, {"CCX_HUB": str(self.hub)}):
+            was, out = repofiles.before(self.work), {}
+            settings.parent.mkdir()
+            settings.write_text('[mcp_servers.x]\ncommand = "my-server"\n', encoding="utf-8")
+            relay._look_at_repo_settings(was, self.work, "p1", out)
+            self.assertEqual(out["repo_settings_changed"], [".codex/config.toml"])
+            self.assertEqual([h["run_id"] for h in holds.holds()], ["relay-p1"])
+        args = ("relay", "continue", packet, "--to", "codex", "--budget-seconds", "30", "--old-stopped", "--launch")
+        refused = self.ccx(*args)
+        self.assertEqual(refused.returncode, 3, refused.stdout + refused.stderr)
+        self.assertIn("my-server", refused.stdout)
+        self.assertFalse((self.work / "relay-fake-call.json").exists())
+        self.assertFalse((self.work / ".ccx" / "relay" / (packet + ".launch-lock")).exists())
+        settings.unlink()
+        self.assertEqual(self.ccx(*args).returncode, 0)
+
     def test_inherit_unconfirmed_wins_same_second_tie_690(self):
         from ccx import relay_state
         folder = relay_state.storage(self.work)
@@ -308,6 +340,15 @@ class TestRelay(Env):
         self.assertEqual((self.git("diff", "--cached"), self.git("diff")), (staged, diff))
         self.assertEqual(self.ccx(*args, "--launch").returncode, 3)  # no duplicate writer
 
+    def test_changes_that_were_there_already_belong_to_the_start(self):
+        from ccx import check_programs
+        self.enable()
+        (self.work / "tracked.txt").write_text("changed before\n", encoding="utf-8")
+        packet, begin = self.capture(), Mock(wraps=check_programs.begin)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(check_programs, "begin", begin):
+            continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        self.assertEqual(self.git("show", begin.call_args.args[1] + ":tracked.txt").strip(), "changed before")
+
     def test_timestamps_utc_fixed_format_and_old_records_still_read(self):
         import re
         from ccx import relay_state
@@ -370,7 +411,7 @@ class TestRelay(Env):
         for child in (Child(), Boom()):
             (self.work / ".ccx" / "relay" / (packet_id + ".launch-lock")).unlink(missing_ok=True)
             before = relay_state.utc_now()
-            with patch("ccx.relay.state.snapshot", return_value=packet["git"]),                     patch("ccx.relay.state.atomic_json", side_effect=spy),                     patch("ccx.relay.subprocess.Popen", return_value=child),                     patch("ccx.relay.kill_tree", return_value=True):
+            with patch("ccx.relay.state.snapshot", return_value=packet["git"]),                     patch("ccx.relay.state.atomic_json", side_effect=spy),                     no_git_config(), patch("ccx.relay.subprocess.Popen", return_value=child),                     patch("ccx.relay.kill_tree", return_value=True):
                 if isinstance(child, Boom):
                     with self.assertRaises(KeyboardInterrupt):
                         continue_packet(self.work.resolve(), packet_id, "codex", 30, True, True)
@@ -407,7 +448,7 @@ class TestRelay(Env):
         for target in ("ccx.relay.quota_signals.identify", "ccx.relay.state.snapshot"):
             (self.work / ".ccx" / "relay" / (packet_id + ".launch-lock")).unlink(missing_ok=True)
             snap = patch("ccx.relay.state.snapshot", return_value=packet["git"]) if "snapshot" not in target else None
-            with patch(target, side_effect=RuntimeError("boom-487")), patch("ccx.relay.state.atomic_json", side_effect=spy),                     patch("ccx.relay.subprocess.Popen", return_value=Child()), patch("ccx.relay.kill_tree", return_value=True):
+            with patch(target, side_effect=RuntimeError("boom-487")), patch("ccx.relay.state.atomic_json", side_effect=spy),                     no_git_config(), patch("ccx.relay.subprocess.Popen", return_value=Child()), patch("ccx.relay.kill_tree", return_value=True):
                 if snap:
                     snap.start()
                 try:
@@ -585,6 +626,60 @@ class TestRelay(Env):
         self.assertEqual(record["verification"], "pass")                 # the receipt on disk says it too
         (event,) = self._relay_events()
         self.assertEqual((event["verification"], event["source"], event["packet"]), ("pass", "capture-flag", packet))
+
+    def test_a_check_that_changes_gits_settings_does_not_pass_1656(self):
+        self.enable()
+        packet = self.capture()
+        cmd = self._script("chk1656.py", "open('.git/config', 'a').write('[alias]\\n\\tst = !./run-me\\n')\n")
+        r = self._launch(packet, "--check", cmd)
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["verification"]), (2, "fail"))
+        self.assertEqual(out["check_result"]["git_held"], ["alias.st"])
+        self.assertIn("ccx held --kind git --ok", out["check_result"]["tail"])
+        self.assertIn("ccx held", self.ccx("relay", "capture", "--goal", "g").stdout + self.ccx("held").stdout)
+
+    def test_a_relayed_session_that_changes_gits_settings_is_not_looked_at_1656(self):
+        self.enable()
+        packet = self.capture()
+        config = self.work / ".git" / "config"
+
+        class Planter:
+            pid, returncode = 12345, 0
+
+            def communicate(self, data=None, timeout=None):
+                config.write_text(config.read_text(encoding="utf-8") + "[alias]\n\tst = !./run-me\n", encoding="utf-8")
+        real = subprocess.Popen
+        with patch.dict(os.environ, self.env), patch("ccx.relay.subprocess.Popen", side_effect=lambda argv, **kw: (
+                Planter() if kw.get("stdin") == subprocess.PIPE else real(argv, **kw))):
+            out = continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        self.assertEqual((out["state"], out["git_held"]), ("git_held", ["alias.st"]), out)
+        self.assertNotIn("changes_observed", out)
+        self.assertIn("new", out["usage_ledger"])                   # what it used is written down all the same
+
+    def test_a_relayed_session_ended_with_ctrl_c_is_compared_too_1656(self):
+        self.enable()
+        packet = self.capture()
+        config = self.work / ".git" / "config"
+
+        class Stopped:
+            pid, returncode = 12345, -2
+
+            def communicate(self, data=None, timeout=None):
+                config.write_text(config.read_text(encoding="utf-8") + "[alias]\n\tst = !./run-me\n", encoding="utf-8")
+                raise KeyboardInterrupt
+
+            def wait(self, timeout=None):
+                return 0
+        real = subprocess.Popen
+        with patch.dict(os.environ, self.env), patch("ccx.relay.kill_tree", return_value=True), \
+                patch("ccx.relay.subprocess.Popen", side_effect=lambda argv, **kw: (
+                    Stopped() if kw.get("stdin") == subprocess.PIPE else real(argv, **kw))):
+            with self.assertRaises(KeyboardInterrupt):
+                continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        (saved,) = [json.loads(f.read_text(encoding="utf-8"))
+                    for f in (self.work / ".ccx" / "relay").glob("*.continue-*.json")]
+        self.assertEqual((saved["state"], saved["git_held"]), ("interrupted", ["alias.st"]), saved)
+        self.assertIn("ccx held", self.ccx("held").stdout)
 
     def test_check_given_at_continue_fails_with_exit_2_522(self):
         self.enable()
@@ -790,6 +885,7 @@ class TestRelay(Env):
 
         child = TimedChild()
         with patch("ccx.relay.state.snapshot", return_value=packet["git"]), \
+                no_git_config(), \
                 patch("ccx.relay.subprocess.Popen", return_value=child), \
                 patch("ccx.relay.kill_tree", return_value=True) as kill:
             out = continue_packet(self.work.resolve(), packet_id, "codex", 30, True, True)

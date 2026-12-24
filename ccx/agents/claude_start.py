@@ -1,0 +1,188 @@
+"""How a Claude sub-agent is started: the flags that make its start small, what a read run is denied, and whether this
+Claude Code version is one the read guard and `--setting-sources` were measured on. Used by a run (ccx/delegate.py)."""
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+
+def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool: bool = False) -> list[str]:
+    """Shrink a headless Claude start: fewer tool definitions, no MCP tool schemas unless wanted, and a
+    system prompt that doesn't change per folder (so the prompt cache is reused across runs and projects).
+    `agent_tool`: a write run may use Claude's own sub-agents (F12; their spend is read while it runs)."""
+    c = cfg.get("claude_subagent") or {}
+    out = []
+    tools = c.get("tools_read" if mode == "read" else "tools_write")
+    if tools and agent_tool and mode != "read" and "Agent" not in tools.split(","):
+        tools += ",Agent"
+    if tools:
+        out += ["--tools", tools]
+    if c.get("exclude_dynamic", True):
+        out.append("--exclude-dynamic-system-prompt-sections")
+    if not (c.get("mcp", False) if mcp is None else mcp):
+        out.append("--strict-mcp-config")
+    if not c.get("skills", True):
+        out.append("--disable-slash-commands")
+    return out
+
+
+_CLAUDE_VERSIONS: dict[tuple[str, ...], str] = {}
+
+
+def _claude_version() -> str:
+    """`claude --version` for the binary this run would start, cached per binary (agents.cli_version caches per
+    agent name, which goes stale when CCX_CLAUDE_BIN changes within one process)."""
+    from . import bin_argv
+    try:
+        argv = tuple(bin_argv("claude"))
+    except FileNotFoundError:
+        return ""
+    if argv not in _CLAUDE_VERSIONS:
+        try:
+            r = subprocess.run([*argv, "--version"], capture_output=True, text=True, timeout=20,
+                               stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+            _CLAUDE_VERSIONS[argv] = (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            _CLAUDE_VERSIONS[argv] = ""
+    return _CLAUDE_VERSIONS[argv]
+
+
+READ_DENIED_TOOLS = ("Write", "Edit", "NotebookEdit", "PowerShell")   # tools that can write files (#734); PowerShell is a shell (#777)
+
+
+_DISALLOWED_FLAGS = ("--disallowed-tools", "--disallowedTools")   # the CLI's two spellings (claude --help)
+
+
+def _flag_at(perm: list[str], names: tuple[str, ...]) -> tuple[int, str, bool] | None:
+    """Where perm sets one of the flags `names`: (index of the value or of the `--flag=value` item, flag, joined)."""
+    for i, a in enumerate(perm):
+        for n in names:
+            if a == n and i + 1 < len(perm):
+                return i + 1, n, False
+            if a.startswith(n + "="):
+                return i, n, True
+    return None
+
+
+def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
+    """Add tools to the one `--disallowed-tools` value in perm (also written `--disallowedTools`, or `--flag=value`),
+    or add the flag; tools already listed are not repeated. Never a second flag: how the CLI treats a repeated flag is
+    unverified (#650)."""
+    _add_tools(perm, _DISALLOWED_FLAGS, tools)
+
+
+def _add_tools(perm: list[str], flags: tuple[str, ...], tools: tuple[str, ...]) -> None:
+    hit = _flag_at(perm, flags)
+    if hit is None:
+        perm += [flags[0], " ".join(tools)]
+        return
+    i, flag, joined = hit
+    value = perm[i][len(flag) + 1:] if joined else perm[i]
+    have = set(re.split(r"[\s,]+", value))     # entries may hold spaces inside (...): only whole names are compared
+    value = " ".join([value, *(t for t in tools if t not in have)]).strip()
+    perm[i] = f"{flag}={value}" if joined else value
+
+
+def no_shell(perm: list[str], run_dir: Path, cwd: Path) -> None:
+    """Take the shell from a read run that goes through a provider: its `--bare` start runs no hook, so nothing looks at
+    a command before it runs (read_guard_state). `Bash` on the deny list also outranks an allow rule in the person's own
+    settings. `--bare` has no Grep or Glob either, so ccx's own search takes their place (ccx/readsearch.py)."""
+    from .. import readsearch
+    if hit := _flag_at(perm, ("--tools",)):
+        i, flag, joined = hit
+        value = perm[i][len(flag) + 1:] if joined else perm[i]
+        value = ",".join(t for t in re.split(r"[\s,]+", value) if t and t != "Bash")
+        perm[i] = f"{flag}={value}" if joined else value
+    add_disallowed(perm, ("Bash",))
+    _add_tools(perm, ("--allowed-tools", "--allowedTools"), tuple(readsearch.names()))
+    perm.append(f"--mcp-config={readsearch.write_config(run_dir, cwd)}")
+
+
+def named_write_tools(perm: list[str]) -> list[str]:
+    """The file-writing tools (READ_DENIED_TOOLS) that perm itself names in `--tools` or `--allowed-tools`
+    (`--allowedTools`, `--flag=value` too), which a read run is about to lose to the deny (#734)."""
+    found: list[str] = []
+    for flags in (("--tools",), ("--allowed-tools", "--allowedTools")):
+        hit = _flag_at(perm, flags)
+        if hit is None:
+            continue
+        i, flag, joined = hit
+        value = perm[i][len(flag) + 1:] if joined else perm[i]
+        for item in re.split(r"[\s,]+", value):
+            name = item.split("(", 1)[0]
+            if name in READ_DENIED_TOOLS and name not in found:
+                found.append(name)
+    return found
+
+
+def read_guard_state(cfg: dict, perm: list[str]) -> str:
+    """Whether a read-mode Claude run gets ccx's PreToolUse guard (ccx/readguard.py, #706), and if not, why. Recorded
+    in run.json as `read_guard`. The `--disallowed-tools` deny list stays either way."""
+    if not (cfg.get("claude_subagent") or {}).get("read_guard", True):
+        return "off: [claude_subagent] read_guard = false"
+    if "--settings" in perm:
+        return "off: the permissions pass their own --settings"
+    if "--bare" in perm:
+        return "off: --bare skips hooks (provider run)"
+    try:
+        from .claude import _extra_settings
+        if _extra_settings().get("disableAllHooks"):
+            return "off: CCX_CLAUDE_SETTINGS sets disableAllHooks"
+    except (OSError, ValueError):
+        pass                                   # claude_invocation reports a bad CCX_CLAUDE_SETTINGS itself
+    # an older Claude Code may not know `onFailure` / exec-form `args`, and a -p run drops settings it cannot
+    # validate without a word: below the version the docs name, or when it cannot be read, the guard counts as off
+    from ..readguard import MIN_CLAUDE_VERSION, parse_version
+    got = parse_version(_claude_version())
+    want = ".".join(map(str, MIN_CLAUDE_VERSION))
+    if got is None:
+        return f"off: Claude Code version unknown (needs {want}+)"
+    if got < MIN_CLAUDE_VERSION:
+        return f"off: Claude Code {'.'.join(map(str, got))} is older than {want}"
+    return "on"
+
+
+MIN_SETTING_SOURCES_VERSION = (2, 1, 316)   # the only version `--setting-sources user` was measured on (#719, #731)
+
+# Claude Code changelog (anthropics/claude-code CHANGELOG.md, read 2026-12-01, newest then 2.1.333): 2.1.314 "Fixed a
+# settings file excluded with `--setting-sources` still supplying some settings, such as auto mode rules and saved
+# permission consents"; 2.1.211 fixed nested `.claude/rules/*.md` loading although project settings were excluded.
+# So below 2.1.314 the changelog records known defects; 2.1.314 and 2.1.315 have those fixes but were not measured.
+CHANGELOG_FIXED_VERSION = (2, 1, 314)
+
+
+def setting_sources_check() -> tuple[bool, str]:
+    """(verified, note) for the `--setting-sources user` start of a read run: True only on a release measured on
+    (2.1.316 or newer). A pre-release number such as `2.1.316-beta` counts as below the release of that number.
+    ccx passes the flag either way (nothing is refused); run.json records `read_repo_settings_verified` and the note."""
+    from ..readguard import parse_version
+    text = _claude_version()
+    got = parse_version(text)
+    want = ".".join(map(str, MIN_SETTING_SOURCES_VERSION))
+    if got is None:
+        return False, f"Claude Code version unknown (measured on {want}+)"
+    shown = ".".join(map(str, got))
+    if re.search(r"\d+\.\d+\.\d+-[0-9A-Za-z]", text):
+        return False, f"Claude Code {shown} is a pre-release, below the {want} release that was measured"
+    if got < CHANGELOG_FIXED_VERSION:
+        return False, (f"Claude Code {shown} is older than {'.'.join(map(str, CHANGELOG_FIXED_VERSION))}: its changelog "
+                       f"records known defects in --setting-sources (measured on {want}+)")
+    if got < MIN_SETTING_SOURCES_VERSION:
+        return False, f"Claude Code {shown} was not measured (measured on {want}+)"
+    return True, ""
+
+
+def repo_settings_state(cfg: dict, perm: list[str]) -> str:
+    """Whether a read-mode Claude run leaves out the task repo's own .claude/settings.json and settings.local.json
+    (#719), and if not, why. Recorded in run.json as `read_repo_settings`."""
+    if not (cfg.get("claude_subagent") or {}).get("read_ignore_repo_settings", True):
+        return "loaded: [claude_subagent] read_ignore_repo_settings = false"
+    from .claude import REPO_SETTING_SOURCES, passed_setting_sources
+    own = passed_setting_sources(perm)
+    if own is not None:
+        # the person chose the layers: ccx leaves them alone, and warns only when they include the repo's own
+        layers = {s.strip() for s in own.split(",")}
+        repo = "loads the repo's settings" if layers & set(REPO_SETTING_SOURCES) else "leaves the repo's settings out"
+        return f"not managed: the permissions pass their own --setting-sources ({repo})"
+    return "ignored"

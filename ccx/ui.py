@@ -2,9 +2,11 @@
 model. The run observer appends deduplicated lifecycle board notices while the UI is open (P2-12). Confirmed
 same-origin commands can start work; ordinary data GETs stay read-only. Existing controls include suggested notes
 (H5, POST /api/suggestion), and a button that runs one of a fixed set of ccx commands (stop, verify, resume, undo,
-q done / budget / accept / resume, run --mode write for a needs_write run; RUNS). Such a button is two requests: /api/act/prepare
+q done / budget / accept / resume, run --mode write for a needs_write run; pagebuttons.RUNS). Such a button is two requests: /api/act/prepare
 names the button (never a command), the server answers the exact command and a one-time nonce, the page shows it
 and asks again, and /api/act/run with the nonce runs it once (execute: argv, no shell, no window).
+In desktop agent mode, actions requiring a person check are copy-only while verification is unavailable.
+Stop and handoff keep both clicks, and queue budget buttons can only set or lower a limit.
 
 Across projects: the runs of every project (as before), plus the queue of every project in the `ccx projects`
 catalog, its approval lines, and the catalog's other projects as one quiet list. This month: what sub-agents spent
@@ -68,8 +70,6 @@ separate from spending rows; the demo confirms spending actions without executin
 """
 from __future__ import annotations
 
-import functools
-import hashlib
 import hmac
 import importlib
 import json
@@ -81,158 +81,42 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, leadview, printed, sessions
+from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
+from . import uiactions
 from . import queue as wq
-from .config import Paths, claude_home, codex_home, load_config
-from .ledger import is_eval
-from .usage import _ts
-from .workspace import UndoRecordError, _names_of
-from .runners import exe_path, real_objects
+from .assessment import receipt_ok, review_shown
+from .config import Paths, claude_home, codex_home, display_snapshot, load_config
+from .metering import _is_finite_num, cost_unknown
+from .needsyou import _act, _who_rung, is_test, waiting
+from .pagebuttons import _btn, _button_key, _op, person_kind
+from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
+from .runners import git_exe, real_objects
+from .quotaview import quota_view
+from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
+from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
+from .uiactions import ACT_TTL_S, SAY_MAX
+from .viewdata import (
+    CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
+    _board_ts, _brief_of, _catalog, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
+    _max_machine, month_start, _pid, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
+    _short, shown_project, shown_root, ui_lang, _undo_state, _waits,
+)
+from .viewreader import Reader, _later, board_entries
+from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
-INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
-STALE_MIN = 10                # a running run with no write for this long may be stuck
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
-QUOTA_EVERY_S, LEADS_EVERY_S, MONTH_EVERY_S = 60, 15, 300
-ACT_TTL_S = 120               # a prepared action must be confirmed within this long, once
-TITLE_MAX = 90
+LEADS_EVERY_S, MONTH_EVERY_S = 15, 300
 VERDICTS_TO_KNOW = 30         # verdicts before "how much was saved" is worth a number
 
 
-# ------------------------------------------------------------------ reading files (cached by mtime)
-class Reader:
-    """Keeps what it read between polls: a file is parsed again only when its mtime or size changed, and the
-    ledger and live session files are read from where the last read stopped."""
-
-    def __init__(self, p: Paths, *, keep_last: bool = True):
-        self.p = p
-        self.keep_last = keep_last                  # False: a half-written file reads as None, not the last copy
-        self._json: dict[Path, tuple] = {}
-        self._tail: dict[tuple, dict] = {}
-        self._busy: set[str] = set()
-        self._found: dict[str, Path | None] = {}
-        self._timed: dict[str, tuple[float, object]] = {}
-        self._notes: dict[Path, tuple] = {}         # prompt.md -> the shared notes its brief carried (P2-10)
-        self._run_rows: dict[Path, tuple] = {}      # list rows: unchanged records/briefs are not re-read
-        self._briefs: dict[Path, tuple] = {}        # the sidebar/overview shares the five-second refresh
-        self._line_generation = 0
-        self._waiting = None
-
-    def json_file(self, f: Path, *, stat=None):
-        try:
-            st = stat if stat is not None else f.stat()
-        except OSError:
-            return None
-        key = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
-        hit = self._json.get(f)
-        if hit and hit[0] == key:
-            return hit[1]
-        try:
-            val = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return hit[1] if hit and self.keep_last else None  # half-written: the last good copy, if kept
-        self._json[f] = (key, val)
-        return val
-
-    def lines(self, f: Path, fold, start):
-        """Fold each new complete line into a running state (fold(state, line) -> state); returns the state."""
-        try:
-            st = f.stat()
-            size = st.st_size
-        except OSError:
-            return start
-        key = (f, fold.__name__)                     # one file can be read for different things
-        t = self._tail.get(key)
-        stamp = (st.st_dev, st.st_ino, size, st.st_mtime_ns, st.st_ctime_ns)
-        if t is not None and t["stamp"] == stamp:
-            return t["state"]
-        # A growing file is an append only if the bytes at both ends of the previous read still match.
-        # Same-length writes, replacement files and changed prefixes start a new cursor generation.
-        reset = t is None or size <= t["pos"] or stamp[:2] != t["stamp"][:2]
-        try:
-            with open(f, "rb") as fh:
-                if not reset:
-                    head = fh.read(min(t["pos"], 4096))
-                    fh.seek(max(0, t["pos"] - 4096))
-                    tail = fh.read(min(t["pos"], 4096))
-                    reset = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest()) != t["edges"]
-                if reset:
-                    self._line_generation += 1
-                    identity = json.dumps([str(f), stamp, self._line_generation]).encode()
-                    t = self._tail[key] = {"pos": 0, "state": start, "rest": b"",
-                                           "source": hashlib.sha256(identity).hexdigest()[:20]}
-                fh.seek(t["pos"])
-                chunk = fh.read(size - t["pos"])
-                fh.seek(0)
-                head = fh.read(min(size, 4096))
-                fh.seek(max(0, size - 4096))
-                tail = fh.read(min(size, 4096))
-                t["edges"] = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest())
-                t["stamp"] = stamp
-        except OSError:
-            return t["state"] if t else start
-        if chunk:
-            t["pos"] = size
-            data = t["rest"] + chunk
-            *full, t["rest"] = data.split(b"\n")
-            for raw in full:
-                line = raw.decode("utf-8", errors="replace").strip()
-                if line:
-                    t["state"] = fold(t["state"], line)
-        return t["state"]
-
-    def cfg(self) -> dict:
-        return self.every("cfg", 30, lambda: load_config(self.p))
-
-    def every(self, key: str, seconds: float, make):
-        hit = self._timed.get(key)
-        if hit and time.time() - hit[0] < seconds:
-            return hit[1]
-        val = make()
-        self._timed[key] = (time.time(), val)
-        return val
-
-    def find(self, key: str, search):
-        if key not in self._found or self._found[key] is None:
-            self._found[key] = search()
-        return self._found[key]
-
-
-def _verdict_rows(state: dict, line: str) -> dict:
-    if '"verify"' in line:
-        try:
-            r = json.loads(line)
-        except ValueError:
-            return state
-        if isinstance(r, dict) and r.get("type") == "verify" and r.get("run_id"):
-            state[r["run_id"]] = r                  # the last one wins
-    return state
-
-
-def project_root(cwd: str | None) -> Path | None:
-    """The project a run worked in: worktrees fold back into their repo, then the nearest folder with a .ccx
-    folder or a .git; else the folder itself. No subprocess, no writes."""
-    from .workspace import worktree_repo
-    if not cwd:
-        return None
-    try:
-        c = Path(cwd).resolve()                     # one spelling per folder (Windows short names, symlinks)
-    except OSError:
-        c = Path(cwd)
-    c = worktree_repo(c) or c
-    home = Path.home().resolve()
-    for d in (c, *c.parents):
-        if d == home and c != home:                 # ~/.ccx is ccx's own settings, not a project
-            break
-        if (d / ".ccx" / "context.md").exists() or (d / ".ccx" / "queue").is_dir() or (d / ".git").exists():
-            return d
-    return c
 
 
 def _log_failure(path: str) -> None:
@@ -243,19 +127,6 @@ def _log_failure(path: str) -> None:
         sys.stderr.flush()
     except (AttributeError, OSError, ValueError):      # no stderr, or it is closed: still answer the page
         pass
-
-
-def shown_project(home: Path) -> Path:
-    """The project a folder of records (`project_root`) is shown and counted under: a `git worktree add` folder counts
-    as its repository, by the workbench's rule (#1174). For showing only: queues, boards and commands stay in the
-    folder itself."""
-    from .workbench import _group
-    return _group(home)
-
-
-def shown_root(cwd: str | None) -> Path | None:
-    home = project_root(cwd)
-    return home and shown_project(home)
 
 
 def _has_linked_worktrees(root: Path) -> bool:
@@ -275,130 +146,15 @@ def _has_linked_worktrees(root: Path) -> bool:
     return False
 
 
-def scratch_roots(p: Paths) -> list[Path]:
-    """Where tests and evaluations work: the system's temporary folder. None when the hub itself is in it (a
-    throwaway hub, e.g. an A/B round's: there everything is scratch, so nothing is set apart)."""
-    import tempfile
-    try:
-        tmp = Path(tempfile.gettempdir()).resolve()
-        hub = p.hub.resolve()
-    except OSError:
-        return []
-    return [] if hub == tmp or tmp in hub.parents else [tmp]
-
-
-def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
-    """A folder in the temporary folder, or inside a project's .ccx folder (ccx's own trials): not real work. A ccx
-    worktree is judged by its repository instead, so the .ccx/worktrees layout alone does not make it one."""
-    if not path:
-        return False
-    c = _work_folder(str(path))
-    return ".ccx" in c.parts or any(c == _resolved(str(r)) or _resolved(str(r)) in c.parents for r in roots)
-
-
-@functools.lru_cache(maxsize=4096)
-def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
-    try:
-        return Path(path).resolve()
-    except OSError:
-        return Path(path)
-
-
-@functools.lru_cache(maxsize=4096)
-def _work_folder(path: str) -> Path:
-    """`path` resolved; a ccx worktree counts as its repository: with worktree.location = inside it is under
-    <repo>/.ccx too (#1198)."""
-    c = _resolved(path)
-    if ".ccx" in c.parts:                           # only then: this runs for every record at session start
-        from .workspace import worktree_repo
-        c = worktree_repo(c) or c
-    return c
-
-
-def is_test(rec: dict, roots: list[Path]) -> bool:
-    """A run that was a test, an evaluation, a probe or a dismissed leftover: nobody waits on it."""
-    return bool(is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}) or is_scratch(rec.get("cwd"), roots))
-
-
-def _pid(root: Path) -> str:
-    return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
-
-
 def _sid(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", text)[:64]
 
 
-def _brief_of(run_dir: Path, rd: Reader | None = None) -> str:
-    f = run_dir / "prompt.md"
-    try:
-        st = f.stat()
-        key = st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
-        hit = rd._briefs.get(f) if rd else None
-        if hit and hit[0] == key:
-            return hit[1]
-        text = f.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    m = re.search(r"## Task\n(.*?)(?:\n## Finish|\Z)", text, re.S)
-    brief = m.group(1).strip() if m else "\n".join(text.splitlines()[1:]).strip()
-    if rd:
-        rd._briefs[f] = key, brief
-    return brief
-
-
-def _short(text: str) -> str:
-    line = next((x.strip() for x in (text or "").splitlines() if x.strip()), "")
-    return line if len(line) <= TITLE_MAX else line[:TITLE_MAX - 1] + "…"
-
-
 # ------------------------------------------------------------------ live usage from the sub-agent's session file
-def _fold_codex(state: dict, line: str) -> dict:
-    if '"token_count"' in line:
-        try:
-            info = ((json.loads(line).get("payload") or {}).get("info") or {})
-        except ValueError:
-            return state
-        tot = info.get("total_token_usage")
-        if tot:
-            state = {**state, "tokens": int(tot.get("input_tokens", 0) or 0) + int(tot.get("output_tokens", 0) or 0)}
-    return state
-
-
-def _fold_claude(state: dict, line: str) -> dict:
-    if '"assistant"' in line and '"usage"' in line:
-        try:
-            e = json.loads(line)
-        except ValueError:
-            return state
-        m = e.get("message") or {}
-        u = m.get("usage") or {}
-        if e.get("type") == "assistant" and u and m.get("id") not in state["ids"]:
-            state["ids"].add(m.get("id"))
-            state["tokens"] += sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
-                                                                    "cache_read_input_tokens", "output_tokens"))
-            state["model"] = m.get("model") or state.get("model")
-    return state
-
-
-def _session_file(rd: Reader, agent: str, sid: str) -> Path | None:
-    """The session file of `sid` under the agent's own folder (its adapter's home), found by the reader its adapter
-    names (`live_file`, else `session_file`); None for a tool whose reader does not find a file by its id (#1199)."""
-    def search():
-        s = sessions.of(agent)
-        home = agents.get(agent).home() if agent in agents.NAMES and agents.get(agent).home else None
-        find = s and (s.live_file or s.session_file)
-        return find(sid, home) if find and home is not None else None
-    return rd.find(f"{agent}:{sid}", search)
-
-
-def cli_of(name: str | None, cfg: dict) -> str | None:
-    """The CLI an agent name runs on: itself, or for a provider (e.g. deepseek) the CLI it is configured on."""
-    pv = (cfg.get("providers") or {}).get(name or "")
-    return str(pv.get("agent", "claude")) if pv is not None else name
-
 
 def live(rd: Reader, rec: dict) -> dict:
-    """Tokens so far and the last sign of life of a running run."""
+    """Tokens so far and the last sign of life of a running run, both from its own session file through the reader its
+    adapter names; `unsupported`: the tool's name when that reader has no `live_tokens` (or there is no reader)."""
     beat = 0.0
     run_dir = rd.p.runs / rec["run_id"]
     for f in (run_dir, run_dir / "run.json"):
@@ -409,16 +165,19 @@ def live(rd: Reader, rec: dict) -> dict:
     out = {"beat": beat, "tokens": None}
     sid = rec.get("session_id")
     cli = cli_of(rec.get("to"), rd.cfg())
-    if sid and cli in ("codex", "claude"):
+    s = sessions.of(cli)
+    fold = s.live_tokens if s else None
+    if fold is None and cli in agents.NAMES:
+        out["unsupported"] = agents.get(cli).display()
+    if sid and s:
         f = _session_file(rd, cli, sid)
         if f:
             try:
                 out["beat"] = max(beat, f.stat().st_mtime)
             except OSError:
                 pass
-            st = rd.lines(f, _fold_codex, {"tokens": 0}) if cli == "codex" else \
-                rd.lines(f, _fold_claude, {"tokens": 0, "ids": set(), "model": None})
-            out["tokens"] = st["tokens"]
+            if fold:
+                out["tokens"] = rd.lines(f, fold, {"tokens": 0})["tokens"]
     return out
 
 
@@ -426,6 +185,13 @@ def live(rd: Reader, rec: dict) -> dict:
 def _usd(rec: dict) -> float:
     return round(sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
                  + float((rec.get("review") or {}).get("usd") or 0), 6)
+
+
+def _usd_unknown(recs) -> dict:
+    """Beside a `usd` of these records: how many of them have a cost that is not (all) known, when there are any. The
+    page then says "+ unknown", or "unknown" for a $0 (#1564)."""
+    n = sum(1 for r in recs if any(map(cost_unknown, r.get("attempts") or [])) or (r.get("review") or {}).get("usd_unknown"))
+    return {"usd_unknown": n} if n else {}
 
 
 def _tokens(rec: dict) -> int:
@@ -439,179 +205,111 @@ def _quota_units(rec: dict, cfg: dict) -> float:
     return round(sum(record_quota(rec, cfg).values()), 6)
 
 
-def _q(s: str) -> str:
-    """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
-    keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
-    a button runs its argv."""
-    s = printed.inside_quotes(str(s))
-    if s and not re.search(r"\s|[&|<>^;'(){},*?\[\]\\" + printed.SINGLE_MARKS + r"]|^[#~@=]|^-.*\.", s):
-        return s
-    tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
-    return '"' + s + "\\" * tail + '"'
+def _chat_folder(root: Path) -> tuple[int, int] | None:
+    """A preview names a resolved directory. Refuse a redirected or replaced folder on reuse."""
+    try:
+        if root.is_absolute() and root.is_dir() and root.resolve(strict=True) == root:
+            info = root.stat()
+            return info.st_dev, info.st_ino
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
 
 
-# K6: the ccx commands a button may run from the page (`run: true`); anything else is shown to copy. Each spends
-# (starts a sub-agent: runs in the background) or only records something (runs at once, waits for its answer).
-# `undo` puts back the files of one write run (from ccx's own snapshot; new files are moved aside, never deleted)
-# and starts nothing; `q accept` merges finished worktree pieces and runs their checks, so it runs in the
-# background like a spending one, but it starts no agent (a demo hub may run it: it only touches demo data).
-RUNS = {("verify",): "record", ("stop",): "record", ("q", "done"): "record", ("q", "budget"): "record",
-        ("handoff",): "record",       # U7: the switch-lead panel; writes a note in the project, starts nothing
-        ("undo",): "record", ("q", "accept"): "long",
-        ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend"}
-FILLS = ("{reason}", "{note}", "{usd}")          # filled in by the page's form, checked by the server (fill())
+class _Held:
+    """Keeps folders open as long as this object lives, so that a deleted one's number is not given to a new folder at
+    the same path (ext4 and tmpfs reuse it at once). Windows and macOS do not reuse the numbers. Best effort."""
+
+    def __init__(self, *paths):
+        self.fds = []
+        for path in paths if os.name == "posix" else ():
+            try:
+                self.fds.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY))
+            except (OSError, ValueError):
+                pass                                  # gone or not readable: its state still has to match
+
+    def __del__(self):
+        while self.fds:
+            os.close(self.fds.pop())
+
+
+def _folder_state(path) -> tuple[str, tuple[int, int] | None]:
+    """Where a path leads now and which directory is there, None when there is none."""
+    folder = canonical(path)
+    return str(folder), _chat_folder(folder)
+
+
+def _preview_argument(value: str) -> str:
+    """Quote an argument for display and keep literal escapes distinct from invisible characters."""
+    quoted = json.dumps(value, ensure_ascii=False)
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in quoted)
+
+
+def _action_preview(argv: list[str]) -> str:
+    """Keep familiar commands when safe, otherwise show the exact arguments as data."""
+    return _manual_command(argv) or "[" + ", ".join(_preview_argument(v) for v in argv) + "]"
+
+
+def _manual_command(argv: list[str]) -> str | None:
+    # Never silently change the project, destination or task to make it printable.
+    if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
+        return None
+    return " ".join(_q(x) for x in argv)
+
+
+def _ok(rec: dict) -> bool | None:
+    """The `ok` of the run's receipt; what the record has when that is not true (none: still running)."""
+    return receipt_ok(rec) if rec.get("ok") is True else rec.get("ok")
+
+
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
-def _op(argv: list[str]) -> str | None:
-    """'record' | 'long' | 'spend' for a ccx command a button may run, else None (shown to copy only)."""
-    if not argv or argv[0] != "ccx":
-        return None
-    words = [x for x in argv[1:] if not x.startswith("-")]
-    # Only a person at the CLI may lift a pause. argparse accepts abbreviated long options too.
-    if words[:1] == ["stop"] and any(arg in ("--l", "--li", "--lif", "--lift") for arg in argv):
-        return None
-    if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
-        words = ["q", *argv[4:5]]
-    return RUNS.get(tuple(words[:2])) or RUNS.get(tuple(words[:1]))
+def _work_folders(p, argv: list[str]) -> list[str]:
+    """The folders a button's agent would work in, the project's or the run's own first: a resume continues where its
+    run was, and `q resume` where the pieces it goes on with were. A ccx worktree comes with its repository. Empty for
+    a button that starts no agent."""
+    if _op(argv) != "spend":
+        return []
+    if argv[1] == "resume":
+        found = [ledger.load_run(p, argv[2]).get("cwd") or "."]
+    else:
+        found = [argv[argv.index("--cwd") + 1] if "--cwd" in argv else "."]
+    if argv[1] == "q":
+        from .queueruns import item_runs
+        root = Path(found[0])
+        for it in wq.load(root)["items"].values():
+            doing = it["status"] == "doing"
+            if doing or it.get("resume") and (not wq.is_stopped(it) or it["id"] in argv):
+                runs = item_runs(p, root, it) if doing else []
+                if it.get("run"):
+                    with suppress(OSError, ValueError):     # that piece cannot go on, the others can
+                        runs.append(ledger.load_run(p, it["run"]))
+                found += [r["cwd"] for r in runs if r.get("cwd")]
+    return list(dict.fromkeys(str(x) for cwd in found for x in (cwd, worktree_repo(cwd)) if x))
 
 
-def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
-    """A button. cmd is an argv list (a ccx command: maybe runnable from the page) or a string (copy only). prose:
-    the string is a message for the person to give the lead, not a command (the page labels it so)."""
-    if isinstance(cmd, str):
-        out = {"label": label, "cmd": cmd, "style": style, "run": False}
-        if prose:
-            out["prose"] = True
-        return out
-    op = _op(cmd)
-    out = {"label": label, "cmd": " ".join(x if x in FILLS else _q(x) for x in cmd), "argv": cmd, "style": style,
-           "run": op is not None, "spends": op == "spend"}
-    if op == "long":
-        out["bg"] = True                             # runs in the background, spends nothing (q accept)
-    return out
-
-
-LEAD_FIXES = ("Run {rid} still fails its independent review after one fix round: check each [must] item in "
-              "`ccx show {rid}` (review.issues) against the diff, fix the real ones yourself and drop the wrong ones, "
-              "then `ccx verify {rid} --ok 1|0`.")
+def _person_status() -> dict:
+    """A failed provider probe is not consent. Both the page and the effect points use this result."""
+    try:
+        status = personcheck.status()
+    except Exception:  # Do not expose provider diagnostics in the response.
+        return {"available": False, "why": "unavailable"}
+    if not isinstance(status, dict) or not isinstance(status.get("available"), bool):
+        return {"available": False, "why": "unavailable"}
+    return status
 
 
 _START: dict | None = None
 
 
 def start_hint() -> dict:
-    """The empty overview's two lines: the same first delegation README and `ccx setup` suggest, and `ccx demo`
-    (only once that command exists in this ccx)."""
+    """The empty overview's two lines: the same first delegation README and `ccx setup` suggest, and `ccx demo`."""
     global _START
     if _START is None:
         from .setup import first_command
-        try:
-            from .cli import build_parser
-            import argparse
-            sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
-            demo = "ccx demo" if "demo" in sub.choices else None
-        except Exception:  # noqa: BLE001 — the hint is a nicety
-            demo = None
-        _START = {"first": first_command("codex"), "demo": demo}
+        _START = {"first": first_command("codex"), "demo": "ccx demo"}
     return _START
-
-
-def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
-    """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
-    rid = rec["run_id"]
-    res = rec.get("result") or {}
-    kind = rec.get("kind")
-    show = _btn("b_see", f"ccx show {rid} --full")
-    if rec.get("state") == "running":
-        if beat and now - beat > STALE_MIN * 60:
-            return {"kind": "decide", "what": "a_stale", "why": ["w_stale", {"m": int((now - beat) // 60)}],
-                    "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
-        return None
-    if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
-        return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
-    if kind == "needs_write":
-        return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
-                "buttons": [show, _btn("b_allow_write",
-                                       ["ccx", "run", "--mode", "write", "--cwd", rec.get("cwd") or ".",
-                                        f"Make the changes run {rid} listed as needed (see ccx show {rid} --full)"],
-                                       "primary"),
-                            _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",
-                                                  "not needed"])]}
-    if kind == "review_failed":
-        issues = "; ".join((rec.get("review") or {}).get("issues") or [])[:300]
-        return {"kind": "decide", "what": "a_review_failed", "why": ["w_review_failed", {"by": _who_rung(
-            (rec.get("review") or {}).get("by"))}],
-                "issues": (rec.get("review") or {}).get("issues") or [],
-                # the same rule as the run's hint and the agent-delegate skill: the lead checks each [must] against
-                # the diff and fixes the real ones itself (a message to paste to the lead, copy only); another round
-                # is the secondary choice, as it costs a run. The person may also overrule the review: an ok verdict
-                # with a note saying so (ccx verify), which starts nothing
-                "buttons": [show, _btn("b_lead_fixes", LEAD_FIXES.format(rid=rid), "primary", prose=True),
-                            _btn("b_one_more", ["ccx", "resume", rid, "The review still finds: " + issues]),
-                            _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
-                                                     "review overruled: the person accepted it"], "good"),
-                            _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
-                                              "handled by hand"])]}
-    if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
-        c = rec.get("check") or {}
-        return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
-                                                                                         "why": c.get("broken") or ""}],
-                "buttons": [show, _btn("b_new_check", f'ccx resume {rid} "what to test" --check "..."', "primary")]}
-    if kind == "no_changes":                         # said done/partial, changed nothing: met already, or not done
-        return {"kind": "decide", "what": "a_no_changes", "why": ["w_no_changes", {}],
-                "buttons": [show, _btn("b_make_change", ["ccx", "resume", rid, "nothing was changed: make the change"],
-                                       "primary"),
-                            _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
-                                                   "the task was already met"])]}
-    if kind == "check_failed":
-        c = rec.get("check") or {}
-        return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": c.get("cmd") or "",
-                                                                                         "exit": c.get("exit")}],
-                "buttons": [show, _btn("b_fix_check", ["ccx", "resume", rid, "the check fails: fix it"], "primary")]}
-    if kind in ("quota", "capacity", "timeout"):
-        ra = ((rec.get("attempts") or [{}])[-1]).get("retry_after")
-        # a stalled run (run.stall_minutes, #339) is kept as kind "timeout": named as what stopped it (#343)
-        name = "stalled" if kind == "timeout" and rec.get("stalled") else kind
-        return {"kind": "decide", "what": "a_" + name,
-                "why": ["w_" + name, {"at": ra}],
-                "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
-    if kind == "over_budget":
-        return {"kind": "decide", "what": "a_over_budget", "why": ["w_over_budget", {}],
-                "buttons": [show, _btn("b_more_budget", ["ccx", "resume", rid, "--budget", "{usd}"], "primary")]}
-    if rec.get("auth_problem"):
-        return {"kind": "decide", "what": "a_auth", "why": ["w_auth", {"agent": rec.get("to")}],
-                "buttons": [_btn("b_login", f"{rec.get('to')} login", "primary")]}
-    if kind == "env":
-        # the machine, not the task (delegate.env_failure): trying again meets the same wall, so no "Try again";
-        # the fix (delegate.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,
-        # not run from the page), and ccx resume continues once it is fixed
-        agent = rec.get("to") or ""
-        err = rec.get("env_error") or ""
-        if not err:                                  # no reason kept: the exit code, else no empty brackets
-            ex = ((rec.get("attempts") or [{}])[-1]).get("exit")
-            err = f"exit {ex}" if ex not in (None, "") else ""
-        why = (("w_env_codex" if agent == "codex" else "w_env") if err else
-               ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
-        from .delegate import env_cause
-        if env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
-            why = "w_env_codex_uac"
-        return {"kind": "decide", "what": "a_env",
-                "why": [why, {"agent": agent, "err": err, "rid": rid}],
-                "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
-    if not rec.get("ok") or res.get("status") in ("failed", "blocked"):
-        return {"kind": "decide", "what": "a_failed", "why": ["w_failed", {}],
-                "buttons": [show, _btn("b_retry", ["ccx", "resume", rid, "Try again: " + (
-                    res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
-    if res.get("status") in ("done", "partial"):
-        # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
-        return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
-                "reasons": True,
-                "buttons": [_btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
-                            _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",
-                                           "{note}"], "bad"),
-                            _btn("b_see_change", _diff_cmd(rec))]}
-    return None
 
 
 def fill(argv: list[str], given: dict | None) -> list[str]:
@@ -640,57 +338,7 @@ def fill(argv: list[str], given: dict | None) -> list[str]:
     return out
 
 
-def _diff_cmd(rec: dict) -> str:
-    files = (rec.get("result") or {}).get("files_changed") or []
-    cwd = rec.get("cwd") or "."
-    words = [str(x) for x in (cwd, *files[:8])]                        # names must stay exact, or none is written
-    exact = all(printed.inside_quotes(x) == x and "\\\\" not in x for x in words) and "".join(words).count("%") < 2
-    return f"git -C {_q(cwd)} diff -- " + " ".join(_q(f) for f in files[:8]) if files and exact else \
-        f"ccx show {rec['run_id']} --full"
-
-
-def _who_rung(rung: str | None) -> str:
-    if not rung:
-        return ""
-    bits = str(rung).split(":")
-    return " · ".join(b for b in bits[:2] if b)
-
-
 STEP = {"sent": 0, "working": 1, "self": 2, "check": 3, "review": 4, "verdict": 5, "done": 6}
-
-
-def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
-    """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
-    can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
-    `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
-    `undo_unreadable`: there is a record but it cannot be read, so neither can be said. File reads only, no git."""
-    if rec.get("state") == "running" or rec.get("mode") != "write":
-        return False, {}
-    run_dir = rd.p.runs / str(rec["run_id"])
-    f = run_dir / "undone.json"
-    if not f.exists():
-        return (run_dir / "undo.json").is_file(), {}
-    try:
-        done = rd.json_file(f)
-    except RecursionError:                          # a damaged record: deeply nested
-        done = None
-    ts = done.get("ts") if isinstance(done, dict) else None
-    lists = {k: done[k] for k in UNDO_LISTS if k in done} if isinstance(done, dict) else {}
-    if (type(ts) not in (int, float) or not 0 < ts < 1e12            # NaN and Infinity fail the range too
-            or not all(isinstance(v, list) and all(isinstance(n, str) for n in v) for v in lists.values())):
-        return False, {"undo_unreadable": True}
-    left: dict = {}
-    for k, v in lists.items():
-        if v:                                       # a hand-made name may hold a lone surrogate: still sendable
-            left[k] = [n.encode("utf-8", "replace").decode("utf-8") for n in v[:UNDO_LIST_MAX]]
-            left[f"{k}_n"] = len(v)
-    if left and done.get("lists_scope") == "group":                 # #890: the lists of all runs undone together
-        left["group"] = True
-    return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
-
-
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")    # what undone.json says was not taken back
-UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 
 
 def _record_unreadable(run_id: str) -> str:
@@ -698,7 +346,7 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
-def undo_preview(p: Paths, run_id: str) -> dict:
+def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     """What the page's "Undo this run" would do now, from `ccx undo <id>`'s own dry run, for the confirm box.
     LookupError (said on the page) when the page must not offer it: the run or a link going on from it is running,
     it was undone already, git cannot list the files, or the undo would also put back files this run did not leave
@@ -709,14 +357,19 @@ def undo_preview(p: Paths, run_id: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
-    rec = _read_json(run_dir / "run.json")
-    if not isinstance(rec, dict):
-        raise LookupError(f"no ccx run {run_id}")
+    patience = ledger.Patience()
+    rec, why = ledger.look_record(run_dir / "run.json", patience=patience)
+    if rec is None:
+        raise LookupError(f"no ccx run {run_id}" if why == ledger.MISSING else
+                          f"{ledger.cannot_read(run_id)}: reload in a moment, or `ccx undo {run_id}` in a terminal")
     if rec.get("state") == "running":
         raise LookupError("this run is running again: undo it after it has finished")
     if (run_dir / "undone.json").exists():
         raise LookupError("this run was undone already: reload")
-    busy = chain_running(p, run_id)
+    busy, unread = chain_running(p, run_id, patience) or (None, None)
+    if unread:
+        raise LookupError(f"{ledger.cannot_read(unread)}, so nobody can tell whether a run works on these files now: "
+                          f"try again in a moment, or `ccx undo {run_id}` in a terminal says more")
     if busy:
         raise LookupError(f"run {busy} goes on from this one and is running: undo after it has finished")
     try:
@@ -744,7 +397,7 @@ def undo_preview(p: Paths, run_id: str) -> dict:
                           f"be told), because the run changed a .gitignore ({', '.join(ignored[:5])}{more}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
-    if only_index:                            # #896: the confirm box lists files put back or moved, not these
+    if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
                           f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
     card = judge(p, run_id)
@@ -763,6 +416,10 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         raise LookupError(f"undo would also put back files this run did not leave changed ({', '.join(extra[:5])}"
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
+    if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
+        if dry.get("apply_blocked"):
+            raise LookupError(dry["apply_blocked"])
+        return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
             "chain_from": dry.get("chain_from")}
@@ -790,6 +447,7 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
 def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title: str) -> dict:
     atts = rec.get("attempts") or []
     last = atts[-1] if atts else {}
+    unread = sum(1 for a in atts if ledger.usage_unread(a))
     first = rec.get("first_rung") or ""
     model = last.get("model") or (first.split(":")[1] if first.count(":") >= 1 else "")
     res = rec.get("result") or {}
@@ -800,7 +458,9 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     skip = []
     if not rec.get("check"):
         skip.append(STEP["check"])
-    if not rec.get("review") or (rec.get("review") or {}).get("verdict") in ("not-run", "skipped"):
+    rv = rec.get("review") or {}
+    seen = review_shown(rv)                         # never `verdict` alone: a pass that does not count says so (#1796)
+    if seen in ("none", "not-run", "skipped", "not-independent"):
         skip.append(STEP["review"])
     if running:
         status, step = "run", STEP["working"]
@@ -816,19 +476,21 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
     secs = round(sum(a.get("seconds") or 0 for a in atts), 1)
     if running:
         secs = round(now - float(rec.get("ts") or now), 1)
-    rv = rec.get("review") or {}
     piece = {
         "id": _sid(rec["run_id"]), "run_id": rec["run_id"], "title": title, "worker": rec.get("to"),
         "headline": leadview.record_headline(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
-        "skip": skip, "secs": secs, "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
-        "tokens": lv["tokens"] if running and lv["tokens"] else _tokens(rec),
+        "skip": skip, "secs": secs, "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
+        # running: None = unknown, not the attempts before; ended: None when none of its usage could be read (#1564)
+        "tokens": lv["tokens"] if running else (_tokens(rec) or None) if unread else _tokens(rec),
+        **({"usage_unread": unread} if unread and not running else {}),
         "live": running, "beat": lv["beat"], "ts": rec.get("ts"),
+        **({"no_live_tokens": lv["unsupported"]} if lv.get("unsupported") else {}),     # said, not left blank (#1568)
         "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
         "summary": res.get("summary") or rec.get("error") or "", "files": res.get("files_changed") or [],
         "verification": _clip(res.get("verification"), JUDGE_TEXT_MAX),     # U1: what the agent says it checked
         "check": check_view(rec.get("check")),                              # ... and what ccx ran (cmd, exit, tail)
-        "review": ({"verdict": rv.get("verdict"), "issues": rv.get("issues") or [],
+        "review": ({"verdict": seen if rv.get("verdict") else None, "issues": rv.get("issues") or [],
                     **({"skipped": rv["skipped"]} if rv.get("skipped") else {})} if rv else None),
         "verdict": ({"ok": v.get("ok"), "soft": bool(v.get("soft")), "reason": v.get("reason")} if v else None),
         "attempts": len(atts), "rungs": [a.get("rung") for a in atts],
@@ -858,10 +520,11 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
         prev = a
     rv = rec.get("review") or {}
     if rv.get("verdict") in ("pass", "issues", "unclear"):
-        out.append({"ts": t, "k": "h_review_" + rv["verdict"], "p": {"by": _who_rung(rv.get("by")), "t": title},
-                    "tone": "bad" if rv["verdict"] == "issues" else "ok" if rv["verdict"] == "pass" else ""})
+        seen = review_shown(rv)
+        out.append({"ts": t, "k": "h_review_" + seen, "p": {"by": _who_rung(rv.get("by")), "t": title},
+                    "tone": "bad" if seen == "issues" else "ok" if seen == "pass" else ""})
     if rec.get("state") == "finished":
-        k = rec.get("kind")
+        k = "over_budget" if rec.get("kind") == "max_usd" else rec.get("kind")
         st = (rec.get("result") or {}).get("status")
         key = ("h_" + k) if k in ("needs_write", "check_failed", "check_broken", "review_failed", "quota", "capacity", "timeout",
                                   "over_budget", "no_changes", "env", "ok_self_checked") \
@@ -977,18 +640,11 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             src = meta.get("source")
             if isinstance(src, dict) and src.get("subagent"):
                 continue
-            model = ""
-            for line in reversed(_tail_lines(f)):
-                if '"turn_context"' in line:
-                    try:
-                        model = ((json.loads(line).get("payload") or {}).get("model")) or ""
-                    except ValueError:
-                        continue
-                    break
             from .usage import codex_children
-            kids = codex_children(sid, since)
-            out.append({"agent": "codex", "model": model, "session": sid, "cwd": meta.get("cwd") or "",
-                        "last": mt, "helpers": [{"id": k[-8:], "model": ""} for k in kids]})
+            unread: list = []
+            kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
+            out.append({"agent": "codex", "model": agents.codex_log.last_model(_tail_lines(f)), "session": sid,
+                        "cwd": meta.get("cwd") or "", "last": mt, "helpers": [{"id": k[-8:], "model": ""} for k in kids]})
     return out
 
 
@@ -1014,145 +670,13 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
             if f:
                 model = _last_model(f) if agent == "claude" else ""
                 if agent == "codex":
-                    for line in reversed(_tail_lines(f)):
-                        if '"turn_context"' in line:
-                            try:
-                                model = ((json.loads(line).get("payload") or {}).get("model")) or ""
-                            except ValueError:
-                                continue
-                            break
+                    model = agents.codex_log.last_model(_tail_lines(f))
                 return {"agent": agent, "model": model, "title": _first_user_text(f, agent)}
         return {"agent": caller if _can_lead(caller) else None, "model": "", "title": ""}
     return rd.every(f"lead:{sid}", 30, look)
 
 
-# ------------------------------------------------------------------ quota (readings only, never the probe)
-def _fold_rate(state: list, line: str) -> list:
-    """Codex quota samples, as usage.codex_events reads them (token_count lines carry rate_limits)."""
-    if '"rate_limits"' not in line:
-        return state
-    try:
-        e = json.loads(line)
-    except ValueError:
-        return state
-    pl = e.get("payload") or {}
-    t = _ts(e.get("timestamp"))
-    if pl.get("type") != "token_count" or t is None:
-        return state
-    for win in ("primary", "secondary"):
-        w = (pl.get("rate_limits") or {}).get(win) or {}
-        if w.get("used_percent") is not None:
-            state.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                          "resets_at": w.get("resets_at"), "window_minutes": w.get("window_minutes")})
-    return state
-
-
-def _codex_rates(rd: Reader, days: float = 8) -> list[dict]:
-    """quota.codex_readings(), but only the new part of each session file is read on later calls."""
-    root = codex_home() / "sessions"
-    since = time.time() - days * 86400
-    out = []
-    for k in range(int(days) + 2):
-        d = root / time.strftime("%Y/%m/%d", time.localtime(time.time() - k * 86400))
-        for f in (d.glob("rollout-*.jsonl") if d.is_dir() else []):
-            try:
-                if f.stat().st_mtime < since:
-                    continue
-            except OSError:
-                continue
-            out += [r for r in rd.lines(f, _fold_rate, []) if r["ts"] >= since]
-    return out
-
-
-def quota_view(rd: Reader, wait: bool = True) -> list[dict]:
-    """Pace of every quota window from the readings already on disk. wait=False (the server): the first read of
-    a week of Codex logs takes seconds, so it runs in the background and the page shows quota a moment later."""
-    names = tuple(dict.fromkeys((*agents.NAMES, *_ui_providers(rd))))
-
-    def placeholders(error=None):
-        return [{"agent": agent, "window": None, "used": None, "projected": None, "resets_at": None,
-                 "read_at": None, "loading": error is None,
-                 "read_error": _clip(f"{type(error).__name__}: {error}", 240) if error is not None else None}
-                for agent in names]
-
-    def make():
-        from . import quota
-        out = []
-        for agent in names:
-            readings = (_codex_rates(rd) if agent == "codex" else
-                        quota.claude_readings(rd.p) if agent == "claude" else [])
-            for win, w in (quota.pace(readings) if readings else {}).items():
-                out.append({"agent": agent, "window": win, **{k: w.get(k) for k in (
-                    "used", "projected", "projected_at_reset", "resets_at", "hours_left", "reading_age_min",
-                    "freshness", "note")},
-                    "read_at": max(r["ts"] for r in readings if r["window"] == win),
-                    "minutes": next((r.get("window_minutes") for r in reversed(readings) if r["window"] == win), None)})
-            if not any(w["agent"] == agent for w in out):
-                out.append({"agent": agent, "window": None, "used": None, "projected": None,
-                            "resets_at": None, "read_at": None, "freshness": None, "reading_age_min": None})
-        return out
-
-    # Reading errors and freshness change independently of the cached session-file scan. Never probe here.
-    rows = _later(rd, "quota", QUOTA_EVERY_S, make, wait, placeholders(), placeholders)
-    probes = rd.json_file(rd.p.state / "quota-refresh.json") or {}
-    try:
-        threshold = float((rd.cfg().get("quota") or {}).get("auto_refresh_min", 60) or 60)
-    except (TypeError, ValueError):
-        threshold = 60
-    threshold = threshold if threshold > 0 else 60
-    now, out = time.time(), []
-    readers = agents.quota_readers()          # the adapters ccx reads quota for (#1199)
-    for row in rows:
-        row = dict(row)
-        if (row["agent"] in readers and row.get("read_at") is None and not row.get("loading")
-                and not (isinstance(probes, dict) and probes.get(row["agent"]))
-                and not rd.every(f"{row['agent']}-bin", 60, lambda a=row["agent"]: _lead_ready(a))):
-            continue                          # not installed, never read or probed: no row asking to probe it
-        stamp = row.get("read_at")
-        age = max(0, (now - stamp) / 60) if stamp is not None else None
-        probe = probes.get(row["agent"]) if isinstance(probes, dict) else None
-        row.update(freshness=round(age, 1) if age is not None else None,
-                   reading_age_min=round(age) if age is not None else None,
-                   stale=age is not None and age > threshold, auto_refresh_min=threshold,
-                   loading=bool(row.get("loading")), read_error=row.get("read_error"),
-                   unknown=row.get("used") is None and not row.get("loading") and not row.get("read_error"),
-                   error=(_clip(probe.get("error"), 240) or None) if isinstance(probe, dict) else None,
-                   probe_at=probe.get("ts") if isinstance(probe, dict) else None)
-        row["reader"] = row["agent"] in readers
-        row["refresh_command"] = {"claude": "ccx quota --probe", "codex": "ccx quota --refresh"}.get(row["agent"])
-        out.append(row)
-    return out
-
-
-def _later(rd: Reader, key: str, seconds: float, make, wait: bool, empty, on_error=None):
-    """rd.every(key, seconds, make), except that with wait=False a slow first read runs in the background and the
-    page gets `empty` (then the last value) until it is done. A failure gives on_error(error), or `empty`."""
-    def safe():
-        try:
-            return make()
-        except Exception as error:  # noqa: BLE001 — odd files never break the page
-            return on_error(error) if on_error else empty
-    hit = rd._timed.get(key)
-    if wait or (hit and time.time() - hit[0] < seconds):
-        return rd.every(key, seconds, safe)
-    if key not in rd._busy:
-        rd._busy.add(key)
-
-        def bg():
-            try:
-                rd._timed[key] = (time.time(), safe())
-            finally:
-                rd._busy.discard(key)
-        threading.Thread(target=bg, daemon=True).start()
-    return hit[1] if hit else empty
-
-
 # ------------------------------------------------------------------ K6: across projects, this month
-def _catalog(rd: Reader) -> dict[Path, dict]:
-    """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
-    from . import projects
-    cat = rd.json_file(projects.store(rd.p)) or {}
-    return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
 
 
 def _rules(rd: Reader, e: dict) -> list[dict]:
@@ -1192,23 +716,21 @@ def _inbox(rd: Reader) -> int | None:
     return rd.every("inbox", 30, look)
 
 
-def month_start(now: float) -> float:
-    t = time.localtime(now)
-    return time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, -1))
-
-
 def month_view(rd: Reader, wait: bool = True) -> dict | None:
     """This calendar month's sub-agent spend and the saving `ccx report` computes (the same rule: measured by
     `ccx trial` when it has enough tasks, else a model estimate against the lead's own price). Read from the
     ledger in the background every few minutes; None until the first read is done."""
-    mode = (load_config(rd.p).get("billing") or {}).get("mode", "api")
+    cfg = load_config(rd.p)
+    mode = (cfg.get("billing") or {}).get("mode", "api")
     def make():
         from . import report
         now = time.time()
         start = month_start(now)
-        s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
+        with display_snapshot(rd.p, cfg):  # make can run on a background thread
+            s = report.summarize(rd.p, report.collect(rd.p, max(1 / 24, (now - start) / 86400), include_lead=False))
         t = s["totals"]
-        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"], "saving": t["saving"],
+        return {"since": start, "sub_usd": t["sub_ae"], "runs": t["runs"],
+                **({"usd_unknown": t["runs_cost_open"]} if t.get("runs_cost_open") else {}), "saving": t["saving"],
                 "quota_units": t.get("sub_quota_units", 0), "billing": s.get("billing", {"mode": "api"}),
                 "kind": t["saving_kind"], "ci95": t["saving_ci95"], "n": t["saving_n"]}
     key = "month" if mode == "api" else f"month:{mode}"
@@ -1216,7 +738,6 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
 
 
 # ------------------------------------------------------------------ U7: who leads a project, and switching
-HANDOFFS_MAX = 50
 
 
 def _can_lead(name) -> bool:
@@ -1228,46 +749,6 @@ def _lead_names() -> tuple[str, ...]:
     """`ccx handoff --to` choices that can sit in the lead's chair: the adapters that can lead (#1199), by name (the
     page always listed claude, codex, dsh in that order)."""
     return tuple(sorted(agents.leads()))
-
-
-def handoff_history(rd: Reader, root: Path) -> list[dict]:
-    """The project's handoffs between leads, oldest first, from the header ccx writes on each file in
-    .ccx/handoffs/ (project.handoff): {ts, from, to, file}. Read only; each file's first line only."""
-    from .project import _HEAD, _order
-
-    def look():
-        d = root / ".ccx" / "handoffs"
-        try:
-            files = sorted(d.glob("*.md"), key=_order)[-HANDOFFS_MAX:] if d.is_dir() else []
-        except OSError:
-            return []
-        out = []
-        for f in files:
-            try:
-                with open(f, encoding="utf-8", errors="replace") as fh:
-                    m = _HEAD.match(fh.readline())
-            except OSError:
-                continue
-            if not m:
-                continue
-            try:
-                ts = time.mktime(time.strptime(m.group(3)[:19], "%Y-%m-%dT%H:%M:%S"))
-            except (ValueError, OverflowError):
-                continue
-            out.append({"ts": ts, "from": _field(m.group(1)), "to": _field(m.group(2)),
-                        "file": f.relative_to(root).as_posix()})
-        return sorted(out, key=lambda h: h["ts"])
-    d = root / ".ccx" / "handoffs"
-    try:                                          # read again only when a handoff was added or removed
-        key = ("handoffs", d.stat().st_mtime_ns)
-    except OSError:
-        return []
-    hit = rd._json.get(d)
-    if hit and hit[0] == key:
-        return hit[1]
-    val = look()
-    rd._json[d] = (key, val)
-    return val
 
 
 def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
@@ -1295,10 +776,9 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
     # one button per other lead that is installed here (#1199: never one for a tool this machine does not have)
     # A `ccx demo` hub keeps its buttons for the usual leads whatever this machine has: its leads are demo data and
     # a handoff there only writes a demo file (as before #1199; dsh still only where installed)
-    from .demo import is_demo
     shown = set(agents.auto_routed()) if is_demo(rd.p) else set()
     targets = [a for a in names if a != current
-               and (a in shown or rd.every(f"{a}-bin", 60, lambda a=a: _lead_ready(a)))]
+               and (a in shown or rd.every(f"{a}-bin", 60, lambda a=a: quotaview._lead_ready(a)))]
     ctl = []
     if current:
         for i, a in enumerate(targets):
@@ -1307,15 +787,6 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
             b["handoff"] = {"to": a, "by": current}
             ctl.append(b)
     return {"current": current, "ctl": ctl, "periods": periods[-12:], "switches": hist[-12:]}
-
-
-def _lead_ready(agent: str) -> bool:
-    """A lead is offered on the switch-lead panel only where its CLI is installed (dsh since U7, all of them #1199)."""
-    try:
-        from .runners import find_bin
-        return bool(find_bin(agent))
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def lead_hist(sw: dict, task: dict) -> list[dict]:
@@ -1387,7 +858,8 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             land = st == "unverified" and it.get("worktree") and not it.get("merged")
             if land:
                 b[0] = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
-            else:
+            elif not (_unmerged(it) and it.get("run")):
+                # else it stays the verdict on its run, as `ccx q ls` says (#1219)
                 b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
             b[1] = _btn(b[1]["label"], ["ccx", "q", "done", it["id"], "--ok", "0", "--note", "{note}", "--cwd",
                                         str(root)], b[1]["style"])
@@ -1398,12 +870,14 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_dep_blocked",
                                             "why": ["w_q_dep_blocked", {"s": ", ".join(it.get("blocked_by") or [])}],
                                             "buttons": [_btn("b_tree", "ccx q tree")]})
-        elif st in ("needs_write", "blocked", "failed") and not pc.get("act"):
+        elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") or wq.is_stopped(it)):
+            # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
+            go = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"]
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
                                                                                              {"s": it.get("summary") or ""}],
                                             "buttons": [show, _btn("b_q_resume", ["ccx", "q", "--cwd", str(root),
-                                                                                  "resume"], "primary")]})
+                                                                                  *go], "primary")]})
         act = pc.get("act")
         if act and act.get("what") == "a_review_failed" and it.get("verdict") is None:
             # overruling the review, or handling it by hand, is a verdict on the queue piece (`ccx q done`, which
@@ -1466,11 +940,6 @@ def brief_notes(rd: Reader, run_dir: Path) -> list[int]:
     return seqs
 
 
-# a run that ended for one of these reasons says nothing about whether the work (or a note it carried) was right
-NOT_WRONG = {"env", "quota", "capacity", "user_stopped", "over_budget", "max_usd", "policy", "needs_write", "timeout", "no_answer",
-             "check_baseline_failed"}
-
-
 def _hard(rec: dict, verdict: dict | None) -> dict | None:
     """The person's own verdict, or None: an automatic (soft) one is not theirs."""
     v = verdict if verdict is not None else rec.get("verdict")
@@ -1514,14 +983,14 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
     v = _hard(rec, verdict)
     last = atts[-1] if atts else {}
     return {"run_id": rec["run_id"], "piece": piece_run.get(rec["run_id"], rec["run_id"]), "ts": rec.get("ts"),
-            "from": rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
+            "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
             "rung": last.get("rung") or rec.get("first_rung"), "rounds": len(atts),
-            "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
-            "running": rec.get("state") == "running", "ok": rec.get("ok"), "kind": rec.get("kind"),
+            "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
+            "running": rec.get("state") == "running", "ok": _ok(rec), "kind": rec.get("kind"),
             "headline": leadview.record_headline(rec),
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
-            "review": rv.get("verdict") if rv.get("verdict") not in (None, "not-run") else None,
+            "review": review_shown(rv) if rv.get("verdict") not in (None, "not-run") else None,
             "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
             "verdict": v.get("ok") if v else None, "outcome": _outcome(rec, verdict),
             "notes": brief_notes(rd, p.runs / rec["run_id"])}
@@ -1614,6 +1083,8 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
             k = a.get("rung") or "?"
             x = rungs.setdefault(k, {"rung": k, "tier": a.get("tier") or r.get("tier"), "usd": 0.0, "runs": 0})
             x["usd"] = round(x["usd"] + float(a.get("ae_usd") or 0), 6)
+            if cost_unknown(a):
+                x["usd_unknown"] = x.get("usd_unknown", 0) + 1
         rv = r.get("review") or {}
         if rv.get("usd"):                         # the review's own spend: a chip of its own beside the rung's
             by = rv.get("by") or "?"
@@ -1621,7 +1092,7 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
             x["usd"] = round(x["usd"] + float(rv["usd"]), 6)
         for k in {a.get("rung") or "?" for a in r.get("attempts") or []}:
             rungs[k]["runs"] += 1
-    spend = {"usd": round(sum(_usd(r) for r in week), 4), "runs": len(week),
+    spend = {"usd": round(sum(_usd(r) for r in week), 4), **_usd_unknown(week), "runs": len(week),
              "rungs": sorted(rungs.values(), key=lambda x: -x["usd"])}
     cfg = load_config(p)
     if (cfg.get("billing") or {}).get("mode", "api") == "subscription":
@@ -1631,7 +1102,7 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
         "agents": sorted(names), "edges": edges[:12],
         "threads": threads[:MAP_THREADS_MAX], "threads_total": len(threads),
         "todos": todos,
-        "talks": [{k: x.get(k) for k in ("id", "question", "state", "usd", "ts")} | {"turns": len(x.get("turns") or [])}
+        "talks": [{k: x.get(k) for k in ("id", "question", "state", "usd", "usd_unknown", "ts")} | {"turns": len(x.get("turns") or [])}
                   for x in talks if shown_root(x.get("cwd")) == root][:MAP_THREADS_MAX],
         "memory": {"total": len(live), "here": sum(memory.relevant(e, root.name) for e in live),
                    "carried": sum(1 for row in rows if row["notes"]), "notes": notes},
@@ -1654,15 +1125,18 @@ def measured_ref(rd: Reader) -> dict | None:
 
 def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader | None = None,
             now: float | None = None, quota_wait: bool = True) -> dict:
+    """Reads the configuration strictly: the buttons and the export use this too. Only a GET that draws the page
+    wraps it in display_snapshot()."""
     rd = rd or Reader(p)
     now = now or time.time()
     since = now - days * 86400
     cfg = load_config(p)
     from . import ledger
     billing = ledger.billing_config(cfg)
-    booked = {r.get("run_id"): r for r in rd.lines(p.ledger, _fold_rows, []) if not r.get("type")} \
-        if p.ledger.exists() else {}
-    verdicts = rd.lines(p.ledger, _verdict_rows, {}) if p.ledger.exists() else {}
+    rd.skipped.clear()                               # counted again below, for the files this page shows
+    rows = rd.ledger_rows()
+    booked = {r.get("run_id"): r for r in rows if not r.get("type")}
+    verdicts = ledger.last_verdicts(rows)
     recs: dict[str, dict] = {}
     if p.runs.exists():
         for d in p.runs.iterdir():
@@ -1693,7 +1167,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         roots.setdefault(root_of(r), {})
     catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and (wq.qdir(root) / "queue.jsonl").exists():
+        if root not in roots and wq.journal(root).exists():
             roots[root] = {}
     tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
 
@@ -1708,17 +1182,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
     for root in roots:
-        qf = wq.qdir(root) / "queue.jsonl"
-        if not qf.exists():
-            continue
-        try:
-            st = qf.stat()
-            key = ("queue", st.st_mtime_ns, st.st_size)
-        except OSError:
-            continue
-        hit = rd._json.get(qf)
-        q = hit[1] if hit and hit[0] == key else wq.load(root)
-        rd._json[qf] = (key, q)
+        q = wq.from_events(root, rd.records(wq.journal(root), wq.read_event))
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -1743,7 +1207,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": wq.spent(q), "budget": q.get("budget_usd"), "pieces": pieces,
+            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q),
+            "budget": q["budget_usd"] if _is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
@@ -1780,6 +1245,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             pc["id"] = _sid(head)
             pc["test"] = any(is_test(shown[x], scratch) for x in runs)
             pc["usd"] = round(sum(_usd(shown[x]) for x in runs), 6)
+            pc.update(_usd_unknown(shown[x] for x in runs))
             pc["rounds"] = len(runs)
             pieces.append(pc)
             for x in runs:
@@ -1790,7 +1256,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "title": lead.get("title") or pieces[0]["title"],     # no lead title: its first piece's (never blank)
             "asked": min(float(shown[h].get("ts") or now) for h in heads), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": round(sum(x["usd"] for x in pieces), 6), "budget": None, "pieces": pieces, "ctl": [],
+            "spent": round(sum(x["usd"] for x in pieces), 6), "spent_unknown": sum(x.get("usd_unknown", 0) for x in pieces),
+            "budget": None, "pieces": pieces, "ctl": [],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
     current = [{**x, "test": is_scratch(x.get("cwd"), scratch)} for x in leads(rd, mine)]
@@ -1883,9 +1350,9 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         n_sugs = len(ranked)
     except Exception:  # noqa: BLE001 — the page still shows the rest
         sugs, n_sugs = [], 0
-    from .demo import is_demo
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
+        "unreadable_lines": sum(rd.skipped.values()),
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
@@ -1895,7 +1362,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         "suggestions_total": n_sugs, "others": others, "others_total": len(quiet),
         "month": month_view(rd, quota_wait), "inbox": _inbox(rd),
         "today": today_view(rd, shown.values(), cfg, scratch, now),
-        "week": {"usd": round(sum(_usd(r) for r in week), 4),
+        "week": {"usd": round(sum(_usd(r) for r in week), 4), **_usd_unknown(week),
                  "quota_units": round(sum(_quota_units(r, cfg) for r in week), 6),
                  "cash_usd": round(sum(_usd(r) for r in week if r.get("to") in providers or r.get("provider")), 4),
                  "runs": len(week), "verdicts": len(hard), "verdicts_needed": VERDICTS_TO_KNOW},
@@ -1908,7 +1375,7 @@ def today_view(rd: Reader, records, cfg: dict, scratch: list, now: float) -> dic
     start = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
     runs = [r for r in records if start <= float(r.get("ts") or 0) <= now and not is_test(r, scratch)]
     return {"date": time.strftime("%Y-%m-%d", day), "since": start, "until": now,
-            "usd": round(sum(_usd(r) for r in runs), 4),
+            "usd": round(sum(_usd(r) for r in runs), 4), **_usd_unknown(runs),
             "quota_units": round(sum(_quota_units(r, cfg) for r in runs), 6), "runs": len(runs),
             "waiting": waiting(rd.p, rd=rd), "scope": "delegated_runs", "basis": "run_start_local_date"}
 
@@ -1945,16 +1412,11 @@ def _walk(pieces: list[dict]):
         yield from _walk(pc.get("children") or [])
 
 
-def ui_lang(cfg: dict) -> str | None:
-    v = (cfg.get("ui") or {}).get("lang")
-    return v if v in ("zh", "en") else None
-
-
 def run_detail(p: Paths, run_id: str) -> dict:
     """One run for the side panel's 'details': compact facts, no logs."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise ValueError("bad run id")
-    from .delegate import compact
+    from .receipt import compact
     from .ledger import load_run
     rec = load_run(p, run_id)
     cfg = load_config(p)
@@ -1974,13 +1436,26 @@ def run_detail(p: Paths, run_id: str) -> dict:
 
 
 # ------------------------------------------------------------------ P2-12: full run pages (separate from the compact side panel)
-RUN_TEXT_MAX, RUN_EVENTS_MAX = 120_000, 1200
+RUN_TEXT_MAX = 120_000
 CHAT_TTL_S = 60
 CHAT_COMMANDS = ("run", "say", "review", "discuss", "show")
+CHAT_COPY_COMMANDS = ("run", "say", "discuss")
 
 
-def _activity_ts(value) -> float | None:
-    return float(value) if isinstance(value, (int, float)) else _ts(value) if isinstance(value, str) else None
+class RunUnreadable(FileNotFoundError):
+    """The run's record is there but cannot be read (#1566): answered like a missing one, but not called missing."""
+
+
+def _no_record(f: Path) -> FileNotFoundError:
+    rid = f.parent.name
+    try:
+        f.stat()                         # not `exists`: since Python 3.14 that says no for a closed folder too
+        there = True
+    except (FileNotFoundError, NotADirectoryError):
+        there = False
+    except OSError:                      # a folder closed to this user: nothing says that it is not there
+        there = True
+    return RunUnreadable(ledger.cannot_read(rid)) if there else FileNotFoundError(f"no ccx run {rid!r}")
 
 
 def _run_record(rd: Reader, rid: str) -> tuple[Path, dict]:
@@ -1991,7 +1466,7 @@ def _run_record(rd: Reader, rid: str) -> tuple[Path, dict]:
         raise ValueError("bad run id")
     rec = rd.json_file(d / "run.json")
     if not isinstance(rec, dict):
-        raise FileNotFoundError(f"no ccx run {rid!r}")
+        raise _no_record(d / "run.json")
     return d, {**rec, "run_id": rid}
 
 
@@ -2074,9 +1549,10 @@ def _run_row(rd: Reader, rec: dict) -> dict:
     task = _visible_brief(d)
     return {"run_id": rec["run_id"], "ts": ts, "project": _pid(root) if root else None,
             "headline": leadview.record_headline(rec),
-            "project_name": root.name if root else "", "from": rec.get("caller"), "to": rec.get("to"),
+            "project_name": root.name if root else "", "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"),
             "rung": last.get("rung") or rec.get("first_rung"), "task": _short(task or rec.get("label") or ""),
-            "status": display_status, "display_status": display_status, "running": running, "usd": _usd(rec), "seconds": seconds,
+            "status": display_status, "display_status": display_status, "running": running, "usd": _usd(rec), **_usd_unknown([rec]),
+            "seconds": seconds,
             "summary": _short((rec.get("result") or {}).get("summary") or rec.get("error") or ""),
             "kind": rec.get("kind"), "href": f"/runs/{rec['run_id']}", **notices}
 
@@ -2102,10 +1578,13 @@ def _cached_run_row(rd: Reader, f: Path) -> dict:
 def runs_view(rd: Reader, project: str = "", status: str = "", date: str = "", until: str = "",
               page: int = 0, limit: int = 200) -> dict:
     """All saved runs, including live and internal ones. Filters never hide a running record by age."""
-    rows, projects = [], {}
+    rows, projects, unread = [], {}, 0
     for f in rd.p.runs.glob("*/run.json"):
         try:
             row = _cached_run_row(rd, f)
+        except RunUnreadable:                    # whose and from when is not known: counted, whatever the filter
+            unread += 1
+            continue
         except (OSError, ValueError, KeyError, TypeError):
             continue
         projects[row["project"]] = row["project_name"]
@@ -2124,62 +1603,8 @@ def runs_view(rd: Reader, project: str = "", status: str = "", date: str = "", u
     total = len(rows)
     page = max(0, min(page, max(0, (total - 1) // limit)))
     return {"runs": rows[page * limit:(page + 1) * limit], "total": total, "page": page, "page_size": limit,
-            "has_next": (page + 1) * limit < total, "has_previous": page > 0,
+            "has_next": (page + 1) * limit < total, "has_previous": page > 0, "unreadable": unread,
             "projects": [{"id": k, "name": v} for k, v in projects.items() if k], "poll_s": 5}
-
-
-def _activity_lines(state: dict, line: str) -> dict:
-    from .reqstats import activity_event
-    try:
-        e = json.loads(line)
-        if isinstance(e, dict):
-            added = activity_event(e, state["tools"])
-            for item in added:
-                item["seq"] = state["count"]
-                state["count"] += 1
-            state["events"].extend(added)
-            state["events"] = state["events"][-RUN_EVENTS_MAX:]
-    except (ValueError, TypeError, AttributeError, RecursionError):
-        pass                                  # incomplete / non-JSON stderr is not an invented event
-    return state
-
-
-def run_activity(rd: Reader, d: Path, rec: dict, after: int = 0, source: str = "") -> dict:
-    files = sorted({*d.glob("events.*.log"), *d.glob("stream*.jsonl"), *d.glob("stderr.*.log")})
-    files = [f for f in files if f.resolve().parent == d.resolve()]
-    # ccx buffers exec stdout until an attempt ends. The tool's own session is the live source meanwhile.
-    session_source = False
-    if rec.get("state") == "running" and rec.get("session_id"):
-        cli = cli_of(rec.get("to"), rd.cfg())
-        sid = str(rec["session_id"])
-        if cli in ("codex", "claude") and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
-            f = _session_file(rd, cli, sid)
-            if f:
-                files = [f]
-                session_source = True
-    events = []
-    generations = []
-    for f in files:
-        st = rd.lines(f, _activity_lines, {"events": [], "tools": {}, "count": 0})
-        generations.append([str(f), (rd._tail.get((f, _activity_lines.__name__)) or {}).get("source")])
-        for e in st["events"]:
-            if session_source:
-                event_time, since = _activity_ts(e.get("ts")), _activity_ts(rec.get("ts"))
-                if event_time is not None and since is not None and event_time < since:
-                    continue
-                if event_time is None and (rec.get("resumed_from") or rec.get("continued")):
-                    continue                    # an undated historical session row cannot be assigned to this run
-            events.append({**e, "id": f"{f.name}:{e['seq']}", "source": f.name})
-    # Timestamps are absent in some exec versions. Keep source order there and say unknown in the page.
-    if events and all(_activity_ts(e.get("ts")) is not None for e in events):
-        events.sort(key=lambda e: _activity_ts(e["ts"]))
-    events = events[-RUN_EVENTS_MAX:]
-    key = hashlib.sha1(json.dumps([generations, rec.get("ts") if session_source else None]).encode()).hexdigest()[:16]
-    # Include the first retained id so a capped/replaced file resets a client's cursor instead of losing rows.
-    key += ":" + (events[0]["id"] if events else "empty")
-    reset = source != key or after < 0 or after > len(events)
-    return {"events": events[0 if reset else after:], "cursor": len(events), "source": key, "reset": reset,
-            "limit": RUN_EVENTS_MAX}
 
 
 def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
@@ -2214,7 +1639,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
         vals = [a["quota_units"] for a in rec.get("attempts") or [] if a.get("quota_units") is not None]
         units = sum(vals) if vals and all(isinstance(x, (float, int)) for x in vals) else vals or None
     if units is None:
-        rows = rd.lines(rd.p.ledger, _fold_rows, [])
+        rows = rd.ledger_rows()
         units = next((r.get("quota_units") for r in reversed(rows) if r.get("run_id") == rid
                       and r.get("quota_units") is not None), None)
     return {**_run_row(rd, rec),
@@ -2224,46 +1649,28 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
             "checks": {**(check_view(check) or {}), "covers": check.get("covers"),
                        "basis_changed": check.get("basis_changed", (check.get("covers") or {}).get("basis_changed")),
                        "added_to": check.get("added_to", (check.get("covers") or {}).get("added_to"))},
-            "review": {"by": review.get("by"), "verdict": review.get("verdict"),
+            "review": {"by": review.get("by"), "verdict": review_shown(review) if review.get("verdict") else None,
                        "error": review.get("error"), "skipped": review.get("skipped"),
                        "summary": review.get("summary"), "issues": review.get("issues_full") or review.get("issues") or [],
                        "notes": review.get("notes") or [],
                        "fixes": fixes, "round": rec.get("review_round")},
             "receipt": {"requests": None, "prefix_tokens": None, "first_input": None,
-                        "headline": leadview.record_headline(rec), "ok": rec.get("ok"),
+                        "headline": leadview.record_headline(rec), "ok": _ok(rec),
                         **_run_notices(rec),
-                        **run_fields(rec.get("attempts") or []), "usd": _usd(rec), "quota_units": units,
+                        **run_fields(rec.get("attempts") or []), "usd": _usd(rec), **_usd_unknown([rec]),
+                        "quota_units": units,
                         "kind": rec.get("kind"), "via": rec.get("via") or next((r.get("via") for r in reversed(
-                            rd.lines(rd.p.ledger, _fold_rows, [])) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
+                            rd.ledger_rows()) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
                         "seconds": _run_row(rd, rec)["seconds"],
                         "show": f"ccx show {rid}", "diff": f"/api/judge/{rid}", "undo": f"ccx undo {rid}"}}
 
 
 # ------------------------------------------------------------------ U1: is the sub-agent's work right? (the card)
 JUDGE_DIFF_MAX = 60_000       # bytes of diff the card gets; beyond, it says "truncated"
-JUDGE_FILES_MAX = 300         # file names on either side
 JUDGE_TEXT_MAX = 2000         # the agent's own verification text
-TAIL_MAX = 800                # the check's last output (run_check keeps the same)
 JUDGE_EXCLUDE_MAX = 200       # pre-existing untracked files left out of the diff by name
 GIT_TIMEOUT_S = 20
 _OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-
-
-def _clip(s, n: int) -> str:
-    s = str(s or "")
-    return s if len(s) <= n else s[:n] + "…"
-
-
-def check_view(c: dict | None) -> dict | None:
-    """What ccx ran after the sub-agent said it was done: the command, its exit, the last output, and ccx's notes on
-    it (broken, weak, ran on an unchanged tree). Plain data; the page escapes it."""
-    if not c:
-        return None
-    return {"cmd": c.get("cmd"), "passed": c.get("passed"), "exit": c.get("exit"),
-            "tail": str(c.get("tail") or "")[-TAIL_MAX:], "broken": c.get("broken") or None,
-            "weak": c.get("weak") or None, "unchanged_tree": bool(c.get("unchanged_tree")),
-            "reason": c.get("reason") or None,
-            **{k: c[k] for k in ("stopped", "started") if k in c}}
 
 
 def _read_json(f: Path):
@@ -2282,7 +1689,7 @@ def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
                         "PAGER": "cat"})
     flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        proc = subprocess.Popen([exe_path("git"), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
+        proc = subprocess.Popen([git_exe(repo), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=env, **flags)
     except OSError:
@@ -2342,9 +1749,9 @@ def judge(p: Paths, run_id: str) -> dict:
     run_dir = (p.runs / run_id).resolve()
     if run_dir.parent != runs:
         raise ValueError("bad run id")
-    rec = _read_json(run_dir / "run.json")
-    if not isinstance(rec, dict):
-        raise FileNotFoundError(f"no ccx run {run_id!r}")
+    rec, _ = ledger.look_record(run_dir / "run.json", ledger.SHOW_WAIT)
+    if rec is None:
+        raise _no_record(run_dir / "run.json")
     res = rec.get("result") or {}
     said = [str(x) for x in (res.get("files_changed") or []) if str(x).strip()][:JUDGE_FILES_MAX]
     out = {"run_id": run_id,
@@ -2429,70 +1836,12 @@ def judge(p: Paths, run_id: str) -> dict:
 
 
 # ------------------------------------------------------------------ U2 / I1: the agents' conversation (the board)
-SAY_MAX = 4000                # characters of one reply from the page; longer is refused (never cut)
 SAY_BODY_MAX = 64_000         # bytes of the JSON body that carries it (escapes included)
 CONV_PROJECTS_MAX = 30        # projects with a board in /api/data
 CONV_TODOS_MAX = 40           # to-dos of one project in /api/data
 CONV_THREADS_MAX = 40         # threads in /api/conv, newest first
-CONV_MSGS_MAX = 80            # the latest messages of one thread
-CONV_MSG_CHARS = 6000         # one message's text on the page; longer is cut there and marked (the board keeps it)
 CONV_TOTAL_CHARS = 400_000    # all the text of one /api/conv answer
-CONV_FIELD = 120              # from / to / via / thread names as shown (a thread's exact name goes as `key`)
 _PID = re.compile(r"p[0-9a-f]{10}")
-
-
-def _fold_board(state: list, line: str) -> list:
-    try:
-        e = json.loads(line)
-    except ValueError:
-        return state
-    if isinstance(e, dict) and isinstance(e.get("id"), int) and not isinstance(e.get("id"), bool):
-        state.append(e)
-    return state
-
-
-def _board_file(root: Path) -> Path:
-    return root / ".ccx" / "board.jsonl"
-
-
-def _fold_rows(state: list, line: str) -> list:
-    try:
-        row = json.loads(line)
-    except ValueError:
-        return state
-    if isinstance(row, dict):
-        state.append(row)
-    return state
-
-
-def board_entries(rd: Reader, root: Path) -> list[dict]:
-    """The project's board, read from where the last read stopped (it is append-only). Never written here."""
-    f = _board_file(root)
-    return rd.lines(f, _fold_board, []) if f.exists() else []
-
-
-def _humans(rd: Reader, root: Path) -> dict:
-    h = rd.json_file(root / ".ccx" / "board.humans.json")
-    return {k: v for k, v in h.items() if isinstance(v, int)} if isinstance(h, dict) else {}
-
-
-def _max_machine(cfg: dict) -> int:
-    try:
-        return int((cfg.get("board") or {}).get("max_machine_turns", board.MAX_MACHINE))
-    except (TypeError, ValueError):
-        return board.MAX_MACHINE
-
-
-def _board_ts(s) -> float | None:
-    """board.jsonl's `ts` (local time, %Y-%m-%dT%H:%M:%S) as seconds."""
-    try:
-        return time.mktime(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S"))
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
-def _field(v) -> str:
-    return _clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
 
 
 def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, Path]:
@@ -2500,16 +1849,9 @@ def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, P
     that one and its linked worktrees shown), each with a board file. Nothing else is ever opened."""
     out: dict[str, Path] = {}
     for r in ([proj, *roots] if proj else [*roots, *_catalog(rd)]):
-        if r is not None and _board_file(r).exists():
+        if r is not None and board.journal(r).exists():
             out.setdefault(_pid(r), r)
     return out
-
-
-def _waits(rd: Reader, root: Path, es: list[dict], cfg: dict) -> list[dict]:
-    try:
-        return board.waiting_on_person(es, _humans(rd, root), _max_machine(cfg))
-    except Exception:  # noqa: BLE001 — an odd line never breaks the page
-        return []
 
 
 def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | None,
@@ -2527,18 +1869,13 @@ def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | 
         if ts is not None and ts < since:              # old: the to-do list is about now (the thread still shows)
             continue
         todos.append({"kind": w["kind"], "thread": _field(w["thread"]), "key": str(w["thread"]), "id": w["id"],
-                      "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or ""))})
+                      "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or "")),
+                      "reply_version": rd.draft_version(e)})
     todos.sort(key=lambda x: -x["id"])
     return {"id": _pid(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
             "threads": len({str(e.get("thread")) for e in es}), "messages": len(es),
             "last": _board_ts(es[-1].get("ts")), "todos": todos[:CONV_TODOS_MAX],
             "test": is_scratch(root, scratch)}
-
-
-def _reply_address(parent: dict) -> str:
-    """Whom a reply to `parent` goes to: its writer, or everyone when the person wrote it (as `ccx reply`)."""
-    frm = str(parent.get("from") or "")
-    return frm if board.vendor_of(frm) != "user" else "all"
 
 
 def conversation(rd: Reader, root: Path, cfg: dict, pid: str, name: str) -> dict:
@@ -2616,7 +1953,7 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
         got = json.loads(out[out.index("{"):]) if "{" in out else None
     except ValueError:
         got = None
-    from .commands.memory import SHOWN_AT_START, paste_line
+    from .handoff_files import SHOWN_AT_START, paste_line
     if isinstance(got, dict) and got.get("handoff"):
         # `note` is set when no text went in: a blank template the person must fill in before giving the line
         return {"file": str(got["handoff"]), "paste": str(got.get("paste") or ""), "to": to,
@@ -2634,6 +1971,16 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
 
 
 # ------------------------------------------------------------------ running a button's ccx command (K6)
+def _left_over(stdout: str) -> str:
+    """What a command that did its work says is still to do (#1629): exit 0 alone would read as "all of it"."""
+    try:
+        got = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return ""
+    late = [got.get(k) for k in ("not_updated", "not_merged")] if isinstance(got, dict) else []
+    return " ".join(str(x[k]).rstrip(".") + "." for x in late if isinstance(x, dict) for k in ("why", "next") if x.get(k))
+
+
 def execute(p: Paths, argv: list[str], background: bool) -> dict:
     """Run one ccx command a button offers: this copy of ccx, an argument list (no shell), no console window.
     One that records something runs now and its answer comes back; one that starts a sub-agent runs in the
@@ -2644,8 +1991,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     if _op(argv) is None:                            # the last guard: only RUNS commands, whatever called this
         raise ValueError("not a command the page may run")
     real = [*ccx_argv(), *argv[1:]]
-    log = p.state / "ui-actions.jsonl"
-    log.parent.mkdir(parents=True, exist_ok=True)
+    p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
     if background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
@@ -2659,29 +2005,38 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
         try:
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=90, cwd=str(p.state), **flags)
-            out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": (r.stderr or "")[-600:]}
+            # the page gives `err` as the reason; a "ccx: note:" is none, the error itself is then in `out` (#1425)
+            err = "".join(x for x in (r.stderr or "").splitlines(True) if not x.startswith("ccx: note: "))
+            out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": err[-600:]}
+            if left := _left_over(r.stdout or ""):
+                out["left"] = left
         except subprocess.TimeoutExpired:
             out = {"exit": None, "out": "", "err": "still running after 90 s"}
-    with open(log, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({**row, **{k: out.get(k) for k in ("exit", "started", "pid")}}) + "\n")
+    uiactions.note(p, {**row, **{k: out.get(k) for k in ("exit", "started", "pid")}})
     out["ok"] = bool(out.get("started")) or out.get("exit") == 0
     return out
 
 
 # ------------------------------------------------------------------ P2-11: deterministic dialogue commands, never a shell
-def chat_argv(text: str, root: Path, rd: Reader) -> list[str]:
+def _chat_words(text: str) -> list[str]:
+    """Identify the original operation before expanding any UI shorthand."""
+    import shlex
+    if not isinstance(text, str) or not text.strip() or len(text) > SAY_MAX or "\0" in text:
+        raise ValueError(f"text: 1..{SAY_MAX} characters, no NUL")
+    text = text.strip()
+    return shlex.split(text)[1:] if text.startswith("ccx ") else ["run", text]
+
+
+def chat_argv(text: str, root: Path, rd: Reader, *, copy_only=False) -> list[str]:
     """A deliberately small UI grammar. Text becomes ONE task argument; flags have explicit allowlists.
 
     No arbitrary cwd, file-input, check/shell command, autonomy override, stop/undo/resume, or CLI abbreviation.
     The installed CLI has no `review` verb: that UI shorthand previews an ordinary read-only run instead.
     """
-    import shlex
-    if not isinstance(text, str) or not text.strip() or len(text) > SAY_MAX or "\0" in text:
-        raise ValueError(f"text: 1..{SAY_MAX} characters, no NUL")
-    text = text.strip()
-    words = shlex.split(text) if text.startswith("ccx ") else ["run", text]
-    if words and words[0] == "ccx":
-        words.pop(0)
+    words = _chat_words(text)
+    # The review shorthand writes a brief file. Refuse it before building any arguments.
+    if copy_only and words[0] not in CHAT_COPY_COMMANDS:
+        raise ValueError("no manual command for this request")
     return _chat_words_argv(words, root, rd)
 
 
@@ -2753,7 +2108,7 @@ def _chat_words_argv(words: list[str], root: Path, rd: Reader) -> list[str]:
             val = args[i + 1]
             if val.startswith("-") or "\0" in val:
                 raise ValueError(f"a value for {arg}")
-            if arg == "--to" and val not in (*agents.NAMES, "auto", "all", *_ui_providers(rd)):
+            if arg == "--to" and val not in (*agents.NAMES, "auto", "all", *quotaview._ui_providers(rd)):
                 raise ValueError("unknown destination")
             if arg == "--role":
                 from . import roles
@@ -2769,7 +2124,7 @@ def _chat_words_argv(words: list[str], root: Path, rd: Reader) -> list[str]:
                 raise ValueError("budget: a positive number")
             if arg == "--rounds" and val not in ("1", "2", "3"):
                 raise ValueError("rounds: 1..3")
-            if arg == "--with" and any(x not in (*agents.NAMES, *_ui_providers(rd)) for x in val.split(",")):
+            if arg == "--with" and any(x not in (*agents.NAMES, *quotaview._ui_providers(rd)) for x in val.split(",")):
                 raise ValueError("unknown discussion participant")
             used.add(arg)
             flags.extend([arg, val])
@@ -2796,10 +2151,6 @@ def _chat_words_argv(words: list[str], root: Path, rd: Reader) -> list[str]:
             flags.extend(["--mode", mode])
     return ["ccx", op, "--from", "user", "--cwd", str(root), *flags,
             *(["--confirmed"] if op == "discuss" else []), "--", " ".join(body)]
-
-
-def _ui_providers(rd: Reader) -> tuple:
-    return tuple((rd.cfg().get("providers") or {}).keys())
 
 
 def execute_chat(p: Paths, argv: list[str], root: Path) -> dict:
@@ -2871,7 +2222,8 @@ def chat_result(rd: Reader, ident: str) -> dict:
         return ((route.get("policy") or {}).get("mode") or (route.get("choice") or {}).get("recommend")
                 or ("self" if route.get("tier") == "T0" else "not_delegated"))
     if rid:
-        rec = rd.json_file(rd.p.runs / rid / "run.json")
+        f = rd.p.runs / rid / "run.json"
+        rec = rd.json_file(f)
         if isinstance(rec, dict):
             if rec.get("kind") in ("not_delegated", "refused"):
                 route = rec.get("route") or {}
@@ -2879,6 +2231,8 @@ def chat_result(rd: Reader, ident: str) -> dict:
                         "decision": decision(route),
                         "reason": rec.get("error") or route.get("advice") or (rec.get("result") or {}).get("summary")}
             out["href"] = f"/runs/{rid}"
+        elif done and isinstance(_no_record(f), RunUnreadable):
+            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}")
         elif done:
             # Foreground CLI output is also understood for older/refusing entry points without a record.
             text = _run_text(rd.p.runs / rid, "bg.log")["text"]
@@ -2946,6 +2300,15 @@ def _static(name: str) -> bytes:
     return _lead_strings(raw) if name == "strings.json" else raw
 
 
+def _agent_strings() -> bytes:
+    """The desktop agent view's table (#1356): the overview's strings plus agent-strings.json, which holds only its
+    own af_ keys, so strings.json and everything served from it stay exactly as they are."""
+    strings = json.loads(_static("strings.json"))
+    for lang, words in json.loads(_static("agent-strings.json")).items():
+        strings[lang].update(words)
+    return json.dumps(strings, ensure_ascii=False).encode("utf-8")
+
+
 def _lead_strings(raw: bytes) -> bytes:
     """The page's strings; a tool that can lead and has no "continue with" label of its own gets one made from its
     adapter's label, so its switch-lead button reads like the others (#1199). Unchanged when every one has it."""
@@ -2962,10 +2325,18 @@ def _lead_strings(raw: bytes) -> bytes:
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 TYPES = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
-         "app.css": "text/css; charset=utf-8", "strings.json": "application/json; charset=utf-8"}
+         "app.css": "text/css; charset=utf-8", "strings.json": "application/json; charset=utf-8",
+         "agent.js": "text/javascript; charset=utf-8", "agent.css": "text/css; charset=utf-8"}
 # `ccx ui --workbench` (experimental) serves only these files, and the overview never serves them.
 WORKBENCH_TYPES = {"workbench.html": "text/html; charset=utf-8", "workbench.js": "text/javascript; charset=utf-8",
-                   "workbench.css": "text/css; charset=utf-8"}
+                   "workbench.css": "text/css; charset=utf-8", "stream_surface.js": "text/javascript; charset=utf-8"}
+
+
+class _PersonCheckRefused(Exception):
+    def __init__(self, kind: str, why: str, copy: str | None):
+        self.body = {"error": "person_check_unavailable", "kind": kind, "why": why}
+        if copy:
+            self.body["copy"] = copy
 
 
 class UI:
@@ -2973,8 +2344,9 @@ class UI:
 
     def __init__(self, p: Paths, project: Path | None = None, days: float = 7, port: int = 0,
                  idle_s: float = IDLE_S, first_beat_s: float = FIRST_BEAT_S, hidden_idle_s: float = HIDDEN_IDLE_S,
-                 *, workbench: bool = False):
+                 *, workbench: bool = False, parse=None):
         self.p, self.project, self.days = p, project, days
+        self.parse = parse        # cli.parse: what a button would run is checked with the command line's own parser
         # The experimental workbench answers its own reads, the page's heartbeat and its own two-step writes (a reply,
         # a verdict: workbench_actions), refuses every other POST and does not post run start/finish notes to project
         # boards (observe_runs).
@@ -2991,16 +2363,20 @@ class UI:
         self.hidden = False                       # the last heartbeat came from a hidden tab
         self.judged: dict[str, tuple] = {}        # run id -> (run record's mtime/size, judge())
         self.reader = Reader(p)
+        self.panels = console.Context(p, project, days, config=self.reader.config)
         self.lock = threading.Lock()
+        self.settings_lock = threading.RLock()     # check and change the switch together, apart from self.lock
+        self.prompts = ui_grants.Prompts()
         self.pending: dict[str, dict] = {}
         self.says: dict[str, dict] = {}            # I1: prepared replies, by nonce
-        self.chats: dict[str, dict] = {}           # P2-11: separate 60-second nonce namespace
+        self.chats: dict[str, dict] = {}           # separate nonce namespace for chat
+        self.preparing = {"act": 0, "chat": 0}    # slots reserved by previews still being built
         self.boards: dict[str, tuple[Path, str]] = {}   # U2: project id -> (folder, name) of the boards shown
+        self.copy_targets: dict[tuple[str, str | None], tuple[Path, str | None, str | None, str | None]] = {}
         self.why_stopped = ""
         from .tokenflow import Flow
         self.flow = Flow(p)                       # B1: caches of the tokens page (children, parsed lead sessions)
         self.flow_lock = threading.Lock()
-        from .demo import is_demo
         self.demo = is_demo(p)                    # U6: a `ccx demo` hub: commands that start an agent are not run
         if self.demo:
             seed_run_visibility(p)
@@ -3049,29 +2425,75 @@ class UI:
                         return self._send(200, _static(name), WORKBENCH_TYPES[name])
                     if not path.startswith("/api/"):
                         return self._send(404, b'{"error":"not found"}')
+                if path == "/settings" or (path in ("/", "/index.html") and ui.agent_settings()["enabled"]):
+                    return self._send(200, _static("agent.html"), TYPES["index.html"])
+                if path == "/agent-strings.json":
+                    return self._send(200, _agent_strings(), TYPES["strings.json"])
                 name = {"/": "index.html"}.get(path, path.lstrip("/"))
                 if re.fullmatch(r"/runs(?:/[A-Za-z0-9_-]{1,64})?/?", path):
                     name = "index.html"
                 if name in TYPES:
                     return self._send(200, _static(name), TYPES[name])
+                if name in {"panels/shell.js", *(f"panels/{key}.js" for key in console.REGISTRY)}:
+                    try:
+                        return self._send(200, _static(name), TYPES["app.js"])
+                    except FileNotFoundError:
+                        return self._send(404, b'{"error":"not found"}')
                 if not path.startswith("/api/"):
                     return self._send(404, b'{"error":"not found"}')
                 if not self._token_ok():
                     return self._deny("token")
                 try:
-                    if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
+                    if path == "/api/person-check":
+                        status = _person_status()
+                        if status.get("available") is True:
+                            status = {**status, "reply_copy_only": ui._person_gate(path, "say", probe=True) == "copy"}
+                        return self._send(200, json.dumps(status).encode())
+                    if ui.workbench:              # its own reads, read-only stream/health, and one run's recorded diff (/api/judge/)
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
                             return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if re.fullmatch(r"/api/workbench/stream/[A-Za-z0-9_-]{1,64}", path):
+                            from . import workbench_stream
+                            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                            rid = path.rsplit("/", 1)[1]
+                            raw_after, raw_limit = q.get("after", "0"), q.get("limit", "120")
+                            if (len(raw_after) > 18 or len(raw_limit) > 10
+                                    or not re.fullmatch(r"[0-9]+", raw_after)
+                                    or not re.fullmatch(r"[0-9]+", raw_limit)):
+                                return self._send(400, b'{"error":"invalid_query"}')
+                            out = workbench_stream.read_stream(
+                                ui.p, rid, after=int(raw_after), limit=int(raw_limit),
+                            )
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if re.fullmatch(r"/api/workbench/health/[0-9a-f]{32}", path):
+                            from . import workbench_stream
+                            pkey = path.rsplit("/", 1)[1]
+                            proot = ui.desk.project_root(pkey)
+                            out = workbench_stream.project_health(proot, ui.p)
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
                         if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
                             return self._send(404, b'{"error":"not found"}')
+                    if path == "/api/agent-friendly":
+                        return self._send(200, json.dumps(ui.agent_settings()).encode())
+                    if path.startswith("/api/copy-project/"):
+                        pid, sep, reply = path.removeprefix("/api/copy-project/").partition("/")
+                        if not _PID.fullmatch(pid) or (sep and not re.fullmatch(r"[1-9][0-9]{0,15}", reply)):
+                            return self._send(404, b'{"error":"not found"}')
+                        return self._send(200, json.dumps(ui.copy_project(pid, reply or None)).encode())
+                    if path.startswith("/api/panel/"):
+                        panel = path.removeprefix("/api/panel/")
+                        if panel not in console.REGISTRY:
+                            return self._send(404, b'{"error":"not found"}')
+                        out = console.run_panel(panel, ui.panels)
+                        return self._send(200, json.dumps(out, allow_nan=False).encode())
                     if path == "/api/data":
-                        with ui.lock:
+                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
                             data = collect(ui.p, ui.project, ui.days, ui.reader, quota_wait=False)
                             ui.remember_boards(data)
                         return self._send(200, json.dumps(data, ensure_ascii=False, default=list).encode("utf-8"))
                     if path == "/api/quota":
-                        with ui.lock:
+                        with ui.lock, display_snapshot(ui.p, ui.reader.config.read(ui.p)[0]):
                             out = {"quota": quota_view(ui.reader, wait=False)}
                         return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
                     if path == "/api/runs" or path.startswith("/api/runs/"):
@@ -3131,6 +2553,12 @@ class UI:
                     return self._deny("host")
                 if not self._token_ok():
                     return self._deny("token")
+                try:
+                    return self._post()
+                except _PersonCheckRefused as e:
+                    return self._send(403, json.dumps(e.body).encode())
+
+            def _post(self):
                 if urlsplit(self.path).path == "/api/alive":
                     ui.beat(hidden=urlsplit(self.path).query == "hidden=1")
                     return self._send(200, b'{"ok":true}')
@@ -3140,6 +2568,8 @@ class UI:
                     step = {"/api/workbench/prepare": "prepare", "/api/workbench/confirm": "confirm"}.get(
                         urlsplit(self.path).path)
                     return self._desk(step) if step else self._send(403, b'{"error":"not_on_workbench"}')
+                if urlsplit(self.path).path == "/api/agent-friendly":
+                    return self._agent_setting()
                 if urlsplit(self.path).path == "/api/suggestion":
                     return self._suggestion()
                 if urlsplit(self.path).path in ("/api/act/prepare", "/api/act/run"):
@@ -3179,21 +2609,41 @@ class UI:
                     return self._deny("origin")
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     return self._send(415, b'{"error":"json only"}')
+                # Display capability only. A run still requires the nonce and a fresh person check.
+                preview = parse_qs(urlsplit(self.path).query).get("grant_preview") == ["1"]
+                if say:
+                    ui._person_gate(urlsplit(self.path).path, "say")
                 try:
                     body = self._body(SAY_BODY_MAX if say or chat else 4000)
-                    if chat:
-                        out = ui.prepare_chat(body) if step == "prepare" else ui.run_chat(str(body.get("nonce") or ""))
+                    if chat and step == "run":
+                        nonce = str(body.get("nonce") or "")
+                        out = ui.run_chat(nonce, ui._chat_gate(nonce))
+                    elif chat:
+                        out = ui.prepare_chat(body, preview=preview)
                     elif say:
                         out = ui.prepare_say(body) if step == "prepare" else ui.run_say(str(body.get("nonce") or ""))
                     elif step == "prepare":
-                        out = ui.prepare(body)
+                        out = ui.prepare(body, preview=preview)
                     else:
                         out = ui.run_prepared(str(body.get("nonce") or ""))
-                except (LookupError, FileNotFoundError) as e:
+                except grants.Refused as e:
+                    if chat and step == "run" and e.code == "changed":
+                        return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
+                    if e.code == "outcome_unknown":
+                        return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
+                    return self._send(403, json.dumps({"error": e.code}).encode())
+                except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:
                     return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
-                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+                try:
+                    response = json.dumps(out, ensure_ascii=False).encode("utf-8")
+                except Exception:
+                    if step != "run" or "grant_state" not in out:
+                        raise
+                    _log_failure("encoding grant receipt")
+                    response = b'{"ok":false,"reason":"outcome_unknown"}'
+                return self._send(200, response)
 
             def _desk(self, step: str):
                 """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
@@ -3207,7 +2657,9 @@ class UI:
                 try:
                     body = self._body(SAY_BODY_MAX)
                 except (ValueError, TypeError):
+                    ui._person_gate(urlsplit(self.path).path, "accept")
                     return self._send(400, b'{"error":"bad_request"}')
+                ui._person_gate(urlsplit(self.path).path, "say" if body.get("action") == "reply" else "accept")
                 try:
                     out = ui.clerk.prepare(body) if step == "prepare" else ui.clerk.confirm(body)
                     code = 200
@@ -3251,6 +2703,29 @@ class UI:
                     return False
                 return self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
 
+            def _agent_setting(self):
+                """One boolean only, using the same settings writer as ccx config set."""
+                from .oslock import Busy
+                from .settings import set_setting
+                if not self._same_origin():
+                    return self._deny("origin")
+                if self.headers.get_content_type() != "application/json":
+                    return self._send(415, b'{"error":"json only"}')
+                try:
+                    body = self._body(128)
+                    if set(body) != {"enabled"} or not isinstance(body["enabled"], bool):
+                        return self._send(400, b'{"error":"bad_request"}')
+                    with ui.settings_lock:
+                        if ui._read_agent_mode():
+                            if body["enabled"]:
+                                return self._send(200, json.dumps(body).encode())
+                            return self._send(403, b'{"error":"off_from_terminal",'
+                                                   b'"copy":"ccx config set ui.agent_friendly off"}')
+                        set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
+                    return self._send(200, json.dumps(body).encode())
+                except (OSError, ValueError, TypeError, Busy):
+                    return self._send(400, b'{"error":"af_save_error"}')
+
             def _suggestion(self):
                 """The person's yes or no on a suggested note (H5): {"id": N, "accept": true|false}."""
                 if not self._same_origin():
@@ -3259,16 +2734,20 @@ class UI:
                     return self._send(415, b'{"error":"json only"}')
                 try:
                     body = self._body(1000)
+                    if body.get("accept") is True:
+                        note = body.get("id")
+                        copy = f"ccx mem accept {note}" if type(note) is int and note > 0 else None
+                        ui._person_gate("/api/suggestion", "memory", copy=copy)
                     sid, accept = int(body["id"]), body["accept"]
                     if not isinstance(accept, bool):
                         raise ValueError("accept: true or false")
                 except (ValueError, TypeError, KeyError):
                     return self._send(400, b'{"error":"want {\\"id\\": N, \\"accept\\": true|false}"}')
-                from . import memsuggest
+                from . import memory, memsuggest
                 try:
                     with ui.lock:
                         out = memsuggest.decide(ui.p, sid, accept)
-                except ValueError as e:
+                except (ValueError, memory.Busy) as e:
                     return self._send(409, json.dumps({"error": str(e)[:200]}).encode())
                 return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
 
@@ -3305,42 +2784,267 @@ class UI:
             raise LookupError("that button is no longer there, or only shows a command: reload")
         return group[i]
 
-    def prepare(self, want: dict) -> dict:
+    def _read_agent_mode(self) -> bool:
+        """Fresh read for writes. Only navigation may treat a read error as off."""
+        with self.settings_lock:
+            section = load_config(self.p).get("ui", {})
+        enabled = section.get("agent_friendly", False) if isinstance(section, dict) else None
+        if not isinstance(enabled, bool):
+            raise ValueError("ui.agent_friendly must be true or false")
+        return enabled
+
+    def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
+                     argv: list[str] | None = None, given: dict | None = None,
+                     allow_grant=False, probe=False, job=None) -> bool | str:
+        """Return the mode for ordinary actions, 'verify' only on routes backed by a grant consumer."""
+        try:
+            enabled = self._read_agent_mode()
+        except (OSError, ValueError, TypeError, AttributeError):
+            enabled = True
+        if not enabled or kind is None:
+            return enabled
+        if probe:
+            return "copy"
+        status = _person_status()
+        if allow_grant and status.get("available") is True:
+            return "verify"
+        why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"
+        self._refuse_person(route, kind, why, copy, argv, given, job=job)
+
+    def _refuse_person(self, route, kind, why, copy=None, argv=None, given=None, *, job=None):
+        try:
+            ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
+                                         "why": why, "ts": time.time()})
+        except Exception:  # A failed audit write must never let the operation through.
+            _log_failure(route)
+        if job is not None:
+            copy = self._prepared_copy(job, chat=route == "/api/chat/run")
+        elif argv is not None:
+            try:
+                args = fill(argv, given) if given is not None else argv
+                copy = _manual_command(args)
+            except (AttributeError, ValueError, TypeError, OverflowError):
+                pass  # Invalid form values cannot yield a command. Still refuse the request.
+        raise _PersonCheckRefused(kind, why, copy)
+
+    def _chat_copy(self, root: Path, argv: list[str], folder_id: tuple[int, int] | None) -> str | None:
+        """Render a validated chat command. Terminal discussions and messages carry no UI approval."""
+        op = argv[1]
+        if not argv[-1].strip() or folder_id is None or _chat_folder(root) != folder_id:
+            return None
+        if op in ("run", "say") and argv[-1] == "-":
+            return None  # A lone dash reads stdin instead of the previewed task or message.
+        if op in ("say", "discuss"):
+            if op == "say":
+                # An empty thread would silently start a new one.
+                if "--thread" in argv[2:-2] and not argv[argv.index("--thread") + 1].strip():
+                    return None
+                argv = [*argv[:2], "--cwd", str(root), *argv[2:]]
+            else:
+                # Keep the selected project, options and literal question, dropping the UI-only flags.
+                options = argv[argv.index("--cwd"):-2]
+                options.remove("--confirmed")
+                if "--with" in options:
+                    from . import discuss
+                    names = options[options.index("--with") + 1].split(",")
+                    try:
+                        if discuss.participants(self.reader.cfg(), names) != names:
+                            return None
+                    except (OSError, ValueError, TypeError, LookupError):
+                        return None  # Even a previously prepared discussion may no longer be valid.
+                argv = [*argv[:2], *options, *argv[-2:]]
+        return _manual_command(argv)
+
+    def _undo_current(self, job):
+        if "undo_hash" not in job:
+            undo_preview(self.p, job["argv"][2])  # keep the ordinary button's validation and errors
+            return True
+        try:
+            current = undo_preview(self.p, job["argv"][2], full=True)
+            return grants.content_hash({}, current) == job["undo_hash"]
+        except Exception as exc:
+            raise LookupError("preview unavailable: preview again") from exc
+
+    def _prepared_copy(self, job, *, chat):
+        """Validate the original preview at the point of fallback, including after verifier setup."""
+        argv = job["argv"]
+        if chat:
+            if job.get("source_op") not in CHAT_COPY_COMMANDS:  # review expands to run with a generated file
+                return None
+            if not self._same_chat_folder(job):
+                return None
+            self._check_chat_role(job)
+        # A button prepared outside protected mode has no bound queue, run or worktree snapshot.
+        if not chat and not job.get("gid"):
+            if argv[1] == "verify":
+                return None  # Preserve the original refusal for an old verdict, without a command.
+            raise LookupError("preview unavailable: preview again")
+        if argv[1] == "undo" and "undo_hash" not in job:
+            raise LookupError("preview unavailable: preview again")
+        try:
+            current = argv[1] != "undo" or self._undo_current(job)
+            if not chat:
+                current = current and self._same_work_folders(job)
+            if current and job.get("gid"):
+                current = ui_grants.preview_current(self.p, job["gid"], argv, job["grant_hash"], self.parse)
+        except Exception as exc:
+            raise LookupError("preview unavailable: preview again") from exc
+        if not current:
+            raise LookupError("content changed: preview again")
+        copy = self._chat_copy(job["root"], argv, job["folder_id"]) if chat else _manual_command(argv)
+        # A recheck or verifier startup can outlast a saved preview.
+        if "until" in job and job["until"] <= time.time():
+            if chat:
+                return None
+            raise LookupError("this confirmation has expired or was used: preview again")
+        return copy
+
+    def _chat_gate(self, nonce):
+        try:
+            return self._person_gate("/api/chat/run", "spend", allow_grant=True)
+        except _PersonCheckRefused as exc:
+            with self.lock:
+                job = self.chats.pop(nonce, None)
+            if job and job["until"] > time.time():
+                copy = self._prepared_copy(job, chat=True)
+                if copy:
+                    exc.body["copy"] = copy
+            raise
+
+    def _draft(self, job, ttl):
+        from .grant_dispatch import BatchNotReady
+        argv = job["argv"]
+        try:
+            return ui_grants.draft(self.p, argv, ttl, parse=self.parse, undo_hash=job.get("undo_hash"))
+        except BatchNotReady as exc:
+            # An ineligible queue has explicit guidance, before a draft is made.
+            self._refuse_person("/api/act/prepare", person_kind(argv), str(exc), argv=argv)
+        except grants.Refused as exc:
+            if exc.code == "changed":
+                raise LookupError("content changed: preview again") from exc
+            raise LookupError("preview unavailable: preview again") from exc
+        except Exception as exc:
+            # A failed draft may be incomplete. Never expose storage details or an unchecked command.
+            raise LookupError("preview unavailable: preview again") from exc
+
+    def _drop_expired(self, now):
+        """Also from the watcher: a preview nobody confirmed keeps its folders open, so a disk could not be ejected."""
+        for jobs in (self.pending, self.chats):
+            for key in [k for k, v in jobs.items() if v["until"] <= now]:
+                del jobs[key]
+
+    def _save_preview(self, kind, job, verify):
+        """Reserve capacity before drafting. Neither git nor ledger I/O holds the dashboard lock."""
+        jobs = self.chats if kind == "chat" else self.pending
+        ttl = CHAT_TTL_S if kind == "chat" and not verify else ACT_TTL_S
+        with self.lock:
+            now = time.time()
+            self._drop_expired(now)
+            if len(jobs) + self.preparing[kind] >= 20:
+                raise LookupError("too many unconfirmed commands" if kind == "chat"
+                                  else "too many unconfirmed actions: wait a minute")
+            self.preparing[kind] += 1
+        nonce = None
+        try:
+            grant, details = self._draft(job, ttl) if verify else ({}, {})
+            job.update(gid=grant["id"] if verify else None, until=details.get("expires", time.time() + ttl))
+            if verify:
+                job["grant_hash"] = grant["hash"]
+            nonce = secrets.token_urlsafe(18)
+        finally:
+            with self.lock:
+                self.preparing[kind] -= 1
+                if nonce is not None:
+                    jobs[nonce] = job
+        return {"nonce": nonce, "ttl_s": ttl, **details}
+
+    @contextmanager
+    def _confirmed(self, job, gate, route):
+        """A nonce from before a mode change cannot authorize a new kind of action."""
+        gid = job.get("gid")
+        if not gid:
+            yield job["argv"]
+            return
+        if gate != "verify":
+            raise LookupError("mode changed: preview again")
+        try:
+            if "folder_id" in job:
+                def chat_current():
+                    if not self._same_chat_folder(job):
+                        return False
+                    role = job.get("role_preview")
+                    return not role or self.role_preview(job["root"], job["argv"]) == role
+
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=chat_current)
+            elif job["folders"]:
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"],
+                                     still_current=lambda: self._same_work_folders(job))
+            else:
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"])
+        except grants.Refused as exc:
+            if exc.code == "person_check_unavailable":
+                kind = "spend" if route == "/api/chat/run" else person_kind(job["argv"])
+                self._refuse_person(route, kind, "unavailable", job=job)
+            raise
+        except Exception as exc:
+            raise grants.Refused("verification_error") from exc
+        try:
+            yield ui_grants.with_grant(job["argv"], gid)
+        except Exception as exc:
+            # The child may already have acted, even if all we lost was the audit write.
+            _log_failure("after person check")
+            raise grants.Refused("outcome_unknown") from exc
+
+    def prepare(self, want: dict, *, preview=False) -> dict:
         b = self.find_button(want)
+        enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {},
+                                    allow_grant=preview)
         argv = fill(b["argv"], want.get("fill"))
+        if enabled == "verify" and b["label"] in ("b_resume", "b_more_budget"):
+            argv.insert(3, "Continue the original task.")
+        if enabled and _button_key(argv) == ("q", "budget"):
+            argv.append("--lower-only")
         extra = {}
         if b.get("handoff"):                          # U7: from the current lead's session file when there is one
             argv, extra["transcript"] = handoff_argv(self.p, argv, b["handoff"]["by"])
         if argv[1:2] == ["undo"]:                     # the dry run's lists in the confirm box; refused when unsafe
-            extra["undo"] = undo_preview(self.p, argv[2])
+            extra["undo"] = undo_preview(self.p, argv[2], full=enabled == "verify")
         if argv[1:3] == ["q", "accept"]:              # a refusal (protected branch, ...) said now, not in a log
             merge_preview(self.p, argv)
-        cmd = " ".join(_q(x) for x in argv)
+        cmd = _action_preview(argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
-        nonce = secrets.token_urlsafe(18)
-        now = time.time()
-        with self.lock:
-            self.pending = {k: v for k, v in self.pending.items() if v["until"] > now}
-            if len(self.pending) >= 20:
-                raise LookupError("too many unconfirmed actions: wait a minute")
-            self.pending[nonce] = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")),
-                                   "until": now + ACT_TTL_S}
-        return {"nonce": nonce, "cmd": cmd, "spends": b["spends"], "ttl_s": ACT_TTL_S, **extra}
+        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")), **self._bind_folders(argv)}
+        if enabled == "verify" and "undo" in extra:
+            job["undo_hash"] = grants.content_hash({}, extra["undo"])
+        details = self._save_preview("act", job, enabled == "verify")
+        if "undo_hash" in job:
+            plan = details["target"]["preview"]
+            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from")}
+        return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 
     def run_prepared(self, nonce: str) -> dict:
         with self.lock:
             job = self.pending.pop(nonce, None)       # once: a second run of the same nonce finds nothing
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: press the button again")
+        argv = job["argv"]
+        enabled = self._person_gate("/api/act/run", person_kind(argv), job=job, allow_grant=bool(job.get("gid")))
+        if enabled and _button_key(argv) == ("q", "budget") and "--lower-only" not in argv:
+            argv.append("--lower-only")  # prepared before desktop agent mode was enabled
         if self.demo and job["spends"]:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
-        if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared
-            undo_preview(self.p, job["argv"][2])
-        out = execute(self.p, job["argv"], background=job["spends"] or bool(job.get("bg")))
-        if job["argv"][1:2] == ["handoff"] and out.get("ok"):
-            out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
-        return {**out, "cmd": " ".join(_q(x) for x in job["argv"])}
+        if argv[1] == "undo" and not self._undo_current(job):  # a resume may have started since preparation
+            raise LookupError("undo plan changed: preview again")
+        if not self._same_work_folders(job):
+            raise LookupError("content changed: preview again")
+        with self._confirmed(job, enabled, "/api/act/run") as command:
+            out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
+            if job.get("gid"):
+                out = ui_grants.result(self.p, job["gid"], out)
+            if job["argv"][1:2] == ["handoff"] and out.get("ok"):
+                out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
+            return {**out, "cmd": _action_preview(job["argv"])}
 
     # ---------------------------------------------------------------- U2 / I1: the conversation and the reply
     def chat_root(self, pid: str) -> Path:
@@ -3367,32 +3071,51 @@ class UI:
             raise ValueError("select a project shown on the page")
         return roots[pid]
 
-    def prepare_chat(self, want: dict) -> dict:
+    def prepare_chat(self, want: dict, *, preview=False) -> dict:
+        try:
+            gate = self._person_gate("/api/chat/prepare", "spend", allow_grant=preview)
+            words = None if "task" in want else _chat_words(want.get("text"))
+            source_op = "run" if words is None else words[0]
+            if gate == "verify" and source_op != "run":
+                self._refuse_person("/api/chat/prepare", "spend", "copy_only")
+        except _PersonCheckRefused as exc:
+            try:
+                root = self.chat_root(str(want.get("project") or ""))
+                folder_id = _chat_folder(root)
+                argv = (role_chat_argv(want, root, self.reader) if "task" in want else
+                        chat_argv(want.get("text"), root, self.reader, copy_only=True))
+                copy = self._chat_copy(root, argv, folder_id)
+                if copy:
+                    exc.body["copy"] = copy
+            except (OSError, ValueError, LookupError, TypeError):
+                pass
+            raise
         root = self.chat_root(str(want.get("project") or ""))
-        if not root.is_dir():
+        held = _Held(root)
+        folder_id = _chat_folder(root)
+        if folder_id is None:
             raise ValueError("the selected project no longer exists")
         with self.lock:
-            argv = (role_chat_argv(want, root, self.reader) if "task" in want else
-                    chat_argv(want.get("text"), root, self.reader))
+            argv = (role_chat_argv(want, root, self.reader) if words is None else
+                    _chat_words_argv(words, root, self.reader))
             role_preview = self.role_preview(root, argv)
-            now = time.time()
-            self.chats = {k: v for k, v in self.chats.items() if v["until"] > now}
-            if len(self.chats) >= 20:
-                raise LookupError("too many unconfirmed commands")
-            nonce = secrets.token_urlsafe(18)
-            self.chats[nonce] = {"argv": argv, "root": root, "until": now + CHAT_TTL_S,
-                                 **({"role_preview": role_preview} if role_preview else {})}
+        verify = gate == "verify" and not self.demo
+        if verify and (argv[1] != "run" or argv[-1] == "-" or not argv[-1].strip()):
+            self._refuse_person("/api/chat/prepare", "spend", "copy_only")
+        job = {"argv": argv, "root": root, "source_op": source_op, "folder_id": folder_id, "held": held,
+               **({"role_preview": role_preview} if role_preview else {})}
+        details = self._save_preview("chat", job, verify)
         hint = role_preview["mode_hint"] if role_preview else None
         # one entry stands for the repository and its worktrees: say which of them a command goes to (#1174)
         where = Path(argv[5]) if argv[4:5] == ["--cwd"] else root
         main = argv[1] != "show" and where == root and _has_linked_worktrees(root)
         if hint and want.get("mode"):
             hint = {**hint, "source": "explicit", "why": "--mode given", "evidence": ""}
-        return {"nonce": nonce, "argv": argv, "cmd": "ccx " + " ".join(json.dumps(x, ensure_ascii=False) for x in argv[1:]),
-                "estimate": "unknown" if argv[1] in ("run", "discuss") else 0, "ttl_s": CHAT_TTL_S,
+        return {"argv": argv, "cmd": "ccx " + " ".join(_preview_argument(x) for x in argv[1:]),
+                "estimate": "unknown" if argv[1] in ("run", "discuss") else 0,
                 **({"role": role_preview["role"], "brief": role_preview["brief"]} if role_preview else {}),
                 **({"mode_hint": hint} if hint else {}), **({"main_repo": root.name} if main else {}),
-                "demo": self.demo, "spends": argv[1] in ("run", "discuss")}
+                "demo": self.demo, "spends": argv[1] in ("run", "discuss"), **details}
 
     def role_preview(self, root: Path, argv: list[str]) -> dict | None:
         if argv[1] != "run" or "--role" not in argv:
@@ -3411,15 +3134,50 @@ class UI:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
-    def run_chat(self, nonce: str) -> dict:
+    def _bind_folders(self, argv):
+        """What a preview keeps about the folders its agent would work in."""
+        try:
+            paths = _work_folders(self.p, argv)
+            held = _Held(*paths)                      # before the look, so that the number seen stays taken
+            folders = {path: _folder_state(path) for path in paths}
+        except (OSError, ValueError, LookupError, RuntimeError) as exc:
+            raise LookupError("preview unavailable: preview again") from exc   # no storage details on the page
+        if paths and folders[paths[0]][1] is None:
+            raise LookupError("the folder this task works in is not there")
+        return {"folders": folders, "held": held}
+
+    @staticmethod
+    def _same_work_folders(job):
+        try:
+            return all(_folder_state(path) == state for path, state in job["folders"].items())
+        except (OSError, ValueError, RuntimeError):
+            return False                              # a folder that cannot be looked at is not the previewed one
+
+    @staticmethod
+    def _same_chat_folder(job):
+        return job.get("folder_id") is not None and _chat_folder(job["root"]) == job["folder_id"]
+
+    def _check_chat_role(self, job):
+        if job.get("role_preview"):
+            try:
+                current = self.role_preview(job["root"], job["argv"]) == job["role_preview"]
+            except Exception:
+                current = False  # An unreadable role invalidates the preview before a prompt or copy.
+            if not current:
+                raise LookupError("role configuration or template changed: preview again")
+
+    def run_chat(self, nonce: str, gate) -> dict:
         from . import ledger
         with self.lock:
             job = self.chats.pop(nonce, None)
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: preview again")
         argv, root = job["argv"], job["root"]
-        if job.get("role_preview") and self.role_preview(root, argv) != job["role_preview"]:
-            raise LookupError("role configuration or template changed: preview again")
+        if gate == "verify" and not job.get("gid"):
+            self._refuse_person("/api/chat/run", "spend", "copy_only", job=job)
+        if not self._same_chat_folder(job):
+            raise LookupError("content changed: preview again")
+        self._check_chat_role(job)
         op = argv[1]
         if self.demo and op in ("run", "discuss"):
             return {"ok": True, "demo": True, "executed": False, "href": "/runs/demo-r-ok"}
@@ -3431,15 +3189,21 @@ class UI:
             ledger.append_event(self.p, {"type": "ui_command", "via": "ui", "ts": time.time(), "command": "say",
                                          "board_id": e["id"], "cwd": str(root)})
             return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
-        out = execute_chat(self.p, argv, root)
-        if not out.get("ok"):
+        with self._confirmed(job, gate, "/api/chat/run") as command:
+            out = execute_chat(self.p, command, root)
+            if job.get("gid"):
+                out = ui_grants.result(self.p, job["gid"], out)
+            if not out.get("ok"):
+                return out
+            try:        # #1526: the command has run; a busy board costs its notice, never a "failed" that invites a rerun
+                board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
+                if out.get("run_id"):
+                    rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
+                           "label": argv[-1], "via": "ui"}
+                    board.post_run(root, rec, "started", via="ui")
+            except board.Busy as e:
+                out = {**out, "board_note": str(e)}
             return out
-        board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
-        if out.get("run_id"):
-            rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
-                   "label": argv[-1], "via": "ui"}
-            board.post_run(root, rec, "started", via="ui")
-        return out
 
     def observe_runs(self) -> None:
         """While UI is open, append lifecycle transitions outside the read-only HTTP handlers."""
@@ -3457,13 +3221,71 @@ class UI:
             if root and root.is_dir():
                 via = "ui" if rid in ui_runs else "ccx"
                 rec = {**rec, "label": rec.get("label") or _short(_visible_brief(f.parent))}
-                board.post_run(root, rec, "started", via=via)
-                if state != "running":
-                    board.post_run(root, rec, "finished", via=via)
+                try:
+                    board.post_run(root, rec, "started", via=via)
+                    if state != "running":
+                        board.post_run(root, rec, "finished", via=via)
+                except board.Busy as e:     # #1526: not marked seen, so the next pass posts it (post_run dedupes)
+                    print(f"ccx ui: run notice for {rid} not posted ({e})", file=sys.stderr)
+                    continue
             self.run_seen[rid] = state
+
+    def _copy_version(self, root: Path, cwd: Path) -> str | None:
+        """Keep the displayed project and the actual checkout tied to the same directories."""
+        project_id = _chat_folder(root)
+        checkout_id = project_id if cwd == root else _chat_folder(cwd)
+        if not project_id or not checkout_id or not project_id[1] or not checkout_id[1]:
+            return None
+        return self.reader.draft_version({"project": (str(root), project_id), "cwd": (str(cwd), checkout_id)})
 
     def remember_boards(self, data: dict) -> None:
         self.boards = {c["id"]: (Path(c["path"]), c["name"]) for c in data.get("conversations") or []}
+        # The task picker groups worktrees. Reply IDs belong to one particular board, never to the group.
+        targets = {}
+        for project in data.get("projects") or []:
+            root = Path(project["path"])
+            project["copy_version"] = self._copy_version(root, self.project or root)
+            targets[project["id"], None] = (root, None, None, project["copy_version"])
+        for c in data.get("conversations") or []:
+            root = self.boards[c["id"]][0]
+            c["copy_version"] = self._copy_version(root, root)
+            for msg in c["todos"]:
+                targets[c["id"], str(msg["id"])] = (root, msg["key"], msg.get("reply_version"), c["copy_version"])
+        self.copy_targets = targets
+
+    def copy_project(self, pid: str, reply: str | None) -> dict:
+        """Read-only check of a displayed target. No client path, draft, preview or person check."""
+        target = self.copy_targets.get((pid, reply))
+        if target is None:
+            return {}
+        root, thread, version, folder = target
+        # --project pins the actual checkout for new tasks. Looking up a missing checkout's
+        # nearest project root could otherwise silently substitute its parent repository.
+        cwd = self.project if self.project and reply is None else root
+        try:
+            if not folder or self._copy_version(root, cwd) != folder:
+                return {}
+            out = {"id": pid, "path": str(root), "copy_version": folder}
+            if reply is not None:
+                # Without a local context, ccx reply in a linked worktree can resolve to its main board.
+                if not (root / ".ccx" / "context.md").is_file() and shown_root(str(root)) != root:
+                    return {}
+                board_file = board.journal(root)
+                if not board_file.is_file() or board_file.resolve(strict=True) != board_file:
+                    return {}
+                message_id = int(reply)
+                matches = [m for m in board.entries(root) if m["id"] == message_id]
+                if (len(matches) != 1 or str(matches[0].get("thread")) != thread
+                        or self.reader.draft_version(matches[0]) != version):
+                    return {}
+                out.update(thread=thread, reply_version=version)
+            elif shown_project(cwd) != root:
+                return {}
+            elif cwd != root:
+                out["cwd"] = str(cwd)
+            return out if self._copy_version(root, cwd) == folder else {}
+        except (OSError, ValueError, RuntimeError):
+            return {}  # The page needs no filesystem error or details of another folder.
 
     def conv_root(self, pid: str) -> tuple[Path, str]:
         """The folder of a board the page shows (by project id): never a path the page sends."""
@@ -3529,20 +3351,15 @@ class UI:
             raise LookupError("this confirmation has expired or was used: press reply again")
         e = board.post(job["root"], "user", job["to"], job["text"], thread=job["thread"], reply_to=job["reply_to"],
                        via="ui", max_machine=_max_machine(self.reader.cfg()))
-        log = self.p.state / "ui-actions.jsonl"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": time.time(), "say": {"thread": e["thread"], "id": e["id"], "to": e["to"],
-                                                            "reply_to": e["reply_to"], "chars": len(e["text"])},
-                                 "via": "ui"}, ensure_ascii=False) + "\n")
+        uiactions.note(self.p, {"ts": time.time(), "say": {"thread": e["thread"], "id": e["id"], "to": e["to"],
+                                                           "reply_to": e["reply_to"], "chars": len(e["text"])},
+                                "via": "ui"})
         return {"ok": True, "posted": {k: e[k] for k in ("id", "thread", "to", "reply_to", "via")}}
 
     def _ledger_rows(self) -> list[dict]:
-        """Every ledger row (read incrementally), dismissed runs marked as ledger.rows marks them."""
-        from .ledger import _mark_dismissed
+        """`ledger.rows`, read incrementally; copies, so marking them leaves what the reader keeps as it was read."""
         with self.lock:
-            got = self.reader.lines(self.p.ledger, _fold_rows, []) if self.p.ledger.exists() else []
-            return _mark_dismissed([dict(r) for r in got])
+            return ledger.finish_rows([dict(r) for r in self.reader.ledger_rows()])
 
     def token_flow(self, period: str = "7d", project: str | None = None, tests: bool = False) -> dict:
         """/api/tokens: the "Measured & where tokens go" page (B1). No `project`: the ui's own project when it was
@@ -3616,6 +3433,19 @@ class UI:
             self.judged[run_id] = (key, out)
         return out
 
+    def agent_settings(self) -> dict:
+        """Read the switch on navigation so a settings change never replaces an open page. Not under self.lock,
+        which /api/data holds while it collects. A config file that cannot be read or parsed (TOMLDecodeError is a
+        ValueError) counts as off, so the ordinary home page still opens."""
+        try:
+            with self.settings_lock:
+                cfg = load_config(self.p)
+            section = cfg.get("ui") if isinstance(cfg, dict) else None
+            return {"enabled": isinstance(section, dict) and section.get("agent_friendly") is True,
+                    "lang": ui_lang(cfg)}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {"enabled": False, "lang": None}
+
     def beat(self, now: float | None = None, hidden: bool = False) -> None:
         """The page says it is still open; `hidden` when its tab is in the background (U3)."""
         self.last_beat = now or time.time()
@@ -3637,6 +3467,8 @@ class UI:
     def _watch(self):
         observed = 0.0
         while not self._done.wait(1.0):
+            with self.lock:
+                self._drop_expired(time.time())
             if not self.workbench and time.time() - observed >= 5:
                 try:
                     self.observe_runs()
@@ -3667,6 +3499,7 @@ def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) ->
     """A static snapshot: one HTML file with the page, its strings and the data; no server, no polling."""
     data = collect(p, project, days)
     page = _static("index.html").decode("utf-8")
+    page = re.sub(r'<script\b[^>]*\bsrc="/panels/[^"]+\.js"[^>]*></script>', "", page)
     css = _static("app.css").decode("utf-8")
     js = _static("app.js").decode("utf-8")
     strings = _static("strings.json").decode("utf-8")
@@ -3682,102 +3515,6 @@ def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) ->
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
     return out
-
-
-def _decided(rec: dict, row: dict | None) -> bool:
-    """Accepted or rejected by the person or the lead: not ccx's probable verdict, and not two that disagree."""
-    said = {v["ok"] for v in (rec.get("verdict"), row)
-            if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")}
-    return len(said) == 1
-
-
-def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
-    """Run ids that a later run of the same work was accepted or rejected for: nobody waits on them any more
-    (#1195). "The same work" and "later" are the workbench's rule (workbench_history.same_work), over the runs the
-    workbench would show; a run that rule cannot place keeps waiting. No git, no writes."""
-    from . import workbench_history
-    from .workspace import worktree_repo
-    # Resolving folders is what costs (this runs at every session start): do it only where the records' own links
-    # join a waiting run to a judged one. These links are wider than the rule's, so nothing it would join is lost.
-    links: dict = {}
-    for rid, rec in recs.items():
-        keys = [x for x in (rec.get("resumed_from"), rec.get("review_of")) if x and isinstance(x, str)]
-        if rec.get("task") and rec.get("step"):
-            keys.append((str(rec["task"]), str(rec["step"])))
-        for key in keys:
-            links.setdefault(rid, []).append(key)
-            links.setdefault(key, []).append(rid)
-
-    def reached(start):
-        seen, todo = set(), list(start)
-        while todo:
-            x = todo.pop()
-            if x not in seen:
-                seen.add(x)
-                todo += links.get(x, ())
-        return seen
-
-    decided = {rid for rid, rec in recs.items() if _decided(rec, verdicts.get(rid))}
-    near = reached(open_ids) & reached(decided)
-    observed, roots = {}, {}
-    for rid, rec in recs.items():
-        cwd = rec.get("cwd")
-        if rid not in near or rec.get("run_id") != rid or rec.get("dismissed") \
-                or not isinstance(cwd, str) or not Path(cwd).is_absolute():
-            continue
-        try:
-            if cwd not in roots:
-                # a ccx worktree counts as its repository, so a redo done in one is still seen
-                roots[cwd] = None if is_scratch(worktree_repo(cwd) or cwd, scratch) else project_root(cwd)
-        except (OSError, ValueError, RuntimeError):
-            continue
-        if roots[cwd] and not is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}):
-            observed[rid] = roots[cwd], rec
-    _, groups = workbench_history.same_work(observed)
-    return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
-
-
-def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
-    """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
-    later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
-    to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
-    now = time.time()
-    rd = rd or Reader(p)
-    files, stamps = [], []
-    for f in p.runs.glob("*/run.json"):
-        try:
-            st = f.stat()
-        except OSError:
-            continue
-        if st.st_mtime >= now - days * 86400:
-            files.append(f)
-            stamps.append((str(f), st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns))
-    try:
-        st = p.ledger.stat()
-        book = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
-    except OSError:
-        book = None
-    key = (days, book, tuple(sorted(stamps)))
-    if rd._waiting and rd._waiting[0] == key:
-        return rd._waiting[1]
-    verdicts = rd.lines(p.ledger, _verdict_rows, {}) if p.ledger.exists() else {}
-    scratch = scratch_roots(p)
-    recs, open_ = {}, []
-    for f in files:
-        rec = rd.json_file(f)
-        if not isinstance(rec, dict) or rec.get("ephemeral") or str(rec.get("label") or "").startswith(INTERNAL):
-            continue
-        recs[f.parent.name] = rec                    # a redo may still be running, or be judged: see _moved_on
-        if is_test(rec, scratch):
-            continue                                 # an evaluation, test or dismissed run: nobody waits on it
-        if rec.get("state") == "running" or not rec.get("run_id"):
-            continue
-        if _act(rec, verdicts.get(rec["run_id"]), now, None):
-            open_.append(f.parent.name)
-    gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
-    n = sum(rid not in gone for rid in open_)
-    rd._waiting = (key, n)
-    return n
 
 
 def open_browser(url: str) -> bool:

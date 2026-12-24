@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ccx import config, ways  # noqa: E402
 from ccx.commands import ways as way_cmd  # noqa: E402
 
+FAKES = Path(__file__).resolve().parent / "fakes"
+
 
 def _args(tmp_path):
     return argparse.Namespace(stats=False, brief=["do", "it"], brief_file=None, kind=None, with_="codex,claude",
@@ -22,6 +24,8 @@ def _run_way(tmp_path, monkeypatch, review_cfg, full=False):
     full=True, also what cmd_way printed)."""
     monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
     monkeypatch.setenv("CCX_CONFIG", str(tmp_path / "user-config.toml"))
+    for agent in ("codex", "claude"):                  # #1658: a way asks whether they are here; never the real CLI
+        monkeypatch.setenv(f"CCX_{agent.upper()}_BIN", str(FAKES / f"fake_{agent}.py"))
     cfg = config.load_config(config.paths())
     if review_cfg is not None:
         cfg["review"] = {**cfg["review"], **review_cfg}

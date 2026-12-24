@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ccx.credential_guard import MAX_COMMAND_CHARS, MAX_SETTINGS_CHARS, _rules, protect, protected_dirs
-from ccx.runners import Invocation
+from ccx.cliparts import Invocation
 
 
 @pytest.fixture
@@ -18,8 +18,15 @@ def guarded(tmp_path, monkeypatch):
     for key, path in (("HOME", home), ("USERPROFILE", home),
                       ("CODEX_HOME", tmp_path / "codex"), ("CLAUDE_CONFIG_DIR", tmp_path / "claude")):
         monkeypatch.setenv(key, str(path))
+    for key in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR", "APPDATA"):
+        monkeypatch.delenv(key, raising=False)
     inv = Invocation(["fake", "--settings", '{"permissions":{"deny":["Bash(rm *)"]}}'], "task", tmp_path)
     return inv, {"security": {"credential_guard": True}}, dict(os.environ)
+
+
+def denied(inv):
+    text = inv.settings_file.read_text(encoding="utf-8") if inv.settings_file else inv.argv[-1]
+    return json.loads(text)["permissions"]["deny"]
 
 
 def test_only_credential_targets_are_denied_and_normal_context_stays_readable(guarded):
@@ -38,7 +45,40 @@ def test_only_credential_targets_are_denied_and_normal_context_stays_readable(gu
     assert "Bash(*$CLAUDE_CONFIG_DIR*)" not in rules
     assert "Bash(*~/.claude*)" not in rules
     assert not any("/skills" in r or "/projects" in r or "/tool-results" in r for r in rules)
+    assert not any(r.endswith(("/.git-credentials*)", "/hosts.yml*)", "/id_**)")) for r in rules)   # none on this computer
     assert result["rules_added"] is True and result["status"] == "Unknown"
+
+
+def test_other_sign_ins_are_denied_where_they_exist(guarded, monkeypatch, tmp_path):
+    inv, cfg, env = guarded
+    home = tmp_path / "home"
+    before = protected_dirs(tmp_path, tmp_path, env, [])
+    others = ("/oauth_creds*", "/.env", "/id_*", "/hosts.yml", "credentials", "/.claude.json")
+    assert not any(p.endswith(others) for p in before)
+    env.update({key: str(tmp_path / name) for key, name in
+                (("XDG_CONFIG_HOME", "xdg"), ("GH_CONFIG_DIR", "gh"), ("APPDATA", "Roaming"))})
+    files = [tmp_path / name for name in (
+        "home/.claude.json", "claude/.claude.json", "home/.gemini/oauth_creds.json", "home/.gemini/.env",
+        "home/.git-credentials", "home/.config/git/credentials", "home/.config/gh/hosts.yml", "home/.ssh/id_x",
+        "xdg/git/credentials", "xdg/gh/hosts.yml", "gh/hosts.yml", "Roaming/GitHub CLI/hosts.yml")]
+    for f in files:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("FAKE", encoding="utf-8")
+    with monkeypatch.context() as m:
+        for owner, name in ((Path, "read_text"), (Path, "open"), (os, "listdir"), (os, "scandir")):
+            m.setattr(owner, name, lambda *a, **k: pytest.fail("read a sign-in file or listed a folder"))
+        got = protected_dirs(tmp_path, tmp_path, env, [])
+    want = {f.as_posix() for f in files if f.name not in ("oauth_creds.json", "id_x")}
+    want |= {(home / ".gemini/oauth_creds*").as_posix(), (home / ".ssh/id_*").as_posix()}
+    assert want <= set(got) and set(before) <= set(got)
+    inv.spill_dir = tmp_path / "run"        # as in a real run: rules too long for the command line go to a file
+    protect("claude", inv, cfg, inv.cwd, env)
+    rules = denied(inv)
+    assert any(r.startswith("Read(") and r.endswith("/.gemini/oauth_creds*)") for r in rules)
+    assert "Bash(*~/.git-credentials*)" in rules and "Bash(*$HOME/.config/gh/hosts.yml*)" in rules
+    assert "Bash(*$GH_CONFIG_DIR/hosts.yml*)" in rules and "Bash(*${XDG_CONFIG_HOME}/git/credentials*)" in rules
+    whole = tuple(f"/{folder}{end}" for folder in (".gemini", ".ssh", ".config") for end in (")", "/**)"))
+    assert not any(r.endswith(whole) for r in rules)
 
 
 def test_windows_literals_cover_git_bash_and_common_case_spellings():
@@ -92,8 +132,9 @@ def test_codex_database_folder_gets_read_and_shell_rules(guarded, monkeypatch, t
     inv, cfg, env = guarded
     db = tmp_path / "separate-db"
     env["CODEX_SQLITE_HOME"] = str(db)
+    inv.spill_dir = tmp_path / "run"        # as in a real run: rules too long for the command line go to a file
     protect("claude", inv, cfg, inv.cwd, env)
-    rules = json.loads(inv.argv[-1])["permissions"]["deny"]
+    rules = denied(inv)
     posix = db.as_posix()
     read = ("//" + posix[0].lower() + posix[2:]) if posix[1:3] == ":/" else "/" + posix
     assert f"Read({read}/*.sqlite*)" in rules
@@ -136,6 +177,20 @@ def test_regular_guard_fits_launch_length_limit(guarded):
     inv, cfg, env = guarded
     protect("claude", inv, cfg, inv.cwd, env)
     assert len(inv.argv[-1]) <= MAX_SETTINGS_CHARS
+    assert len(subprocess.list2cmdline(inv.argv).encode("utf-16-le")) // 2 <= MAX_COMMAND_CHARS
+
+
+def test_guard_with_every_sign_in_still_starts(guarded, monkeypatch, tmp_path):
+    from ccx import credential_guard
+    spellings = credential_guard._spellings              # as many as a Windows path has
+    monkeypatch.setattr(credential_guard, "_spellings", lambda p: spellings("C:" + p if p[1:3] != ":/" else p))
+    inv, cfg, env = guarded
+    inv.spill_dir = tmp_path / "run"
+    for name in credential_guard.OTHER_LOGINS:
+        (Path.home() / name).parent.mkdir(parents=True, exist_ok=True)
+        (Path.home() / name.replace("*", "")).write_text("FAKE", encoding="utf-8")
+    protect("claude", inv, cfg, inv.cwd, env)
+    assert inv.settings_file and "Bash(*~/.ssh/id_**)" in denied(inv)
     assert len(subprocess.list2cmdline(inv.argv).encode("utf-16-le")) // 2 <= MAX_COMMAND_CHARS
 
 

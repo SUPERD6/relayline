@@ -4,7 +4,6 @@ conversation: big reads go to a sub-agent that hands back a conclusion, and a lo
 one. This module measures it from the tools' own session files (no model calls) and words a hint."""
 from __future__ import annotations
 
-import json
 import os
 import time
 from pathlib import Path
@@ -56,126 +55,6 @@ def advice(s: dict, threshold: int = THRESHOLD) -> str:
                turns=s["turns"], agent=s["agent"])
 
 
-def _last_turn_claude(transcript: Path, state: Path | None = None) -> tuple[dict, str, int] | None:
-    """(usage, model, turns) from a Claude Code transcript, reading only that file. With `state` (a file in the hub)
-    only what was appended since the last call is read (#842); any trouble with that state reads the whole file."""
-    if state is not None:
-        try:
-            return _last_turn_claude_inc(Path(transcript), state)
-        except Exception:  # noqa: BLE001 — a state that cannot be used must never cost the answer
-            pass
-    return _last_turn_claude_whole(transcript)
-
-
-def _id_key(m: dict) -> str:
-    """A message id as kept in the saved state: 8 bytes of its hash (None, a message without an id, is one id)."""
-    import hashlib
-    return hashlib.sha1(repr(m.get("id")).encode("utf-8", "replace")).hexdigest()[:16]
-
-
-STATE_KEEP = 5            # transcripts whose state is kept, newest first
-
-
-def _last_turn_claude_inc(transcript: Path, statef: Path):
-    """The same answer as reading the whole file, from the state of the last call plus the bytes appended since:
-    {off, turns, last (usage, model), ids: the hashes of every message id seen} for the file as far as `off`, and the
-    fingerprint that says the file still is that file (ccx/tailread.py). A smaller file, another inode or other bytes
-    before `off` start over from byte 0; a last line still being written counts in the answer, not in the state.
-    Known difference from reading it whole: an in-place edit in the middle that keeps size, inode, the first 4 KB and
-    the 64 bytes before `off` (no tool that writes these files does that) is not seen, so `turns` can then be off by
-    the messages it touched."""
-    import json
-    from . import tailread
-    from .hookbudget import check
-    from .runners import usage_dict
-    key = str(transcript)
-    try:
-        allst = json.loads(statef.read_text(encoding="utf-8"))
-        if not isinstance(allst, dict):
-            allst = {}
-    except (OSError, ValueError):
-        allst = {}
-    st = allst.get(key)
-    ok = isinstance(st, dict) and tailread.fresh(transcript, st) and isinstance(st.get("ids"), str) \
-        and len(st["ids"]) % 16 == 0 and isinstance(st.get("turns"), int) \
-        and (st.get("last") is None or (isinstance(st["last"], list) and len(st["last"]) == 2))
-    if not ok:
-        st = {"off": 0, "turns": 0, "ids": "", "last": None}
-    seen = {st["ids"][i:i + 16] for i in range(0, len(st["ids"]), 16)}
-    turns, last, ids, off = st["turns"], st["last"], [st["ids"]], st["off"]
-
-    def feed(text: str, keep: bool):
-        nonlocal turns, last
-        for line in text.splitlines():
-            if '"assistant"' not in line or '"usage"' not in line:
-                continue
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            m = e.get("message") or {}
-            if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
-                continue
-            k = _id_key(m)
-            if k in seen:                    # one reply can span several lines with the same id
-                continue
-            seen.add(k)
-            if keep:
-                ids.append(k)
-            turns += 1
-            u = m["usage"]
-            last = [usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-                               cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0),
-                    m.get("model") or ""]
-
-    def save():
-        allst.pop(key, None)
-        allst[key] = {**tailread.stamp(transcript, off), "turns": turns, "last": last, "ids": "".join(ids)}
-        while len(allst) > STATE_KEEP:
-            allst.pop(next(iter(allst)))
-        tailread.write_json(statef, allst)
-
-    while True:
-        text, off, more, rest = tailread.read_lines(transcript, off)
-        feed(text, True)
-        if more:                             # a long file is taken in pieces; each piece is saved, so a turn that runs out
-            save()                           # of time still moves the next one on
-            check()
-            continue
-        save()
-        feed(rest, False)
-        break
-    return (last[0], last[1], turns) if last else None
-
-
-def _last_turn_claude_whole(transcript: Path) -> tuple[dict, str, int] | None:
-    from .runners import usage_dict
-    last, turns, seen = None, 0, set()
-    try:
-        lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
-    for line in lines:
-        if '"assistant"' not in line or '"usage"' not in line:
-            continue
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        m = e.get("message") or {}
-        if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
-            continue
-        if m.get("id") in seen:              # one reply can span several lines with the same id
-            continue
-        seen.add(m.get("id"))
-        turns += 1
-        u = m["usage"]
-        last = (usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-                           cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0),
-                m.get("model") or "")
-    return (last[0], last[1], turns) if last else None
-
-
 def lead_now(agent: str, session: str | None, home: Path | None = None) -> int | None:
     """Tokens the lead's conversation reads per request right now (its last request), from that conversation's own
     file; None when it can't be found."""
@@ -212,18 +91,15 @@ def _machine_turn(hook_input: dict) -> bool:
 
 
 SHOWN = "#shown"            # key in context-hints.json: {conversation: hints so far}
+HINTS_KEEP = 100            # conversations kept there, latest hint last; a dropped one starts over with a first hint
 
 
 def _hint_state(path: Path) -> tuple[dict, dict]:
     """(context-hints.json, its SHOWN part). A conversation's own entry stays the bare turn number of its last hint:
     an older ccx does int() on it, and failing there would drop everything its `ccx turn` had to say (#838).
     A file or part that is not a JSON object counts as empty."""
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        state = {}
-    if not isinstance(state, dict):
-        state = {}
+    from . import tailread
+    state = tailread.read_json(path)
     shown = state.get(SHOWN)
     return state, shown if isinstance(shown, dict) else {}
 
@@ -247,7 +123,7 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     comes `every` turns after the first, then after twice that gap each time (state in the hub). Nothing on a machine
     turn, which also leaves the schedule as it was. Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
     gets nothing, since handing over to a fresh conversation is not its call."""
-    from . import learn, sessions
+    from . import learn, oslock, sessions
     if not turn_hint_for(agent) or not hook_input.get("transcript_path") or _in_subagent():
         return ""
     got = sessions.of(agent).last_turn(Path(hook_input["transcript_path"]), p.state / "context-turns.json")
@@ -261,15 +137,35 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     if not text or _machine_turn(hook_input):     # after the read: its saved offset moves on every turn
         return ""
     state_f = p.state / "context-hints.json"
-    state, shown = _hint_state(state_f)
     sid = hook_input.get("session_id") or hook_input["transcript_path"]
+    lock = None
+    try:
+        lock = oslock.take(state_f.with_suffix(".lock"), 0, BlockingIOError)
+    except oslock.Unlockable:
+        pass                                  # no locks here: as before there was one
+    except BlockingIOError:                   # another conversation is writing: this hint is not counted
+        return text if _hint_due(state_f, sid, turns, every, save=False) else ""
+    try:
+        return text if _hint_due(state_f, sid, turns, every) else ""
+    finally:
+        if lock:
+            oslock.let_go(lock)
+
+
+def _hint_due(state_f: Path, sid: str, turns: int, every: int, save: bool = True) -> bool:
+    """Is it time for this conversation's next hint? If so, write that down (`save`). OSError when that fails: a hint
+    that cannot be counted would come back every turn."""
+    from . import tailread
+    state, shown = _hint_state(state_f)
     last, n = state.get(sid), 0
     if type(last) is int and last >= 0:                 # anything else: as never shown
         n = _count(shown.get(sid))
         if turns - last < every << min(n - 1, 30):      # the cap only keeps a damaged count from a huge number
-            return ""
-    state[sid], shown[sid] = turns, n + 1
-    state[SHOWN] = shown
-    state_f.parent.mkdir(parents=True, exist_ok=True)
-    state_f.write_text(json.dumps(state), encoding="utf-8")
-    return text
+            return False
+    if save:
+        state.pop(SHOWN, None)
+        state.pop(sid, None)
+        state[sid], shown[sid] = turns, n + 1                       # the latest goes last
+        kept = dict(list(state.items())[-HINTS_KEEP:])
+        tailread.save_json(state_f, {**kept, SHOWN: {k: v for k, v in shown.items() if k in kept}})
+    return True

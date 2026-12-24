@@ -2,13 +2,17 @@
 itself (tests built on test_ccx.Env set their own on top). A test that forgot to would otherwise read or write the
 real ~/.ccx hub, ~/.codex, ~/.claude or ~/.dsh of the machine it runs on, and tests would share state with each
 other. No test finds a real agent CLI on its own either (e.g. a desktop app's bundled dsh from the registry):
-CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it.
+CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it (CCX_NO_START_SUMMARY too).
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import os
+import shutil
 
 import pytest
 
 os.environ["CCX_NO_LOCATE"] = "1"
+# #1689: no session start in a test leaves the start summary's detached process behind; the upkeep runs in the hook,
+# as without it. Tests of the process switch it back on (tests/test_start_summary_1689.py pops this).
+os.environ["CCX_NO_START_SUMMARY"] = "1"
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo
@@ -31,10 +35,46 @@ except ModuleNotFoundError as e:
         raise
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "CCX_UI_BROWSER(reason): needs a headless Chromium executable")
+    config.addinivalue_line("markers", "serial: holds the code to a few seconds of real time, so it runs with no other "
+                                       "test beside it (scripts/test_part.py --workers)")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    marker = item.get_closest_marker("CCX_UI_BROWSER")
+    if marker and not os.environ.get("CCX_TEST_REQUIRE_UI_BROWSER") and not os.environ.get("CCX_UI_BROWSER"):
+        # set but wrong is not skipped: the test runs and fails
+        pytest.skip(marker.kwargs.get("reason", "set CCX_UI_BROWSER to a Chromium executable"))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_call(item):
+    # Fail in the call phase so pytest reports a failed test, not a fixture setup error.
+    if os.environ.get("CCX_TEST_REQUIRE_UI_BROWSER") and item.get_closest_marker("CCX_UI_BROWSER"):
+        browser = os.environ.get("CCX_UI_BROWSER")
+        if not browser:
+            pytest.fail("CCX_TEST_REQUIRE_UI_BROWSER is set but CCX_UI_BROWSER is missing")
+        if not shutil.which(browser):                 # a path, or a command name on PATH
+            pytest.fail(f"CCX_UI_BROWSER file is not there: {browser}")
+
+
+@pytest.fixture(autouse=True)
+def _env_put_back():
+    """What a test left in os.environ must not reach the next one: with workers, which test that is differs from run to
+    run. First by name, so it is set up before (and undone after) every fixture that uses monkeypatch."""
+    env = dict(os.environ)
+    yield
+    for var in os.environ.keys() - env.keys():
+        os.environ.pop(var, None)
+    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+
+
 @pytest.fixture(autouse=True)
 def _own_hub(tmp_path, monkeypatch):
     for var, sub in (("CCX_HUB", "hub"), ("CODEX_HOME", "codex-home"), ("CLAUDE_CONFIG_DIR", "claude-home"),
-                     ("DSH_HOME", "dsh-home")):
+                     ("DSH_HOME", "dsh-home"), ("CCX_AGY_HOME", "gemini-home")):
         d = tmp_path / sub
         d.mkdir()
         monkeypatch.setenv(var, str(d))

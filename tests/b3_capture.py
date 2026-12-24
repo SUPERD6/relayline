@@ -44,7 +44,7 @@ def capture(to: str, mode: str, parallel: bool = False, subagent: dict | None = 
     from ccx import delegate
     from ccx.agents import codex as codex_agent
     from ccx.config import RESULT_SCHEMA, Paths
-    from ccx.runners import Outcome
+    from ccx.cliparts import Outcome
     tmp = Path(tempfile.mkdtemp(prefix="b3cap-")).resolve()     # macOS: /var is /private/var
     keep = dict(os.environ)
     seen: list[dict] = []

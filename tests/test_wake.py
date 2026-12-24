@@ -30,6 +30,9 @@ class TestNotify(unittest.TestCase):
         self.p = _p(Path(self.tmp.name))
         (self.p.runs / RID).mkdir(parents=True)
         self.sent = []
+        real = mock.patch.object(wake, "_trial_hub", return_value=False)      # as a hub outside the temporary folder
+        real.start()
+        self.addCleanup(real.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -122,6 +125,31 @@ class TestNotify(unittest.TestCase):
             env = _child_env("codex", RID)
         self.assertNotIn(wake.SOCK, env)
         self.assertNotIn(wake.TOKEN, env)
+
+
+class TestTrialHub(unittest.TestCase):
+    """#829: a run in a throwaway hub wrote "the run you started has finished" into the real conversation whose shell
+    it was started from."""
+
+    def test_a_hub_in_the_temporary_folder_never_uses_the_inbox(self):
+        sent = []
+        with tempfile.TemporaryDirectory() as d:
+            p = _p(Path(d) / "hub")
+            (p.runs / RID).mkdir(parents=True)
+            out = wake.notify(p, {}, RID, "status=done", "claude", "s1", "/w", env={wake.SOCK: "a", wake.TOKEN: "t"},
+                              send=lambda *a: sent.append(a))
+            self.assertEqual((out["via"], sent), ("hook", []))
+            self.assertIn("temporary folder", out["inbox"])
+            self.assertEqual(len(wake.take(p, "claude", "s1")), 1)          # who works in that hub still gets it
+            self.assertEqual(wake.queue_ended(p, {}, None, "claude", "s1", "/w", env={wake.SOCK: "a"},
+                                              send=lambda *a: sent.append(a))["via"], "hook")
+        self.assertEqual(sent, [])
+
+    def test_only_the_temporary_folder_counts(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tempfile, "gettempdir", return_value=d):
+            self.assertTrue(wake._trial_hub(_p(Path(d) / "a" / "hub")))
+            self.assertFalse(wake._trial_hub(_p(Path(d + "-other") / "hub")))
+            self.assertFalse(wake._trial_hub(_p(Path.home() / ".ccx-hub")))
 
 
 @unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name != "nt", "a Unix socket inbox (macOS / Linux)")
@@ -317,6 +345,9 @@ class TestQueueLine(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.p = _p(Path(self.tmp.name))
         self.sent = []
+        real = mock.patch.object(wake, "_trial_hub", return_value=False)
+        real.start()
+        self.addCleanup(real.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -402,10 +433,10 @@ class TestFixRoundChain(unittest.TestCase):
             p = _p(Path(d))
             first, fix = RID, "20261031-120001-ef01"
             with mock.patch("ccx.ledger.load_run", side_effect=lambda _p, rid: {"run_id": rid, "caller": "claude"}), \
-                    mock.patch("ccx.commands.records.follow_chain",
+                    mock.patch("ccx.fixrounds.follow_chain",
                                side_effect=lambda _p, rec: ({"run_id": fix, "state": "done"}, fix)), \
-                    mock.patch("ccx.delegate.compact", return_value={}), \
-                    mock.patch("ccx.delegate.recap", return_value=f"ccx run {fix}: status=done"), \
+                    mock.patch("ccx.receipt.compact", return_value={}), \
+                    mock.patch("ccx.receipt.recap", return_value=f"ccx run {fix}: status=done"), \
                     mock.patch("ccx.config.load_config", return_value={}), \
                     mock.patch.object(wake, "notify") as n:
                 with wake.after_bg(p, first):

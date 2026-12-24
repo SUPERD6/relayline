@@ -4,17 +4,21 @@ from __future__ import annotations
 import json
 import os
 import random
-import re
 import sys
 import time
 import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router, tiermodels
+from .. import learn, ledger, quota, router
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS
-from ..runners import find_bin, same_process
+from ..tiermodels import tier_spec_safe
+from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
+from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
+from ..pickable import (_agent_of_model, _target, auto_agents, auto_installed,  # noqa: F401
+                        auto_pool, installed_agents, provider_agents)          # (moved there, #1589)
+from ..userfile import read_user_text, user_file  # noqa: F401  (moved there, #1589)
+from ..sessionguard import _claim_file, foreign_claim
 
 
 def _out(obj) -> None:
@@ -44,73 +48,6 @@ def human_tail(lines: list[str], stream=None) -> None:
         print("\n" + "\n".join(lines), file=stream)
 
 
-def hook_text(text: str, as_: str | None) -> str:
-    """What a session hook prints. Codex (0.164) reads hook output that starts with '[' or '{' as JSON, and when it
-    isn't, the hook counts as failed and nothing reaches the conversation (H7: every ccx line starts with '[ccx').
-    A plain first line keeps it text."""
-    if as_ == "codex" and text.lstrip()[:1] in ("[", "{"):
-        return "From ccx (shared memory and delegated work):\n" + text
-    return text
-
-
-def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
-    """The [providers] entry this Claude Code / Codex lead is pointed at, so a DeepSeek model behind Claude Code
-    counts as DeepSeek. Claude Code: its ANTHROPIC_BASE_URL equals the provider's ("$NAME" read from `env`). Codex:
-    config.toml's top-level model_provider is one a provider selects (`-c model_provider=...` given on Codex's own
-    command line is not visible to the commands it runs; set CCX_LEAD then)."""
-    from ..config import codex_home, load_config, provider_has_url
-    want = ""
-    if cli == "claude":
-        want = (env.get("ANTHROPIC_BASE_URL") or "").rstrip("/")
-        if not want or "api.anthropic.com" in want:
-            return None
-    elif cli == "codex":
-        import tomllib
-        try:
-            want = str(tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-                       .get("model_provider") or "")
-        except (OSError, ValueError):
-            return None
-        if not want or want == "openai":
-            return None
-    try:
-        provs = (cfg or load_config()).get("providers") or {}
-    except Exception:  # noqa: BLE001
-        return None
-    for name, pv in provs.items():
-        if (pv.get("agent") or "claude") != cli:
-            continue
-        if cli == "claude" and provider_has_url(pv, want, env):
-            return name
-        if cli == "codex" and f'model_provider="{want}"' in [str(x) for x in pv.get("args") or []]:
-            return name
-    return None
-
-
-# What Codex sets for the commands it runs: its adapter's lead_env (kept under this name for its takeover reader)
-from ..agents.codex import RUN_VARS as CODEX_RUN_VARS  # noqa: E402
-
-
-def _leads_innermost_first() -> list:
-    """The adapters that say which variables they set for the commands they run (lead_env), the last added first:
-    a tool started from another tool's terminal is the innermost one (dsh before Claude Code before Codex, #1199)."""
-    from ..agents import all_adapters
-    return [ad for ad in reversed(all_adapters()) if ad.lead_env]
-
-
-def lead_identity(env=None, cfg: dict | None = None) -> str:
-    """Who is running this command, from the environment: a lead tool (claude, codex, dsh: any adapter with
-    lead_env), the provider behind one (deepseek through Claude Code, deepseek-codex through Codex), or "user" at a
-    plain terminal. CCX_LEAD names it outright."""
-    env = os.environ if env is None else env
-    if env.get("CCX_LEAD"):
-        return env["CCX_LEAD"]
-    for ad in _leads_innermost_first():
-        if any(env.get(k) for k in ad.lead_env):
-            return _provider_lead(ad.name, env, cfg) or ad.name
-    return "user"
-
-
 def detach(args: list[str], log: Path, env: dict):
     """Start `ccx <args>` detached (hidden console), its output into `log`: `ccx run --bg`, `ccx discuss --bg`.
     Returns the Popen, for a caller that waits on it in the same call (`ccx run --bg --wait N`)."""
@@ -128,15 +65,11 @@ def _caller(explicit: str | None) -> str:
     return explicit or lead_identity()
 
 
-def read_user_text(path) -> str:
-    """Text from a file the person wrote by hand. Only a BOM at the very start is dropped (Windows PowerShell 5.1
-    adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before."""
-    return Path(path).read_text(encoding="utf-8-sig")
-
-
 def _brief(args) -> str:
     if getattr(args, "brief_file", None):
-        return read_user_text(args.brief_file)
+        if hasattr(args, "_grant_files"):
+            return args._grant_files["brief_file"]
+        return read_user_text(args.brief_file, "--brief-file", or_text=True)
     if args.brief and args.brief != ["-"]:
         return " ".join(args.brief)
     if not sys.stdin.isatty():
@@ -144,90 +77,11 @@ def _brief(args) -> str:
     raise SystemExit("give the task as text, --brief-file FILE, or on stdin")
 
 
-def _target(to: str, caller: str, pool: list[str] | None = None) -> str:
-    """The agent `--to auto` starts from before quota and readiness have their say: the first of `pool` (default:
-    auto_pool()) made by another vendor than the caller, else the first of the pool. With Codex and Claude Code both
-    installed: codex, or claude when the caller is codex (#1199 keeps that)."""
-    if to != "auto":
-        return to
-    from ..agents import same_vendor
-    pool = auto_pool()[0] if pool is None else pool
-    other = [ag for ag in pool if not same_vendor(ag, caller)]
-    return (other or pool or ["codex"])[0]
-
-
-def auto_installed(cfg: dict) -> tuple[list[str], list[str]]:
-    """The installed agents `--to auto` may pick by itself, in two groups: (the installed ones of
-    agents.auto_routed(), the other installed ones that can work on a subscription and have a model). auto_pool picks
-    from the first, else the second; `ccx doctor` asks the same question (one of them non-empty = ccx can take
-    work here), so the two never disagree (#1199)."""
-    from ..agents import NAMES, auto_routed, get
-    routed = list(auto_routed())
-    have = auto_agents(cfg, installed_agents())
-    pool = [ag for ag in routed if ag in have]
-    rest = [ag for ag in have if ag not in routed and ag in NAMES
-            and get(ag).can_work and not get(ag).pay_per_token]
-    return pool, rest
-
-
-def auto_pool(cfg: dict | None = None) -> tuple[list[str], str | None]:
-    """Who `--to auto` may pick by itself on this machine, and a line for the person when an installed agent is
-    left out or used in place of the usual ones (#1199). The installed agents of agents.auto_routed() (they can work
-    and ccx reads their quota); when none of those is installed, the installed agents that can work on a
-    subscription. Never one that ships no model while the tiers table gives it none (agents.has_model): it is neither
-    picked nor suggested. Nothing installed at all: auto_routed() as it was, so the error names the usual CLI."""
-    from ..agents import auto_routed
-    if cfg is None:
-        from ..config import load_config, paths
-        cfg = load_config(paths())
-    routed = list(auto_routed())
-    pool, rest = auto_installed(cfg)
-    if pool:
-        if not rest or len(pool) == len(routed):
-            return pool, None
-        alt, one = rest[0], len(pool) == 1
-        return pool, (f"--to auto picks {pool[0] if one else 'among ' + ', '.join(pool)}: ccx reads "
-                      f"{'its' if one else 'their'} quota, not {alt}'s. To use {alt}, name it: --to {alt}; or keep "
-                      f"it for building: ccx roles set build {alt}:auto, then ccx run --role build")
-    if rest:
-        return rest, (f"only {', '.join(rest)} installed: --to auto uses it, though ccx cannot read its quota "
-                      "(quota does not steer the pick)")
-    return routed, None
-
-
 def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
     if tier != "auto":
         return tier, None
     r = router.classify(text, files)
     return r.tier, r.as_dict()
-
-
-def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
-    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
-    named = tiermodels.agent_of(cfg or {}, model)
-    if named:
-        return named
-    m = model.lower()
-    if m.startswith(("gpt", "o3", "o4", "codex")):
-        return "codex"
-    if m.startswith(("claude", "haiku", "sonnet", "opus")):
-        return "claude"
-    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
-        return "gemini"
-    return None
-
-
-def lead_session_id(caller: str | None = None) -> str | None:
-    """The conversation the lead is in right now (its adapter's session_env, set by Claude Code / Codex / dsh for
-    the commands they run). The caller's own variable wins: a Codex started from inside Claude Code also inherits
-    Claude's. Then the others, the innermost first, as lead_identity checks them."""
-    from ..agents import NAMES, all_adapters, get
-    own = get(caller).session_env if caller in NAMES else ()
-    rest = tuple(k for ad in reversed(all_adapters()) for k in ad.session_env if k not in own)
-    for k in ("CCX_LEAD_SESSION", *own, *rest):
-        if os.environ.get(k):
-            return os.environ[k]
-    return None
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price
@@ -242,6 +96,10 @@ def _session_keeps_mode(agent: str) -> bool:
     not edit (2026-10-25). Claude and Codex take their permission flags on every call."""
     from ..agents import NAMES, get
     return agent in NAMES and get(agent).run_env is not None
+
+
+# how a run ended whose session the next task does not go on in by itself; `ccx resume` still can
+CUT_SHORT = ("quota", "capacity", "auth", "timeout", "max_usd", "user_stopped", "interrupted", "env")
 
 
 def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None = None) -> str | None:
@@ -262,7 +120,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             continue
         # env: a session whose sub-agent could not start a process here is not continued (the next task would meet
         # the same wall in it); the new run starts fresh, and a resume of that run needs --env-fixed
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or not r.get("session_id")                 or r["run_id"] in gone:
+        if r.get("kind") in CUT_SHORT or not r.get("session_id") or r["run_id"] in gone:
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
@@ -272,46 +130,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
     return None
 
 
-CLAIM_MAX_AGE_SEC = 1800    # a claim is read only this long: guards against a reused pid being "alive" for ever
 CLAIM_LOCK_TIMEOUT_SEC = 5
-
-
-def _claim_file(p, session_id: str) -> Path:
-    return p.state / "session-claims" / (re.sub(r"[^\w.-]", "_", session_id)[:120] or "_")
-
-
-def _record_of_pid(p, pid: int, scan: int = 300) -> bool:
-    """Has a run of this ccx process written its ccx_pid into run.json yet (delegate.on_start)? From then on
-    delegate._busy() sees the session while the run works, and the claim is no longer read."""
-    try:
-        dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
-    except OSError:
-        return False
-    for d in dirs:
-        try:
-            rec = ledger.read_record(d / "run.json") or {}
-            # #1045: a leftover record whose number the claimant took over later is not this process's record
-            if rec.get("ccx_pid") == pid and same_process(pid, rec.get("ccx_start")):
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
-
-
-def foreign_claim(p, session_id: str) -> int | None:
-    """The pid of another live ccx process whose claim on this session still counts (see claim_session), else None.
-    Reads only: no lock, nothing written, and a missing or broken claim counts as none."""
-    from ..runners import pid_alive
-    try:
-        c = json.loads(_claim_file(p, session_id).read_text(encoding="utf-8"))
-        other, ts = int(c["pid"]), float(c["ts"])
-    except (OSError, ValueError, KeyError, TypeError, OverflowError):
-        return None                                     # none, or broken: as none
-    # a pid no process can have is broken too: pid_alive raises on a huge one, and POSIX kill(-1, 0) says "alive"
-    if (0 < other < 2 ** 31 and other != os.getpid() and time.time() - ts < CLAIM_MAX_AGE_SEC and pid_alive(other)
-            and not _record_of_pid(p, other)):
-        return other
-    return None
 
 
 def claim_session(p, run_id: str) -> str | None:
@@ -379,21 +198,10 @@ def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or                 int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
+        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
             return None
         return r["run_id"]
     return None
-
-
-def installed_agents() -> list[str]:
-    """Routing only considers agents whose CLI is actually on this machine (auto-discovery)."""
-    return [a for a in DELEGATE_AGENTS if find_bin(a)]
-
-
-def auto_agents(cfg: dict, found: list[str], tier: str | None = None) -> list[str]:
-    """Those of the installed agents ccx may pick on its own (agents.has_model): for one tier, or for any."""
-    from ..agents import has_model
-    return [a for a in found if has_model(a, cfg, tier)]
 
 
 def parse_quota(items: list[str] | None) -> dict:
@@ -405,19 +213,12 @@ def parse_quota(items: list[str] | None) -> dict:
     return out
 
 
-def provider_agents(cfg: dict) -> list[str]:
-    """Provider agents (e.g. deepseek) whose key is set and whose CLI is installed."""
-    out = []
-    for name, pv in (cfg.get("providers") or {}).items():
-        keys = [str(v)[1:] for v in (pv.get("env") or {}).values() if str(v).startswith("$")]
-        if find_bin(pv.get("agent", "claude")) and all(os.environ.get(k) for k in keys):
-            out.append(name)
-    return out
-
-
 def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
     """Pay-per-token agents that may take work now: key set and under today's cap. Whether they win is the total
-    cost's call (their money against the subscriptions' quota at its shadow price), not a quota threshold."""
+    cost's call (their money against the subscriptions' quota at its shadow price), not a quota threshold. None unless
+    routing.auto_paid is on: they work only when a person names them, or as a reviewer in [review]."""
+    if not (cfg.get("routing") or {}).get("auto_paid", False):
+        return []
     try:
         cash = learn.module(p, "routing").load_priors().get("cash") or {}
     except Exception:  # noqa: BLE001
@@ -432,15 +233,14 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
 
 def _maybe_probe_claude(p, cfg: dict, agents: list[str], given: dict) -> None:
     """Legacy helper name; both subscriptions share the age gate, keeping the old Claude opt-outs."""
-    from .. import quota
-    quota.maybe_refresh(p, cfg, agents, given)
+    from .. import quotaprobe
+    quotaprobe.maybe_refresh(p, cfg, agents, given)
 
 
 def default_effort(cfg: dict, agent: str, fallback: str) -> str:
     """The effort to give `agent` when none was asked for. A tool that takes no effort setting says so in the tier
     table with effort "default" in every tier (Gemini CLI today); it gets "default" (nothing passed), any other
     gets `fallback` (#1199 step 4: read from the table, not from the tool's name). The one place that decides it."""
-    from .install import tier_spec_safe
     specs = [tier_spec_safe(cfg, t, agent) for t in ("T1", "T2", "T3", "T4")]
     specs = [s for s in specs if s]
     return "default" if specs and all(s.get("effort") == "default" for s in specs) else fallback
@@ -517,7 +317,11 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if spec.get("model"):
         agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller, pool))
         route["source"] = "explicit"
-        return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort(cfg, agent, "medium"),
+        effort = spec.get("effort") or default_effort(cfg, agent, "medium")
+        careful = spec.get("risk") == "critical" or (spec.get("label") or "").startswith("review:")
+        if careful and not spec.get("effort"):
+            effort = learn.not_routine(p, agent, spec["model"], effort)
+        return {"to": agent, "model": spec["model"], "effort": effort,
                 "tier": "auto", "route": route}, route
     agents = None
     named_tier = None
@@ -574,18 +378,25 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                           max_esc=int(cfg["defaults"].get("max_escalations", 1)))
         if cold:
             pk = {**pk, **{k: cold[k] for k in ("rung", "agent", "model", "effort", "ladder")}}
+            if spec.get("risk") == "critical":
+                pk["effort"] = learn.not_routine(p, pk["agent"], pk["model"], pk["effort"])
+                pk["rung"] = f"{pk['agent']}:{pk['model']}:{pk['effort']}"
+                pk["ladder"] = [r for r in pk["ladder"] if r != pk["rung"]]
         route.update(source="task-routing", rung=pk["rung"], ladder=pk["ladder"], p=pk["p"],
                      chain_p=pk["chain_p"], expected_usd=pk.get("expected_usd"))
         if cold:
             for key in ("p", "chain_p", "expected_usd"):          # task-routing's odds were for another rung
                 route.pop(key, None)
-        if pk.get("stale"):
-            route["stale"] = pk["stale"]
+        for key in ("stale", "not_considered"):
+            if pk.get(key):
+                route[key] = pk[key]
         if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
                 and pk["advice"].startswith("do-it-yourself"):
             route["cheaper_self"] = PERSON_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
             route["advice"] = pk["advice"]
+            if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
         from .. import trial
         rate = float(os.environ.get("CCX_AB_RATE") or cfg["defaults"].get("ab_self_rate", 0) or 0)
@@ -625,6 +436,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             route["cheaper_self"] = PERSON_TO_NOTE
         else:
             route["advice"] = "do-it-yourself: delegating costs more than the task"
+            if spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
     if tier == "T0":
         tier = "T1"
@@ -658,9 +471,10 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
     carries). The tier is the one the [cold_start] bands map `b` to; when tiers.toml gives the agent no model there
     (or security.allowed_models does not list it) the nearest tier that has a listed one, a higher one first. None
     (the tier then comes from the words of the task, as without --b) when there is no [cold_start] table or the agent
-    has no model in any tier: the run then says what to add (the hint of `plan.first_plan`). When every model it has
+    has no model in any tier: the run then uses the account's own model, or says what to add when the agent cannot
+    (the hint of `plan.first_plan`). When every model it has
     is left out by security.allowed_models: ModelNotAllowed, as for the agents task-routing ranks (#1059)."""
-    from ..agents import model_hint
+    from ..agents import model_hint, own_model
     from ..allowlist import ModelNotAllowed, predicate
     from ..plan import COLD_START_TIERS, tier_for_difficulty
     base = (f"task-routing has no price rows for {agent}: --to {agent} runs on the tier its difficulty b={b:g} maps "
@@ -671,6 +485,9 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
                       f"difficulty b={b:g} to a tier: --to {agent} picks a tier by the words of the task")
     configured = {t: (cfg.get("tiers", {}).get(t) or {}).get(agent) for t in COLD_START_TIERS}
     configured = {t: s["model"] for t, s in configured.items() if isinstance(s, dict) and s.get("model")}
+    if not configured and own_model(agent):
+        return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier: it "
+                      "runs on the account's own model")
     if not configured:
         return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier, so there "
                       f"is no tier to run it on{model_hint(agent)}")
@@ -690,6 +507,8 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
 
 PERSON_TO_NOTE = ("small enough that doing it yourself would be cheaper; delegated anyway because you named --to "
                   "(a lead's call without --force is still refused)")
+MANAGED_TO_NOTE = ("naming the AI does not change that here: work handed into a listed project (--project) or with "
+                   "--autonomy counts as a manager's, and a manager keeps a task this small, as a lead does")
 
 
 def person_named_to(caller: str, to: str | None, force: bool = False) -> bool:

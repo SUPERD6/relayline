@@ -5,7 +5,7 @@ import re
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 
-from ccx import ledger, ui
+from ccx import ledger, ledger_repair, ui
 from ccx.config import Paths
 from test_ccx import Env, FAKES
 
@@ -40,7 +40,7 @@ class TestLedgerLines(Env):
     def test_normal(self):
         self.write_rows()
         self.check_rows()
-        self.assertEqual(ledger.repair(self.p)["unreadable_lines"], 0)
+        self.assertEqual(ledger_repair.repair(self.p)["unreadable_lines"], 0)
 
     def test_stats(self):
         self.write_rows('"private-marker"', '{"private-marker":')
@@ -113,7 +113,7 @@ class TestLedgerLines(Env):
                         f.write("\n")
                 self.check_rows()
                 self.assertEqual(ledger.unreadable_lines(self.p), 0)
-                self.assertEqual(ledger.repair(self.p)["unreadable_lines"], 0)
+                self.assertEqual(ledger_repair.repair(self.p)["unreadable_lines"], 0)
                 doctor, _ = self.run_doctor()
                 self.assertNotRegex(doctor.stdout, r"(?m)^ledger\s")
 
@@ -131,7 +131,7 @@ class TestLedgerLines(Env):
         self.p.ledger.unlink()
         self.p.ledger.mkdir()
         with self.assertRaises(OSError):         # the rewrite path is unchanged: it needs the ledger
-            ledger.repair(self.p, apply=True)
+            ledger_repair.repair(self.p, apply=True)
 
     def write_runs_to_repair(self):
         for ts in (1, 2):
@@ -145,7 +145,7 @@ class TestLedgerLines(Env):
     def test_repair_preserves_blank_lines(self):
         self.write_runs_to_repair()
         self.write_rows("", " \t ", '{"run_id":"r2"}')
-        result = ledger.repair(self.p, apply=True)
+        result = ledger_repair.repair(self.p, apply=True)
         self.assertEqual(result["runs_fixed"], 1)
         self.assertEqual(result["unreadable_lines"], 0)
         self.assertEqual(self.p.ledger.read_bytes().splitlines()[1:3], [b"", b" \t "])
@@ -155,7 +155,7 @@ class TestLedgerLines(Env):
         bad = '  [ "private-marker" ]  '
         self.write_rows(bad, '{"run_id":"r2"}')
         with redirect_stderr(io.StringIO()) as err:
-            result = ledger.repair(self.p, apply=True)
+            result = ledger_repair.repair(self.p, apply=True)
         self.assertEqual(result["runs_fixed"], 1)
         self.assertEqual(result["unreadable_lines"], 1)
         self.assertNotIn("private-marker", json.dumps(result))
@@ -167,5 +167,7 @@ class TestLedgerLines(Env):
     def test_ui_verdict_filter(self):
         self.write_rows('["verify"]', '"verify"')
         reader = ui.Reader(self.p)
-        self.assertEqual(reader.lines(self.p.ledger, ui._verdict_rows, {}), {"r1": self.event})
-        self.assertEqual(reader.lines(self.p.ledger, ui._fold_rows, []), [self.run, self.event])
+        rows = reader.records(self.p.ledger, ledger.read_row)
+        self.assertEqual(ledger.last_verdicts(rows), {"r1": self.event})
+        self.assertEqual(rows, [self.run, self.event])
+        self.assertEqual(reader.skipped, {self.p.ledger: 2})

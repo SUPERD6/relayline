@@ -7,10 +7,9 @@ import math
 import os
 import re
 import tempfile
-import time
 import tomllib
 from collections import Counter, defaultdict
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from enum import Enum
 from pathlib import Path
 from statistics import median
@@ -19,7 +18,8 @@ from . import ledger
 from .agents import vendor as agent_vendor
 from .config import Paths, load_config, toml_string
 from .rungs import split_rung
-from .ui import NOT_WRONG  # Share stop reasons (including max_usd), rather than keeping a drifting copy.
+from .oslock import wait_lock as _lock  # used here; also kept as ability._lock for older callers (#1527)
+from .stopreasons import NOT_WRONG  # Shared with ui (including max_usd), rather than a drifting copy.
 
 
 class TaskType(str, Enum):
@@ -172,7 +172,10 @@ def _observation(p: Paths, row: dict, event: dict, cfg: dict) -> dict | None:
     if ledger.is_eval(row) or event.get("type") == "dismiss":
         return None
     d = _run_dir(p, row["run_id"])
-    rec = _json(d / "run.json", {}) if d else {}
+    rec, why = ledger.look_record(d / "run.json", 0) if d else (None, ledger.MISSING)
+    if why == ledger.REFUSED:          # no wait under the table's lock: refresh keeps the last entry, the next reads
+        raise PermissionError(ledger.cannot_read(row["run_id"]))
+    rec = rec or {}
     data = {**row, **rec}
     status = (data.get("result") or {}).get("status") or data.get("status")
     cost_only = data.get("kind") in NOT_WRONG or status == "partial" or data.get("state") == "running"
@@ -220,39 +223,6 @@ def _observation(p: Paths, row: dict, event: dict, cfg: dict) -> dict | None:
     return result
 
 
-@contextmanager
-def _lock(p: Paths, *, name: str = "ability.lock", timeout: float = 10.0):
-    """An OS lock: concurrent commands cannot lose a verdict or an override; a crash releases it."""
-    p.state.mkdir(parents=True, exist_ok=True)
-    with open(p.state / name, "a+b") as f:
-        if f.tell() == 0:
-            f.write(b"0")
-        f.flush()
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                f.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("ability table is busy; try again")
-                time.sleep(0.02)
-        try:
-            yield
-        finally:
-            f.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(f, fcntl.LOCK_UN)
-
-
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
@@ -264,11 +234,12 @@ def _write(path: Path, text: str) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
-def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True) -> dict:
+def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True, unread: list[str] | None = None) -> dict:
     """Scan the ledger; re-read changed runs only and recompute affected cells. Rebuild also repairs old caches.
 
     The ledger remains authoritative (including corrected verdicts, dismissals and ledger repair). API writers
     outside the command layer are picked up on the next query. Read-only consumers never write the cache.
+    `unread` is given the ids of the runs that could not be read now: the last good entry stands for them, or none.
     """
     with _lock(p) if persist else nullcontext():
         path = p.state / "ability.json"
@@ -300,6 +271,8 @@ def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True) -> dict:
             except PermissionError:
                 # A transient Windows replacement is not missing metadata. Retain only the last good entry,
                 # never this unread fingerprint, so the next query retries even if mtime/size stay unchanged.
+                if unread is not None:
+                    unread.append(rid)
                 if before:
                     entries[rid] = before
                 continue
@@ -406,7 +379,8 @@ def table(p: Paths, *, vendor: str | None = None, task: str | None = None,
           candidates: list[dict] | None = None, persist: bool = True) -> dict:
     if task is not None and task not in TASKS:
         raise ValueError(f"unknown ability task {task!r}")
-    state = refresh(p, persist=persist)
+    unread = []
+    state = refresh(p, persist=persist, unread=unread)
     manual = overrides(p)
     seed_doc = _seed()
     seeds = seed_doc["measurements"]
@@ -435,7 +409,8 @@ def table(p: Paths, *, vendor: str | None = None, task: str | None = None,
         out.append(cell)
     return {"version": VERSION, "min_n": MIN_N, "rows": out, "seed_note": seed_doc["note"],
             "seed": [s for s in seeds if (not vendor or s.get("vendor") == _vendor(vendor))
-                     and (not task or s.get("task") == task)], "advisory_only": True}
+                     and (not task or s.get("task") == task)], "advisory_only": True,
+            **({"unreadable": unread} if unread else {})}
 
 
 def route_summary(p: Paths, out: dict, brief: str, *, to: str = "auto", task_type: str | None = None) -> dict:

@@ -7,6 +7,7 @@ __pycache__/
 # build leftovers / personal launchers
 dist/
 build/
+/rs/target/
 *.egg-info/
 *.local.cmd
 *.local.sh

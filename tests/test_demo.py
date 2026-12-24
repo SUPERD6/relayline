@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import demo, ui  # noqa: E402
+from ccx import demo, pagebuttons, quotaview, ui  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from fakes.ccx_wait import joined_children  # noqa: E402
 
@@ -57,7 +57,7 @@ def built(monkeypatch):
     scopes its environment itself), then pointed at the demo. The own homes are kept to check nothing was written."""
     # whether this machine has these CLIs is no input: none here. The demo still offers its leads (Claude Code, Codex),
     # not dsh (#1199, #1227 review)
-    monkeypatch.setattr(ui, "_lead_ready", lambda agent: False)
+    monkeypatch.setattr(quotaview, "_lead_ready", lambda agent: False)
     own = {k: os.environ[k] for k in HOMES}
     before, env_before = listing(own), dict(os.environ)
     base = demo.new_base()
@@ -184,7 +184,7 @@ def test_receipt_and_token_page_have_every_part(server):
 def test_token_page_keeps_the_receipts_on_a_months_first_day(monkeypatch):
     """Built in the first hour of a month, the month's 36 ledger-only runs are the newest: they are one task on the
     token page (one label), so the hand-made runs stay on its list of 40 (a demo built on a 1st once lost demo-r-ok)."""
-    monkeypatch.setattr(ui, "_lead_ready", lambda agent: agent != "dsh")
+    monkeypatch.setattr(quotaview, "_lead_ready", lambda agent: agent != "dsh")
     t = time.localtime()
     now = time.mktime((t.tm_year, t.tm_mon, 1, 0, 30, 0, 0, 0, -1))
     base = demo.new_base()
@@ -606,7 +606,7 @@ def test_handoff_without_a_conversation_file_says_it_is_blank(server):
 @pytest.mark.parametrize("to,shown", [("claude", True), ("codex", True), ("any", True), ("dsh", False),
                                       ("gemini", False)])
 def test_paste_line_matches_what_the_tool_reads_at_start(to, shown):
-    from ccx.commands.memory import paste_line
+    from ccx.handoff_files import paste_line
     line = paste_line(to, ".ccx/handoffs/x.md")
     assert ".ccx/handoffs/x.md" in line and ("shown at start-up" in line) is shown
     r = ui.handoff_result(["ccx", "handoff", "--to", to, "--by", "claude", "--cwd", "."],
@@ -794,7 +794,7 @@ def test_review_is_wrong_on_a_queue_piece_is_a_queue_verdict(tmp_path):
     bs = {b["label"]: b for b in pc["act"]["buttons"]}
     assert bs["b_accept_anyway"]["argv"][:6] == ["ccx", "q", "done", "q1", "--ok", "1"]
     assert bs["b_myself"]["argv"][:6] == ["ccx", "q", "done", "q1", "--ok", "0"]
-    assert "--cwd" in bs["b_accept_anyway"]["argv"] and ui._op(bs["b_accept_anyway"]["argv"]) == "record"
+    assert "--cwd" in bs["b_accept_anyway"]["argv"] and pagebuttons._op(bs["b_accept_anyway"]["argv"]) == "record"
     assert pc["act"]["then"] == "ccx q accept q1"
     q["items"]["q1"].update(status="done", verdict=True)            # what `ccx q done q1 --ok 1` writes
     rec["verdict"] = {"ok": True}
@@ -833,7 +833,7 @@ def test_queue_piece_says_the_merge_comes_after_the_verdict(server):
     srv, base, p = server
     docs = project(json.loads(get(srv, "/api/data")[2]), demo.DOCS)
     q2 = next(pc for t in docs["tasks"] for pc in walk(t["pieces"]) if pc.get("qid") == "q2")
-    assert q2["act"]["buttons"][0]["argv"][:4] == ["ccx", "q", "done", "q2"]
+    assert q2["act"]["buttons"][0]["argv"][:4] == ["ccx", "q", "done", "q2"]     # its worktree is not there (a demo)
     assert q2["act"]["then"] == "ccx q accept q2"
     queue = next(t for t in docs["tasks"] if t["kind"] == "queue")
     assert queue["budget"]                                          # the page's top box: "Work queue: 3 pieces (budget $0.05)"
@@ -853,6 +853,26 @@ def test_env_failure_without_a_reason_has_no_empty_brackets(server):
             assert "{err}" not in strings[lg][key] and "（）" not in strings[lg][key] and "()" not in strings[lg][key]
 
 
+def test_the_merge_is_asked_for_once_the_run_was_judged(tmp_path):
+    """#1219: the verdict is on the piece's run (which the queue then knows); the merge settles the piece."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    rec = {"run_id": "r1", "state": "finished", "mode": "write", "ok": True, "to": "codex", "attempts": [],
+           "result": {"status": "done"}, "check": {"cmd": "x", "passed": True, "exit": 0}}
+    rd = ui.Reader(Paths(tmp_path / "hub"))
+
+    def first(**said):
+        it = {"id": "q1", "title": "x", "status": "done", "run": "r1", "worktree": str(wt), "agent": "codex", **said}
+        pc = ui._queue_pieces(rd, tmp_path, {"items": {"q1": it}, "order": ["q1"]}, {"r1": rec}, {}, time.time())[0]
+        return pc["status"], pc["act"] and pc["act"]["buttons"][0]["argv"][:5]
+    # not `ccx q done`: what waits on q1 would start before the merge
+    assert first() == ("review", ["ccx", "verify", "r1", "--ok", "1"])
+    rec["verdict"] = {"ok": True}
+    assert first(verdict=True, verified_run="r1") == ("review", ["ccx", "q", "accept", "q1", "--cwd"])
+    rec["verdict"] = {"ok": False}
+    assert first(verdict=False, verified_run="r1") == ("fail", None)
+
+
 def test_merge_button_after_the_verdict_runs_q_accept_in_the_background(tmp_path):
     from ccx import queue as wq
     wt = tmp_path / "wt"
@@ -863,7 +883,7 @@ def test_merge_button_after_the_verdict_runs_q_accept_in_the_background(tmp_path
     pc = ui._queue_pieces(rd, tmp_path, q, {}, {}, time.time())[0]
     b = pc["ctl"][0]
     assert b["label"] == "b_q_merge" and b["argv"][:4] == ["ccx", "q", "accept", "q1"] and b["style"] == "primary"
-    assert b["run"] and not b["spends"] and b["bg"] and ui._op(b["argv"]) == "long"
+    assert b["run"] and not b["spends"] and b["bg"] and pagebuttons._op(b["argv"]) == "long"
     q["items"]["q1"]["merged"] = "abc"                               # merged: nothing more to press
     assert not ui._queue_pieces(rd, tmp_path, q, {}, {}, time.time())[0]["ctl"]
     q["items"]["q1"].pop("merged")

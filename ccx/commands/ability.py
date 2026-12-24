@@ -43,6 +43,8 @@ def cmd_ability(a) -> int:
         print("Published workflows with no reported model identity (not assigned to a cell):")
         for s in unassigned:
             _published(s)
+    if data.get("unreadable"):
+        print(f"{len(data['unreadable'])} run record(s) cannot be read now: counted as they were last read, or not at all.")
     print("Advisory only: published workflows stay separate; routing does not use this table.")
     print("Costs: median_usd_per_success covers successes only; usd_per_success_all = known spend_all_usd / right_n "
           "(missing_cost_n counts unknown costs; bases stay separate in cost_totals); the final model bears the "
@@ -59,7 +61,9 @@ def register(sub) -> None:
     show.add_argument("--vendor")
     show.add_argument("--task", choices=ability.TASKS)
     commands.add_parser("rebuild", help="backfill or repair the ability cache from the entire ledger")
-    set_ = commands.add_parser("set", help="set or clear a personal preference; does not steer routing yet")
+    hlp = ("not recommended (does not steer routing; pick with `ccx run --to ... --model ...` instead): set or clear "
+           "a personal preference")
+    set_ = commands.add_parser("set", help=hlp, description=hlp)
     set_.add_argument("vendor_model", metavar="VENDOR.MODEL")
     set_.add_argument("task", choices=ability.TASKS)
     set_.add_argument("preference", choices=("prefer", "avoid", "clear"))

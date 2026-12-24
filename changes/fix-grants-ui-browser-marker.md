@@ -1,0 +1,1 @@
+- Tests: the person-check page tests use the `CCX_UI_BROWSER` marker, so the suite can be collected again (#1358).

@@ -15,9 +15,8 @@ from unittest import mock
 
 from test_ccx import FAKES, Env
 
-from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
-from ccx import quota, quota_signals, transcript, usage
-from ccx.agents import _template
+from ccx import cliparts, quota, quotaprobe, quota_signals, runners, transcript, usage
+from ccx.agents import _template, rollout_codex
 from ccx.agents.codex import parse_codex
 from ccx.agents.dsh import parse_dsh
 from ccx.agents.gemini import parse_gemini
@@ -76,9 +75,9 @@ class TestRunners(unittest.TestCase):
 
     def test_json_from_text_deep_answer(self):
         for text in (DEEP, DEEP_ARRAY, "```json\n" + DEEP + "\n```"):
-            v = runners._json_from_text(text)
+            v = cliparts._json_from_text(text)
             self.assertTrue(v is None or isinstance(v, dict), v)
-        self.assertEqual(runners._json_from_text('{"status": "done"}'), {"status": "done"})
+        self.assertEqual(cliparts._json_from_text('{"status": "done"}'), {"status": "done"})
 
 
 class TestAdapters(unittest.TestCase):
@@ -144,7 +143,7 @@ class TestQuota(Base):
 
     def test_refresh_state_deep_file(self):
         (self.p.state / "quota-refresh.json").write_text(DEEP, encoding="utf-8", newline="")
-        self.assertIsInstance(quota._refresh_state(self.p), dict)
+        self.assertIsInstance(quotaprobe._refresh_state(self.p), dict)
 
     def test_stop_evidence(self):
         rejected = j(type="rate_limit_event", rate_limit_info={"status": "rejected", "resetsAt": 1900000000})
@@ -177,7 +176,7 @@ class TestUsage(Base):
         self.assertEqual(msgs["m1"]["usage"]["output_tokens"], 4)
 
     def test_rollout_folder_feed(self):
-        folder = usage.RolloutFolder("fallback")
+        folder = rollout_codex.RolloutFolder("fallback")
         folder.feed(DEEP)
         folder.feed(j(type="session_meta", timestamp=TS, payload={"id": "abc", "timestamp": TS}))
         self.assertEqual(folder.sid, "abc")

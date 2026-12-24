@@ -16,6 +16,15 @@
 <!-- 演示占位：真实事件的 60 秒录屏是 #553，还没做。在那之前保留下面的动画，并标明是替身 CLI、编的花费。 -->
 <p align="center"><img alt="15 秒演示动画：ccx route 选出 Codex gpt-6-luna low；ccx run 把活从 Claude Code 交给 Codex，一次做完；收据写着 ccx 自己重跑的验收（通过）、另一家的审查（通过）和花费；ccx ui 在页面上显示同一张收据（替身 CLI，花费是编的，不是真实录屏）" src="docs/assets/demo.svg" width="100%"></p>
 
+**先试一次交接，不用安装**（实验功能）。准备好可信源码和 Python 3.11 以上版本，在源码目录运行
+`python -I -S -B scripts/demo/mcp_handoff.py`。Windows 也可双击 `scripts/demo/try-handoff.cmd`。
+两个脚本客户端用 MCP 传一个问题。看发起端关掉再回来，能否用同一个编号找回回复。
+全程无需登录或调用模型。[接入方法和限制](docs/mcp-handoff.zh.md)。
+
+**再试两份改动各自通过、合在一起出错。** 备好 Git 和 Python 3.11 或更新版本，运行
+`python -I -S -B scripts/demo/joint_check.py`。Windows 也可双击 `scripts/demo/try-joint-check.cmd`。
+两个助手由脚本扮演。看 ccx 在临时商店项目里保留币种改动，只退回标错的价格，改对后再验收。
+
 ```bash
 pipx install relayline      # 没有 pipx：python -m pip install relayline（详见下面「快速开始」）
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
@@ -54,7 +63,7 @@ Codex 的 `AGENTS.md` 里的一段受管内容，技能的链接，经各工具�
 `ccx setup --advanced` 会打印同样的清单，并在写入前问「Make these changes?」。
 
 上面代码块的最后一行是只读的第一次试用：Codex 读当前文件夹里的 `README.md`，用最便宜的模型三行作答。请在自带 `README.md`、且它没有未暂存修改的 git 项目里运行。换个地方，`--check` 会失败，或者在 Codex 总结的文件根本不存在时仍显示通过。`--check` 只在这次运行没改动 `README.md` 时才通过，由 ccx 自己再跑一遍。命令里的提示词保持英文，和英文版一致。你在自己的终端里用 `--to`
-点名时（ccx 外面没有 Claude Code 或 Codex 会话），评分很小的任务也会派出去，只在 stderr 提示一句自己做更省，较大的任务没有这句；主会话调用时（agent 的子进程也算），太小的任务仍会被建议自己做：stdout 的 JSON 里是 `delegated: false`，stderr 没有输出。`ccx setup` 问到的 hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
+点名时（ccx 外面没有 Claude Code 或 Codex 会话），评分很小的任务也会派出去，只在 stderr 提示一句自己做更省，较大的任务没有这句；带 `--project` 或 `--autonomy` 时算总管派活，这么小的任务照样退回，除非你还写明了模型、provider 或 T0 以上的档位（`--tier`）；主会话调用时（agent 的子进程也算），太小的任务仍会被建议自己做：stdout 的 JSON 里是 `delegated: false`，stderr 没有输出。`ccx setup` 问到的 hub 是你自己的一个文件夹，放共享记忆、技能和每次运行的记录。
 
 没有 pipx？`python -m pip install relayline` 效果一样（系统自带的 Python 不让装包时，用虚拟环境，见
 [安装说明](docs/install.zh.md)）。shell 提示找不到 `ccx` 时（pip 的脚本目录可能不在 PATH 里），把本页的 `ccx` 都写成
@@ -236,10 +245,11 @@ B3 三组的中位数比分别较低（0.645、0.565、0.538），但配对统�
 | Claude Code | 能 | 能 |
 | Codex | 能 | 能 |
 | DeepSeek（`dsh`，或经 Claude Code；接活也可经 Codex） | 能 | 能 |
-| Gemini CLI；Antigravity CLI（`agy`）；经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter | 不能 | 实验性：已适配，没真跑过 |
+| Antigravity CLI（`agy`） | 不能 | 实验性：用真账号跑过几次只读任务和几件可写的小活 |
+| Gemini CLI；经 Claude Code 的 Kimi、GLM、Qwen、OpenRouter | 不能 | 实验性：已适配，没真跑过 |
 
 所有“能”都在一台 Windows 电脑上真跑过。**实验性**的主要几项（没真跑过；各自的说明里都标了，怎么测的见 STATUS）：Gemini CLI、
-真实的额度用完、macOS 和 Linux（只在 CI 里跑，没有真的智能体命令行）、装好的 Codex 插件在会话里用技能（安装本身 2026-11-28 真跑过；会话里使用需要登录，未运行）、H11（`memory.by_kind=false`，默认关；原试用已作废）、`ccx intake` 对真实
+真实的额度用完（真的换成过一次，Antigravity 换到 Claude）、macOS 和 Linux（只在 CI 里跑，没有真的智能体命令行）、装好的 Codex 插件在会话里用技能（安装本身 2026-11-28 真跑过；会话里使用需要登录，未运行）、H11（`memory.by_kind=false`，默认关；原试用已作废）、`ccx intake` 对真实
 GitHub；完整清单见 STATUS。
 仍在开发中（版本号看上面的 release 徽章）：哪些验证过、怎么验证的，见 [docs/STATUS.zh.md](docs/STATUS.zh.md)。
 

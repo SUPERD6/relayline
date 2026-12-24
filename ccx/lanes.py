@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
+from . import holds
 from .workspace import _git, worktree_repo
 
 # what ends a lane's session: the next piece then starts a new one
@@ -65,7 +66,7 @@ def used(rec: dict) -> int:
 def commit_block(rec: dict) -> str | None:
     """Inside a ccx worktree, one commit per piece, so a piece is undone with `git revert <sha>` there."""
     cwd = rec.get("cwd") or ""
-    if rec.get("mode") != "write" or worktree_repo(cwd) is None:
+    if rec.get("mode") != "write" or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
         return None
     wt = Path(cwd)
     _, dirty = _git(wt, "status", "--porcelain")
@@ -82,10 +83,14 @@ def commit_block(rec: dict) -> str | None:
 
 
 def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
-    """Run one lane in order. step(item, warm_run_id or None) -> (result dict, run record or None)."""
+    """Run one lane in order. step(item, warm_run_id or None) -> (result dict, run record or None). A result with
+    `warm: False` did not go on in the session it was offered (#1612), nor did a `skipped` one: the lane goes on from this
+    piece's own, if it has one."""
     out, warm, blocks, tokens = [], None, 0, 0
     for it in lane:
         res, rec = step(it, warm)
+        if warm and (res.get("warm") is False or "skipped" in res):
+            warm, blocks, tokens = None, 0, 0
         res = {**res, "lane": n, "warm": bool(warm)}
         if warm:
             res["continued_from"] = warm

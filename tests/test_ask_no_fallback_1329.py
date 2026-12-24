@@ -1,4 +1,5 @@
 """#1329: `ccx ask --no-fallback` neither swaps the model nor hands the ask to the other vendor; without it `ask` is unchanged."""
+import json
 import sys
 from pathlib import Path
 
@@ -6,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from test_allowlist_enforce_1059 import Base  # noqa: E402
+from test_ccx import FAKES  # noqa: E402
 
 ASK = ("ask", "--from", "claude", "--to", "codex", "--model", "gpt-6.1-sol")
 
@@ -41,3 +43,11 @@ class AskNoFallback(Base):
         text = r.stdout + r.stderr
         self.assertIn("another `--model`", text)
         self.assertNotIn("roles set", text)
+
+    def test_what_the_person_has_to_look_at_is_in_the_answer(self):
+        (self.work / ".agents").mkdir()
+        (self.work / ".agents" / "hooks.json").write_text('{"hooks": {"Stop": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")        # one not installed is refused before this
+        r = self.ccx("ask", "--from", "claude", "--to", "antigravity", "q")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ccx held", json.loads(r.stdout)["for_the_person"])

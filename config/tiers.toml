@@ -2,6 +2,13 @@
 # Experimental: capture + explicit cross-vendor continuation. No automatic takeover.
 enabled = false
 
+[notify]
+# Experimental local desktop notifications. Override in the hub's ccx/tiers.toml.
+enabled = false
+hold_seconds = 300
+hold_programs = []
+hook_file = ""  # default: hub/ccx/notify-hooks.jsonl
+
 # ccx 分级配置：按任务难度选模型和推理强度。
 # 原则：能自己两三步做完的不派（T0）；派出去时用"能做好的最便宜一档"；
 # 失败或卡住才升一级（最多升 max_escalations 次）。
@@ -10,13 +17,16 @@ enabled = false
 #   OpenAI "Using GPT-6" 文档：gpt-6-astra（最强）、gpt-6.1-sol（平衡）、gpt-6-luna（最快最省）
 #   gpt-6.1-sol 支持 reasoning effort：low / medium / high / xhigh / max
 #   Claude Code CLI 2.1.309：--model 接受别名 haiku / sonnet / opus / fable，--effort 接受 low/medium/high/xhigh/max
-# 模型会更新：改下面的 [tiers] 即可，按档派活、主导模型梯子（ccx lead --suggest、ccx report、Codex 额度紧时的子智能体模型）、
+# 模型会更新：换新型号用 `ccx models use 新 --for 旧`（实验性，见 docs/features.zh.md），不用改这个文件。
+# 要改档位本身就改下面的 [tiers]，按档派活、主导模型梯子（ccx lead --suggest、ccx report、Codex 额度紧时的子智能体模型）、
 # 额度探测用的模型（T1，花费跟着变）、--model 认哪一家都从那里读。例外，要另外改：按难度自动选模型用的档位和价格在
 # skills/task-routing/data/priors.toml（没价格的新模型也算不出花费）；Claude Code 内置子智能体能用的名字写在代码里
 # （ccx/leadmodel.py、task_routing.py）；routing.strict_escalate 除了你的 T1，还固定跳过 gpt-6-luna low（priors 的最低档，
 # ccx/plan.py）；本文件的 [lead]、[lead_by_task]、[review] also、[routing] small_self_overhead_on、[providers.*] 自己写着
 # 模型名。用户覆盖文件：<hub>/ccx/tiers.toml（同结构，只写要改的键）。
-# Models change: edit [tiers] below. Tier dispatch, the lead's model ladder (ccx lead --suggest, ccx report, Codex
+# Models change: `ccx models use NEW --for OLD` (experimental, docs/features.md) puts a new one in use without an edit
+# here. To change the tiers themselves edit [tiers] below. Tier dispatch, the lead's model ladder (ccx lead --suggest,
+# ccx report, Codex
 # sub-agents on a tight quota), the quota probe's model (T1: its cost follows) and whose model a --model name is all
 # read it. Not covered: routing by difficulty takes its rungs and prices from skills/task-routing/data/priors.toml (a
 # new model with no price there can't be costed); the names Claude Code's own sub-agents accept are in code
@@ -64,6 +74,12 @@ stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }, { kind = "
 auto_escalate = true      # 子任务返回 blocked/failed 时，在同一会话里换更强一档继续（续接上下文，不重新喂背景）
 max_escalations = 1
 capacity_fallback = true  # Skip models at capacity; at most two switches / 容量不足时换模型，最多两次
+# The agent's program ended without a result: another vendor goes on, once. Names = only between those (the ones it was
+# tried with for real), true = every agent, false = none. After a quota stop those named are asked as well as Claude and
+# Codex. Antigravity goes on only once a model for it stands below, at the job's tier or above.
+# 突然断掉时换一家接着做，最多一次。写名字 = 只在这几家之间换（真机试过的），true = 都换，false = 不换。额度用完时，除了
+# Claude、Codex，也问写了名字的。Antigravity 要先在下面填上型号（和这件活同一档或更高），才接得了。
+crash_fallback = ["claude", "antigravity"]
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
 # false = 照旧（升档提示 + 400 字）。r6a 里这类重试中位 389 s、比首轮还慢；默认关，等一轮实测确认不降正确率再开
 max_parallel = 3         # batch 并行上限
@@ -77,7 +93,7 @@ timeout_reminder = false
 tradeoff = "save"         # 省钱 save | 平衡 balanced | 快 fast | 最便宜 cheapest（见下面 [policy.*]），或 0..1 的旋钮（0 最省，1 最快）；ccx config set defaults.tradeoff 0.3
 # save：小活先用便宜模型，没做成（含 ccx 重跑 --check 没过）就自动升一档。2026-10-25 起默认；之前是 balanced，
 # 七核心 A/B（PR #30）里它在 5 分钟的小活上选 sonnet medium，比 luna low 贵约 10 倍，luna low 那时 55/63 做对。
-ab_self_rate = 0.1        # 约 10% 的可派任务让主导自己做，用来实测“到底省了多少”（0 = 关）
+ab_self_rate = 0          # 默认关。设成 0.1 之类即恢复抽样：抽中的约一成可派任务由主导自己做、用 `ccx ab done` 记录，用来实测“到底省了多少”；已有样本不动
 namecheck = "warn"        # 写入运行后，静态查改动过的函数里有没有未定义的名字（ccx/namecheck.py，标准库，毫秒级）：
 # warn = 命中写进记录、给主导的结果和评审简报，作为弱证据，不判失败（默认）；fail = 命中算验收失败（check_failed）；
 # off = 不查。也可 ccx run --namecheck；手动查用 ccx namecheck。默认 warn 的依据：本仓库、标准库 0 误报，r5 的
@@ -89,6 +105,9 @@ sensitivity = "off"      # experimental: off | warn | escalate; compare passing 
 no_cwd_exe = false       # experimental, Windows: true = a --check never takes a bare program name (git, ruff) from the task
 # directory first: NoDefaultCurrentDirectoryInExePath=1 for the whole process tree under the check (#753). For untrusted
 # repos: a root-level script then needs `\name` (gradlew, make.bat, build.bat). Default false: not measured, see DECISIONS.
+skip_new_programs = true # Windows: a program file (.exe .com .bat .cmd) that came in during the run and is
+# named like one on PATH is not the one a --check finds: the check then runs as with no_cwd_exe (#774). false = found
+# first, as cmd.exe does, and only labelled. A program the repo already had (gradlew.bat) is not affected.
 # Commands a check written into a plan or by an agent may run (`ccx q add --plan`, `ccx batch`, a piece's own check
 # in `ccx q accept`; the parts of a SPLIT take their parent's check, never their own), compared exactly. [] = none: such a check then only looks at files
 # (file_exists, file_contains, changed_only) and a command in it is not run (check_not_run says so). A --check you type
@@ -177,9 +196,11 @@ hard = "direct"
 mode = "auto"             # ccx config set routing.mode off
 default = "auto"          # experimental / 实验性: auto | self_first; not measured / 未实测; docs/self-first.md
 require_ready = true      # prefer installed + login evidence; false restores ordering / 优先已安装且有登录证据
+auto_paid = false         # true: --to auto may also pick an agent billed per token / 自动选时也可以选按量付费的（出厂只在点名时用）
 small_self = false        # ccx config set routing.small_self on
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
+find_models = false       # experimental: once a day ask the tools' own programs for new models; ccx models / 实验性：每天问一次官方工具有没有新型号
 cold_start = false        # experimental (#426): no learned history -> first tier from [cold_start]; see below / 实验性：无历史时首档查起步表
 small_self_by = "files"   # files（#200 的规则，默认）| cost（实验：自己做贵不贵）
 small_self_overhead_usd = 0.035
@@ -219,6 +240,7 @@ read = { T1 = 4.0, T2 = 6.0, T3 = 8.0 }      # reading edits nothing: one band c
 slim_small = false        # experimental: skip routing call/brief for clearly small tasks; see docs/lead-slim.md
 route_map = false         # experimental: split rule v0 in the lead's context (do it yourself; no proven cells yet); see docs/lead-slim.md
 slim_context = false      # experimental: minimal lead context, details on demand; see docs/lead-slim.md
+now_inject = false        # experimental: offline ccx now at session start, changes on each turn
 claude = "opus"
 codex = "gpt-6.1-sol"
 model_by_task = false     # 按任务选主导模型（默认关）：ccx 新开/推荐一个新的主对话时按难度选，见 [lead_by_task]
@@ -238,6 +260,7 @@ claude = "sonnet"
 
 [projects]                # 项目目录（ccx projects / ccx where）：在这些根目录下找项目，目录只存在本机 hub
 roots = []                # 默认空；ccx config set projects.roots "DIR;DIR"
+exclude = []              # 这些目录及其下面都不扫（绝对路径，支持 ~）；系统临时目录、pytest-of-*、tmp 后接正好 8 位（含数字）的名字本来就跳过；自定义的 pytest --basetemp 要写进这里
 max_depth = 5             # 根目录往下最多找几层
 refresh_hours = 24        # 开局时目录比这更旧就在后台轻量刷新（0 = 关）
 
@@ -323,14 +346,15 @@ credential_dirs = []  # additional directories; relative paths use the task's pr
 # model you name that is not listed is refused before anything starts; a planned rung ccx adds itself (a climb, a
 # cheap first try) that is not listed is left out (`ccx run --dry-run` shows it). A replacement, quota fallback or
 # capacity switch to an unlisted model is not started; the run record says so. NOT covered yet (#1059): the quota
-# probe, `ccx relay continue`, sub-agents a sub-agent starts itself; a reviewer outside the list is not started (no other
+# probe, `ccx relay continue`, sub-agents a sub-agent starts itself (the model ccx names for them is a listed one, the
+# tool may still pick another); a reviewer outside the list is not started (no other
 # one is chosen in its place); automatic routing may pick an unlisted model, and the run is then refused.
 # Model arguments written by hand in [permissions] and [providers].args are read too: an unlisted one means this
 # attempt is not started (#1081).
 # 在 ccx 启动子智能体的地方生效（ccx run / resume / ask / batch / way / q run / discuss、审查返修轮）：你点名的型号不在表里，启动前就拒绝；
 # ccx 自己加的计划档（升档、便宜先试）不在表里就从计划里去掉（`ccx run --dry-run` 能看到）；运行中的替换、额度回退、容量切换目标不在表里就不启动，
 # 运行记录里写明。还没覆盖（#1059）：额度探测、`ccx relay continue`、
-# 子智能体自己再起的子智能体；审查者不在表里时不会启动（不会另选一个）；自动选人可能选到表外型号，那时整次运行被拒。
+# 子智能体自己再起的子智能体（ccx 给它们定的型号一定在表里，工具仍可能另点一个）；审查者不在表里时不会启动（不会另选一个）；自动选人可能选到表外型号，那时整次运行被拒。
 # 也看 [permissions] 和 [providers].args 里手写的型号参数，表外就不启动这次尝试（#1081）。
 allowed_models = []
 
@@ -361,9 +385,12 @@ mcp = false              # false = 不加载 MCP 工具定义（--strict-mcp-con
 skills = true            # false = 不加载技能列表（--disable-slash-commands）；T1 这类 lean 档位总是关闭
 read_guard = true        # read 模式加 PreToolUse hook：按 bash 规则拆词，只放行清单里的 git 子命令和选项及 ls/cat/head/tail/wc，见 ccx/readguard.py（#706）；另往子 agent 环境里放 GIT_CONFIG_* 压掉任务仓库的 core.fsmonitor/hooksPath/gpg 程序/子模块 diff/远端补取，status 不放行 -v，filter 驱动没覆盖（#765），并要求 git diff 带 --no-ext-diff --no-textconv、git show/blame/log -p 带 --no-textconv（#682、#747）；安全修复默认开，hook 在 Claude Code 低于 2.1.295 时自动关，环境项不受影响；它也管任何 read 运行（含 Codex）期间 ccx 自己在任务目录里的 git 调用（#766），关掉它这层也一起没了
 read_ignore_repo_settings = true   # read 模式加 --setting-sources，去掉 project、local 两层：任务仓库自带的 .claude/settings.json / settings.local.json（hooks、env、allow 规则）不加载，项目 CLAUDE.md 也不自动加载（#719 实测）；安全修复默认开，false 恢复原样
-read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write Edit NotebookEdit PowerShell（#777，PowerShell 不受 Bash hook 检查）：各层 permissions.allow 会合并（含你自己的 ~/.claude/settings.json），deny 压过任何层的 allow，所以即使 tools_read 加了写工具、用户级放行了 Edit/Write，read 运行也改不了文件（#734 实测）；安全修复默认开，false 恢复原样
-read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着（--mcp、mcp = true、--fork）时，这里列的 mcp__ 规则加进 --disallowed-tools，如 ["mcp__files__*", "mcp__files__write_file"]，["mcp__*"] 拒绝全部 MCP 工具；deny 压过任何层的 allow。ccx 不知道哪个 MCP 工具会写文件，默认为空（不改启动参数），只在 stderr 告警一次并在 run.json 记 read_mcp_tools；列出任意一条规则即视为已知情，告警不再出现
+read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write Edit NotebookEdit PowerShell（#777，PowerShell 不受 Bash hook 检查）：各层 permissions.allow 会合并（含你自己的 ~/.claude/settings.json），deny 压过任何层的 allow，所以即使 tools_read 加了写工具、用户级放行了 Edit/Write，read 运行也改不了文件（#734 实测）；安全修复默认开，false 恢复原样。经 provider 跑的 read 运行（--bare，hook 不跑）还会去掉 Bash，换成 ccx 自己的只读搜索；false 时这一条也一起恢复原样
+read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着（--mcp、mcp = true、--fork）时，这里列的 mcp__ 规则加进 --disallowed-tools，如 ["mcp__files__*", "mcp__files__write_file"]，["mcp__*"] 拒绝全部 MCP 工具（也包括 ccx 给 provider 只读活的搜索 mcp__ccx_read__，那种活就只剩 Read）；deny 压过任何层的 allow。ccx 不知道哪个 MCP 工具会写文件，默认为空（不改启动参数），只在 stderr 告警一次并在 run.json 记 read_mcp_tools；列出任意一条规则即视为已知情，告警不再出现
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
+
+[codex_subagent]
+read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
 
 [subagent]
 # 实验性开关（B3，docs/features.zh.md「实验性：子智能体精简开关」）：子智能体启动时加载什么。默认都是今天的做法，
@@ -422,9 +449,13 @@ slim = false
 slim = true
 [run]
 # 一次派活（含升级重试、审查、修复轮）累计花到这么多（API 等价美元）就停，收据写"budget cap reached"；0 = 不限（默认）。
-# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。正在跑的那一步不会被中途掐断：在两步之间检查，
-# 所以最多超出一步（一趟尝试，或一次审查）。
+# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。两步之间检查，
+# 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
+# 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
+# 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
+# 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
+max_tokens = 0
 # Experimental: stop an attempt whose CLI printed no event (stdout line) for this many minutes; 0 = off (default).
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。
@@ -439,6 +470,10 @@ preflight_files = false
 enabled = true
 # true：已投进 Claude Code 收件箱的就不再给钩子留一份；false：也留一份（被暂存或过期的消息下一轮仍能看到，代价是可能看到两次）
 trust_socket = true
+
+[handoff]
+# 跨客户端交接定向唤醒默认关闭（#1499，ccx/handoff_receipt.py）：true 仅在目标端有钩子支持且非广播/非自唤醒/非回执时写入下一轮定向唤醒提示，不启常驻守护
+auto_wake = false
 
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的
@@ -504,12 +539,17 @@ protected = ["main", "master", "trunk", "release/*"]
 # 开局 hook（ccx mem delta）和每轮 hook（ccx turn）最多跑这么多秒；超时保留完整提示、退出码 0，
 # 在 hub 的 ccx/hook-timeouts.jsonl 记一行（命令、用时、在哪一步），ccx doctor 显示最近次数。0 = 不限。
 timeout_s = 2.0
-# 实验性（#1201，ccx/takeover.py，只在假会话记录上验过）：开局时看另一家（Claude Code / Codex）在这个文件夹里最新的会话是不是
+# 实验性（#1201，ccx/takeover.py，只在假会话记录上验过）：开局时看另一家（Claude Code / Codex / Antigravity）在这个文件夹里最新的会话
+# （也看这一家自己的上一段对话，#1693）是不是
 # 断在半路（额度用完、出错、崩溃或关了窗口），是就提示一次怎么读进度、接着做。只读本机会话记录的末尾，不起模型；会把那边用户
 # 最后一句话（去敏后）交给这一家的模型。维护者要求装好就有，所以默认开（见 changes 里的决定）。false = 关掉。和 [relay] 无关。
-# Experimental (#1201, synthetic files only): at session start, say once when the other tool's newest session in this
-# folder stopped mid-task. It passes the person's last request there (redacted) to this tool's model. false = off.
+# Experimental (#1201, synthetic files only): at session start, say once when another tool's newest session in this
+# folder, or this tool's own earlier conversation (#1693), stopped mid-task. It passes the person's last request there (redacted) to this tool's model. false = off.
 takeover = true
+# 实验性（#610，没在真的 Antigravity 上跑过）：true 后 `ccx sync --apply` 往 ~/.gemini/config/hooks.json 加 ccx 自己的
+# ccx-takeover 组，Antigravity 新开对话时被告知哪里的活停在半路；false 再同步或 ccx uninstall 就拿掉。用户决定，默认关。
+# Experimental (#610): true + `ccx sync --apply` adds ccx's SessionStart group to Antigravity's hooks.json. Default off.
+antigravity_start = false
 
 [escalate]
 # P0-8：ccx 的 check 通过了，但它跑的测试文件全是子智能体这次新写或改过的（收据里 kind = ok_self_checked，标“检查依据由子智能体自写，
@@ -581,10 +621,16 @@ context = false
 # 默认空 = 不设，由 Claude Code 自己定（订阅额度内 -p 运行是 1 小时）。审查是一次性会话、不会续跑，1 小时的缓存写入更贵却用不上；
 # "5m" 只作用于 ccx 的审查者，主会话和干活的子任务不受影响。默认关，A/B 量过再说。
 cache_ttl = ""
-# 审查者默认：已安装、另一家厂商（I3），先用它 T1 那一档（最便宜），再用选模型算出的“简单只读”那一档（提案 I4）。
-# 只装了一家时（#1315）退一步用同一家的新只读会话、只用它的 T1 档，结果标 independent=false（不算跨家审查）。
+# 审查者默认避开参与本次改动的所有厂商（I3），先用其他已安装厂商的 T1 档，再用“简单只读”选出的档位（I4）。
+# T1 型号不在 security.allowed_models 里的那一家，改用它在名单里、路由认得的最便宜的一个；没有就不参加，要它审就在 by 里写明。额度紧的排到有余量的后面（by 里写明的除外），
+# 额度用完或没登录的排最后，只看本机已有的读数（同 ccx agents --now）；被排后或没参加的，回执的 review.passed_over 写明是谁、为什么。
+# 找不到独立候选时，普通审查用参与厂商的 T1 档新开只读会话（#1315；T1 不在名单里时同样改用名单里的），结果标 independent=false。
 # 七核心 A/B（PR #30）里按数据选成了 sonnet medium，一次的花费是被审的活的 20–40 倍，通过率没提高。
 # 想固定某家的审查者就在这里写，例如 by = { codex = "claude:haiku:low" }（写了的排在最前）。
+# 只认 ccx 能叫来审查的工具：codex、claude、gemini、dsh、antigravity，和 [providers.*] 里的（如 deepseek:deepseek-flash:high），写全“工具:型号:强度”。
+# 按量付费的（dsh、[providers.*]）只在你写进 by 或 also 时才叫：写在 also 里排在还能审的订阅后面；每次最多花到它当天 daily_usd 剩下的数，
+# 密钥没放、没写 daily_usd、当天额度花完就跳过并说明；mode = "tests" 时 [providers.*] 不参加。
+# 写错的、没装的、和干活的同一家的不会去叫，照样换下一个审，并在回执的 review.passed_over 和一行提醒里说明（下面 also 里自己写的也一样，#1791）。
 by = {}
 # 审查没能完成（2026-10-24 实测：haiku 两次因输出太长、结构化输出重试用完而失败）时，换下一个另一家的模型再审一次
 also = ["claude:sonnet:medium", "codex:gpt-6-luna:high"]
@@ -594,12 +640,19 @@ also = ["claude:sonnet:medium", "codex:gpt-6-luna:high"]
 read  = ["--approval-mode", "plan"]
 write = ["--approval-mode", "auto_edit"]
 
+[acp]
+# Agents driven over ACP (Agent Client Protocol, docs/acp.md) instead of their own headless flags. Experimental. Only
+# antigravity can be named today. [] (shipped) = none. Over ACP every permission request is refused, never approved.
+# 用 ACP（公开的 agent 接口，见 docs/acp.zh.md）来接的几家，不走它们自己的命令行参数。实验性，现在只有 antigravity 能写在
+# 这里；出厂是 []，都不走。走 ACP 时，对方提出的每个权限请求都会被拒绝，从不自动点同意。
+agents = []
+
 [permissions.antigravity]
-# Experimental (never run with a real agy, #613). --mode is always passed: without it agy follows your settings.json.
+# Experimental (#613: with an account, read runs and a few small write jobs so far). --mode is always passed: without it agy follows your settings.json.
 # read = plan + terminal sandbox; plan is not a read-only guarantee. write = auto: edits and safe commands run without
 # asking, risky ones are soft-denied while the run still exits 0. auto also edits other git repositories outside the
 # task's folder; ["--mode", "accept-edits"] keeps edits inside it but denies every command.
-# 实验性（从未用真的 agy 跑过，#613）。总是显式传 --mode，否则 agy 按你自己的 settings.json 走。read = plan 加终端沙箱，
+# 实验性（#613：用真账号跑过只读任务和几件可写的小活）。总是显式传 --mode，否则 agy 按你自己的 settings.json 走。read = plan 加终端沙箱，
 # plan 不保证只读。write = auto：改文件和安全命令不问就做，有风险的被软拒绝、运行仍以 0 退出。auto 还会改任务目录之外的
 # 其他 git 仓库；["--mode", "accept-edits"] 只改任务目录，但任何命令都不让跑。
 read  = ["--mode", "plan", "--sandbox"]
@@ -614,11 +667,11 @@ write = []
 daily_usd = 1.0   # dsh 用你的 DEEPSEEK_API_KEY 按 token 计费；每天最多花这么多美元
 
 # 模型来源（provider）：同一个 CLI 换一个 API，当作一个单独的智能体（自己的档位、价格和学习）。
-# 用法：ccx run --to deepseek --model deepseek-flash "..."（或 --provider deepseek）；自动选模型时，它花的真钱和订阅额度的隐形价格比（额度用到 60% 以上隐形价格开始上涨，所以额度越紧它越常胜出；没有额度门槛），每天仍受 daily_usd 限制。
+# 用法：ccx run --to deepseek --model deepseek-flash "..."（或 --provider deepseek）。出厂只在点名、或写进 [review] 时用；ccx config set routing.auto_paid true 之后自动选模型时也可以选它：它花的真钱和订阅额度的隐形价格比（额度用到 60% 以上隐形价格开始上涨，所以额度越紧它越常胜出；没有额度门槛），每天仍受 daily_usd 限制。
 # 值以 $ 开头的从你的环境变量读取，ccx 不保存任何密钥；没设这个变量的 provider 不参与任何选择（ccx agents 里 ready = false）。
 # 每家都有 daily_usd（每天最多花多少美元，到了就不再派给它）。模型没有价格时 ccx 算不出花费，上限就守不住，所以拒绝运行：
 # 价格写在 priors 的 [model_prices]，或这里的 prices."<模型>" = { input = .., cached = .., output = .. }（美元 / 百万 token）。
-# 只有 deepseek 进了自动选择（有标定和价格）；其余几家要 --provider/--to 显式指定，标定之前不参与自动选择。
+# routing.auto_paid 打开后，也只有 deepseek 能进自动选择（有标定和价格）；其余几家要 --provider/--to 显式指定，标定之前不参与自动选择。
 # 经 Claude Code 的都加 --bare：只认 ANTHROPIC_API_KEY（x-api-key），不读你的 Claude 登录。
 # 核对日期 2026-10-24，来源见每家注释。
 

@@ -16,7 +16,7 @@
 
 ## 2. 定位项目
 
-`ccx where "<用户原话>"`（只用代码，不花钱）。
+`ccx where "<用户说的项目名>"`（只用代码，不花钱）。
 - 只有一个 `pick` → 用这个名字；
 - 几个候选或一个都没有 → 问用户是哪个（第 6 节），不要猜；
 - 只有在需要路径或规则文件来做判断时，才 `ccx projects show <名字>`。
@@ -34,13 +34,13 @@
 
 默认命令：
 ```
-ccx run --project <名字> --minutes <n> --tradeoff save --review on --check "CMD" "简报..."
+ccx run --project <名字> --minutes <n> --tradeoff save --review on --check "CMD" --brief-file 文件
 ```
 `--review on` 让另一家的便宜模型看每一次改动（见 docs/DECISIONS.md；和 auto 不同，它没有每天的次数上限，L2 自动合并也需要它）。`--tradeoff save` 让路由选便宜的；那一轮里 15–30 分钟的任务路由仍选中档模型，而最便宜的模型在这类任务上做对 97%，所以说明写清楚的活可以直接用 `--model <模型> --effort low` 指定便宜档。
 
 并行：每块一条 `ccx run --project <名字> --bg --worktree ...`（每块都带项目规则文件和审批停顿），再用 `ccx show <run_id> --wait` 等结果。`ccx batch plan.json` 和 `ccx q run` 也能并行，但每个任务只给普通的 `"cwd"`（路径来自 `ccx projects show`），不会附上规则文件，所以只在项目没有审批规则时用。不到 5 分钟的小块合并成少数几路：小块的花费主要是启动开销，不是活本身。
 
-大活：自己用 task-split 技能出草案（必须先读代码时，用只读的 `ccx run --project <名字> --mode read`），再让另一家的便宜模型只读审草案：`ccx run --project <名字> --mode read --to <另一家> --tier T1 --brief-file draft.md`。改掉它标成 must 的问题，再按默认方式一块一块派。除非做错代价很高（agent-delegate 第 7 节），不要用 `ccx way` 或 `ccx discuss`：在这类任务上它们贵 20–39 倍，做对率一样。
+大活：自己用 task-split 技能出草案（必须先读代码时，用只读的 `ccx run --project <名字> --mode read`），再让另一家的便宜模型只读审草案：`ccx run --project <名字> --mode read --to <另一家> --tier T1 --brief-file .ccx/draft.md`。改掉它标成 must 的问题，再按默认方式一块一块派。除非做错代价很高（agent-delegate 第 7 节），不要用 `ccx way` 或 `ccx discuss`：在这类任务上它们贵 20–39 倍，做对率一样。
 
 共享工作上下文：`ccx run --context auto`（默认）会给每次写任务附上这段对话最近在做什么。只读任务（比如审草案）如果依赖这段对话，加 `--context on`。
 
@@ -53,7 +53,7 @@ ccx run --project <名字> --minutes <n> --tradeoff save --review on --check "CM
 - 已结束的运行用 `ccx archive --older-than 1 --apply` 归档（不确定会动哪些就先不加 `--apply` 看一遍）；客户端有自己的会话列表时，自己开的会话在它的活合并后归档。
 - 汇报一两句：现在什么成立了、在哪里（分支、PR、文件）、花了多少、哪些**没验证**。不讲过程。
 
-其他工具：`ccx ui`（本机实时页面：谁在做什么、什么在等用户）、`ccx say` / `ccx board` / `ccx peek`（给本项目其他打开的会话留言、看它们在做什么）、`ccx intake pull`（取回用户在自己私有仓库里以 issue 提的任务；`ccx intake ask` / `done` 会以用户身份在这些 issue 上留评论，属于往本机以外发消息，按第 6 节先问用户）、`ccx stats` / `ccx report`（花费和节省）。要给某块活新开主对话：`ccx fresh` / `ccx handoff` 加 `--minutes`（用户开了 `lead.model_by_task` 时按难度选模型）；自带子智能体的模型见 agent-delegate 第 2 节。
+其他工具：`ccx ui`（本机实时页面：谁在做什么、什么在等用户）、`ccx say` / `ccx board` / `ccx peek`（给本项目其他打开的会话留言、看它们在做什么）、`ccx intake pull`（取回用户在自己私有仓库里以 issue 提的任务；不推荐：直接把 issue 链接给总管会话；`ccx intake ask` / `done` 会以用户身份在这些 issue 上留评论，属于往本机以外发消息，按第 6 节先问用户）、`ccx stats` / `ccx report`（花费和节省）。要给某块活新开主对话：`ccx fresh` / `ccx handoff` 加 `--minutes`（用户开了 `lead.model_by_task` 时按难度选模型）；自带子智能体的模型见 agent-delegate 第 2 节。
 
 ## 6. 自动档位，以及始终要问用户的事
 
@@ -146,8 +146,8 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    所以在这一轮里等：`ccx q ls`（`live` 是运行号），再 `ccx show <live ids> --any --wait`，直到没有 `live`。每块按 agent-delegate 第 4 节看。
 10. 合进来：worktree 里的块用 `ccx q accept <ids>`（默认每块跑自己的检查；只有真有联合检查时才给 `--check`，它会替每块作证）；
     `--into-protected` 只在用户同意后用。没有检查（或检查没跑）的块：读过 diff 后 `ccx verify <run_id> --ok 1 --note "..."`
-    （只给那次运行记结论），再 `q accept`。在当前目录跑的块：`ccx q done <id> --ok 1|0`。worktree 里的块合进来之前不要
-    `q done --ok 1`，`ccx q ls` 提示的顺序也不照做：等它的块会从没有它改动的代码开始。runner 停了、还有块在等：
+    （只给那次运行记结论），再 `q accept`。在当前目录跑的块：`ccx q done <id> --ok 1|0`。worktree 里的块说过「对」、
+    还没合并时，不要再说 `q done --ok 1`：第二次说「对」会直接放行等它的块，不管合没合并。runner 停了、还有块在等：
     再 `ccx q run --bg --max <N>`。
 11. 汇报：同一张表加一列结果（已合入 / 失败 / 在等，实际用的型号：从 `ccx q ls --long` 拿每块的 `run`，再 `ccx show <run>`；
     花了多少），写明没验的。
@@ -157,11 +157,11 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 - 一次派发失败后，其他独立的块照跑，等它的块显示 `dep_blocked`。结果里有 `retry` 时，这块回到 `todo`，
   下次 `ccx q run` 自动重试。达到上限（默认 3 次）后保持 `failed`。要再试一次，用
   `ccx q run --retry ID --force --reason "改了什么"`，这也会绕过 `routing.mode=off` 和 `self_first`。拆过的块只重试失败的子块。
+  用 `ccx stop` 停下的块要点名才会再开工：`ccx q run --retry ID`，用户要接着做时才用。
 - 要手动接手，等 `ccx q ls` 显示没有 runner，再用 `ccx q done <id> --ok 0` 停掉自动重试（也会把已有运行记为做错）。
-  停掉后不能用 `--retry` 放回队列。自己完成，或在有运行编号时用 `ccx resume <run_id> "缺什么"` 续跑，
+  停掉后不能用 `--retry` 放回队列。自己完成，或在有运行编号时用 `ccx resume <run_id> --brief-file 文件`（写缺什么）续跑，
   确认完成后用 `ccx q done <id> --ok 1`。先停再接手，避免队列同时派出同一份工作。
-  worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交（不提交的话 `q accept` 看不到新东西，
-  会当成已经合过而拒绝）；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
+  worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
   再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己（在它的 worktree 外）做完的：先提交你的改动（后面的 worktree 从分支开始），
   `git worktree remove --force <它的 worktree>`（分支留着），再 `ccx q done <id> --ok 1 --note "done by the lead"` 放行等它的块
   （这也会把那次运行记成做对，要在 note 里写明）。不管 `not_merged` 怎么提示，都不要 `q accept` 这块：会把失败那次的半成品合到
@@ -174,7 +174,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 
 **队列还是固定流水线**：一件事拆成几块、并排或先后做，走上面的队列。固定的几道工序、每道一家（方案 → 实现 → 审查 → 文档），
 用 `ccx way --preset`（#917，实验性，效果未知）。只在用户配了自己的阵容（内置 `code`、`full` 以外的 `[presets.<名字>]`）
-并说要用它时用（「照我的阵容做」）：先 `ccx way --preset <名字> --dry-run "<任务>"` 看每段谁做（名字不对会列出已配的），
+并说要用它时用（「照我的阵容做」）：先 `ccx way --preset <名字> --dry-run --brief-file 文件` 看每段谁做（名字不对会列出已配的），
 用一两句话告诉用户每段谁做、以往大概花多少、上限多少（这条命令加 `--max-usd 金额` 只管这一条流水线，不加就用 `[run] max_usd`）；没设上限（没给 `--max-usd` 且 `[run] max_usd` 是 0）或花费不知道时，先问用户一次再跑，
 用户这次已经说清楚花费或说了直接跑就不再问。用户同意花费后，再把 `--dry-run` 换成 `--yes` 跑；项目有测试命令时（README、CLAUDE.md、CI 里找），这一条要加 `--check "<测试命令>"`，用户说了直接跑也要加，不加就没有任何测试被执行。停了或断了：照回执 `ccx resume w-<id>`；它列出的要先给用户看，
 用户同意后才加 `--yes`。没配自己的阵容就不提它。

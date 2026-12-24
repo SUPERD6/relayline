@@ -2,14 +2,17 @@
 models swapped out, and the first rung on another vendor after a quota stop (from delegate.py)."""
 from __future__ import annotations
 
+import functools
+import sys
 from typing import TYPE_CHECKING
 
-from . import learn, ledger
-from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
+from . import learn, ledger, modeltable
+from .config import Paths, daily_cap, next_tier, provider_env, provider_of
+from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
 
 if TYPE_CHECKING:
-    from .delegate import Request
+    from .request import Request
 
 def other(agent: str, cfg: dict | None = None) -> str | None:
     """Quota fallback target when nothing better is known: an installed agent of another vendor, official first
@@ -73,7 +76,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
         if ag in (given or {}):
             wins = {"given": {"used": given[ag], "projected": given[ag]}}
         hit = [w for w in wins.values() if w.get("used") is not None and
-               (w["used"] > float(opts.get("avoid_above", 0.8)) or w.get("projected", 0) > 1.0)]
+               quota.is_tight(w, float(opts.get("avoid_above", 0.8)))]
         if hit:
             tight[ag] = {"used": max(w["used"] for w in hit),
                          "projected_at_reset": max(w.get("projected", w["used"]) for w in hit),
@@ -120,6 +123,10 @@ def _provider_envs(cfg: dict, plan: list[dict]) -> dict:
     return out
 
 
+class NoRungLeft(ValueError):
+    """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round)."""
+
+
 def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     """Drop pay-per-token rungs once today's spend reached the agent's daily_usd cap, and rungs whose model has
     no price: ccx could not count what they spend, so the cap could not hold."""
@@ -130,21 +137,63 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
             keep.append(spec)
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
-                          f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M "
-                          f"tokens) to [providers.{ag}] in your tiers.toml")
+                          f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M tokens) "
+                          f"to [{'providers' if provider_of(cfg, ag) else 'pay_per_token'}.{ag}] in your tiers.toml")
+        elif spec["model"] in modeltable.in_use(p).get(ag, {}).values() and not modeltable.followed(p):
+            why = why or (f"{ag}: the routing table in use has the old model's price for {spec['model']!r}, so its "
+                          f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
         elif ledger.spent_today(p, ag) >= cap:
             why = why or (f"{ag}: today's budget is used up (daily_usd = {cap:g}); raise it, wait until tomorrow, "
                           f"or pick another agent")
         else:
             keep.append(spec)
     if not keep:
-        raise ValueError(why)
+        raise NoRungLeft(why)
     return keep
 
 
 def _rung_spec(rung: str) -> dict:
     agent, model, effort = split_rung(rung)       # #1223: a model name may hold ':'
     return {"agent": agent, "model": model, "effort": effort, "lean": effort == "low", "rung": rung}
+
+
+def careful(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
+    """`plan` with no `routine` rung (a low effort whose ability is only guessed) for a review and for work at
+    `--risk critical`: its model runs at its next effort instead, whichever step put it there. What the request names
+    stays: `--effort`, a role or `[review]` that writes one, a preset."""
+    route, own = req.route or {}, req.caller in ("ccx-review", "ccx-test-review")          # ccx's own review run
+    review = own or (req.label or "").startswith("review:") or route.get("role") == "review"
+    if req.pinned or not (review or req.risk == "critical" or route.get("careful")):
+        return plan
+    named = (req.model, req.effort)          # a role can write an effort and leave the model to ccx
+    if own:                                  # its model and effort are named only where [review] writes them
+        rc = cfg.get("review") or {} if req.caller == "ccx-test-review" else {}
+        rung = f"{req.to}:{req.model}:{req.effort}"
+        if not (modeltable.in_review(p, cfg, rung) or req.effort == rc.get("tests_effort")
+                or rung == rc.get("tests_model")):
+            named = None
+    out, raised = [], set()
+    for x in plan:
+        effort = x["effort"]
+        if named is None or effort != named[1] or named[0] not in (None, x["model"]):
+            effort = learn.not_routine(p, x["agent"], x["model"], effort, functools.partial(skill_failed, req))
+        if effort != x["effort"]:
+            x = {**x, **_rung_spec(f"{x['agent']}:{x['model']}:{effort}"), "careful_from": x["rung"]}
+            raised.add(x["rung"])
+        if x["rung"] not in raised or x["rung"] not in [o["rung"] for o in out]:
+            out.append(x)
+    if len(out) < len(plan):                 # two became one: the climb goes on above it
+        out += [_rung_spec(r) for r in _ladder(req, p, out[-1]["rung"], len(plan) - len(out))]
+    return out
+
+
+def _ladder(req: Request, p: Paths, rung: str, n: int) -> list[str]:
+    """`learn.ladder_after`, or no escalation path when the installed skill breaks or is not there (`skill_failed`)."""
+    try:
+        return learn.ladder_after(p, rung, n)
+    except (learn.SkillError, OSError) as e:
+        skill_failed(req, e)
+        return []
 
 
 def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
@@ -156,10 +205,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
             return [{"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}]
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
-            try:
-                ladder = learn.ladder_after(p, rung, max_esc)
-            except Exception:  # noqa: BLE001 — routing skill missing: no escalation path
-                ladder = []
+            ladder = _ladder(req, p, rung, max_esc)
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
         # the first rung is the user's own model and effort as given, not text cut again (`--effort a:b` would move
         # a part of the effort into the model, #1223)
@@ -178,7 +224,12 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
                     "rung": f"{req.to}:{spec['model']}:{effort}"})
         tier = next_tier(tier)
     if not out:
-        from .agents import model_hint
+        from .agents import model_hint, own_model
+        own = own_model(req.to)
+        if own:        # one rung: there is no stronger one to climb to when the account picks the model
+            if req.effort and (req.route or {}).get("role"):       # as above for a tier row
+                own["effort"] = req.effort
+            return [{"agent": req.to, **own, "lean": False, "rung": f"{req.to}:{own['model']}:{own['effort']}"}]
         raise ValueError(f"tier {req.tier} has no {req.to} model configured{model_hint(req.to)}")
     return _strict_start(req, p, cfg, out)
 
@@ -200,15 +251,12 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     first = out[0]
     cheap = (cfg.get("tiers", {}).get("T1", {}).get(first["agent"]) or {})
     if not ((first["model"], first["effort"]) == (cheap.get("model"), cheap.get("effort"))
-            or (first["model"] == "gpt-6-luna" and first["effort"] == "low")):
+            or (first["model"] in ("gpt-6-luna", modeltable.in_use(p).get(first["agent"], {}).get("gpt-6-luna"))
+                and first["effort"] == "low")):
         return out
     stronger = out[1:]
     if not stronger:
-        try:
-            ladder = learn.ladder_after(p, first["rung"], 1)
-        except Exception:  # noqa: BLE001 — no routing skill: the configured T2 floor still applies
-            ladder = []
-        if ladder:
+        if ladder := _ladder(req, p, first["rung"], 1):          # none: the configured T2 floor still applies
             stronger = [_rung_spec(ladder[0])]
         else:
             spec = tier_spec(cfg, "T2", first["agent"])
@@ -376,9 +424,9 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
                      + (f": difficulty b={b:.2f}" if isinstance(b, (int, float)) else "")
                      + (f", learned pass rate p={pr:.2f}" if isinstance(pr, (int, float)) else ""))
     else:
-        # the rule of commands.common._target, stated as the code has it; then the swap resolve() makes when that
+        # the rule of pickable._target, stated as the code has it; then the swap resolve() makes when that
         # target's quota is tight or it is known not logged in (the first eligible candidate instead)
-        from .commands.common import _target
+        from .pickable import _target
         default = _target("auto", caller)
         why_agent = f"--to auto: codex unless the caller is codex, then claude (caller {caller}: {default})"
         if agent and agent != default:
@@ -411,7 +459,9 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
     elif src == "task-routing":
         why_model = f"task-routing pick (tradeoff {route.get('tradeoff', 'save')})"
     elif tier:
-        why_model = f"tiers.{tier}.{agent} in tiers.toml (tier {tier} from {tier_src})"
+        from .agents import own_model
+        why_model = (f"tiers.{tier}.{agent} in tiers.toml (tier {tier} from {tier_src})"
+                     + ("; the account's own model when it has no row there" if own_model(agent) else ""))
     else:
         why_model = "routing"
     if given.get("effort"):
@@ -457,6 +507,9 @@ def plan_changes(planned: str, plan: list[dict], cheap: bool, routed: dict | Non
         out.append(f"cheap-first dispatch: starts on {pre.get('rung')}, then the planned rungs")
     if pre.get("substituted_for"):
         out.append(f"model not available on this account: {pre['substituted_for']} -> {pre['rung']}")
+    if pre.get("careful_from"):
+        out.append(f"a review or critical work, never an effort whose ability is only guessed: {pre['careful_from']} "
+                   f"-> {pre['rung']}")
     if first.get("rung") and pre.get("rung") and first["rung"] != pre["rung"]:
         out.append(f"daily budget: {pre['rung']} skipped, starts on {first['rung']}")
     return out
@@ -484,78 +537,344 @@ def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
     return True
 
 
-def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (writers.reviewer_receipt)
+
+
+def who(cfg: dict) -> frozenset[str] | None:
+    """The agents a job may move between after a sudden stop (defaults.crash_fallback): None = every one, empty = none.
+    A name ccx does not know counts for nothing (see takeover_run.wrong)."""
+    from .agents import NAMES
+    value = (cfg.get("defaults") or {}).get("crash_fallback", False)
+    if value is True:
+        return None
+    return frozenset(x for x in value if x in NAMES) if isinstance(value, list) else frozenset()
+
+
+def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: tuple[str, ...] = (),
+                   takeover: bool | str = False, why: dict[str, str] | None = None) -> dict | None:
     """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
-    one security.allowed_models does not list: then there is no fallback (#1059)."""
-    fb = _fallback_target(req, p, cfg, failed)
+    one security.allowed_models does not list: then there is no fallback (#1059). `exclude`: agents that may not take
+    it, nor any other of their vendors' (whoever reviewed this job must not go on to write it). `takeover`: "crash" (or
+    True) = the agents defaults.crash_fallback names; "quota" = those and the two that quota pressure may switch between;
+    empty = only these two. `why` gets, for each agent that could work but has no model fit to go on, the reason."""
+    fb = _fallback_target(req, p, cfg, failed, exclude, takeover, why)
     if fb and not_listed(req, cfg, fb, "the fallback to another agent"):
         return None
     return fb
 
 
-def _switch_candidates(p: Paths, cfg: dict, agent: str) -> tuple[dict, list[str], list[str]]:
+def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (),
+                       takeover: bool | str = False) -> tuple[dict, list[str], list[str]]:
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
-    from .agents import others
-    ranked = quota_candidates(p, cfg, auto_quota_agents(cfg, others(agent, cfg)))
+    from .agents import has_any_model, others, same_vendor
+    pool = others(agent, cfg, model=has_any_model) if takeover else others(agent, cfg)
+    if takeover:
+        named = who(cfg)
+        always = auto_quota_agents(cfg, pool) if takeover == "quota" else []
+        pool = [ag for ag in pool if named is None or ag in named or ag in always]
+    else:
+        pool = auto_quota_agents(cfg, pool)
+    if NOT_KNOWN in exclude:             # whoever that is may be any of them (#1677)
+        pool = []
+    pool = [ag for ag in pool
+            if not any(same_vendor(ag, x, cfg) for x in exclude)]
+    ranked = quota_candidates(p, cfg, pool)
     out = sorted(ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") == "not_logged_in")
     return ranked, [ag for ag in ranked["eligible"] if ag not in out], out
 
 
-def no_switch_reason(p: Paths, cfg: dict, agent: str) -> str | None:
-    """Why a quota stop of `agent` did not switch, when it is that every other tool is known to be logged out."""
-    _, candidates, out = _switch_candidates(p, cfg, agent)
-    return None if candidates or not out else f"{', '.join(out)} not logged in"
+def _who_can_now(p: Paths, cfg: dict, ranked: dict, candidates: list[str],
+                 fresh: bool = False) -> tuple[list[list[str]], dict[str, str]]:
+    """(who of `ranked` can take a job over now, in groups, best first; agent -> what is known about it), from the one
+    answer `ccx agents --now` gives too, read again from the disk: the run may have begun an hour ago. fresh: a quota
+    reading that is too old is asked for again first, as `ccx run` does. Last come those that lack only a model in
+    every tier: one tier may have it, or task-routing may know one the model list allows. When the person switched
+    quota.routing or routing.require_ready off, or nothing can be read, it is `candidates`, as before."""
+    from . import available, quota
+    from .agents import require_ready
+    before = [candidates] if candidates else []
+    if not ranked["candidates"] or not quota_routing(cfg) or not require_ready(cfg):
+        return before, {}
+    with quota.fresh_readings():
+        for refresh in ("stale", False) if fresh else (False,):
+            try:
+                rows = available.rows(p, cfg, ranked["candidates"], refresh=refresh)
+                break
+            except Exception:  # noqa: BLE001 — a full disk or a damaged file must not end the run that needs someone
+                continue
+        else:
+            return before, {}
+    groups = [[r["agent"] for r in g] for g in available.by_preference(rows, cfg)]
+    last = [r["agent"] for r in rows if r.get("no_model")]
+    return groups + ([last] if last else []), {r["agent"]: r["why"] for r in rows if not r.get("no_model")}
 
 
-def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
+def _without_a_model(cfg: dict, agent: str, exclude: tuple[str, ...]) -> list[str]:
+    """The installed tools that could take over from `agent` if the person had set a model for them in some tier."""
+    from .agents import has_any_model, others, same_vendor
+    named = who(cfg)
+    return [ag for ag in others(agent, cfg, model=lambda name, cfg: not has_any_model(name, cfg))
+            if (not named or ag in named) and not any(same_vendor(ag, x, cfg) for x in exclude)]
+
+
+def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool | str = False,
+                     unfit: dict[str, str] | None = None) -> str | None:
+    """Why a stop of `agent` did not switch: each other tool with its own reason. `unfit`: what _fallback_plan said about
+    the ones that can work but have no model fit to go on. None: nothing is known against any of them."""
+    from .agents import others, same_vendor
+    ranked, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
+    unfit, empty = unfit or {}, _without_a_model(cfg, agent, exclude)
+    if not takeover:
+        why = {ag: unfit.get(ag) or ("not logged in" if ag in out else None if ag in candidates else "little quota left")
+               for ag in ranked["candidates"]}
+        for ag in others(agent, cfg):
+            if ag not in why and not any(same_vendor(ag, x, cfg) for x in exclude):
+                why[ag] = "takes over only with defaults.crash_fallback on"
+        for ag in empty:
+            why.setdefault(ag, "takes over only with defaults.crash_fallback on, and " + unfit.get(ag, "with a model set up for it"))
+        return _each_reason(why)
+    groups, known = _who_can_now(p, cfg, ranked, candidates)
+    able = {ag for g in groups for ag in g}
+    none = "no model is set up for it that ccx may use"
+    why = {ag: unfit.get(ag, none) if ag in able else known.get(ag) or ("not logged in" if ag in out else "little quota left")
+           for ag in ranked["candidates"]}
+    for ag in empty:
+        why.setdefault(ag, unfit.get(ag, none))
+    for ag in others(agent, cfg):
+        if not any(same_vendor(ag, x, cfg) for x in exclude):
+            why.setdefault(ag, "not named in defaults.crash_fallback")
+    return _each_reason(why)
+
+
+def _each_reason(why: dict[str, str | None]) -> str | None:
+    """"codex, gemini: <reason>; dsh: <reason>": a reason that several share is said once."""
+    said: dict[str, list[str]] = {}
+    for ag, w in why.items():
+        if w:
+            said.setdefault(w, []).append(ag)
+    return "; ".join(f"{', '.join(agents)}: {w}" for w, agents in said.items()) or None
+
+
+def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: tuple[str, ...] = (),
+                     takeover: bool | str = False, why: dict[str, str] | None = None) -> dict | None:
     """First rung on another vendor's agent after a quota stop: routing picks the cheapest in total among the
-    installed ones that can work (I4); without a difficulty, the first of them. With security.allowed_models (#1059)
-    the pick is among the models the list allows, and the tier fallback takes the first agent whose tier model it
-    allows; without a list both are as they were. Those known to be logged out are left out first (#1199): when that
-    leaves none the run says `quota_no_switch`; when only the list does, `model_allowlist` (never both)."""
+    installed ones that can work (I4); without a difficulty, the first of them with a model fit for the job
+    (`_rung_among`), among the models security.allowed_models allows (#1059). Those known to be logged out are left out
+    first (#1199).
+    A takeover asks who can take work now (`_who_can_now`): one that cannot is never tried, and one whose quota is
+    unknown or nearly gone only when none with quota left can be used."""
     from . import allowlist
     allow = allowlist.predicate(cfg)
-    ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"])
-
-    if not candidates:
+    ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
+    without = _without_a_model(cfg, failed["agent"], exclude) if why is not None else []
+    if without:                          # only to say which tier to give them a model in
+        _rung_among(req, p, cfg, failed, without, allow, takeover, why)
+    groups, known = _who_can_now(p, cfg, ranked, candidates, fresh=True) if takeover else ([candidates], {})
+    if not any(groups):
         return None
     if ranked.get("why") and req.route is not None:
-        req.route["fallback"] = {"candidates": ranked["candidates"], "why": ranked["why"]}
-    to = candidates[0]
-    b = (req.route or {}).get("b")
-    if b is not None:
-        try:
-            pk = learn.pick(p, float(b), candidates,
-                            (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
-            return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
-        except Exception:  # noqa: BLE001
-            pass
-    tier = failed.get("tier") or req.tier
+        req.route.setdefault("fallback", {}).update(candidates=ranked["candidates"], why=ranked["why"])
     left_out = None
-    for to in (candidates if allow is not None else [to]):
-        if tier in cfg["tiers"] and cfg["tiers"][tier].get(to):
-            spec = tier_spec(cfg, tier, to)
-            if allow is not None and not allow(to, spec["model"]):
-                left_out = left_out or {"agent": to, "model": spec["model"]}
-                continue
-            return {"agent": to, "model": spec["model"], "effort": spec["effort"],
-                    "lean": bool(spec.get("lean", False)), "tier": tier,
-                    "rung": f"{to}:{spec['model']}:{spec['effort']}", "why": ranked.get("why", "")}
+    for group in groups:
+        spec, turned_down = _rung_among(req, p, cfg, failed, group, allow, takeover, {} if why is None else why)
+        if spec:
+            return spec | {"instead_of": failed.get("rung"),
+                           "why": spec.get("why") or known.get(spec["agent"]) or ranked.get("why", "")}
+        left_out = left_out or turned_down
     if left_out:        # the list is what left no fallback: the run record says so (the first candidate it turned down)
         not_listed(req, cfg, left_out, "the fallback to another agent")
     return None
 
 
-def _usable(p: Paths, spec: dict, allow=None) -> dict:
+def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: list[str], allow,
+                takeover: bool | str, why: dict[str, str]) -> tuple[dict | None, dict | None]:
+    """(the rung to go on with on one of `candidates`, the first model security.allowed_models turned down). A job picked
+    by its difficulty is picked by it again. Any other, and one that had climbed above its pick, goes on no weaker than
+    what stopped: with the model its tier gives the next agent (a takeover: or a stronger one's, when that agent has none
+    there), else, a model somebody named included, by how able that model is (`_no_weaker`). Of a tool with several
+    quotas only the models whose own quota is not used up (`_own_quotas`)."""
+    from .agents import model_hint
+    route, work = req.route or {}, _working_tiers(cfg)
+    b, tier = route.get("b"), failed.get("tier") if failed.get("tier") in cfg["tiers"] else None
+    if tier:                    # not the lower one of a cheap first attempt (dispatch.cheap_first)
+        tier = max((t for t in (tier, req.tier, route.get("tier")) if t in cfg["tiers"]), key=list(cfg["tiers"]).index)
+    own, can = _own_quotas(p, cfg, candidates, allow)
+
+    def told(spec: dict) -> dict:                   # what is left of the quota it will use, not of its tool's other one
+        row = own(spec["agent"], spec["model"])
+        return {**spec, "why": row["why"]} if row else spec
+    named = _model_named(req)
+    if not tier and not named and (not req.resume_run or req.continued) and (b is None or route.get("source") == "tier"):
+        tier = next((t for t in (req.tier, route.get("tier")) if t in cfg["tiers"]), None)     # it ran on the account's own model
+    if (b is not None and not named and route.get("source") != "tier"
+            and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
+        try:
+            pk = learn.pick(p, float(b), candidates, route.get("tradeoff", "save"), mode=req.mode, allow=can)
+            if pk.get("not_considered"):
+                _fallback_note(req, "not_considered", pk["not_considered"], "the fallback")
+            return told(_rung_spec(pk["rung"])), None
+        except ValueError:                  # none of them has a rung that may be used: by tier
+            pass
+        except Exception as e:              # #1565: the run goes on by tier; what broke is said and recorded
+            _fallback_note(req, "routing_error", str(e) if isinstance(e, learn.SkillError) else f"{type(e).__name__}: {e}",
+                           "the fallback cannot be picked by difficulty")
+        tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b) or tier
+    if tier and tier not in work:
+        tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
+    named = named or tier is None                   # a resumed run has the model it had got to, no tier of its own
+    left_out, refused = None, {}
+    broke = functools.partial(skill_failed, req)    # #1565: said once and recorded
+
+    def leave_out(to: str, kind: str, text: str) -> None:       # not its ability is what left it out: the first of each kind
+        refused.setdefault(to, {}).setdefault(kind, text)
+        why[to] = "; ".join(refused[to][k] for k in ("list", "quota", "account") if k in refused[to])
+    for to in candidates:
+        if named:
+            rungs, why[to] = _no_weaker(p, cfg, failed, to, can, broke)
+        else:
+            rungs = _tier_rungs(cfg, tier, to)
+            rungs = rungs if takeover else [r for r in rungs if r["tier"] == tier]
+            why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}{model_hint(to, tier)}"
+        for spec in rungs:
+            if can is None or can(to, spec["model"]):
+                spec = {**spec, "floor": failed if named else spec}
+                if not named and learn.is_unavailable(p, to, spec["model"], broke):   # known: what would be swapped in later
+                    spec = swap_no_weaker(p, cfg, spec, allow, broke)
+                    if spec is None:
+                        leave_out(to, "account", "this account lacks its model for the job, and no other of it is known to be as able")
+                        continue
+                return told(spec), None
+            if allow is None or allow(to, spec["model"]):
+                leave_out(to, "quota", f"{spec['model']}: {own(to, spec['model'])['why']}")
+                continue
+            leave_out(to, "list", f"{spec['model']} is not in security.allowed_models")
+            left_out = left_out or {"agent": to, "model": spec["model"]}
+    return None, left_out
+
+
+def _own_quotas(p: Paths, cfg: dict, tools: list[str], allow) -> tuple:
+    """A tool whose models are on several quotas can work while one of them is used up, only not with the models on that one
+    (#1675); the same for a model at a limit of its own (#1665). (function (agent, model) -> what `ccx agents --now` would say of it with that model alone; None for a tool with
+    one quota, when the person switched such checks off and when nothing can be read; `allow` with the models left out that cannot run now)."""
+    from . import available
+    from .agents import own_model, require_ready
+    several = {ag for ag in tools if available.by_model(p, cfg, ag)}
+    if not several or not quota_routing(cfg) or not require_ready(cfg):
+        return (lambda agent, model: None), allow
+    seen: dict = {}
+
+    def own(agent: str, model: str) -> dict | None:
+        if agent not in several:
+            return None
+        if model == (own_model(agent) or {}).get("model"):
+            return {"usable": "unknown", "why": "it is not known which of its quotas the account's own model uses"}
+        key = agent, model
+        if key not in seen:
+            try:
+                seen[key] = available.row_for(p, cfg, agent, model)
+            except Exception:  # noqa: BLE001 — as _who_can_now: what cannot be read stops no run
+                seen[key] = None
+        return seen[key]
+
+    def can(agent: str, model: str) -> bool:
+        return (allow is None or allow(agent, model)) and (own(agent, model) or {}).get("usable") != "no"
+    return own, can
+
+
+def _fallback_note(req: Request, key: str, text: str, said: str) -> None:
+    """Keep `text` in route.fallback; on stderr once, however often the next agent is asked for."""
+    kept = req.route.setdefault("fallback", {})
+    if kept.get(key) != text:
+        kept[key] = text
+        print(f"ccx: {said}: {text}", file=sys.stderr)
+
+
+def _model_named(req: Request) -> bool:
+    """Did the person, the lead or a role name the model, so that it says how strong the job's agent has to be?"""
+    route = req.route or {}
+    return bool(req.model_named or (req.given or {}).get("model") or route.get("source") == "explicit"
+                or route.get("role_fixed_model"))
+
+
+def _working_tiers(cfg: dict) -> list[str]:
+    return [t for t, row in cfg["tiers"].items() if row.get("delegate") is not False]
+
+
+def _tier_rungs(cfg: dict, tier: str | None, to: str) -> list[dict]:
+    """The models tiers.toml gives `to` at `tier` and the stronger ones, that tier's first."""
+    work = _working_tiers(cfg)
+    out = []
+    for t in work[work.index(tier):] if tier in work else []:
+        if not cfg["tiers"][t].get(to):
+            continue
+        spec = tier_spec(cfg, t, to)
+        out.append({"agent": to, "model": spec["model"], "effort": spec["effort"], "lean": bool(spec.get("lean", False)),
+                    "tier": t, "rung": f"{to}:{spec['model']}:{spec['effort']}"})
+    return out
+
+
+def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow, broke=None) -> tuple[list[dict], str]:
+    """(rungs of `to` that are not weaker than the model that stopped, what to say when none is taken). task-routing's
+    ability values decide when they rate both; else the tiers do: a model the person put in a tier counts as good enough
+    for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work, or
+    the highest that has that same model: it was good enough for all of them. `broke`: gets the error of an
+    installed skill that breaks (learn._say)."""
+    from .agents import model_hint
+    agent, model, effort = failed["agent"], failed.get("model") or "", failed.get("effort") or ""
+    asked = f"{agent}:{model}:{effort}"
+    rungs = learn.as_able(p, agent, model, effort, to, None if allow is None else lambda m: allow(to, m), broke)
+    if rungs is not None:
+        if not rungs and allow is not None:        # is it the list that leaves none? then the caller says so
+            rungs = learn.as_able(p, agent, model, effort, to, None, broke) or []
+        return [_rung_spec(f"{to}:{m}:{e}") for m, e in rungs], f"no model of it is known to be as able as {asked}"
+    rank = learn.EFFORT_RANK.get
+    rows = {t: tier_spec(cfg, t, agent) for t in _working_tiers(cfg) if cfg["tiers"][t].get(agent)}
+    tier = next((t for t, row in rows.items() if rank(row["effort"], 9) >= rank(effort, 0) and (
+        row["model"] == model or learn.stronger(p, agent, row["model"], row["effort"], asked, or_equal=True))), None)
+    tier = next((t for t in reversed(rows) if tier and (rows[t]["model"], rows[t]["effort"]) == (
+        rows[tier]["model"], rows[tier]["effort"])), None)
+    if tier is None:
+        return [], (f"nothing says how able its models are next to {asked}: that is in no tier of tiers.toml, and above all of them "
+                    "or not rated")
+    if rungs := _tier_rungs(cfg, tier, to):
+        return [r for r in rungs if not learn.is_unavailable(p, to, r["model"], broke)], "this account lacks its model for the job"
+    return ([], f"no model is set up for it at {tier} or above, where {asked} is{model_hint(to, tier)}")
+
+
+def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow, broke=None) -> dict | None:
+    """The model to use instead of `spec`'s, which this account turned out not to have, when `spec` went on with a job
+    whose next model may not be weaker than spec["floor"]. None: nothing of that agent is known to be as able."""
+    allow = _own_quotas(p, cfg, [spec["agent"]], allow)[1]
+    for r in _no_weaker(p, cfg, spec["floor"], spec["agent"], allow, broke)[0]:
+        if r["model"] != spec["model"] and (allow is None or allow(r["agent"], r["model"])):
+            return {**r, "floor": spec["floor"], "instead_of": spec.get("instead_of"), "substituted_for": spec["rung"]}
+    return None
+
+
+def skill_failed(req: Request, e: Exception) -> None:
+    """#1565: a run goes on without an answer the installed skill broke on: said once on stderr and kept in the run
+    record (`route.routing_error`)."""
+    if req.route is None:
+        req.route = {}
+    had = req.route.get("routing_error")
+    if str(e) in (had or ""):
+        return
+    req.route["routing_error"] = f"{had}; {e}" if had else str(e)
+    print(f"ccx: the run goes on, but {e}", file=sys.stderr)
+
+
+def _usable(p: Paths, spec: dict, allow=None, req: Request | None = None) -> dict:
     """Swap a model this account is known not to have (learned from an earlier 'not supported' error).
     `allow` (security.allowed_models, #1059): a function (agent, model) -> bool; the swap is chosen among the models it
-    allows. None = no limit, which leaves the call as it was."""
+    allows. None = no limit, which leaves the call as it was. `req`: the run that notes a broken skill
+    (skill_failed)."""
     from .agents import NAMES
-    if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"]):
+    said = {} if req is None else {"failed": lambda e: skill_failed(req, e)}
+    if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"], **said):
         agent = spec["agent"]
-        sub = (learn.substitute(p, agent, spec["model"], spec["effort"]) if allow is None else
-               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m)))
+        sub = (learn.substitute(p, agent, spec["model"], spec["effort"], **said) if allow is None else
+               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m), **said))
         if sub:
             new = _rung_spec(f"{spec['agent']}:{sub[0]}:{sub[1]}")
             new["substituted_for"] = spec["rung"]
@@ -654,8 +973,9 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
             "overhead_usd": round(overhead, 5), "overhead_on": ref}
 
 
-def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> tuple[dict | None, dict]:
-    """Role constraints surround the existing resolver; without --role it is called unchanged.
+def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple[dict | None, dict]:
+    """Role constraints surround `resolve` (commands.common.resolve, given by the command); without --role it is called
+    unchanged.
 
     A fixed model uses the ordinary difficulty pick's effort (a configured T1..T4 effort for keyword/tier
     routing). Model=auto keeps the ordinary selection and refusal rules. Explicit CLI choices win.
@@ -663,8 +983,6 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     from pathlib import Path
     import os
     from . import roles
-    from .commands.common import resolve as ordinary
-    resolve = resolve or ordinary
     name = spec.get("role")
     if not name:
         return resolve(spec, caller, p, cfg)
@@ -704,8 +1022,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
             build_agent = other(caller, cfg) or caller      # an installed tool of another vendor (#1199 step 4)
         build_model = (previous or {}).get("model") or build.get("model")
         candidates = others(build_agent, cfg)
-        from . import quota
-        quota.maybe_refresh(p, cfg, [build_agent, *candidates], spec.get("quota"))
+        from . import quotaprobe
+        quotaprobe.maybe_refresh(p, cfg, [build_agent, *candidates], spec.get("quota"))
         ranked = quota_candidates(p, cfg, candidates, spec.get("quota"))
         ready_why = ranked.get("why", "")
         from .agents import require_ready
@@ -720,7 +1038,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
         if ranked["eligible"]:
             selected["to"] = ranked["eligible"][0]
         else:
-            from .runners import find_bin
+            from .agents import find_bin
             if not find_bin(build_agent):
                 raise ValueError("role other: no available reviewer CLI")
             selected["to"], different = build_agent, build_model
@@ -728,7 +1046,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     fixed = spec.get("model") or (role["model"] if role["model"] != "auto" else None)
     model_fallback = None
     if fallback and fixed:
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         if _agent_of_model(fixed, cfg) not in (None, selected["to"]):
             model_fallback, fixed = fixed, None
             selected["model"] = None
@@ -738,7 +1056,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     if spec.get("provider"):
         fixed = spec.get("model")
     if fixed and selected.get("to", "auto") == "auto":
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         selected["to"] = _agent_of_model(fixed, cfg) or "auto"
     sized = {**selected, "model": None, "effort": None} if fixed else selected
     if fixed:
@@ -760,7 +1078,11 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
         return kw, route
     agent = kw["to"]
     tier = kw.get("tier")
-    base = tier_spec(cfg, tier, agent) if tier in cfg.get("tiers", {}) and tier != "T0" else kw
+    from .agents import own_model
+    if tier in cfg.get("tiers", {}) and tier != "T0":
+        base = (None if cfg["tiers"][tier].get(agent) else own_model(agent)) or tier_spec(cfg, tier, agent)
+    else:
+        base = kw
     effort = spec.get("effort") or (role["effort"] if role["effort"] != "auto" else base.get("effort"))
     model = fixed or kw.get("model") or base.get("model")
     if different and model == different:
@@ -770,6 +1092,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
             raise ValueError("role other: no different model configured for the only available vendor")
     if not model or not effort:
         raise ValueError(f"role {name}: no model/effort configured for {agent}")
+    if (name == "review" or spec.get("risk") == "critical") and not spec.get("effort") and role["effort"] == "auto":
+        effort = learn.not_routine(p, agent, model, effort)      # as the run itself does (`careful`)
     if model_fallback:
         default_tier = next((t for t in (tier, "T1", "T2", "T3", "T4")
                              if cfg["tiers"].get(t, {}).get(agent, {}).get("model") == model), tier)

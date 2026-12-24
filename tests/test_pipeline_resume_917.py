@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import pipeline, pipeline_resume  # noqa: E402
+from ccx import pipeline, pipeline_lock, pipeline_resume  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import pid_alive  # noqa: E402
 from test_pipeline_run_917 import Base  # noqa: E402
@@ -164,6 +164,10 @@ class TestCutOff(StopResume):
         self.wait_for(lambda: not pid_alive(pid), timeout=60)   # the fake builder ends after its wait
         saved = json.loads((self.hub / "ccx" / "ways" / wid / "pipeline.json").read_text(encoding="utf-8"))
         self.assertEqual((saved["state"], saved["progress"]["running"]["stage"]), ("running", "build"))
+        for f in (self.hub / "ccx" / "runs").glob("*/run.json"):     # #1656: what a run ended with Ctrl+C notes
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            if (rec.get("pipeline") or {}).get("stage") == "build":
+                f.write_text(json.dumps({**rec, "git_config_changed": ["core.hookspath"]}), encoding="utf-8")
         # the builder wrote a.py before it was cut off: that is not as the pipeline left the tree, so it asks first
         ask = self.cli("resume", wid, code=1)
         self.assertEqual((ask["ran"], ask["needs_yes"]), (False, True))
@@ -174,6 +178,7 @@ class TestCutOff(StopResume):
         self.assertEqual(out["state"], "done")
         self.assertEqual(self.per_stage(wid), {"plan": 1, "build": 2, "review": 1, "docs": 1})
         cut = [s for s in out["stages"] if s.get("cut_off")]
+        self.assertEqual(cut[0]["git_config_changed"], ["core.hookspath"])
         self.assertEqual([s["stage"] for s in cut], ["build"])
         self.assertEqual(out["resumes"][0]["accepted_changes"], ["a.py"])
         self.assertTrue(out["outside_changes_accepted"])
@@ -191,6 +196,14 @@ class TestWhatChangedMeanwhile(StopResume):
         out = self.cli("resume", wid, "--yes")
         self.assertEqual(out["state"], "done")
         self.assertEqual(out["resumes"][0]["accepted_changes"], ["a.py"])
+
+    def test_the_reviewer_gets_their_names_on_one_line(self):
+        wid = self.stop_at("review", "r")
+        (self.work / "c`.py").write_text("x = 3\n", encoding="utf-8")
+        out = self.cli("resume", wid, "--yes")
+        self.assertEqual(out["resumes"][0]["accepted_changes"], ["c`.py"])
+        said = (self.hub / "ccx" / "ways" / wid / "review.continued.brief.md").read_text(encoding="utf-8")
+        self.assertIn("(review the builder's change, not these): c'.py", said)
 
     def test_with_a_check_a_failing_tree_stops_before_anything_runs(self):
         check = f'"{sys.executable}" -c "import os,sys; sys.exit(os.path.exists(\'BAD\'))"'
@@ -535,6 +548,14 @@ class TestStopRequests(Unit):
         self.assertEqual((out["state"], out["stages"][-1]["check"]), ("done", "passed"))
         self.assertEqual(self.n["docs"], 1)
 
+    def test_the_docs_stage_hears_after_a_resume_too_that_the_review_is_not_independent(self):          # #1796
+        self.act["review"] = lambda n, rec, req: self.stop_file(req["pipeline"]["id"]).write_text("x", encoding="utf-8")
+        out = self.go(("build", "review", "docs"))
+        self.assertEqual((out["state"], self.n["docs"]), ("stopped", 0), out.get("why"))
+        self.resume(out["pipeline"])
+        self.assertEqual((self.n["review"], self.n["docs"]), (1, 1))
+        self.assertIn("REVIEW: pass (not independent: counts as not reviewed)", self.briefs[-1][1])
+
     def nothing_to_change(self, out):
         row = out["stages"][-1]
         self.assertEqual((out["state"], row["stage"], row["check"]), ("done", "docs", "passed"), out.get("why"))
@@ -732,6 +753,23 @@ class TestWhatChangedMeanwhileUnit(Unit):
         self.assertEqual(out["resumes"][-1]["check"], "passed")
         self.assertIn("not_compared", out["resumes"][-1])
 
+    def test_the_check_compares_programs_with_the_start_of_the_pipeline(self):
+        """#774: not with the tree a stage left, which holds what that stage brought in."""
+        from ccx import workspace
+        real, seen = workspace.run_check, []
+
+        def run_check(*a, **kw):
+            seen.append(kw.get("base"))
+            return {**real(*a, **kw), "programs_passed_over": ["ruff.cmd"]}
+        began = workspace.full_tree(self.cwd)
+        self.act["build"] = lambda n, rec, req: (self.cwd / "ruff.cmd").write_text("x", encoding="utf-8") and None
+        wid = self.stopped_at_review(check=f'"{sys.executable}" -c 0')
+        (self.cwd / "a.py").write_text("x = 9\n", encoding="utf-8")
+        with mock.patch.object(workspace, "run_check", run_check):
+            out = self.resume(wid, yes=True)
+        self.assertEqual({(b.ref, b.untracked) for b in seen}, {(began, ())})
+        self.assertIn("ruff.cmd", out["resumes"][-1]["check_note"])
+
     def test_a_commit_made_meanwhile_is_said_as_one_and_needs_yes(self):
         self.act["build"] = lambda n, rec, req: (self.cwd / "a.py").write_text("x = 2\n", encoding="utf-8") and None
         wid = self.stopped_at_review()
@@ -926,9 +964,9 @@ class TestNoLock(Unit):
             said.update(pipeline_resume.stop(self.p, req["pipeline"]["id"], wait=0.5))
 
         def no(*a, **k):
-            raise pipeline_resume.oslock.Unlockable("no locks here")
+            raise pipeline_lock.oslock.Unlockable("no locks here")
         self.act["build"] = build
-        with mock.patch.object(pipeline_resume.oslock, "take", no):
+        with mock.patch.object(pipeline_lock.oslock, "take", no):
             out = self.go()
             self.assertIn("no lock", out["lock_note"])
             self.assertEqual(said["state"], "unknown", said)

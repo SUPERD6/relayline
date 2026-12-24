@@ -58,7 +58,10 @@ def only_recorded(got, new: set[str]):
 def installed(monkeypatch, names) -> None:
     """Only `names` are installed: find_bin answers from this list in every module that imported it by name."""
     names = tuple(names)
-    import ccx.cli  # noqa: F401 — load the modules first, so each `from .runners import find_bin` is there to patch
+    import ccx.cli  # noqa: F401 — load the modules first, so each `from .agents import find_bin` is there to patch
+    import ccx.commands
+    import ccx.setup  # noqa: F401
+    ccx.commands.modules()          # a command's module loads when it is used (#1686): these too
 
     def find_bin(agent: str):
         return str(FAKES / f"fake_{agent}.py") if agent in names else None
@@ -122,7 +125,7 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     """What a person sees, for the agents installed() made present. Nothing here starts a CLI. `callers`: the
     leads routing is asked for; `switches`: (from, to) handoffs, each in its own project, whose switch-lead
     buttons are read."""
-    from ccx import agents, config, quota, sync, ui
+    from ccx import agents, config, quota, quotaprobe, sync, ui
     from ccx import project as proj
     from ccx.cli import parse
     from ccx.commands.common import resolve
@@ -150,8 +153,8 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     def fake_probe(_p, agent):
         probed.append(agent)
         return {"agent": agent, "probe": "fake"}
-    with mock.patch.object(quota, "_probe_agent", fake_probe):
-        refreshed = quota.refresh(p)
+    with mock.patch.object(quotaprobe, "_probe_agent", fake_probe):
+        refreshed = quotaprobe.refresh(p)
     out["quota_refresh"] = {"probed": probed, "result": refreshed}
     out["quota_summary"] = quota.summary(p)
     rd = ui.Reader(p)
@@ -170,7 +173,7 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     monkeypatch.setattr(sync, "ccx_command", lambda: "ccx ")
     p.memory.mkdir(parents=True, exist_ok=True)
     p.memory_index.write_text("# snapshot\n", encoding="utf-8")
-    out["memory_blocks"] = {"claude": sync.claude_memory_block(p), "codex": sync.codex_memory_block(p),
+    out["memory_blocks"] = {"claude": sync.claude_memory_block(p), "codex": sync.lead_memory_block(p, "codex"),
                             "dsh": sync.lead_memory_block(p, "dsh")}
     return _plain(out, {str(tmp_path): "<tmp>"})        # the hub and the tool homes are under it (conftest)
 

@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import sys
 import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..runners import (AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, decode_output,
-                       match_hint, usage_dict)
-from .base import Adapter
+from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify,
+                        converse, decode_output, match_hint, usage_dict)
+from . import bin_argv, codex_log
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 # Settings a lean start (--ignore-user-config) must still carry over from the user's config.toml.
@@ -54,15 +57,58 @@ def _codex_kept_settings() -> list[str]:
     return out
 
 
+def _project_folders(cwd: Path) -> list[str]:
+    """The folders whose trust Codex may look up for a run in `cwd`: every one from it up to the highest with a `.git`
+    (one between that the person trusted counts by itself: measured, 0.179.0), and for a linked worktree the main one.
+    As given and resolved; on Windows in lower case too, as Codex keeps them there (from its source, not run on
+    Windows: ASCII letters only)."""
+    here = Path(cwd).resolve()
+    up = [here, *here.parents]
+    tops = [d for d in up if os.path.lexists(d / ".git")]
+    out = [Path(cwd), here, *(up[:up.index(tops[-1]) + 1] if tops else [])]
+    for top in tops:
+        try:
+            to = Path((top / ".git").read_text(encoding="utf-8").partition("gitdir:")[2].strip())
+            if to.parent.name == "worktrees":
+                out.append((top / to).resolve().parents[2])
+        except (OSError, ValueError, IndexError):
+            pass                          # an ordinary `.git` folder
+    names = [str(f) for f in out]
+    if os.name == "nt":
+        names += [n.lower() for n in names] + [re.sub("[A-Z]", lambda m: m[0].lower(), n) for n in names]
+    return list(dict.fromkeys(names))
+
+
+def has_repo_settings(cwd: Path) -> bool:
+    """A `.codex` in `cwd`, in a folder above it up to the repository's top, or in the main worktree."""
+    return any(os.path.lexists(os.path.join(d, ".codex")) for d in _project_folders(cwd))
+
+
+def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
+    """Arguments that start Codex as in a folder nobody has trusted: the repository's own `.codex/` (config, MCP
+    servers, hooks, command rules) is not loaded, whatever ~/.codex/config.toml says of this folder. Reading, git and
+    python in the sandbox work as before; the repository's AGENTS.md is no longer loaded by itself. Measured on codex-cli 0.179.0 with a stand-in model, 2026-12-22: an inline
+    table is taken, `-c projects."<path>".trust_level=...` is not; and in an untrusted folder every command is refused
+    unless approval_policy is given."""
+    # a JSON string is a TOML basic string
+    table = ", ".join(f'{json.dumps(f, ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
+                      for f in _project_folders(cwd))
+    policy = [] if any("approval_policy" in str(a) for a in perm) else ["-c", 'approval_policy="never"']
+    return ["-c", f"projects={{ {table} }}", *policy]
+
+
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                     memories: bool = True) -> Invocation:
+                     memories: bool = True, repo_settings: bool = True) -> Invocation:
     """memories=False ([subagent] codex_memories = false): Codex memories off with the same three settings the
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
-    provider and sandbox settings."""
+    provider and sandbox settings.
+    repo_settings=False (a read run): see without_repo_settings."""
     last = run_dir / "last_message.json"
     common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
+    if not repo_settings:
+        common += without_repo_settings(cwd, perm)
     isolate = os.environ.get("CCX_CODEX_ISOLATE") == "1"
     if lean or isolate:
         common += ["--ignore-user-config", *_codex_kept_settings()]
@@ -107,7 +153,7 @@ WINDOWS_SHELL = ("[ccx note: Windows] Your shell is Windows PowerShell 5.1. File
 
 def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Outcome:
     out = Outcome(ok=False)
-    usage = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    turns = []                       # what each finished turn used; {} for one whose usage cannot be read
     last_agent_msg, errors = "", []
     for line in stdout.splitlines():
         line = line.strip()
@@ -120,19 +166,18 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
         t = ev.get("type", "")
         if t == "thread.started":
             out.session_id = ev.get("thread_id")
-        elif t == "turn.completed":
-            for k in usage:
-                usage[k] += int((ev.get("usage") or {}).get(k, 0) or 0)
+        elif (used := codex_log.turn_usage(ev)) is not None:
+            turns.append(used)
         elif t == "item.completed":
             item = ev.get("item") or {}
             if item.get("type") in ("agent_message", "assistant_message"):
                 last_agent_msg = item.get("text") or last_agent_msg
-        elif t in ("turn.failed", "error"):
+        elif t in (codex_log.TURN_FAILED, "error"):
             msg = ev.get("message") or (ev.get("error") or {}).get("message") or json.dumps(ev)
             errors.append(str(msg))
-    # codex: cached_input_tokens is a subset of input_tokens
-    out.usage = usage_dict(fresh=max(0, usage["input_tokens"] - usage["cached_input_tokens"]),
-                           cached=usage["cached_input_tokens"], out=usage["output_tokens"])
+    if {} not in turns:              # else out.usage stays {}: unknown, not the part that could be read (#1564)
+        tot = {k: sum(u[k] for u in turns) for k in ("input", "cached", "output")}
+        out.usage = usage_dict(fresh=tot["input"] - tot["cached"], cached=tot["cached"], out=tot["output"])
     text = ""
     if last_file and last_file.exists():
         text = decode_output(last_file.read_bytes()).strip()     # UTF-8, else the locale's code page (#335)
@@ -142,6 +187,8 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     joined = " ".join(errors[-3:] + [stderr[-500:]])
     out.auth_problem = match_hint(joined, AUTH_HINTS) is not None and out.result is None
     out.ok = rc == 0 and out.result is not None
+    if out.ok and not turns:
+        out.usage = {}               # it answered, so it used something, but no finished turn says how much
     if not out.ok:
         out.error = (errors[-1] if errors else stderr.strip()[-800:]) or f"exit code {rc}"
         out.kind = classify(" ".join(errors) + " " + stderr)
@@ -156,7 +203,7 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
 
 
 # ---- accounting for sub-runs (from delegate.py)
-# `codex exec resume` reports the session's running total in turn.completed, not the turn's own usage
+# `codex exec resume` reports the session's running total when a turn completes, not the turn's own usage
 # (codex-cli 0.164, checked against the rollout's last_token_usage 2026-10-23). Count only the growth.
 def _codex_total(u: dict) -> dict:
     return {"input": u.get("input_tokens", 0) + u.get("cached_input_tokens", 0),
@@ -168,13 +215,16 @@ def _codex_growth(total: dict, before: dict) -> dict:
     return usage_dict(fresh=max(0, d["input"] - d["cached"]), cached=d["cached"], out=d["output"])
 
 
-def _add_children(usage: dict, session: str, since: float, kids: dict) -> dict:
+def _add_children(usage: dict, session: str, since: float, kids: dict, unread: list | None = None) -> dict:
     """Add what the session's own multi_agent children used since `since`: their tokens are not in its
-    turn.completed. `kids` keeps each child's counted total, so a resumed session counts only the growth."""
+    turn.completed. `kids` keeps each child's counted total, so a resumed session counts only the growth. Children
+    whose usage cannot be read (#1564) go to `unread`: the sum is then only a known lower bound."""
     from ..usage import codex_children
     try:
-        found = codex_children(session, since - 5)
+        found = codex_children(session, since - 5, unread=unread)
     except Exception:  # noqa: BLE001 — accounting must never break a run
+        if unread is not None:
+            unread.append(session)
         return usage
     out = dict(usage)
     for child, tot in found.items():
@@ -185,14 +235,47 @@ def _add_children(usage: dict, session: str, since: float, kids: dict) -> dict:
     return out
 
 
+def _session_total(a: dict, previous: dict | None = None) -> dict | None:
+    """The CLI records a session total even for a provider alias or a lost agent name (#1482).
+    Only old ordinary Codex attempts stored it as usage. Recovered usage is per attempt."""
+    total = a.get("codex_total")
+    if not total:
+        usage = a.get("usage")
+        if a.get("recovered") or a.get("agent") != "codex" or not isinstance(usage, dict) or not usage:
+            return None
+        if not all(_valid_count(usage.get(k, 0)) for k in ("input_tokens", "cached_input_tokens", "output_tokens")):
+            return None
+        total = _codex_total(usage)
+    return _checked_total(total, previous)
+
+
+def _valid_count(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
+
+def _checked_total(total: object, previous: dict | None = None) -> dict | None:
+    """Use one cumulative reading in recovery, repair and resume, or none of it."""
+    if not isinstance(total, dict) or "input" not in total:
+        return None
+    counts = {key: total.get(key, 0) for key in ("input", "cached", "output")}
+    if not all(_valid_count(v) for v in counts.values()):
+        return None
+    # A stale or partial snapshot must not make the next turn pay twice for the same tokens.
+    if previous and any(counts[key] < previous.get(key, 0) for key in counts):
+        return None
+    # Each input is either cached or fresh. The cached part cannot grow faster than their sum.
+    if previous and counts["cached"] - previous.get("cached", 0) > counts["input"] - previous.get("input", 0):
+        return None
+    return counts if counts["cached"] <= counts["input"] else None
+
+
 def _codex_seen(prev: dict | None) -> dict:
-    """Running totals of the Codex sessions an earlier run used (older records stored the total as usage)."""
+    """Running totals of the Codex sessions an earlier run used."""
     seen = {}
     for a in (prev or {}).get("attempts", []):
-        if a.get("agent") == "codex" and a.get("session_id") and a.get("usage"):
-            if a.get("recovered") and not a.get("codex_total"):
-                continue            # read back after a kill: its own usage, not a running total of the session
-            seen[a["session_id"]] = a.get("codex_total") or _codex_total(a["usage"])
+        if isinstance(a, dict) and isinstance(sid := a.get("session_id"), str) and sid:
+            if (total := _session_total(a, seen.get(sid))) is not None:
+                seen[sid] = total
     return seen
 
 
@@ -209,18 +292,76 @@ MODEL_ARGS = finder(long=("--model",), short=("-m",), config=("-c", "--config"),
 RUN_VARS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_CI", "CODEX_SANDBOX",
             "CODEX_SANDBOX_NETWORK_DISABLED")
 
+def _app_server(argv: list[str], env: dict, method: str, params: dict | None = None) -> dict:
+    """The "result" of one question to `codex app-server`, the program's own JSON interface (one object a line, no
+    "jsonrpc" field). No model is asked. ValueError with what it says when it refuses."""
+    def answer(line: str) -> dict | None:
+        try:
+            got = loads_deep_safe(line)
+        except ValueError:
+            return None
+        return got if isinstance(got, dict) and got.get("id") == 2 else None
+    lines = converse([*argv, "app-server"], [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "ccx", "title": "ccx", "version": "1"}}},
+        {"method": "initialized"}, {"id": 2, "method": method, **({"params": params} if params is not None else {})}],
+        answer, env=env, timeout=ASK_TIMEOUT)
+    got = (answer(lines[-1]) if lines else None) or {}
+    if isinstance(got.get("error"), dict):
+        raise ValueError(str(got["error"].get("message") or "error"))
+    return got["result"] if isinstance(got.get("result"), dict) else {}
+
+
+def ask_quota(argv: list[str], env: dict) -> list[dict]:
+    """account/rateLimits/read asks the service for the quota. Seen with codex-cli 0.177.3 (logged in, about 4 s) and
+    0.179.0 (logged out: an error). The answer's plan and account id are not kept."""
+    limits = _app_server(argv, env, "account/rateLimits/read").get("rateLimits")
+    if not isinstance(limits, dict):
+        raise ValueError("no quota in its answer")
+    out = []
+    for name in ("primary", "secondary"):
+        w = limits.get(name)
+        if w is None:
+            continue
+        if not isinstance(w, dict) or type(w.get("usedPercent")) not in (int, float):
+            raise ValueError("a quota window it does not give the use of")
+        out.append({"window": name, "used": w["usedPercent"] / 100, "resets_at": w.get("resetsAt"),
+                    "window_minutes": w.get("windowDurationMins")})
+    return out
+
+
+def ask_models(argv: list[str], env: dict) -> dict[str, bool]:
+    """model/list, {name: whether its model picker shows it}. Shape from openai/codex, app-server-protocol
+    (ModelListResponse, read 2026-12-22); not run against a real account yet."""
+    out: dict = {}
+    cursor = None
+    for _ in range(5):                     # pages: one is the rule
+        got = _app_server(argv, env, "model/list", {"limit": 200, "includeHidden": True, **({"cursor": cursor} if cursor else {})})
+        for m in got["data"] if isinstance(got.get("data"), list) else ():
+            if isinstance(m, dict) and isinstance(m.get("model"), str):
+                out[m["model"]] = not m.get("hidden")
+        cursor = got.get("nextCursor")
+        if not cursor:
+            break
+    return out
+
+
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
     build=codex_invocation, parse=parse_codex,
     login_argv=("login", "status"), home=codex_home,
     session_files="<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has cwd and, for its own "
                   "sub-agents, the parent thread)",
+    context="ccx.context_share:CODEX",
     takeover="ccx.agents.takeover_codex:READER",
     sessions="ccx.agents.sessions_codex:SESSIONS",
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
-    can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
-    live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
-    label="Codex", login_files=("auth.json",), login_how=("codex login",),
+    can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
+    ask_quota=ask_quota, ask_models=ask_models,
+    live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
+    turn_hook=False, model_args=MODEL_ARGS,
+    repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
+    label="Codex", long_wait={"tool_timeout_sec": 660},        # 60 without it (docs, 2026-12-22)
+    login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
 )

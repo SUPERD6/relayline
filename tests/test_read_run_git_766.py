@@ -2,14 +2,17 @@
 ccx/git_pending.py: `rev-parse`, `diff --name-only`, `status`, checked with GIT_TRACE for Codex and Claude, with and
 without --check and --context) ran the programs the folder's own config and hooks name (`core.fsmonitor`, the
 `post-index-change` hook). Now they get the read-mode sub-agent's git guard environment (`readguard.git_guard_env`),
-under the same switch, `[claude_subagent] read_guard`. Write mode is deliberately unchanged: its sub-agent runs the
+under the same switch, `[claude_subagent] read_guard`, and read the index alone (`ls-files -u`), which starts neither the
+hook nor a filter (#765) with the switch off either, unless a conflict was staged during the run. Write mode is deliberately unchanged: its sub-agent runs the
 repository's code anyway, so the guard there would protect nothing (see docs/threat-model.md).
 
-Through the real command line (`ccx run`, fake CLIs), real git, a repo whose fsmonitor program and hook write marker
-files. Each guarded case has its control: the same run with the switch off, or in write mode, does write them."""
+Through the real command line (`ccx run`, fake CLIs), real git, a repo whose fsmonitor program, hook and clean filter
+write marker files. The controls: with the switch off the fsmonitor program still runs, in a write run all three do."""
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,8 +20,8 @@ from pathlib import Path
 
 import pytest
 
-import ccx.runners  # noqa: F401  (ccx.agents.claude and ccx.runners import each other: enter as the product does)
 from ccx import git_pending
+from test_takeover import CSID, QUOTA_CLAUDE, TOOL, claude_lines
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 FAKES = Path(__file__).resolve().parent / "fakes"
@@ -52,7 +55,8 @@ def world(tmp_path):
     prog = tmp_path / "mark766.py"
     prog.write_text("import pathlib, sys\n"
                     f"pathlib.Path({str(marks)!r}, sys.argv[1]).write_text('x')\n"
-                    "if sys.argv[1] == 'fsmonitor':\n    sys.stdout.write('\\0')\n", encoding="utf-8", newline="")
+                    "if sys.argv[1] == 'fsmonitor':\n    sys.stdout.write('\\0')\n"
+                    "if sys.argv[1] == 'filter':\n    sys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8", newline="")
 
     def script(path: Path, tag: str) -> str:
         path.write_text(f'#!/bin/sh\nexec "{PY}" "{prog}" {tag}\n', encoding="utf-8", newline="")
@@ -66,6 +70,9 @@ def world(tmp_path):
     _git(work, "commit", "-qm", "first", env=env)
     script(work / ".git" / "hooks" / "post-index-change", "hook")
     _git(work, "config", "core.fsmonitor", script(tmp_path / "fsm.sh", "fsmonitor"), env=env)
+    (work / ".git" / "info").mkdir(exist_ok=True)
+    (work / ".git" / "info" / "attributes").write_text("a.txt filter=mark\n", encoding="utf-8", newline="")
+    _git(work, "config", "filter.mark.clean", script(tmp_path / "clean.sh", "filter"), env=env)
 
     class W:
         pass
@@ -104,18 +111,33 @@ def test_a_read_run_starts_none_of_the_programs_the_folder_names(world, to, extr
     assert world.seen() == []
 
 
+@pytest.mark.parametrize("extra", [("--bg", "--wait", "60"), ()], ids=["background", "plain"])
+def test_reading_the_conversation_to_carry_on_starts_none_either(world, extra):
+    """The page about it once came with what `git status` and `git diff` say; the next AI looks at that itself."""
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(world.work.resolve()))
+    f = world.tmp / "claude" / "projects" / slug / f"{CSID}.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("".join(json.dumps({"cwd": str(world.work.resolve()), **x}) + "\n" for x in claude_lines(*TOOL, QUOTA_CLAUDE)),
+                 encoding="utf-8", newline="")
+    r = world.run("codex", "--mode", "read", "--carry-on", f"claude:{CSID}", *extra)
+    assert r.returncode == 0, r.stderr + r.stdout
+    (call,) = [x for x in (world.tmp / "calls.jsonl").read_text(encoding="utf-8").splitlines() if "ASKED-" in x]
+    assert "fix the parser and add tests" in call and "On disk now" not in call
+    assert world.seen() == []
+
+
 @pytest.mark.parametrize("to,extra", RUNS, ids=IDS)
-def test_control_the_same_read_run_with_read_guard_off_does_start_them(world, to, extra):
+def test_control_with_read_guard_off_reading_the_index_starts_the_fsmonitor_program_alone(world, to, extra):
     r = world.run(to, "--mode", "read", *extra, config="[claude_subagent]\nread_guard = false\n")
     assert r.returncode == 0, r.stderr
-    assert {"fsmonitor", "hook"} <= set(world.seen())
+    assert world.seen() == ["fsmonitor"]
 
 
 @pytest.mark.parametrize("to", ["codex", "claude"])
 def test_a_write_run_is_unchanged_it_still_starts_them(world, to):
     """Decided, not forgotten: a write run's sub-agent executes the repository's code anyway."""
     world.run(to, "--mode", "write", "--check", f'"{PY}" -c pass')      # exit 2: the fake changed nothing
-    assert {"fsmonitor", "hook"} <= set(world.seen())
+    assert {"fsmonitor", "hook", "filter"} <= set(world.seen())
 
 
 # --- git_pending itself ---------------------------------------------------------------------------------------------

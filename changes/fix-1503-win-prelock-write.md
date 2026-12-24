@@ -1,0 +1,1 @@
+- Fix Windows `PermissionError: [Errno 13]` in `ccx/ability.py:_lock` and `ccx/oslock.py:take` caused by writing/flushing byte 0 before acquiring the mandatory OS lock (#1503).

@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import agents, pipeline, runners  # noqa: E402
+from ccx import agents, pipeline  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 from test_ways import WayEnv  # noqa: E402
 
@@ -29,7 +29,7 @@ def repo(tmp_path):
 def have(monkeypatch):
     """Which agent CLIs this "machine" has; codex, claude and gemini unless a test says otherwise."""
     def set_(*names):
-        monkeypatch.setattr(runners, "find_bin", lambda a: f"/fake/{a}" if a in names else None)
+        monkeypatch.setattr(agents, "find_bin", lambda a: f"/fake/{a}" if a in names else None)
     set_(*ALL)
     return set_
 
@@ -129,6 +129,14 @@ def test_auto_model_and_effort_take_the_stage_tier(repo, have):
                       ("docs", "gemini:flash-lite:default")]
     assert x.seats[2].paths == ("*.md", "docs/**")
     assert "Gemini is experimental: never run on a real machine" in x.notes
+
+
+def test_a_review_stage_that_names_no_effort_takes_no_guessed_low_one(repo, have):
+    use = '"codex:gpt-6.3-astra:%s"'
+    stages('{ kind = "build", use = %s }' % (use % "auto"), '{ kind = "review", use = %s }' % (use % "auto"))
+    assert [s.effort for s in lineup(repo).seats] == ["medium", "xhigh"]
+    stages('{ kind = "build", use = %s }' % (use % "auto"), '{ kind = "review", use = %s }' % (use % "low"))
+    assert lineup(repo).seats[1].effort == "low"
 
 
 def test_a_model_of_another_vendor_stops_it_and_the_model_is_not_dropped(repo, have):

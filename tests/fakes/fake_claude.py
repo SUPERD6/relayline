@@ -4,6 +4,11 @@
 FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | vanish (exits mid-run, no result event) |
              trickle | gone (a resume finds no conversation)
 FAKE_TRANSCRIPT_OUT (hang / vanish): also write the transcript, whose final row has this output count.
+FAKE_HANG_WRITE (hang / vanish): "path=content", a file it writes before that.
+FAKE_FIRST_TURN (hang / vanish): it does so in a second turn: a `result` with this output count came before
+(FAKE_FIRST_COST: its total_cost_usd).
+FAKE_CHILD_OUT (hang / vanish): one request of a sub-agent of its own, with this output count, in the child's own file
+(FAKE_CHILD_MODEL: its model; "unreadable": a folder in its place).
 real_quota replays the scrubbed Claude Code 2.1.316 refusal, then exits normally (code 0).
 """
 import json
@@ -58,6 +63,8 @@ if argv[:2] == ["mcp", "add-json"]:
     sys.exit(0)
 
 mode = os.environ.get("FAKE_STATUS_CLAUDE") or os.environ.get("FAKE_STATUS", "done")
+if "--model" in argv and argv[argv.index("--model") + 1] in os.environ.get("FAKE_QUOTA_MODELS", "").split(","):
+    mode = "quota"
 resuming = "--resume" in argv
 sid = argv[argv.index("--resume") + 1] if resuming else str(uuid.uuid4())
 stream = "stream-json" in argv
@@ -78,8 +85,18 @@ if mode == "real_quota":
         if line and not line.startswith("#"):
             print(line, flush=True)
     sys.exit(0)
+if "[ccx review" in prompt and os.environ.get("FAKE_REVIEW_HANG"):
+    mode = "hang"
 if mode in ("hang", "vanish"):
+    if os.environ.get("FAKE_HANG_WRITE"):
+        name, _, content = os.environ["FAKE_HANG_WRITE"].partition("=")
+        Path(name).write_text(content, encoding="utf-8", newline="")
     usage = {"input_tokens": 10, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 5000, "output_tokens": 300}
+    if stream and os.environ.get("FAKE_FIRST_TURN"):
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "",
+                          "total_cost_usd": float(os.environ.get("FAKE_FIRST_COST") or 0.001),
+                          "usage": {"input_tokens": 1, "output_tokens": int(os.environ["FAKE_FIRST_TURN"])}}), flush=True)
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
     if stream:   # one request already answered (as stream-json prints it, twice for one message) before it hangs
         msg = {"type": "assistant", "session_id": sid, "message": {"id": "msg_1", "model": "claude-sonnet", "usage": usage}}
         print(json.dumps(msg), flush=True)
@@ -96,6 +113,18 @@ if mode in ("hang", "vanish"):
                 fh.write(json.dumps({"type": "assistant", "sessionId": sid, "timestamp": datetime.now(
                     timezone.utc).isoformat().replace("+00:00", "Z"), "message": {
                     "id": "msg_1", "model": "claude-sonnet", "usage": {**usage, "output_tokens": out}}}) + "\n")
+    if os.environ.get("FAKE_CHILD_OUT") and os.environ.get("CLAUDE_CONFIG_DIR"):
+        import re
+        from datetime import datetime, timezone
+        kid = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path.cwd().resolve()))
+               / sid / "subagents" / "agent-1.jsonl")
+        kid.parent.mkdir(parents=True, exist_ok=True)
+        if os.environ["FAKE_CHILD_OUT"] == "unreadable":
+            kid.mkdir()
+        else:
+            kid.write_text(json.dumps({"type": "assistant", "sessionId": sid, "timestamp": datetime.now(
+                timezone.utc).isoformat().replace("+00:00", "Z"), "message": {"id": "kid_1", "model": os.environ.get("FAKE_CHILD_MODEL") or "claude-sonnet", "usage": {
+                    **usage, "output_tokens": int(os.environ["FAKE_CHILD_OUT"])}}}) + "\n", encoding="utf-8", newline="")
     if mode == "vanish":    # ended from outside mid-run (#1214)
         sys.stdout.flush()
         os._exit(137)
@@ -126,13 +155,20 @@ for spec in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE
 from fake_marks import apply as _marks  # noqa: E402
 status = "blocked" if _marks(prompt, sid) else "done"
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+if model and model in os.environ.get("FAKE_UNSUPPORTED_CLAUDE", "").split(","):        # the service does not have it
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": sid,
+                      "result": f"API Error: 404 model not found: {model}", "total_cost_usd": 0, "usage": {}}))
+    sys.exit(1)
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming) or         model in (os.environ.get("FAKE_BLOCK_MODELS") or "").split(","):
     status = "blocked"
+if mode == "failed":
+    status = "failed"
 split_if = os.environ.get("FAKE_SPLIT_IF")
 if split_if and split_if in prompt:
     status = "blocked"
     os.environ["FAKE_SUMMARY"] = "SPLIT: too big"
-res = {"status": status, "summary": os.environ.get("FAKE_SUMMARY") or f"fake claude {status}", "files_changed": [],
+res = {"status": status, "summary": os.environ.get("FAKE_SUMMARY") or f"fake claude {status}",
+       "files_changed": [f for f in (os.environ.get("FAKE_CLAUDE_CHANGED") or "").split(";") if f],
        "commands_run": [], "verification": os.environ.get("FAKE_VERIFY", "not-run"), "open_questions": [],
        "next_step": os.environ.get("FAKE_NEXT_STEP", "") if split_if and split_if in prompt else ""}
 from fake_discuss import answer as _discuss  # noqa: E402

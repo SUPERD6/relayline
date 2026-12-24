@@ -17,7 +17,7 @@ import review_replay  # noqa: E402
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 from test_autonomy_merge_commits import edit_record  # noqa: E402
 
-from ccx import autonomy, delegate, namecheck, review, ways  # noqa: E402
+from ccx import automerge, autonomy, changed, namecheck, review, ways  # noqa: E402
 from ccx.cli import main as ccx_main  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
@@ -63,7 +63,7 @@ def test_the_size_is_counted_in_lines(tmp_path, line, data):
     if "encoding" in line and not git_takes_utf16(tmp_path):
         pytest.skip("this git cannot add a file with working-tree-encoding=UTF-16")
     _, run_id, wt = run_with(tmp_path, {".gitattributes": line.encode() + b"\n", "a.py": data})
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] is False and out["lines"] == 102, out            # 100 new lines, 1 old one, .gitattributes
     assert out["files"] == [".gitattributes", "a.py"] and any("too big" in x for x in out["why_not"]), out
 
@@ -71,7 +71,7 @@ def test_the_size_is_counted_in_lines(tmp_path, line, data):
 @pytest.mark.parametrize("line", [b"", b"*.bin binary\n"])
 def test_a_binary_file_still_counts_as_one_line(tmp_path, line):
     _, run_id, _ = run_with(tmp_path, {".gitattributes": line, "p.bin": bytes(range(256)) * 40})
-    out = autonomy.merge(paths(), run_id, L2)
+    out = automerge.merge(paths(), run_id, L2)
     assert out["can_merge"] and out["lines"] == 1 + bool(line), out
 
 
@@ -140,7 +140,8 @@ def test_a_long_new_file_says_it_is_shown_in_part(tmp_path):
 def test_a_diff_over_the_limit_says_so_at_its_end():
     diff = "diff --git a/a.py b/a.py\n" + "+x = 1\n" * 900
     text = review.brief("r1", "t", "s", diff, 5000)
-    assert note(5000, len(diff)) in text.split("<<<ccx-ref ")[1].split("\nccx-ref ")[0].splitlines()[-2:], text
+    change = text.split("## The change (git diff", 1)[1]
+    assert note(5000, len(diff)) in change.split("<<<ccx-ref ")[1].split("\nccx-ref ")[0].splitlines()[-2:], text
     assert "\\ ccx" not in review.brief("r1", "t", "s", diff, len(diff))
     focus = review._focus_brief("r1", "t", "s", diff, 5000, None, None, "", {"issues": ["x"], "delta": diff * 2})
     assert note(5000, 2 * len(diff)) in focus
@@ -163,11 +164,10 @@ def reviewed(run_id, wt, monkeypatch, mode="on"):
         briefs.append(req.brief)
         return {"ok": True, "run_id": "r", "attempts": [], "result": {"status": "done", "summary": "REVIEW: pass",
                                                                       "open_questions": []}}
-    monkeypatch.setattr(delegate, "run", reviewer)
     monkeypatch.setattr(review, "reviewers", lambda *a, **k: [("claude", "haiku", "low")])
     record = {**record_of(run_id), "review": None, "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
     review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review=mode), paths(), {}, record, wt,
-                      paths().runs / run_id)
+                      paths().runs / run_id, run_agent=reviewer)
     return record["review"], briefs
 
 
@@ -180,7 +180,7 @@ def git_fails(monkeypatch, word, how):
                 raise subprocess.TimeoutExpired(argv, 30)
             return subprocess.CompletedProcess(argv, 128, *(("", "fatal: no") if k.get("text") else (b"", b"fatal: no")))
         return real(argv, *a, **k)
-    monkeypatch.setattr(review.subprocess, "run", run)
+    monkeypatch.setattr(changed.subprocess, "run", run)
 
 
 @pytest.mark.parametrize("mode", ["on", "auto"])
@@ -264,7 +264,7 @@ def test_control_characters_in_the_reason_become_spaces(tmp_path, monkeypatch, c
         if "diff" in argv and "--name-only" not in argv:
             return subprocess.CompletedProcess(argv, 128, "", f"fatal:{odd}[31m no")
         return real(argv, *a, **k)
-    monkeypatch.setattr(review.subprocess, "run", run)
+    monkeypatch.setattr(changed.subprocess, "run", run)
     assert ccx_main(["namecheck", "--run", run_id]) == 0
     out = capsys.readouterr().out
     assert out == "namecheck: not checked: the change could not be read: git diff: fatal: [31m no\n", repr(out)

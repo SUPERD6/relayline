@@ -1,0 +1,150 @@
+"""Which folder a path really is, and which repository a worktree belongs to, without a git process. For a ccx worktree
+the path alone says it, so the worktree need not exist any more; for any other the `.git` file in it does."""
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+SIBLING_WORKTREE_DIR = ".ccx-worktrees"
+
+
+def canonical(path: str | Path) -> Path:
+    """Resolve aliases while keeping paths usable by Git (Windows can return an extended-length prefix)."""
+    resolved = str(Path(path).resolve())
+    if resolved.startswith("\\\\?\\UNC\\"):
+        resolved = "\\\\" + resolved[8:]
+    elif resolved.startswith("\\\\?\\"):
+        resolved = resolved[4:]
+    return Path(resolved)
+
+
+def worktree_repo(cwd: str | Path | None, *, root_only: bool = False) -> Path | None:
+    """Repository owning a ccx worktree in either layout, regardless of today's location setting.
+    Resolve aliases without requiring the worktree to exist: saved runs and the UI also need this after removal.
+    root_only preserves check statistics' historic treatment of a worktree's subdirectories."""
+    if not cwd:
+        return None
+    parts = canonical(str(cwd).replace("\\", "/")).parts
+    compared = tuple(p.casefold() for p in parts) if os.name == "nt" else parts
+    for i in range(len(parts) - 2, -1, -1):
+        if root_only and i + 3 != len(parts):
+            continue
+        if compared[i] == SIBLING_WORKTREE_DIR and i + 2 < len(parts):
+            return canonical(Path(*parts[:i]) / parts[i + 1])
+        if compared[i:i + 2] == (".ccx", "worktrees") and i + 2 < len(parts):
+            return canonical(Path(*parts[:i]))
+    return None
+
+
+def _owner(cwd: Path) -> Path:
+    """Read the common directory of ordinary linked Git worktrees without running Git on a poll. Each run's own
+    folder decides: never this process's CHECKPOINT_ROOT, which names one project for a whole command."""
+    for base in (cwd, *cwd.parents):
+        marker = base / ".git"
+        if marker.is_dir():
+            return base.resolve()
+        if marker.is_file():
+            line = marker.read_text(encoding="utf-8").strip()
+            if not line.startswith("gitdir: "):
+                raise ValueError("invalid worktree")
+            gitdir = (base / line[8:]).resolve()
+            common = gitdir / "commondir"
+            if common.is_file():
+                gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
+            return gitdir.parent
+    return cwd.resolve()
+
+
+def _group(home: Path) -> Path:
+    """The repository a linked Git worktree (`git worktree add`) belongs to, for showing and counting only.
+
+    `home` is where a run's queue and board live (`ui.project_root`), and every read or write still uses it. A
+    submodule, a bare repository's worktree or a broken `.git` file keeps its own folder: one entry, never the page.
+    """
+    try:
+        if (home / ".git").is_file():
+            repo = _owner(home)
+            if repo != home and (repo / ".git").is_dir():
+                return repo
+    except (OSError, ValueError, UnicodeDecodeError, RuntimeError):    # RuntimeError: a symlink loop (3.11, 3.12)
+        pass
+    return home
+
+
+def z_names(raw: bytes) -> list[str]:
+    """The names in git's `-z` output: bytes split on NUL, each decoded as UTF-8 (a byte that is not UTF-8 becomes
+    U+FFFD). Never read this output in text mode: that turns a CR or CR LF inside a name into LF (#1007)."""
+    return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
+
+
+def _known(names: object) -> set[str]:
+    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `_unquote` can read
+    as its real name, one it cannot (not UTF-8, #982) as it is, anything that is not a string left out. The one
+    measure for every reader that sets a list from an undo record against a fresh listing."""
+    return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
+
+
+def _readable(name: object) -> bool:
+    """A string that `_unquote` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
+    a broken escape (both raise a ValueError)."""
+    if not isinstance(name, str):
+        return False
+    try:
+        _unquote(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _unquote(name: str) -> str:
+    """A path as `git ls-files` prints it (C-quoted when core.quotepath is on and the name is not ASCII) -> the real
+    name. Unquoted names come back as they are. With core.quotepath=false git keeps the non-ASCII characters as they
+    are inside the quotes (#1005): the inner text goes to UTF-8 bytes first, so only the backslash escapes are decoded
+    and the characters survive (a lone surrogate, which has no UTF-8 form, stays a `\\udcXX` literal as before)."""
+    if len(name) >= 2 and name[0] == name[-1] == '"':
+        import codecs
+        return codecs.escape_decode(name[1:-1].encode("utf-8", "backslashreplace"))[0].decode("utf-8")
+    return name
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    """True for POSIX symlinks and Windows symlinks / NTFS junctions."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attrs & reparse)
+
+
+def _path_stays_inside(path: Path, parent: Path) -> bool:
+    """Ensure `path` stays strictly inside `parent` with no symlink/junction at any descendant step.
+
+    The `parent` directory itself is not rejected if it lives on a reparse point (e.g. OneDrive),
+    while any symlink/junction strictly below `parent` — including one pointing back to `parent`
+    itself, outside `parent`, or dangling — is rejected.
+    """
+    try:
+        parent_norm = Path(os.path.normpath(os.path.abspath(str(parent))))
+        path_norm = Path(os.path.normpath(os.path.abspath(str(path))))
+        rel = os.path.relpath(str(path_norm), str(parent_norm))
+    except (OSError, ValueError):
+        return False
+    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
+        return False
+    cur = parent_norm
+    if rel != ".":
+        for part in Path(rel).parts:
+            cur = cur / part
+            if _is_link_or_reparse(cur):
+                return False
+    try:
+        parent_can = canonical(parent_norm)
+        path_can = canonical(path_norm)
+    except (OSError, ValueError):
+        return False
+    return path_can == parent_can or path_can.is_relative_to(parent_can)

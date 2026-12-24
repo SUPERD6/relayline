@@ -15,6 +15,8 @@ when it is finished, sends the lead its recap line itself, by the first of these
    (no expiry), and only a default-held message expires after 5 minutes (dialogExpiry). So a sent line is not
    also left for the hook; `[wake] trust_socket = false` leaves it there too (a held or expired line then still
    reaches the lead on its next turn, at the price of seeing a delivered one twice).
+   Not for a hub in the system's temporary folder (a test's or a trial's, #829): the inbox belongs to whoever's shell
+   it was started from, a real conversation that knows nothing of that hub. Such a run only leaves the file of 2.
 2. The per-turn hook (`ccx turn`, UserPromptSubmit in Claude Code and Codex): a pending notice is a file under
    <state>/wake/, shown once, on the lead's next turn, then removed.
 3. Polling (`ccx show <id> --wait` / `--any`) stays as it was: the fallback for everything else.
@@ -35,6 +37,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -55,6 +58,15 @@ def enabled(cfg: dict) -> bool:
 
 def _dir(p) -> Path:
     return p.state / "wake"
+
+
+def _trial_hub(p) -> bool:
+    """Whether this hub is a throwaway one: it lies in the system's temporary folder (viewdata.scratch_roots reads it
+    the same way)."""
+    try:
+        return Path(p.state).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, RuntimeError):
+        return False
 
 
 @contextmanager
@@ -170,7 +182,7 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
     """Tell the lead that started background run `run_id` its one-line result. `lead` is the caller under any name
     (claude, deepseek on Claude Code, dsh, codex), `session` its conversation, `cwd` the folder it started the run
     in. The inbox is used whenever the run inherited one (only Claude Code exports it), whatever the caller is
-    called. Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
+    called, unless the hub is a throwaway one (_trial_hub). Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
     its own `line` and the file for that `record`."""
     env = os.environ if env is None else env
     out: dict = {"ts": time.time()}
@@ -182,7 +194,9 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
         else:
             line = line or text(run_id, recap)
             via = []
-            if env.get(SOCK):
+            if env.get(SOCK) and _trial_hub(p):
+                out["inbox"] = "not used: the hub is in the temporary folder"
+            elif env.get(SOCK):
                 try:
                     send(env[SOCK], env.get(TOKEN), line)
                     via.append("claude-inbox")
@@ -251,8 +265,8 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     """The recap of what became of background run `run_id`: the last record of its review fix round chain, a
     refusal / not-delegated record, or the crash that left none."""
     from . import ledger
-    from .commands.records import follow_chain
-    from .delegate import compact, recap
+    from .fixrounds import follow_chain
+    from .receipt import compact, recap
     try:
         rec, _ = follow_chain(p, ledger.load_run(p, run_id))
     except Exception:  # noqa: BLE001 — no readable record: said below
@@ -260,17 +274,23 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     if not rec or rec.get("state") == "running":
         why = f": {error!r}"[:300] if error is not None else ""
         return f"ccx run {run_id}: ended without a result{why}; see `ccx show {run_id} --full` and its bg.log"
-    try:
-        return recap(rec, compact(rec))
-    except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
-        said = " ".join(str(rec.get("error") or rec.get("summary") or rec.get("advice") or "").split())[:400]
-        return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {said}; next: ccx show {run_id}")
+    said = rec.get("error") if rec.get("kind") == "refused" else None        # #1613: its recap would give no reason
+    if not said:
+        try:
+            return recap(rec, compact(rec))
+        except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
+            said = rec.get("error") or rec.get("summary") or rec.get("advice") or ""
+    said = " ".join(str(said).split())
+    if not said.startswith("held: "):          # a hold (ccx/holds.py) ends with what the person has to type
+        said = said[:400]
+    return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {said}; "
+            f"next: ccx show {run_id}")
 
 
 @contextmanager
 def after_bg(p, run_id: str):
     """Around the detached child of `--bg`: when it ends, however it ends, the lead that started it is told once."""
-    from .commands.common import lead_identity, lead_session_id
+    from .lead import lead_identity, lead_session_id
     lead = lead_identity()
     # read before run() changes the environment; from the environment, not the record: a resume's record may carry
     # the earlier run's lead conversation

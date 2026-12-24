@@ -16,8 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b3_capture as B  # noqa: E402
 
-import ccx.runners  # noqa: E402,F401  (ccx.agents.claude and ccx.runners import each other: enter as the product does)
-from ccx import delegate  # noqa: E402
+from ccx.agents import claude_start  # noqa: E402
 from ccx.delegate import repo_settings_state, setting_sources_check  # noqa: E402
 
 
@@ -26,7 +25,7 @@ def sources(argv: list[str]) -> list[str]:
 
 
 def at(monkeypatch, version: str) -> None:
-    monkeypatch.setattr(delegate, "_claude_version", lambda: version)
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: version)
 
 
 def test_state_does_not_depend_on_the_machine(monkeypatch):
@@ -34,7 +33,7 @@ def test_state_does_not_depend_on_the_machine(monkeypatch):
     the same answer."""
     def boom():
         raise AssertionError("repo_settings_state must not read the version")
-    monkeypatch.setattr(delegate, "_claude_version", boom)
+    monkeypatch.setattr(claude_start, "_claude_version", boom)
     assert repo_settings_state({}, []) == "ignored"
 
 
@@ -87,15 +86,15 @@ def test_measured_version_records_verified_and_does_not_warn(monkeypatch, capsys
 def test_fake_cli_reports_the_version_it_is_told(monkeypatch):
     """The fake `claude --version` follows FAKE_CLAUDE_VERSION (default: the measured version), so the real
     `_claude_version` path is covered too, not only the patched reader."""
-    monkeypatch.setattr(delegate, "_CLAUDE_VERSIONS", {})
+    monkeypatch.setattr(claude_start, "_CLAUDE_VERSIONS", {})
     monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.200")
     monkeypatch.setenv("CCX_CLAUDE_BIN", str(Path(__file__).parent / "fakes" / "fake_claude.py"))
     ok, note = setting_sources_check()
     assert ok is False and "2.1.200" in note
-    monkeypatch.setattr(delegate, "_CLAUDE_VERSIONS", {})
+    monkeypatch.setattr(claude_start, "_CLAUDE_VERSIONS", {})
     monkeypatch.delenv("FAKE_CLAUDE_VERSION")
     assert setting_sources_check() == (True, "")
-    monkeypatch.setattr(delegate, "_CLAUDE_VERSIONS", {})
+    monkeypatch.setattr(claude_start, "_CLAUDE_VERSIONS", {})
 
 
 def test_the_users_own_sources_and_the_off_switch_get_no_verified_field(monkeypatch):

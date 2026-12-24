@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import context_share, gitstate, runners
+from ccx import agents, gitstate, runners, zstdlines
 from ccx.semantic_cli import direct_argv
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,19 +107,19 @@ def test_find_bin_ignores_the_current_directory(planted, monkeypatch):
     repo, bin_dir = planted
     _exe(repo / "claude.cmd")
     _exe(repo / "claude.exe")
-    assert runners.find_bin("claude") is None
+    assert agents.find_bin("claude") is None
     real = _exe(bin_dir / "claude.cmd")
-    assert nc(runners.find_bin("claude")) == nc(real)
+    assert nc(agents.find_bin("claude")) == nc(real)
     monkeypatch.setenv("CCX_CLAUDE_BIN", "claude")             # a bare override name is looked up the same way
-    assert nc(runners.find_bin("claude")) == nc(real)
+    assert nc(agents.find_bin("claude")) == nc(real)
 
 
 @win
 def test_find_bin_override_with_a_directory_is_used_as_given(planted, monkeypatch, tmp_path):
     explicit = _exe(tmp_path / "mine" / "claude.exe")
     monkeypatch.setenv("CCX_CLAUDE_BIN", str(explicit))
-    assert nc(runners.find_bin("claude")) == nc(explicit)
-    assert runners.bin_argv("claude") == [str(explicit)]
+    assert nc(agents.find_bin("claude")) == nc(explicit)
+    assert agents.bin_argv("claude") == [str(explicit)]
 
 
 @win
@@ -127,7 +127,7 @@ def test_bin_argv_refuses_a_bare_name_found_only_in_the_current_directory(plante
     repo, _ = planted
     _exe(repo / "claude.cmd")
     with pytest.raises(FileNotFoundError):
-        runners.bin_argv("claude")
+        agents.bin_argv("claude")
 
 
 def _npm_shim(root: Path) -> Path:
@@ -164,13 +164,13 @@ def test_direct_argv_bare_shim_name_comes_from_path(planted):
 def test_context_share_node_override_and_lookup(planted, monkeypatch):
     repo, bin_dir = planted
     _exe(repo / "node.exe")
-    assert context_share._node() is None
+    assert zstdlines._node() is None
     real = _exe(bin_dir / "node.exe")
-    assert nc(context_share._node()[0][0]) == nc(real)
+    assert nc(zstdlines._node()[0][0]) == nc(real)
     monkeypatch.setenv("CCX_NODE", "node")
-    assert nc(context_share._node()[0][0]) == nc(real)
+    assert nc(zstdlines._node()[0][0]) == nc(real)
     (bin_dir / "node.exe").unlink()
-    assert context_share._node() is None                       # the bare override is not turned into the planted one
+    assert zstdlines._node() is None                       # the bare override is not turned into the planted one
 
 
 @win
@@ -205,7 +205,7 @@ def test_no_direct_shutil_which_left_outside_the_helper():
     `getattr(shutil, "which")` or a copy of the function kept in a variable."""
     offenders = []
     for f in sorted((ROOT / "ccx").rglob("*.py")):
-        if f.name == "runners.py":
+        if f.name == "osproc.py":
             continue
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             if (re.search(r"\bshutil\.which\b", line) or re.search(r"\bfrom\s+shutil\s+import\b.*\bwhich\b", line)) \
@@ -215,11 +215,11 @@ def test_no_direct_shutil_which_left_outside_the_helper():
 
 
 def test_no_helper_program_started_by_bare_name():
-    """`git`, `taskkill`, `tasklist` are started through runners.exe_path, never as a bare name in an argv.
+    """`git`, `taskkill`, `tasklist`, `icacls` are started through runners.exe_path, never as a bare name in an argv.
     Only the literal `run([...` / `Popen([...` / `call([...` / `check_output([...` form is seen: an argv first put in a
     variable, a tuple or a different helper name is not caught (a line break after `(` is; reviewing new launches is
     still a human job)."""
-    pattern = re.compile(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["'](git|taskkill|tasklist)["']""")
+    pattern = re.compile(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["'](git|taskkill|tasklist|icacls)["']""")
     offenders = []
     for f in sorted((ROOT / "ccx").rglob("*.py")):
         text = f.read_text(encoding="utf-8")
@@ -269,7 +269,7 @@ def test_path_entries_that_are_not_absolute_are_skipped(planted, monkeypatch):
     entries = ["", ".", "relbin", "%JAVA_HOME727%\\bin", "C:relbin", "  "]
     monkeypatch.setenv("PATH", os.pathsep.join(entries))
     assert runners.which("tool727") is None
-    assert runners.find_bin("claude") is None
+    assert agents.find_bin("claude") is None
     real = _exe(bin_dir / "tool727.exe")
     monkeypatch.setenv("PATH", os.pathsep.join([*entries, str(bin_dir)]))
     assert nc(runners.which("tool727")) == nc(real)

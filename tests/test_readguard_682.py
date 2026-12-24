@@ -19,7 +19,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b3_capture as B  # noqa: E402
 
-import ccx.runners  # noqa: E402,F401  (ccx.agents.claude and ccx.runners import each other: enter as the product does)
 from ccx import readguard  # noqa: E402
 from ccx.readguard import check, git_guard_env  # noqa: E402
 
@@ -228,21 +227,42 @@ def test_the_reviewer_on_claude_gets_the_sentence_too():
     assert READ_GIT_NOTE in got["prompt"] and "use Bash only for git diff, git log and git status" in got["prompt"]
 
 
-def test_write_and_codex_runs_do_not():
+def _git_override_keys(env):
+    return [k for k in env if k in ("GIT_CONFIG_COUNT", "GIT_OPTIONAL_LOCKS", "GIT_NO_LAZY_FETCH")
+            or k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))]
+
+
+def _git_overrides(env):
+    return {k: env[k] for k in _git_override_keys(env)}
+
+
+@pytest.fixture(params=[{}, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "ccxtest.inherited",
+                             "GIT_CONFIG_VALUE_0": "fixture", "GIT_OPTIONAL_LOCKS": "1"}],
+                ids=["clean", "inherited"])
+def caller_overrides(monkeypatch, request):
+    # The test launcher may itself set Git overrides. Check exactly what the child inherits in both cases.
+    for key in _git_override_keys(os.environ):
+        monkeypatch.delenv(key)
+    for key, value in request.param.items():
+        monkeypatch.setenv(key, value)
+    return request.param
+
+
+def test_write_and_codex_runs_do_not(caller_overrides):
     for to, mode in (("claude", "write"), ("codex", "read"), ("codex", "write")):
         env = B.capture(to, mode, False)["child_env"]
-        assert "GIT_OPTIONAL_LOCKS" not in env and not any(k.startswith("GIT_CONFIG_KEY_") for k in env), (to, mode)
+        assert _git_overrides(env) == caller_overrides, (to, mode)
 
 
-def test_the_switch_turns_the_environment_off_too():
+def test_the_switch_turns_the_environment_off_too(caller_overrides):
     env = B.capture("claude", "read", False, tiers_extra="[claude_subagent]\nread_guard = false\n")["child_env"]
-    assert "GIT_OPTIONAL_LOCKS" not in env and not any(k.startswith("GIT_CONFIG_KEY_") for k in env)
+    assert _git_overrides(env) == caller_overrides
 
 
 def test_an_older_claude_code_still_gets_the_environment(monkeypatch):
     # the hook needs Claude Code 2.1.295+; the environment entries do not depend on it
-    from ccx import delegate
-    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
+    from ccx.agents import claude_start
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.200 (Claude Code)")
     got = B.capture("claude", "read", False)
     assert "GIT_OPTIONAL_LOCKS" in got["child_env"]
     # the prompt clause follows the config switch, not whether the hook runs: with the hook off, the model writing the
@@ -695,8 +715,8 @@ def test_805_the_variable_stays_when_the_hook_is_off_or_the_run_is_a_reviewer_or
     monkeypatch.delenv(NO_SNAPSHOT, raising=False)
     req_kw = {}
     if case == "old_claude_code":
-        from ccx import delegate
-        monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
+        from ccx.agents import claude_start
+        monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.200 (Claude Code)")
     elif case == "reviewer":
         from ccx.prompts import REVIEW_CALLER
         req_kw = {"caller": REVIEW_CALLER}

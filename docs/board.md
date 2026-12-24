@@ -8,8 +8,15 @@ repository is an optional fallback for a second computer.
 
 ## Data
 
-`<project>/.ccx/board.jsonl`, one JSON object per line, append-only (written under a lock file and `fsync`ed, the
-same way as the project journal):
+`<project>/.ccx/board.jsonl`, one JSON object per line, append-only (written under an OS lock and `fsync`ed, the
+same way as the project journal). The lock is `.ccx/seen/board.os.lock` (that folder ignores itself in git): the system releases it when its holder dies, a
+command that cannot get it within 10 s stops with an error and writes nothing, and a session hook (`ccx turn`) waits
+at most half a second, then skips that step for this turn and says so on stderr. Upgrading from a ccx that used
+`.ccx/board.lock`: the two do not exclude each other (this one only waits while a `board.lock` younger than 10 s is
+there). Safest is to upgrade while no ccx runs; after `pip install -U`, do what `ccx doctor` prints to move the
+plugin to the new tag (its hooks run the plugin's own copy, which `plugin update` keeps on the old tag) and refresh
+the hub's skill copies (`ccx skills install --replace --apply`). Until then an old and a new process posting at the
+same moment can give two messages the same id. The fields of each line:
 
 | field | meaning |
 |---|---|
@@ -28,7 +35,8 @@ the whole history.
 
 ## Commands
 
-- `ccx say --to codex|claude|deepseek|all [--thread T] "..."` — write a message.
+- `ccx say --to codex|claude|deepseek|all [--thread T] "..."` — write a message. `--file FILE` instead of the text, also on `ccx reply`: for more
+  than a line, or words someone else wrote.
 - `ccx reply <id> "..."` — answer one message (to its sender, in its thread).
 - `ccx board [--as X] [--thread T] [--all]` — unread messages for me and move my cursor; `--thread` shows one
   thread whole; `--peek` does not move the cursor.
@@ -129,6 +137,7 @@ whole conversation). The first that works:
    the commands it runs `CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN`; the detached run inherits
    them and posts into that same session as its own child. An idle session starts a turn with it, a busy one reads
    it between tool calls. Tried for real on 2026-10-31 (Claude Code 2.1.309, desktop app, native Windows): delivered.
+   Not used when the hub is in the system's temporary folder: a test's or a trial's run stays out of your conversation.
 2. **The next turn's hook** (`ccx turn`, Claude Code and Codex): the line waits under `<hub>/ccx/wake/` and is shown
    once. Used when there is no inbox (a Codex lead; the Codex path is tested with fakes only: experimental).
 3. **Polling** stays: `ccx show <id> --wait` / `--any`.

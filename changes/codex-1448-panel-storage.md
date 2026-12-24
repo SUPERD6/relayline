@@ -1,0 +1,1 @@
+- Keep quota and heartbeat requests on the current connection when the browser cannot replace a previous tab session (#1448).

@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from ccx import projects
-from ccx.config import load_config, paths, set_setting
+from ccx.config import load_config, paths
+from ccx.settings import set_setting
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -26,6 +27,10 @@ def git_repo(d: Path, subjects=("first commit",), remote="https://github.com/som
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
     subprocess.run(["git", "init", "-q", str(d)], check=True)
+    # #1864: what a commit leaves running in the background (git 2.56) takes a worktree folder that is not finished yet
+    # for a left-over and deletes it; git's own `worktree add` locks its folder, fake_worktree below writes it by hand
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(["git", "-C", str(d), "config", key, value], check=True)
     if remote:
         subprocess.run(["git", "-C", str(d), "remote", "add", "origin", remote], check=True)
     for i, s in enumerate(subjects):
@@ -578,6 +583,7 @@ def test_one_result_keeps_its_old_shape(tmp_path):
     assert set(out["candidates"][0]) == {"name", "path", "score", "confidence", "why", "summary"}
 
 
+@pytest.mark.serial
 def test_many_projects_fold_quickly(tmp_path):
     root = tmp_path / "ws"
     for i in range(60):

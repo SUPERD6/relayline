@@ -5,117 +5,63 @@ routing can be tuned from real numbers instead of guesses.
 """
 from __future__ import annotations
 
-import copy
+import errno
+import hashlib
+import itertools
 import json
 import math
 import os
+import secrets
 import socket
 import sys
 import time
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from . import hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
-from .memory import loads_line, log_lines, open_append, read_log_text, write_log_text
+from .gitpaths import canonical, worktree_repo
+from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
+from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
+                       attempts_of, billing_config, cost_unknown, quota_units, usage_unread)
 from .rungs import model_of
 
 
-def billing_config(cfg: dict) -> dict:
-    """Validate billing settings where they are consumed, including hand-edited TOML."""
-    b = cfg.get("billing", {})
-    if not isinstance(b, dict):
-        raise ValueError("billing must be a table")
-    if b.get("mode", "api") not in ("api", "subscription"):
-        raise ValueError("billing.mode must be api or subscription")
-
-    def weight(v, key):
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
-            raise ValueError(f"{key} must be a finite non-negative number (units per token)")
-
-    weight(b.get("quota_unit", 1.0), "billing.quota_unit")
-    for group in ("vendors", "providers"):
-        entries = b.get(group, {})
-        if not isinstance(entries, dict):
-            raise ValueError(f"billing.{group} must be a table")
-        for name, entry in entries.items():
-            key = f"billing.{group}.{name}"
-            if not isinstance(entry, dict):
-                raise ValueError(f"{key} must be a table")
-            if "quota_unit" in entry:
-                weight(entry["quota_unit"], f"{key}.quota_unit")
-            models = entry.get("models", {})
-            if not isinstance(models, dict):
-                raise ValueError(f"{key}.models must be a table of model weights")
-            for model, value in models.items():
-                weight(value, f"{key}.models.{model}")
-    return {"mode": b.get("mode", "api"), "quota_unit": b.get("quota_unit", 1.0),
-            "vendors": b.get("vendors", {}), "providers": b.get("providers", {})}
+def recorded_name(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
 
 
-def _is_num(x) -> bool:
-    """A number. A bool is not one (`True` is an int to Python, but nobody means 1 by it in a record). The one place
-    that says so: the other checks here and in `report` build on it (#1158)."""
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+def agent_or_unknown(attempt: dict) -> str:
+    """#1482: never infer a missing name from the request when attributing a recorded amount."""
+    return recorded_name(attempt.get("agent")) or "unknown"
 
 
-def _is_finite_num(x) -> bool:
-    """A real number: not `inf` / `NaN`, not an integer too large for a float (`math.isfinite` raises OverflowError
-    on it) (#1151)."""
-    if not _is_num(x):
-        return False
-    try:
-        return math.isfinite(x)
-    except OverflowError:
-        return False
+def interrupted_identity(record: dict, attempt: dict) -> dict | None:
+    """A closer can find the last attempt already saved, without a recovery marker (#1482).
+    current.n counts all raw entries. Use current only for that exact slot, never a previous executor."""
+    current, raw = record.get("current"), record.get("attempts")
+    matched = (isinstance(current, dict) and type(current.get("n")) is int
+               and isinstance(raw, list) and raw and current["n"] == len(raw) - 1 and raw[-1] is attempt)
+    if not matched and not attempt.get("recovered"):
+        return None
+    fields = {key: recorded_name(attempt.get(key)) for key in ("agent", "model", "effort")}
+    if matched:
+        # A contradictory launch record cannot fill in even the fields that happen to be blank.
+        for key in (*fields, "vendor", "cli"):
+            saved, planned = recorded_name(attempt.get(key)), recorded_name(current.get(key))
+            if saved and planned and saved != planned:
+                return fields
+        return {key: value or recorded_name(current.get(key)) for key, value in fields.items()}
+    return fields
 
 
-def _bad_num(x) -> bool:
-    """A number that is not a real one (`inf`, `NaN`, an integer no float can hold): what a damaged record or ledger
-    line can carry. A string, None or a bool is not this: it is as wrong or as fine as it was before (#1158)."""
-    return _is_num(x) and not _is_finite_num(x)
-
-
-def _ok_num(x, default=0):
-    """`x`, or `default` when it is a bad number: such a value is "not known", not a figure to add up or show (#1158)."""
-    return default if _bad_num(x) else x
-
-
-def _count(v) -> int:
-    """A token count as an int. A bad number (`inf` / `NaN`, which `int()` raises on; an integer too large for a
-    float, which raises when it is weighted) is not a count and is taken as 0 (#1151, #1158); anything else is
-    converted as before."""
-    if _bad_num(v):
-        return 0
-    return int(v or 0)
-
-
-def _token_total(u: dict) -> int:
-    """Normalized buckets only: the 1-hour cache-write subset must not be counted twice."""
-    if any(k in u for k in ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens")):
-        return sum(_count(u.get(k)) for k in
-                   ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens"))
-    # Old compact usage: input already includes cache_write.
-    return sum(_count(u.get(k)) for k in ("input", "cached", "output"))
-
-
-def quota_units(cfg: dict, agent: str, model: str, u: dict) -> float:
-    """A configured token proxy, not the vendor's remaining quota or an invoice."""
-    from .agents import vendor
-    b = billing_config(cfg)
-    unit = b["quota_unit"]
-    for entry in (b["vendors"].get(vendor(agent, cfg), {}), b["providers"].get(agent, {})):
-        unit = entry.get("models", {}).get(model, entry.get("quota_unit", unit))
-    return round(_token_total(u) * unit, 6)
-
-
-def attempts_of(record) -> list[dict]:
-    """#1140: a run's attempts that can be read. run.json's `attempts` is a list of objects; another shape (a number,
-    a string, an object: hand-edited or damaged) counts as no attempts, and an item that is not an object as no
-    attempt, so reading the record (`ccx show`, the ledger row, the sweep) does not raise on it. The record is not
-    changed; the items themselves are not checked."""
-    atts = record.get("attempts") if isinstance(record, dict) else None
-    return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
+def never_sent(rec: dict) -> bool:
+    """No sub-agent of this run was ever started with its text (held or stopped before the first attempt, or its
+    program did not start): #1681, #1715. False when the record does not say."""
+    tried = rec.get("attempts")
+    return (isinstance(tried, list) and not rec.get("current")
+            and all(isinstance(a, dict) and "(ccx launch " in str(a.get("error")) for a in tried))
 
 
 def record_quota(record: dict, cfg: dict) -> dict[str, float]:
@@ -123,11 +69,16 @@ def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     billing_config(cfg)
     out: dict[str, float] = {}
     for a in attempts_of(record):
-        agent = a.get("agent") or record.get("to") or ""
-        model = a.get("model") or model_of(a.get("rung") or "")
+        identity = interrupted_identity(record, a)
+        if identity is not None:
+            agent = agent_or_unknown(identity)
+            model = identity["model"]
+        else:
+            agent = a.get("agent") or record.get("to") or ""
+            model = a.get("model")
         value = a.get("quota_units")
         if value is None or _bad_num(value):       # a stored figure that is not a real number: worked out again (#1158)
-            value = quota_units(cfg, agent, model, a.get("usage") or {})
+            value = quota_units(cfg, agent, model or model_of(a.get("rung") or ""), a.get("usage") or {})
         out[agent] = round(out.get(agent, 0) + value, 6)
     return out
 
@@ -192,27 +143,301 @@ def _dumps(obj, strict: bool = False, **kw) -> str:
         return json.dumps(_plain(obj, strict), ensure_ascii=False, allow_nan=not strict, **kw)
 
 
+_SIDE_SEQ = itertools.count()
+SIDE_DIR = "ledger-side"     # rows written while ledger.lock could not be had, one file each, until merged (#1679)
+
+
+def side_dir(p: Paths) -> Path:
+    return p.state / SIDE_DIR
+
+
+def _side_files(p: Paths) -> list[Path]:
+    """The side files waiting to be merged, oldest first (their names start with the time they were written)."""
+    try:
+        return sorted(f for f in side_dir(p).iterdir() if f.suffix == ".jsonl" and f.is_file())
+    except OSError:                 # no folder yet (the usual case), or it cannot be listed
+        return []
+
+
+def side_lines(p: Paths) -> list[str]:
+    """The lines of the side files, oldest first. Read these BEFORE the ledger: a merge in between then shows them in
+    the ledger, where `side_id` drops the copy here; read after, a merged and deleted file would be missed."""
+    out = []
+    for f in _side_files(p):
+        try:
+            text = read_log_text(f)
+        except OSError:             # merged and deleted meanwhile: the ledger has it now
+            continue
+        out += [ln for ln in log_lines(text) if ln.strip()]
+    return out
+
+
+def side_stamp(p: Paths) -> tuple:
+    """Changes whenever a side file comes or goes: for caches keyed on the ledger's stat."""
+    return tuple(f.name for f in _side_files(p))
+
+
+def side_ids(lines) -> set[str]:
+    """The `side_id` of every merged side row among these ledger lines."""
+    out = set()
+    for line in lines:
+        if '"side_id"' in line:
+            row = read_row(line)
+            if row is not None and isinstance(row.get("side_id"), str):
+                out.add(row["side_id"])
+    return out
+
+
+def _line_key(line: str) -> str:
+    """A short fingerprint of one ledger line: a side row's anchor (`side_anchor`)."""
+    return hashlib.sha256(line.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def _side_mark(p: Paths) -> tuple[int | None, str | None]:
+    """Where a row kept aside now belongs: (how many lines the ledger has, the fingerprint of its last one). Taken
+    without the lock, so a merge can change the ledger right after: the fingerprint finds that line again even when a
+    merge put rows in before it; None, None when the ledger cannot be read (the row then goes last)."""
+    try:
+        lines = log_lines(read_log_text(p.ledger)) if p.ledger.exists() else []
+    except OSError:
+        return None, None
+    return len(lines), (_line_key(lines[-1]) if lines else None)
+
+
+def _position(main: list[str], row: dict | None, merged: dict[str, int]) -> int:
+    """How many of `main`'s lines go before this side row: those up to its anchor line (looked for from where it was
+    when the row was written on: a merge only ever puts lines in before it; if it is gone, e.g. rewritten by repair,
+    the count is used), and every merged side row written before it (a smaller `side_id`), wherever it went."""
+    if row is None:
+        return len(main)
+    n = row.get("side_after")
+    if type(n) is not int or n < 0:
+        return len(main)
+    pos = min(n, len(main))
+    anchor = row.get("side_anchor")
+    if n and isinstance(anchor, str):
+        for j in range(min(n - 1, len(main)), len(main)):
+            if _line_key(main[j]) == anchor:
+                pos = j + 1
+                break
+    sid = row.get("side_id")
+    if isinstance(sid, str):
+        for s, j in merged.items():
+            if s < sid and j >= pos:
+                pos = j + 1
+    return pos
+
+
+def _placed(main: list[str], side: list[str]) -> list[tuple[int, str]]:
+    """(where, line) for each side line, in the side files' order, whose row is not in `main` yet (a merge that could
+    not delete its file leaves a copy): `where` is how many ledger lines go before it (`_position`), never fewer than
+    for the side line before it (written earlier). A damaged line, or one without a usable `side_after`, goes last."""
+    merged: dict[str, int] = {}
+    for i, line in enumerate(main):
+        if '"side_id"' in line:
+            row = read_row(line)
+            if row is not None and isinstance(row.get("side_id"), str):
+                merged[row["side_id"]] = i
+    out, floor, seen = [], 0, set()
+    for line in side:
+        row = read_row(line)
+        sid = row.get("side_id") if row is not None else None
+        if not isinstance(sid, str) and _merged_line(line) in main:         # merged before, its file not deleted
+            continue
+        if isinstance(sid, str):
+            if sid in merged or sid in seen:        # `seen`: a copy of a side file (a sync tool's) is the same row
+                continue
+            seen.add(sid)
+        floor = max(floor, _position(main, row, merged))
+        out.append((floor, line))
+    return out
+
+
+def _in_place(main: list[str], placed: list[tuple[int, str]]) -> list[str]:
+    """`main` with the placed lines put in, each after its `where` ledger lines, side lines in the order given."""
+    by = defaultdict(list)
+    for at, line in placed:
+        by[at].append(line)
+    out = []
+    for i, line in enumerate(main):
+        out += by.pop(i, [])
+        out.append(line)
+    for at in sorted(by):
+        out += by[at]
+    return out
+
+
+def _write_side(p: Paths, row: dict) -> Path:
+    """The row in a new side file of its own: no two writers ever share one, so nothing interleaves. Written to a
+    .tmp first and renamed, so a reader never sees half a row. `side_after` and `side_anchor` (`_side_mark`): where the
+    ledger stood, so readers and the merge put the row where it was written, not after rows the lock's holder wrote
+    later. Raises OSError when even this cannot be written."""
+    d = side_dir(p)
+    d.mkdir(parents=True, exist_ok=True)
+    after, anchor = _side_mark(p)
+    # Sorted by name = written order: the clock first (Windows' can repeat for a few writes), then this process's count.
+    sid = f"{time.time_ns():020d}-{os.getpid()}-{next(_SIDE_SEQ):08d}-{secrets.token_hex(4)}"
+    f = d / f"{sid}.jsonl"
+    tmp = d / f"{sid}.tmp"
+    # Strict, as an append to the ledger is: a row the ledger refuses is refused here too, not kept as a damaged line.
+    tmp.write_bytes((_dumps({**row, "side_id": sid, "side_after": after, "side_anchor": anchor}, strict=True) + "\n")
+                    .encode("utf-8"))
+    replace(tmp, f)                    # waits a moment for a reader, as every replace here does
+    return f
+
+
+def _merged_line(line: str) -> str:
+    """The side line as it goes into the ledger: `side_id` stays (a copy left in an undeletable file must still match
+    it), `side_after` and `side_anchor` go (in the ledger the line is where it belongs). A damaged line goes in as it
+    is."""
+    row = read_row(line)
+    if row is None or not ("side_after" in row or "side_anchor" in row):
+        return line
+    row.pop("side_after", None)
+    row.pop("side_anchor", None)
+    return _dumps(row, strict=True)
+
+
+SIDE_TMP_STALE_S = 3600     # a side .tmp older than this is a writer's that died before renaming it
+
+
+def _merge_side(p: Paths) -> int:
+    """Move the side rows into the ledger, each where it was written (see `_placed`), and delete their files. Call
+    with `ledger.lock` held. When nothing was appended since they were written (the usual case), they are appended;
+    otherwise the ledger is rewritten with them in place, as `repair` does it: a copy first
+    (`ledger.jsonl.bak-merge`, one file, replaced by the next such merge), then a .tmp put in its place. A row the
+    ledger already has is not added again. A file that cannot be deleted now (Windows: a reader has it open) stays
+    and is deleted by a later merge. A row an older ccx appended without the lock while the rewrite was being made is
+    kept, as in `_rewrite_ledger`. Returns how many rows were added."""
+    files = _side_files(p)
+    if not files:
+        return 0
+    _clear_stale_tmp(p)
+    main = log_lines(read_log_text(p.ledger)) if p.ledger.exists() else []
+    side, done = [], []
+    for f in files:
+        try:
+            side += [ln for ln in log_lines(read_log_text(f)) if ln.strip()]
+        except OSError:
+            continue
+        done.append(f)
+    placed = [(at, _merged_line(line)) for at, line in _placed(main, side)]
+    if placed and all(at == len(main) for at, _ in placed):
+        with open_append(p.ledger) as out:
+            out.flush()                 # the separator open_append may have written; then bytes, as they were read
+            out.buffer.write(("\n".join(line for _, line in placed) + "\n").encode("utf-8", "surrogateescape"))
+            _to_disk(out)
+    elif placed:
+        write_log_text(p.ledger.with_name("ledger.jsonl.bak-merge"), "\n".join(main) + "\n")
+        new = _in_place(main, placed)
+        try:      # an older ccx's unlocked append since our read is kept (the window is the rest of this block)
+            now = log_lines(read_log_text(p.ledger))
+        except OSError:
+            now = main
+        new += now[len(main):]
+        tmp = p.ledger.with_name("ledger.jsonl.merge.tmp")
+        write_log_text(tmp, "\n".join(new) + "\n")
+        with open(tmp, "ab") as out:
+            _to_disk(out)
+        replace(tmp, p.ledger)
+    elif done and p.ledger.exists():        # merged by an earlier try that could not delete them, or not reach the disk
+        with open(p.ledger, "ab") as out:
+            _to_disk(out)
+    for f in done:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    return len(placed)
+
+
+def _to_disk(f) -> None:
+    """The rows are on the disk before the files they came from are deleted (a power cut). OSError when they may not be
+    (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`. A file system
+    that has no such call is not waited for. (After an input/output error the next call may succeed all the same on
+    Linux; ccx cannot see that.)"""
+    f.flush()
+    try:
+        os.fsync(f.fileno())
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", None)):
+            raise
+
+
+def _merge_soon(p: Paths) -> None:
+    """`_merge_side`, which never stops the row the caller is about to write: the side rows stay where they are, are
+    still read, and are merged next time."""
+    try:
+        _merge_side(p)
+    except Exception as e:  # noqa: BLE001
+        _say(f"ccx: rows kept in {side_dir(p)} could not be merged now ({type(e).__name__}); they are still read")
+
+
+def _clear_stale_tmp(p: Paths) -> None:
+    """Side .tmp files left by a writer that died before renaming one; a young one may still be about to be renamed."""
+    try:
+        for f in side_dir(p).glob("*.tmp"):
+            try:
+                if time.time() - f.stat().st_mtime > SIDE_TMP_STALE_S:
+                    f.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _lock_hint(p: Paths) -> str:
+    f = p.state / "ledger.lock"
+    if f.is_dir():
+        return f"{f} is a folder: remove it"
+    return f"check that this user can create and write {f}"
+
+
+def _say(text: str) -> None:
+    try:
+        if sys.stderr is not None:     # print(file=None) would write to stdout, into any JSON there
+            print(text, file=sys.stderr)
+    except (OSError, ValueError):      # stderr is gone or closed: the row is kept, say nothing
+        pass
+
+
+LOCK_WAIT_S = 10.0          # for ledger.lock; inside a session hook far less (hookbudget.lock_wait)
+
+
 def _append_row(p: Paths, row: dict) -> None:
-    from .ability import _lock
+    """One row, under `ledger.lock`. #1679: when the lock cannot be had (busy past its wait, or its file cannot be
+    opened) the row goes to a side file instead of being appended without the lock (two such appends could
+    interleave). Readers read side rows as ledger rows; the next writer that gets the lock merges them in."""
     line = _dumps(row, strict=True) + "\n"
     # final.lock only guards one run. Serialize the tail check through close across all writers.
     with ExitStack() as stack:
         why = ""
         try:
-            stack.enter_context(_lock(p, name="ledger.lock"))
+            stack.enter_context(oslock.wait_lock(p, name="ledger.lock", timeout=hookbudget.lock_wait(LOCK_WAIT_S)))
+        except oslock.NoLocks as e:
+            why = f"could not be taken ({e})"
         except TimeoutError:
-            # A finalized run has no later retry. Only lock acquisition can fall back (TimeoutError is an OSError: first).
+            # A finalized run has no later retry. Only lock acquisition falls back (TimeoutError is an OSError: first).
             why = "was busy"
-        except OSError:
-            why = "could not be opened"        # the lock file itself: the ledger may still be writable
-        with open_append(p.ledger) as f:
-            f.write(line)
-        if why:
-            try:
-                if sys.stderr is not None:     # print(file=None) would write to stdout, into any JSON there
-                    print(f"ccx: ledger lock {why}, appended row without it", file=sys.stderr)
-            except (OSError, ValueError):      # stderr is gone or closed: the row is written, say nothing
-                pass
+        except OSError as e:
+            why = f"could not be opened ({type(e).__name__}: {e})"
+        if not why:
+            _merge_soon(p)
+            with open_append(p.ledger) as f:
+                f.write(line)
+            return
+    try:
+        side = _write_side(p, row)
+    except OSError as e:
+        again = OSError(f"ccx: the ledger lock {why}, and the row could not be kept in {side_dir(p)} either "
+                        f"({type(e).__name__}: {e}); it is not recorded")
+        again.errno = e.errno
+        raise again from e
+    if why == "was busy":
+        _say(f"ccx: ledger lock was busy, row kept in {side}; the next ledger write merges it")
+    else:
+        _say(f"ccx: ledger lock {why}, row kept in {side}; ccx reads it as a ledger row, and merges it once the lock "
+             f"opens again ({_lock_hint(p)})")
 
 
 def append_event(p: Paths, event: dict) -> None:
@@ -239,11 +464,11 @@ def append_once(p: Paths, record: dict) -> bool | None:
     (two sweeps at once write it once). True: written. False: it was there already. None: the lock could not be had
     (or the ledger not be read or written): nothing is written, and the next sweep tries again (unlike `append`, nothing
     here is the last chance)."""
-    from .ability import _lock
     line = _dumps(_slim(record, load_config(p)), strict=True) + "\n"
     rid = record.get("run_id")
     try:
-        with _lock(p, name="ledger.lock"):
+        with oslock.wait_lock(p, name="ledger.lock", timeout=hookbudget.lock_wait(LOCK_WAIT_S)):
+            _merge_soon(p)
             if any(not r.get("type") and r.get("run_id") == rid for r in _read_rows(p)):
                 return False
             with open_append(p.ledger) as f:
@@ -259,6 +484,10 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim = {k: record.get(k) for k in ("run_id", "label", "to", "caller", "caller_vendor", "tier", "start_tier",
                                        "mode", "ok", "ts", "kind", "task", "step", "cwd", "session_id",
                                        "lead_session", "continue_depth", "ephemeral", "mode_source")}
+    if record.get("asked_by"):
+        slim["asked_by"] = record["asked_by"]
+    if record.get("session_kept"):            # a review billed per token: its session can be archived
+        slim["session_kept"] = True
     slim["role"] = record.get("role") or (record.get("route") or {}).get("role")
     if record.get("merge_of"):        # a follow-up / spun-off run of a `ccx batch --merge` run: count it with that plan
         slim["merge_of"] = record["merge_of"]
@@ -295,14 +524,16 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     # not written as Infinity / NaN, and no OverflowError (#1158)
     ae = [a["ae_usd"] for a in atts if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"])]
     slim["ae_usd"] = round(sum(ae), 6) if ae else None
-    from .learn import cost_unknown
     unknown = sum(1 for a in atts if cost_unknown(a))
     if unknown:              # #1214: attempts whose cost is unknown (ae_usd above leaves them out: a floor, not the sum)
         slim["ae_unknown"] = unknown
+    if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
+        slim["usage_unread"] = unread
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
-            by[a["agent"]] = round(by.get(a["agent"], 0.0) + a["ae_usd"], 6)
+            agent = agent_or_unknown(interrupted_identity(record, a) or a)
+            by[agent] = round(by.get(agent, 0.0) + a["ae_usd"], 6)
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
     slim["quota_units"] = round(sum(slim["quota_by_agent"].values()), 6)
@@ -313,7 +544,11 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    slim["seconds"] = round(sum(_ok_num(a["seconds"]) for a in atts), 1)
+    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))
+               and not (a.get("recovered") and a.get("seconds_unknown") is True)]
+    slim["seconds"] = round(sum(elapsed), 1)
+    if len(elapsed) < len(atts):
+        slim["seconds_unknown"] = len(atts) - len(elapsed)
     if "check_baseline_seconds" in record:
         slim["check_baseline_seconds"] = record["check_baseline_seconds"]
     slim.update(timing_fields(record))
@@ -394,6 +629,7 @@ def chain_cost(p: Paths, run_ids: list[str]) -> dict:
     """What a chain of runs (a run and its review fix rounds) cost in all, from the ledger: their own rows plus the
     review runs ccx started for them (label review:<run id>). tokens as sum_usage; ae_usd (API-equivalent) and
     cost_usd (billed) sum the rows that know theirs, None when none does."""
+    # tokens: null when nothing of them is known, and how many of the runs are not (all) in the sum (#1564)
     ids = list(dict.fromkeys(run_ids))
     labels = {f"review:{i}" for i in ids}
     mine = [r for r in rows(p) if not r.get("type") and (r.get("run_id") in ids or r.get("label") in labels)]
@@ -401,11 +637,17 @@ def chain_cost(p: Paths, run_ids: list[str]) -> dict:
     for r in mine:
         for k in tok:
             tok[k] += _count((r.get("usage") or {}).get(k))
+    unread = sum(1 for r in mine if row_usage_unread(r))
+    if unread and not any(tok.values()):
+        tok = dict.fromkeys(tok)
+
     def total(key, nd):
         known = [r[key] for r in mine if r.get(key) is not None and not _bad_num(r[key])]
         return round(sum(known), nd) if known else None
     return {"runs": ids, "reviews": sum(r.get("label") in labels for r in mine), "tokens": tok,
             "ae_usd": total("ae_usd", 6), "cost_usd": total("cost_usd", 5),
+            **({"cost_unknown_runs": n} if (n := sum(1 for r in mine if row_cost_unknown(r))) else {}),
+            **({"usage_unread_runs": unread} if unread else {}),
             "quota_units": round(sum(row_quota(r) for r in mine), 6)}
 
 
@@ -416,17 +658,65 @@ def load_run(p: Paths, run_id: str) -> dict:
     return read_record(f)
 
 
-def read_record(f: Path) -> dict:
+_ASK_AGAIN = 0.05
+
+
+class Patience:
+    """What one look over many records may wait in all (#1566): with a wait for each, twenty locked ones would take a
+    minute. Counts the waiting only, not the time it takes to read them. Once it is used up, each further record is
+    still asked for a second time: a few that stay locked must not hide one that is being replaced just now."""
+    def __init__(self, seconds: float = 3.0):
+        self.left = round(seconds / _ASK_AGAIN)
+
+
+def read_record(f: Path, wait: float = 3.0, patience: Patience | None = None) -> dict:
     """run.json, read while its run may be replacing it: on Windows the open is refused for that moment (the read
-    side of write_record's retry; seen in CI on a test polling a live run)."""
-    for i in range(60):
+    side of write_record's retry; seen in CI on a test polling a live run). `wait`: how long to go on asking;
+    `patience`: shared by the records of one scan."""
+    left, first = round(wait / _ASK_AGAIN), True
+    while True:
         try:
             return json.loads(f.read_text(encoding="utf-8"))
         except PermissionError:
-            if i == 59:
+            if left <= 0 or patience and patience.left <= 0 and not first:
                 raise
-            time.sleep(0.05)
-    return {}
+            left, first = left - 1, False
+            if patience:
+                patience.left -= 1
+            time.sleep(_ASK_AGAIN)
+
+
+# Why look_record has no record (#1566). Only MISSING means that there is no such run.
+MISSING = "missing"
+REFUSED = "refused"             # there, but it could not be opened, not even after the wait
+DAMAGED = "damaged"             # opened, but not a JSON object: ccx replaces the file whole, so waiting does not help
+SHOW_WAIT = 0.2                 # for what is only shown (a page, a table over many runs): a replace takes milliseconds
+
+
+def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) -> tuple[dict | None, str | None]:
+    """(the record, None), or (None, why not: MISSING, REFUSED or DAMAGED). The one way to read a run.json where "there
+    but unreadable" is an answer of its own (#1566): never "no such run", "not running" or "costs nothing". One open
+    when the file can be read, like read_record."""
+    try:
+        rec = read_record(f, wait, patience)
+    except (FileNotFoundError, NotADirectoryError):
+        return None, MISSING
+    except OSError:
+        return None, REFUSED
+    except (ValueError, RecursionError):
+        return None, DAMAGED
+    return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
+
+
+def record_files(p: Paths) -> list[Path]:
+    """The run.json of every run folder, for look_record: also one that is not there (MISSING), and one in a folder
+    closed to this user, which `glob("*/run.json")` may leave out as if there were no such run (#1640)."""
+    return [d / "run.json" for d in sorted(p.runs.iterdir())] if p.runs.exists() else []
+
+
+def cannot_read(run_id: str) -> str:
+    """The words for a record that is there but gives no answer; the same wherever it is said."""
+    return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
 def spent_today(p: Paths, agent: str) -> float:
@@ -497,7 +787,6 @@ def check_key(cmd: str, cwd: str | None) -> tuple[str, str, str]:
     are one place) and a ccx worktree counted as its repository."""
     import hashlib
     import re
-    from .workspace import canonical, worktree_repo
     norm = " ".join((cmd or "").split())
     repo = worktree_repo(cwd, root_only=True)
     place_path = str(repo) if repo is not None else (str(canonical(cwd)) if cwd else "")
@@ -557,34 +846,121 @@ def rows(p: Paths) -> list[dict]:
     return read(p.ledger, lambda: _read_rows(p))
 
 
-def _ledger_row(line: str) -> dict | None:
-    """Return a ledger object, or None for a blank, damaged or non-object line."""
+def read_row(line: str) -> dict | None:
+    """One ledger line, the only place that knows its shape (#1567): a row, or None when it is blank, damaged, not an
+    object, names its run by anything but text (#1667), or is a verdict or dismissal that names no run."""
     try:
-        row = loads_line(line)
+        row = loads_line(line.strip())
     except ValueError:  # includes JSONDecodeError and integers over Python's digit limit
         return None
-    return row if isinstance(row, dict) else None
+    if not isinstance(row, dict):
+        return None
+    run_id = row.get("run_id")
+    if not isinstance(run_id, str) and (run_id is not None or row.get("type") in ("verify", "dismiss")):
+        return None
+    return row
+
+
+def last_verdicts(rows_: list[dict]) -> dict[str, dict]:
+    """run id -> its latest verdict row."""
+    return {r["run_id"]: r for r in rows_ if r.get("type") == "verify"}
+
+
+def read_verdicts(p: Paths) -> dict[str, dict]:
+    """`last_verdicts(rows(p))` without parsing the other rows: a session start waits for this. A file that cannot be
+    opened raises, so the caller shows no count instead of a wrong one."""
+    if side_stamp(p):              # rare (#1679): a verdict still in a side file has its place among the others
+        return last_verdicts([row for line in _all_lines(p) if (row := read_row(line)) is not None])
+    try:
+        with open(p.ledger, "rb") as f:
+            lines = [raw.decode("utf-8", errors="surrogateescape") for raw in f if b'"verify"' in raw]
+    except FileNotFoundError:
+        return {}
+    return last_verdicts([row for line in lines if (row := read_row(line)) is not None])
+
+
+def ordered_lines(p: Paths) -> tuple[list[str], int | None]:
+    """The ledger's lines with (#1679) those of the side files not merged into it yet, each where it was written (see
+    `_placed`), and the index among them of the ledger's last line when it has no final newline yet (a row still being
+    written), else None. The side files are read first: see `side_lines`."""
+    side = side_lines(p)
+    text = read_log_text(p.ledger) if p.ledger.exists() else ""
+    main = log_lines(text)
+    tail = len(main) - 1 if text and not text.endswith("\n") else None
+    if not side:
+        return main, tail
+    placed = _placed(main, side)
+    if tail is not None:
+        tail += sum(at <= tail for at, _ in placed)
+    return _in_place(main, placed), tail
+
+
+def rows_with_side(p: Paths) -> tuple[Path, list[dict], int]:
+    """For viewreader.ledger_rows, while side files wait: (the ledger file, every row in its place, how many lines
+    cannot be read). A last line without its newline is still being written: not counted. OSError when it cannot be
+    opened."""
+    lines, tail = ordered_lines(p)
+    rows, bad = [], 0
+    for i, line in enumerate(lines):
+        if (row := read_row(line)) is not None:
+            rows.append(row)
+        elif line.strip() and i != tail:
+            bad += 1
+    return p.ledger, rows, bad
+
+
+def _all_lines(p: Paths) -> list[str]:
+    return ordered_lines(p)[0]
 
 
 def unreadable_lines(p: Paths) -> int:
     """Count skipped nonblank lines without exposing their contents or changing the file."""
-    if not p.ledger.exists():
-        return 0
-    return sum(_ledger_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
+    return sum(read_row(line) is None for line in _all_lines(p) if line.strip())
 
 
 def _read_rows(p: Paths) -> list[dict]:
-    if not p.ledger.exists():
-        return []
-    out = []
-    for line in log_lines(read_log_text(p.ledger)):     # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
-        row = _ledger_row(line)
+    # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
+    return finish_rows([row for line in _all_lines(p) if (row := read_row(line)) is not None])
+
+
+def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
+    """Back up the ledger and put the re-counted rows in. Call with `ledger.lock` held."""
+    lines = log_lines(read_log_text(p.ledger))
+    bak = p.ledger.with_name(f"ledger.jsonl.bak-{time.strftime('%Y%m%d%H%M%S')}")
+    write_log_text(bak, "\n".join(lines) + "\n")
+    new = []
+    for line in lines:
+        row = read_row(line)
         if row is None:
+            if line.strip():
+                out["unreadable_lines"] += 1
+            new.append(line)
             continue
+        rid = row.get("run_id")
+        if not row.get("type") and rid in slim_by_id:
+            fixed = slim_by_id[rid]
+            if isinstance(row.get("side_id"), str):     # #1679: a copy left in a side file must still match it
+                fixed = _dumps({**json.loads(fixed), "side_id": row["side_id"]}, strict=True)
+            new.append(fixed)
+        else:
+            new.append(line)
+    try:      # a row an older ccx appended without the lock (after a lock timeout or an unopenable lock file) is kept
+        now = log_lines(read_log_text(p.ledger))
+    except OSError:
+        now = lines
+    new += now[len(lines):]
+    tmp = p.ledger.with_suffix(".jsonl.tmp")
+    write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
+    replace(tmp, p.ledger)
+    out["ledger_backup"] = str(bak)
+
+
+def finish_rows(rows_: list[dict]) -> list[dict]:
+    """What `rows` adds to the rows as written (changes them in place): the quota units of runs, and `dismissed`."""
+    for row in rows_:
         if not row.get("type") or row.get("type") == "selfrun":
             row["quota_units"] = row_quota(row)
-        out.append(row)
-    return _mark_dismissed(out)
+    return _mark_dismissed(rows_)
 
 
 def _mark_dismissed(rows_: list[dict]) -> list[dict]:
@@ -608,7 +984,8 @@ def stats(p: Paths) -> list[dict]:
     agg: dict[tuple, dict] = defaultdict(lambda: {"runs": 0, "done": 0, "escalated": 0,
                                                  "input": 0, "cached": 0, "output": 0,
                                                  "seconds": 0.0, "cost_usd": 0.0, "cost_known": 0,
-                                                 "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0, "unknown": 0})
+                                                 "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0, "unknown": 0,
+                                                 "unread": 0})
     for r in rows(p):
         if r.get("type"):
             continue
@@ -616,8 +993,11 @@ def stats(p: Paths) -> list[dict]:
         a["runs"] += 1
         a["done"] += r.get("status") == "done"
         a["escalated"] += r.get("attempts", 1) > 1
-        for k in ("input", "cached", "output"):
-            a[k] += _ok_num(r["usage"].get(k, 0))          # a bad number in a damaged row is not summed (#1158)
+        if row_usage_unread(r):                            # not 0 tokens: left out of the averages (#1564)
+            a["unread"] += 1
+        else:
+            for k in ("input", "cached", "output"):
+                a[k] += _ok_num(r["usage"].get(k, 0))      # a bad number in a damaged row is not summed (#1158)
         a["seconds"] += _ok_num(r.get("seconds", 0))
         a["quota_units"] += row_quota(r)
         if r.get("ae_usd") is not None and not _bad_num(r["ae_usd"]):
@@ -629,233 +1009,29 @@ def stats(p: Paths) -> list[dict]:
             a["cost_known"] += 1
     out = []
     for (agent, tier), a in sorted(agg.items()):
-        n = a["runs"]
+        n, read = a["runs"], a["runs"] - a["unread"]
         out.append({"agent": agent, "tier": tier, "runs": n,
                     "done_rate": round(a["done"] / n, 2), "escalated": a["escalated"],
-                    "avg_input": a["input"] // n, "avg_cached": a["cached"] // n,
-                    "avg_output": a["output"] // n, "avg_seconds": round(a["seconds"] / n, 1),
+                    **{f"avg_{k}": a[k] // read if read else None for k in ("input", "cached", "output")},
+                    "avg_seconds": round(a["seconds"] / n, 1),
                     "cost_usd": round(a["cost_usd"], 4) if a["cost_known"] else None,
                     "ae_usd": round(a["ae_usd"], 6) if a["ae_known"] else None,
-                    "quota_units": round(a["quota_units"], 6), "cost_unknown_runs": a["unknown"]})
+                    "quota_units": round(a["quota_units"], 6), "cost_unknown_runs": a["unknown"],
+                    "usage_unread_runs": a["unread"]})
     return out
 
 
 def row_cost_unknown(r: dict) -> bool:
     """#1214: some of this run's cost is unknown: an attempt of it (`ae_unknown`, rows written since), or, for an older
-    row, the row itself by learn.cost_unknown. Its ae_usd counts only the rest."""
-    from .learn import cost_unknown
+    row, the row itself by metering.cost_unknown. Its ae_usd counts only the rest."""
     return bool(r.get("ae_unknown")) or cost_unknown(r)
 
 
-REPAIR_LOCK_TIMEOUT = 10.0     # seconds `repair --apply` waits for the ledger lock before leaving the ledger alone
-
-
-def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
-    """Back up the ledger and put the re-counted rows in. Call with `ledger.lock` held."""
-    lines = log_lines(read_log_text(p.ledger))
-    bak = p.ledger.with_name(f"ledger.jsonl.bak-{time.strftime('%Y%m%d%H%M%S')}")
-    write_log_text(bak, "\n".join(lines) + "\n")
-    new = []
-    for line in lines:
-        row = _ledger_row(line)
-        if row is None:
-            if line.strip():
-                out["unreadable_lines"] += 1
-            new.append(line)
-            continue
-        rid = row.get("run_id")
-        new.append(slim_by_id[rid] if not row.get("type") and rid in slim_by_id else line)
-    try:      # a row an appender wrote without the lock (it fell back after a lock timeout or an unopenable lock file) is kept
-        now = log_lines(read_log_text(p.ledger))
-    except OSError:
-        now = lines
-    new += now[len(lines):]
-    tmp = p.ledger.with_suffix(".jsonl.tmp")
-    write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
-    replace(tmp, p.ledger)
-    out["ledger_backup"] = str(bak)
-
-
-def _repairable(rec) -> bool:
-    """Only whether `repair`'s loop can read this run.json without raising (#1102): the fields it touches have the
-    shape it expects. It does not judge whether the record is otherwise sound. A bool is not taken as a number."""
-    if not isinstance(rec, dict):
-        return False
-    attempts = rec.get("attempts", [])
-    if not isinstance(attempts, list) or not (not rec.get("ts") or _is_num(rec["ts"])):
-        return False
-    for a in attempts:
-        if not isinstance(a, dict):
-            return False
-        if a.get("ae_usd") is not None and not _is_num(a["ae_usd"]):
-            return False
-        if a.get("session_id") is not None and not isinstance(a["session_id"], str):
-            return False
-        for key, names in (("usage", ("input_tokens", "cached_input_tokens", "output_tokens")),
-                           ("codex_total", ("input", "cached", "output"))):   # the keys the loop reads; a None would raise
-            v = a.get(key)
-            if v and (not isinstance(v, dict) or not all(_is_num(v.get(n, 0)) for n in names)):
-                return False
-    return True
-
-
-_USAGE_CORE = ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens",
-               "input", "cached", "output")
-
-
-def _usage_readable(rec: dict) -> bool:
-    """Whether every number `repair` and the ledger row take from this run is an ordinary finite one (#1119): the
-    attempts' `usage` values (all keys: the row sums every one) and `codex_total`. `inf`/`NaN` would set the session's
-    running total out of reach of every later run, a string or list raises a ValueError (not a run's shape error:
-    a wrong config is one too). A bool is not a number; None is only taken where the sums skip it. The run's `ts`
-    (a NaN makes the sort by it unreliable) and each attempt's `ae_usd` (it reaches `ae_before`/`ae_after` as
-    Infinity/NaN) are not to be `inf`/`NaN` either (#1145); a missing or None `ts` and `ae_usd: None` are as before."""
-    ts = rec.get("ts")
-    if _bad_num(ts):                                # inf / NaN, or an integer too large for a float (#1151)
-        return False
-    for a in rec.get("attempts", []):
-        ae = a.get("ae_usd")                        # an integer too large for a float raised in the sums (#1151)
-        if _bad_num(ae):
-            return False
-        sec = a.get("seconds")                      # the row's "seconds" would be written as Infinity / NaN (#1151)
-        if _bad_num(sec):
-            return False
-        for key in ("usage", "codex_total"):
-            v = a.get(key)
-            if not isinstance(v, dict):
-                continue
-            for k, x in v.items():
-                if x is None and key == "usage" and k not in _USAGE_CORE:
-                    continue
-                if not _is_finite_num(x):      # inf / NaN / a string / a bool, and an integer too large for a float (#1158)
-                    return False
-    return True
-
-
-# What a run with a shape `repair` cannot handle raises (#1111). Not ValueError: a wrong config is one (#1111).
-_SHAPE_ERRORS = (AttributeError, KeyError, TypeError, OverflowError, RecursionError)
-
-
-def repair(p: Paths, apply: bool = False) -> dict:
-    """Re-count Codex attempts written before ccx counted only the growth of a resumed session (`codex exec
-    resume` reports the session's running total). Dry run unless apply; idempotent (fixed attempts carry
-    codex_total). The ledger is backed up first."""
-    import time
-    from . import learn
-    from .agents.codex import _codex_growth, _codex_total
-    recs, skipped = [], 0
-    for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
-        try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that
-            continue                                    # are not UTF-8; RecursionError: nested too deeply (#1111)
-        if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone
-            continue
-        if _usage_readable(rec):
-            recs.append((f, rec))
-        else:                       # inf / NaN / a non-number among its usage numbers (#1119): left alone, and counted
-            skipped += 1
-    recs.sort(key=lambda x: x[1].get("ts") or 0)
-    seen, changed, fixed = {}, [], []
-    cfg, cfg_error = None, None
-    for f, rec in recs:
-        before = sum(a.get("ae_usd") or 0 for a in rec.get("attempts", []))
-        touched = False
-        # The loop works on copies, kept only when it went through: a run it cannot handle is left as if it were not
-        # there, for the later runs of the same session too (#1111). A run only its ledger row cannot be made for
-        # still sets the session's running total (its usage is sound; counting it for the next run avoids
-        # charging that stretch to the next run), but is not rewritten.
-        try:
-            rec_try, seen_try = copy.deepcopy(rec), dict(seen)
-            for a in rec_try.get("attempts", []):
-                sid, u = a.get("session_id"), a.get("usage")
-                if a.get("agent") != "codex" or not sid or not u:
-                    continue
-                if a.get("codex_total"):                       # counted correctly already
-                    seen_try[sid] = a["codex_total"]
-                    continue
-                total = _codex_total(u)
-                if sid in seen_try and all(total[k] >= seen_try[sid].get(k, 0) for k in total):
-                    a["usage"] = _codex_growth(total, seen_try[sid])
-                    ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
-                    a["ae_usd"] = round(ae, 6) if ae is not None else None
-                    touched = True
-                a["codex_total"] = total
-                seen_try[sid] = total
-        except _SHAPE_ERRORS:      # a shape the loop cannot handle (#1111): skipped, usage not trusted, file and row untouched
-            skipped += 1
-            continue
-        seen = seen_try
-        if not (touched and isinstance(rec_try.get("run_id"), str)):    # no run_id: it cannot be matched to a row, so it is not rewritten
-            continue
-        if cfg is None:               # the ledger row is made here, before the lock
-            try:
-                cfg = load_config(p)
-                billing_config(cfg)   # a wrong config is not a wrong run: it must not skip every run (#1111)
-            except Exception as e:  # noqa: BLE001 — only a rewrite of the ledger needs the real config: raised below
-                cfg, cfg_error = {}, e
-        try:
-            slim = _slim(rec_try, cfg)
-            after = sum(a.get("ae_usd") or 0 for a in rec_try["attempts"])
-        except _SHAPE_ERRORS:          # the row cannot be made (#1111): skipped, file and row untouched
-            skipped += 1
-            continue
-        try:                           # an Infinity / NaN anywhere in the row is not valid JSON: not written (#1151)
-            row = json.dumps(slim, ensure_ascii=False, allow_nan=False)
-        except (ValueError, *_SHAPE_ERRORS):      # one scope with the row's making above (#1158)
-            skipped += 1
-            continue
-        changed.append({"run_id": rec_try["run_id"], "ae_before": round(before, 5), "ae_after": round(after, 5)})
-        fixed.append((f, rec_try, row))
-    if cfg_error is not None and apply and fixed and p.ledger.exists():
-        raise cfg_error                      # as before: the config is read for a ledger rewrite and its error comes out
-    out = {"applied": apply, "runs_fixed": len(changed), "runs": changed, "unreadable_lines": 0,
-           "ae_before": round(sum(c["ae_before"] for c in changed), 5),
-           "ae_after": round(sum(c["ae_after"] for c in changed), 5)}
-    if skipped:                       # runs left alone because they could not be handled (#1111); absent when none
-        out["skipped_runs"] = skipped
-    if not apply or not fixed:
-        try:
-            out["unreadable_lines"] = unreadable_lines(p)
-        except OSError:     # these two paths never read the ledger before the count was added: stay at 0, don't fail
-            pass
-        out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
-        return out
-    # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
-    # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
-    if p.ledger.exists():
-        from .ability import _lock
-        # Worked out before the lock (it only needs the run.json files; made in the loop above, so that a run whose
-        # row cannot be made is skipped): the locked part below is read, apply, replace.
-        slim_by_id = {rec["run_id"]: row for _, rec, row in fixed}
-        # The same lock `_append_row` takes: a row appended between our last read and the replace would be lost.
-        # Whatever the ledger holds once we have the lock is what gets rewritten (the earlier read is not reused).
-        # Only getting the lock counts as "locked"; an error from the work inside it comes out as it always did.
-        with ExitStack() as stack:
-            why = ""
-            try:
-                stack.enter_context(_lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT))
-            except TimeoutError:
-                why = "the ledger is busy (another ccx process holds its lock)"
-            except OSError as e:
-                why = f"the ledger lock file could not be opened ({type(e).__name__}: {e})"
-            if not why:
-                _rewrite_ledger(p, slim_by_id, out)
-        if why:
-            # Not a closing path, so failing is safe; rewriting without the lock is what loses rows. run.json stays
-            # as it was, so running `repair --apply` later recomputes the same fix.
-            try:      # counted as the dry run does it (the rewrite that would have counted them did not run)
-                out["unreadable_lines"] = unreadable_lines(p)
-            except OSError:
-                pass
-            out.update(applied=False, locked=True, note=f"{why}; nothing was rewritten",
-                       next="run `ccx repair --apply` again in a moment")
-            return out
-    for f, rec, _ in fixed:
-        tmp = f.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-        replace(tmp, f)
-    return out
+def row_usage_unread(r: dict) -> bool:
+    """#1564: some of the tokens of this run are not known, so its `usage` is at most a part: an attempt of it
+    (`usage_unread`, rows written since), or, for an older row, one of unknown cost that names no tokens at all."""
+    return bool(r.get("usage_unread")) or (row_cost_unknown(r)
+                                           and not _token_total(r.get("usage4") or r.get("usage") or {}))
 
 
 def claim_final(run_dir: Path, by: str) -> bool:
@@ -874,8 +1050,12 @@ def _claim(f: Path, by: str) -> bool:
         fd = os.open(f, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         return False
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError:                        # a full disk (#1876): an empty claim would be somebody else's to everyone
+        f.unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -920,15 +1100,23 @@ def write_record(run_dir: Path, record: dict) -> None:
     replace(tmp, run_dir / "run.json")      # ccx's own file: atomic replace is fine here
 
 
-def replace(tmp: Path, dst: Path) -> None:
-    """os.replace that waits up to 3 s for a reader. Windows refuses to replace a file another process has open for
-    reading (`ccx stop` / `ccx show` / the ui polling it) for that moment. Lost there, a run's final state stayed
-    `running` (CI, PR #37) and a background discussion's state write failed (CI, PR #67)."""
-    for i in range(60):
-        try:
-            os.replace(tmp, dst)
-            return
-        except PermissionError:
-            if i == 59:
-                raise
-            time.sleep(0.05)
+@contextmanager
+def verdict_lock(p: Paths, run_id: str, *, required=False):
+    """Serialize verdict changes. A busy writer must never be bypassed after a timeout."""
+    if not (p.runs / run_id).is_dir():
+        # Do not create a run folder for a mistyped ID.
+        if required:
+            raise oslock.Unlockable("missing run")
+        raise FileNotFoundError(f"no ccx run {run_id!r} under {p.runs}")
+    from . import hookbudget
+    try:      # in a session hook (the start upkeep's sweeps) far shorter than 2 s (hookbudget.lock_wait)
+        f = oslock.take(p.runs / run_id / "verdict.lock", hookbudget.lock_wait(2),
+                        lambda: oslock.Unlockable("busy"))
+    except oslock.Unlockable as exc:
+        if required:
+            raise
+        raise ValueError(f"could not lock verdict for {run_id}: {exc}. No verdict written, retry.") from exc
+    try:
+        yield
+    finally:
+        oslock.let_go(f)

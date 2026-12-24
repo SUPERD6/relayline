@@ -46,7 +46,7 @@ from common import ROOT, append_jsonl, git, lead_env, read_jsonl, run_tree  # no
 
 from ccx import learn, ledger  # noqa: E402
 from ccx.config import paths  # noqa: E402
-from ccx.runners import bin_argv  # noqa: E402
+from ccx.agents import bin_argv  # noqa: E402
 
 OUT = ROOT / ".ccx" / "eval" / "j0"
 BREAK_MIN = 20_000      # a cache write this big, and over half the request, counts as a cache break (J2)

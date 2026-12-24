@@ -7,10 +7,7 @@ from the transcripts both tools already keep:
                lines type=assistant: message.id, message.model, message.usage (Anthropic buckets),
                timestamp, sessionId. One message may span several lines -> de-duplicated by message.id.
   Codex        <CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-*.jsonl, and archived_sessions/ (#961; codex_rollouts)
-               session_meta (payload.id), turn_context (payload.model),
-               event_msg payload.type=token_count: info.last_token_usage (per request; cached is a subset
-               of input), rate_limits.primary/secondary.used_percent (quota windows).
-               Format checked against codex-cli docs/source, not yet against a live file: verify (v0.3).
+               session_meta (payload.id); usage, model and quota windows: agents/codex_log.py knows the format.
 
 Sessions that ccx itself started as sub-agents are excluded (their usage is already in the ledger).
 """
@@ -18,20 +15,12 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import datetime
 from pathlib import Path
 
+from .agents import codex_log
+from .agents.rollout_codex import RolloutFolder, _ts, codex_parent, in_gap
 from .config import claude_home, codex_home, load_config, loads_deep_safe
-from .runners import usage_dict
-
-
-def _ts(s: str | None) -> float | None:
-    if not s:
-        return None
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+from .cliparts import usage_dict
 
 
 def _scan_path(d: Path) -> str:
@@ -115,8 +104,15 @@ def codex_rollouts(home: Path, pattern: str = "rollout-*.jsonl", skipped: list |
 
 def unread_note(n: int) -> str:
     """#904/#961: what a usage number means when `n` Codex session files could not be read."""
-    return (f"{n} Codex session file(s) could not be read in full (compressed with no zstd decoder here, damaged, or "
-            "too slow), so the Codex numbers leave their usage out and are low") if n else ""
+    return (f"{n} Codex session file(s) could not be read in full (compressed with no zstd decoder here, damaged, "
+            f"too slow, or with {codex_log.UNKNOWN_FORM}), so the Codex numbers leave their usage out and are low") if n else ""
+
+
+def unread_fields(unread: list[str]) -> dict:
+    """The names codex_events put in `unread`, counted for a report's fields: compressed files, and plain ones, which
+    were read but hold usage in a form ccx does not know (#1564). Only the counts above 0."""
+    odd = sum(not n.endswith(".zst") for n in unread)
+    return {k: n for k, n in (("codex_compressed_unread", len(unread) - odd), ("codex_format_unread", odd)) if n}
 
 
 def _recent(files, since: float, skipped: list | None = None):
@@ -304,106 +300,52 @@ def session_files(session: str, home: Path | None = None, skipped: list | None =
     return out
 
 
-def codex_parent(meta: dict) -> str | None:
-    """The thread that spawned this Codex session as a sub-agent (multi_agent), else None."""
-    src = meta.get("source")
-    if isinstance(src, dict):
-        return ((src.get("subagent") or {}).get("thread_spawn") or {}).get("parent_thread_id")
-    return None
-
-
-def codex_children(parent: str, since: float, home: Path | None = None) -> dict[str, dict]:
+def codex_children(parent: str, since: float, home: Path | None = None,
+                   unread: list | None = None) -> dict[str, dict]:
     """Running usage totals of the sessions `parent` spawned with its own multi_agent tool:
-    {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage."""
+    {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage. One started with the
+    parent's history has the parent's earlier lines copied into its file, older than its own start: they are only the
+    baseline its own usage grows from, as in RolloutFolder (#1644). Unlike there, a counter below that baseline
+    began at zero again and is counted in full. A child whose last total (or its baseline) is in a form
+    ccx cannot read also goes to `unread` (#1564); the result then has what was known before that, or nothing."""
     out = {}
     for f in _recent(codex_rollouts(home or codex_home()), since):
         try:
-            with f.open(encoding="utf-8", errors="replace") as fh:
+            with open(f, encoding="utf-8", errors="replace") as fh:
                 first = loads_deep_safe(fh.readline() or "{}")
                 if codex_parent(first.get("payload") or {}) != parent:
                     continue
-                child, tot = (first.get("payload") or {}).get("id") or f.stem, None
+                meta = first.get("payload") or {}
+                child, start = meta.get("id") or f.stem, _ts(meta.get("timestamp"))
+                start = _ts(first.get("timestamp")) if start is None else start
+                tot, base, lost = None, {}, False
                 for line in fh:
-                    if '"token_count"' not in line:
+                    if codex_log.COUNT_MARK not in line:
                         continue
                     try:
-                        info = ((loads_deep_safe(line).get("payload") or {}).get("info") or {})
-                    except ValueError:      # one damaged or too deeply nested line: the file's other lines still count (#1156)
+                        row = loads_deep_safe(line)
+                        count, at = codex_log.token_count(row.get("payload")), _ts(row.get("timestamp"))
+                    except (ValueError, TypeError, AttributeError, OverflowError):
+                        continue            # one damaged or too deeply nested line: the file's other lines still count (#1156)
+                    if not count or count == (None, None):
                         continue
-                    tot = info.get("total_token_usage") or tot
+                    new = count[0] or None              # None: used, but how much is not known
+                    if start is not None and at is not None and at < start:
+                        base = new                      # the parent's
+                        continue
+                    lost = new is None or base is None
+                    if lost:
+                        continue
+                    if any(new[k] < base.get(k, 0) for k in new):
+                        base = {}                       # it counts from zero again: all of it is its own
+                    tot = {k: n - base.get(k, 0) for k, n in new.items()}
         except (OSError, ValueError):
             continue
         if tot:
-            out[child] = {"input": int(tot.get("input_tokens", 0) or 0),
-                          "cached": int(tot.get("cached_input_tokens", 0) or 0),
-                          "output": int(tot.get("output_tokens", 0) or 0)}
+            out[child] = tot
+        if lost and unread is not None:
+            unread.append(child)
     return out
-
-
-class RolloutFolder:
-    """One Codex session file, fed line by line (plain and compressed files alike): `events` as (ts, session,
-    parent, model, fresh, cached, out) and `quota` as (ts, window, window_minutes, used_percent, resets_at).
-    Nothing is filtered by excluded sessions; usage is not filtered by time either, quota samples only when
-    `quota_since` is given (the plain files' reader, which never looks at older ones).
-
-    Usage = growth of total_token_usage within the file. Summing last_token_usage double counts: Codex repeats
-    token_count lines (e.g. rate-limit refreshes), and resumed/forked sessions copy earlier history into the new
-    file — those copied lines are older than the file's own session_meta and only set the baseline."""
-
-    def __init__(self, sid: str, quota_since: float | None = None):
-        self.sid, self.model, self.quota_since = sid, "?", quota_since
-        self.start = self.prev = self.last_seen = self.parent = None
-        self.seen_meta = False
-        self.events: list[tuple] = []
-        self.quota: list[tuple] = []
-
-    def feed(self, line: str) -> None:
-        try:
-            e = loads_deep_safe(line)
-        except ValueError:
-            return
-        pl = e.get("payload") or {}
-        typ = e.get("type")
-        t = _ts(e.get("timestamp"))
-        if typ == "session_meta":
-            self.seen_meta = True
-            self.sid = pl.get("id") or self.sid
-            self.start = _ts(pl.get("timestamp")) or t
-            self.parent = codex_parent(pl)
-        elif typ == "turn_context":
-            self.model = pl.get("model") or self.model
-        elif typ == "event_msg" and pl.get("type") == "token_count":
-            info = pl.get("info") or {}
-            tot = info.get("total_token_usage")
-            rl = pl.get("rate_limits") or {}
-            if t is not None and (self.quota_since is None or t >= self.quota_since):
-                for win in ("primary", "secondary"):
-                    w = rl.get(win) or {}
-                    if w.get("used_percent") is not None:
-                        self.quota.append((t, win, w.get("window_minutes"), w.get("used_percent"),
-                                           w.get("resets_at")))
-            keys = ("input_tokens", "cached_input_tokens", "output_tokens")
-            if not tot:                       # older logs: per-request numbers only; skip exact repeats
-                last = info.get("last_token_usage") or {}
-                if not last:
-                    return
-                lt = tuple(int(last.get(k, 0) or 0) for k in keys)
-                tot = ({k: (self.prev or {}).get(k, 0) + v for k, v in zip(keys, lt)} if lt != self.last_seen
-                       else self.prev)
-                self.last_seen = lt
-                if tot is None:
-                    return
-            cur = {k: int(tot.get(k, 0) or 0) for k in keys}
-            base, self.prev = self.prev, cur
-            copied = self.start is not None and t is not None and t < self.start
-            if base is None and copied:
-                return                        # inherited history: baseline only
-            d = {k: cur[k] - (base or {}).get(k, 0) for k in cur}
-            if any(v < 0 for v in d.values()) or not any(d.values()) or t is None:
-                return                        # repeat line, or counter reset: nothing new
-            self.events.append((t, self.sid, self.parent, self.model,
-                                max(0, d["input_tokens"] - d["cached_input_tokens"]), d["cached_input_tokens"],
-                                d["output_tokens"]))
 
 
 def _add_folded(out: list, quota: list, events: list, samples: list, since: float, exclude: set[str]) -> None:
@@ -421,19 +363,54 @@ def _add_folded(out: list, quota: list, events: list, samples: list, since: floa
                           "used_percent": used, "resets_at": resets})
 
 
-def _codex_fold(f: Path, quota_since: float) -> tuple[list, list]:
-    """One plain rollout file through RolloutFolder -> (its usage rows, its quota samples from `quota_since` on)."""
+def _codex_fold(f: Path, quota_since: float) -> RolloutFolder:
+    """One plain rollout file, read: its usage rows, its quota samples from `quota_since` on."""
     folder = RolloutFolder(f.stem, quota_since)
-    for line in _lines_holding(f.read_bytes(), (b'"token_count"', b'"turn_context"', b'"session_meta"')):
+    for line in _lines_holding(f.read_bytes(), tuple(m.encode("ascii") for m in codex_log.SESSION_MARKS)):
         folder.feed(line)
-    return folder.events, folder.quota
+    return folder
+
+
+def _plain_folds(home: Path, since: float, skipped: list | None, found: list | None, memo: dict | None):
+    """(file, what it says) for each plain session file changed since `since`; `found` and `memo` as in codex_events."""
+    for f in _recent(codex_rollouts(home, "rollout-*.jsonl", skipped, found), since, skipped):
+        try:
+            if memo is None:
+                folder = _codex_fold(f, since)
+            else:
+                if ("codex", f) not in memo:
+                    memo["codex", f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
+                folder = memo["codex", f]
+        except OSError:
+            continue
+        yield f, folder
+
+
+def codex_lost(start: float, end: float, exclude: set[str], session: str | None = None, compressed: bool = False,
+               memo: dict | None = None) -> list[str]:
+    """The session files with usage between the two times that is there but cannot be read (#1564); with `session`, only
+    that conversation's and its own sub-agents'. A sum over that window is then too small. `memo`: see codex_events."""
+    home = codex_home()
+    if compressed:
+        from . import rolloutcache
+        compressed = rolloutcache.available()
+    found: list | None = [] if compressed else None
+    seen = [(f, folder.sid, folder.parent, folder.gaps) for f, folder in _plain_folds(home, start, None, found, memo)]
+    if compressed:
+        from .config import paths
+        files = [p for _, p in _in_window(found, start, exclude)]
+        seen += [(f, *rec["gaps"]) for f, rec in rolloutcache.read(home / "sessions", files, paths().state / "codex-zst-usage")
+                 if "gaps" in rec]
+    return [f.name for f, sid, parent, gaps in seen if in_gap(gaps, start, end) and exclude.isdisjoint((sid, parent))
+            and (not session or session in (sid, parent))]
 
 
 def codex_events(since: float, exclude: set[str], home: Path | None = None,
                  skipped: list | None = None, unread: list | None = None,
                  compressed: bool = False, memo: dict | None = None) -> tuple[list[dict], list[dict]]:
     """-> (usage events, quota samples); folders that cannot be listed are noted in `skipped` (see walk), and
-    compressed session files left out of both in `unread`.
+    compressed session files left out of both in `unread`. A file with usage in the window that cannot be read (#1564)
+    is in both lists; the rest of it is used.
 
     `compressed` (#904, experimental): also decode the rollout-*.jsonl.zst files in the window, when this machine has
     a decoder; a file not read in full is then still in `unread`, and in `skipped`. Off by default: only commands a
@@ -450,17 +427,17 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         from . import rolloutcache
         compressed = rolloutcache.available()
     found = [] if compressed or unread is not None else None
-    for f in _recent(codex_rollouts(home, "rollout-*.jsonl", skipped, found), since, skipped):
-        try:
-            if memo is None:
-                events, samples = _codex_fold(f, since)
-            else:
-                if ("codex", f) not in memo:
-                    memo["codex", f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
-                events, samples = memo["codex", f]
-        except OSError:
-            continue
-        _add_folded(out, quota, events, samples, since, exclude)
+
+    def note(f: Path, sid: str, parent: str | None, gaps: list) -> None:
+        if in_gap(gaps, since) and exclude.isdisjoint((sid, parent)):
+            if unread is not None:
+                unread.append(f.name)
+            if skipped is not None:
+                skipped.append((f, codex_log.UNKNOWN_FORM))
+
+    for f, folder in _plain_folds(home, since, skipped, found, memo):
+        _add_folded(out, quota, folder.events, folder.quota, since, exclude)
+        note(f, folder.sid, folder.parent, folder.gaps)
     if not compressed:
         if unread is not None:
             unread += _unread(found, since, exclude)
@@ -469,6 +446,8 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
     files = [p for _, p in _in_window(found, since, exclude)]
     for f, rec in rolloutcache.read(root, files, paths().state / "codex-zst-usage"):
         _add_folded(out, quota, rec["events"], rec["quota"], since, exclude)
+        if rec["status"] == "ok" and "gaps" in rec:
+            note(f, *rec["gaps"])
         if rec["status"] != "ok":
             if unread is not None:
                 unread.append(f.name)
@@ -571,7 +550,7 @@ def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
                 failed: list | None = None) -> tuple[list[dict], list[dict]]:
     """Every reading tool's lead turns since `since`. A tool whose reader fails is left out and named in `failed`
     as (tool, why), so one broken reader does not take the whole report down (#1199 step 4)."""
-    from .ledger import billing_config, quota_units
+    from .metering import billing_config, quota_units
     cfg = load_config() if cfg is None else cfg
     billing_config(cfg)
     from . import sessions
@@ -596,12 +575,14 @@ def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
 
 def window_usage(agent: str, start: float, end: float | None, exclude: set[str], session: str | None = None) -> dict:
     """Sum of one agent's lead usage between two timestamps (used for A/B self-run samples); only that lead
-    conversation when `session` is known."""
+    conversation when `session` is known. `usage` is {} (unknown) and `unread` counts the files when some of it is in a
+    form ccx does not know (#1564)."""
     end = end or time.time()
     from . import sessions
-    evs = sessions.events(agent, start, exclude)[0]      # a tool whose sessions are not read: none (#1199 step 4)
+    memo: dict = {}
+    evs = sessions.events(agent, start, exclude, memo=memo)[0]      # a tool whose sessions are not read: none (#1199 step 4)
     tot = usage_dict()
-    from .ledger import billing_config, quota_units
+    from .metering import billing_config, quota_units
     cfg = load_config()
     billing = billing_config(cfg)
     units = 0.0
@@ -612,5 +593,7 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
                 tot[k] += v
             models[e["model"]] = models.get(e["model"], 0) + 1
             units += quota_units(cfg, agent, e["model"], e["usage"])
-    return {"usage": tot, "model": max(models, key=models.get) if models else None, "messages": sum(models.values()),
-            "quota_units": round(units, 6), "billing": {"mode": billing["mode"]}}
+    lost = len(sessions.lost(agent, start, end, exclude, session, memo=memo))
+    return {"usage": {} if lost else tot, "model": max(models, key=models.get) if models else None,
+            "messages": sum(models.values()), "quota_units": round(units, 6), "billing": {"mode": billing["mode"]},
+            **({"unread": lost} if lost else {})}

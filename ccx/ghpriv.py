@@ -5,13 +5,17 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
-from .runners import exe_path
+from .runners import git_exe
 
 
-def gh(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
-    from .runners import bin_argv
-    return subprocess.run([*bin_argv("gh"), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          stdin=subprocess.DEVNULL, timeout=timeout)
+def gh(args: list[str], timeout: int = 30, body: str | None = None) -> subprocess.CompletedProcess:
+    """`body`: what `--body-file -` in `args` reads. Never an argument: a gh behind a .cmd shim would not get it whole."""
+    from .agents import bin_argv
+    from .semantic_cli import launch_argv
+    given = {"stdin": subprocess.DEVNULL} if body is None else {"input": body.encode("utf-8")}     # bytes: line breaks as they are
+    r = subprocess.run(launch_argv([*bin_argv("gh"), *args]), capture_output=True, timeout=timeout, **given)
+    out, err = (x.decode("utf-8", "replace").replace("\r\n", "\n") for x in (r.stdout, r.stderr))
+    return subprocess.CompletedProcess(r.args, r.returncode, out, err)
 
 
 def failed(what: str, r: subprocess.CompletedProcess) -> RuntimeError:
@@ -21,7 +25,7 @@ def failed(what: str, r: subprocess.CompletedProcess) -> RuntimeError:
 def own_remotes(root: Path) -> set[str]:
     """owner/repo of every remote of the project itself: a private channel must never go there."""
     try:
-        r = subprocess.run([exe_path("git"), "remote", "-v"], cwd=root, capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([git_exe(root), "remote", "-v"], cwd=root, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return set()
@@ -53,6 +57,6 @@ def login() -> str:
 
 
 def comment(repo: str, number: int, body: str) -> None:
-    r = gh(["issue", "comment", str(number), "-R", repo, "--body", body])
+    r = gh(["issue", "comment", str(number), "-R", repo, "--body-file", "-"], body=body)
     if r.returncode != 0:
         raise failed("gh issue comment", r)

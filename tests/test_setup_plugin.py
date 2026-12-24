@@ -9,17 +9,17 @@ from unittest import mock
 
 from test_ccx import Env
 
-from ccx import __version__, setup
+from ccx import __version__, plugintag, setup
 
 TAG = f"v{__version__}"
-REAL_IN_CHECKOUT = setup._in_source_checkout        # setUp patches the module attribute
+REAL_IN_CHECKOUT = plugintag._in_source_checkout        # setUp patches the module attribute
 
 
 class SetupPlugin(Env):
     def setUp(self):
         super().setUp()
         os.environ["FAKE_LOG"] = str(self.log)          # setup runs the fakes in-process: they log through os.environ
-        p = mock.patch.object(setup, "_in_source_checkout", lambda: False)   # the tests run from a git checkout
+        p = mock.patch.object(plugintag, "_in_source_checkout", lambda: False)   # the tests run from a git checkout
         p.start()
         self.addCleanup(p.stop)
 
@@ -230,7 +230,7 @@ class SetupPlugin(Env):
             with mock.patch("ccx.__version__", v):
                 self.assertIsNone(setup.release_tag(), v)
                 self.assertIn("not a plain release number", setup.unpinned_reason())
-        with mock.patch.object(setup, "_in_source_checkout", lambda: True):
+        with mock.patch.object(plugintag, "_in_source_checkout", lambda: True):
             self.assertIsNone(setup.release_tag())
             self.assertIn("source checkout", setup.unpinned_reason())
             self.assertEqual(setup.plugin_commands("claude"), setup.PLUGIN_COMMANDS["claude"])
@@ -248,7 +248,7 @@ class SetupPlugin(Env):
         self.assertIn(f"    codex plugin marketplace add SUPERD6/relayo@{TAG}", out)
         self.assertIn("    codex plugin add relayo@relayo", out)
         self.assertNotIn(["plugin", "add", "relayo@relayo"], self.plugin_calls())      # setup only prints
-        with mock.patch.object(setup, "_in_source_checkout", lambda: True):                   # no tag: the plain form
+        with mock.patch.object(plugintag, "_in_source_checkout", lambda: True):                   # no tag: the plain form
             note = setup.plugin_pin_note("codex", {"codex": {"ref": None, "version": None, "missing": True}})
         self.assertIn("    codex plugin marketplace add SUPERD6/relayo\n", note + "\n")
 
@@ -287,7 +287,7 @@ class SetupPlugin(Env):
         (self.home_codex / "config.toml").write_text(
             '[marketplaces.relayline]\nsource_type = "git"\nsource = "https://github.com/SUPERD6/relayline.git"\n'
             'ref = "v0.8.2"\n[plugins."relayline@relayline"]\nenabled = true\n', encoding="utf-8")
-        self.assertEqual(plugin_names(), {"claude": "relayline", "codex": "relayline"})
+        self.assertEqual(plugin_names(), {"claude": ["relayline"], "codex": ["relayline"]})
         self.assertEqual(plugin_tools(), {"claude", "codex"})
         pins = plugin_pins()
         self.assertEqual((pins["claude"]["name"], pins["claude"]["ref"]), ("relayline", "v0.8.2"))
@@ -305,14 +305,42 @@ class SetupPlugin(Env):
         self.assertIn("codex: the plugin is installed under its old name relayline", out)
         self.assertNotIn(["plugin", "add", "relayo@relayo"], self.plugin_calls())      # setup only prints
 
-    def test_new_name_wins_when_both_are_enabled(self):
+    def test_both_names_enabled_are_both_found_the_new_one_first(self):
         from ccx.sync import plugin_names
         (self.home_claude / "settings.json").write_text(json.dumps(
             {"enabledPlugins": {"relayline@relayline": True, "relayo@relayo": True}}), encoding="utf-8")
-        self.assertEqual(plugin_names(), {"claude": "relayo"})
+        self.assertEqual(plugin_names(), {"claude": ["relayo", "relayline"]})
         (self.home_claude / "settings.json").write_text(json.dumps(
             {"enabledPlugins": {"relayline@relayline": True, "relayo@relayo": False}}), encoding="utf-8")
-        self.assertEqual(plugin_names(), {"claude": "relayline"})
+        self.assertEqual(plugin_names(), {"claude": ["relayline"]})
+
+    # the new plugin added beside the old one: the old one goes, nothing is installed again
+    def test_both_names_enabled_get_the_commands_that_drop_the_old_one(self):
+        both = ["relayo", "relayline"]
+        claude = [c.strip() for c in plugintag.plugin_name_note("claude", both).splitlines()]
+        self.assertIn("enabled twice", claude[0])
+        self.assertEqual(claude[1:], ["claude plugin marketplace remove relayline"])
+        codex = [c.strip() for c in plugintag.plugin_name_note("codex", both).splitlines()]
+        self.assertEqual(codex[1:], ["codex plugin remove relayline@relayline", "codex plugin marketplace remove relayline"])
+
+    # `claude plugin install relayline --marketplace SUPERD6/relayline` (README of 0.8.2) run after the rename: Claude
+    # Code records relayline@relayo, seen with 2.1.358. The marketplace to remove is then the one named relayo.
+    def test_the_old_install_command_run_after_the_rename_is_found_too(self):
+        from ccx.sync import plugin_names, plugin_pins
+        d = self.home_claude / "plugins"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "known_marketplaces.json").write_text(json.dumps(
+            {"relayo": {"source": {"source": "github", "repo": "SUPERD6/relayline"}}}), encoding="utf-8")
+        (d / "installed_plugins.json").write_text(json.dumps(
+            {"plugins": {"relayline@relayo": [{"version": "0.9.0"}]}}), encoding="utf-8")
+        (self.home_claude / "settings.json").write_text(
+            json.dumps({"enabledPlugins": {"relayline@relayo": True}}), encoding="utf-8")
+        pins = plugin_pins()
+        self.assertEqual(pins["claude"], {"ref": None, "version": "0.9.0", "name": "relayo"})
+        steps = [c.strip() for c in plugintag.plugin_name_note("claude", plugin_names()["claude"], pins).splitlines()]
+        self.assertIn("under its old name relayline", steps[0])
+        self.assertEqual(steps[1:], ["claude plugin marketplace remove relayo",
+                                     f"claude plugin install relayo --marketplace SUPERD6/relayo#{TAG}"])
 
     def test_codex_old_name_half_way_also_removes_the_old_plugin(self):
         note = setup.plugin_pin_note("codex", {"codex": {"ref": None, "version": None, "missing": True,

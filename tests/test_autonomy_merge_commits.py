@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import (L2, _git_identity, git, record_of, repo_behind_upstream, repo_with_run,  # noqa: E402,F401
                            resume_of, run_ccx, run_env, work_repo, worktree_run)
 
-from ccx import autonomy  # noqa: E402
+from ccx import automerge, autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.workspace import chain_snapshot, full_tree, make_worktree, mark_run_end, undo_snapshot  # noqa: E402
 
@@ -83,7 +83,7 @@ def test_a_branch_with_a_merge_commit_goes_to_the_person(tmp_path, into_branch, 
     into_branch(repo, wt)
     edit_record(run_id, checked_tree=full_tree(wt))
     before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert out["can_merge"] is False and out["merged"] is False, out
     assert len(out["why_not"]) == 1, out                                # nothing else is wrong with this run
     why = out["why_not"][0]
@@ -112,8 +112,8 @@ def test_a_branch_without_merge_commits_is_merged_as_before(tmp_path, committed)
     if committed:
         git(wt, "commit", "-qam", "the work")
     commit_file(repo, "later.py", "a later commit on the target branch")
-    assert autonomy.merge(paths(), run_id, L2)["can_merge"] is True
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert automerge.merge(paths(), run_id, L2)["can_merge"] is True
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"], out
     assert "y2 = 2" in (repo / "a.py").read_text(encoding="utf-8") and (repo / "later.py").exists()
     assert not nothing_recorded(run_id)
@@ -123,8 +123,8 @@ def test_merge_commits_the_target_already_has_do_not_count(tmp_path):
     repo, first = repo_with_run(tmp_path)
     merge_side_branch(repo)                             # part of the target's history before the worktree starts
     run_id, _ = second_run(repo, first)
-    assert autonomy.merge(paths(), run_id, L2)["can_merge"] is True
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), run_id, L2)["can_merge"] is True
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
 
 
 def test_merge_commits_of_an_upstream_the_target_lacks_are_not_called_the_runs(tmp_path):
@@ -137,10 +137,10 @@ def test_merge_commits_of_an_upstream_the_target_lacks_are_not_called_the_runs(t
     wt = Path(record_of(run_id)["cwd"])
     git(wt, "merge", "-q", "--ff-only", "upstream")     # the worktree starts at the upstream's tip
     edit_record(run_id, worktree_base="upstream", base_sha=start, base_ref="origin/work", checked_tree=full_tree(wt))
-    out = autonomy.merge(paths(), run_id, L2)
+    out = automerge.merge(paths(), run_id, L2)
     assert out["can_merge"] is False and len(out["why_not"]) == 1 and "pull first" in out["why_not"][0], out
     git(repo, "merge", "-q", "--ff-only", "upstream")
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
 
 
 @pytest.mark.parametrize("apply", [False, True])
@@ -158,7 +158,7 @@ def test_git_that_cannot_count_them_is_a_refusal(tmp_path, monkeypatch, answer, 
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(autonomy, "_git", fake)
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert hit, "the failure was not injected"
     assert out["can_merge"] is False and out["merged"] is False, out
     assert len(out["why_not"]) == 1 and "cannot tell whether" in out["why_not"][0], out
@@ -184,7 +184,7 @@ def test_the_commit_that_gets_merged_is_the_one_looked_at(tmp_path, monkeypatch)
         return real(w, *a, **kw)
 
     monkeypatch.setattr(autonomy, "commit_sha", late)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert injected, "the late merge commit was not injected"
     assert out["can_merge"] is False and out["merged"] is False, out
     assert len(out["why_not"]) == 1 and WHY in out["why_not"][0], out
@@ -194,7 +194,7 @@ def test_the_commit_that_gets_merged_is_the_one_looked_at(tmp_path, monkeypatch)
 # ---- the branch was moved onto another commit since its run started ----
 
 def refused_as_moved(repo, run_id, before, apply):
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert out["can_merge"] is False and out["merged"] is False, out
     assert len(out["why_not"]) == 1, out                                # nothing else is wrong with this run
     why = out["why_not"][0]
@@ -244,7 +244,7 @@ def test_a_project_on_a_branch_without_the_runs_start_goes_to_the_person(tmp_pat
     git(repo, "checkout", "-q", "elsewhere")
     refused_as_moved(repo, run_id, git(repo, "rev-parse", "HEAD"), True)
     git(repo, "checkout", "-q", "work")                 # back on a branch that has it: merged as usual
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
 
 
 def test_a_branch_moved_after_the_first_look_is_not_merged(tmp_path, monkeypatch):
@@ -268,13 +268,13 @@ def test_a_branch_moved_after_the_first_look_is_not_merged(tmp_path, monkeypatch
 def test_a_run_resumed_after_its_branch_was_merged_is_merged_again(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
     last = resume_of(run_id, "20261025-000100-r1")["run_id"]
     snapshot(last, wt)
     (wt / "more.py").write_text("m = 1\n", encoding="utf-8")
     edit_record(last, checked_tree=full_tree(wt))
-    assert autonomy.merge(paths(), last, L2)["can_merge"] is True
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    assert automerge.merge(paths(), last, L2)["can_merge"] is True
+    out = automerge.merge(paths(), last, L2, apply=True)
     assert out["merged"] and out["files"] == ["more.py"] and (repo / "more.py").exists(), out
 
 
@@ -285,11 +285,11 @@ def test_a_real_run_and_its_resume_keep_their_start(tmp_path):
     code, out = run_ccx(env, *worktree_run(repo))
     assert code == 0, out
     commit_file(repo, "later.py", "a later commit on the target branch")
-    assert autonomy.merge(paths(), out["run_id"], L2, apply=True)["merged"]
+    assert automerge.merge(paths(), out["run_id"], L2, apply=True)["merged"]
     code, more = run_ccx(env, "resume", out["run_id"], "one more thing", "--check", "python -c pass", "--review", "on")
     assert code == 0, more
-    assert autonomy.merge(paths(), more["run_id"], L2)["can_merge"] is True
-    got = autonomy.merge(paths(), more["run_id"], L2, apply=True)
+    assert automerge.merge(paths(), more["run_id"], L2)["can_merge"] is True
+    got = automerge.merge(paths(), more["run_id"], L2, apply=True)
     assert got["merged"] and len(got["files"]) == 1, got         # only what the resume added
 
 
@@ -307,8 +307,8 @@ def test_a_merge_ccx_did_not_make_is_no_new_start(tmp_path):
 
 def test_a_branch_the_project_already_has_is_nothing_changed_not_moved(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
-    assert autonomy.merge(paths(), run_id, L2)["why_not"] == ["nothing changed"]
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), run_id, L2)["why_not"] == ["nothing changed"]
 
 
 @pytest.mark.parametrize("apply", [False, True])
@@ -318,7 +318,7 @@ def test_a_run_without_a_record_of_its_start_is_a_refusal(tmp_path, record, appl
     before = git(repo, "rev-parse", "HEAD")
     f = paths().runs / run_id / "undo.json"
     f.unlink() if record is None else f.write_text(record, encoding="utf-8")
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert out["can_merge"] is False and len(out["why_not"]) == 1, out
     assert "no record of where" in out["why_not"][0] and "找不到运行起点的记录" in out["why_not"][0], out
     assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(run_id)
@@ -337,7 +337,7 @@ def test_git_that_cannot_say_where_the_branch_joins_is_a_refusal(tmp_path, monke
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(autonomy, "_git", fake)
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert hit, "the failure was not injected"
     assert out["can_merge"] is False and len(out["why_not"]) == 1, out
     assert "cannot tell whether" in out["why_not"][0] and "bad object" in out["why_not"][0], out
@@ -357,7 +357,7 @@ def test_a_branch_with_no_commit_in_common_gets_no_steps_that_cannot_work(tmp_pa
         merge_side_branch(wt)
     git(wt, "checkout", "-q", "-B", f"ccx/{run_id}")
     edit_record(run_id, checked_tree=full_tree(wt))
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert out["can_merge"] is False and out["merged"] is False, out
     why = " ".join(out["why_not"])
     assert "have no commit in common" in why and "没有共同的提交" in why, out
@@ -383,7 +383,7 @@ def test_an_earlier_merge_that_cannot_be_read_back_is_no_new_start(tmp_path, rec
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
     start = git(repo, "rev-parse", "HEAD")
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
     before = git(repo, "rev-parse", "HEAD")
     if record == "not a merge commit":
         record = json.dumps({"head": start})
@@ -414,7 +414,7 @@ def test_a_resume_chain_that_breaks_is_a_refusal(tmp_path, broken, own_branch):
         middle.write_text(broken, encoding="utf-8")
     assert autonomy._run_chain(paths(), record_of(last), last) == []
     before = git(repo, "rev-parse", "HEAD")
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    out = automerge.merge(paths(), last, L2, apply=True)
     assert out["can_merge"] is False and out["merged"] is False, out
     reason = "cannot tell where this run started" if own_branch else "cannot tell which branch this run worked on"
     assert any(reason in x for x in out["why_not"]), out
@@ -437,7 +437,7 @@ def test_a_chain_that_breaks_past_a_record_that_names_its_base_is_a_refusal(tmp_
     elif broken:
         first.write_text(broken, encoding="utf-8")
     before = git(repo, "rev-parse", "HEAD")
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    out = automerge.merge(paths(), last, L2, apply=True)
     if not broken:                                      # the same chain, whole: merged
         assert out["merged"], out
         return
@@ -479,7 +479,7 @@ def test_a_resume_on_a_branch_of_its_own_counts_from_the_first_runs_start(tmp_pa
     if moved:
         refused_as_moved(repo, last, before, True)
         return
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    out = automerge.merge(paths(), last, L2, apply=True)
     if own_start:                                       # #1071: its review did not look at the commit before it
         assert out["can_merge"] is False and out["merged"] is False and len(out["why_not"]) == 1, out
         assert "had changes before this run that its review did not look at" in out["why_not"][0], out
@@ -496,7 +496,7 @@ def test_a_run_in_a_worktree_another_run_made_is_a_refusal(tmp_path):
     snapshot(run_id, wt)
     git(wt, "checkout", "-qb", f"ccx/{run_id}")
     before = git(repo, "rev-parse", "HEAD")
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["can_merge"] is False and "no record of where" in " ".join(out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and nothing_recorded(run_id)
 
@@ -507,7 +507,7 @@ FROM_ELSEWHERE = "the start recorded for this run is not that commit"
 
 
 def refused_after_a_merge(repo, run_id, before, apply=True):
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert out["can_merge"] is False and out["merged"] is False, out
     assert len(out["why_not"]) == 1, out                                # nothing else is wrong with this run
     why = out["why_not"][0]
@@ -543,7 +543,7 @@ def real_run_merged_then_resumed(tmp_path, upstream, own_commit):
     if upstream:
         assert record_of(out["run_id"])["base_sha"] == git(repo, "rev-parse", "origin/work")
         git(repo, "merge", "-q", "--ff-only", "origin/work")            # the project has pulled
-    assert autonomy.merge(paths(), out["run_id"], L2, apply=True)["merged"]
+    assert automerge.merge(paths(), out["run_id"], L2, apply=True)["merged"]
     code, more = run_ccx({**env, "FAKE_WRITE": "more.py=n = 2"}, "resume", out["run_id"], "one more thing",
                          "--check", "python -c pass", "--review", "on")
     assert code == 0, more
@@ -563,8 +563,8 @@ def test_a_real_resume_reviewed_from_before_the_merged_commit_goes_to_the_person
 def test_a_real_resume_reviewed_from_the_merged_commit_is_merged_again(tmp_path, upstream):
     repo, last = real_run_merged_then_resumed(tmp_path, upstream, own_commit=False)
     assert record_of(last)["review"]["verdict"] == "pass"
-    assert autonomy.merge(paths(), last, L2)["can_merge"] is True
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    assert automerge.merge(paths(), last, L2)["can_merge"] is True
+    out = automerge.merge(paths(), last, L2, apply=True)
     assert out["merged"], out
     assert (repo / "one.py").exists() and (repo / "more.py").exists()
 
@@ -576,7 +576,7 @@ def merged_once(tmp_path, own_commit=False):
     if own_commit:
         git(wt, "commit", "-qam", "the work")
     mark_run_end(paths().runs / run_id, wt)
-    assert autonomy.merge(paths(), run_id, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), run_id, L2, apply=True)["merged"]
     return repo, run_id, wt
 
 
@@ -601,14 +601,14 @@ def test_several_resumes_after_a_merge_count_from_it_together(tmp_path):
     repo, first, wt = merged_once(tmp_path)
     one = resumed(first, 1, wt, "one.py")
     last = resumed(one, 2, wt, "two.py")
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    out = automerge.merge(paths(), last, L2, apply=True)
     assert out["merged"] and out["files"] == ["one.py", "two.py"], out
 
 
 def test_a_resume_counts_from_the_last_merge_not_an_earlier_one(tmp_path):
     repo, first, wt = merged_once(tmp_path)
     one = resumed(first, 1, wt, "one.py", commit=True)
-    assert autonomy.merge(paths(), one, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), one, L2, apply=True)["merged"]
     last = resumed(one, 2, wt, "two.py")                # carries on resume 1's start: the first merge
     refused_after_a_merge(repo, last, git(repo, "rev-parse", "HEAD"))
 
@@ -630,7 +630,7 @@ def test_a_start_missing_in_the_middle_counts_only_when_nothing_was_left_there(t
         git(wt, "commit", "-qm", "resume 1")
     last = resumed(one, 2, wt, "two.py")
     if left == "nothing":
-        assert autonomy.merge(paths(), last, L2, apply=True)["merged"]
+        assert automerge.merge(paths(), last, L2, apply=True)["merged"]
     else:
         refused_after_a_merge(repo, last, before)
 

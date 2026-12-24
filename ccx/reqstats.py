@@ -58,7 +58,8 @@ def activity_event(event: dict, tools: dict | None = None) -> list[dict]:
         low = str(name).lower()
         kind = "command" if any(x in low for x in ("bash", "exec_command", "shell")) else (
             "read" if any(x in low for x in ("read", "glob", "grep", "search", "view")) else (
-                "change" if any(x in low for x in ("edit", "write", "patch")) else "tool"))
+                "change" if any(x in low for x in ("edit", "write", "patch"))
+                and low != "todowrite" else "tool"))                # a list of things to do is no file
         text = (args.get("command") or args.get("cmd") or args.get("file_path") or args.get("path")
                 or args.get("input") or json.dumps(args, ensure_ascii=False))
         tools[ident] = {"kind": kind, "text": str(text), "tool": name}
@@ -132,7 +133,7 @@ def claude_request_usages(lines) -> list[dict]:
 
 def _usages_by_id(lines) -> dict:
     """`claude_request_usages` keyed by message id (a message without an id gets its position), in order."""
-    from .runners import usage_dict
+    from .cliparts import usage_dict
     by_id: dict = {}
     order: list = []
     for line in lines:
@@ -245,9 +246,11 @@ def priced_requests(stdout: str, sid: str | None, cwd: Path | str | None, since:
 
 
 def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> list[int]:
-    """One entry per request the Codex session made since `since` (the attempt's start), from its rollout file."""
+    """One entry per request the Codex session made since `since` (the attempt's start), from its rollout file; [] =
+    unknown, also when one of them cannot be read (#1564)."""
     if not sid:
         return []
+    from .agents import codex_log
     from .config import codex_home
     from .usage import _ts, codex_rollouts
     out: list[tuple[float, int]] = []
@@ -257,19 +260,18 @@ def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> lis
         except OSError:
             continue
         for line in lines:
-            if '"token_usage_record"' not in line:
+            if codex_log.REQUEST_MARK not in line:
                 continue
             try:
                 e = json.loads(line)
             except ValueError:
                 continue
-            if e.get("type") != "token_usage_record":
+            used, t = codex_log.request(e), _ts(e.get("timestamp"))
+            if used is None or t is None or t < since:
                 continue
-            t = _ts(e.get("timestamp"))
-            u = (e.get("payload") or {}).get("usage") or {}
-            if t is None or t < since or not u:
-                continue
-            out.append((t, int(u.get("input_tokens", 0) or 0)))
+            if not used:
+                return []
+            out.append((t, used["input"]))
     return [n for _, n in sorted(out, key=lambda x: x[0])]
 
 
@@ -378,7 +380,7 @@ def session_total(sid: str | None, cwd: Path | str | None, home: Path | None = N
                     raise ValueError(k)
                 n += x
             return n
-        from .runners import usage_dict
+        from .cliparts import usage_dict
         return {"usage": usage_dict(fresh=tot("inputTokens"), write=tot("cacheCreationInputTokens"),
                                     write_1h=tot("cacheCreationEphemeral1hInputTokens"),
                                     cached=tot("cacheReadInputTokens"), out=tot("outputTokens")),

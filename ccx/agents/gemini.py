@@ -8,7 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
+from ..cliparts import Invocation, Outcome, _json_from_text, classify, usage_dict
+from . import bin_argv
 from .base import Adapter
 from .modelargs import finder
 
@@ -83,5 +84,8 @@ ADAPTER = Adapter(
     # its OAuth sign-in leaves oauth_creds.json in ~/.gemini (presence only); whether GEMINI_API_KEY counts as a
     # login waits for the login-variables change (#1199 PR 5). Whether it sets a variable for the commands it runs
     # was not checked: it cannot lead, so lead_env stays empty.
+    # from its documentation (hooks and mcpServers in the workspace settings, extensions; folder trust is off by
+    # default), not run: asked about like Antigravity's
+    repo_files=(".gemini/settings.json", ".gemini/extensions"),
     label="Gemini CLI", login_files=("oauth_creds.json",), login_how=("gemini", "sign in"),
 )

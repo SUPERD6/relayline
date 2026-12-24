@@ -6,7 +6,7 @@ import pytest
 from ccx import capacity
 from ccx.config import Paths, load_config
 from ccx.quota_signals import identify
-from ccx.runners import Outcome
+from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 
@@ -74,8 +74,8 @@ def test_capacity_fallback_respects_daily_budget(monkeypatch, tmp_path):
     cfg = load_config(Paths(tmp_path))
     failed = {"agent": "codex", "model": "gpt-6.1-sol", "rung": "codex:gpt-6.1-sol:medium"}
     target = {"agent": "claude", "model": "sonnet", "effort": "medium", "rung": "claude:sonnet:medium"}
-    monkeypatch.setattr(plan, "_fallback_plan", lambda *args: target)
-    monkeypatch.setattr(plan, "_usable", lambda p, spec: spec)
+    monkeypatch.setattr(plan, "_fallback_plan", lambda *args, **kw: target)
+    monkeypatch.setattr(plan, "_usable", lambda p, spec, *_: spec)
     monkeypatch.setattr(plan, "_provider_envs", lambda *args: {})
 
     def exhausted(*args):

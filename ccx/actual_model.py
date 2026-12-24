@@ -1,9 +1,9 @@
 """Which model a pinned run's CLI really used (#917), from what it reported about itself. Read for pinned runs only.
 
 Claude: the model with the most tokens in the result event's `modelUsage` (it may include the CLI's own sub-agents
-and background models). Codex: the last `turn_context` model this attempt wrote to the session's file, which is the
-locally configured model: a switch on the server side does not show. Other CLIs: no source. None = could not be read,
-never a guess."""
+and background models). An adapter with `used_model`: what that reads. Codex: the last `turn_context` model this
+attempt wrote to the session's file, which is the locally configured model: a switch on the server side does not show.
+Other CLIs: no source. None = could not be read, never a guess."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -20,6 +20,9 @@ def read(cli: str, stdout: str, sid: str | None, since: float, resumed: bool, en
     try:
         if cli == "claude":
             return _claude(stdout, resumed)
+        from .agents import NAMES, get
+        if cli in NAMES and get(cli).used_model:
+            return get(cli).used_model(stdout)
         if cli == "codex":
             home = env.get("CODEX_HOME")
             return _codex(sid, since, Path(home).expanduser() if home else codex_home())
@@ -64,13 +67,14 @@ def _claude(stdout: str, resumed: bool) -> str | None:
 
 
 def _codex(sid: str | None, since: float, home: Path) -> str | None:
+    from .agents import codex_log
     from .usage import _ts, codex_rollouts
     model = None
     for f in codex_rollouts(home, f"rollout-*{sid}.jsonl") if sid else []:
         with f.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                for e in _events(line, '"turn_context"'):
+                for e in _events(line, codex_log.TURN_MARK):
                     t = _ts(e.get("timestamp"))     # a resumed session's file holds the earlier turns too
-                    if e.get("type") == "turn_context" and t is not None and t >= since:
-                        model = (e.get("payload") or {}).get("model") or model
+                    if t is not None and t >= since and (named := codex_log.turn_model(e)) is not None:
+                        model = named or None       # one that cannot be read is not the turn before's
     return model

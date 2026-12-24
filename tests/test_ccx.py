@@ -1,4 +1,5 @@
 """End-to-end tests with fake codex/claude CLIs. Run: python -m unittest -v"""
+import errno
 import json
 import os
 import subprocess
@@ -15,7 +16,37 @@ sys.path.insert(0, str(ROOT))
 
 from ccx import memory, router  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
+from ccx.runners import pid_alive, same_process, unreaped  # noqa: E402
 from ccx.sync import TOML_BEGIN, sync_all, upsert_block  # noqa: E402
+
+
+def read_fake_calls(log: Path):
+    """Read the fake calls, allowing a background writer time to finish."""
+    if not log.exists():
+        return []
+    # #916: a fake may be appending right now (a --bg run). On Windows its lock (fakes/fake_log.py) makes this read
+    # raise PermissionError; a read may also end in a half-written line (every writer ends one with "\n").
+    # Read again for ~1.5 s, then let the last read raise, or parse what is there.
+    # Side effect: a new writer that leaves no "\n" at the end makes every call here wait that long, silently.
+    import time
+    for _ in range(29):
+        try:
+            text = log.read_text(encoding="utf-8")
+            if not text or text.endswith("\n"):
+                break
+        except PermissionError:
+            pass
+        time.sleep(0.05)
+    else:
+        text = log.read_text(encoding="utf-8")
+    return [json.loads(l) for l in text.splitlines()]
+
+
+def held_for_a_moment(exc, windows=os.name == "nt") -> bool:
+    """Is this clean-up error one that goes away by itself? Windows: a process that just ended still holds a folder as its
+    cwd (PermissionError) or a deleted file in it ("not empty", 145, #1793). Elsewhere "not empty" means that something
+    still writes there: not to be tried away."""
+    return isinstance(exc, PermissionError) or windows and exc.errno == errno.ENOTEMPTY
 
 
 class Env(unittest.TestCase):
@@ -36,7 +67,8 @@ class Env(unittest.TestCase):
                     "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"),
                     "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
                     "FAKE_LOG": str(self.log), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1",
-                    "CCX_CONFIG": str(t / "user-config.toml")}       # never the real ~/.ccx/config.toml
+                    "CCX_CONFIG": str(t / "user-config.toml"),       # never the real ~/.ccx/config.toml
+                    "CCX_AGY_HOME": str(t / "gemini")}               # nor Antigravity's own records (#1220)
         for k in ("CCX_DEPTH", "CCX_ROLE", "FAKE_STATUS", "TASK_SPLIT_HOME", "TASK_ROUTING_HOME",
                   "CHECKPOINT_ROOT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
                   "CCX_LEAD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_LEAD", "DSH_SESSION_ID",
@@ -53,16 +85,37 @@ class Env(unittest.TestCase):
         os.environ.clear()
         os.environ.update(self._old)
         import time
+        end = time.monotonic() + 20
+        while (left := self._still_closing()) and time.monotonic() < end:
+            time.sleep(0.05)
         for i in range(40):
             try:
                 self.tmp.cleanup()
+                self.assertEqual(left, [], "a --bg run's record had ended 20 s ago and its process still ran")
                 return
-            except PermissionError:
-                # Windows: a background ccx (--bg) that just finished still holds the work folder as its cwd for a
-                # moment; the folder can't go until it has exited
-                if i == 39:
+            except OSError as exc:
+                if i == 39 or not held_for_a_moment(exc):
                     raise
                 time.sleep(0.25)
+
+    def _still_closing(self):
+        """The --bg runs (bg.log) whose record has ended while their process has not: it still writes the ledger row and
+        more, and a file written while the hub is being removed fails the test ("Directory not empty"). One refused before
+        a sub-agent started notes no process number and is not seen here."""
+        out = []
+        for log in self.hub.glob("ccx/runs/*/bg.log"):
+            try:
+                rec = json.loads((log.parent / "run.json").read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):  # never started, or made up
+                continue
+            except OSError:                          # caught mid-replace by the run writing it (Windows)
+                out.append(log.parent.name)
+                continue
+            pid, start = rec.get("ccx_pid"), rec.get("ccx_start")
+            if (rec.get("state") != "running" and start and pid != os.getpid() and pid_alive(pid)
+                    and same_process(pid, start) and not unreaped(pid)):
+                out.append(log.parent.name)
+        return out
 
     def ccx(self, *args, env=None, stdin=None):
         e = {**self.env, **(env or {})}
@@ -71,24 +124,18 @@ class Env(unittest.TestCase):
         return r
 
     def calls(self):
-        if not self.log.exists():
-            return []
-        # #916: a fake may be appending right now (a --bg run). On Windows its lock (fakes/fake_log.py) makes this read
-        # raise PermissionError; a read may also end in a half-written line (every writer ends one with "\n").
-        # Read again for ~1.5 s, then let the last read raise, or parse what is there.
-        # Side effect: a new writer that leaves no "\n" at the end makes every call here wait that long, silently.
-        import time
-        for _ in range(29):
-            try:
-                text = self.log.read_text(encoding="utf-8")
-                if not text or text.endswith("\n"):
-                    break
-            except PermissionError:
-                pass
-            time.sleep(0.05)
-        else:
-            text = self.log.read_text(encoding="utf-8")
-        return [json.loads(l) for l in text.splitlines()]
+        return read_fake_calls(self.log)
+
+
+class TestHeldForAMoment(unittest.TestCase):
+    def test_not_empty_is_tried_again_on_windows_only(self):
+        for exc, windows, again in ((PermissionError(errno.EACCES, "x"), True, True),
+                                    (PermissionError(errno.EACCES, "x"), False, True),
+                                    (OSError(errno.ENOTEMPTY, "x"), True, True),
+                                    (OSError(errno.ENOTEMPTY, "x"), False, False),
+                                    (OSError(errno.ENOSPC, "x"), True, False)):
+            with self.subTest(exc=exc, windows=windows):
+                self.assertEqual(held_for_a_moment(exc, windows), again)
 
 
 class TestRouting(unittest.TestCase):

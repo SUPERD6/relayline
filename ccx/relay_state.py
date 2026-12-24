@@ -10,50 +10,20 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
-from .runners import exe_path
 
+from .jsonfile import atomic_json, utc_now  # noqa: F401 — moved there, relay code calls them by the old names (#1589)
+from .runners import git_exe
 
-def utc_now() -> str:
-    """UTC ISO 8601 in a fixed form, `YYYY-MM-DDTHH:MM:SSZ`, for event times in packets and continue records."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def atomic_json(path: Path, value: dict, until: float | None = None) -> None:
-    """Write `value` to `path` in one step. `until` (a time.monotonic() deadline, hooks) bounds how long a replace that
-    Windows refuses (the target is open in a reader) is retried; without it the usual wait of up to 3 s applies."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    with tmp.open("w", encoding="utf-8", newline="") as f:
-        json.dump(value, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    try:
-        if until is None:
-            from .ledger import replace      # waits up to 3 s for a reader: Windows refuses to replace a file that is open
-            replace(tmp, path)
-        else:
-            while True:
-                try:
-                    os.replace(tmp, path)
-                    break
-                except PermissionError:
-                    if time.monotonic() >= until:
-                        raise
-                    time.sleep(0.05)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+# The relay hands over between these two only (#1199). A list and not an adapter field: relay.continue_packet starts the
+# new lead with each one's own permission flags, so a third tool needs code there, not a "yes" in its adapter.
+RELAY_TOOLS = ("claude", "codex")
 
 
 def git(cwd: Path, *args: str, timeout: float = 2) -> str:
     # Bytes, decoded here: text mode would turn a CR inside a `-z` name into LF (#1018, like #1007), so only the
     # other commands get the newline translation text mode did. Only a separate `-z` argument counts as the `-z`
     # kind (not `--null`, not a short option bundled as `-zs`).
-    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
+    r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
     if r.returncode:
         raise ValueError("relay requires a Git workspace: " + _text(r.stderr).strip())
     return r.stdout.decode("utf-8", "replace") if "-z" in args else _text(r.stdout)
@@ -220,8 +190,8 @@ def storage(cwd: Path) -> Path:
     ignore = folder / ".gitignore"
     previous = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
     if not previous.endswith("*\n"):
-        ignore.write_text(previous + ("\n" if previous and not previous.endswith("\n") else "") + "*\n",
-                          encoding="utf-8", newline="")
+        with ignore.open("a", encoding="utf-8", newline="") as f:         # added at the end: lines of the person's stay
+            f.write(("\n" if previous and not previous.endswith("\n") else "") + "*\n")
     return folder
 
 
@@ -237,7 +207,7 @@ def ignore_warning(cwd: Path, *, mark: bool = True) -> str | None:
         marker = folder / ".ignore-warned"
         if marker.exists():
             return None
-        r = subprocess.run([exe_path("git"), "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
+        r = subprocess.run([git_exe(cwd), "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=2)
         if r.returncode != 1:        # 0 = ignored; 128/other = not a repo or Git trouble: stay quiet
             return None

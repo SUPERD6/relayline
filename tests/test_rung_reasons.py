@@ -30,8 +30,10 @@ class TestDryRun(AdapterEnv):
         self.assertEqual(rec["actual_first_rung"], dry["first_rung"])
         self.assertEqual(rec["attempts"][0]["rung"], dry["first_rung"])
         self.assertEqual(rec["rung_why"]["agent"], why["agent"])
-        self.assertEqual(out["planned_first_rung"], out["actual_first_rung"])
-        self.assertEqual(out["rung_why"]["model"], why["model"])
+        self.assertEqual(rec["rung_why"]["model"], why["model"])
+        for field in ("rung_why", "planned_first_rung", "actual_first_rung"):       # as planned: `--full` has them
+            self.assertNotIn(field, out)
+            self.assertIn(field, self.ccx("show", out["run_id"], "--full").stdout)
 
     def test_dry_run_refuses_bg(self):
         r = self.ccx("run", *READ, "--dry-run", "--bg", "Read the parser")
@@ -187,7 +189,9 @@ def test_line_receipt_skips_a_null_actual():
     assert "planned_first_rung" not in leadview.line(res)
 
 
-def test_quota_swap_in_keyword_routing_is_named():
+def test_quota_swap_in_keyword_routing_is_named(monkeypatch):
+    for agent in ("codex", "claude"):       # which CLIs this machine has is no input
+        monkeypatch.setenv(f"CCX_{agent.upper()}_BIN", str(FAKES / f"fake_{agent}.py"))
     route = {"source": "keywords", "tier": "T2", "quota_note": "codex quota 95%, projected 120%; prefer claude",
              "quota_routing": {"eligible": ["claude"], "tight": {"codex": {}}}}
     why = pick_reasons(route, {"to": "claude", "tier": "T2"}, "user", {})

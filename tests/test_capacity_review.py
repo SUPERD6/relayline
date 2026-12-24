@@ -7,7 +7,7 @@ import pytest
 
 from ccx import capacity
 from ccx.quota_signals import identify
-from ccx.runners import Outcome
+from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES, ROOT
 
@@ -218,6 +218,15 @@ class TestCapacityReviewCommand(AdapterEnv):
         assert move["same_vendor"] is True and move["tier_upgrade"] is True
         assert (move["from_tier"], move["to_tier"]) == ("T2", "T4")
         assert move["cost_increase"] is None
+
+    def test_critical_work_switches_to_an_effort_whose_ability_is_known(self):
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8", newline="") as f:
+            f.write('\n[tiers.T3]\ncodex = { model = "gpt-6.3-astra", effort = "high" }\n')
+        for risk, effort in (("visible", "high"), ("critical", "xhigh")):
+            out = self.run_read(env={"FAKE_CAPACITY_MODELS": "gpt-6.1-sol"}, flags=("--new", "--no-fallback", "--risk", risk))
+            assert out["capacity_recovery"][0]["to"] == f"codex:gpt-6.3-astra:{effort}"
+            assert self.rec(out["run_id"])["attempts"][-1]["rung"] == f"codex:gpt-6.3-astra:{effort}"
 
     def test_disabled_capacity_keeps_legacy_resume_and_attempts(self):
         self.j("config", "set", "defaults.capacity_fallback", "false")

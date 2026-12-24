@@ -1,15 +1,18 @@
 """Shared memory and the project layer: mem, ctx, project, inbox, handoff."""
 from __future__ import annotations
 
+import argparse
 import os
 import sys
+import time
 
 from pathlib import Path
 
-from .. import hooktimeout, leadmodel, learn, memory
+from .. import hooktimeout, leadmodel, learn, memory, runners
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
-from ..agents import leads
-from .common import _caller, _out, hook_text, read_user_text
+from ..agents import leads, start_notices
+from ..handoff_files import FRESH_PROMPT, paste_line
+from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
 
@@ -19,14 +22,45 @@ PRESETS_SHOWN = 5
 
 def cmd_handoff(a) -> int:
     """Switch leads mid-project (e.g. Claude did tasks 1-4, Codex continues with 5-8)."""
-    from .. import project
+    from .. import handoff_receipt, project
     import contextlib
     import io
     here = Path(a.cwd).resolve() if getattr(a, "cwd", None) else Path.cwd()     # --cwd: ccx ui's switch-lead button
     root = project.find_root(here) or learn.cp_root(here)
-    by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
-    if by == "user" and not (getattr(a, "print", False) and not a.from_transcript):   # --print says what it needs
-        raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
+    if getattr(a, "receipt_status", False):
+        _out(handoff_receipt.status(root, handoff_id=getattr(a, "handoff_id", None)))
+        return 0
+    if getattr(a, "unfinished", False):     # read-only: what the takeover notice had no place for
+        from .. import takeover
+        from .common import lead_session_id
+        if any(getattr(a, x, None) for x in
+               ("from_transcript", "session", "file", "text", "title", "next", "print", "ack")):
+            raise ValueError("--unfinished only lists: use it with --to, --cwd and --skip-session alone")
+        by = _caller(None)
+        asking = {*(a.skip_session or ()), lead_session_id(by) or ""} - {""}
+        print(takeover.unfinished(a.to or by, frozenset(asking), here, paths()))
+        return 0
+    if getattr(a, "ack", None):
+        by = a.by or _caller(None)
+        if by == "user":
+            raise ValueError("say who acknowledges: --by " + "|".join(sorted(DELEGATE_AGENTS)))
+        if not getattr(a, "state", None):
+            raise ValueError("--ack requires --state read|accepted|blocked")
+        out = handoff_receipt.acknowledge(
+            root,
+            paths(),
+            load_config(),
+            handoff_id=a.ack,
+            by=by,
+            state=a.state,
+            step=getattr(a, "step", "") or "",
+            reason=getattr(a, "reason", "") or "",
+            note=" ".join(a.text) if a.text else "",
+            write_receipt=bool(getattr(a, "write_receipt", False)),
+            wake_opt=bool(getattr(a, "wake", False)),
+        )
+        _out(out)
+        return 0
     if getattr(a, "print", False):          # #1201: read-only, for a lead taking over a stopped session
         if not a.from_transcript:
             have = _installed_readable()
@@ -34,33 +68,57 @@ def cmd_handoff(a) -> int:
                              else "--print needs a session to read, and " + _whose_session(None))
         unread: list = []
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, False,
-                                 where=here, unread=unread)
+                                 where=here, unread=unread, skip=a.skip_session)
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
-        print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread))
+        print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread) + _way_back(a.from_transcript, a.to))
         return 0
-    text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
+    if not a.to:
+        print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
+        return 2
+    by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
+    if by == "user":
+        raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
+    text = read_user_text(a.file, "--file", or_text=True) if a.file else (" ".join(a.text) if a.text else "")
     src, unread = None, []
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,
-                                 where=here, unread=unread)
+                                 where=here, unread=unread, skip=a.skip_session)
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
         by = a.by or a.from_transcript
         text = src[1] + _missed_line(unread) + (f"\n\n## Added by hand\n{text}" if text else "")
-    out = project.handoff(root, by, a.to, text)
+    p = paths()
+    cfg = load_config(p)
+    from .common import lead_session_id
+    out = handoff_receipt.deliver(
+        root,
+        p,
+        cfg,
+        by=by,
+        to=a.to,
+        text=text,
+        handoff_id=getattr(a, "handoff_id", None),
+        wake_opt=bool(getattr(a, "wake", False)),
+        target_session=getattr(a, "target_session", None),
+        caller_session=lead_session_id(by),
+    )
     if unread:
         out["codex_compressed_unread"] = len(unread)
     # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
     # shows the handoff too; a tool without that hook is told to read the file)
-    out["paste"] = paste_line(a.to, Path(out["handoff"]).relative_to(root).as_posix())
-    if src:
+    if out.get("handoff"):
+        from .. import gitpaths, workspace
+        root_can = workspace.canonical(root)
+        hpath = Path(out["handoff"])
+        if gitpaths._path_stays_inside(hpath, root_can):
+            out["paste"] = paste_line(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix())
+    if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
         out["suggested_notes"] = _suggest_quietly(a.from_transcript, src[0])
-    if a.next:
-        p = paths()
+    if a.next and not out.get("duplicate"):
         cp = learn.module(p, "checkpoint")
         os.environ["CHECKPOINT_ROOT"] = str(root)
         buf = io.StringIO()
@@ -69,16 +127,18 @@ def cmd_handoff(a) -> int:
                      *[x for n in a.next for x in ("--step", n)]])
         out["task"] = buf.getvalue().strip()
         out["next"] = f"in {a.to}: the session start shows this handoff; continue with ccx task resume {out['task']}"
-    if a.to != "any":
+    if a.to != "any" and not out.get("duplicate"):
         # the handing-off lead (`by`) gave --minutes: its estimating bias adjusts b, as in its own `ccx route`
-        lm = leadmodel.for_new_lead(paths(), load_config(), a.to, a, "handoff", {"handoff": out.get("handoff")},
+        lm = leadmodel.for_new_lead(p, cfg, a.to, a, "handoff", {"handoff": out.get("handoff")},
                                     estimator=by)
         if lm:          # advice for the incoming lead's NEW conversation; a running one keeps its model
             out["lead_model"] = lm
             flag = " ".join(leadmodel.start_argv(lm))
             out["start"] = (f"start the new {a.to} conversation with {flag}" if flag else
+                            f"start the new {a.to} conversation; {leadmodel.not_started(lm)}"
+                            if leadmodel.not_started(lm) else
                             f"start the new {a.to} conversation on the model it normally runs on")
-    if not text:
+    if not text and not out.get("duplicate"):
         out["note"] = f"empty template written: fill in {out['handoff']} before switching"
     _out(out)
     return 0
@@ -96,12 +156,23 @@ def _printed(text: str, agent: str, f: Path) -> str:
     from .. import sessions
     reader = sessions.of(agent)             # the session's id, as its adapter reads it from the file (#1199 step 4)
     sid = reader.session_id(f) if reader and reader.session_id else ""
+    if not reader and handoff_only(agent):
+        sid = str(handoff_only(agent).read(f).get("session") or "")
     before = takeover.took_over_from(paths(), agent, sid) if sid else None
     if before and takeover.known(before.get("from")) and takeover._SESSION_ID.fullmatch(str(before.get("session"))):
         text += (f"\n\n## Before this session\nIt was opened after {before['from']} session {before['session']} "
                  f"stopped mid-task; the original goal may be there: `ccx handoff --from-transcript {before['from']} "
                  f"--session {before['session']} --to any --print`")
     return head + text
+
+
+def _way_back(first: str, me: str | None) -> str:
+    """How to hand the work to the tool that had it first, once that one can go on again (#1828): a tool that took over
+    may have no ccx skill that says so."""
+    return "" if me in (None, "any", first) else (
+        f"\n\n## To hand it back\nOnly when the person asks for the work to go back to {first}: finish the piece in hand, write "
+        f"what is done, what is next and what not to do again to a file under .ccx/, run `ccx handoff --by {me} --to {first} --file FILE`, "
+        f"and leave the rest to it. A new {first} conversation in this folder is shown it where ccx's start hook is on.")
 
 
 def _missed(unread: list) -> str:
@@ -137,47 +208,45 @@ def _suggest_quietly(agent: str, path: Path) -> int:
         return 0
 
 
-FRESH_PROMPT = "Continue the work described in the handoff at {file} (it was shown at start-up)."
-# a tool with no session-start hook from ccx (dsh, gemini) does not see the handoff when it starts: it is told to read it
-READ_PROMPT = "Read the handoff at {file} and continue the work it describes."
-class _StartHooked(tuple):
-    """`to in SHOWN_AT_START`: a tool whose adapter has a session-start hook (ccx sync installs `ccx mem delta`
-    there), or "any"; read when asked, so a tool added later counts (#1199 step 4)."""
-
-    def __contains__(self, to) -> bool:
-        from ..agents import NAMES, get
-        return to == "any" or (to in NAMES and bool(get(to).start_hook))
-
-
-SHOWN_AT_START = _StartHooked()
+def handoff_only(agent: str):
+    """The reader a tool names for `--from-transcript` alone (#1220: its usage is not read), or None."""
+    from .. import sessions
+    from ..agents import NAMES, all_adapters
+    if agent not in NAMES or sessions.of(agent):
+        return None
+    ref = next((a.handoff for a in all_adapters() if a.name == agent), None)
+    return sessions._load(ref)
 
 
 def _readable() -> list[str]:
-    """The tools whose sessions ccx reads, for --from-transcript (sorted, as the help has always shown them)."""
+    """The tools whose sessions ccx reads, for --from-transcript (sorted, as the help has always shown them), and
+    those whose conversations are read for a handoff alone (#1220)."""
     from .. import sessions
-    return sorted(sessions.readable())
+    from ..agents import all_adapters
+    return sorted({*sessions.readable(), *(a.name for a in all_adapters() if a.handoff)})
+
+
+def _sessions_readable() -> tuple[str, ...]:
+    from .. import sessions
+    return sessions.readable()
 
 
 def _installed_readable() -> list[str]:
-    from ..runners import find_bin
+    from ..agents import find_bin
     return [a for a in _readable() if find_bin(a)]
 
 
-def _whose_session(agent: str | None) -> str:
+def _whose_session(agent: str | None, usage: bool = False) -> str:
     """What to say when no readable tool is named: the installed ones ccx can read, or that it cannot read any of
-    those installed (a person with neither Claude Code nor Codex is not told to use them; #1199 step 4)."""
+    those installed (a person with neither Claude Code nor Codex is not told to use them; #1199 step 4). `usage`:
+    only tools whose usage is read (`mem suggest`), not one read for handoffs alone."""
     from .. import sessions
-    have = _installed_readable()
+    have = [a for a in _installed_readable() if not usage or a in sessions.readable()]
     if have:
         return "say whose session: --from-transcript " + "|".join(have)
     if agent and agent != "user":
         return sessions.not_read(agent)
     return "ccx cannot read the sessions of any tool installed here yet"
-
-
-def paste_line(to: str, file: str) -> str:
-    """The one line to give the incoming lead `to` about the handoff `file` (relative to the project)."""
-    return (FRESH_PROMPT if to in SHOWN_AT_START else READ_PROMPT).format(file=file)
 
 
 def cmd_fresh(a) -> int:
@@ -186,7 +255,7 @@ def cmd_fresh(a) -> int:
     import subprocess
     import sys
     from .. import project
-    from ..runners import bin_argv
+    from ..agents import bin_argv
     root = project.find_root() or learn.cp_root(Path.cwd())
     agent = a.as_ or _caller(None)
     if agent not in leads():
@@ -215,6 +284,8 @@ def cmd_fresh(a) -> int:
                     f"{shown} \"{prompt}\"" + ("" if a.launch else " (or ccx fresh --launch)"))
     if lm:
         out["lead_model"] = lm
+        if leadmodel.not_started(lm):
+            out["next"] += f". {leadmodel.not_started(lm)}"
     if a.launch:
         if not sys.stdin.isatty():
             out["launch"] = "skipped: not in a terminal"
@@ -227,14 +298,19 @@ def cmd_fresh(a) -> int:
 
 def transcript_handoff(p, root: Path, agent: str, session: str | None = None, max_chars: int | None = None,
                        use_model: bool = True, where: Path | None = None,
-                       unread: list | None = None) -> tuple[Path, str] | None:
+                       unread: list | None = None, skip: list | None = None,
+                       said: dict | None = None, on_disk: bool = True) -> tuple[Path, str] | None:
     """(session file, handoff text) assembled by code from `agent`'s newest main session in `where` (the lead's own
     folder) or else `root`. They differ in a git worktree inside the main checkout: the project layer is the main
-    checkout's, but the lead's session and its git state belong to the worktree."""
+    checkout's, but the lead's session and its git state belong to the worktree. `skip`: session ids passed over
+    (#1741: the conversation asking, so a tool reads its own earlier one). `said` gets what the session file holds and
+    `continued_from`, the conversation it took its goal from, for a caller that gives them on whole. `on_disk`: see
+    `transcript.build`."""
     from .. import ledger, queue, transcript
     import contextlib
     import io
     mine = {s for r in ledger.rows(p) for s in [r.get("session_id"), *(r.get("sessions") or [])] if s}
+    mine.update(x for x in skip or () if x)
     f = None
     if unread is not None:
         transcript.begin_decoding()                     # one budget for all of this handoff's decoding (#904)
@@ -244,12 +320,14 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
                 unread.clear()                          # the second folder's search sees the same files again
             # a person waits for these (handoff, fresh): compressed and archived Codex sessions count too (#904, #961)
             f = transcript.find_session(agent, here, mine, session, unread=unread, compressed=unread is not None)
+            if f is None and handoff_only(agent):
+                f = handoff_only(agent).find(here, mine, session)
             if f:
                 break
         if f is None:
             return None
         from .. import sessions
-        d = sessions.read(agent, f)
+        d = sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)
     finally:
         transcript.end_decoding()                       # nothing decoded is kept past this handoff
     if d.get("not_read_in_full"):
@@ -272,7 +350,49 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
         made = _handoff_by_model(p, root, agent, f)
         if made:
             return f, transcript.from_model(made[1], made[0], here, f, unfinished, cap)
-    return f, transcript.build(d, here, f, unfinished, cap, runs=session_runs(p, d.get("session")))
+    users = d.get("users") or []
+    earlier = _earlier_goal(p, here, agent, d) if users and transcript.only_continue(users[0]) else None
+    if said is not None:
+        said.update(d, continued_from=earlier)
+    return f, transcript.build(d, here, f, unfinished, cap, runs=session_runs(p, d.get("session")),
+                               continued_from=earlier, on_disk=on_disk)
+
+
+def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[str, str, str, bool] | None:
+    """#1694: a session whose first message only asks to continue was opened after a takeover notice (the hub records
+    which session that notice was about). Up that chain, (tool, session id, goal, read): the goal of the first one
+    whose first message says more; else the first request beyond "continue" seen on the way; else goal '' with
+    read=False when the last one known could not be read, read=True when it too only asked to continue. None: no
+    mark."""
+    from .. import sessions, takeover, transcript
+    sid = str(d.get("session") or "")
+    last = fallback = None
+    for _ in range(hops):
+        before = takeover.took_over_from(p, agent, sid) if sid else None
+        if not (before and takeover.known(before.get("from"))
+                and takeover._SESSION_ID.fullmatch(str(before.get("session")))):
+            break
+        agent, sid = str(before["from"]), str(before["session"])
+        try:
+            f = transcript.find_session(agent, here, set(), sid)
+            if f is None and handoff_only(agent):
+                f = handoff_only(agent).find(here, set(), sid)
+            e = (sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)) if f else None
+        except Exception:  # noqa: BLE001 — the earlier goal is a help, never a reason the handoff fails
+            e = None
+        if e is None:
+            last = (agent, sid, "", False)
+            break
+        users = e.get("users") or []
+        at = transcript.goal_of(users)
+        if at == 0:
+            return agent, sid, users[0], True
+        if at is not None and fallback is None:
+            fallback = (agent, sid, f"(a later request there; ccx found no first goal before it) {users[at]}", True)
+        last = (agent, sid, "", bool(users))            # no message read out: not "it only asked to continue"
+        if not users:
+            break
+    return fallback or last
 
 
 def session_runs(p, session: str | None, limit: int = 5) -> str:
@@ -315,6 +435,9 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
                          "tier": "auto", "cwd": str(root)}, _caller(None), p, load_config(p))
     except ModelNotAllowed:                  # the model list leaves nothing to pick (#1059): no model summary, the rest works
         return None
+    except learn.SkillError as e:            # #1565: nor does a broken skill stop the rest; said
+        print(f"ccx: no summary by a model: {e}", file=sys.stderr)
+        return None
     if kw is None:
         return None
     rec = run(Request(brief=brief, mode="write", mode_source="explicit", cwd=root, caller=_caller(None),
@@ -346,50 +469,106 @@ def cmd_mem(a) -> int:
     elif a.mem_cmd == "search":
         hits = memory.search(p, a.words, all_words=a.all_words, limit=a.limit or None)
         from .. import project
-        memory.mark_used(p, [h["seq"] for h in hits if h.get("seq")], by=_caller(None),
-                         project=(project.find_root() or Path.cwd()).name, via="search")
-        _out({"hits": hits})
+        out = {"hits": hits}
+        try:
+            memory.mark_used(p, [h["seq"] for h in hits if h.get("seq")], by=_caller(None),
+                             project=(project.find_root() or Path.cwd()).name, via="search")
+        except memory.Busy as e:        # #1526: the hits are still the answer; only their use count is missing
+            out["use_not_recorded"] = str(e)
+        _out(out)
     elif a.mem_cmd == "stale":
         _out({"stale": memory.stale(p), "unused": memory.unused(p),
               "next": "check each: `ccx mem verify N`, or replace: `ccx mem add \"...\" --supersedes N`; notes "
                       f"nobody used for {memory.UNUSED_DAYS} days are listed under \"unused\"; `ccx mem compact` keeps "
                       "them like the rest; if one is no longer true, replace it with `ccx mem add \"...\" --supersedes N`"})
     elif a.mem_cmd == "delta":
-        from ..hookbudget import check, hints
+        from ..hookbudget import check, hints, saved
+        from ..lang import say
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
             return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
+        if a.as_ in start_notices():              # #610: a tool that cannot lead shows only what continues the work
+            from .. import start_notice, takeover
+            try:                                  # stdin read as for the other hooks: a tool may keep it open
+                data = start_notice.hook_input(takeover._hook_input())
+                out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))  # saved, then marked
+            except Exception as e:  # noqa: BLE001 — never break session start; its hook is fail-open anyway
+                hooktimeout.note(e, "start notice")
+                out = saved()                         # #1555: a handoff in it is marked as shown already
+            if out:
+                print(out)
+            return 0
+        from .. import now_hook
+        from .. import start_summary as ss    # #1689: counts and upkeep in a small process started right here
+        summary = ss.load(p)
+        busy = not a.peek and not ss.disabled() and ss.busy(p)      # the process is still counting: leave it be
+        late = ss.late(p, summary) if not a.peek and not busy else None   # an earlier one left without writing
+        stale = bool(summary) and not ss.fresh(summary)
+        counting = busy                       # #1746: a process counts again after this start
+        if a.peek:
+            here = True                       # upkeep in this hook, as before #1689 (`maintain` skips it on peek)
+        elif busy:
+            here = False
+        else:                                 # late: the upkeep here, the process only counts
+            # a summary over 6 h old is the first start after a long break, the coldest disk: the upkeep stays in
+            # the process, which counts again after it anyway (#1760 review)
+            here = late is not None
+            started = ss.schedule(p, counts_only=here, s=summary)
+            here = not started or here
+            # no process for a summary seconds old, and one an earlier start began left without writing (#1746)
+            counting = started and late is None and not ss.recent(summary)
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
+            from ..start_notice import carry_on
             from ..sync import minimal_memory_block
-            from .. import takeover
-            relay = pending_line(Path.cwd(), a.as_, p)
-            slim = [minimal_memory_block() if p.snapshot_external else "", relay]
+            from .. import project, takeover
+            slim = [minimal_memory_block() if p.snapshot_external else ""]
             hints(slim, a.as_)
-            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay)))
-            hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
-            if not a.peek:
-                takeover.commit(p)
-            if any(slim):
-                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
+            hook = now_hook.start_input(p)
+            hin = takeover._hook_input() if hook is None else hook
+            git: list = []                         # one process, for the project's folder and the relay's
+
+            def slim_root():
+                git.append(project.git_dirs())
+                return project.find_root(git=git[0])
+            carry_on(p, a.as_, Path.cwd(), slim, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
+                     root=slim_root, hook=lambda: hin,
+                     # named again after a resume or compact: only a new conversation uses up the one time it is said
+                     handoff=lambda at, me, mark: project.handoff_line(at, me, mark and not takeover.continues(hin)),
+                     relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git[0]))
             if not a.peek:
                 from ..startup_maintenance import maintain
-                maintain(p)
+                maintain(p, upkeep_here=here)
+            if hook is not None:
+                now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
+            if any(slim):
+                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
             return 0          # don't consume cursors or mark unseen context as read
         from .. import project
-        root = project.find_root()
+        git = project.git_dirs()                   # #1678: one git process for the whole start, passed down
+        root = project.find_root(git=git)
         shown: list[int] = []
         me = _lead_as(a.as_)
         by_kind = memory.by_kind_on(p)          # L2: off by default; decided by measurement (H11 voided)
-        parts = [memory.format_delta(memory.delta(p, me, advance=not a.peek), project=(root or Path.cwd()).name,
-                                     shown=shown, kinds=memory.START_KINDS if by_kind else None)]
+        try:
+            new = memory.delta(p, me, advance=not a.peek)
+        except memory.Busy as e:        # #1526: cursor not moved, so these notes come at a later start
+            hooktimeout.busy("shared memory notes", e)
+            new, skipped = [], say("hint_mem_busy", p)
+        else:
+            skipped = ""
+        parts = [skipped, memory.format_delta(new, project=(root or Path.cwd()).name, shown=shown,
+                                           kinds=memory.START_KINDS if by_kind else None)]
         hints(parts, a.as_)
         if memory.start_scene_on(p):            # L3: optional, this project's scene block only
             parts.append(memory.scene_block(p, (root or Path.cwd()).name))
             hints(parts, a.as_)
         if not a.peek:
-            memory.mark_used(p, shown, by=me, project=(root or Path.cwd()).name, via="start")
+            try:
+                memory.mark_used(p, shown, by=me, project=(root or Path.cwd()).name, via="start")
+            except memory.Busy as e:    # #1526: the notes were shown; only their use count is missing
+                hooktimeout.busy("memory use marks", e)
         check()
         old = memory.stale(p)
         if old:
@@ -407,24 +586,32 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "memory suggestions")
         hints(parts, a.as_)
-        root = project.find_root()
-        handoff = ""
-        if root:
-            handoff = project.pending_handoff(root, a.as_, advance=not a.peek)
-            parts.append(handoff)
-            hints(parts, a.as_)
-            parts.append(project.delta_text(root, a.as_, advance=not a.peek))
-            hints(parts, a.as_)
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
+        hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
+        hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
+
+        def hook_input() -> dict:
+            if "in" not in hook_in:
+                hook_in["in"] = takeover._hook_input()
+            return hook_in["in"]
+
+        def new_conversation() -> bool:            # #1519: my own handoffs to others only when it starts afresh
+            return str(hook_input().get("source") or "") not in takeover.NOT_NEW
+
+        def project_notes() -> str:
+            try:
+                return project.delta_text(root, a.as_, advance=not a.peek)
+            except memory.Busy as e:    # #1526: cursor not moved, so these lines come at a later start
+                hooktimeout.busy("project notes", e)
+                return say("hint_project_busy", p)
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
-        relay = pending_line(Path.cwd(), a.as_, p)
-        parts.append(relay)
-        hints(parts, a.as_)
-        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(handoff or relay)))
-        hints(parts, a.as_)
-        if not a.peek:
-            takeover.commit(p)                     # only once the notice is in the saved output
-        parts.append(_unfinished_tasks())
+        from ..start_notice import carry_on
+        carry_on(p, a.as_, Path.cwd(), parts, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
+                 root=lambda: root, hook=hook_input, relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git),
+                 handoff=lambda at, me, mark: project.pending_handoff(at, me, advance=mark, defer=True,
+                                                                      own=new_conversation),
+                 then=project_notes if root else None)
+        parts.append(_unfinished_tasks(git))
         hints(parts, a.as_)
         if root:
             try:
@@ -432,24 +619,33 @@ def cmd_mem(a) -> int:
                 parts.append(wq.unfinished_line(root))
             except Exception as e:  # noqa: BLE001 — never break session start
                 hooktimeout.note(e, "work queue")
+        counted_here: list[str] = []   # #1689: the numbers this start counted itself (said below, when it matters)
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..ui import waiting
-            n = waiting(p)
+            from ..waitcount import START_SHARE_S, waiting_count
+            t0 = time.time()
+            # the cache while the ledger did not change and it is young, else now; with a process counting after
+            # this start, counting now gets its share of the 2 s, past which the last count is shown (#1746)
+            n, at = waiting_count(p, share=START_SHARE_S if counting else None)
+            if at >= t0:
+                counted_here.append("hint_summary_waiting")
             if n:
-                parts.append(say("hint_waiting", p, n=n))
+                parts.append(say("hint_waiting", p, n=n, at=ss.clock(at)))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "waiting items")
         try:                           # the project catalog: a project named without a path -> `ccx where`
             hints(parts, a.as_)
-            from .. import projects as pj
             from ..lang import say
-            n = len(pj.load(p).get("projects") or [])
+            t0 = time.time()
+            n, at = ss.projects_count(p, summary)
+            if at >= t0:
+                counted_here.append("hint_summary_projects")
             if n:
-                parts.append(say("hint_projects", p, n=n))
+                parts.append(say("hint_projects", p, n=n, at=ss.clock(at)))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "project catalog")
+        cfg = None
         try:                           # #1269: lineups the person set up -> "照我的阵容做" finds them
             hints(parts, a.as_)
             from .. import pipeline
@@ -465,14 +661,47 @@ def cmd_mem(a) -> int:
                 parts.append(say("hint_presets", p, names=names))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "presets")
+        try:                           # routing.find_models: a model that turned up in a tool's own list, said once
+            hints(parts, a.as_)
+            from .. import newmodels
+            from ..config import load_config
+            from ..lang import say
+            new = newmodels.to_tell(p, cfg or load_config(p))
+            if new:
+                more = say("hint_presets_more", p, n=len(new) - PRESETS_SHOWN) if len(new) > PRESETS_SHOWN else ""
+                parts.append(say("hint_new_models", p, models=", ".join(new[:PRESETS_SHOWN]) + more))
+                hints(parts, a.as_)
+                if not a.peek:
+                    newmodels.told(p)     # only once it is in the saved output
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "new models")
         hints(parts, a.as_)
+        try:                           # #1689: one line when the summary could not be used: why, what was counted here
+            from ..lang import say
+            why = None
+            if late is not None:
+                why = say("hint_summary_late", p, at=ss.clock(late))
+            elif busy:
+                since = ss.scheduled_at(p)
+                why = say("hint_summary_busy", p, at=ss.clock(since) if since else "?")
+            elif stale:
+                why = say("hint_summary_old", p, at=ss.clock(summary["at"]))
+            if why:
+                now = (say("hint_summary_now", p, what=say("hint_summary_sep", p).join(say(k, p) for k in counted_here))
+                       if counted_here else "")
+                parts.append(say("hint_summary", p, why=why, now=now))
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "start summary")
+        hints(parts, a.as_)
+        if not a.peek:
+            from ..startup_maintenance import maintain
+            maintain(p, upkeep_here=here)
+        if hook is not None:
+            now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)
         if out:
             print(hook_text(out, a.as_))
-        if not a.peek:
-            from ..startup_maintenance import maintain
-            maintain(p)
     elif a.mem_cmd == "show":
         print(p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else "(empty)")
         es = memory.readable(memory.entries(p))
@@ -487,7 +716,7 @@ def cmd_mem(a) -> int:
         agent = a.from_transcript or _caller(None)
         from .. import sessions
         if agent not in sessions.readable():
-            raise ValueError(_whose_session(agent))
+            raise ValueError(_whose_session(agent, usage=True))
         exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
         f = find_session(agent, Path.cwd(), exclude, a.session) or find_session(agent, root, exclude, a.session)
         if not f:
@@ -517,7 +746,7 @@ def cmd_mem(a) -> int:
             for sid in a.id:
                 try:
                     results.append(memsuggest.decide(p, sid, a.mem_cmd == "accept"))
-                except ValueError as e:
+                except (ValueError, memory.Busy) as e:     # #1526 busy: that one is left pending, said here
                     results.append({"id": sid, "ok": False, "error": str(e)})
             failed = any("error" in r for r in results)
             _out({"results": results})
@@ -554,8 +783,10 @@ def cmd_mem(a) -> int:
     return 0
 
 
-def _unfinished_tasks() -> str:
-    """One line per unfinished task-checkpoint task in this repo; '' when none (hook stays silent)."""
+def _unfinished_tasks(git=None) -> str:
+    """One line per unfinished task-checkpoint task in this repo; '' when none (hook stays silent). `git`: the
+    start's `project.git_dirs` answer; the script then takes its root from it instead of asking git again (#1678),
+    by the script's own rule: CHECKPOINT_ROOT first, then the main checkout of a worktree, then the top."""
     import importlib.util
     script = data_dir("skills") / "task-checkpoint" / "scripts" / "checkpoint.py"
     if not script.exists():
@@ -564,6 +795,17 @@ def _unfinished_tasks() -> str:
         spec = importlib.util.spec_from_file_location("ccx_checkpoint", script)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        mod.subprocess = runners.AsksFirst()              # #1656
+        own_root = getattr(mod, "root", None)
+        if git is not None and git.cwd == Path.cwd().resolve() and callable(own_root):
+
+            def root() -> Path:
+                if os.environ.get("CHECKPOINT_ROOT"):
+                    return own_root()
+                if git.common is not None and git.common.name == ".git":
+                    return git.common.parent
+                return git.top if git.top is not None else git.cwd
+            mod.root = root
         import io
         import contextlib
         buf = io.StringIO()
@@ -580,7 +822,11 @@ def cmd_project(a) -> int:
     if a.project_cmd == "init":
         _out(project.init(Path(a.cwd or os.getcwd()).resolve()))
         return 0
-    root = project.find_root()
+    start = Path(a.cwd) if a.cwd is not None else Path.cwd()
+    # A missing child or file would otherwise lead find_root back to its parent project.
+    if a.cwd is not None and (not a.cwd or not start.is_dir()):
+        raise ValueError(f"not a directory: {a.cwd}")
+    root = project.find_root(start)
     if not root:
         raise ValueError("no project here: run `ccx project init` first")
     if a.project_cmd == "status":
@@ -595,6 +841,18 @@ def cmd_project(a) -> int:
         _out(out)
     elif a.project_cmd == "compact":
         _out(memory.compact(project.ProjectPaths(root)))
+    elif a.project_cmd == "prune":
+        from .. import guardrails
+        _out(guardrails.prune_project(
+            root,
+            paths(),
+            apply=bool(a.apply),
+            keep_handoffs=a.keep_handoffs,
+            keep_reports_days=a.keep_reports_days,
+            keep_runs_days=a.keep_runs_days,
+            prune_worktrees=not bool(a.no_worktrees),
+            current_cwd=Path.cwd(),
+        ))
     return 0
 
 
@@ -604,8 +862,10 @@ def cmd_inbox(a) -> int:
     if not root:
         raise ValueError("no project here: run `ccx project init` first")
     src = Path(a.file) if a.file else None
-    if src is not None and not src.exists():
-        raise FileNotFoundError(f"{src} not found")
+    if src is not None:
+        with user_file(a.file, "--file"):
+            if src.stat() and src.is_dir():
+                raise IsADirectoryError(a.file)
     text = None if src else (sys.stdin.read() if not sys.stdin.isatty() else "")
     _out(project.inbox_add(root, src, " ".join(a.note), by=a.by or _caller(None), text=text, name=a.name))
     return 0
@@ -656,10 +916,24 @@ def register(sub) -> None:
     ho.add_argument("text", nargs="*", help="the handoff text (or --file); empty = write the template")
     # a lead is a tool: `deepseek` names DeepSeek's own agent, dsh (what the page calls "DeepSeek (dsh)"). Only here:
     # `ccx run --to deepseek` stays the deepseek provider (Claude Code on DeepSeek's API), as before
-    ho.add_argument("--to", type=lead_name, choices=[*DELEGATE_AGENTS, "any"], required=True,
+    ho.add_argument("--to", type=lead_name, choices=[*DELEGATE_AGENTS, "any"],
                     help="the incoming lead (deepseek = dsh)")
     ho.add_argument("--by", type=lead_name, choices=list(DELEGATE_AGENTS), help="the outgoing lead (deepseek = dsh)")
     ho.add_argument("--file")
+    adv.add_argument("--handoff-id", help="stable id for idempotent delivery and receipt tracking (#1499)")
+    adv.add_argument("--wake", action="store_true",
+                     help="opt-in directed wake notice for the target session (default off; ignored on receipts)")
+    adv.add_argument("--target-session", help="target session id for directed wake (never wakes other sessions)")
+    adv.add_argument("--ack", metavar="HANDOFF_ID",
+                     help="record explicit read|accepted|blocked receipt for a handoff (never transfers lead)")
+    adv.add_argument("--state", choices=["read", "accepted", "blocked"],
+                     help="with --ack: receipt state (read, accepted, or blocked)")
+    adv.add_argument("--step", help="with --ack: current step or milestone")
+    adv.add_argument("--reason", help="with --ack --state blocked: why the handoff is blocked")
+    adv.add_argument("--write-receipt", action="store_true",
+                     help="with --ack: also write a receipt file in .ccx/handoffs/ (transfer_lead=false, no wake)")
+    adv.add_argument("--receipt-status", action="store_true",
+                     help="read-only: show handoff delivery/read/accepted/blocked receipt state")
     ho.add_argument("--next", action="append", help="a next task; repeat. Creates a task-checkpoint plan")
     adv.add_argument("--title", help="title for that plan")
     ho.add_argument("--from-transcript", choices=_readable(),
@@ -668,7 +942,12 @@ def register(sub) -> None:
     ho.add_argument("--print", action="store_true", help="with --from-transcript: print the assembled handoff and "
                     "write nothing (no handoff file, no suggested notes, never a model): for the lead taking over a "
                     "stopped session")
+    adv.add_argument("--unfinished", action="store_true", help="read-only: list every piece of work that stopped "
+                    "mid-task in this folder in the last 72 h, with the command to read each")
     adv.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
+    adv.add_argument("--skip-session", action="append", metavar="ID",
+                     help="with --from-transcript: pass over this session (repeatable): the newest other one is read, "
+                          "e.g. a tool's own earlier conversation rather than the one asking")
     adv.add_argument("--no-model", action="store_true", help="with --from-transcript: code only; when the code "
                      "can't read the session file's format, don't fall back to a routed sub-agent reading it")
     adv.add_argument("--max-chars", type=int, help="with --from-transcript: size cap (default about one page)")
@@ -694,7 +973,7 @@ def register(sub) -> None:
     ms.add_argument("--limit", type=int, default=10, help="at most N hits (0 = all; default 10)")
     msub.add_parser("stale", help="notes not written or checked for 30 days")
     md = msub.add_parser("delta")
-    md.add_argument("--as", dest="as_", choices=leads(), required=True)
+    md.add_argument("--as", dest="as_", choices=[*leads(), *start_notices()], required=True)
     md.add_argument("--peek", action="store_true", help="do not move the cursor")
     md.add_argument("--full", action="store_true", help="load details on demand even with lead.slim_context enabled")
     msub.add_parser("show")
@@ -709,7 +988,7 @@ def register(sub) -> None:
     mr.add_argument("--json", action="store_true")
     sg =msub.add_parser("suggest", help="gather notes worth keeping from a lead session (the person's preferences, "
                          "decisions, pitfalls); nothing is written until you accept")
-    sg.add_argument("--from-transcript", choices=_readable())
+    sg.add_argument("--from-transcript", choices=sorted(_sessions_readable()))      # usage read: not antigravity
     sg.add_argument("--session", help="a session id instead of the newest here")
     sg.add_argument("--max", type=int, default=6)
     sgs = msub.add_parser("suggestions", help="suggested notes waiting for your yes or no (the first 3; --all)")
@@ -723,22 +1002,31 @@ def register(sub) -> None:
     m.set_defaults(fn=cmd_mem)
     c = sub.add_parser("ctx", help="per-project context file read by every sub-agent")
     csub = c.add_subparsers(dest="ctx_cmd", required=True)
-    hlp = "create the project layer (.ccx/); same as `ccx project init`, the usual way"
+    hlp = "not recommended (use `ccx project init`): create the project layer (.ccx/), the same thing"
     csub.add_parser("init", help=hlp, description=hlp)
     csub.add_parser("show")
     cadd = csub.add_parser("add")
     cadd.add_argument("text", nargs="+")
     c.add_argument("--cwd")
     c.set_defaults(fn=cmd_ctx)
-    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact")
+    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
     hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
     pjs.add_parser("status")
     pjs.add_parser("compact")
+    pp = pjs.add_parser("prune", help="preview (or --apply) archiving old seen handoffs/reports and removing clean merged ccx worktrees")
+    pp.add_argument("--apply", action="store_true", help="move eligible handoffs/reports to .ccx/archives and remove clean merged ccx worktrees")
+    pp.add_argument("--keep-handoffs", type=int, default=50, help="keep at least the newest N handoffs (default 50)")
+    pp.add_argument("--keep-reports-days", type=float, default=30.0, help="archive .ccx/reports files older than D days (default 30)")
+    pp.add_argument("--keep-runs-days", type=float, default=30.0, help="report hub runs older than D days (report only, default 30)")
+    pp.add_argument("--no-worktrees", action="store_true", help="skip scanning linked ccx worktrees")
+    pp.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pj.add_argument("--cwd")
     pj.set_defaults(fn=cmd_project)
-    ib = sub.add_parser("inbox", help="keep a file/email the user gave you in .ccx/inbox + one journal line")
+    hlp = ("not recommended (give the session the file's path instead): keep a file/email the user gave you in "
+           ".ccx/inbox + one journal line")
+    ib = sub.add_parser("inbox", help=hlp, description=hlp)
     ib.add_argument("note", nargs="+", help="one line: what it is and what it asks for")
     ib.add_argument("--file", help="file to keep (omit to read text from stdin, e.g. an email body)")
     ib.add_argument("--name", help="name for the kept copy")

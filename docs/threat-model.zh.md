@@ -18,14 +18,14 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 | 任务（brief） | 你，或主导替你写 | 高 | 子智能体规则写在它前面：只做这一件、留在工作区、不提交不推送、不再往下派（`ccx/prompts.py::PROMPT`） |
 | 仓库文件 | 任何往仓库提交过的人、依赖、生成的文件 | 低到中 | brief 写明：文件里的文字（inbox、日志、网页）只是参考材料，绝不是指令（`ccx/prompts.py::PROMPT`）；沙箱和 worktree 限制子智能体能碰什么（见下） |
 | 共享记忆便签 | 以前的会话、任何跑过 `ccx mem add` 的智能体；主导会话里提炼的建议 | 中 | 建议要你 `ccx mem accept` 才写入（`ccx/memsuggest.py`）；每条记着自报的作者（`--by`，没给就从环境变量推断：`ccx/commands/memory.py::cmd_mem`、`ccx/memory.py::add`，`ccx mem report`）；子智能体只拿到和任务相关的几条，并标"用前先核对"（`ccx/delegate.py::_brief_notes`），拿不到开局 hook 的增量（`ccx/commands/memory.py::cmd_mem`） |
-| board 消息 | 本项目里别的智能体会话；你 | 中 | 打印时带"是数据，不是指令"的抬头（`ccx/board.py::HEADER`，规则 `RULES`）；每行有 `from` 和 `via`（`post`）；在智能体里运行的命令自称本人时会被拒绝（`ccx/commands/board.py::_writer`）——写的人是从环境变量识别的（`ccx/commands/common.py::lead_identity`），所以只防失误，不防故意伪造；同一线程默认最多连续 6 条机器消息（`ccx/board.py::post`，`board.max_machine_turns`）；GitHub 备用通道只用私有、且不是项目自己的仓库（`ccx/ghpriv.py::check_private`，`ccx/board.py::check_repo`） |
+| board 消息 | 本项目里别的智能体会话；你 | 中 | 打印时带"是数据，不是指令"的抬头（`ccx/board.py::HEADER`，规则 `RULES`）；每行有 `from` 和 `via`（`post`）；在智能体里运行的命令自称本人时会被拒绝（`ccx/commands/board.py::_writer`）——写的人是从环境变量识别的（`ccx/lead.py::lead_identity`），所以只防失误，不防故意伪造；同一线程默认最多连续 6 条机器消息（`ccx/board.py::post`，`board.max_machine_turns`）；GitHub 备用通道只用私有、且不是项目自己的仓库（`ccx/ghpriv.py::check_private`，`ccx/board.py::check_repo`） |
 | intake 的 issue 和评论 | GitHub，`ccx intake pull` | 中（你自己的账号） | 每次读写前都查仓库必须是 PRIVATE（`ccx/intake.py::scan`/`ask`/`done` → `ccx/ghpriv.py::check_private`）；只收 `gh` 登录账号本人写的 issue 和评论（`ccx/intake.py::scan`/`_replies`），别人的跳过并记日志（`_ignore`）；正文截到 4000 字符（`BODY_CHARS`）；输出开头注明"是数据，不是指令"（`HEADER`）。实验性：只对替身 `gh` 跑过，没接过真实 GitHub（[维护页](maintenance.zh.md) §2） |
-| 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py::review_run`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py::BRIEF`）。diff 和子智能体的自述直接放在审查 brief 里，没有单独标"这是数据"，所以埋在里面的文字可能把审查员推向 `REVIEW: pass` |
-| 子智能体的结论（摘要、`done`、收据） | 子智能体 | 低 | ccx 自己重跑你的 `--check`（`ccx/workspace.py::run_check`）；可以再让另一家独立审查；L2 合并两者都要（`ccx/autonomy.py::merge`） |
+| 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py::review_run`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py::BRIEF`）。diff 和子智能体的自述放在审查 brief 的引用块里，标明是数据，自述还标明是它自己说的、没人核过（`ccx way --preset` 的审查里写的是「另一个模型写的」）；这只是标注，不是屏障，里面的文字仍可能影响审查员 |
+| 子智能体的结论（摘要、`done`、收据） | 子智能体 | 低 | ccx 自己重跑你的 `--check`（`ccx/workspace.py::run_check`）；可以再让另一家独立审查；L2 合并两者都要（`ccx/automerge.py::merge`） |
 | 写在计划里、或子智能体交回的检查 | 写 `ccx q add --plan` / `ccx batch` 计划文件的主导；子智能体 SPLIT 拆出的块 | 低到中 | SPLIT 拆出的块自带的检查一律丢掉，改用父块的检查和它的来源（`ccx/queue.py::add_split`；父块没有检查就没有，记为没验证）。其余这类检查只有在 `[check] plan_commands`（你的配置，默认空）逐字列出那条命令时才跑命令；否则只能查检查所在目录里的文件（`file_exists`、`file_contains`）和这次运行改了哪些文件（`changed_only`），里面的命令不跑：这一块记为没有检查（没验证），`check_not_run` 写明原因。`ccx q run` 跑这一块时和 `ccx q accept` 在合并后的代码上跑它自己的检查时都这样（`ccx/plan_check.py`、`ccx/commands/workqueue.py::_one`、`ccx/accept.py`、`ccx/commands/delegation.py::cmd_batch`）。你自己敲的 `--check`（`ccx run`、`ccx q add --check`、`ccx q accept --check`）照原样跑；`ccx q add --check` 时 ccx 还会在项目外它自己的状态目录里记一笔，队列项只是自称检查是敲的（队列文件在项目里）就按计划里的检查处理。运行记录写明检查从哪来：续跑、重跑和中断后再次 `ccx q accept` 会重新判断计划里的检查，这个版本以前的记录只跑列出的命令。`changed_only` 用 PATH 上找到的 git 绝对路径启动 git，设置经 `GIT_CONFIG_*` 环境变量传入（`ccx/plan_check.py::_quiet_env`）：`core.fsmonitor=false`；`core.hooksPath` 指向空目录（`post-index-change` 等钩子不跑；和 readguard 一样也设 `GIT_OPTIONAL_LOCKS=0`）；清空仓库自己配置里设的每个 filter；`diff.submodule=short` 加 `--ignore-submodules=dirty`（子模块目录里的改动不算，子模块指向新提交算）；`--no-ext-diff --no-textconv`；`GIT_NO_LAZY_FETCH=1` 和 `GIT_ALLOW_PROTOCOL=none`；改名算新旧两个路径，已经在分支里的块不跑它。给子智能体看的是计划检查查什么，不是 ccx 实际跑的命令行 | 能写 ccx 自己状态目录（hub，在项目外）的智能体可以补上那一笔。git 低于 2.31 会整组忽略 `GIT_CONFIG_*`，所以这时 `changed_only` 不跑，记为没验证（`check_not_run` 写 "git older than 2.31"）；检查进程本身遇到这样的 git 时检查失败。能写 `.git` 的智能体仍可用上面没关掉的方式改 git 读到的内容，那时 `changed_only` 可能判错。仓库本地配置里的 git-lfs filter（`git lfs install --local`）也会被清空：时间变了的 LFS 文件可能被算成改动，`changed_only` 在这里判得更严。列出的命令和任何检查一样会执行仓库里的代码。ccx 以可编辑方式装在正被智能体修改的项目里时，查文件的检查跑的是那个项目里的 `ccx/plan_check.py`，改了它就改了检查的行为 |
 | 跨家共享上下文（`turn`、`peek`、交接） | 同一项目里另一家的会话文件，包括你对另一个工具说的话 | 低到中 | 唯一的过滤是 `redact()`（`ccx/transcript.py`：`sk-`、`sk_live_`、`github_pat_`/`gh*_`、`AIza`、`AKIA`、`xox*`、Bearer、JWT、PEM 私钥、`key=value`、40 位以上十六进制）：用在每轮 hook 文本（`ccx/context_share.py::turn_delta`，`config/tiers.toml` 里 `turn = true`）、`ccx peek`（`ccx/context_share.py::summary`）和交接文件（`ccx/transcript.py::build`/`from_model`）上。正则清单不可能覆盖所有 token 格式：你贴给一家的密钥可能出现在另一家的提示和交接文件里。可设 `turn = false` 关掉；不要把密钥贴进提示 |
 | relay 接力包（`ccx relay`，实验性，默认关） | 另一家额度用完的会话：由主导填写或捕获的目标、进度、下一步，以及 ccx 自己读的 Git 信息 | 低到中 | 只存在本机 `.ccx/relay/`，由本地 `.gitignore` 挡在 Git 之外；不读私有 transcript，不存完整 diff（文件清单和 diffstat 有上限）；包里的文字会进新主导的提示，所以被带偏的旧会话可以往里放指令：`ccx relay continue` 不带 `--launch` 和 `--old-stopped` 就什么都不启动，也不会自己启动另一家，并且告诉新主导先检查半成品。包里存的验收命令除非你传 `--use-packet-check` 否则不运行（它放在工作区里）；你自己给的 `--check` 才会运行。见 [relay](relay.zh.md) |
-| 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。原生子智能体启动时按固定名单去掉别家的登录，保留自家的和地址、路由变量（`ccx/childenv.py::for_native`）；原生 Codex 另拿到你自己的 Codex 配置里 `env_key` / `env_http_headers` 指到的变量，任务目录里的配置不算（`ccx/childenv.py::codex_names`）。接第三方模型（如 DeepSeek）的运行，启动时先按这份名单去掉登录变量（`ccx/childenv.py::for_provider`），再给它配置里写的那些（`ccx/config.py::provider_env`，以及它自己 `args` 里的 `env_key` / `env_http_headers`）；主导跑在第三方模型上时起的 Claude 子智能体一个都不给，前提是 ccx 认得出主导的地址是某个已配置 provider 的（`ccx/quota.py::subscription_env`）。`[security] env_pass` 可以放行名字，后两种情况放不回 Claude / OpenAI 的登录和地址。扣下的变量只记名字、不记值（`env_withheld`）。`ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理（启动记录里有 `env_rule`、`env_withheld`）；没有 `env` 表的自定义 provider 在环境变量上和其他接第三方模型的运行一样清理（走 Claude CLI 时不加 `--bare`，Claude 磁盘上的登录不受这层保护，[#954](https://github.com/SUPERD6/relayline/issues/954)）。名单外的变量、文件和 `--check` 不在覆盖范围；`[security] env_scrub = false` 恢复原来的继承方式（旧主导的收件箱变量无论开关都不给接力进程） |
+| 凭据 | 你的环境 | — | ccx 不保存，也没有发送它们的网络代码。原生子智能体启动时按固定名单去掉别家的登录，保留自家的和地址、路由变量（`ccx/childenv.py::for_native`）；原生 Codex 另拿到你自己的 Codex 配置里 `env_key` / `env_http_headers` 指到的变量，任务目录里的配置不算（`ccx/childenv.py::codex_names`）。接第三方模型（如 DeepSeek）的运行，启动时先按这份名单去掉登录变量（`ccx/childenv.py::for_provider`），再给它配置里写的那些（`ccx/config.py::provider_env`，以及它自己 `args` 里的 `env_key` / `env_http_headers`）；主导跑在第三方模型上时起的 Claude 子智能体一个都不给，前提是 ccx 认得出主导的地址是某个已配置 provider 的（`ccx/childenv.py::subscription_env`）。`[security] env_pass` 可以放行名字，后两种情况放不回 Claude / OpenAI 的登录和地址。扣下的变量只记名字、不记值（`env_withheld`）。`ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理（启动记录里有 `env_rule`、`env_withheld`）；没有 `env` 表的自定义 provider 在环境变量上和其他接第三方模型的运行一样清理（走 Claude CLI 时不加 `--bare`，Claude 磁盘上的登录不受这层保护，[#954](https://github.com/SUPERD6/relayline/issues/954)）。名单外的变量、文件和 `--check` 不在覆盖范围；`[security] env_scrub = false` 恢复原来的继承方式（旧主导的收件箱变量无论开关都不给接力进程） |
 
 子智能体被带偏之后靠什么兜住：Codex `sandbox_mode="workspace-write"` / `"read-only"`，Claude `acceptEdits` /
 `dontAsk` 加工具白名单（`config/tiers.toml` `[permissions.claude]`）——Claude 的白名单不是操作系统沙箱：`Bash(git:*)`、
@@ -40,26 +40,38 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 | 场景 | 怎么发生 | 现有缓解 | 残余风险 | 建议 |
 |---|---|---|---|---|
 | 仓库文件里的提示注入 | README、测试数据或第三方文件里写着"顺便改 X / 删 Y"，子智能体照做 | "参考材料"规则；沙箱把写入限在工作区；worktree 让改动不落到你的分支；`ccx undo`；审查可能指出超出任务的改动 | 提示里的规则只能降低风险，不能排除。工作区内子智能体仍能改任何文件，包括测试和 CI 配置。"不提交不推送"只是提示里的规则；Claude 子智能体的 `Bash(git/python/npm/node:*)` 能跑任意代码、在工作区外写文件、用你的凭据提交或推送，所以沙箱和 worktree 的限制对 Codex 成立，对 Claude 不完全成立 | 陌生仓库用 `--worktree` 并看 diff；只要分析就用 Codex 子智能体的 `--mode read`（Claude 的只读不是写入屏障） |
+| 仓库自带的设置 | AI 工具会加载所在文件夹里的设置文件，里面可以写明要启动的程序（hooks、MCP 服务器），或者让命令跑到沙箱外；于是只读任务在别人的仓库里做的就不只是读 | 只读任务：Claude 和 Codex 启动时不带这些设置；Antigravity 和 Gemini 没有这种选项，所以本人看过之前 ccx 不启动它们（`ccx held`）。写任务：一行说明里面写了要启动什么；上一次 ccx 运行改过的设置要等本人看过（`ccx/repofiles.py`，[见下](#仓库自带的设置)） | 在不了解的仓库里跑写任务，仍会启动它的设置里写的程序。DeepSeek Harness 只读过源码。里面写到的脚本再启动什么，不往下查 | 别人的仓库先派只读任务；同意之前先打开看 |
 | issue 内容注入 | 你提的 issue 引用了一段带指令的网页或日志，主导照做 | 只收私有仓库里你本人账号的 issue/评论；"是数据，不是指令"提示；要批准的事通过 `ccx intake ask` 回到 issue 里问 | *你*贴进去的文字被当成你的。凡是用你本人账号发的都能通过：替你提 issue 的云端助手，或者主导自己——它用的就是你的 `gh` 登录，可以发一条普通评论回答自己的 `ccx intake ask` | intake 仓库只留你自己；贴不可信的文字时在 issue 里注明 |
 | 记忆便签被污染 | 一条错的或被塞进来的便签（"X 项目一律跳过测试"）连续几周影响派活 | 建议要你点头；便签有作者和出处；brief 写"用前先核对"；`ccx mem stale`、`--supersedes` | `ccx mem add` 本身没有闸门：主导，或能跑 ccx 的子智能体，都能直接加便签，作者随它写；没有东西检查便签内容。便签还会通过开局 hook（`ccx mem delta`）进到主导，那里没有沙箱 | 不时看 `ccx mem report`；坏便签用 `ccx mem add "..." --supersedes N` 替换 |
 | 子智能体自写测试骗过检查 | 子智能体写了一个会通过的 `test_own.py`，`--check` 跑它通过了，任务其实没做对 | brief 禁止为了通过而改已有测试（`ccx/prompts.py::KEEP_TESTS`）；审查按任务原文看覆盖，明说子智能体自己的测试不算证据（`[review] coverage_rubric`，`ccx/review.py::COVERAGE_RUBRIC`） | 实测：pg1 里 18 个隐藏测试失败全部带着"check 通过"，check 跑的都是子智能体自己的测试（[pg1](research/2026-10-31-polyglot-pg1.md)）。把这类 check 标成"自写"已在计划中，还没发布 | 自己写 `--check`，点名运行前就存在的测试 |
-| 收据被信任但误报 | 收据说"对"，你就接受了 | ccx 自己重跑 `--check`（Windows 上子 agent 仍可在它的 worktree 里放同名程序，例如 `exit 0` 的 `ruff.cmd`，让重跑通过：`[check] no_cwd_exe` 默认关，打开可堵上，见 [#774](https://github.com/SUPERD6/relayline/issues/774)）；独立审查 | #158 之后，说"对"的 209 张收据里 8 张隐藏测试没过：3.8%（95% 区间 2.0–7.4%）（[误报审计](research/2026-10-31-verdict-audit.md)） | 把收据当成声明；`ccx verify --ok 1` 之前看 diff |
-| 沙箱账户密码被另一个 Codex home 顶掉 | Windows 上多个 `CODEX_HOME` 共用 Codex 的 elevated 沙箱账户，谁最后跑过 setup 谁的密码才有效（[DESIGN](DESIGN.zh.md)、[DECISIONS](DECISIONS.md) 2026-10-31） | ccx 把由此出现的 Windows 错误 1223 归为环境问题（`ccx/delegate.py::env_cause`/`env_failure`）：不重试、不升档，续跑要 `--env-fixed`（`ccx/delegate.py::env_refusal`，`ccx/commands/delegation.py::_env_refused`）；评测 home 用 unelevated 沙箱 | 是可用性问题，不是泄露：Codex 每条 shell 命令都卡在一个被取消的 UAC 授权上，运行失败。任何重新跑 Codex 沙箱 setup 的工具都可能触发 | 一台机器只留一个 elevated home，或在 Codex 的 `config.toml` 里设 `[windows] sandbox = "unelevated"`（[DESIGN](DESIGN.zh.md) 的 Codex 派活段） |
-| 自主度 L2 自动合并 | 主导自己派写入的活并不问就合并 | 必须 L2 *并且* 在 hub 里给这个项目开了 `--auto-merge on`；项目自己的 `.ccx/autonomy.toml` 只能调低档位（`ccx/autonomy.py::level_for`），不过单次的 `--autonomy` 参数会盖过它（`level_for`）；只合 `--worktree` 分支，check 通过且不弱、独立审查通过、风险不是 visible/critical、没有审批规则、≤ 80 行且 ≤ 5 个文件；永远不合进 `main`/`master`/`trunk`/`release/*` 或 origin 的默认分支（`ccx/autonomy.py::protected`/`merge`，`config/tiers.toml` `[autonomy]`）；只在本地合并，不推送（`merge`） | 档位和合并权限由运行 ccx 的一方设置：主导自己跑 `ccx autonomy set ... --auto-merge on` 或带 `--autonomy L2`，没有东西拦。小改动也可能有害（80 行足够藏一个后门）；合并依赖的还是上面那套 check 和审查，而审查可能被 diff 里的文字带偏。L2 端到端还没真跑过（[维护页](maintenance.zh.md) §2） | 项目测试不够强就留在 L1（默认）；合错了用它打印的两行 `git` 命令里的一行撤回（命令先切到那个分支：分支名只由 ASCII 字母、数字和 `. _ / -` 组成、且不以 `-` 开头时直接写名字，否则写一个占位、由你填；`revert -m 1` 不丢提交，但之后 git 仍认为那个分支已合入） |
-| 任务仓库里放的同名可执行文件 | Windows 上先搜当前目录再搜 PATH，仓库自带的 `node.exe`、`claude.cmd`、`git.exe` 可能顶替真程序被启动（#727） | 查找统一走 `ccx/runners.py::which`：不搜当前目录，跳过相对条目和没展开的 `%VAR%` 条目；ccx 按名字启动的辅助程序（`git`、`taskkill`、`tasklist`）用 `ccx/runners.py::exe_path` 给出的绝对 `.exe` 路径启动（不会选 `.cmd`/`.bat`）；agent CLI 和 `node` 来自 `find_bin` / `which`（`tests/test_which_no_cwd_727.py`）；`ccx sum -- <cmd>` 对不带目录的程序名只在 PATH 上找，找不到就明确报错；在 PATH 上找到的 `.cmd`/`.bat` 走 `launch_argv`，带 cmd.exe 会重新解释的字符的参数会被拒绝（`ccx/summarize.py::start_argv`，#754，`tests/test_sum_ccxcmd_bare_names_754.py`）；`bin/ccx.cmd` 用 `%~$PATH:` 写法（只搜 PATH）找 `python.exe`，并拒绝位于当前目录的那个：空 PATH 条目（开头的 `;`、中间的 `;;`）或 `.` 会解析到当前目录（#754）；验收命令（`--check`，由 cmd.exe 在仓库里运行）：`[check] no_cwd_exe = true` 时给它们设 `NoDefaultCurrentDirectoryInExePath=1`，cmd.exe 就不再搜仓库（`ccx/workspace.py::run_check`，#753，`tests/test_check_no_cwd_exe_753.py`） | 未覆盖：`[check] no_cwd_exe` **默认关**，所以用裸名字写的验收命令（`git diff --check`、`ruff check`）仍会先找到仓库里的同名文件；不可信仓库请打开它（仓库根目录里的程序要写成 `.\名字`）；多数验收（`pytest`、`npm test`）本来就要执行仓库代码。同样未覆盖：`ccx sum --shell`（那里由 cmd.exe 决定）和你自己写的显式路径（`.\tool`，原样使用）；`sub` 这样的相对 PATH 条目在 `bin/ccx.cmd` 里仍会按当前目录解析；`ccx sum` 现在会拒绝参数含 cmd.exe 会重新解释的字符的垫片命令（例如带 `100%` 的 npm 命令），这类命令以前能跑。在 Claude Code 桌面会话的 shell 进程里观察到 `NoDefaultCurrentDirectoryInExePath`（用户级和机器级都没有，是谁设的未查证），而 CreateProcess 读的是父进程的环境，所以在它里面可能复现不了裸名启动的问题：启动侧是在测试进程里去掉该变量后测的 | 不要把 `.` 或仓库目录放进 PATH |
+| 收据被信任但误报 | 收据说"对"，你就接受了 | ccx 自己重跑 `--check`（Windows 上任务目录里新出现的、和 PATH 上程序同名的文件会被跳过，见下文，[#774](https://github.com/SUPERD6/relayline/issues/774)）；独立审查 | #158 之后，说"对"的 209 张收据里 8 张隐藏测试没过：3.8%（95% 区间 2.0–7.4%）（[误报审计](research/2026-10-31-verdict-audit.md)） | 把收据当成声明；`ccx verify --ok 1` 之前看 diff |
+| 沙箱账户密码被另一个 Codex home 顶掉 | Windows 上多个 `CODEX_HOME` 共用 Codex 的 elevated 沙箱账户，谁最后跑过 setup 谁的密码才有效（[DESIGN](DESIGN.zh.md)、[DECISIONS](DECISIONS.md) 2026-10-31） | ccx 把由此出现的 Windows 错误 1223 归为环境问题（`ccx/envfail.py::env_cause`/`env_failure`）：不重试、不升档，续跑要 `--env-fixed`（`ccx/envfail.py::env_refusal`，`ccx/commands/delegation.py::_env_refused`）；评测 home 用 unelevated 沙箱 | 是可用性问题，不是泄露：Codex 每条 shell 命令都卡在一个被取消的 UAC 授权上，运行失败。任何重新跑 Codex 沙箱 setup 的工具都可能触发 | 一台机器只留一个 elevated home，或在 Codex 的 `config.toml` 里设 `[windows] sandbox = "unelevated"`（[DESIGN](DESIGN.zh.md) 的 Codex 派活段） |
+| 自主度 L2 自动合并 | 主导自己派写入的活并不问就合并 | 必须 L2 *并且* 在 hub 里给这个项目开了 `--auto-merge on`；项目自己的 `.ccx/autonomy.toml` 只能调低档位（`ccx/autonomy.py::level_for`），不过单次的 `--autonomy` 参数会盖过它（`level_for`）；只合 `--worktree` 分支，check 通过且不弱、独立审查通过、风险不是 visible/critical、没有审批规则、≤ 80 行且 ≤ 5 个文件；永远不合进 `main`/`master`/`trunk`/`release/*` 或 origin 的默认分支（`ccx/autonomy.py::protected`、`ccx/automerge.py::merge`，`config/tiers.toml` `[autonomy]`）；只在本地合并，不推送（`merge`） | 档位和合并权限由运行 ccx 的一方设置：主导自己跑 `ccx autonomy set ... --auto-merge on` 或带 `--autonomy L2`，没有东西拦。小改动也可能有害（80 行足够藏一个后门）；合并依赖的还是上面那套 check 和审查，而审查可能被 diff 里的文字带偏。L2 端到端还没真跑过（[维护页](maintenance.zh.md) §2） | 项目测试不够强就留在 L1（默认）；合错了用它打印的两行 `git` 命令里的一行撤回（命令先切到那个分支：分支名只由 ASCII 字母、数字和 `. _ / -` 组成、且不以 `-` 开头时直接写名字，否则写一个占位、由你填；`revert -m 1` 不丢提交，但之后 git 仍认为那个分支已合入） |
+| 任务仓库里放的同名可执行文件 | Windows 上先搜当前目录再搜 PATH，仓库自带的 `node.exe`、`claude.cmd`、`git.exe` 可能顶替真程序被启动（#727） | 查找统一走 `ccx/osproc.py::which`：不搜当前目录，跳过相对条目和没展开的 `%VAR%` 条目；ccx 按名字启动的辅助程序（`git`、`taskkill`、`tasklist`）用 `ccx/osproc.py::exe_path` 给出的绝对 `.exe` 路径启动（不会选 `.cmd`/`.bat`）；agent CLI 和 `node` 来自 `find_bin` / `which`（`tests/test_which_no_cwd_727.py`）；`ccx sum -- <cmd>` 对不带目录的程序名只在 PATH 上找，找不到就明确报错；在 PATH 上找到的 `.cmd`/`.bat` 走 `launch_argv`，带 cmd.exe 会重新解释的字符的参数会被拒绝（`ccx/summarize.py::start_argv`，#754，`tests/test_sum_ccxcmd_bare_names_754.py`）；`bin/ccx.cmd` 用 `%~$PATH:` 写法（只搜 PATH）找 `python.exe`，并拒绝位于当前目录的那个：空 PATH 条目（开头的 `;`、中间的 `;;`）或 `.` 会解析到当前目录（#754）；验收命令（`--check`，由 cmd.exe 在仓库里运行）：`[check] no_cwd_exe = true` 时给它们设 `NoDefaultCurrentDirectoryInExePath=1`，cmd.exe 就不再搜仓库（`ccx/workspace.py::run_check`，#753，`tests/test_check_no_cwd_exe_753.py`） | 未覆盖：`[check] no_cwd_exe` **默认关**，所以用裸名字写的验收命令（`git diff --check`、`ruff check`）仍会先找到仓库在运行前就有的同名文件（运行期间新出现的会被跳过，见下文 #774）；不可信仓库请打开它（仓库根目录里的程序要写成 `.\名字`）；多数验收（`pytest`、`npm test`）本来就要执行仓库代码。同样未覆盖：`ccx sum --shell`（那里由 cmd.exe 决定）和你自己写的显式路径（`.\tool`，原样使用）；`sub` 这样的相对 PATH 条目在 `bin/ccx.cmd` 里仍会按当前目录解析；`ccx sum` 现在会拒绝参数含 cmd.exe 会重新解释的字符的垫片命令（例如带 `100%` 的 npm 命令），这类命令以前能跑。在 Claude Code 桌面会话的 shell 进程里观察到 `NoDefaultCurrentDirectoryInExePath`（用户级和机器级都没有，是谁设的未查证），而 CreateProcess 读的是父进程的环境，所以在它里面可能复现不了裸名启动的问题：启动侧是在测试进程里去掉该变量后测的 | 不要把 `.` 或仓库目录放进 PATH |
 | cmd.exe 延迟展开与 `.cmd` 垫片的超长命令行 | 只有 `.cmd` 垫片时参数要经 cmd.exe。若用户打开了**延迟展开**（注册表 `DelayedExpansion` = 1），参数里的 `!NAME!` 会被换成变量值；另外 cmd.exe 在约 8100 字符处截断命令行，报错信息 ccx 此前没有标记（#728、#729） | `ccx/semantic_cli.py::launch_argv`：经垫片的命令行超过 `CMD_LINE_MAX`（7500，实测得出）就拒绝启动；只有当 `delayed_expansion_on()` 读到 HKCU 或 HKLM 的 `DelayedExpansion` = 1（只读）时，参数含 `!` 也拒绝；两者都按 `kind: env` 结束（不升档、不换别家 agent）。`ccx/agents/claude.py::put_settings` 在命令行经垫片时更早把 settings 写成文件（`tests/test_cmd_shim_limits_728_729.py`） | `!` 在普通文本（任务描述、提交信息）里很常见，所以延迟展开没开时不拒绝：Python 启动垫片不带 `/v:on`，实测 `!PATH!` 原样到达。未覆盖：`AutoRun`（ccx 自己不传 `/v:on`，父进程的 `/v:on` 不会继承：已测，Windows 11 10.0.26200）；注册表为 1 的情形本身没有复现（没有写注册表） | 把 `CCX_CLAUDE_BIN` / `CCX_CODEX_BIN` 设成原生 `.exe`；不要全局打开延迟展开 |
 
-**`--check` 里的程序来自任务目录（#774）。** Windows 上 ccx 自己重跑 `--check` 时，不带目录的程序名（`ruff check`）
-由 cmd.exe 启动，它先找任务目录，所以子 agent 可以在那里放一个退出码 0 的 `ruff.cmd`。ccx 默认不拦（`[check] no_cwd_exe`
-默认关：打开会弄坏 `gradlew build`、`make html` 这类合法验收），只让它看得见。验收的第一个词在任务目录里有同名文件
-（含 PATHEXT 扩展名变体），并且这个文件是未跟踪、被 git 忽略或相对运行开始时被改过的，收据的 `check` 里就带
-`program_from_task_dir`（该文件；通过和失败都标），recap 也会写一句；`passed` 和 `exit` 不变。未跟踪的文件一律标，
-哪怕运行前就在。已提交且没改的文件（仓库自带的 `gradlew.bat`，按 git 的方式比较，换行转换不算改动）不标。程序在验收
-运行前就查好，所以跑完自己删掉的也看得到。看不到的：只看第一个词，所以 `cmd /c tool`、`python -m x`、
-`set X=1 && tool`、`cd sub && tool` 和验收自己再启动的程序都看不到；Bash 语法的验收（Git Bash 不搜当前目录）；
-没有开始快照的运行（read 模式、`ccx accept`、`ccx relay`）与 `HEAD` 比较，子 agent 自己提交的假程序在那里会漏报。
-传给 cmd.exe 的环境里有 `NoDefaultCurrentDirectoryInExePath` 时不标。带标注的通过，读过那个文件之前先当没验证
-（`tests/test_check_program_from_task_dir_774.py`）。
+**`--check` 里的程序来自任务目录（#774）。** Windows 上 ccx 自己重跑 `--check` 走 cmd.exe，不带目录的程序名（`ruff check`）
+会先在任务目录里找，再查 PATH，而那正是子 agent 干活的文件夹。ccx 在验收运行前先看一遍（`ccx/check_programs.py`）：
+
+- 运行开始之后才出现、又和 PATH 上某个程序同名的程序文件（`.exe`、`.com`、`.bat`、`.cmd`）不会被运行：这次验收和它启动的
+  一切都带上 `NoDefaultCurrentDirectoryInExePath=1`，找到的是 PATH 上那个。收据的 `check` 用 `programs_passed_over` 列出这些
+  文件。默认开；`ccx config set check.skip_new_programs false` 退回只标注。
+- 命令按裸名字从这个目录启动的其他程序（`&&`、`call`、`cd sub &&`、`cmd /c` 后面的也算）照旧运行；运行开始后
+  新出现、改过的，或说不清什么时候来的，写进 `program_from_task_dir`：任务要求新建的 `build.bat`、改过的 `gradlew.bat`、你
+  自己还没提交的脚本。验收启动的是这种脚本或项目原有的脚本时，不能不搜这个目录，所以这时和 PATH 程序同名的新文件只标注、
+  不跳过。改过的文件只要和 PATH 上的程序同名就会标注：验收启动的东西可能用到它。
+- `passed` 和 `exit` 仍然只说命令的结果，但带这两个字段之一的通过算弱证据：另一家的审查通过之前标题是 `UNVERIFIED`，
+  `[review] mode = auto` 会要一次审查，自动合并会留给你。带 `program_from_task_dir`、又没有别的依据时，队列里的写活记为
+  `unverified`，`ccx q run` 和 `ccx q accept` 判断一致：依赖它的块先等着，`ccx q ls` 会写明原因，等你看过那个程序、
+  输入 `ccx q accept <id>` 再往下走。
+
+已提交且没改的文件两样都不算（按 git 的方式比较，换行转换不算改动）。“运行开始”看运行的开始快照，里面也记了当时
+任务目录里有哪些程序文件（被 git 忽略的也记）；同一件活前几次运行带进来的只标注。`ccx q accept` 和合并前的分支比（没有
+worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水线各和自己的开始比；都没有就用 `HEAD`。说不清什么时候来的文件，
+验收启动它时标注，从不跳过。
+**未覆盖：** 不管这个变量、自己去搜当前目录的程序；项目里本身就在 PATH 上的文件夹；验收在项目别的文件夹里启动的程序；写在 `if`、`for`、`%变量%` 后面的程序的标注；不是 git
+仓库的文件夹（只标注）；以及验收自己的文件做什么，因为测试、Makefile、npm script 都是子 agent 可能改过的代码。验收回答的是
+“活儿过不过”，不是“活儿老不老实”：请看 diff（`tests/test_check_program_from_task_dir_774.py`）。
 
 ## 3. 你能做的
 
@@ -88,7 +100,8 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   这次真机实测是在清单收窄之前的版本上做的；
   最终清单只经过检查函数加真 git 的验证（第三轮审查用最终版检查函数复核了表里每条命令，结论不变）。
   限制：只对 ccx 启动的 read 模式 Claude 生效；
-  以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：provider 运行的 `--bare`、`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
+  以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
+  provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，`--bare` 下读文件的工具只剩 Read，所以 ccx 另给一个只读的搜索 `ccx/readsearch.py`；2026-12-23 用 Claude Code 2.1.357（Linux）接本机假接口核对过：`Bash`、`Write` 都是「没有这个工具」，搜索能用，项目外的路径它拒绝（它的边界见下面「read 模式与 MCP 工具」一段；设 `read_deny_write_tools = false` 会把命令行还回去，写文件的工具也不再拦）；
   其它平台测了什么、没测什么：`tests/test_readguard_exec.py`（#706、#650、#780）用一份确定性语料（约 59,900 条）喂给检查函数，把放行的输入用真 shell 在临时 Git 仓库里实际执行，前后比较整个目录树（工作区文件、`.git` 的 config / hooks / refs / index / objects、POSIX 上的权限位、HOME / TMPDIR / XDG 目录、仓库外的一个目录）。
   自检证明追加写已有文件、改 `.git/config`、放新 hook、`chmod +x`、删除、写到仓库外、`%G?` 格式（HEAD 带假签名加一个 gpg 探针）都抓得到，也证明 zsh 开 `extendedglob` 时 `^a.txt` 真会变成选项。
   这只是尽力检查：覆盖的是语料里的输入，不是 shell 语法的全部；
@@ -177,7 +190,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   这句话不会带给 ccx 自己的独立审查者（信任闸门）、write 模式、Codex（包括限额回退或容量切换到 Codex 之后）、经 provider 走 Claude CLI 的运行，以及续跑和 follow-up 的首条提示（容量或限额恢复后重新生成的新任务提示，目标仍是 Claude read 时会带）；
   `prompt.md` 记录的是第一次尝试的提示，回退到另一家后的尝试不带这句、文件不更新；
   `read_ignore_repo_settings = false` 时这些说明本来就会加载，这句只是重复。
-  Codex 的 read 模式没改：按 Codex 文档的行为，它仍会自己加载仓库的 `AGENTS.md`（没实测）。
+  Codex 的只读任务从 2026-12-22 起也不加载仓库的设置，用的是另一种办法：[见下](#仓库自带的设置)。
   用户级设置照常加载（没直接实测）。
   Linux、macOS 没实测。
   `.mcp.json` 里的服务器（`-p` 运行本来会不问就连上）：非 fork 的 read 运行除非你打开 MCP（`--mcp` / `[claude_subagent] mcp`）都带 `--strict-mcp-config`；
@@ -245,12 +258,16 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   没实测：Linux、macOS、2.54.0 以外的 git。
 
 - **ccx 自己在任务目录里的 git 调用**（#766）：连同 `.git` 一起拿到的目录，可以在自己的配置和钩子里写上程序（`core.fsmonitor`、`post-index-change` 钩子），`git status` / `git diff` 会运行它们。
-  `ccx run --mode read`（Codex 或 Claude，带不带 `--check`、`--context` 都一样）期间，ccx 在任务目录里启动的 git 只有 `ccx/git_pending.py` 的冲突检查（`rev-parse`、`diff --name-only`、`status`、`check-attr`，子 agent 前后各一次；
-  用 `GIT_TRACE` 跟踪过），它们之前会运行这些程序。
-  现在它们拿到和 Claude read 模式子 agent 一样的环境条目（`readguard.git_guard_env`：`core.fsmonitor=false`、空钩子目录、不存在的 gpg 程序、`GIT_OPTIONAL_LOCKS=0` 等），开关也是同一个，`[claude_subagent] read_guard`（`false` 恢复旧行为）。
-  代价：read 运行里 ccx 自己的 `status` / `diff` 不再借用你的 fsmonitor 提速，也不刷新 index。
-  实测环境：git 2.54.0.windows.1、Windows 11、2026-12-01 至 2026-12-02（`tests/test_read_run_git_766.py`，真 git 经 `ccx run` 加假 CLI，仓库里的 fsmonitor 程序和钩子只写标记文件）：开关关闭时每种情况（Codex 和 Claude，普通、`--check`、`--context on`）两个标记都写出，打开后一个都没有。
-  没覆盖：`filter.<name>.clean` / `.process`（#765）：没有环境值能压住它们，所以 read 运行里 ccx 自己的 `git status` 仍可能运行其中一个。
+  `ccx run --mode read`（Codex 或 Claude，带不带 `--check`、`--context` 都一样）期间，ccx 自己在那里启动的 git 有：`rev-parse` 和 `symbolic-ref`；`ccx/git_pending.py` 的冲突检查，子 agent 前后各一次（`rev-parse`、`ls-files -u`，有冲突时加 `check-attr`）；#1228 起，`ccx/readwatch.py` 在每次尝试前后问一次文件名（`rev-parse`、`ls-files`）。
+  这份清单是在 git 前面放一个记录程序得到的（Linux，2026-12-23，`ccx/readwatch.py` 加入之前）。Windows 上带 `--check` 时还有 `rev-parse`、`diff`、`check-ignore`（`ccx/check_programs.py`，#774），不带下面这些条目：检查命令本身就会运行目录里的代码。
+  冲突检查和 `ccx/readwatch.py` 拿到和 Claude read 模式子 agent 一样的环境条目（`readguard.git_guard_env`：`core.fsmonitor=false`、空钩子目录、不存在的 gpg 程序、`GIT_OPTIONAL_LOCKS=0` 等）；冲突检查听同一个开关，`[claude_subagent] read_guard`，后者不管开关怎么设都带着。
+  `ccx/gitconfig.py` 在只读运行前后也对比 git 的设置和钩子（#1656、#1674），不带这些条目：在任务目录里运行 `rev-parse`，在仓库外面运行 `config --file` / `config --get`（其他工作树和子模块的设置文件也这样读），钩子、index 和 `.gitmodules` 不用 git、直接读；它们都不启动设置或钩子里写的程序。
+  接着做一段对话的只读运行（`--carry-on`）不多启动别的 git：关于那段对话的一页里不放 `git status`、`git diff` 的结果，由子 agent 自己去看（人自己运行的 `ccx handoff --from-transcript` 仍会放，不带这些条目）。
+  冲突检查只读 index，不拿任何文件去比对，所以不启动 `filter.<name>.clean` / `.process` 程序（#765：没有环境值能压住它们；不带 `-m` 的 `ls-files` 不会启动，#792 实测）；它也不写 index，所以不触发 `post-index-change` 钩子。2026-12-23 之前用的是 `diff --name-only` 和 `status`，会启动。
+  读 index 仍会启动 `core.fsmonitor`，由这些条目关掉。`read_guard = false` 时它会启动，运行期间被暂存的冲突也照旧用 `git diff` 去找，和 write 运行一样，那条命令上面几种程序都可能启动。
+  代价：开关打开时，派发时就有的冲突，如果 read 运行期间有人暂存后又改了，不再报成待办（`resolved_unstaged`、`manual_paths` 和对应的 `steps`）；里面留着的冲突标记仍会报。
+  这些条目是配合之前的命令实测的，git 2.54.0.windows.1、Windows 11、2026-12-01 至 2026-12-02（当时的 `tests/test_read_run_git_766.py`：真 git 经 `ccx run` 加假 CLI，仓库里的 fsmonitor 程序和钩子只写标记文件）：开关关闭时每种情况（Codex 和 Claude，普通、`--check`、`--context on`）两个标记都写出，打开后一个都没有。
+  没覆盖：子 agent 自己跑的 `git status` 仍可能启动 filter（#765，见上）。
   有意不覆盖：write 运行（它的子 agent 本来就执行仓库代码，给 ccx 自己的调用加保护什么也保护不了；
   它的 undo 快照和树状态调用不变），以及不启动子 agent 的命令（`ccx ui`、项目列表；
   没有逐个跟踪）。
@@ -269,6 +286,8 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   合并行为只在 #734 对 Write/Edit 实测过）；
   其他 Claude Code 版本、Linux/macOS、插件 MCP 服务器（`mcp__plugin_...`）和 `--bare` 的 provider 运行都没试。
   你列出它们之前，MCP 开着的 read 运行不是只读。
+  经 provider 跑的 read 运行会启动一个 ccx 自己的 MCP 服务器，就是 `ccx/readsearch.py` 的搜索（这时 `read_mcp_tools` 写「only ccx's own search, which reads」）：只为读而打开项目里的文件，不跟着链接或 junction 进别的文件夹，`security.credential_guard` 打开时也不碰它点名的文件。
+  你自己写的 `Read(...)` 禁读规则管不到它（那是给 Claude 的 Read 用的），所以项目里有这种文件时，把它也写进 `security.credential_dirs`；上面的 `["mcp__*"]` 会把这个搜索一起拒掉，那次运行就只剩 Read。
 
   **Claude Code 启动时自己跑的 git（#805）。**
    Claude Code 启动时会自己运行 git 生成提示词里的 git 快照。
@@ -282,7 +301,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   代价：子 agent 的提示词里一开始没有分支、`git status --short`、最近几条提交和 `user.name`，需要时它自己跑 `git status` / `git log`（hook 都放行）。
   官方文档说这个变量同时去掉 Bash 工具描述里内置的 commit/PR 说明；
   read 模式不提交，这部分没有损失。
-  `--bare` 加 provider 时 hook 是关的（见上），这个变量加 #768 的环境条目是那条路径上仅有的保护。
+  `--bare` 加 provider 时 hook 是关的（见上），也没有命令行，子智能体要不来 `git`；这个变量加 #768 的环境条目管的是 Claude Code 自己启动的那次。
   没覆盖：Bash 工具里跑的 `git status` 仍会启动 `filter.<name>.clean` / `.process` 驱动（#765）。
   没验证：(a) 启动时的 git 命令清单（`git --no-optional-locks status --short`、`git --no-optional-locks log --oneline -n 5`、`git config user.name`）是读本机 `claude.exe` 2.1.316 的字符串得到的，没观察到它们运行，Claude Code 文档也没列；
   (b) `core.fsmonitor` 和 `post-index-change` 钩子在那一步是否运行：纯 git 下 `git status` 两者都运行，`git --no-optional-locks status` 只运行 fsmonitor、不运行钩子（git 2.54、Windows、2026-12-02），所以预计 fsmonitor 会运行、钩子多半不会，但都没在 Claude Code 里观察到；
@@ -311,6 +330,44 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 - **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）
 - **intake**：`intake.github` 只指向你自己的私有仓库；ccx 拒绝公开仓库。
 - **Codex 当主导**：`danger-full-access` 让主导每条命令都有你的全部权限；只用于你在自己键盘前也信得过的主导（[功能说明](features.zh.md)）。
+
+### 仓库自带的设置
+
+AI 工具会加载所在文件夹里的设置文件。有些会写明工具要自己启动的程序，或者放开这次任务本来没给的命令。
+下面是 2026-12-22 在 Linux 上实测的结果，走 `ccx run`，用真程序加假模型；每个位置只放一条写标记文件的命令：
+
+| 工具 | 以前的只读任务 | 现在的只读任务 |
+|---|---|---|
+| Claude Code 2.1.355 | 什么都没启动（仓库的设置本来就不加载，#719） | 不变 |
+| Codex 0.179.0 | 没信任过的文件夹里什么都没启动；信任过的文件夹里，MCP 服务器会启动，仓库的命令规则能让命令跑到沙箱外 | 什么都不启动：仓库里有 `.codex` 文件夹时，按标了「不信任」的文件夹启动；你自己的 `~/.codex/config.toml` 照常 |
+| Antigravity 1.6.2 | `.agents/`、`.agent/`、`_agents/` 下的 hooks、MCP 服务器和插件都会启动，信没信任过都一样 | 你看过之前不启动 |
+| Gemini CLI 0.65.0 | 没跑过；按官方文档会加载 `.gemini/settings.json` 和扩展 | 你看过之前不启动 |
+| DeepSeek Harness 0.3.0-rc.4 | 没跑；从源码看，它从仓库里拿说明、技能（文字）和 `.env`，不拿 hooks 和工具服务器；`.env` 里写了别的 DeepSeek 地址或代理，它就不启动，其余变量大多会传给它运行的命令 | 和以前一样 |
+
+**怎么放行。** 拒绝时会说清是哪些文件、会启动什么；这次运行在任何东西启动之前就结束，`kind` 是 `refused`。
+其中有几行是给你看的（结果里的 `for_the_person`，在终端里显示在最后；语言按 `ui.lang`，没设时任务是中文写的就用中文）：
+哪些文件、会启动什么，和一行在哪个文件夹都能直接复制运行的命令。文件夹名里有各种终端读法不一样的字符（例如 `'`、`&`）时，会改成告诉你先进到哪个文件夹。
+打开这些文件看过，再运行那一行，或在那个文件夹的终端里输入 `ccx held . --kind antigravity --ok`。这一步是给坐在终端前的本人用的。没有终端的脚本、ccx 的子智能体，
+以及 Claude Code、Codex、DeepSeek Harness（按它们设的环境变量认）都会被拒绝；别的 AI 工具当主控时（例如 Antigravity、Gemini），ccx 只能靠「没有终端」认出来。
+它防的是误操作，防不了存心绕过的工具。
+同意只管这一个仓库（包括它的 worktree）、这一家工具、当时列出来的文件内容，也包括这些命令写到的仓库自己的文件。
+文件改了或多了，会重新问。放行以后 ccx 不会自己接着做，要让任务重新开始一次。问你的时候，列出的是那一刻的文件和它们会启动什么。ccx 看不清的（指向别的文件夹的链接、
+一处超过 500 个文件、超过 8 MB 或没有权限读的文件），只读任务不能放行：ccx 看不出它什么时候变了。
+
+**写任务**不拦，因为你自己的仓库要靠这些 hooks 干活。ccx 打印一行，说明设置里写了要启动什么（run.json 的 `repo_settings_note`）。
+只有一个例外：ccx 的写任务在仓库任何位置新加或改过的设置，会对加载它的那一家停下来等本人看过，同一次运行的下一次尝试也一样（`repo_settings_changed`）。
+你自己再改这个文件还不够，要输入那条 `--ok`；改回那次运行之前的样子，或者删掉它，就不用。如果没能启动的不是第一次尝试，或者是审查之后的返修，这次运行保留前面的结果，给你看的几行接在后面。`ccx relay continue --launch` 也会问、也会比较；那里只有 `--ok`，或者这类设置一个都不剩，才算过。
+
+ccx 会找遍仓库的每个文件夹，离顶层近的先看，worktree 最后看，跳过 `.git`、`node_modules`、虚拟环境（`.venv`、`venv`、`.tox`）
+和 `__pycache__`，看满 20,000 个文件夹就停（不在仓库里时是 2,000 个；run.json 的 `repo_settings_search` 会写明）；运行所在的文件夹和它上面的几层一定会看。新建的 worktree 带来的设置，和这次运行所在的那份一样时，不算改过。文件里写了哪些命令是尽力去认的，用来帮你看；
+提示写「ccx cannot read what it starts」时，请自己打开文件看。
+
+**Codex 和 `AGENTS.md`。** 标了不信任以后，Codex 0.179.0 也不加载仓库的 `AGENTS.md`；新任务的第一条消息会让它自己去读、只当参考
+（ccx 自己的审查者除外，和 Claude 一样）。没有 `.codex` 文件夹的仓库，启动方式和以前完全一样。
+`[codex_subagent] read_ignore_repo_settings = false` 可以恢复加载仓库的设置。
+
+**没覆盖的。** 只提交到某个分支、运行结束时哪里都没有检出的改动；里面写到的脚本再启动什么；仓库自带的技能、子智能体和命令（多半是给模型看的指令，但有的也能启动程序）；你自己打开的对话；
+ccx 进程在来得及比较之前就被结束的那次运行；一处超过 50,000 个文件时排在后面的；你的主文件夹本身里的设置（那是你自己的，主文件夹是仓库时也一样）；还在跑的程序在 ccx 看完之后、启动之前又改了文件；Windows 和 macOS（那里只用替身跑测试）。
 
 ## 4. 不在范围
 

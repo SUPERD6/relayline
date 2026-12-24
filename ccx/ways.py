@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import gitconfig
+
 if TYPE_CHECKING:
     from .config import Paths
 
@@ -68,18 +70,24 @@ and `[take] ...` for anything worth taking over from the other version (at most 
 
 # ------------------------------------------------------------------ H9: who is good at what
 
-def _records(p: Paths, since: float) -> list[dict]:
-    out = []
+def _records(p: Paths, since: float, unread: list[str] | None = None) -> list[dict]:
+    """`unread` is given the ids of the records that are there but cannot be read: they have no say in the table."""
+    from . import ledger
+    out, patience = [], ledger.Patience()
     if p.runs.exists():
         for d in p.runs.iterdir():
             f = d / "run.json"
             try:
                 if f.stat().st_mtime < since:
                     continue
-                r = json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (FileNotFoundError, NotADirectoryError):
                 continue
-            if isinstance(r, dict) and r.get("run_id") and r.get("state") != "running":
+            except OSError:                       # not even its date: the look below says that it cannot be read
+                pass
+            r, why = ledger.look_record(f, ledger.SHOW_WAIT, patience)
+            if why in (ledger.REFUSED, ledger.DAMAGED) and unread is not None:
+                unread.append(d.name)
+            if r and r.get("run_id") and r.get("state") != "running":
                 out.append(r)
     return out
 
@@ -110,9 +118,8 @@ def _tier(r: dict) -> str:
 
 # a failed head run says nothing about the agent when it ended for one of these reasons: the same ones ccx/delegate.py
 # leaves out of learning (its `not in (...)` lists) plus learn.NOT_ABILITY; tests/test_first_right_strict_1101.py locks
-# it. "refused" (#1130) is in neither of those: it is added here because the settings (security.allowed_models) stopped
-# the run before any attempt, so there is no attempt for learning to skip, and the head run still must not count as the
-# agent's failure
+# it. "refused" (#1130): the settings (security.allowed_models, [permissions]) stopped the run, before any attempt or
+# before the task was sent, and that must not count as the agent's failure either
 NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
                   "check_broken", "check_baseline_failed", "no_changes", "no_answer",
@@ -143,14 +150,15 @@ def attempt_failed(r: dict) -> bool:
     return False
 
 
-def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict]:
+def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list[str] | None = None) -> list[dict]:
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
     first_right, rework, opening_failed (the head run itself did not get it done, #1101), attempt_failed (an
-    earlier attempt of it did not, #1121). Evaluation runs (ledger.is_eval) only with include_evals."""
+    earlier attempt of it did not, #1121), began (agent, model and effort of the first attempt that says something about
+    its model). Evaluation runs (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     # #917: a `ccx way --preset` stage is left out: its model was pinned, so it would steer who builds without --preset
-    recs = [r for r in _records(p, time.time() - days * 86400)
+    recs = [r for r in _records(p, time.time() - days * 86400, unread)
             if not r.get("ephemeral") and not r.get("pipeline") and not str(r.get("label") or "").startswith(INTERNAL)
             and (include_evals or not is_eval({"label": r.get("label"), "no_ab": (r.get("route") or {}).get("no_ab"),
                                                     "dismissed": r.get("dismissed")}))]
@@ -182,7 +190,9 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
                "kind": (r.get("route") or {}).get("kind") or task_kind(r.get("mode")),
                "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"), "opening_failed": opening_failed(r),
                "attempt_failed": attempt_failed(r), "p": (r.get("route") or {}).get("p"),
-               "attempts": len(_attempts(r))}
+               "attempts": len(_attempts(r)),
+               "began": next(((a.get("agent") or r.get("provider") or r.get("to"), a.get("model"), a.get("effort"))
+                              for a in _attempts(r) if a.get("kind") not in NOT_THE_AGENTS), None)}
         if v is not None:
             row["ok"] = bool(v.get("ok"))
             first_v = verdicts.get(r["run_id"])
@@ -224,12 +234,13 @@ def _rates(s: dict) -> dict:
     return s
 
 
-def track(p: Paths, days: float = 90, include_evals: bool = False) -> dict[str, dict[str, dict]]:
+def track(p: Paths, days: float = 90, include_evals: bool = False,
+          unread: list[str] | None = None) -> dict[str, dict[str, dict]]:
     """kind -> agent -> {judged, first_right, rework, pieces, tiers: {model:effort -> the same}}: rates over judged
     pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from.
     first_right_strict and first_right_dropped (#1101) are shown beside first_right; nothing reads them to steer."""
     out: dict[str, dict[str, dict]] = {}
-    for x in pieces(p, days, include_evals):
+    for x in pieces(p, days, include_evals, unread):
         s = out.setdefault(x["kind"], {}).setdefault(x["agent"], {**_new(), "tiers": {}})
         _add(s, x)
         _add(s["tiers"].setdefault(x["tier"], _new()), x)
@@ -299,7 +310,7 @@ def steps_of(choice: dict) -> list[tuple[str, str, str]]:
 def check_listed(p: Paths, cfg: dict, choice: dict, cwd: Path, caller: str) -> None:
     """security.allowed_models (#1059): refuse the whole way before its first step when any step would be given a model
     the list does not allow. Without this the planner would run (and cost) and the builder's refusal come after it.
-    No list: returns at once."""
+    #1658: also when a step's agent has no program on this machine, list or no list."""
     from .delegate import ModelNotAllowed, Request, check_listed as first_rung_listed
     for step, agent, mode in steps_of(choice):
         try:
@@ -416,7 +427,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         raise ValueError("two_versions costs about twice as much: ask the person, then run again with --yes")
     wid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     out = {"way": way, "roles": roles, "id": wid, "why": choice.get("why"), "steps": []}
-    common = dict(cwd=cwd, caller=caller, route={"kind": kind or "code", "way": way})   # H9 counts by kind
+    common = dict(cwd=cwd, caller=caller, route={"kind": kind or "code", "way": way,
+                                                  **({"careful": True} if risk == "critical" else {})})   # H9 counts by kind
     ids: list[str] = []          # every run behind the steps, the rounds before a review fix too (#924)
 
     def step(name: str, rec: dict) -> dict:
@@ -426,14 +438,20 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
                              **_missing(_unknown_n(_attempts(rec)))})
+        gitconfig.note(out["steps"][-1], rec.get("git_config_changed"), rec.get("git_held"))
         return rec
 
     def stopped(name: str, rec: dict) -> bool:
         """#923: did `ccx stop` end this step? Then say so on `out`; nothing is started after it. A `ccx stop` counts
         also when the run still ended ok with only stop_requested set (#849). Every step is looked at, not only the
         builds (#920)."""
+        if rec.get("git_held"):
+            gitconfig.note(out, rec.get("git_config_changed"), rec["git_held"])
         if rec.get("kind") == "user_stopped" or rec.get("stop_requested"):
             out.update(state="stopped", error=f"stopped by `ccx stop` at the {name} step ({rec.get('to')})")
+            return True
+        if rec.get("git_held"):          # #1656: git waits for a person: no verdict, no pick, nothing to merge yet
+            out.update(state="failed", error=f"{gitconfig.said_held(rec['git_held'])} (at the {name} step, {rec.get('to')})")
             return True
         return False
 
@@ -484,10 +502,12 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                                           ephemeral=True, label=f"review:{build['run_id']}", **common))
             v = (review.verdict(acc.get("result")) if acc.get("ok") else
                  {"verdict": "not-run", "issues": [], **({"error": failed[0]} if failed else {})})
-            out["acceptance"] = {**v, "by": roles["planner"], "round": rnd}
             # the acceptance is this build's independent review: probable verdicts and H9 read it from the record
-            build["review"] = {**v, "reason": "planner acceptance (plan_build)", "by": roles["planner"],
-                               "run_id": acc.get("run_id"), "usd": round(_usd(acc), 6)}
+            # (marked when it is not: the build may have moved to the planner's vendor, out of quota say, #1796)
+            build["review"] = review.stage_review(build, v, acc, reason="planner acceptance (plan_build)",
+                                                  by=roles["planner"], usd=round(_usd(acc), 6))
+            out["acceptance"] = {**{k: x for k, x in build["review"].items() if k in ("independent", "note")},
+                                 **v, "by": roles["planner"], "round": rnd}
             _save_record(p, build)
             if stopped("accept", acc):
                 break
@@ -513,8 +533,9 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             if stopped(f"build {slot}", recs[slot]):
                 break
         done = {k: r for k, r in recs.items() if r.get("ok") and (r.get("result") or {}).get("status") == "done"}
-        if out.get("state") == "stopped":   # #923: no second version after a stop, and no comparison
-            out["pick"] = {"slot": None, "why": "stopped by `ccx stop`: no version was picked"}
+        if out.get("state"):                # #923: no second version after a stop, and no comparison
+            out["pick"] = {"slot": None, "why": ("stopped by `ccx stop`" if out["state"] == "stopped" else out["error"])
+                           + ": no version was picked"}
         elif len(done) < 2:
             out["pick"] = {"slot": next(iter(done), None), "why": "only one version finished" if done
                            else "neither version finished"}
@@ -529,13 +550,17 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                                     fallback=False, ephemeral=True, label=f"way:{wid}:pick", **common))
             s = ((j.get("result") or {}).get("summary") or "").strip()
             slot = "A" if s.upper().startswith("PICK: A") else "B" if s.upper().startswith("PICK: B") else None
+            if j.get("git_held") and stopped("pick", j):
+                slot, s = None, out["error"]
             out["pick"] = {"slot": slot, "why": s[:400], "items": (j.get("result") or {}).get("open_questions") or []}
         slot = out["pick"]["slot"]
         out["versions"] = {k: {"run_id": r.get("run_id"), "agent": r.get("to"), "worktree": r.get("cwd"),
                                "branch": f"ccx/{r.get('run_id')}"} for k, r in recs.items()}
         if slot:
             out.update(run_id=recs[slot]["run_id"], result=_brief_result(recs[slot]))
-        out["next"] = ("stopped: nothing is picked or merged; look at the worktrees in `versions`, remove them with "
+        out["next"] = ("nothing is picked or merged; first see `needs_lead`, then look at the worktrees in `versions`"
+                       if out.get("git_held") else
+                       "stopped: nothing is picked or merged; look at the worktrees in `versions`, remove them with "
                        "`git worktree remove`" if out.get("state") == "stopped" else
                        "merge the picked branch yourself (nothing is merged automatically); remove the other "
                        "worktree with `git worktree remove`")

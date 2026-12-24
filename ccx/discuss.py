@@ -13,8 +13,9 @@ import time
 import uuid
 from pathlib import Path
 
-from . import ledger
+from . import gitconfig, ledger
 from .config import Paths
+from .metering import cost_unknown
 
 MARK = "[ccx discuss"
 MAX_ROUNDS = 3
@@ -260,6 +261,10 @@ def rung(cfg: dict, agent: str, tier: str) -> tuple[str, str]:
     pv = (cfg.get("providers") or {}).get(agent) or {}
     if pv.get("models"):
         return pv["models"][-1], "low"
+    from .agents import own_model
+    own = own_model(agent)
+    if own:
+        return own["model"], own["effort"]
     raise ValueError(f"tier {tier} has no model for {agent}")
 
 
@@ -269,7 +274,7 @@ def _measured(p: Paths, agent: str, model: str, effort: str) -> list[float]:
     want = f"{agent}:{model}:{effort}"
     return [r["ae_usd"] for r in ledger.rows(p) if str(r.get("label") or "").startswith("discuss:")
             and r.get("to") == agent and (r.get("rungs") or [None])[-1] == want
-            and r.get("ae_usd") is not None][-MEASURED:]
+            and r.get("ae_usd") is not None and not ledger.row_cost_unknown(r)][-MEASURED:]
 
 
 def _modelled(p: Paths, cfg: dict, agent: str, model: str, chars: int) -> float | None:
@@ -322,7 +327,8 @@ def estimate(p: Paths, names: list[str], rounds: int, *, tier: str | dict = "T2"
             "usd_min_est": round(sum(short), 4) if known else None,
             "basis": {a: (f"measured: mean of {len(seen[a])} earlier discuss turn(s) on {a}:{m}:{e}" if seen[a]
                           else f"modelled: start-up overhead + brief at {m}'s price") for a, (m, e) in rungs.items()}
-            | ({"unknown": f"no price for {', '.join(missing)}: add prices to its [providers] entry"} if missing
+            | ({"unknown": f"no price for {', '.join(missing)}: add prices to its [providers] entry "
+                            "([pay_per_token.dsh] for dsh)"} if missing
                else {})}
 
 
@@ -361,6 +367,16 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
             rec = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}   # some exceptions have no message
         usd = sum(a.get("ae_usd") or 0 for a in rec.get("attempts") or [])
         d["usd"] = round(d["usd"] + usd, 6)
+        if n := sum(map(cost_unknown, rec.get("attempts") or [])):       # its cost is not (all) known (#1564)
+            d["usd_unknown"] = d.get("usd_unknown", 0) + n
+        if rec.get("git_config_changed") or rec.get("git_held"):                  # #1656: a turn's change is the talk's
+            d.pop("needs_lead", None)                                             # said again below, for all turns
+            gitconfig.note(d, sorted({*(d.get("git_config_changed") or []), *(rec.get("git_config_changed") or [])}),
+                           rec.get("git_held"))
+        if rec.get("changed_meanwhile"):                                          # #1228: also of a turn that failed
+            d.setdefault("changed_meanwhile", []).append({"run_id": rec.get("run_id"), **rec["changed_meanwhile"]})
+        if rec.get("git_config_not_compared"):
+            d["git_config_not_compared"] = True
         ok = rec.get("ok") and (rec.get("result") or {}).get("status") == "done"
         return rec if ok else {**rec, "ok": False}, usd
 
@@ -372,6 +388,7 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
     def turn(role: str, part: str, rnd: int) -> dict | None:
         agent = rl[role]
         text = brief(d, role, part, d["turns"], rnd)
+        unknown = d.get("usd_unknown", 0)
         t0 = time.time()
         rec, usd = call(agent, text, f"discuss:{did}:{role}")
         if not rec.get("ok"):
@@ -400,6 +417,8 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
         if lacks:
             t["unparsed"] = "; ".join(lacks)
         t.update(usd=round(usd, 6), seconds=round(time.time() - t0, 1))
+        if d.get("usd_unknown", 0) > unknown:
+            t["usd_unknown"] = d["usd_unknown"] - unknown
         d["turns"].append(t)
         save(p, d)
         return t
@@ -433,6 +452,8 @@ def view(d: dict) -> dict:
     """What `ccx discuss` prints and the page lists: no briefs, just the talk and its outcome."""
     return {k: d.get(k) for k in ("id", "state", "question", "roles", "tiers", "rounds", "agreed", "judge_independent",
                                   "result", "usd", "error", "ts", "ended", "cwd")} | \
-        {"turns": [{k: t.get(k) for k in ("round", "role", "agent", "model", "summary", "points", "usd", "run_id",
-                                          "verdict", "format_retry", "unparsed") if k in t}
+        {k: d[k] for k in ("usd_unknown", "git_config_changed", "git_held", "git_config_not_compared",
+                           "changed_meanwhile", "needs_lead") if d.get(k)} | \
+        {"turns": [{k: t.get(k) for k in ("round", "role", "agent", "model", "summary", "points", "usd",
+                                          "usd_unknown", "run_id", "verdict", "format_retry", "unparsed") if k in t}
                    for t in d.get("turns") or []]}

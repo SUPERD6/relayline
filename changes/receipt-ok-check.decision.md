@@ -1,0 +1,1 @@
+| 2026-12-23 | A receipt whose check failed has `ok: false`; its exit code stays 0 | 检查没过的回执写 `ok: false`，退出码仍是 0 | a program that reads only `ok` took failed work for done; existing scripts rely on the exit code / 只看 `ok` 的程序会把没过的活当成做完；已有脚本依赖退出码 | `ccx/assessment.py` (`receipt_ok`), `ccx/receipt.py`, `ccx/leadview.py` |

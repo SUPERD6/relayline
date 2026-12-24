@@ -2,6 +2,7 @@
 import json
 
 from test_adapters import AdapterEnv
+from test_ccx import FAKES
 
 from ccx import queue, workbench
 from ccx.commands import workqueue
@@ -47,6 +48,16 @@ class TestQueueDecisions(AdapterEnv):
         self.assertNotIn("held", run)
         self.assertEqual(run["results"][0]["id"], self.piece)
         self.assertIn(f"Question: {self.question}\nAnswer: Keep it until August", self.worker_prompt())
+
+    def test_a_piece_that_waits_for_a_person_says_so(self):
+        (self.work / ".agents").mkdir()
+        (self.work / ".agents" / "hooks.json").write_text('{"hooks": {"Stop": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")        # one not installed is refused before this
+        piece = self.j("q", "add", "Read the hooks", "--minutes", "5", "--to", "antigravity", "--mode", "read")["id"]
+        self.j("q", "hold", self.piece, "--question", self.question)
+        out = self.j("q", "run")
+        self.assertIn("ccx held", out["results"][0]["for_the_person"])
+        self.assertIn(f"{piece}: a person has to look first", out["next"])
 
     def test_question_arrives_after_runner_selected_the_piece(self):
         selected, = queue.ready(queue.load(self.work))
@@ -118,7 +129,8 @@ class TestQueueDecisions(AdapterEnv):
         self.assertLess(out["next"].index(f"ccx q decide {q2} --answer"),
                         out["next"].index(f"ccx q accept {self.piece}"))
         self.assertEqual(self.j("q", "ls", "--long")["last_run"]["held"], out["held"])
-        self.assertIn(f"after {self.piece}; question {q1}: Which version?", self.ccx("q", "ls").stdout)
+        self.assertIn(f"waits on {self.piece} (unverified: see its line); question {q1}: Which version?",
+                      self.ccx("q", "ls").stdout)
         (self.work / ".ccx" / "context.md").touch()
         start = self.ccx("mem", "delta", "--as", "claude", "--full", "--peek")
         self.assertEqual(start.returncode, 0, start.stderr)

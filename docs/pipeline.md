@@ -97,9 +97,10 @@ ccx way --preset mine --yes --max-usd 2 "change x to 2"
 ccx config set run.max_usd 2
 ```
 
-It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage and between the steps inside
-one (an attempt, a review, the fix round): the step running when the cap is reached runs to its end and the next
-one does not start, so the total can go over by one step. An attempt with no known price is said as unknown, never as $0,
+It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage, between the steps inside
+one, and every 5 s while a stage's agent works, a review stage's too: it is stopped once the cap is reached, what it changed
+stays, and `ccx resume w-...` goes on in its session. A stage whose CLI reports its usage only at the end (Gemini CLI)
+runs to its end or its time limit, so the total can go over by that stage. An attempt with no known price is said as unknown, never as $0,
 and the cap cannot hold that part back. The cap must be 0 or a plain amount: a negative number, `nan` and `inf` are
 refused before anything starts. Without `--yes`, `--dry-run` and the preview that asks for your yes both show the cap
 and where it comes from (`--max-usd on ccx way` or `[run] max_usd`). The cap is kept with the pipeline, with that
@@ -166,7 +167,9 @@ says what that run did (`no_changes`). A change it made that you put back does n
 `hand_edits`; the review is told they are yours, a file only you changed is left out of the diff it gets, and one
 both changed stays in and is named. Files are `unclear` (its or yours, nobody can tell) only for a run that did start
 and whose end ccx did not see (ccx itself was killed): where that run's own record says how it left the files git
-tracks, that is used, and only the files untracked then stay unclear. With only unclear files the stage goes on and
+tracks, that is used, and only the files untracked then stay unclear. The same goes for a run that ended with git
+held (`ccx held`): after your OK its files are unclear, it goes on first, and only then the check runs, or the look
+at whether a docs stage changed documentation only. With only unclear files the stage goes on and
 the receipt says to look at them (`look_at`); with neither its own nor unclear files it fails, whatever you edited.
 A file the stage changed, you also edited, and that still differs from the start gets an `undo_note`: `ccx undo`
 leaves such a file as it is and says so in its preview, so take the stage's part back by hand. A receipt names at

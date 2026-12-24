@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import shlex
 
-from .config import tier_spec
+from .tiermodels import tier_spec
 
 
 def baseline_capable(cmd: str) -> bool:

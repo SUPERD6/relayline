@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import context_share, zstdlines
+from ccx import agents, zstdlines
 from ccx.zstdlines import Limits, iter_rollouts
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +78,7 @@ def test_the_fixture_is_the_plain_text_it_claims_to_be():
 
 # --- which real decoders this machine has (a test using one skips without it). Looked up when a test needs it, not
 # while pytest collects the files; the Node is started the way ccx would (its own environment, a neutral folder).
-_REAL_NODE = context_share._node
+_REAL_NODE = zstdlines._node
 
 
 @functools.lru_cache(maxsize=None)
@@ -267,7 +267,7 @@ def test_a_node_whose_stream_swallows_every_error_is_caught_by_the_check_and_not
     _need_node()
     quirks = ROOT / "tests" / "fakes" / "node_stream_quirks.js"
     argv, extra = _REAL_NODE()
-    monkeypatch.setattr(context_share, "_node", lambda: ([*argv, "-r", str(quirks)], extra))
+    monkeypatch.setattr(zstdlines, "_node", lambda: ([*argv, "-r", str(quirks)], extra))
     monkeypatch.setattr(zstdlines, "_BAD_NODES", {})
     paths = [write(tmp_path, "ok.zst", FIXTURE), write(tmp_path, "cut.zst", FIXTURE[:len(FIXTURE) // 2]),
              write(tmp_path, "bad.zst", _flipped(_checksum_frame(), -1))]
@@ -370,7 +370,7 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_ZSTD_DECODER", "auto")              # a machine that has only this "Node"
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
     monkeypatch.setattr(zstdlines, "_BAD_NODES", {})             # what one test learns about this "Node" stays there
-    monkeypatch.setattr(context_share, "_node", lambda: ([sys.executable, str(FAKE_NODE)], {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: ([sys.executable, str(FAKE_NODE)], {}))
 
     class Fake:
         started = property(lambda self: len(Path(str(log) + ".started").read_text(encoding="utf-8").split())
@@ -514,7 +514,7 @@ def test_a_node_that_fails_its_own_check_is_remembered_as_no_decoder_and_describ
 
 
 def test_no_node_at_all_is_no_decoder(monkeypatch, tmp_path):
-    monkeypatch.setattr(context_share, "_node", lambda: None)
+    monkeypatch.setattr(zstdlines, "_node", lambda: None)
     assert [(r.status, r.why) for r in run([tmp_path / "a"], decoder="node")] == [("fail", "no_decoder")]
     assert [(r.status, r.why) for r in run([tmp_path / "a"], decoder="none")] == [("fail", "no_decoder")]
 
@@ -563,7 +563,7 @@ def test_the_tests_start_with_the_decoder_off(monkeypatch):
 def test_only_none_switches_it_off(value, monkeypatch):
     monkeypatch.setenv("CCX_ZSTD_DECODER", value)
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
-    monkeypatch.setattr(context_share, "_node", lambda: (["node"], {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: (["node"], {}))
     assert zstdlines.decoder_available() == "node"
 
 
@@ -571,13 +571,13 @@ def test_the_choice_follows_what_is_there_and_starts_no_process(monkeypatch):
     monkeypatch.delenv("CCX_ZSTD_DECODER")
     for name in ("Popen", "run", "check_output"):
         monkeypatch.setattr(subprocess, name, lambda *a, **k: pytest.fail("a process was started"))
-    monkeypatch.setattr(context_share, "_node", lambda: (["node"], {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: (["node"], {}))
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: object())
     assert zstdlines.decoder_available() == "py314"
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
     assert zstdlines.decoder_available() == "node"
     assert "Node" in zstdlines.describe()
-    monkeypatch.setattr(context_share, "_node", lambda: None)
+    monkeypatch.setattr(zstdlines, "_node", lambda: None)
     assert zstdlines.decoder_available() == "none"
     assert "Node 22.15" in zstdlines.describe()
     monkeypatch.setenv("CCX_ZSTD_DECODER", "none")
@@ -597,10 +597,9 @@ def test_the_doctor_says_which_decoder_it_would_use(tmp_path):
     # before anything is started: with exactly this environment no agent CLI can be found
     from unittest import mock
 
-    from ccx import runners
     from ccx.agents import NAMES
     with mock.patch.dict(os.environ, env, clear=True):
-        assert [n for n in NAMES if runners.find_bin(n) is not None] == []
+        assert [n for n in NAMES if agents.find_bin(n) is not None] == []
 
     def row(e):
         r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "doctor"], cwd=tmp_path, env=e, timeout=120,
@@ -630,7 +629,7 @@ def _shim(tmp_path, target: list[str]) -> Path:
 @win
 def test_a_cmd_shim_gets_the_script_whole_and_its_whole_tree_is_ended(fake, tmp_path, monkeypatch):
     shim = _shim(tmp_path, [sys.executable, str(FAKE_NODE)])
-    monkeypatch.setattr(context_share, "_node", lambda: ([str(shim)], {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: ([str(shim)], {}))
     rows = ['{"type":"token_count","i":1}']
     gen = iter_rollouts([fake.file("a", lines=rows), fake.file("b", hang=True)], NEEDLES)
     assert next(gen).lines == rows
@@ -645,6 +644,6 @@ def test_a_cmd_shim_gets_the_script_whole_and_its_whole_tree_is_ended(fake, tmp_
 def test_a_real_node_behind_a_cmd_shim_decodes_the_fixture(tmp_path, monkeypatch):
     _need_node()
     real = _REAL_NODE()[0]
-    monkeypatch.setattr(context_share, "_node", lambda: ([str(_shim(tmp_path, real))], {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: ([str(_shim(tmp_path, real))], {}))
     [r] = run([write(tmp_path, "a.zst", FIXTURE)], decoder="node")
     assert (r.status, r.lines) == ("ok", WANT)

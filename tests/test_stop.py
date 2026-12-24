@@ -4,11 +4,13 @@ import subprocess
 import sys
 import time
 
-from test_ccx import FAKES, Env
+from _own_procs import end_own
+from test_ccx import FAKES, Env, held_for_a_moment
 
 from ccx import ledger
 from ccx.config import Paths
-from ccx.runners import Invocation, execute, group_flags, kill_tree, pid_alive
+from ccx.cliparts import Invocation
+from ccx.runners import execute, group_flags, kill_tree, pid_alive
 from ccx.stop import stop
 
 
@@ -43,7 +45,7 @@ class StopEnv(Env):
 
     def start_bg(self, **env):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
-                     "--no-ab", "--bg", "implement x", env=env)
+                     "--no-ab", "--bg", "--again", "implement x", env=env)     # some tests want several of it
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         run_id = json.loads(r.stdout)["run_id"]
         self._bg = [*getattr(self, "_bg", []), run_id]
@@ -56,8 +58,8 @@ class StopEnv(Env):
             try:
                 super().tearDown()
                 return
-            except PermissionError:      # Windows lets go of a dead process's cwd a moment later
-                if i == 19:
+            except OSError as exc:       # Windows lets go of a dead process's cwd a moment later
+                if i == 19 or not held_for_a_moment(exc):
                     raise
                 time.sleep(0.25)
 
@@ -65,8 +67,8 @@ class StopEnv(Env):
         """Let the background ccx finish before the temp folder goes (Windows can't delete a process's cwd)."""
         rec = self.record(run_id)
         if not wait_for(lambda: not pid_alive(rec.get("ccx_pid")), 15):
-            kill_tree(rec.get("ccx_pid"))
-        kill_tree(rec.get("pid"))
+            end_own(rec.get("ccx_pid"), rec.get("ccx_start"))
+        end_own(rec.get("pid"), rec.get("pid_start"))     # it may have ended, and its number be someone else's
         wait_for(lambda: not pid_alive(rec.get("ccx_pid")) and not pid_alive(rec.get("pid")), 10)
 
 
@@ -176,8 +178,8 @@ class TestStop(StopEnv):
         self.assertNotIn("review", rec)
         self.assertIn("stop", rec["review_skip"]["stopped"])
         self.assertEqual([c for c in self.calls() if c["agent"] == "claude"], [])
-        from ccx import autonomy
-        m = autonomy.merge(Paths(self.hub), out["run_id"], {"level": "L2", "auto_merge": True}, {})
+        from ccx import automerge
+        m = automerge.merge(Paths(self.hub), out["run_id"], {"level": "L2", "auto_merge": True}, {})
         self.assertTrue(any("stop was requested" in w for w in m["why_not"]), m["why_not"])
         self.assertEqual(len(self.ledger_rows(out["run_id"])), 1)
 

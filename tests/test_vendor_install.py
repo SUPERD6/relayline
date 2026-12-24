@@ -84,15 +84,15 @@ def test_setup_yes_finishes_with_any_tool_that_can_work(tmp_path, monkeypatch, c
     assert any(f"--to {a} " in plan for a in have), plan
 
 
-def test_setup_with_only_antigravity_says_to_give_it_a_model(tmp_path, monkeypatch):
-    """It ships no model (needs_tier_model): the suggested first delegation alone would stop at "no model"."""
+def test_setup_with_only_antigravity_asks_for_no_model(tmp_path, monkeypatch):
+    """It ships no model, and the suggested first delegation runs all the same, on the account's own."""
     installed(monkeypatch, ("antigravity",))
     snap = install_snapshot(tmp_path, monkeypatch)
     text = snap["setup_yes"]["text"]
     assert snap["setup_yes"]["rc"] == 0, text
-    assert "ccx run --to antigravity " in text and "first give antigravity a model: add antigravity = " in text
+    assert "ccx run --to antigravity " in text and "first give" not in text       # the account's own model
     assert "Antigravity CLI (agy): can't lead" in text
-    assert "first give antigravity a model" in snap["setup_plan"]["text"]
+    assert "ccx run --to antigravity " in snap["setup_plan"]["text"]
 
 
 @pytest.mark.parametrize("combo", ["codex+gemini", "claude+gemini", "codex", "claude", "gemini"])
@@ -126,8 +126,8 @@ def test_sync_still_links_skills_for_a_desktop_only_tool(tmp_path, monkeypatch, 
 
 def test_antigravity_login_is_unknown_and_never_names_a_missing_program(tmp_path, monkeypatch):
     """`ccx doctor` and `ccx setup` must not tell anyone to run `antigravity`, a program that does not exist (it is
-    `agy`). ccx does not run `agy login --status` by itself until a real-machine check (#613) confirms it: the login
-    state shows Unknown, and nothing is started but `agy --version`."""
+    `agy`). ccx does not run `agy login --status` on a version older than the one it was seen on (the fake is 1.5.31): the
+    login state shows Unknown, and nothing is started but `agy --version`."""
     from ccx import doctor
     ran = []
     real_run = doctor._run
@@ -235,7 +235,7 @@ def test_doctor_needs_one_tool_that_takes_work_not_both_official_ones(tmp_path, 
 def test_doctor_is_not_ready_when_auto_would_pick_a_tool_that_is_not_there(tmp_path, monkeypatch, capsys, only, says):
     """#1253 review: doctor asked "is anything installed that can work" while `--to auto` asks "is anything installed
     it may pick by itself". With only dsh, or only Antigravity without a model, doctor said ready (exit 0) and
-    `--to auto` went to the Codex that is not there. Now both ask commands.common.auto_installed: the official tools
+    `--to auto` went to the Codex that is not there. Now both ask pickable.auto_installed: the official tools
     fail as before, and the installed one says how to use it."""
     from ccx.commands.common import auto_pool
     from ccx.config import load_config, paths
@@ -322,5 +322,5 @@ def test_every_adapter_has_a_label_and_login_fields_of_the_right_kind():
         if ad.login_argv:
             assert ad.login_how, f"{ad.name}: a login-status command but no hint how to log in"
     ag = agents.get("antigravity")
-    assert ag.login_argv is None and ag.login_how == ("agy login",)        # --status not run until #613
+    assert ag.asks_since == (1, 6, 1) and ag.login_how == ("agy login",)   # an older one may open a browser instead
     assert ag.label == "Antigravity CLI (agy)" and ag.login_files == () and ag.lead_env == ()

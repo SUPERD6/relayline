@@ -47,6 +47,9 @@ def pytest_collectreport(report):
 def pytest_runtest_logreport(report):
     if report.failed and report.when != "call":
         _cases[report.nodeid] = f"{report.when} error"
+    elif _cases.get(report.nodeid) == "failed":
+        # Subtests share the method's node ID. Its final call can pass after a subtest failed.
+        return
     elif report.when == "call" or report.skipped:
         _cases[report.nodeid] = "skipped" if hasattr(report, "wasxfail") else report.outcome
 

@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from ccx import board, ledger, reqstats, ui
+from ccx import board, ledger, needsyou, quotaview, reqstats, ui, viewdata
 from ccx.config import Paths
 from ccx.workspace import canonical
 from test_ui import put_run
@@ -225,7 +225,7 @@ def quota_result(srv):
 
 
 def test_daily_quota_endpoint_fresh_stale_unknown_reset_and_probe_errors_are_read_only(server, monkeypatch):
-    from ccx import quota
+    from ccx import quota, quotaprobe
     srv, p, _ = server
     now = time.time()
     samples = [
@@ -239,11 +239,11 @@ def test_daily_quota_endpoint_fresh_stale_unknown_reset_and_probe_errors_are_rea
     p.state.mkdir(parents=True, exist_ok=True)
     (p.state / "quota-refresh.json").write_text(json.dumps({"claude": {"ts": now, "error": "login required <error>"}}), encoding="utf-8")
     scan = mock.Mock(return_value=samples)
-    monkeypatch.setattr(ui, "_codex_rates", scan)
-    monkeypatch.setattr(ui, "_ui_providers", lambda rd: ("remote-provider",))
+    monkeypatch.setattr(quotaview, "_codex_rates", scan)
+    monkeypatch.setattr(quotaview, "_ui_providers", lambda rd: ("remote-provider",))
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     probe = mock.Mock(side_effect=AssertionError("GET must not probe"))
-    monkeypatch.setattr(quota, "refresh", probe)
+    monkeypatch.setattr(quotaprobe, "refresh", probe)
     before = {str(f): f.read_bytes() for f in p.hub.rglob("*") if f.is_file()}
     assert request(srv, "/api/quota", token=False)[0] == 403
     out = quota_result(srv)
@@ -277,11 +277,12 @@ def test_daily_quota_first_read_and_scan_failure_keep_vendor_rows(server, monkey
         entered.set()
         release.wait(5)
         return []
-    monkeypatch.setattr(ui, "_codex_rates", slow_read)
-    monkeypatch.setattr(ui, "_ui_providers", lambda rd: ("remote-provider",))
+    monkeypatch.setattr(quotaview, "_codex_rates", slow_read)
+    monkeypatch.setattr(quotaview, "_ui_providers", lambda rd: ("remote-provider",))
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     monkeypatch.setattr(ui, "leads", lambda *a: [])
     monkeypatch.setattr(ui, "month_view", lambda *a: None)
+    monkeypatch.setattr(quotaview, "_lead_ready", lambda agent: True)    # a vendor whose CLI is not found gets no row
     expected = {"codex", "claude", "gemini", "dsh", "antigravity", "remote-provider"}
     try:
         code, out = request(srv, "/api/quota")
@@ -295,7 +296,7 @@ def test_daily_quota_first_read_and_scan_failure_keep_vendor_rows(server, monkey
     assert {w["agent"] for w in ready} == expected
     assert all(not w["loading"] and w["unknown"] and not w["read_error"] for w in ready)
     srv.reader._timed.pop("quota", None)
-    monkeypatch.setattr(ui, "_codex_rates", mock.Mock(side_effect=OSError("unreadable quota logs")))
+    monkeypatch.setattr(quotaview, "_codex_rates", mock.Mock(side_effect=OSError("unreadable quota logs")))
     failed = quota_result(srv)["quota"]
     assert {w["agent"] for w in failed} == expected
     assert all(not w["loading"] and not w["unknown"] and "unreadable quota logs" in w["read_error"] for w in failed)
@@ -307,7 +308,7 @@ def test_daily_quota_bad_refresh_interval_does_not_break_data(server, monkeypatc
     srv, p, _ = server
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
     p.user_tiers.write_text('[quota]\nauto_refresh_min="invalid"\n', encoding="utf-8")
-    monkeypatch.setattr(ui, "_codex_rates", lambda rd: [])
+    monkeypatch.setattr(quotaview, "_codex_rates", lambda rd: [])
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     assert all(w["auto_refresh_min"] == 60 for w in quota_result(srv)["quota"])
     assert request(srv, "/api/data")[0] == 200
@@ -338,7 +339,7 @@ def test_daily_home_totals_use_local_midnight_and_waiting_without_replacing_week
     today = out["today"]
     assert today["date"] == time.strftime("%Y-%m-%d", day) and today["since"] == start
     assert today["usd"] == 0.5 and today["quota_units"] == 7 and today["runs"] == 1
-    assert today["waiting"] == ui.waiting(p) and today["scope"] == "delegated_runs"
+    assert today["waiting"] == needsyou.waiting(p) and today["scope"] == "delegated_runs"
     assert "week" in out and out["week"]["runs"] > today["runs"]
 
 
@@ -350,7 +351,7 @@ def test_daily_waiting_reuses_reader_and_invalidates_on_record_or_ledger_changes
     assert request(srv, "/api/data")[1]["today"]["waiting"] == 1
     with mock.patch.object(srv.reader, "json_file", side_effect=AssertionError("unchanged waiting records reread")), \
             mock.patch.object(srv.reader, "lines", side_effect=AssertionError("unchanged waiting ledger reread")):
-        assert ui.waiting(p, rd=srv.reader) == 1
+        assert needsyou.waiting(p, rd=srv.reader) == 1
     ledger.append_event(p, {"type": "verify", "run_id": "run-one", "ok": True, "ts": time.time()})
     assert request(srv, "/api/data")[1]["today"]["waiting"] == 0
     put_run(p.hub, "new-pending", root)
@@ -528,7 +529,7 @@ def test_running_uses_live_tool_session_before_buffered_exec_is_saved(fixture_ru
     f = tmp_path / "rollout-session-one.jsonl"
     f.write_text(json.dumps({"type": "response_item", "payload": {"type": "function_call", "call_id": "a",
         "name": "exec_command", "arguments": '{"cmd":"rg test"}'}}) + "\n", encoding="utf-8")
-    monkeypatch.setattr(ui, "_session_file", lambda *a: f)
+    monkeypatch.setattr(viewdata, "_session_file", lambda *a: f)
     activity = ui.full_run(ui.Reader(p), "run-one")["activity"]
     assert activity["events"][0]["text"] == "rg test"
 
@@ -542,7 +543,7 @@ def test_resumed_live_activity_contains_only_this_runs_session_events(fixture_ru
         return json.dumps({"timestamp": ts, "type": "item.completed", "item": {"type": "agent_message", "text": text}}) + "\n"
     session = tmp_path / "shared-session.jsonl"
     session.write_text(event("old history", since - 10) + event("undated history") + event("this run", since + 1), encoding="utf-8")
-    monkeypatch.setattr(ui, "_session_file", lambda *a: session)
+    monkeypatch.setattr(viewdata, "_session_file", lambda *a: session)
     rd = ui.Reader(p)
     first = ui.full_run(rd, "run-one")["activity"]
     assert [e["text"] for e in first["events"]] == ["this run"]
@@ -803,28 +804,45 @@ class HeadlessBrowser:
             f"--user-data-dir={profile}", "about:blank"], stdout=subprocess.DEVNULL, stderr=self.err_file, **flags)
         self.sock = None
         try:
-            end = time.monotonic() + 15
+            end = time.monotonic() + 60       # a cold start on a CI runner can take more than 15 s
             active = profile / "DevToolsActivePort"
-            while not active.exists() and time.monotonic() < end:
+            while self.proc.poll() is None and time.monotonic() < end:
+                # The browser may still hold the new file exclusively or have written only part of the port.
+                try:
+                    first, newline, _ = active.read_text(encoding="utf-8").partition("\n")
+                except (FileNotFoundError, PermissionError):
+                    pass
+                else:
+                    if newline and first.isascii() and first.isdecimal() and len(first) <= 5 and 0 < int(first) <= 65535:
+                        port = int(first)
+                        break
                 time.sleep(0.05)
-            port = int(active.read_text(encoding="utf-8").splitlines()[0])
+            else:
+                raise AssertionError(f"the browser did not start (exit code {self.proc.poll()}): {self.err_tail()}")
             opener = build_opener(ProxyHandler({}))
-            with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=5) as resp:
+            left = max(5, end - time.monotonic())     # the port is written before a cold browser can answer on it (#1758)
+            with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=left) as resp:
                 page = json.load(resp)
             url = urlsplit(page["webSocketDebuggerUrl"])
             self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)
-            key = base64.b64encode(os.urandom(16)).decode()
-            handshake = (f"GET {url.path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-                         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
-            self.sock.sendall(handshake.encode())
-            head = b""
-            while not head.endswith(b"\r\n\r\n"):
-                head += self.sock.recv(1)
-            assert head.startswith(b"HTTP/1.1 101 "), head
+            self.shake_hands(url.path, port)
             self.ident = 0
         except BaseException:
             self.close()
             raise
+
+    def shake_hands(self, path, port):
+        key = base64.b64encode(os.urandom(16)).decode()
+        handshake = (f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                     f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(handshake.encode())
+        head = b""
+        while not head.endswith(b"\r\n\r\n"):
+            head += self.read(1)          # raises when the browser closes the connection half-way
+        assert head.startswith(b"HTTP/1.1 101 "), head
+
+    def err_tail(self):
+        return self.err.read_text(encoding="utf-8", errors="replace")[-1500:]
 
     def read(self, n):
         data = b""
@@ -832,7 +850,7 @@ class HeadlessBrowser:
             try:
                 chunk = self.sock.recv(n - len(data))
             except OSError as exc:
-                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err.read_text(encoding='utf-8', errors='replace')[-1500:]}") from exc
+                raise AssertionError(f"CDP closed ({self.proc.poll()}): {self.err_tail()}") from exc
             if not chunk:
                 raise EOFError("browser websocket closed")
             data += chunk
@@ -866,12 +884,17 @@ class HeadlessBrowser:
         return result["result"].get("value")
 
     def wait_for(self, expression):
-        end = time.monotonic() + 12
+        """An error means "not yet": right after a load or reload, the elements the expression names do not exist."""
+        end, error = time.monotonic() + 12, None
         while time.monotonic() < end:
-            if self.evaluate(expression):
-                return
+            try:
+                if self.evaluate(expression):
+                    return
+                error = None
+            except AssertionError as exc:
+                error = exc
             time.sleep(0.05)
-        raise AssertionError(f"browser timed out: {expression}")
+        raise AssertionError(f"browser timed out: {expression}") from error
 
     def close(self):
         if self.sock:
@@ -885,7 +908,31 @@ class HeadlessBrowser:
         self.err_file.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER to a Chromium executable for headless smoke")
+def test_browser_wait_outlives_a_page_that_is_still_loading(monkeypatch):
+    """No browser here: `evaluate` answers as Chrome does while a page loads, with a ReferenceError."""
+    browser = object.__new__(HeadlessBrowser)
+    loading = AssertionError("ReferenceError: receipt is not defined")
+    answers = iter([loading, False, loading, True])
+
+    def evaluate(expression):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    browser.evaluate = evaluate
+    browser.wait_for("receipt.textContent")
+    assert next(answers, None) is None
+    # One that never goes away still fails, with the browser's own error as the cause.
+    clock = iter([0, 1, 13])
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    answers = iter([loading])
+    with pytest.raises(AssertionError, match="browser timed out: typo") as failed:
+        browser.wait_for("typo")
+    assert failed.value.__cause__ is loading
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable for headless smoke")
 def test_headless_run_pages_board_and_two_click_demo_composer(tmp_path, monkeypatch):
     from ccx import demo
     base = tmp_path / "browser-demo"
@@ -922,7 +969,7 @@ def test_headless_run_pages_board_and_two_click_demo_composer(tmp_path, monkeypa
         t.join(5)
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the project-switch regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the project-switch regression")
 def test_headless_project_switch_discards_preview_and_notes_and_route_are_visible(server, monkeypatch, tmp_path):
     srv, p, root = server
     srv.project = None
@@ -972,7 +1019,7 @@ def test_headless_project_switch_discards_preview_and_notes_and_route_are_visibl
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the role draft edit regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the role draft edit regression")
 @pytest.mark.parametrize("command,op", [("ccx say --to codex hello", "say"), ("ccx show run-one", "show")])
 def test_headless_editing_role_draft_restores_command_preview(server, tmp_path, command, op):
     srv, p, root = server
@@ -1002,7 +1049,7 @@ def test_headless_editing_role_draft_restores_command_preview(server, tmp_path, 
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for manual role commands")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for manual role commands")
 @pytest.mark.parametrize("task", ["hello", "123"])
 def test_headless_manual_role_command_uses_command_preview(server, tmp_path, task):
     srv, p, root = server
@@ -1026,7 +1073,7 @@ def test_headless_manual_role_command_uses_command_preview(server, tmp_path, tas
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for multiline role drafts")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for multiline role drafts")
 @pytest.mark.parametrize("action", ["edit", "project"])
 def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(server, tmp_path, action):
     srv, p, root = server
@@ -1064,7 +1111,7 @@ def test_headless_multiline_role_wrapper_survives_edits_and_project_switch(serve
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for quota placeholder states")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for quota placeholder states")
 @pytest.mark.parametrize("phase", ["loading", "error"])
 def test_headless_quota_placeholders_keep_vendors_without_unknown_advice(server, monkeypatch, tmp_path, phase):
     srv, p, _ = server
@@ -1090,7 +1137,7 @@ def test_headless_quota_placeholders_keep_vendors_without_unknown_advice(server,
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for daily quota presentation")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for daily quota presentation")
 def test_headless_daily_quota_localization_and_global_detail_link(server, monkeypatch, tmp_path):
     srv, p, root = server
     put_run(p.hub, "run-one", root, attempts=[], quota_units=1.234567, ts=time.time())
@@ -1117,7 +1164,7 @@ def test_headless_daily_quota_localization_and_global_detail_link(server, monkey
         browser.close()
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the daily role regression")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the daily role regression")
 def test_headless_daily_role_multiline_mode_switch_and_budget_status(server, tmp_path):
     srv, p, root = server
     srv.demo = True

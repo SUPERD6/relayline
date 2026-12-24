@@ -2,9 +2,31 @@
 tool can't do is a False / None here, never an error somewhere else."""
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from ..config import loads_deep_safe
+
+
+def ends_with(*kinds: str) -> Callable:
+    """`Adapter.ended` of a CLI whose last line has one of these as its `type` (or `event`)."""
+    def ended(stdout: str) -> bool:
+        try:
+            ev = loads_deep_safe(stdout.rstrip().rsplit("\n", 1)[-1])
+        except ValueError:
+            return False
+        return isinstance(ev, dict) and (ev.get("type") or ev.get("event")) in kinds
+    return ended
+
+
+def _load(ref: str | None):
+    """What an adapter names as "module:NAME", imported when it is asked for."""
+    if not ref:
+        return None
+    mod, name = ref.split(":")
+    return getattr(importlib.import_module(mod), name)
 
 
 @dataclass(frozen=True)
@@ -37,11 +59,25 @@ class Adapter:
     takeover: str | None = None       # "module:NAME" of its takeover Reader (ccx/takeover.py, #1201): how ccx finds
                                       # its sessions for a folder and where the last turn stands, so the next lead
                                       # (another tool) is told it stopped mid-task; None = skipped quietly
+    handoff: str | None = None        # "module:NAME" of an object with find(root, exclude, session) and read(path) for
+                                      # `ccx handoff --from-transcript` alone (#1220), for a tool whose `sessions` (usage
+                                      # included) are not read; None = `sessions` does it, or the tool is not read
+    start_notice: str | None = None   # a session-start hook that shows only the takeover notice and handoffs (#610):
+                                      # "injectSteps" = Antigravity's JSON; None = none (a lead uses `start_hook`)
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it
+    over_acp: bool = False            # may be named in [acp] agents (ccx/agents/acp.py)
+    used_model: Callable | None = None  # (stdout) -> the model it says it ran on, or None (ccx/actual_model.py)
+    account_model: bool = False       # named without a model, it runs on the one the person's account uses
+                                      # (agents.own_model): the adapter leaves the model out for ACCOUNT_MODEL
+    long_wait: dict | None = None     # what its entry for the MCP job tools needs so that one call may wait 11 minutes
+                                      # ({} = nothing); None = not known: ccx_show waits 50 seconds at most
     # #1199: what the core used to spell out per tool name. Every one has a default, so an adapter that leaves them
     # out still loads; an empty one means ccx skips that item for this tool (said next to each).
+    repo_files: tuple = ()            # files and folders of a repository, from its top folder, that this tool loads by
+                                      # itself and that can start programs (ccx/repofiles.py); () = none known
+    repo_files_off: bool = False      # ccx starts its read runs without them; False = there ccx asks a person first
     label: str = ""                   # the name people read ("" = name); its first word where a short one fits
     login_files: tuple = ()           # files under home() whose presence means logged in (stat only, never read);
                                       # () = the login state is Unknown unless login_env or doctor says otherwise
@@ -55,12 +91,34 @@ class Adapter:
                                       # rungs) when that is not `name` (#885: dsh's are under the DeepSeek provider's);
                                       # "" = under `name`. Only the lookup for a model swap reads
                                       # it: what learns, picks and prices an agent stays under its own name
+    context: str | None = None        # "module:NAME" of its context_share.Reader: what its open session is about, for
+                                      # the other tools (`ccx run --context`, `ccx peek`, the per-turn line);
+                                      # None = `ccx peek` says it is not supported, the hook leaves it out
     model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
                                       # starts with prefix (#917: a pinned alias is not marked as another model);
                                       # prefix "": the alias switches model by phase, so it cannot be checked
     sessions: str | None = None       # "module:NAME" of its sessions.Sessions (#1199 step 4): how ccx finds and reads
                                       # its own conversations and their usage (handoff, usage, stats); None = ccx says
                                       # it cannot read them yet, and counts nothing for it
+    quota_source: str = ""            # where its quota readings come from, for `ccx agents --now` (a word of
+                                      # strings.json, avail_src_<this>); "" = ccx reads none (quota_readable is False)
+    usage_live: str = ""              # #1616: where the usage of its finished requests can be read while it works:
+                                      # "session" = its session file (recover.partial_usage), "stream" = `parse` counts
+                                      # it in the output so far; "" = only at its end (--max-usd then cannot stop it)
+    ended: Callable | None = None     # #1616: (its output so far) -> has it done its work and is only slow to go: the
+                                      # cap then no longer stops it (`ends_with` for one whose last line tells)
+    turns_after_result: bool = False  # #1616: it can print a result and go on for another turn: one stopped in that
+                                      # turn has used more than the result says
+    ask_quota: Callable | None = None  # (argv, env) -> its quota as its own program gives it, without a model: a list
+                                      # of {"window", "used", "resets_at", "window_minutes"[, "group"]} with every
+                                      # window there is; raises ValueError / OSError. None = no such command
+    quota_group: Callable | None = None  # (model) -> the "group" of ask_quota whose windows it uses; None = one quota
+    model_limit: Callable | None = None  # (what quota.stop_evidence kept of a quota stop) -> the word in the names of the
+                                      # models it was for ("opus") when only those are used up (#1665), else None
+    ask_models: Callable | None = None  # (argv, env) -> the models its own program lists for this account, no model
+                                      # asked: a list, or {name: False for one it can run but does not show}
+    asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
+                                      # unreadable version is not asked (agents.can_ask); () = every version
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still
                                       # accepted so an adapter written for it loads, but ccx reads `sessions` only
 
@@ -80,9 +138,3 @@ class Adapter:
     def capabilities(self) -> dict:
         return {k: getattr(self, k) for k in ("can_lead", "can_work", "can_resume", "builtin_subagents",
                                               "quota_readable", "live_cost", "turn_hook", "pay_per_token")}
-
-    def read_lead_events(self, since: float, exclude: set[str]) -> list[dict]:
-        """Its lead turns since `since`, through its `sessions` reader ([] when it has none)."""
-        from ..sessions import _load
-        s = _load(self.sessions)
-        return s.events(since, exclude)[0] if s else []

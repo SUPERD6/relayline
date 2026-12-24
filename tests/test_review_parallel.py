@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import Env  # noqa: E402
 
-from ccx import delegate, lanes, ui  # noqa: E402
+from ccx import delegate, lanes, needsyou, ui  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 # a check that waits (up to 8 s) for the fake reviewer's call to show up in the calls log, then exits with argv[2]
@@ -123,7 +123,7 @@ class TestCheckBrokenShown(unittest.TestCase):
                 self.assertIn(k, s)
         rec = {"run_id": "r1", "kind": "check_broken", "state": "finished", "ok": True, "cwd": "/w",
                "result": {"status": "done"}, "check": {"cmd": "pytest x", "exit": 4, "broken": "usage error"}}
-        act = ui._act(rec, None, time.time(), None)
+        act = needsyou._act(rec, None, time.time(), None)
         self.assertEqual((act["kind"], act["what"]), ("decide", "a_check_broken"))
         self.assertEqual(act["why"], ["w_check_broken", {"cmd": "pytest x", "why": "usage error"}])
 

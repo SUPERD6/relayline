@@ -25,13 +25,15 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import tailread
+from . import tailread, zstdlines
+from .agents.dsh import _dsh_sessions
 from .memory import log_lines
-from .runners import which
-from .transcript import _plan_update, _user_text, redact
+from .transcript import _EDIT_TOOLS, _plan_update, _user_text, redact
 
 MAX_CHARS = 5000                 # ~1.2k tokens in English; 5000 Chinese chars ~2.2-3k tokens
 NEWEST_ASK = 3000                # the person's latest request, kept nearly whole
@@ -69,7 +71,8 @@ _LEAD_ONLY = re.compile(
 # stop or comma (no space needed), a newline. Zero-width, so the kept clauses join back exactly as written.
 _CLAUSE = re.compile(r"(?<=[.!?;:])(?=\s|$|[A-Z])|(?<=[。！？；：，])|(?<=\n)")
 _CLAUSE_END = " \t\n.!?;:。！？；：，"
-_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")
+
+
 _INJECTED_PREFIX = ("[ccx board", "[ccx sub-task", "[ccx follow-up", "[ccx shared work context")
 
 
@@ -251,7 +254,7 @@ def events_dsh(lines: list[str]) -> list[dict]:
 _DECODE_JS = " ".join(x.strip() for x in r"""
 const z=require('zlib'),fs=require('fs');
 if(typeof z.zstdDecompressSync==='function'){}else process.exit(3);
-const b=fs.readFileSync(process.argv[1]);
+const b=fs.readFileSync(process.env.CCX_DSH_FILE);
 function end(s){
   if(s+4>b.length)return -1;
   const m=b.readUInt32LE(s);
@@ -301,38 +304,18 @@ class Counted(list):
     unreadable_frames = 0
 
 
-def _node() -> tuple[list[str], dict] | None:
-    """A Node with zlib zstd: $CCX_NODE, `node` on PATH, or the Electron that ships dsh (its launcher names it)."""
-    override = os.environ.get("CCX_NODE")
-    if override:
-        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
-            override = which(override)        # a bare name: PATH decides, never the current directory (#727)
-        return ([override], {}) if override else None
-    node = which("node")
-    if node:
-        return [node], {}
-    from .runners import find_bin
-    launcher = find_bin("dsh")
-    if launcher and Path(launcher).suffix.lower() == ".cmd" and Path(launcher).exists():
-        m = re.search(r'"%~dp0([^"]+\.exe)"', Path(launcher).read_text(encoding="utf-8", errors="replace"))
-        if m:
-            exe = (Path(launcher).parent / m.group(1)).resolve()
-            if exe.exists():
-                return [str(exe)], {"ELECTRON_RUN_AS_NODE": "1"}
-    return None
-
-
 def dsh_lines(path: Path) -> list[str] | None:
     """The session's JSON lines, or None when no Node can decode zstd here. The result is a `Counted` list: the lines of
     every frame that decoded, and `.unreadable_frames` for the damaged stretches
     (frames or a cut-off tail, in a row counted once) that did not."""
-    node = _node()
+    node = zstdlines._node()
     if not node:
         return None
     argv, env = node
     try:
-        r = subprocess.run([*argv, "-e", _DECODE_JS, str(path)], capture_output=True, timeout=30,
-                           stdin=subprocess.DEVNULL, env={**os.environ, **env}, cwd=str(Path.home()))
+        r = subprocess.run([*argv, "-e", _DECODE_JS], capture_output=True, timeout=30,
+                           stdin=subprocess.DEVNULL, cwd=str(Path.home()),       # the path not as an argument: node can be a .cmd
+                           env={**os.environ, **env, "CCX_DSH_FILE": str(path)})
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:
@@ -343,66 +326,98 @@ def dsh_lines(path: Path) -> list[str] | None:
     return out
 
 
-def dsh_home() -> Path:
-    return Path(os.environ.get("DSH_HOME") or Path.home() / ".dsh")
+# ------------------------------------------------------------------ one tool's reader, named by its adapter
+@dataclass(frozen=True)
+class Reader:
+    """How ccx reads what one tool's session has been about: the adapter's `context` field names it ("module:NAME").
+
+    events(path, skip_sub) -> [{"ts", "who", "kind": ask|decision|said|plan|file, "text"}], oldest first; None = the file
+        cannot be decoded on this machine (`cannot_decode` says why). skip_sub: give [] for a ccx sub-run's session,
+        when its file says so.
+    find(root, exclude, session) -> Path | None: its newest main session in that folder, or the one named; None = the
+        adapter's `sessions` reader finds it.
+    session_id(path) -> str: the id shown for that file.
+    tail(text) -> events: the same from a piece of the file, when it is JSON lines only ever appended to: the per-turn
+        hook then reads just what is new (#842); None = it reads the whole file again when that has changed."""
+    events: Callable
+    find: Callable | None = None
+    session_id: Callable = lambda f: f.stem
+    tail: Callable | None = None
+    cannot_decode: str = "its session file cannot be read here"
 
 
-def _flat(s: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", s.lower())
+def _find_dsh(root: Path, exclude: set[str], session: str | None = None) -> Path | None:
+    for f in _dsh_sessions(root):
+        sid = f.parent.name
+        if session and session not in sid:
+            continue
+        if session or sid not in exclude:
+            return f
+    return None
 
 
-def _long(p: Path) -> Path:
-    """Windows: dsh's folder names repeat the whole project path, so its files pass the 260-character limit."""
-    s = str(p.resolve())
-    return Path("\\\\?\\" + s) if os.name == "nt" and not s.startswith("\\\\") else p
+def _events_dsh_file(f: Path, skip_sub: bool = True) -> list[dict] | None:
+    lines = dsh_lines(f)
+    if lines is None:
+        return None
+    if skip_sub and any('"[ccx sub-task' in ln[:400] for ln in lines[:12]):     # a ccx headless run, not a person's
+        return []
+    evs = Counted(events_dsh(lines))
+    evs.unreadable_frames = getattr(lines, "unreadable_frames", 0)
+    return evs
 
 
-def _dsh_sessions(root: Path) -> list[Path]:
-    """dsh keeps a folder per working directory (its path with separators turned into '-'), newest first."""
-    base = _long(dsh_home() / "sessions")
-    want = _flat(str(root.resolve()))
-    dirs = [d for d in base.iterdir() if d.is_dir() and _flat(d.name) == want] if base.exists() else []
-    files = [f for d in dirs for f in d.glob("*/session.v4.jsonl.zstd")]
-    return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
+CLAUDE = Reader(events=lambda f, skip_sub=True: events_claude(f), tail=events_claude_text)
+CODEX = Reader(events=lambda f, skip_sub=True: events_codex(f), tail=events_codex_text)
+DSH = Reader(events=_events_dsh_file, find=_find_dsh, session_id=lambda f: f.parent.name,
+             cannot_decode="dsh session files are zstd-compressed and no Node >= 22.15 was found to read them (set "
+                           "CCX_NODE to a node executable, or CCX_DSH_BIN to dsh.cmd: its Electron works as Node)")
+
+
+def reader_of(agent: str) -> Reader | None:
+    """The reader `agent`'s adapter names (deepseek = dsh); None when it names none, or it is no tool ccx knows."""
+    from . import agents
+    from .config import lead_name
+    from .sessions import _load
+    name = lead_name(agent)
+    return _load(agents.get(name).context) if name in agents.NAMES else None
+
+
+def shared() -> list[str]:
+    """The tools with a reader, by the name they have between agents (board.vendor_of: dsh is deepseek), sorted."""
+    from .board import peekable
+    return peekable()
+
+
+def not_supported(agent: str) -> str:
+    from . import agents
+    from .config import lead_name
+    name = lead_name(agent)
+    label = agents.get(name).display() if name in agents.NAMES else agent
+    return f"not supported: ccx cannot tell what a {label} session is about yet (its adapter names no `context` reader)"
 
 
 # ------------------------------------------------------------------ finding a session
 def find(agent: str, root: Path, session: str | None = None, exclude: set[str] | None = None,
          since_mtime: float | None = None) -> Path | None:
-    """`agent`'s newest main session in this project (or the given one). Not a ccx sub-run, not `exclude`.
-    `since_mtime`: Codex sessions last written before it are not looked at (nor their first line read)."""
-    from . import transcript
-    from .config import claude_home
-    agent = {"dsh": "deepseek"}.get(agent, agent)
+    """`agent`'s newest main session in this project (or the given one). Not a ccx sub-run, not `exclude`; None also
+    for a tool ccx has no reader for. `since_mtime`: Codex sessions last written before it are not looked at (nor their
+    first line read)."""
+    from . import sessions
+    from .config import lead_name
+    r = reader_of(agent)
     exclude = set(exclude or ())
-    if agent == "claude" and session:              # by id: wherever its folder is (a worktree, a subfolder)
-        return transcript.claude_session_file(session, claude_home())
-    if agent in ("claude", "codex"):
-        return transcript.find_session(agent, root, exclude, session, since_mtime=since_mtime)
-    if agent == "deepseek":
-        for f in _dsh_sessions(root):
-            sid = f.parent.name
-            if session and session not in sid:
-                continue
-            if session or sid not in exclude:
-                return f
-    return None
+    if r and r.find:
+        return r.find(root, exclude, session)
+    s = sessions.of(lead_name(agent))
+    if session and s and s.session_file:           # by id: wherever its folder is (a worktree, a subfolder)
+        return s.session_file(session)
+    return s.find(root, exclude, session, since_mtime=since_mtime) if s else None
 
 
 def read_events(agent: str, f: Path, skip_sub: bool = True) -> list[dict] | None:
-    agent = {"dsh": "deepseek"}.get(agent, agent)
-    if agent == "claude":
-        return events_claude(f)
-    if agent == "codex":
-        return events_codex(f)
-    lines = dsh_lines(f)
-    if lines is None:
-        return None
-    if skip_sub and any('"[ccx sub-task' in ln[:400] for ln in lines[:12]):     # a ccx headless run, not a person's session
-        return []
-    evs = Counted(events_dsh(lines))
-    evs.unreadable_frames = getattr(lines, "unreadable_frames", 0)
-    return evs
+    r = reader_of(agent)
+    return r.events(f, skip_sub) if r else None
 
 
 def _sub_sessions(p) -> set[str]:
@@ -522,9 +537,11 @@ def wanted(choice: str | None, cfg: dict, mode: str) -> bool:
 
 def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> tuple[str, dict]:
     """(text for the sub-agent's prompt, what was attached) — '' when the lead's session is not found."""
-    caller = {"dsh": "deepseek"}.get(caller, caller)
-    if caller not in ("claude", "codex", "deepseek"):
+    from .board import vendor_of
+    reader = reader_of(caller)
+    if reader is None:
         return "", {"source": None, "why": f"lead is {caller}: no session file to read"}
+    caller = vendor_of(caller)
     f = find(caller, cwd, lead_session, _sub_sessions(p) if not lead_session else None)
     if f is None or (not lead_session and time.time() - f.stat().st_mtime > RECENT_SEC):
         return "", {"source": None, "why": "the lead's session file was not found"}
@@ -538,7 +555,7 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
         if unreadable:
             meta0["unreadable_frames"] = unreadable
         return "", meta0
-    sid = lead_session or (f.parent.name if caller == "deepseek" else f.stem)
+    sid = lead_session or reader.session_id(f)
     dedupe = setting(cfg, "dedupe", False) is True
     stats: dict = {}
     text = summary(evs, caller, sid, cwd, f"what your lead ({caller}) and its person have been working on, "
@@ -546,7 +563,7 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
     if text and dropped:
         text += (f"\n\n(ccx left out {len(dropped)} clause(s) that only told the lead how to hand this work off or "
                  f"accept it; that was done by giving you this task.)")
-    from .leadcost import est_tokens
+    from .metering import est_tokens
     meta = {"source": str(f), "chars": len(text), "est_tokens": int(est_tokens(text)),
             "items": sum(1 for e in evs if e["kind"] != "said")}
     if dedupe:                       # B3 M5: what the switch left out, to measure it
@@ -562,15 +579,18 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
 def peek(p, agent: str, root: Path, session: str | None = None, turns: int = 3,
          max_chars: int = MAX_CHARS, own: str | None = None) -> dict:
     """own: the session asking (never shown to itself when it peeks at its own tool)."""
-    agent = {"dsh": "deepseek"}.get(agent, agent)
+    from .board import vendor_of
+    reader = reader_of(agent)
+    if reader is None:
+        return {"ok": False, "why": not_supported(agent)}
+    agent = vendor_of(agent)
     f = find(agent, root, session, _sub_sessions(p) | ({own} if own else set()))
     if f is None:
         return {"ok": False, "why": f"no {agent} session found in {root}"}
     evs = read_events(agent, f, skip_sub=not session)
     if evs is None:
-        return {"ok": False, "file": str(f), "why": "dsh session files are zstd-compressed and no Node >= 22.15 was "
-                                                    "found to read them (set CCX_NODE to a node executable, or CCX_DSH_BIN to dsh.cmd: its Electron works as Node)"}
-    sid = f.parent.name if agent == "deepseek" else f.stem
+        return {"ok": False, "file": str(f), "why": reader.cannot_decode}
+    sid = reader.session_id(f)
     age = time.time() - f.stat().st_mtime
     text = summary(evs, agent, sid, root, f"a read-only look at {agent}'s session (last written "
                    f"{int(age // 60)} min ago)", max_chars, asks=turns, said=turns)
@@ -611,8 +631,8 @@ def _valid_events(items) -> list[dict]:
 
 
 def _new_events(agent: str, f: Path, seen: dict, since, now: float, save) -> tuple[list[dict], dict]:
-    """(the events newer than `since`, the cursor record) for a Claude or Codex session file, reading only what is new
-    (#842) instead of the whole file on every turn the other tool wrote something.
+    """(the events newer than `since`, the cursor record) for a session file whose reader has a `tail` (Claude's, Codex's), reading only
+    what is new (#842) instead of the whole file on every turn the other tool wrote something.
 
     The record keeps `off` (bytes read) and the file's fingerprint (ccx/tailread.py). Three cases:
     - the fingerprint still fits: read from `off`;
@@ -648,7 +668,7 @@ def _new_events(agent: str, f: Path, seen: dict, since, now: float, save) -> tup
         off, rebuild = 0, True
     else:
         off = tailread.region_start(f, size, since)
-    parse = events_codex_text if agent == "codex" else events_claude_text
+    parse = reader_of(agent).tail
     mtime = os.stat(f).st_mtime
     while True:
         text, nxt, more, rest = tailread.read_lines(f, off)
@@ -685,9 +705,9 @@ def _save_cursor(cf: Path, obj: dict) -> None:
     tailread.write_json(cf, obj)
 
 
-def turn_delta(p, root: Path, reader: str, others=("claude", "codex", "deepseek")) -> str:
-    """One line per other tool that did something since this reader last looked; '' when nothing (the hook is
-    free then). The reader's own vendor is skipped. Cursors live in .ccx/seen/ (out of git)."""
+def turn_delta(p, root: Path, reader: str, others=None) -> str:
+    """One line per other tool (`others`; None: every tool with a reader, `shared`) that did something since this
+    reader last looked; '' when nothing (the hook is free then). The reader's own vendor is skipped. Cursors live in .ccx/seen/ (out of git)."""
     from .board import vendor_of
     me = vendor_of(reader)
     cf = root / ".ccx" / "seen" / f"others.{reader.replace(':', '_')}.json"
@@ -699,7 +719,7 @@ def turn_delta(p, root: Path, reader: str, others=("claude", "codex", "deepseek"
         cur = {}
     began = dict(cur)                  # what is on disk: a save in the middle of a turn must not move another tool's cursor
     lines, now, subs = [], time.time(), None
-    for agent in others:
+    for agent in shared() if others is None else others:
         if agent == me:
             continue
         subs = _sub_sessions(p) if subs is None else subs
@@ -713,7 +733,7 @@ def turn_delta(p, root: Path, reader: str, others=("claude", "codex", "deepseek"
         if isinstance(since, bool) or not isinstance(since, (int, float)):
             since = now - FIRST_LOOK_SEC                     # a cursor that is not a time (a damaged file): look afresh
         got = None
-        if agent in ("claude", "codex"):
+        if reader_of(agent).tail:
             try:
                 got = _new_events(agent, f, seen, since, now, lambda part, a=agent: _save_cursor(cf, {**began, a: part}))
             except Exception:  # noqa: BLE001 — a cursor or file that cannot be used: read the whole file, as before

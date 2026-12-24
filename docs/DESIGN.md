@@ -30,15 +30,26 @@ mechanism; the content stays on their own machine.
    The sub-agent must answer in a JSON schema. The lead reads only that compact result; the full log stays on disk.
    - The session id is saved the moment it appears, so a crash or timeout can be continued with `ccx resume`.
    - Failures are classified ok / quota / auth / timeout / error:
-     - quota or rate limit: one retry on the other agent;
-     - `blocked` or `failed`: one rung up, in the same session.
+     - quota or rate limit: one retry on the other agent, never on a weaker model than the one named for it (or standing in for that one), a resume included;
+       when nobody goes on, `quota_no_switch` says why;
+     - between the agents `[defaults] crash_fallback` names (as shipped the two tried for real, Claude and Antigravity): the program ended
+       with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
+       agent goes on once from the files as they are (`takeover` in the result), picked among those that can take work now
+       (`ccx/available.py`). Not while something it started still runs, never a tool of the vendor that reviewed the job
+       (nobody at all when the review does not say who did it), and once a job, its fix round included (where it also
+       covers a quota stop).
+       Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
+       last words; 4000 characters at most), also after a quota stop with the setting off;
+     - `blocked` or `failed`: one rung up, in the same session. A ladder that goes on on another vendor's agent
+       (DeepSeek's goes on on Claude) does not in a fix round when that vendor reviewed the job, or when it is not known
+       who did.
    - A *provider* is the same tool pointed at another API (e.g. DeepSeek through Claude Code, or through Codex with a
      `-c model_providers.<id>` override). Keys come only from the environment.
    - DeepSeek is a vendor of its own, whichever route: `dsh`, `deepseek` and `deepseek-codex` all say vendor =
      deepseek, so review and fallback treat them as "another vendor" from Claude and Codex, and `ccx report` counts
      them as one DeepSeek stream.
    - Pay-per-token agents (providers and `dsh`) have a `daily_usd` cap; a model with no known price is refused, and
-     they are never chosen as a quota fallback or reviewer unless pinned.
+     they are never chosen as a quota fallback, nor as a reviewer unless pinned or written in `[review]`.
 2. **Model choice** (task-routing skill, wired in by `ccx/learn.py`):
    - A 5-item rubric gives a difficulty b. The IRT formula P = 1/(1+e^(−1.2(θ−b))) gives each agent:model:effort's
      success probability.
@@ -62,7 +73,7 @@ mechanism; the content stays on their own machine.
      (`memory.for_brief`, ~300 tokens at most). No shared word, no note.
    - Each use (shown at a start, found by a search, put in a brief) is logged with who saw it and in which project;
      `ccx mem report --days 14` prints who wrote the notes that were used and who used them.
-   - The project layer (`.ccx/`) works the same way. A file or email given to one side is archived by `ccx inbox`,
+   - The project layer (`.ccx/`) works the same way. A file or email given to one side is archived by `ccx inbox` (now not recommended: give the session the file's path),
      and the other side reads one line about it.
 6. **Sync** (`ccx/sync.py`):
    - Each skill is one real copy, linked into the other tool (junction on Windows, symlink elsewhere). MCP servers are
@@ -72,7 +83,7 @@ mechanism; the content stays on their own machine.
 7. **Accounting and dashboard** (`ccx/ledger.py`, `ccx/usage.py`, `ccx/report.py`):
    - Tokens are normalized to 4 buckets (fresh, cache write, cache read, output) and priced into API-equivalent USD.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
-   - Savings come two ways: a per-run estimate with a CI, and ~10% measured A/B samples.
+   - Savings come two ways: a per-run estimate with a CI, and measured A/B samples (off by default).
    - `ccx report` writes an offline one-file dashboard; `--publish` commits it to a private repo.
 8. **Reading compressed Codex sessions** (`ccx/zstdlines.py` decodes, `ccx/rolloutcache.py` caches; #904;
    experimental):
@@ -81,7 +92,7 @@ mechanism; the content stays on their own machine.
      keep the default `False`: they count nothing from a `.zst` file and start no decoder. Only files changed inside
      the window are decoded, never one next to its plain file, and a file named after a ccx sub-run's session is
      left out whole (a plain file is filtered line by line, so one holding a second session would differ).
-   - One fold for both kinds of file (`usage.RolloutFolder`): each usage event carries the session and parent of the
+   - One fold for both kinds of file (`agents.rollout_codex.RolloutFolder`): each usage event carries the session and parent of the
      `session_meta` above it (one rollout can hold two); filtering by time and excluded sessions comes after, so one
      cached result serves every window. A compressed file with no `session_meta` (`no_meta`) or with records of
      another shape (`bad_record`) is not read.
@@ -103,9 +114,9 @@ mechanism; the content stays on their own machine.
      stderr.
    - `iter_rollouts(paths, needles)` hands back one result per `rollout-*.jsonl.zst`, in order, holding only the lines
      that contain a needle; each status is `ok`, `partial` or `fail` with a reason. It is a generator: a caller that
-     stops early closes it, and the `finally` ends the Node process tree it started (`runners.kill_tree`).
+     stops early closes it, and the `finally` ends the Node process tree it started (`osproc.kill_tree`).
    - Route 1, Python >= 3.14 with `compression.zstd`: one file at a time, `ZstdFile.readline(limit)`. Route 2, any
-     Node with zlib zstd (>= 22.15, found as `context_share._node` does): one process decodes a batch of files and
+     Node with zlib zstd (>= 22.15, found as `zstdlines._node` does): one process decodes a batch of files and
      streams back length-prefixed blocks (`@@data <i> <n>`, `@@end <i> ...`), so no line, whatever it contains, can
      be mistaken for protocol. `decoder_available()` starts nothing; `CCX_ZSTD_DECODER=none` makes it say "none".
    - Both routes treat several frames as one file, cut lines on `\n` only, keep lines
@@ -188,7 +199,7 @@ On your own machine:
 | A2 | Claude → Codex | `ccx selftest --agents codex`, then delegate one real small task from Claude Code |
 | A3 | Codex → Claude | `ccx selftest --agents claude`, then delegate one real small task from Codex |
 | A4 | memory increments only | `ccx mem add` on one side; a new session on the other side sees just that line |
-| A5 | project layer shared | `ccx inbox "…" --file mail.eml`; the other side's next session shows one line |
+| A5 | project layer shared | `ccx inbox "…" --file mail.eml` (not recommended: give the session the file's path); the other side's next session shows one line |
 | A6 | skills on both sides | both tools list the same skill |
 | A7 | MCP on both sides | both tools list the same MCP server |
 | A8 | dashboard | `ccx report` shows lead/sub and Claude/Codex tokens and AE$ |

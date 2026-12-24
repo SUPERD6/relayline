@@ -15,7 +15,12 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+
+from . import hookbudget, oslock
+from .hookbudget import Budget, Exhausted, using
+from .logfile import loads_line, log_lines, read_log_text
 
 DEFAULT_S = 2.0
 LOG_DAYS = 7              # what `ccx doctor` counts; a full error log last written before this starts again
@@ -89,11 +94,10 @@ def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str 
         return
     cmd, p = _hook
     try:
-        from .ability import _lock                      # an OS lock: unlocked appends lose lines on Windows
         kind = error if isinstance(error, str) else type(error).__name__
         line = json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": cmd,
                            "step": step or prefix + _where(error), "type": kind, "n": n}) + "\n"
-        with _lock(p, name="hook-errors.lock", timeout=0.2):
+        with oslock.wait_lock(p, name="hook-errors.lock", timeout=0.2):     # unlocked appends lose lines on Windows
             f = error_log(p)
             try:
                 st = f.stat()
@@ -111,24 +115,73 @@ def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str 
         pass
 
 
+def say_skipped(what: str, errors: list[str]) -> None:
+    """One stderr line per error type for the damaged records of one batch: type names and counts, never content."""
+    for name in dict.fromkeys(errors):
+        n = errors.count(name)
+        said = f"a damaged {what} was" if n == 1 else f"{n} damaged {what}s were"
+        print(f"ccx: {said} skipped ({name})", file=sys.stderr)
+        note(name, f"damaged {what}", n)
+
+
+@contextmanager
+def recording(name: str, p):
+    """note() records under `name` here, without a time limit: `run` adds that. Alone for the start summary's own
+    process (#1689), whose failures `ccx doctor` should see as it sees a hook's."""
+    global _hook
+    before = _hook, hookbudget._note
+    _hook, hookbudget._note = (name, p), note
+    try:
+        yield
+    finally:
+        _hook, hookbudget._note = before
+
+
+def busy(step: str, error: BaseException) -> None:
+    """#1526: a hook step whose lock was busy (oslock.Busy) is skipped: one stderr line (the lock's own words: which
+    lock, how long) and one hook-errors line (`ccx doctor`). The hook goes on with the rest."""
+    print(f"ccx: {step} skipped this time ({error})", file=sys.stderr)
+    note(error, step)
+
+
 def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic) -> int:
     """Run fn() (the command) under the hook limit; returns its exit code, or leaves the process after the limit."""
-    global _hook
-    before, _hook = _hook, (name, p)
-    try:
+    with recording(name, p):
         return _limited(name, fn, p, timeout, clock)
-    finally:
-        _hook = before
+
+
+def _kept(e: BaseException, budget, out, to) -> bool:
+    """A later step of the hook failed (#1555): what it had saved is printed and the hook ends well, as when time runs
+    out, since a handoff in it is already marked as shown. False when nothing was saved, or something was printed."""
+    if not isinstance(e, (Exception, SystemExit)) or out.getvalue() or not budget.ready:
+        return False
+    to.write(budget.ready)
+    note(e)
+    print(f"ccx: a step of this hook failed ({type(e).__name__}); what was ready before it is shown", file=sys.stderr)
+    return True
 
 
 def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
     timeout = limit(p) if timeout is None else timeout
-    if timeout <= 0:
-        return fn()
     out, err = io.StringIO(), io.StringIO()
     result: dict = {}
-    from .hookbudget import Budget, Exhausted, using
     budget = Budget(timeout, clock)
+    if timeout <= 0:                   # no limit; the output is still caught, for `_kept`
+        real = sys.stdout
+        sys.stdout = out
+        try:
+            with using(budget):
+                rc = fn()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - raised again unless something was saved
+            sys.stdout = real
+            if _kept(e, budget, out, real):
+                return 0
+            real.write(out.getvalue())
+            raise
+        finally:
+            sys.stdout = real
+        real.write(out.getvalue())
+        return rc
 
     def work():
         try:
@@ -151,7 +204,7 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
         sys.stdout, sys.stderr = real_out, real_err
         raise
     if t.is_alive():                   # output stays caught: whatever the worker prints now goes nowhere
-        real_out.write(budget.ready or out.getvalue())
+        real_out.write(budget.take() or out.getvalue())
         real_out.flush()
         rec = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": name,
                "elapsed_s": round(time.monotonic() - t0, 2), "limit_s": timeout, "step": _step(t)}
@@ -163,6 +216,9 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
             pass
         os._exit(0)                    # the worker may sit in a read; nothing waits for it
     sys.stdout, sys.stderr = real_out, real_err
+    if "exc" in result and _kept(result["exc"], budget, out, real_out):
+        real_err.write(err.getvalue())
+        return 0
     real_out.write(budget.ready if result.get("exhausted") else out.getvalue())
     real_err.write(err.getvalue())
     if "exc" in result:
@@ -171,7 +227,6 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
 
 
 def recent(p, days: int = LOG_DAYS) -> list[dict]:
-    from .memory import loads_line, log_lines, read_log_text      # here, not on top: memory imports this module
     try:
         lines = log_lines(read_log_text(log_file(p)))
     except OSError:

@@ -9,15 +9,20 @@ page (now, next three, how sure we are); history is in `docs/STATUS-archive.md`,
 task: whatever you read is re-read on every later turn. Keep STATUS one page (EN + ZH) when you finish an item.
 
 ## Layout
+- `rs/` — standalone Rust helper (run `cargo build --locked` and `cargo test --locked` there). The ccx CLI stays standard-library Python.
 - `ccx/` — the CLI (`python ccx.py -h`): `cli.py` (parser + `main`), `commands/` (one module per command group,
   each with `register(sub)`: `delegation`, `memory`, `install`, `records`, `relay`, `board`, `discuss`, `intake`,
-  `projects`, `ui`, `ways`, `workqueue`, `ability`, `autonomy`; shared helpers in `common`; see `ls ccx/commands`),
-  `setup.py` (the `ccx setup` wizard), `delegate.py` (run loop) with `prompts.py` (what a sub-agent is told),
+  `projects`, `ui`, `ways`, `workqueue`, `ability`, `autonomy`,
+  `models`; shared helpers in `common`; see `ls ccx/commands`),
+  `setup.py` (the `ccx setup` wizard), `delegate.py` (run loop for one `request.py`) with `prompts.py` (what a sub-agent is told),
+  `receipt.py` (what a run says when it is over), `envfail.py` (a broken machine or a failed task),
   `plan.py` (which rungs, fallback), `workspace.py` (worktree, check, undo), `verdicts.py` (verify, probable
-  verdicts), `review.py` (independent review), `agents/<name>.py` (one adapter per CLI: argv,
-  parser, files, vendor, capabilities), `runners.py` (running a CLI, shared parsing),
+  verdicts), `review.py` (independent review, with `writers.py`: who wrote the change), `agents/<name>.py` (one adapter per CLI: argv,
+  parser, files, vendor, capabilities), `runners.py` (running a CLI), `cliparts.py` (what an
+  adapter builds and hands back: command, outcome, refusal words),
   `learn.py` (bridge to the skills), `memory.py` / `project.py` (shared + project memory, handoff),
   `sync.py` (wiring into both tools), `ledger.py` / `usage.py` / `report.py` (accounting, dashboard),
+  `console/` (read-only panels of `ccx ui`, docs/panels.md),
   `board.py` (open sessions writing to each other, docs/board.md), `archive.py` (session archiving), `stop.py` (`ccx stop`), `doctor.py`.
 - `skills/` — standalone skills: `agent-delegate`, `task-routing`, `task-split`, `task-checkpoint`, `project-manager`.
 - `config/tiers.toml` — defaults (tiers, permissions, slim start-up, sessions, providers).
@@ -27,7 +32,8 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 ## Rules
 - Before changing defaults, running evaluations, publishing numbers or cleaning files, read [docs/engineering-standards.md](docs/engineering-standards.md).
 - Run `python -m pytest -q tests` before every commit; all must pass (CI: a PR runs Windows 3.11 + Ubuntu 3.13, a push to
-  main runs Linux/Windows/macOS × 3.11–3.13; check main's run after a merge, see CONTRIBUTING). Exceptions on a
+  main runs Linux/Windows/macOS × 3.11–3.13, one run at a time, only the newest merge waits; check main's run after a
+  merge, see CONTRIBUTING). Exceptions on a
   shared machine: when the maintainer or the lead session has announced that a real evaluation is running on this
   machine, no other session runs any pytest until it ends; with several agents working in parallel on it, run only the
   related test files locally and take the full result from CI.

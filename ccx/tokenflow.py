@@ -31,6 +31,7 @@ import statistics
 import time
 from pathlib import Path
 
+from . import ledger
 from .config import Paths
 from .rungs import model_of
 
@@ -112,6 +113,12 @@ def _model(row: dict) -> str:
     return ""
 
 
+def _usd_unknown(rows) -> dict:
+    """Beside the `usd` of these ledger rows: how many of them have a cost that is not (all) known, when any (#1564)."""
+    n = sum(map(ledger.row_cost_unknown, rows))
+    return {"usd_unknown": n} if n else {}
+
+
 def _request_stats(rows: list[tuple]) -> dict:
     """Over the runs that recorded their requests: how many there are, the mean requests a run, the median over
     runs of the input per request, and of the first request's input. {} when none did, so the page shows nothing
@@ -191,13 +198,15 @@ class Flow:
         self.p = p
         self._kids: dict[str, tuple] = {}
         self._lead: dict[tuple, tuple] = {}
+        self._locked: set[str] = set()              # runs whose record stayed locked: not waited for again
+        self._patience = ledger.Patience()          # what is left of this answer's wait for locked records
 
     # ---- /api/tokens
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
-        from . import ledger
-        from .ui import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
+        from .viewdata import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
+        self._patience = ledger.Patience()
         period = period if period in PERIODS else "7d"
         since = since_of(period, now)
         scratch = scratch_roots(self.p)
@@ -231,13 +240,17 @@ class Flow:
                 bucket["runs"] += 1
                 bucket["ok"] += bool(r.get("ok"))
                 bucket["usd"] += float(r.get("ae_usd") or 0.0)
+                if not ledger.row_cost_unknown(r):       # what a success costs: from the runs whose cost is known (#1564)
+                    bucket["known"] = [x + y for x, y in zip(bucket.get("known", (0.0, 0)),
+                                                             (float(r.get("ae_usd") or 0.0), bool(r.get("ok"))))]
         for b in (mine, *mine["by_mode"].values(), *mine["by_agent"].values()):
             b["ok_rate"] = round(b["ok"] / b["runs"], 3) if b["runs"] else None
-            b["usd_per_ok"] = round(b["usd"] / b["ok"], 4) if b["ok"] else None
+            usd, ok = b.pop("known", (0.0, 0))
+            b["usd_per_ok"] = round(usd / ok, 4) if ok else None
             b["usd"] = round(b["usd"], 4)
 
         # 2: totals across vendors, every run in the filter
-        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "by_agent": {}}
+        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "usage_unread": 0, "by_agent": {}, **_usd_unknown(runs)}
         reqs: dict[str, list[tuple]] = {}        # agent -> (requests, input a request, first input) of the runs that have them
         for r in runs:
             t = tokens_of(r)
@@ -245,6 +258,11 @@ class Flow:
             totals["usd"] += float(r.get("ae_usd") or 0.0)
             a = totals["by_agent"].setdefault(str(r.get("to") or "?"), {"runs": 0, "tokens": _zero(), "usd": 0.0})
             a["runs"] += 1
+            if ledger.row_usage_unread(r):           # #1564: the sums leave its tokens out, and say so
+                totals["usage_unread"] += 1
+                a["usage_unread"] = a.get("usage_unread", 0) + 1
+            if ledger.row_cost_unknown(r):           # no price for the model is one more reason
+                a["usd_unknown"] = a.get("usd_unknown", 0) + 1
             _add(a["tokens"], t)
             if r.get("requests"):
                 reqs.setdefault(str(r.get("to") or "?"), []).append((int(r["requests"]), r.get("prefix_tokens"),
@@ -300,7 +318,7 @@ class Flow:
             rs = groups[k]
             shown = rs[-RUNS_PER_TASK_MAX:]
             items = []
-            gt, gusd = _zero(), 0.0
+            gt, gusd, unread = _zero(), 0.0, sum(map(ledger.row_usage_unread, rs))
             for r in rs:
                 _add(gt, tokens_of(r))
                 gusd += float(r.get("ae_usd") or 0.0)
@@ -317,7 +335,8 @@ class Flow:
                     title = _short(_brief_of(self.p.runs / rid)) or name
             tasks.append({"key": clip(k, 200), "kind": kind, "name": clip(name), "title": clip(title), "runs": list(reversed(items)),
                           "runs_total": len(rs), "runs_cut": len(rs) - len(shown), "tokens": gt,
-                          "usd": round(gusd, 4), "last": max(x.get("ts") or 0 for x in rs)})
+                          **({"usage_unread": unread} if unread else {}),
+                          "usd": round(gusd, 4), **_usd_unknown(rs), "last": max(x.get("ts") or 0 for x in rs)})
         if project and project not in projects:      # filtered on a project with no runs in this period
             projects[project] = project
         out = {"period": period, "project": project or None,
@@ -328,7 +347,8 @@ class Flow:
                        "runs": sum(len(groups[k]) for k in order[TASKS_MAX:]),
                        "tokens": sum(tokens_of(r)["total"] for k in order[TASKS_MAX:] for r in groups[k]),
                        "usd": round(sum(float(r.get("ae_usd") or 0.0) for k in order[TASKS_MAX:]
-                                        for r in groups[k]), 4)},
+                                        for r in groups[k]), 4),
+                       **_usd_unknown(r for k in order[TASKS_MAX:] for r in groups[k])},
                "leads": self.leads(runs), "caps": {"tasks": TASKS_MAX, "runs": RUNS_PER_TASK_MAX, "kids": KIDS_MAX}}
         while len(json.dumps(out, ensure_ascii=False)) > BODY_MAX and out["tasks"]:
             dropped = out["tasks"].pop()
@@ -336,40 +356,48 @@ class Flow:
             out["cut"]["runs"] += dropped["runs_total"]
             out["cut"]["tokens"] += dropped["tokens"]["total"]
             out["cut"]["usd"] = round(out["cut"]["usd"] + dropped["usd"], 4)
+            if dropped.get("usd_unknown"):
+                out["cut"]["usd_unknown"] = out["cut"].get("usd_unknown", 0) + dropped["usd_unknown"]
         return out
 
-    def record(self, run_id) -> dict:
+    def record(self, run_id) -> tuple[dict, bool]:
+        """(the run's record or {}, whether it is there but cannot be read: what it says is unknown then, not 0)."""
         rid = str(run_id or "")
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rid):
-            return {}
-        try:
-            rec = json.loads((self.p.runs / rid / "run.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return rec if isinstance(rec, dict) else {}
+            return {}, False
+        rec, why = ledger.look_record(self.p.runs / rid / "run.json",
+                                      0 if rid in self._locked else ledger.SHOW_WAIT, self._patience)
+        (self._locked.add if why == ledger.REFUSED else self._locked.discard)(rid)
+        return rec or {}, why in (ledger.REFUSED, ledger.DAMAGED)
 
     def resumed_from(self, r: dict) -> str | None:
         """The run this one went on from (run.json `resumed_from`); read only for rows that say they follow one."""
         if not (r.get("resume_chain") or r.get("continue_depth")):
             return None
-        prev = self.record(r.get("run_id")).get("resumed_from")
+        prev = self.record(r.get("run_id"))[0].get("resumed_from")
         return str(prev) if prev else None
 
-    def kids(self, r: dict, starts: dict[str, list[float]]) -> list[dict]:
+    def kids(self, r: dict, starts: dict[str, list[float]]) -> list[dict] | None:
+        """The run's child sessions; None when a record they are counted from cannot be read (#1566)."""
         rid = str(r.get("run_id"))
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rid):
             return []
         f = self.p.runs / rid / "run.json"
         try:
             st = f.stat()
-            rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (FileNotFoundError, NotADirectoryError):
             return []
-        if not isinstance(rec, dict):
-            return []
+        except OSError:                       # a folder closed to this user
+            return None
+        rec, unread = self.record(rid)
+        if not rec:
+            return None if unread else []
         # Codex: the record carries the totals of the run it went on from; take those off (that run's own record,
         # whether or not it is in this answer's filter or group)
-        before = self.record(rec["resumed_from"]).get("codex_children") if rec.get("resumed_from") else None
+        before, unread = self.record(rec["resumed_from"]) if rec.get("resumed_from") else ({}, False)
+        if unread and rec.get("codex_children"):
+            return None                       # without that run's totals, all of them would be counted here again
+        before = before.get("codex_children")
         out = codex_kids(rec, before if isinstance(before, dict) else None)
         # Claude: each session once, only the helper turns from this run's start to the next run on that session
         since = float(rec.get("ts") or r.get("ts") or 0.0)
@@ -394,8 +422,9 @@ class Flow:
                 self._kids[rid] = (key, claude)
         return out + claude
 
-    def run_item(self, r: dict, kids: list[dict]) -> dict:
+    def run_item(self, r: dict, kids: list[dict] | None) -> dict:
         from . import learn
+        unknown, kids = kids is None, kids or []
         t = tokens_of(r)
         model = _model(r)
         ct = _zero()
@@ -409,13 +438,14 @@ class Flow:
         return {"run_id": clip(r.get("run_id"), 80), "agent": clip(r.get("to"), 40), "model": clip(model, 60),
                 "status": clip(r.get("status"), 40), "ok": bool(r.get("ok")), "ts": r.get("ts"),
                 "mode": clip(r.get("actual_mode") or r.get("mode"), 20), "review": _is_review(r) is not None,
-                "label": clip(r.get("label")), "tokens": t,
+                "label": clip(r.get("label")), "tokens": t, "usage_unread": ledger.row_usage_unread(r),
                 # B3 ruler (ccx/reqstats.py): requests this run made and the median input of one; null for a run
                 # that recorded none (older runs, gemini / dsh, a session file that was gone)
                 "requests": int(r["requests"]) if r.get("requests") else None,
                 "prefix_tokens": int(r["prefix_tokens"]) if r.get("prefix_tokens") else None,
                 "first_input": int(r["first_input"]) if r.get("first_input") else None,
-                "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5),
+                "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5), **_usd_unknown([r]),
+                "children_unknown": unknown,
                 "children": shown, "children_more": max(0, len(kids) - KIDS_MAX), "children_tokens": ct,
                 # not capped: above 1 the counts disagree, and the page says so
                 "children_share": round(ct["total"] / t["total"], 3) if t["total"] and kids else None}

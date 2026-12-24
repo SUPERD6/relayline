@@ -7,7 +7,7 @@
 
 ## 数据
 
-`<项目>/.ccx/board.jsonl`，每行一个 JSON，只追加（加文件锁、`fsync`，和项目日志同一种写法）：
+`<项目>/.ccx/board.jsonl`，每行一个 JSON，只追加（加系统锁、`fsync`，和项目日志同一种写法）。锁文件是 `.ccx/seen/board.os.lock`（这个文件夹在 git 里自己忽略自己）：持有它的进程一死，系统就放锁；命令 10 秒内拿不到锁就报错退出、什么都不写；会话钩子（`ccx turn`）最多等半秒，拿不到就这一轮跳过这一步，并在 stderr 说一句。从用 `.ccx/board.lock` 的旧版 ccx 升级时，新旧两版互不排斥（新版只在 10 秒内新建的 `board.lock` 还在时等它）。最稳的做法是在没有任何 ccx 在跑的时候升级；`pip install -U` 之后，照 `ccx doctor` 的提示把插件移到新 tag（插件的钩子跑的是插件自带的那份，`plugin update` 会停在旧 tag 上），再刷新 hub 里的技能副本（`ccx skills install --replace --apply`）。做完之前，新旧进程同时发消息可能让两条消息拿到同一个编号。每行的字段：
 
 | 字段 | 含义 |
 |---|---|
@@ -25,7 +25,8 @@
 
 ## 命令
 
-- `ccx say --to codex|claude|deepseek|all [--thread T] "..."`：留言。
+- `ccx say --to codex|claude|deepseek|all [--thread T] "..."`：留言。超过一行，或是别人写的话，写进文件，用 `--file 文件` 代替后面的文字；
+  `ccx reply` 也一样。
 - `ccx reply <id> "..."`：回某一条（发给原发送者、同一话题）。
 - `ccx board [--as X] [--thread T] [--all]`：看给我的未读并移动游标；`--thread` 看整个话题；`--peek` 不动游标。
 
@@ -105,6 +106,7 @@ Claude Code 和 Codex 每轮开始前都会跑 `UserPromptSubmit` hook（Claude 
 1. **Claude Code 自己的收件箱**（跨会话消息，Claude Code 2.1.224+，原生 Windows 2.1.234+）。Claude Code 给它运行的命令
    导出 `CLAUDE_CODE_MESSAGING_SOCKET` 和 `CLAUDE_CODE_MESSAGING_TOKEN`，后台 run 继承它们，以该会话子进程的身份投进同一个
    会话。会话空闲时会开新一轮，忙时在工具调用之间读到。2026-10-31 真机试过（Claude Code 2.1.309，桌面 app，原生 Windows）：送达。
+   hub 在系统临时文件夹里时不用它：测试和试验的运行不会打扰你的对话。
 2. **下一轮的钩子**（`ccx turn`，Claude Code 和 Codex）：这一行存在 `<hub>/ccx/wake/`，只显示一次。没有收件箱时用
    （Codex 主导；Codex 这条只用假 CLI 测过：实验性）。
 3. **轮询**保留：`ccx show <id> --wait` / `--any`。

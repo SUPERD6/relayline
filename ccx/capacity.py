@@ -33,10 +33,12 @@ def transition(failed: dict, target: dict | None, cfg: dict | None = None) -> di
 
 
 def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[dict],
-              fallback_used: bool) -> tuple[list[dict], dict | None, bool]:
-    """Skip every effort of failed models; keep existing ladder and budget constraints."""
+              fallback_used: bool, why: dict[str, str] | None = None) -> tuple[list[dict], dict | None, bool]:
+    """Skip every effort of failed models; keep existing ladder and budget constraints. `why` gets the reason of each
+    agent that could work but has no model fit to go on."""
     from . import allowlist
-    from .plan import _fallback_plan, _provider_envs, _usable, _within_budget, not_listed
+    from .plan import _fallback_plan, _model_named, _provider_envs, _usable, _within_budget, not_listed
+    from .takeover_run import MOVED
 
     if sum(a.get("kind") == "capacity" for a in attempts) > MAX_SWITCHES:
         return [], None, fallback_used
@@ -45,12 +47,19 @@ def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[di
     if remaining:
         return remaining, None, fallback_used
     if not req.fallback or fallback_used:
+        if fallback_used and why is not None:
+            why[""] = MOVED
         return [], None, fallback_used
-    fb = _fallback_plan(req, p, cfg, plan[index])
+    if ((req.route or {}).get("b") is None and plan[index].get("tier") not in cfg["tiers"]
+            and ((req.resume_run and not req.continued) or _model_named(req))):
+        if why is not None:        # a crowd may be over in a moment, and nothing here waits and asks that model again
+            why[""] = "a model named without a difficulty is not moved to another vendor because it is at capacity; try again later"
+        return [], None, fallback_used
+    fb = _fallback_plan(req, p, cfg, plan[index], why=why)
     if not fb:
         return [], None, fallback_used
     allow = allowlist.predicate(cfg)          # #1059: None = no list, and the call below is as it was
-    fb = _usable(p, fb) if allow is None else _usable(p, fb, allow)
+    fb = _usable(p, fb, allow, req)
     if allow is not None and not_listed(req, cfg, fb, "the capacity switch"):
         return [], None, fallback_used
     if (fb["agent"], fb["model"]) in seen:

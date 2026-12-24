@@ -145,8 +145,8 @@ class TestNoChangesDownstream(unittest.TestCase):
 
     def test_ui_asks_the_person(self):
         import time
-        from ccx import ui
-        act = ui._act(dict(self.REC), None, time.time(), None)
+        from ccx import needsyou, ui
+        act = needsyou._act(dict(self.REC), None, time.time(), None)
         self.assertEqual((act["kind"], act["what"]), ("decide", "a_no_changes"))
         self.assertEqual([b["label"] for b in act["buttons"]], ["b_see", "b_make_change", "b_already_met"])
         self.assertEqual(ui.hist_of_run(dict(self.REC), "t")[-1]["k"], "h_no_changes")
@@ -242,7 +242,7 @@ class TestWorktreeCommit(Env):
     def test_a_sub_agent_that_commits_anyway_is_flagged(self):
         out, rec, _ = self.go(FAKE_COMMIT="sub-agent commit")
         c = out["commit_state"]
-        self.assertEqual((c["state"], c["files"]), ("committed", []), out)
+        self.assertEqual((c["state"], c.get("files", [])), ("committed", []), out)
         self.assertIn("although told not to", c["note"])
         self.assertTrue(rec["commit_state"]["committed"])
 

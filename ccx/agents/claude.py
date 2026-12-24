@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, claude_home
-from ..runners import AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, match_hint, usage_dict
+from ..cliparts import AUTH_HINTS, Invocation, Outcome, _json_from_text, classify, match_hint, usage_dict
+from . import bin_argv
 from .base import Adapter
 from .modelargs import finder
 
@@ -169,11 +171,32 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
     return inv
 
 
+def claude_ended(stdout: str) -> bool:
+    """Its `result` came, no turn after it (a background command that ends starts one) and no sub-agent of its own still
+    at work. Lines that only report (a task's notice, a rate limit) may follow."""
+    for line in reversed(stdout.splitlines()):
+        try:
+            ev = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        kind = ev.get("type") if isinstance(ev, dict) else None
+        if kind in ("assistant", "user", "stream_event") or kind == "system" and ev.get("subtype") == "init":
+            return False
+        if kind == "result":
+            n = ev.get("subagent_stats") if isinstance(ev.get("subagent_stats"), dict) else {}
+            killed = n.get("killed") if isinstance(n.get("killed"), dict) else {}
+            over = [n.get("completed"), n.get("failed"), *killed.values()]
+            spawned = n.get("spawned")
+            return not isinstance(spawned, int) or spawned <= sum(x for x in over if isinstance(x, int))
+    return False
+
+
 def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outcome:
     out = Outcome(ok=False)
     data = None
     s = stdout.strip()
     events = []
+    refused, refused_until, ends, until = None, None, {}, None      # the window it was refused for; when each ends
     for line in s.splitlines():
         line = line.strip()
         if line.startswith("{"):
@@ -195,9 +218,13 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             info = ev.get("rate_limit_info") or ev
             if not isinstance(info, dict):      # a string / list there says nothing; read the event itself (#1109)
                 info = ev
+            at, name = info.get("resetsAt") or info.get("resets_at"), str(info.get("rateLimitType"))
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
                 out.kind = "quota"
-            out.retry_after = info.get("resetsAt") or info.get("resets_at") or out.retry_after
+                if refused is None or _MODEL_WINDOW.fullmatch(refused) or not _MODEL_WINDOW.fullmatch(name):
+                    refused, refused_until = name, at       # one model's own limit does not hide the whole tool's (#1665)
+            if at:
+                until = ends[name] = at
     results = [e for e in events if e.get("type") == "result" or "structured_output" in e]
     data = results[-1] if results else (events[-1] if events else None)
     if isinstance(data, dict):
@@ -242,6 +269,8 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         out.kind = classify(joined)
     if out.ok:
         out.kind = "ok"
+    if out.kind == "quota":     # #1677: an answer names its window's end too, and nobody has to wait for that one
+        out.retry_after = (refused_until or ends.get(refused)) if refused is not None else until
     return out
 
 
@@ -288,6 +317,20 @@ def claude_growth(usage: dict, cost, prior: dict | None,
                       cached=d["cached_input_tokens"], out=d["output_tokens"]), new_cost
 
 
+# One model's own limit, the others still run: "You've hit your Opus limit" (code.claude.com/docs/en/errors) and the window
+# types seven_day_opus / seven_day_sonnet of the SDK's rate_limit_event (both read 2026-12-23, never seen on a real run)
+_MODEL_LIMIT = re.compile(r"\b(?:hit|reached) your (opus|sonnet|haiku|fable) limit\b", re.I)
+_MODEL_WINDOW = re.compile(r"seven_day_(opus|sonnet|haiku|fable)")
+
+
+def model_limit(stop: dict) -> str | None:
+    """The model family a quota stop was for, None when it was for all of them (adapter `model_limit`)."""
+    event = stop.get("event")
+    said = (_MODEL_WINDOW.fullmatch(str(event.get("rateLimitType"))) if isinstance(event, dict) else
+            _MODEL_LIMIT.search(str(stop.get("text") or "")))
+    return said.group(1).lower() if said else None
+
+
 # Model arguments (#1081, security.allowed_models): `--model <model>` and `--fallback-model <model>` (a comma-separated
 # list to try in order), each also as --flag=value. Checked 2026-12-12 against claude 2.1.316 `claude --help`; there is
 # no short flag for the model. `--settings <file-or-json>` takes a file or an inline JSON string (same --help): a model
@@ -300,14 +343,18 @@ ADAPTER = Adapter(
     login_argv=("auth", "status"), home=claude_home,
     session_files="<CLAUDE_CONFIG_DIR>/projects/<folder slug>/<session>.jsonl; its own sub-agents in "
                   "<session>/subagents/agent-*.jsonl",
+    context="ccx.context_share:CLAUDE",
     takeover="ccx.agents.takeover_claude:READER",
     sessions="ccx.agents.sessions_claude:SESSIONS",
     context_file="CLAUDE.md", start_hook="settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
-    can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
-    live_cost=True, turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
-    model_args=MODEL_ARGS,
-    label="Claude Code", login_files=(".credentials.json",), login_how=("claude", "/login"),
+    can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
+    live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
+    turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
+    model_args=MODEL_ARGS, model_limit=model_limit,
+    repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
+    label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
+    login_files=(".credentials.json",), login_how=("claude", "/login"),
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
     session_env=("CLAUDE_CODE_SESSION_ID",),
     # `claude --help` (2.1.316, 2026-12-16): "an alias for the latest model (e.g. 'fable', 'opus', or 'sonnet')";

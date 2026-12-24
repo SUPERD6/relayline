@@ -19,7 +19,7 @@ LAUNCHER_ENV = {"CCX_RUN_ID": "launcher-run", "CCX_LEAD_VIEW": "full", "CCX_DISC
 
 def test_without_launcher_vars_strips_lowercase_controls():
     # A plain dict keeps the casing supplied by provider configuration, including on Windows.
-    env = {"ccx_run_id": "launcher-run", "ccx_lead_view": "full", "ccx_discuss_id": "launcher-discuss",
+    env = {"CCX_COPY_ADDED": "1", "ccx_run_id": "launcher-run", "ccx_lead_view": "full", "ccx_discuss_id": "launcher-discuss",
            "CcX_LeAd_ViEw": "full", "Path": "keep", "CCX_PARENT_RUN": "parent"}
     before = dict(env)
     assert without_launcher_vars(env) == {"Path": "keep", "CCX_PARENT_RUN": "parent"}
@@ -68,7 +68,7 @@ def test_child_env_strips_launcher_controls_and_keeps_subagent_identity(monkeypa
 def test_review_git_does_not_inherit_launcher_controls(tmp_path, monkeypatch):
     for key, value in LAUNCHER_ENV.items():
         monkeypatch.setenv(key, value)
-    with mock.patch("ccx.review.subprocess.run") as run:
+    with mock.patch("ccx.changed.subprocess.run") as run:
         run.return_value.returncode = 0
         run.return_value.stdout = "diff text"
         assert review._git(canonical(tmp_path), "diff") == "diff text"

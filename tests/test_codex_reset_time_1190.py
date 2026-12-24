@@ -53,7 +53,7 @@ class TestParseResetTime(unittest.TestCase):
         self.assertIsNone(parse_reset_time("try again at Dec 19th, 2026", UTC))
 
     def test_unknown_formats_stay_empty(self):
-        for text in ("", "usage limit reached, try again at 18:00", "try again at 6:00 PM",
+        for text in ("", "usage limit reached, try again at 18:00",
                      "try again in 3 hours", "try again at 2026-12-19 00:30",
                      "try again at Foo 19th, 2026 12:30 AM", "try again at Dec 32nd, 2026 12:30 AM",
                      "try again at Feb 30th, 2026 12:30 AM", "try again at Dec 19th, 2026 13:30 PM",
@@ -143,8 +143,8 @@ class TestRunRecord(AdapterEnv):
         out = self.j(*self.ARGS, "--no-fallback", "x", env={"FAKE_STATUS": "quota_real"}, code=2)
         shown = json.loads(self.ccx("show", out["run_id"]).stdout)
         self.assertEqual(shown["quota_stop"]["resets_at"], self.WANT)
-        from ccx import ui
-        act = ui._act(self.rec(out["run_id"]), None, 0, None)
+        from ccx import needsyou
+        act = needsyou._act(self.rec(out["run_id"]), None, 0, None)
         self.assertEqual((act["what"], act["why"][1]["at"]), ("a_quota", self.WANT))
 
     def test_quota_fallback_hint_uses_the_time_in_the_error(self):

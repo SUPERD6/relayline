@@ -12,6 +12,28 @@ import uuid
 from fake_log import locked_append  # noqa: E402  (several fakes may append at once)
 
 argv = sys.argv[1:]
+if argv == ["app-server"]:
+    # Shapes as codex-cli 0.177.3 / 0.179.0 gave them (2026-12-22). FAKE_CODEX_LIMITS: the rateLimits object;
+    # without it the answer is the error of a logged-out CLI. Stays up until its input ends, as the real one does.
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("method") == "initialize":
+            print(json.dumps({"id": m["id"], "result": {"userAgent": "fake", "codexHome": "x"}}), flush=True)
+            print(json.dumps({"method": "remoteControl/status/changed", "params": {"status": "disabled"}}), flush=True)
+        elif m.get("method") == "model/list":     # FAKE_CODEX_MODELS: one a line, a leading "-" = hidden, "+" = next page
+            pages = os.environ.get("FAKE_CODEX_MODELS", "").split("\n+\n")
+            at = int(m["params"].get("cursor") or 0)
+            print(json.dumps({"id": m["id"], "result": {
+                "nextCursor": str(at + 1) if at + 1 < len(pages) else None, "data": [
+                    {"id": x.lstrip("-"), "model": x.lstrip("-"), "displayName": x, "hidden": x.startswith("-")}
+                    for x in pages[at].split("\n") if x]}}), flush=True)
+        elif m.get("method") == "account/rateLimits/read":
+            limits = os.environ.get("FAKE_CODEX_LIMITS")
+            print(json.dumps({"id": m["id"], "result": {"rateLimits": {"planType": "secret-plan", "accountId": "secret-id",
+                                                                       **json.loads(limits)}}} if limits else
+                             {"id": m["id"], "error": {"code": -32600, "message":
+                              "codex account authentication required to read rate limits"}}), flush=True)
+    sys.exit(0)
 # ccx.runners.execute writes UTF-8 bytes, independent of the Python fake's
 # locale (Windows pipes otherwise default to cp936 on a Chinese installation).
 # runpy wrappers may provide already-decoded io.StringIO instead of a byte pipe.
@@ -122,6 +144,16 @@ if model and model in os.environ.get("FAKE_UNSUPPORTED", "").split(","):
         "message": f"The '{model}' model is not supported when using Codex with a ChatGPT account."}})}))
     print(json.dumps({"type": "turn.failed", "error": {"message": "unsupported model"}}))
     sys.exit(1)
+if mode.startswith("quota") and os.environ.get("FAKE_USED") and "[ccx review" not in prompt:
+    # requests it finished before the limit: only its session file has them (turn.failed names no usage)
+    from datetime import datetime, timezone
+    d = os.path.join(os.environ["CODEX_HOME"], "sessions", time.strftime("%Y/%m/%d"))
+    os.makedirs(d, exist_ok=True)
+    used_out = "completion_tokens" if os.environ.get("FAKE_USAGE_RENAMED") else "output_tokens"
+    with open(os.path.join(d, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{tid}.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "type": "event_msg", "payload": {
+            "type": "token_count", "info": {"total_token_usage": {"input_tokens": int(os.environ["FAKE_USED"]),
+                                                                  "cached_input_tokens": 0, used_out: 0}}}}) + "\n")
 if mode == "quota_real":
     # Wording of a real usage-limit refusal (ChatGPT account, codex-cli 0.164.0, 2026-11-25, from the CLI's own log;
     # reset time made up). The JSON envelope around it is NOT captured: shape taken from the docs, Unknown (#525).
@@ -133,6 +165,9 @@ if mode == "quota":
     print(json.dumps({"type": "error", "message": "429 Too Many Requests: usage limit reached, try again at 18:00"}))
     print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit reached"}}))
     sys.exit(1)
+# #1564: a release that calls a usage field something else, in the sub-agents' own session files only
+LIVE_OUTPUT = "completion_tokens" if os.environ.get("FAKE_USAGE_RENAMED") else "output_tokens"    # its own, at work
+CHILD_OUTPUT = "completion_tokens" if os.environ.get("FAKE_CHILD_RENAMED") else "output_tokens"
 if os.environ.get("FAKE_BIG_CHILD") and os.environ.get("CODEX_HOME"):
     # a runaway multi_agent child: lots of tokens straight away (for the spend watchdog)
     d = os.path.join(os.environ["CODEX_HOME"], "sessions", "2026", "10", "24")
@@ -142,7 +177,7 @@ if os.environ.get("FAKE_BIG_CHILD") and os.environ.get("CODEX_HOME"):
             "subagent": {"thread_spawn": {"parent_thread_id": tid}}}}}) + "\n")
         fh.write(json.dumps({"type": "event_msg", "timestamp": "2026-10-24T00:00:01Z", "payload": {
             "type": "token_count", "info": {"total_token_usage": {"input_tokens": 50_000_000, "cached_input_tokens": 0,
-                                                                  "output_tokens": 1_000_000}}}}) + "\n")
+                                                                  CHILD_OUTPUT: 1_000_000}}}}) + "\n")
 if os.environ.get("FAKE_PID"):         # file to write this process's own pid (a tree check finds it)
     with open(os.environ["FAKE_PID"], "w", encoding="utf-8") as fh:
         fh.write(str(os.getpid()))
@@ -153,6 +188,11 @@ if os.environ.get("FAKE_GRANDCHILD"):
     with open(os.environ["FAKE_GRANDCHILD"], "w", encoding="utf-8") as fh:
         fh.write(str(gc.pid))
 if mode == "hang":
+    from datetime import datetime, timezone
+    if os.environ.get("FAKE_WRITE_FIRST"):         # "path=content": what it changed before it hangs
+        first, _, text = os.environ["FAKE_WRITE_FIRST"].partition("=")
+        with open(first, "w", encoding="utf-8") as fh:
+            fh.write(text)
     # FAKE_HANG_S: how long; with CODEX_HOME its session file grows every 2 s, like a live Codex (for ccx ui)
     end = time.time() + float(os.environ.get("FAKE_HANG_S") or 30)
     live = os.path.join(os.environ["CODEX_HOME"], "sessions", time.strftime("%Y/%m/%d"),
@@ -165,17 +205,19 @@ if mode == "hang":
             with locked_append(live) as fh:
                 if n == 1:              # a headless run's session file, as codex exec writes it
                     fh.write(json.dumps({"type": "session_meta", "payload": {"id": tid, "originator": "codex_exec"}}) + "\n")
+                # The first reading can be the only one before a stop. Keep it after the fractional start time.
+                stamp = datetime.fromtimestamp(time.time(), timezone.utc).isoformat()
                 if os.environ.get("FAKE_RECORDS"):
                     # codex-cli 0.164: a token_usage_record per request; no token_count until the turn gets further
-                    fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    fh.write(json.dumps({"timestamp": stamp,
                                          "type": "token_usage_record", "payload": {"thread_id": tid, "usage": {
                                              "input_tokens": 19245, "cached_input_tokens": 0,
                                              "output_tokens": 207}}}) + "\n")
                 else:
-                    fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    fh.write(json.dumps({"timestamp": stamp,
                                          "type": "event_msg", "payload": {"type": "token_count", "info": {
                                              "total_token_usage": {"input_tokens": 3000 * n, "cached_input_tokens": 1000 * n,
-                                                                   "output_tokens": 120 * n}}}}) + "\n")
+                                                                   LIVE_OUTPUT: 120 * n}}}}) + "\n")
         time.sleep(min(2.0, max(0.0, end - time.time())))
 if mode == "auth":
     print(json.dumps({"type": "error", "message": "unexpected status 401 Unauthorized"}))
@@ -286,9 +328,11 @@ if os.environ.get("FAKE_CHILD") and os.environ.get("CODEX_HOME"):
             "source": {"subagent": {"thread_spawn": {"parent_thread_id": tid}}}}}
     rows = [meta] + [{"type": "event_msg", "timestamp": "2026-10-24T00:00:0%dZ" % i, "payload": {
         "type": "token_count", "info": {"total_token_usage": {"input_tokens": 500 * i, "cached_input_tokens": 100 * i,
-                                                              "output_tokens": 20 * i}}}} for i in range(1, n + 1)]
+                                                              CHILD_OUTPUT: 20 * i}}}} for i in range(1, n + 1)]
     with open(cf, "w", encoding="utf-8") as fh:
         fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+if os.environ.get("FAKE_USAGE_RENAMED"):     # #1564: a release that calls a usage field something else
+    usage["completion_tokens"] = usage.pop("output_tokens")
 print(json.dumps({"type": "turn.completed", "usage": usage}))
 if out_file:
     with open(out_file, "w", encoding="utf-8") as f:

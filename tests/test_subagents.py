@@ -23,14 +23,23 @@ class TestPlan(unittest.TestCase):
         given = subagents.plan("codex", "gpt-6-luna", "4", {"codex": 2.27}, LADDER)
         self.assertEqual((given["threads"], given["model"]), (4, None))           # already the cheapest rung
 
-    def test_spec_and_cap_and_parts(self):
+    def test_with_a_list_the_model_is_a_listed_one_or_the_runs_own(self):
+        def model(main, *listed, share=2.27):
+            return subagents.plan("codex", main, "auto", {"codex": share}, LADDER,
+                                  lambda agent, m: agent == "codex" and m in listed)["model"]
+        self.assertEqual(model("gpt-6-astra", "gpt-6-astra", "gpt-6-luna"), "gpt-6-luna")     # the next one is passed over
+        self.assertEqual(model("gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-sol"), "gpt-6.1-sol")   # never one up
+        self.assertEqual(model("gpt-6-luna", "gpt-6-luna"), "gpt-6-luna")                     # nothing below it
+        self.assertEqual(model("not-in-the-table", "not-in-the-table", "gpt-6-luna"), "not-in-the-table")
+        for share in (None, 0.2, 0.85):                                                       # not tight: its own
+            self.assertEqual(model("gpt-6.1-sol", "gpt-6.1-sol", "gpt-6-luna", share=share), "gpt-6.1-sol")
+
+    def test_spec_and_cap(self):
         self.assertEqual(subagents.parse_spec("OFF"), "off")
         with self.assertRaises(ValueError):
             subagents.parse_spec("many")
         self.assertEqual(subagents.cap_usd(None, {}), 2.0)
         self.assertEqual(subagents.cap_usd(0.3, {"subagents": {"max_usd": 5}}), 0.3)
-        self.assertTrue(subagents.has_parts("Do these:\n1. a.py\n2. b.py\n3. c.py"))
-        self.assertFalse(subagents.has_parts("Fix the bug in a.py and add a test."))
 
 
 class TestRuns(Env):
@@ -93,7 +102,7 @@ class TestRuns(Env):
         self.assertIsNone(_spend_watch(p, load_config(p), "claude", spec, record, 0, None, self.work)())  # $2 default
 
     def test_claude_result_counts_its_sub_agents(self):
-        from ccx.runners import parse_claude
+        from ccx.agents.claude import parse_claude
         res = {"type": "result", "session_id": "s", "structured_output": {"status": "done", "summary": "ok"},
                "usage": {"input_tokens": 4, "cache_creation_input_tokens": 11582, "cache_read_input_tokens": 10377,
                          "output_tokens": 914, "cache_creation": {"ephemeral_1h_input_tokens": 11582}},

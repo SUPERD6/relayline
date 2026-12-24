@@ -22,7 +22,7 @@ def test_readiness_checks_only_file_existence(tmp_path, monkeypatch, agent, file
     from ccx import agents
     real_get = agents.get          # the real adapter (its login_files, #1199), its home moved here
     monkeypatch.setattr("ccx.agents.get", lambda name: dataclasses.replace(real_get(name), home=lambda: home))
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "fake")
     credential = home / filename
     credential.write_text("must never read this", encoding="utf-8")
     original = Path.read_text
@@ -38,7 +38,7 @@ def test_readiness_checks_only_file_existence(tmp_path, monkeypatch, agent, file
 
 
 def test_dsh_uses_existing_adapter_key_signal(tmp_path, monkeypatch):
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "fake")
     p = Paths(tmp_path / "hub")
     assert not readiness(p, {}, ["dsh"])["dsh"]["ready"]
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake-key-never-save")
@@ -48,7 +48,7 @@ def test_dsh_uses_existing_adapter_key_signal(tmp_path, monkeypatch):
 
 def test_readiness_cache_expires_at_quota_interval_and_tracks_home(tmp_path, monkeypatch):
     from ccx.config import codex_home
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "fake")
     p, cfg = Paths(tmp_path / "hub"), {"quota": {"auto_refresh_min": 1}}
     auth = codex_home() / "auth.json"
     auth.touch()
@@ -67,7 +67,7 @@ def test_readiness_cache_expires_at_quota_interval_and_tracks_home(tmp_path, mon
 
 def test_cached_negative_login_and_missing_installation_override_files(tmp_path, monkeypatch):
     from ccx.config import codex_home
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "fake")
     p = Paths(tmp_path / "hub")
     auth = codex_home() / "auth.json"
     auth.touch()
@@ -76,13 +76,13 @@ def test_cached_negative_login_and_missing_installation_override_files(tmp_path,
     cache_login(p, "codex", False)
     assert not readiness(p, {}, ["codex"])["codex"]["ready"]
     cache_login(p, "codex", True)
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: None)
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: None)
     assert readiness(p, {}, ["codex"])["codex"]["why"] == "codex: not installed"
 
 
 def test_other_orders_ready_before_official_support_order(tmp_path, monkeypatch):
     from ccx.config import claude_home
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "fake")
     (claude_home() / ".credentials.json").touch()
     cache_login(Paths(Path(os.environ["CCX_HUB"])), "codex", False)
     assert others("dsh", {}) == ["claude", "gemini", "codex"]
@@ -120,7 +120,7 @@ class TestDoctorLoginCache(Env):
 
 def test_new_login_file_invalidates_negative_doctor_cache(tmp_path, monkeypatch):
     from ccx.config import codex_home
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "fake")
     p = Paths(tmp_path / "hub")
     cache_login(p, "codex", False)
     before = readiness(p, {}, ["codex"])["codex"]
@@ -137,7 +137,7 @@ def test_new_login_file_invalidates_negative_doctor_cache(tmp_path, monkeypatch)
 def test_missing_claude_file_is_unknown_and_not_demoted(tmp_path, monkeypatch):
     from ccx.config import codex_home
     from ccx.plan import quota_candidates
-    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "fake")
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "fake")
     (codex_home() / "auth.json").touch()
     ranked = quota_candidates(Paths(tmp_path / "hub"), {}, ["claude", "codex"])
     assert ranked["candidates"] == ["claude", "codex"]

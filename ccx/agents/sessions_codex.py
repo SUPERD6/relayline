@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..sessions import Sessions
+from . import codex_log
 
 
 def _find(root, exclude, session=None, home=None, since_mtime=None, unread=None, compressed=False):
@@ -21,6 +22,11 @@ def _read(path):
 def _events(since, exclude, home=None, skipped=None, unread=None, compressed=False, memo=None):
     from ..usage import codex_events
     return codex_events(since, exclude, home, skipped=skipped, unread=unread, compressed=compressed, memo=memo)
+
+
+def _lost(start, end, exclude, session=None, compressed=False, memo=None):
+    from ..usage import codex_lost
+    return codex_lost(start, end, exclude, session, compressed, memo)
 
 
 def _session_id(f):
@@ -72,5 +78,27 @@ def _skill_loads(home, since):
     return codex_loads(home, since)
 
 
+def _live_tokens(state, line):
+    """A rollout's newest token_count line: the session's running total; None when it cannot be read (#1564)."""
+    import json
+    if codex_log.COUNT_MARK in line:
+        try:
+            total, last = codex_log.token_count(json.loads(line).get("payload")) or (None, None)
+        except ValueError:
+            return state
+        if total:
+            state = {**state, "tokens": total["input"] + total["output"]}
+        elif total is not None or last is not None:      # used, but no total that can be read: unknown
+            state = {**state, "tokens": None}
+    return state
+
+
+def _children(session, cwd, since, home=None, kids=None, unread=None):
+    from .codex import _add_children
+    usage = _add_children({}, session, since, {} if kids is None else kids, unread)
+    return [(None, usage, None)] if any(usage.values()) else []
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
-                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads)
+                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads,
+                    lost=_lost, live_tokens=_live_tokens, children=_children)

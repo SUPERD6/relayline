@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import review  # noqa: E402
+from ccx import assessment, review, review_task  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 
@@ -102,11 +102,11 @@ class TestReason(unittest.TestCase):
             (p.runs / "r1").mkdir()                                 # a resume of r0: no brief.md of its own
             (p.runs / "r1" / "run.json").write_text(json.dumps({"resumed_from": "r0"}), encoding="utf-8")
             fix = Request(to="codex", brief="An independent review found ...", resume_run="r1", review_round=1)
-            self.assertEqual(review.task_for_review(p, fix), "change x to 2")
+            self.assertEqual(review_task.task_for_review(p, fix), "change x to 2")
             plain = Request(to="codex", brief="follow-up", resume_run="r1")      # not a fix round: its own brief
-            self.assertEqual(review.task_for_review(p, plain), "follow-up")
+            self.assertEqual(review_task.task_for_review(p, plain), "follow-up")
             lost = Request(to="codex", brief="issues", resume_run="gone", review_round=1)
-            self.assertEqual(review.task_for_review(p, lost), "issues")
+            self.assertEqual(review_task.task_for_review(p, lost), "issues")
 
     def test_reviewers_from_routing_data(self):
         import tempfile
@@ -169,8 +169,9 @@ class TestReason(unittest.TestCase):
         v = review.verdict({"summary": "checked", "open_questions": ["REVIEW: issues", "the loop is off by one"]})
         self.assertEqual((v["verdict"], v["issues"]), ("issues", ["the loop is off by one"]))
         self.assertEqual(review.verdict({"summary": "checked", "open_questions": ["REVIEW: pass"]})["verdict"], "pass")
-        # verdicts the summary already decides are unchanged: the item's line is not read then
-        same = [({"summary": "REVIEW: pass", "open_questions": ["REVIEW: issues [must] x"]}, "pass"),
+        # a verdict the summary names is kept, the item's line is not read then; only a [must] overrides it (#1392)
+        same = [({"summary": "REVIEW: pass", "open_questions": ["REVIEW: issues [must] x"]}, "issues"),
+                ({"summary": "REVIEW: pass", "open_questions": ["REVIEW: issues"]}, "pass"),
                 ({"summary": "REVIEW: issues", "open_questions": ["REVIEW: pass", "[note] style"]}, "pass"),
                 ({"summary": "REVIEW: issues", "open_questions": ["[must] a"]}, "issues"),
                 ({"summary": "no idea", "open_questions": ["something"]}, "unclear"),
@@ -302,7 +303,7 @@ class TestCheckGap(unittest.TestCase):
         self.assertEqual(review.code_context(None, diff, 10_000, ""), "")
         b = review.brief("r1", "task", "did it", diff, 12_000, {"cmd": "python -m pytest -q", "passed": True}, cwd=d)
         self.assertIn("### inv/store.py:5-8 (remove)", b)
-        self.assertLess(b.index("<<<ccx-ref "), b.index("## Code around the change"), b)
+        self.assertLess(b.index("<<<ccx-ref ", b.index("## The change")), b.index("## Code around the change"), b)
         self.assertLess(b.index("## Code around the change"), b.index("## Checks"))
         self.assertNotIn("Code around the change", review.brief("r1", "task", "did it", diff, 12_000))
         self.assertNotIn("Code around the change", review.brief("r1", "task", "did it", diff, len(diff) + 50,
@@ -342,35 +343,31 @@ class TestCheckReceipt(unittest.TestCase):
         out = delegate.compact(record)
         return record, out, delegate.recap(record, out)
 
-    def test_check_failed_recap_names_failure_without_changing_ok_or_exit(self):
-        from ccx import delegate
+    def test_check_failed_recap_names_failure_is_not_ok_and_keeps_the_exit_code(self):
         record, out, text = self.receipt("check_failed", False, 1)
-        self.assertTrue(out["ok"])
-        self.assertTrue(delegate.exit_ok(record))
+        self.assertIs(out["ok"], False)
+        self.assertTrue(assessment.exit_ok(record))
         self.assertIn("status=partial outcome=check_failed check=failed (exit 1)", text)
         self.assertNotIn("ok=true", text)
 
     def test_check_broken_recap_names_broken_check(self):
-        from ccx import delegate
         record, out, text = self.receipt("check_broken", False, 5)
         self.assertFalse(out["ok"])
-        self.assertFalse(delegate.exit_ok(record))
+        self.assertFalse(assessment.exit_ok(record))
         self.assertIn("status=partial outcome=check_broken check=broken (exit 5)", text)
         self.assertNotIn("ok=true", text)
 
     def test_self_checked_recap_explicitly_says_not_independently_verified(self):
-        from ccx import delegate
         record, out, text = self.receipt("ok_self_checked", True, 0, "done")
         self.assertTrue(out["ok"])
-        self.assertTrue(delegate.exit_ok(record))
+        self.assertTrue(assessment.exit_ok(record))
         self.assertIn("status=done ok=true check=passed", text)
         self.assertIn("check not independently verified (self-checked)", text)
 
     def test_ordinary_ok_recap_is_unchanged(self):
-        from ccx import delegate
         record, out, text = self.receipt("ok", True, 0, "done")
         self.assertTrue(out["ok"])
-        self.assertTrue(delegate.exit_ok(record))
+        self.assertTrue(assessment.exit_ok(record))
         self.assertEqual(text, "ccx run check: status=done ok=true check=passed review=none cost=~$0.0000; "
                                "next: ccx show check")
 

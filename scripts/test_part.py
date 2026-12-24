@@ -1,7 +1,12 @@
-"""Run one part of the test suite, for CI (#1192): `python scripts/test_part.py 1/2 [pytest options]`.
+"""Run one part of the test suite, for CI (#1192): `python scripts/test_part.py 1/2 [--workers N] [pytest options]`.
 
 The test files are sorted by name and dealt out in turn, so every file is in exactly one part and a new file needs no
 list to be kept. `1/1` is the whole suite. The exit code is pytest's.
+
+`--workers N` (`auto`: one per core; needs pytest-xdist) runs the files side by side, each file whole in one worker.
+Tests marked `serial` (they hold the code to a few seconds of real time, which a busy machine breaks) then run on
+their own afterwards. The two runs are `-m "not serial"` and `-m serial`, so no test is in both or in neither, and
+the part passes only when both do. Their pytest options must not hold a `-m` of their own.
 """
 from __future__ import annotations
 
@@ -26,17 +31,40 @@ def files(part: str, root: Path = ROOT) -> list[str]:
     return mine
 
 
+def runs(part: list[str], workers: str | None, options: list[str]) -> list[list[str]]:
+    """The pytest arguments of each run, in order."""
+    if workers is None:
+        return [[*options, *part]]
+    return [[*options, "-n", workers, "--dist", "loadfile", "-m", "not serial", *part],
+            [*options, "-m", "serial", *part]]
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__, file=sys.stderr)
         return 2
+    options, workers = argv[1:], None
+    if options[:1] == ["--workers"]:
+        if len(options) < 2 or not re.fullmatch(r"auto|[1-9]\d*", options[1]):
+            print("test_part: --workers takes a number or auto", file=sys.stderr)
+            return 2
+        workers, options = options[1], options[2:]
+        if any(o.startswith("-m") for o in options):
+            print("test_part: -m cannot be given with --workers", file=sys.stderr)
+            return 2
     try:
         mine = files(argv[0])
     except ValueError as e:
         print(f"test_part: {e}", file=sys.stderr)
         return 2
     print(f"test_part: part {argv[0]}, {len(mine)} files", flush=True)
-    return subprocess.call([sys.executable, "-m", "pytest", *argv[1:], *mine], cwd=ROOT)
+    failed = 0
+    for i, args in enumerate(runs(mine, workers, options)):
+        code = subprocess.call([sys.executable, "-m", "pytest", *args], cwd=ROOT)
+        if i and code == 5:
+            code = 0            # no serial test in this part's files
+        failed = failed or code
+    return failed
 
 
 if __name__ == "__main__":

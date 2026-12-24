@@ -8,13 +8,23 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-import unicodedata
+from typing import TYPE_CHECKING
+
+from .fixrounds import fix_rounds
+from .paidreview import limits
+from .request import Request
+from .review_task import inputs, normalized_quote, task_quote
+from .writers import UNKNOWN_WRITERS_NOTE, implementation_writers, review_overlap, reviewer_receipt, writer_vendor
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from .config import Paths
 
 
 def mode(rc: dict) -> str:
@@ -33,25 +43,6 @@ def unknown(cause: str, **extra) -> dict:
             "unknown_reasons": [cause], **extra}
 
 
-def normalized_quote(text: str) -> str:
-    """Ignore whitespace/typographic punctuation, never paraphrase task words."""
-    # A rendered Markdown link's label is task wording; its destination is not
-    # spoken text. R2 rejected three genuine labels because link metadata interrupted them.
-    text = re.sub(r"\[([^\[\]]+)\]\[[^\[\]]+\]", r"\1", text)
-    text = re.sub(r"\[([^\[\]]+)\]\([^\s()]+(?:\([^()]*\)[^\s()]*)*\)", r"\1", text)
-    text = text.replace("/", " ")  # punctuation separating alternatives must not join their words
-    return " ".join("".join(c for c in text if not unicodedata.category(c).startswith("P")
-                            and c != "`").split())
-
-
-def task_quote(quote, task: str | tuple[str, ...]) -> bool:
-    if not isinstance(quote, str):
-        return False
-    normalized = normalized_quote(quote)
-    sources = (task,) if isinstance(task, str) else task
-    return bool(normalized) and any(normalized in normalized_quote(text) for text in sources)
-
-
 def task_text(p, req, record: dict) -> str:
     from .review_task import assigned_task
     return assigned_task(p, req, record)[0]
@@ -59,7 +50,7 @@ def task_text(p, req, record: dict) -> str:
 
 def copy_source(cwd: Path, dest: Path) -> None:
     """Tracked source + new source only: no builder tests, history or ccx data."""
-    from .review import _git, is_test_file
+    from .changed import _git, is_test_file
     names = _git(cwd, "-c", "core.quotepath=off", "ls-files", "--cached", "--others", "--exclude-standard", "--full-name").splitlines()
     # git paths are relative to the repository root, even for a subdirectory cwd.
     root = Path(_git(cwd, "rev-parse", "--show-toplevel").strip() or cwd)
@@ -108,7 +99,8 @@ the reason in summary. Do not claim pass. Do not put test source in your JSON an
 only filenames and a short summary. Do not run the implementation's tests.
 """
 
-CONFIRM = """[ccx test review] Check whether the observed assertion failures or runtime exceptions justify a fix.
+CONFIRM = """[ccx test review] Check whether the observed failures (assertions, runtime exceptions, or a test marked
+expectedFailure, whether it failed or succeeded: unittest prints OK for one that failed) justify a fix.
 ## Task
 {task}
 ## Original interface constraints
@@ -136,16 +128,29 @@ from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
 report = {"run": 0, "failed": 0, "errors": 0, "load_errors": 0, "skipped": 0}
 class Result(unittest.TextTestResult):
-    def addError(self, test, err):
-        super().addError(test, err)
+    def count(self, test, err):
         loading = issubclass(err[0], (ImportError, SyntaxError)) or isinstance(test, unittest.loader._FailedTest)
         report["load_errors" if loading else "errors"] += 1
+    def addError(self, test, err):
+        super().addError(test, err)
+        self.count(test, err)
+    def addSubTest(self, test, subtest, err):      # a subtest's exception does not come through addError
+        super().addSubTest(test, subtest, err)
+        if err is not None and not issubclass(err[0], test.failureException):
+            self.count(subtest, err)
+    def addExpectedFailure(self, test, err):       # it did fail: saying so beforehand does not make it a pass
+        super().addExpectedFailure(test, err)
+        if issubclass(err[0], test.failureException):
+            report["failed"] += 1
+        else:
+            self.count(test, err)
 try:
     spec = importlib.util.spec_from_file_location("independent_check", sys.argv[1])
-    mod = importlib.util.module_from_spec(spec)
+    mod = sys.modules[spec.name] = importlib.util.module_from_spec(spec)     # setUpModule is looked up there
     spec.loader.exec_module(mod)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(unittest.defaultTestLoader.loadTestsFromModule(mod))
-    report.update(run=result.testsRun, failed=len(result.failures), skipped=len(result.skipped))
+    report["failed"] += len(result.failures) + len(result.unexpectedSuccesses)
+    report.update(run=result.testsRun, skipped=len(result.skipped))
 except BaseException as exc:
     import traceback
     traceback.print_exc()
@@ -240,19 +245,23 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
 
 
 def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
-               candidates: list, why: str, cancel=None, run_agent=None) -> None:
-    from .agents import same_vendor
+               candidates: list, why: str, cancel=None, *,
+               run_agent: Callable[[Request, Paths], dict]) -> None:
     from . import learn
-    from .delegate import Request, run
-    from .review import fix_rounds
-    run_agent = run_agent or run
+    from .livecap import tokens
+    from .metering import attempts_of, usage_unread
+    from .rungs import split_rung
     record["review_test_mode"] = "tests"
-    from .review_task import inputs
     task_display, task = inputs(p, req, record, run_dir)
     out = unknown("no reviewer from another vendor installed", independent=False, usd=0.0, native_usd=0.0,
                   reviewer_calls=[], reason=why)
     record["review"] = out
+    writers = implementation_writers(req, record, cfg)
     if not candidates:
+        if len(writers) > 1:
+            out["unknown_reasons"] = ["no test reviewer available from a vendor independent of all writers"]
+        if record.get("writer_history_incomplete"):
+            out["unknown_reasons"].append(UNKNOWN_WRITERS_NOTE)
         return
     rc = cfg.get("review") or {}
     from .review_contract import before_change, reviewer
@@ -261,9 +270,15 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     except ValueError as exc:
         out["unknown_reasons"] = [str(exc)]
         return
-    out.update(by=f"{agent}:{model}:{effort}", independent=not same_vendor(agent, req.provider or req.to, cfg))
-    if not out["independent"]:
-        out["unknown_reasons"] = ["same vendor: review does not count as independent"]
+    reasons = []
+    if writer_vendor(agent, writers, cfg) is not False:
+        reasons.append("same vendor: review does not count as independent")
+    if record.get("writer_history_incomplete"):
+        reasons.append(UNKNOWN_WRITERS_NOTE)
+    requested = f"{agent}:{model}:{effort}"
+    out.update(by=requested, independent=not reasons)
+    if reasons:
+        out["unknown_reasons"] = reasons
         return
     if cancel is not None and cancel.is_set():
         out["unknown_reasons"] = ["review cancelled"]
@@ -281,26 +296,45 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
             before = {f.relative_to(tree): f.read_bytes() for f in tree.rglob("*") if f.is_file()}
 
             def ask(text, permission):
+                within, nothing_left = limits(p, cfg, agent, model, req, record, out["usd"])
+                if nothing_left:
+                    return {"not_started": nothing_left, "error": nothing_left}
                 rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode=permission,
                                         cwd=tree, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
-                                        share_context="off", finish_note=FINISH, label=f"review:{record['run_id']}"), p)
-                out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in rev.get("attempts", [])), 6)
-                n_unpriced = sum(1 for a in rev.get("attempts", []) if learn.cost_unknown(a))
-                if n_unpriced and req.max_usd is not None:          # #1060: only with a cap (the receipt's marker)
+                                        pinned=bool(req.reviewer), private=record.get("shared_notes") == "left out",
+                                        share_context="off", finish_note=FINISH, **within, label=f"review:{record['run_id']}"), p)
+                attempts = attempts_of(rev)
+                out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in attempts), 6)
+                if req.max_usd is not None or req.max_tokens is not None:              # #1616: for the cap in tokens
+                    was = out.get("used") or {}
+                    out["used"] = {k: was.get(k, 0) + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
+                n_unpriced = sum(1 for a in attempts if learn.cost_unknown(a))
+                if n_unpriced:                                      # #1060
                     out["usd_unknown"] = out.get("usd_unknown", 0) + n_unpriced
-                costs = [a.get("cost_usd") for a in rev.get("attempts", [])]
+                if n_unread := sum(1 for a in attempts if usage_unread(a)):      # #1769
+                    out["used_unknown"] = out.get("used_unknown", 0) + n_unread
+                costs = [a.get("cost_usd") for a in attempts]
                 native = sum(costs) if costs and all(type(c) in (int, float) and math.isfinite(c) and c >= 0
                                                    for c in costs) else None
                 out["native_usd"] = (round(out["native_usd"] + native, 6)
                                      if native is not None and out["native_usd"] is not None else None)
                 result = rev.get("result") or {}
                 status = result.get("status")
-                out["reviewer_calls"].append({"model": model, "effort": effort, "mode": permission,
-                                              "status": status,
+                identity = reviewer_receipt(requested, rev)
+                _, actual_model, actual_effort = split_rung(identity["by"])
+                out["reviewer_calls"].append({"model": actual_model, "effort": actual_effort,
+                                              "mode": permission, **identity, "status": status,
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
-                out["run_id"] = rev.get("run_id")
+                out.pop("requested_by", None)
+                out.update(identity, run_id=rev.get("run_id"))
+                same, unknown = review_overlap(writers, rev, wrote_tests=permission == "write")
+                if same or unknown:
+                    reasons = ["same vendor: review does not count as independent"] if same else []
+                    if unknown:
+                        reasons.append(UNKNOWN_WRITERS_NOTE)
+                    out.update(independent=False, unknown_reasons=reasons)
                 if rev.get("ok") and "status" in result and status != "done":
                     unfinished.append(f"{'writing the tests' if permission == 'write' else 'confirming the failures'}"
                                       f" ({status})")
@@ -308,8 +342,10 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
 
             unfinished = []
             rev = ask(WRITE.format(task=task_display, contract=contract), "write")
+            if not out["independent"]:
+                return
             if not rev.get("ok"):
-                out["unknown_reasons"] = ["reviewer could not write tests"]
+                out["unknown_reasons"] = [rev.get("not_started") or "reviewer could not write tests"]
                 return
             if any(not (tree / f).is_file() or (tree / f).read_bytes() != data for f, data in before.items()):
                 out["unknown_reasons"] = ["reviewer modified implementation; test result unusable"]
@@ -322,6 +358,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 ev = [{**e, "actual_output": Path(e["output"]).read_text(encoding="utf-8")[-12000:]}
                       for e in out["evidence"] if e["failed"]]
                 rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)), "read")
+                if not out["independent"]:
+                    return
                 confirmed = []
                 if rev.get("ok"):
                     for item in (rev.get("result") or {}).get("open_questions") or []:

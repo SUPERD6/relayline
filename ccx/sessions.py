@@ -3,10 +3,12 @@
 helpers below say so (`not_read`) and give nothing, never an error and never a zero that looks measured."""
 from __future__ import annotations
 
-import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+
+from . import agents
+from .agents.base import _load
 
 
 @dataclass(frozen=True)
@@ -36,8 +38,26 @@ class Sessions:
         `since` (not ccx sub-runs, not its own sub-agents), for what setup reads on a new hub; None = not listed.
     live_file(session, home=None) -> Path | None: the file of a conversation still being written, by its id, for the
         page's live view of a run; None = `session_file` is used.
+    live_tokens(state, line) -> state: folds one line of that conversation's file into state["tokens"], the tokens so
+        far, for the page's live view of a run (it starts from {"tokens": 0}; other keys are the reader's own). A plain
+        function: its name and the file are the key the state is kept under. None = the page says live tokens are not
+        supported for this tool.
     skill_loads(home, since) -> [(skill name, time)]: each time a shared skill was loaded in its conversations
-        (`ccx skills stats`); None = ccx cannot count them for this tool."""
+        (`ccx skills stats`); None = ccx cannot count them for this tool.
+    lost(start, end, exclude, session=None, compressed=False, memo=None) -> [file name]: files with usage between the
+        two times that is there but in a form ccx does not know (#1564), only that conversation's and its own
+        sub-agents' when named: their sum is unknown. None = the tool's reader does not tell.
+    last_answer(since, home=None) -> {"ok" / "failed" / "auth" / "spent" / "unsure": (time, quota window named or "")}:
+        what the service last said in the person's own conversations since `since`: an answer; any error; a refused
+        login; that the quota is used up; a refusal that may mean that (`ccx agents --now`). What came before the last answer is left out.
+    by_request(session, cwd, since, home=None) -> (usage, [the usage of each request]): what that conversation used
+        since `since`, while it is still being written, for `--max-usd` (ccx/livecap.py): a price can depend on the
+        size of one request; None = recover.partial_usage, without the single requests.
+    children(session, cwd, since, home, kids, unread=None) -> [(model or None for the conversation's own, usage, [the usage of each
+        request] or None)]: the same for its own sub-agents, whose requests are not in its file. `kids` (a dict the
+        caller keeps) is for a tool that only gives running totals: it reads there what was counted before, and
+        writes there what it counts now. `unread`: a list that gets the ids of those whose usage cannot be read
+        (#1564). None = ccx cannot see them for this tool."""
     find: Callable
     read: Callable
     events: Callable
@@ -51,25 +71,21 @@ class Sessions:
     recent: Callable | None = None
     skill_loads: Callable | None = None
     live_file: Callable | None = None
-
-
-def _load(ref: str | None):
-    if not ref:
-        return None
-    mod, name = ref.split(":")
-    return getattr(importlib.import_module(mod), name)
+    live_tokens: Callable | None = None
+    lost: Callable | None = None
+    last_answer: Callable | None = None
+    by_request: Callable | None = None
+    children: Callable | None = None
 
 
 def of(agent: str) -> Sessions | None:
     """The reader of `agent`'s conversations, None when ccx cannot read them (or it is no adapter's name)."""
-    from .agents import NAMES, get
-    return _load(get(agent).sessions) if agent in NAMES else None
+    return _load(agents.get(agent).sessions) if agent in agents.NAMES else None
 
 
 def readable() -> tuple[str, ...]:
     """The tools whose conversations ccx reads, in the order of the list of agents."""
-    from .agents import all_adapters
-    return tuple(a.name for a in all_adapters() if a.sessions)
+    return tuple(a.name for a in agents.all_adapters() if a.sessions)
 
 
 def recent(agent: str, since: float, home: Path | None = None) -> list[tuple[float, Path]]:
@@ -78,10 +94,15 @@ def recent(agent: str, since: float, home: Path | None = None) -> list[tuple[flo
     return list(s.recent(since, home)) if s and s.recent else []
 
 
+def last_answer(agent: str, since: float, home: Path | None = None) -> dict[str, tuple[float, str]]:
+    """What the service last said to `agent` outside ccx (see `Sessions`); empty = not known."""
+    s = of(agent)
+    return s.last_answer(since, home) if s and s.last_answer else {}
+
+
 def not_read(agent: str) -> str:
     """The line that says so, for a tool whose conversations are not read."""
-    from .agents import NAMES, get
-    label = get(agent).display() if agent in NAMES else agent
+    label = agents.get(agent).display() if agent in agents.NAMES else agent
     return f"ccx cannot read {label} sessions yet"
 
 
@@ -98,6 +119,11 @@ def read(agent: str, path: Path) -> dict:
 def events(agent: str, since: float, exclude: set[str], **kw) -> tuple[list[dict], list[dict]]:
     s = of(agent)
     return s.events(since, exclude, **kw) if s else ([], [])
+
+
+def lost(agent: str, start: float, end: float, exclude: set[str], session: str | None = None, **kw) -> list[str]:
+    s = of(agent)
+    return s.lost(start, end, exclude, session, **kw) if s and s.lost else []
 
 
 def stream_floor(agent: str, stdout: str) -> dict:
@@ -122,6 +148,5 @@ def breaks_down(agent: str) -> bool:
 
 
 def cannot_break_down(agent: str) -> str:
-    from .agents import NAMES, get
-    label = get(agent).display() if agent in NAMES else agent
+    label = agents.get(agent).display() if agent in agents.NAMES else agent
     return f"ccx cannot break down {label} turns yet"

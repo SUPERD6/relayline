@@ -372,7 +372,7 @@ class TestFallbackAmongTheListed(Base):
         self.allow("claude:an-unpriced-model", "gemini:an-unpriced-model")      # the list would leave none either
         fb, why, stopped = self._fallback(ready=[])
         self.assertEqual((fb, stopped), (None, None))                           # nothing for the list to have stopped
-        self.assertEqual(why, "claude, gemini not logged in")                   # one reason: quota_no_switch's
+        self.assertEqual(why, "claude, gemini: not logged in")   # one reason: quota_no_switch's
 
     def test_when_only_the_list_leaves_none_that_is_the_reason_and_the_login_one_is_not_written(self):
         self.allow("claude:an-unpriced-model", "gemini:an-unpriced-model")
@@ -437,7 +437,9 @@ class TestReviewers(Base):
 
 class TestReceipt(Base):
     def stopped_fallback(self):
-        # codex runs out of quota; the other vendors' tier models are not in the list: the fallback does not start
+        # codex runs out of quota; the other vendors' tier models are not in the list: the fallback does not start (with
+        # names in defaults.crash_fallback a listed model of a higher tier would go on: claude:opus)
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "false").returncode, 0)
         self.allow(f"codex:{SOL}", "claude:opus", "gemini:an-unpriced-model")
         return self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", *QUIET, "x",
                       env={"FAKE_STATUS_CODEX": "quota"}, code=2)

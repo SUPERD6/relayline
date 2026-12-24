@@ -360,7 +360,7 @@ aider polyglot 基准的 30 道 Python 题 × 1 轮，Sonnet medium 主导，隐
 
 - **AE$（API 等价美元）**：token × 官方价格表，按 4 类分别计价（新输入、写缓存、读缓存、输出）。订阅制不按 token 收费，所以用它做统一尺子。实测与 Claude 自报费用差 1.5%。
 - **估计节省（模型估算，不是实测）**：每个派出去的任务 = 子智能体 token 里活本身那部分（新读入的和输出的，减掉它的读缓存和写缓存（第 2 轮约每次 93k token——这是整次运行的输入，大部分是读缓存，不是一次性启动开销：固定前缀（Codex 中位约 1.8–2.5 万、Claude 约 1.3–1.5 万）每次请求重发，一次运行约 5 次请求）；Codex 不报写缓存，它每次启动、碰到任务之前还要新读约 2 万 token，见 docs/research/2026-10-25-warm-lanes.md；Gemini 先假定一样）按主导模型的价格算 − 子智能体实际花费 − 写简报和验收的开销；附 95% 置信区间。2026-10-29 之前是把子智能体全部 token 都按主导的价格算，演示页因此在花了 $0.49 时显示约省 $2.97，而实测总花费基本持平，所以旧算法只留作对照（`saving_old_model`，有 trial 实测值时不给）。它不是上限：对话很长的主导每次请求都要重读整段上下文，自己做一件活可能比这两个数都贵。`ccx ui`、`ccx report`、`ccx stats --summary` 都先给花费，再在后面给这个带标签的估算。`ccx trial` 实测够了就换成实测值。
-- **A/B 实测**：约 10% 本可以派的任务，随机让主导自己做（`defaults.ab_self_rate`，可设为 0 关掉），按同样难度对比实际花费，用来检验上面的估算。
+- **A/B 实测（默认关）**：把 `defaults.ab_self_rate` 设成大于 0（如 0.1）后，本可以派的任务按这个比例随机让主导自己做，按同样难度对比实际花费，用来检验上面的估算。
 - 主导自己的用量从两边工具自带的会话记录里读（Claude `~/.claude/projects`，Codex `~/.codex/sessions`），子智能体的会话会排除，避免重复计算。
 
 ## 测试
@@ -393,5 +393,5 @@ python -m pytest -q tests        # 或 python -m unittest discover -s tests
   - Qwen（阿里云百炼按量付费）：地址是 `https://{WorkspaceId}.<地域>.maas.aliyuncs.com/apps/anthropic`，所以 ccx 从 `DASHSCOPE_ANTHROPIC_BASE_URL` 读；qwen3.7-plus $0.4 / $1.6，qwen3.7-max $2.5 / $7.5（新加坡，没给缓存价，按输入价算）；
   - OpenRouter：`https://openrouter.ai/api`；没有默认模型，要给 `--model` 和它的价格。
   - 各家文档把密钥放在 `ANTHROPIC_AUTH_TOKEN`；ccx 用 `--bare` 跑 Claude Code，只认 `ANTHROPIC_API_KEY`（以 `x-api-key` 发送）。DeepSeek 接受这种方式，其他几家还没确认。
-- DeepSeek 文档：Claude Code 用 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` 加密钥；ccx 用 `ANTHROPIC_API_KEY` 加 `--bare` 传入，调用方自己的 Claude 登录不会被发到 DeepSeek（2026-10-24）；闲时半价；价格（高峰）deepseek-flash 输入 $0.30 / 缓存 $0.006 / 输出 $1.20，deepseek-v4-pro $1.32 / $0.044 / $3.96（每百万 token）
+- DeepSeek 文档：Claude Code 用 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` 加密钥；ccx 用 `ANTHROPIC_API_KEY` 加 `--bare` 传入，调用方自己的 Claude 登录不会被发到 DeepSeek（2026-10-24）；闲时半价；价格（高峰，2026-12-23 再读没变；高峰是周一到周五 UTC 1–4 点和 6–10 点）deepseek-flash 输入 $0.30 / 缓存 $0.006 / 输出 $1.20，deepseek-v4-pro $1.32 / $0.044 / $3.96（每百万 token）
 - Gemini 价格（ai.google.dev/pricing）：3.5-flash-lite $0.30 / $0.03 / $2.50，3.8-flash $0.75 / $0.075 / $3.75（到 2026-12-31），3.1-pro-preview $2.00 / $0.20 / $12.00

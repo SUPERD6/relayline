@@ -10,7 +10,8 @@ Formats read (checked against real files, 2026-10-24):
     function_call update_plan / apply_patch, event_msg user_message / agent_message.
   Claude Code projects/<folder>/<session>.jsonl — user / assistant records; tool_use Edit / Write / MultiEdit
     (file_path), TodoWrite (todos), the desktop app's plan tool (…update_plan, items), Bash + tool_result is_error.
-Neither format always carries a plan; the git state is the ground truth and is always included."""
+Neither format always carries a plan; the git state is the ground truth and is included, except for
+`ccx run --carry-on`, whose AI is told to look at it."""
 from __future__ import annotations
 
 import contextlib
@@ -20,10 +21,11 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from .runners import exe_path
 from .config import loads_deep_safe
+from .osproc import git_exe
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
+_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 _SECRET = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
     r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{6,}"
@@ -31,12 +33,43 @@ _SECRET = re.compile(
     r"|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*))")
+# a value in quotes, whole; not `"token:"; cd …`, where the quote ends something
+VALUE = r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')(?:\\''[^'\n]*'|[^\s"',;|&])*"""
+_SECRET_QUOTED = re.compile(r"(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*" + VALUE, re.I)
+_NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
+# secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
+COMMAND_SECRETS = tuple(re.compile(x, re.I) for x in (
+    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
+    + _NAMED,
+    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+""" + _NAMED,
+    r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _NAMED,
+    # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
+    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
+    # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
+    *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
+      for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _NAMED, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
+    r"(?<=://)[^\s/@]+(?=@)"))
+_ADDED_BLOCKS = re.compile(
+    r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
+    re.S | re.I,
+)
 _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instructions>", "<permissions",
              "<command-name>", "<local-command", "<system-reminder>", "Caveat:")
 
 
-def redact(text: str) -> str:
-    return _SECRET.sub("[redacted]", text or "")
+def redact(text: str, *more: re.Pattern) -> str:
+    return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
+
+
+def redacted(text: str, *kinds: re.Pattern) -> str:
+    """Without what any of them finds (its group `v`, else all of it). Each looks at the whole text: what one takes
+    away does not hide from another where a secret begins."""
+    out, end = [], 0
+    for a, b in sorted(m.span("v" if "v" in k.groupindex else 0) for k in kinds for m in k.finditer(text)):
+        if a >= end:
+            out += [text[end:a], "[redacted]"]
+        end = max(end, b)
+    return "".join(out) + text[end:]
 
 
 _WRAPPED = re.compile(r"<([a-z][a-z0-9_-]*)\b[^>]*>.*?</\1>", re.S)   # app-injected blocks inside a user turn
@@ -83,6 +116,9 @@ def _append_user(d: dict, raw: str, delegated: bool = False) -> bool:
     return delegated
 
 
+_PATCHED = re.compile(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)", re.M)
+
+
 def read_codex(path: Path) -> dict:
     d = {"agent": "codex", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": None, "preference_users": []}
@@ -101,6 +137,7 @@ def read_codex(path: Path) -> dict:
         if e.get("type") == "session_meta" and not d["session"]:
             from .usage import codex_parent
             d["session"] = pl.get("id") or pl.get("session_id")
+            d["cwd"] = pl.get("cwd")
             # These are the existing ccx session-discovery/usage signals for a
             # headless run or native spawned helper, not a guessed author field.
             delegated = pl.get("originator") == "codex_exec" or bool(codex_parent(pl))
@@ -126,6 +163,8 @@ def read_codex(path: Path) -> dict:
             delegated = _append_user(d, pl.get("message") or "", delegated)
         elif typ == "agent_message" and pl.get("message"):
             d["final"] = pl["message"]
+        elif e.get("type") == "response_item" and typ == "custom_tool_call" and pl.get("name") == "apply_patch":
+            d["files"] += _PATCHED.findall(str(pl.get("input") or ""))
         elif e.get("type") == "response_item" and typ == "function_call":
             try:
                 args = loads_deep_safe(pl.get("arguments") or "{}")
@@ -134,7 +173,7 @@ def read_codex(path: Path) -> dict:
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
                 d["plan"] = [{"step": s.get("step"), "status": s.get("status")} for s in args["plan"]]
             elif pl.get("name") == "apply_patch":
-                d["files"] += re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(args.get("input") or args))
+                d["files"] += _PATCHED.findall(str(args.get("input") or args.get("patch") or ""))
     if not d["users"]:                        # very old format: user turns only as response_item messages
         for line in lines:
             try:
@@ -189,12 +228,17 @@ def read_claude(path: Path) -> dict:
                     d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact(out)[-300:]})
         elif e.get("type") == "assistant":
             texts = [c.get("text") or "" for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
-            if any(t.strip() for t in texts):
+            if e.get("isApiErrorMessage") and d["final"]:
+                d["cut_by"] = " ".join(t for t in texts if t.strip())
+            elif any(t.strip() for t in texts):
+                d["cut_by"] = ""
+                # #1809: "You've hit your limit" is the tool's notice; what the model said before it stays
                 d["final"] = "\n".join(t for t in texts if t.strip())
                 d["texts"].append(d["final"])
             for c in content or []:
                 if not isinstance(c, dict) or c.get("type") != "tool_use":
                     continue
+                d["cut_by"] = ""                        # it went on
                 name, inp = c.get("name") or "", c.get("input") or {}
                 if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and inp.get("file_path"):
                     d["files"].append(inp["file_path"])
@@ -345,7 +389,14 @@ def claude_session_file(session: str, home: Path | None = None) -> Path | None:
     hits = list(base.glob(f"*/{session}.jsonl"))
     if not hits and long_path(base, 260) != base:      # a session in a long-named folder: only seen with the prefix
         hits = list(long_path(base, 260).glob(f"*/{session}.jsonl"))
-    return hits[0] if hits else None
+    return max(hits, key=_written) if hits else None          # one id in two folders: the one still written to
+
+
+def _written(f: Path) -> float:
+    try:
+        return f.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _resolved(cwd) -> str:
@@ -468,12 +519,13 @@ def find_claude_session(root: Path, exclude: set[str], session: str | None = Non
     for f in cands:
         if (session and f.stem == session) or (not session and f.stem not in exclude):
             return f
-    return None
+    # a session named by its id may have been opened in another folder (one further up, a project below)
+    return claude_session_file(session, home) if session and re.fullmatch(r"[A-Za-z0-9_-]+", session) else None
 
 
 def _git(root: Path, *args: str) -> str:
     try:
-        r = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, text=True, timeout=20,
+        r = subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, text=True, timeout=20,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
         return r.stdout.rstrip().lstrip("\n") if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
@@ -509,31 +561,88 @@ def _plan_text(d: dict) -> str:
     return "(no plan list found in the transcript: judge from the sections below)"
 
 
-def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "") -> str:
+_CONTINUE_WORDS = {"continue", "goon", "keepgoing", "resume", "carryon", "proceed", "continuefromwhereyoustopped",
+                   "pickupwhereyouleftoff", "继续", "接着", "接着做", "继续做", "接着干", "继续干", "往下做", "继续往下做",
+                   "接着往下做", "接着来", "继续下去", "接着上次", "接着上次的", "继续上次的", "continuewhereyouleftoff",
+                   "goahead", "keepworking", "继续刚才的", "接着刚才的", "继续之前的", "接着之前的", "继续工作", "继续任务"}
+_CONTINUE_LEADS = tuple(sorted(("please", "ok", "okay", "yes", "好的", "好吧", "好啊", "好呀", "好嘞", "好", "嗯", "那", "行", "请"),
+                               key=len, reverse=True))   # longest first: "okay" before "ok"
+
+
+def only_continue(text: str) -> bool:
+    """#1694: a message that only asks to go on ("continue", "接着做"), which is not a goal."""
+    t = re.sub(r"[\W_]+", "", (text or "").lower())
+    for tail in ("please", "吧", "呀", "啊", "哈", "一下"):
+        t = t.removesuffix(tail)
+    for _ in range(2):                                   # "please continue", "好的，继续吧", "ok, please continue"
+        lead = next((x for x in _CONTINUE_LEADS if t.startswith(x) and t[len(x):]), None)
+        if t in _CONTINUE_WORDS or lead is None:
+            break
+        t = t[len(lead):]
+    return len(text or "") <= 40 and t in _CONTINUE_WORDS
+
+
+def goal_of(users: list[str]) -> int | None:
+    """Index of the first message that is more than a request to go on; None when there is none."""
+    return next((i for i, u in enumerate(users) if not only_continue(u)), None)
+
+
+def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "",
+          continued_from: tuple[str, str, str, bool] | None = None, on_disk: bool = True) -> str:
+    """`on_disk` False: no git is started in `root`, and the part that says what is changed there is left out.
+    `continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
+    continue took its work from (#1694); `read` False = that session's file could not be read here."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
-    goal = users[0] if users else "(no user message found)"
+    while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
+        users.pop()                               # tried again and again at a full limit: once says it (#1790)
+    at = goal_of(users)
+    if continued_from and continued_from[2]:
+        tool, sid, was, _ = continued_from
+        goal_head = f"## Goal (from {tool} session {sid}, which this session continued)"
+        goal = redact(was) + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}"
+                              if at else "")
+    elif continued_from:
+        tool, sid, _, read = continued_from
+        goal_head = "## Goal (not in this session)"
+        why = ("whose file ccx could not read here" if not read
+               else "which only asked to continue too; ccx found no goal before it")
+        goal = (f"Its first message only asks to continue; it continued {tool} session {sid}, {why}: "
+                f"`ccx handoff --from-transcript {tool} --session {sid} --to any --print`"
+                + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}" if at else ""))
+    elif at is None and users:
+        goal_head = "## Goal (not in this session)"
+        goal = (f"Its first message only asks to continue (\"{' '.join(users[0].split())[:60]}\"); the goal is in "
+                "the session it continued from, which ccx could not find. Ask the person, or check `git log` and "
+                "the files below.")
+    elif at:
+        goal_head = "## Goal (the person's first message that is more than \"continue\")"
+        goal = users[at]
+    else:
+        goal_head = "## Goal (the person's first message)"
+        goal = users[0] if users else "(no user message found)"
     d = {**d, "final": redact(d["final"] or ""),
          "failed": [{**x, "cmd": redact(str(x["cmd"])), "out": redact(str(x["out"]))} for x in d["failed"]]}
     recent = users[-3:] if len(users) > 1 else []
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))
-    status = _git(root, "status", "--short")
-    stat = _git(root, "diff", "--stat")
+    status = _git(root, "status", "--short") if on_disk else ""
+    stat = _git(root, "diff", "--stat") if on_disk else ""
     parts = [
         f"_Auto-assembled from the {d['agent']} session file by `ccx handoff --from-transcript` "
         f"({time.strftime('%Y-%m-%d %H:%M')}); the agent did not write it. Check before trusting: the files exist, "
         f"the tests named here pass, `git status` matches._",
-        "## Goal (the person's first message)\n" + goal[:1200],
+        goal_head + "\n" + goal[:1200],
         "## Plan, as the agent last left it\n" + _plan_text(d),
         "## The person's recent messages\n" + ("\n".join(f"- {u[:600]}" for u in recent) or "(none)")
         + ("\n\nEarlier, first sentences only:\n" + "\n".join(f"- {_first_sentence(u)}" for u in earlier[-8:])
            if earlier else ""),
-        "## Where it stopped (the agent's last conclusion)\n" + ((d["final"] or "(none)")[-1500:]),
+        "## Where it stopped (the agent's last conclusion)\n" + ((d["final"] or "(none)")[-1500:])
+        + (f"\n\nAfter that it was cut off: {redact(d['cut_by'])[:200]}" if d.get("cut_by") else ""),
         "## Files it changed\n" + ("\n".join(f"- {f}" for f in files[-25:]) or "(none recorded)")
         + ("\n\nLast failed commands:\n" + "\n".join(f"- `{x['cmd'][:160]}` (exit {x['exit']}): {x['out'][-160:]}"
                                                      for x in d["failed"][-3:]) if d["failed"] else ""),
-        "## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"
-        + (f"\n```\n{stat}\n```" if stat else ""),
+        *(["## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"
+           + (f"\n```\n{stat}\n```" if stat else "")] if on_disk else []),
     ]
     if runs:
         parts.append("## ccx runs from this conversation (newest last)\n" + runs)

@@ -1,6 +1,7 @@
 """Experimental explicit cross-vendor continuation, not transparent takeover."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -11,9 +12,10 @@ import time
 import uuid
 
 from .config import load_config, paths, relay_enabled
-from . import allowlist, childenv, quota_signals, relay_state as state
+from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
-from .runners import bin_argv, kill_tree, without_launcher_vars
+from .agents import bin_argv
+from .runners import kill_tree, without_launcher_vars
 
 
 def capture_from_run(cwd: Path, source: str, session: str, stdout_text: str, goal: str, cfg: dict) -> dict | None:
@@ -212,13 +214,20 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
         out["launch_requires"] = ["--force-unconfirmed", "--old-stopped", "--launch"]
     if not launch:
         return out
-    workspace_lock = WorkspaceLock(path.parent)
-    workspace_lock.acquire()
+    try:                        # the same folder as `ccx run --carry-on` takes: never one of each
+        let_go = folderhold.hold(paths(), cwd, f"relay {packet_id} to {target}", doubts=False)     # it never asked
+    except folderhold.InUse as e:
+        raise ValueError(str(e)) from None
     try:
-        return _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out)
+        workspace_lock = WorkspaceLock(path.parent)
+        workspace_lock.acquire()
+        try:
+            return _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out)
+        finally:
+            if out.get("child_stop") != "Unknown":
+                workspace_lock.release()
     finally:
-        if out.get("child_stop") != "Unknown":
-            workspace_lock.release()
+        let_go()
 
 
 def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
@@ -229,9 +238,8 @@ def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
         env.pop(key, None)
     if not childenv.scrub_on(cfg):
         return env, {"env_scrub": "off"}
-    from .delegate import off_provider_lead
     before, note = env, None
-    env = off_provider_lead(before, cfg) if target == "claude" else None
+    env = childenv.off_provider_lead(before, cfg) if target == "claude" else None
     rule = "native" if env is None else "lead_on_provider"
     if env is None:
         env, note = childenv.for_native(before, cfg, target, argv)
@@ -250,6 +258,12 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     if writer_check["known_live_writers"]:
         raise ValueError("known ccx writer still running in this workspace; stop it before relay")
     out["writer_check"] = writer_check
+    from . import repofiles
+    if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
+        raise ValueError(repofiles.for_the_person(target, cwd, held, lang.of_task(cfg, prompt)) or held.why)
+    if line := repofiles.notice(target, cwd):
+        out["repo_settings_note"] = [line]
+    repo_before = repofiles.before(cwd)
     env, env_report = _child_env(target, argv, cfg)     # before the claim: a failure here must not use the packet up
     # A durable exclusive claim prevents duplicate launch; a crash leaves it for manual reconciliation.
     claim = path.with_suffix(".launch-lock")
@@ -276,7 +290,15 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now(), **env_report)
     state.atomic_json(run_path, out)
     child = None
+    from . import check_programs, gitconfig
+    from .workspace import full_tree
+    git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
+    tree = None
     try:
+        with contextlib.suppress(OSError):      # e.g. no room for its temporary index: only a label depends on it
+            tree = full_tree(cwd, out["git_timeout_seconds"], tracked_only=True)
+        # #774: with what was changed and not committed yet, so that isn't laid at the new writer's door
+        start = check_programs.begin(cwd, tree or current["head"])
         with run_path.with_suffix(".stdout.log").open("wb") as stdout, run_path.with_suffix(".stderr.log").open("wb") as stderr:
             child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
                                      start_new_session=os.name != "nt",
@@ -291,6 +313,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
                 child.communicate(timeout=5)
                 out.update(state="interrupted", reason="wall_time_budget", exit_code=child.returncode,
                            child_tree_killed=killed)
+        _look_at_repo_settings(repo_before, cwd, packet_id, out)
     except BaseException:
         if child is not None:
             kill_tree(child.pid)
@@ -298,11 +321,20 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
                 child.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 out["child_stop"] = "Unknown"
+            _look_at_repo_settings(repo_before, cwd, packet_id, out)
         out.update(state="interrupted", reason="supervisor_interrupted", ended_at=state.utc_now())
         state.atomic_json(run_path, out)
         if child is None:
             claim.unlink(missing_ok=True)
+        elif gitconfig.settle(git_config, cwd, None, out, by="a relayed session") or out.get("git_config_changed"):
+            state.atomic_json(run_path, out)          # #1656: Ctrl+C is raised again, the next ccx command says it
         raise
+    if gitconfig.settle(git_config, cwd, None, out, by="a relayed session"):
+        from . import relay_usage
+        relay_usage.record(cwd, packet, target, run_path.with_suffix(".stdout.log"), out)
+        out.update(state="git_held", message=gitconfig.said_held(out["git_held"]), ended_at=state.utc_now())
+        state.atomic_json(run_path, out)
+        return _printable({**out, "record": str(run_path)})
     try:
         out["quota_signal"] = quota_signals.identify(run_path.with_suffix(".stdout.log").read_text(encoding="utf-8", errors="replace"))
         if out["quota_signal"]["kind"] in ("quota", "rate_limit_unconfirmed"):
@@ -337,8 +369,9 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
         out["state"] = "checking"           # the record says so while the (long) check runs
         state.atomic_json(run_path, out)
         try:
-            _run_check(cwd, out)
+            _run_check(cwd, out, start)
             out["state"] = before
+            _look_at_repo_settings(repo_before, cwd, packet_id, out)        # the check may have written there
         except BaseException as exc:        # e.g. Ctrl-C during the check: never leave the record at "running"
             out.update(state="check_interrupted", error=f"{type(exc).__name__}: {exc}"[:300], ended_at=state.utc_now())
             try:
@@ -352,6 +385,18 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     return _printable(out)
 
 
+def _look_at_repo_settings(before, cwd: Path, packet_id: str, out: dict) -> None:
+    """Settings of the repository that the new lead added or changed wait for a person, as after a `ccx run`."""
+    from . import repofiles
+    record = {"run_id": f"relay-{packet_id}"}           # no record under runs/: why_not then takes all files as changed
+    try:
+        repofiles.hold_changed(before, cwd, record)
+    except (OSError, ValueError, RuntimeError) as e:
+        out["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
+    if record.get("repo_settings_changed"):
+        out["repo_settings_changed"] = record["repo_settings_changed"]
+
+
 def _printable(out: dict) -> dict:
     """What `ccx relay continue` prints, which the lead agent reads: the record without the check's `tree_job` (#959:
     the pids a check left running stay in the record file; the printed `tail` keeps only how many)."""
@@ -361,17 +406,20 @@ def _printable(out: dict) -> dict:
     return out
 
 
-def _run_check(cwd: Path, out: dict) -> None:
+def _run_check(cwd: Path, out: dict, base=None) -> None:
     """After the child ended, run the user's check here (the lock is still held) with the ordinary check runner and
-    write the verdict into the record and the ledger. pass / fail (a timeout is a fail) / broken (it could not test)."""
+    write the verdict into the record and the ledger. pass / fail (a timeout is a fail) / broken (it could not test).
+    `base`: a check_programs.Start from before the child started."""
     from .workspace import run_check
     spec = out["check"]
     try:
-        r = run_check(spec["cmd"], cwd, timeout=int(math.ceil(out["check_timeout_seconds"])))
+        r = run_check(spec["cmd"], cwd, timeout=int(math.ceil(out["check_timeout_seconds"])), base=base)
         timed_out = r["exit"] == -1 and str(r.get("tail", "")).startswith("timed out after")
         verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
-                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job") if k in r}}
+                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held",
+                                      "program_from_task_dir", "programs_passed_over")
+                     if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"
         result = {"exit": None, "seconds": 0, "tail": "", "timed_out": False,

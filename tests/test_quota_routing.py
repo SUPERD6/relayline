@@ -8,6 +8,8 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import pytest
+from _own_procs import noted
 from test_ccx import Env, FAKES
 from ccx import quota, ui
 from ccx.config import Paths, load_config
@@ -166,8 +168,12 @@ class TestQuotaRouting(Env):
         self.assertIn("claude -> codex", out["quota_fallback"]["message"])
         self.assertEqual(len(self.model_calls()), 2)
 
-    def test_tight_alternative_is_not_retried(self):
+    def test_tight_alternative_goes_on_only_when_named(self):
         self.claude(0.95)
+        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "x",
+                     env={"FAKE_STATUS_CODEX": "quota"})                  # as shipped Claude is named: asked last, but asked
+        self.assertEqual(out["agent"], "claude")
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "false").returncode, 0)
         out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "x",
                      env={"FAKE_STATUS_CODEX": "quota"}, code=2)
         self.assertEqual(len(self.record(out)["attempts"]), 1)
@@ -372,7 +378,7 @@ class TestQuotaRouting(Env):
         # #1199: only installed CLIs are offered (it used to list Claude Code here even when only Codex was there)
         from ccx.cli import parse
         from ccx.commands.delegation import _route
-        with mock.patch("ccx.commands.common.installed_agents", return_value=["codex"]):
+        with mock.patch("ccx.pickable.installed_agents", return_value=["codex"]):
             out = _route(parse(["route", "implement parser"]))
         self.assertIn("codex", out)
         self.assertNotIn("claude", out)
@@ -382,26 +388,28 @@ class TestQuotaRouting(Env):
         inherited = {"ANTHROPIC_BASE_URL": "https://provider.invalid", "ANTHROPIC_API_KEY": "fake-key",
                      "OPENAI_API_KEY": "fake-key", "OPENAI_BASE_URL": "https://provider.invalid",
                      "CLAUDE_CODE_OAUTH_TOKEN": "fake-token"}
-        with mock.patch.dict(os.environ, inherited), mock.patch("ccx.delegate._provider_url", return_value=True):
+        with mock.patch.dict(os.environ, inherited), mock.patch("ccx.childenv._provider_url", return_value=True):
             env = _child_env("claude", "quota-env-test")
         for key in inherited:
             self.assertNotIn(key, env)
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.home_claude))
 
     def test_quota_off_restores_rubric_candidates_and_keyword_target(self):
-        from ccx.commands.common import cash_ready, installed_agents
+        from ccx.commands.common import installed_agents
         from ccx import learn
         self.config('[quota]\nrouting = "off"\n')
         self.claude(0.95)
         self.codex(0.96)
-        cfg = load_config(self.p)
-        candidates = installed_agents() + cash_ready(self.p, cfg, {})
+        # Quota off still requires a model for automatic routing. Exercise that case even on a bare CI host.
+        self.env["CCX_ANTIGRAVITY_BIN"] = os.environ["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
+        self.assertIn("antigravity", installed_agents())
+        candidates = ["codex", "claude", "gemini", "dsh"]
         expected = learn.pick(self.p, 4, candidates, "save")
         out = self.j("route", "--b", "4")
         self.assertEqual(out["rung"], expected["rung"])
         self.assertEqual(out["quota_routing"]["candidates"], candidates)
         out = self.j("route", "implement parser")
-        self.assertEqual([ag for ag in ("codex", "claude", "gemini", "dsh") if ag in out], ["codex", "claude"])
+        self.assertEqual([ag for ag in (*candidates, "antigravity") if ag in out], ["codex", "claude"])
         self.assertNotIn("recommended_agent", out)
         out = self.j("run", "--from", "codex", "--tier", "T2", "--review", "off", "implement parser")
         self.assertEqual(out["agent"], "claude")
@@ -530,6 +538,7 @@ class TestQuotaRouting(Env):
         self.j("route", "--b", "4", env={"CCX_NO_QUOTA_PROBE": "0"})
         self.assertEqual([c["agent"] for c in self.model_calls()], ["claude", "codex"])
 
+    @pytest.mark.serial
     def test_probe_timeout_is_configurable_and_only_warns(self):
         self.config('[quota]\nprobe_timeout = 0.2\n')
         start = time.monotonic()
@@ -699,7 +708,7 @@ class TestQuotaRouting(Env):
         from ccx.cli import parse
         from ccx.commands.delegation import _route
         for found in (None, str(FAKES / "fake_codex.py")):
-            with self.subTest(installed=bool(found)), mock.patch("ccx.runners.find_bin", return_value=found):
+            with self.subTest(installed=bool(found)), mock.patch("ccx.agents.find_bin", return_value=found):
                 args = parse(["route", "--b", "4", "--to", "codex", "Fix a parser"])
                 with mock.patch("ccx.agents.time.time", return_value=self.now):
                     before = _route(args)
@@ -763,6 +772,7 @@ class TestQuotaRouting(Env):
         self.assertIn("effort=auto", route["role_effort_reason"])
 
     @unittest.skipUnless(os.name == "nt", "Windows cmd shim process tree")
+    @pytest.mark.serial
     def test_probe_timeout_kills_cmd_shim_descendants(self):
         from ccx.runners import pid_alive, kill_tree
         pid_file = self.work / "probe-child.pid"
@@ -788,5 +798,5 @@ class TestQuotaRouting(Env):
                 time.sleep(0.02)
             self.assertFalse(pid_alive(pid), f"quota child {pid} survived timeout: {result.stderr}")
         finally:
-            if pid_alive(pid):
-                kill_tree(pid)
+            for left in noted(pid_file):
+                kill_tree(left)

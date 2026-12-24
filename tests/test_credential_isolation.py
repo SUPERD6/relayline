@@ -13,7 +13,6 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import runners  # noqa: E402,F401  (imported first: ccx.agents alone hits an import cycle)
 from ccx.config import Paths, load_config  # noqa: E402
 from ccx.delegate import HOST_AUTH, _child_env  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -55,7 +54,7 @@ def fake_names(env: dict) -> set:
 
 
 def old_subscription_drop(name: str) -> bool:
-    """quota.subscription_env as it was before #907."""
+    """childenv.subscription_env as it was before #907."""
     return (name in {*HOST_AUTH, "CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_USE_BEDROCK",
                      "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
             or name.endswith(("_API_KEY", "_AUTH_TOKEN", "_BASE_URL")))
@@ -264,7 +263,7 @@ def test_host_auth_stays_frozen_and_inside_the_new_groups():
 
 
 def test_subscription_env_only_ever_drops_more():
-    from ccx.quota import subscription_env
+    from ccx.childenv import subscription_env
     caller = {**CALLER, "CLAUDECODE": "1", "CLAUDE_CODE_SIMPLE": "1", "MINE_AUTH_TOKEN": "fake-x"}
     old = {k for k in caller if not old_subscription_drop(k)}
     assert set(subscription_env(caller, scrub=False)) == old
@@ -580,15 +579,15 @@ def test_show_still_answers_with_broken_settings(box, breakage):
 
 
 def test_the_receipt_reads_the_settings_only_when_it_has_to(box):
-    from ccx import delegate
+    from ccx import receipt
     run_id = blocked_native_run(box)
     rec = record(box, run_id)
     cfg = load_config(Paths(box.hub))
-    with mock.patch.object(delegate, "load_config", side_effect=AssertionError("read again")):
-        assert "ccx config set" in delegate.compact(rec, cfg)["hint"]       # the caller's, not read again
+    with mock.patch.object(receipt, "load_config", side_effect=AssertionError("read again")):
+        assert "ccx config set" in receipt.compact(rec, cfg)["hint"]       # the caller's, not read again
         for attempt in rec["attempts"]:
             attempt.pop("env_withheld")                                      # nothing withheld: nothing to read
-        assert "did not pass" not in (delegate.compact(rec).get("hint") or "")
+        assert "did not pass" not in (receipt.compact(rec).get("hint") or "")
 
 
 # ---- review of PR 918: only a config override on the command line is one
@@ -628,14 +627,14 @@ def test_bedrock_chosen_in_a_profile_file_needs_env_pass(monkeypatch, passed):
 ONLY_ARGS = {
     "codex": ('[providers.mine]\nagent = "codex"\nargs = ["-c", \'model_provider="mine"\', '
               '"-c", \'model_providers.mine.env_key="MYCORP_SECRET"\']\n'),
-    "claude": '[providers.mine]\nargs = []\n',
+    "claude": '[providers.mine]\nargs = ["--settings", "mine.json"]\n',
 }
 
 
-def only_args_run(box, cli):
+def only_args_run(box, cli, **env):
     add_user_config(box, ONLY_ARGS[cli])
     r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
-                "--no-escalate", "--no-fallback", "x", env={**CALLER, "MYCORP_SECRET": "fake-MYCORP_SECRET"})
+                "--no-escalate", "--no-fallback", "x", env={**CALLER, "MYCORP_SECRET": "fake-MYCORP_SECRET", **env})
     assert r.returncode == 0, r.stdout + r.stderr
     assert box.calls()[-1]["agent"] == cli
     return json.loads(r.stdout)
@@ -648,6 +647,126 @@ def test_a_provider_with_no_env_table_gets_no_other_vendors_login(box, cli):
     assert got_by_child(box) == set(UNLISTED) | {"MYCORP_SECRET"}
     attempt = record(box, out["run_id"])["attempts"][0]
     assert attempt["env_rule"] == "provider" and "OPENAI_API_KEY" in attempt["env_withheld"]
+
+
+@pytest.mark.parametrize("cli", ONLY_ARGS)
+def test_a_provider_with_no_env_table_runs_as_any_provider_does(box, cli):
+    """#954: what a run is told and what is booked goes by the provider's name, not by whether it has an env table."""
+    windows = json.dumps({"seven_day": {"utilization": 0.5, "resetsAt": 1900000000}})
+    out = only_args_run(box, cli, FAKE_QUOTA_CLAUDE=windows)
+    argv = box.calls()[-1]["argv"]
+    attempt = record(box, out["run_id"])["attempts"][0]
+    if cli == "claude":
+        assert "--bare" in argv                               # the person's own sign-in is not read
+        assert not (box.hub / "ccx" / "quota.jsonl").exists()          # nor are its limits taken for theirs
+    else:
+        off = [argv[i + 1] for i, a in enumerate(argv) if a == "--disable"]
+        assert {"multi_agent", "multi_agent_v2", "apps", "plugins"} <= set(off)
+    assert attempt["agent"] == "mine" and attempt["cost_usd"] is None        # Claude's own prices are not its
+
+
+def test_the_same_limits_from_claude_itself_are_kept(box):
+    """The other half of the test above: what the fake says is kept when Claude itself ran."""
+    windows = json.dumps({"seven_day": {"utilization": 0.5, "resetsAt": 1900000000}})
+    r = box.ccx("run", "--from", "user", "--to", "claude", "--mode", "read", "--no-escalate", "--no-fallback", "x",
+                env={"FAKE_QUOTA_CLAUDE": windows})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--bare" not in box.calls()[-1]["argv"] and (box.hub / "ccx" / "quota.jsonl").exists()
+    assert record(box, json.loads(r.stdout)["run_id"])["attempts"][0]["cost_usd"] is not None
+
+
+@pytest.mark.parametrize("table", ["[providers.mine]\nargs = []\n", '[providers.mine]\nagent = "codex"\n',
+                                   '[providers.mine]\nargs = ["--verbose"]\nenv = {}\n',
+                                   # Codex takes the server from its configuration, never from the environment
+                                   '[providers.mine]\nagent = "codex"\nargs = ["-c", "model_reasoning_effort=high"]\n',
+                                   '[providers.mine]\nagent = "codex"\nenv = { MY_KEY = "k", OPENAI_BASE_URL = "u" }\n',
+                                   '[providers.mine]\nagent = "codex"\nargs = ["-c", "model_provider=openai"]\n'])
+def test_a_provider_that_names_no_server_and_key_is_refused_before_it_starts(box, table):
+    add_user_config(box, table)
+    before = len(box.calls())
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read", "x", env=CALLER)
+    said = r.stdout + r.stderr
+    assert r.returncode != 0 and "[providers.mine]" in said and "--to c" in said
+    assert len(box.calls()) == before
+
+
+@pytest.mark.parametrize("args", [["-c", 'model_provider="mine"'], ['-cmodel_provider="mine"'], ["-c=model_provider=mine"],
+                                  ["--config", "model_provider = 'mine'"], ["--config=model_provider=mine"]])
+def test_every_way_codex_takes_its_server_from_counts(args):
+    from ccx.config import provider_env, provider_ready
+    cfg = {"providers": {"mine": {"agent": "codex", "args": args}, "none": {"agent": "codex", "env": {"K": "v"}}}}
+    assert provider_env(cfg, "mine") == ("codex", {}) and provider_ready(cfg, "mine")
+    assert not provider_ready(cfg, "none") and provider_ready({"providers": {
+        "own": {"agent": "codex", "env": {"CODEX_HOME": "/x"}}}}, "own")
+
+
+OWN = ["-c", 'model_provider="own"', "-c", 'model_providers.own.base_url="https://me:pw@llm.example.com:8443/v1?k=secret"']
+SIGN_IN = ["-c", "model_providers.own.requires_openai_auth=true"]
+
+
+@pytest.mark.parametrize("args, config, sent_to", [
+    ([*OWN, *SIGN_IN], "", "llm.example.com:8443"),
+    (OWN, "[model_providers.own]\nrequires_openai_auth = true\n", "llm.example.com:8443"),
+    (SIGN_IN[:1] + ['model_provider="own"', *SIGN_IN], "", "OpenAI"),                     # no address: OpenAI's own
+    ([], "", "OpenAI"),                                                                  # only a CODEX_HOME of its own
+    ([], 'openai_base_url = "https://proxy.example.com/v1"\n', "proxy.example.com"),
+    (OWN, "", None),
+    ([*OWN, *SIGN_IN, "-c", 'model_providers.own.env_key="OWN_KEY"'], "", None),          # its own key comes first
+    ([*OWN, *SIGN_IN, "--ignore-user-config"], "not toml at all [", "llm.example.com:8443"),
+    (OWN, "not toml at all [", None),
+    ([], "not toml at all [", "the address in its settings"),
+    ([*SIGN_IN, "-c", 'model_provider=["own"]'], "", None),                                        # Codex refuses it itself
+    ([], 'model_provider = { a = 1 }\n[model_providers]\nown = 3\n', None),
+    ([*SIGN_IN, *OWN[:2], "-c", 'model_providers.own.base_url="https://[::1]:8443/v1"'], "", "[::1]:8443"),
+    *[([*SIGN_IN, *OWN[:2], "-c", f'model_providers.own.base_url="https://me:{pw}@llm.example.com/v1"'], "",
+       "the address in its settings") for pw in ("pw#secret", "12/secret", "12?secret", "12#secret")],
+    ([*SIGN_IN, *OWN[:2], "-c", "model_providers.own.base_url=3"], "", "the address in its settings"),
+])
+def test_a_provider_on_the_openai_sign_in_is_said_with_where_it_goes(tmp_path, args, config, sent_to, capsys):
+    from ccx.childenv import codex_login_note
+    (tmp_path / "config.toml").write_text(config, encoding="utf-8")
+    line = codex_login_note("mine", {"CODEX_HOME": str(tmp_path)}, args)
+    assert (line is None) if sent_to is None else (f"sign-in in {tmp_path} and sends it to {sent_to};" in line)
+    rest = (line or "").replace(str(tmp_path), "")
+    assert not any(x in rest for x in ("secret", "pw", "me:", "12"))
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("args", [["--profile", "work"], ["--profile=work"], ["-p", "work"], ["-pwork"]])
+def test_the_line_goes_by_the_profile_too(tmp_path, args):
+    from ccx.childenv import codex_login_note
+    env, file = {"CODEX_HOME": str(tmp_path)}, tmp_path / "work.config.toml"
+    (tmp_path / "config.toml").write_text('openai_base_url = "https://first.example.com"\n'
+                                          "[model_providers.own]\nrequires_openai_auth = true\n", encoding="utf-8")
+    file.write_text('openai_base_url = "https://proxy.example.com/v1"\n', encoding="utf-8")
+    assert "sends it to proxy.example.com;" in codex_login_note("mine", env, args)
+    own = 'model_provider = "own"\n[model_providers.own]\nbase_url = "https://own.example.com"\n'
+    file.write_text(own, encoding="utf-8")
+    assert "sends it to own.example.com;" in codex_login_note("mine", env, args)          # its table is in both files
+    file.write_text(own + 'env_key = "OWN_KEY"\n', encoding="utf-8")
+    assert codex_login_note("mine", env, args) is None
+
+
+def test_the_line_names_the_variable_that_comes_before_the_sign_in(tmp_path):
+    from ccx.childenv import codex_login_note
+    line = codex_login_note("mine", {"CODEX_HOME": str(tmp_path), "CODEX_API_KEY": "fake-key"}, [*OWN, *SIGN_IN])
+    assert "uses the OpenAI key in CODEX_API_KEY and sends it to llm.example.com:8443;" in line
+    assert "fake-key" not in line and "sign-in" not in line
+
+
+def test_the_sign_in_line_is_said_once_and_stays_in_the_record(box):
+    add_user_config(box, f"[providers.mine]\nagent = \"codex\"\nargs = {json.dumps([*OWN, *SIGN_IN])}\n")
+    r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "m", "--mode", "read", "--no-escalate",
+                "--no-fallback", "x")
+    assert r.returncode == 0, r.stdout + r.stderr
+    said = record(box, json.loads(r.stdout)["run_id"])["provider_login"]
+    assert "provider mine uses the OpenAI sign-in" in said and r.stderr.count(said) == 1
+
+
+def test_a_missing_provider_key_names_the_relay_too(box):
+    r = box.ccx("run", "--from", "user", "--provider", "deepseek", "--model", "deepseek-flash", "--mode", "read", "x")
+    assert r.returncode != 0 and "DEEPSEEK_API_KEY" in r.stdout + r.stderr
+    assert "security.env_pass" in r.stdout + r.stderr
 
 
 @pytest.mark.parametrize("cli", ONLY_ARGS)
@@ -667,7 +786,7 @@ def test_env_pass_for_a_provider_with_no_env_table(box):
 def test_an_env_table_gives_a_login_the_args_name_back(box):
     """The way to keep `env_key="OPENAI_API_KEY"` working for such a provider: name it in its own env table."""
     add_user_config(box, '[providers.mine]\nagent = "codex"\nenv = { OPENAI_API_KEY = "$OPENAI_API_KEY" }\n'
-                         'args = ["-c", \'model_providers.mine.env_key="OPENAI_API_KEY"\']\n')
+                         'args = ["-c", \'model_provider="mine"\', "-c", \'model_providers.mine.env_key="OPENAI_API_KEY"\']\n')
     r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "some-model", "--mode", "read",
                 "--no-escalate", "--no-fallback", "x", env=CALLER)
     assert r.returncode == 0, r.stdout + r.stderr

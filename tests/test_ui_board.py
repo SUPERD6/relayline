@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import ledger, ui  # noqa: E402
+from ccx import ledger, pagebuttons, ui  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -37,15 +37,27 @@ class TestButtons(Env):
                 ["ccx", "run", "--mode", "write", "--cwd", ".", "do it"], ["ccx", "q", "done", "q1", "--ok", "1"],
                 ["ccx", "q", "budget", "{usd}", "--cwd", "."], ["ccx", "q", "--cwd", ".", "resume"]]
         for argv in runs:
-            self.assertIsNotNone(ui._op(argv), argv)
-        self.assertEqual(ui._op(["ccx", "resume", "r1"]), "spend")
-        self.assertEqual(ui._op(["ccx", "verify", "r1", "--ok", "1"]), "record")
+            self.assertIsNotNone(pagebuttons._op(argv), argv)
+        self.assertEqual(pagebuttons._op(["ccx", "resume", "r1"]), "spend")
+        self.assertEqual(pagebuttons._op(["ccx", "verify", "r1", "--ok", "1"]), "record")
         for argv in (["ccx", "show", "r1"], ["ccx", "config", "set", "x", "y"], ["ccx", "sync", "--apply"],
                      ["git", "diff"], ["codex", "login"], ["ccx", "q", "add", "x"], ["ccx", "q", "--cwd", ".", "add"],
                      ["ccx"], []):
-            self.assertIsNone(ui._op(argv), argv)
+            self.assertIsNone(pagebuttons._op(argv), argv)
         with self.assertRaises(ValueError):                       # the last guard, whoever calls it
             ui.execute(self.p, ["ccx", "sync", "--apply"], background=False)
+
+    def test_what_a_finished_command_leaves_undone_reaches_the_page(self):
+        """#1629: exit 0 with `not_updated` is not "all of it is done"; the output itself may be cut."""
+        self.p.state.mkdir(parents=True, exist_ok=True)
+        late = {"ok": True, "not_updated": {"why": "queue lock still busy", "next": "the next ccx q run does it"},
+                "not_merged": {"ids": ["q1"], "next": "land it"}, "pad": "x" * 2000}
+        for text, left in ((json.dumps(late), "queue lock still busy. the next ccx q run does it. land it."),
+                           ('{"ok": true}', None), ("[1]", None), ("plain words", None), ("", None)):
+            done = types.SimpleNamespace(returncode=0, stdout=text, stderr="")
+            with mock.patch("subprocess.run", return_value=done):
+                out = ui.execute(self.p, ["ccx", "verify", "r1", "--ok", "1"], background=False)
+            self.assertEqual((out["ok"], out.get("left")), (True, left))
 
     def test_form_values_are_checked_and_stay_one_argument(self):
         argv = ["ccx", "verify", "r1", "--ok", "0", "--reason", "{reason}", "--note", "{note}"]

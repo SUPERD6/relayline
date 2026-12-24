@@ -14,7 +14,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b3_capture as B  # noqa: E402
 
-import ccx.runners  # noqa: E402,F401  (ccx.agents.claude and ccx.runners import each other: enter as the product does)
 from ccx import readguard  # noqa: E402
 from ccx.readguard import check  # noqa: E402
 
@@ -286,20 +285,20 @@ def test_hook_merges_with_extra_settings_hooks(tmp_path):
 
 
 def test_state_says_when_the_guard_cannot_run(tmp_path, monkeypatch):
-    from ccx import delegate
+    from ccx.agents import claude_start
     from ccx.delegate import read_guard_state
     for var in [k for k in os.environ if k.startswith("CCX_")]:
         monkeypatch.delenv(var)
-    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.316 (Claude Code)")
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.316 (Claude Code)")
     assert read_guard_state({}, []) == "on"
     assert read_guard_state({"claude_subagent": {"read_guard": False}}, []).startswith("off")
     assert "--bare" in read_guard_state({}, ["--bare"])
     assert "--settings" in read_guard_state({}, ["--settings", "{}"])
-    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.294 (Claude Code)")
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.294 (Claude Code)")
     assert read_guard_state({}, []) == "off: Claude Code 2.1.294 is older than 2.1.295"
-    monkeypatch.setattr(delegate, "_claude_version", lambda: "")
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "")
     assert read_guard_state({}, []).startswith("off: Claude Code version unknown")
-    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.295 (Claude Code)")
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.295 (Claude Code)")
     f = tmp_path / "s706.json"
     f.write_text(json.dumps({"disableAllHooks": True}), encoding="utf-8")
     monkeypatch.setenv("CCX_CLAUDE_SETTINGS", str(f))
@@ -341,7 +340,7 @@ def test_guard_off_warns_on_stderr(capsys):
 
 
 def test_old_claude_turns_the_guard_off_and_warns(monkeypatch, capsys):
-    from ccx import delegate
-    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
+    from ccx.agents import claude_start
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.200 (Claude Code)")
     got, s = _capture_settings("read")
     assert "hooks" not in s and "older than 2.1.295" in capsys.readouterr().err

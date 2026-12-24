@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>relayline · Workbench</title>
   <link rel="stylesheet" href="/workbench.css">
+  <script defer src="/stream_surface.js"></script>
   <script defer src="/workbench.js"></script>
 </head>
 <body>
@@ -56,6 +57,7 @@
         <h1 id="heading" tabindex="-1"></h1>
         <div id="summary" class="small"></div>
         <div id="seenbar" class="seenbar small" hidden><span id="seentext"></span><button id="seenbtn" class="outline compact"></button></div>
+        <div id="healthbar" class="healthbar small" hidden></div>
         <label class="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="query" type="search" autocomplete="off"><kbd>/</kbd></label>
       </div>
       <div id="tasks" tabindex="-1"></div>

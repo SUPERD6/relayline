@@ -135,6 +135,41 @@ def test_explicit_file_reports_existing_pass_head_failure_and_skip(repo):
     assert "test_unselected" not in result.stdout
 
 
+@pytest.mark.parametrize("parts", [(2, 1), (1, 2)], ids=["first", "last"])
+def test_failed_subtest_counts_once_for_the_method(repo, parts):
+    write(repo, "tests/test_limit.py",
+          "import subject, unittest\n"
+          "class TestLimit(unittest.TestCase):\n"
+          "    def test_limit(self):\n"
+          f"        for x in {parts}:\n"
+          "            with self.subTest(part=x):\n"
+          "                self.assertLess(x, subject.value + 1)\n")
+    result = check(repo)
+    assert result.returncode == 0, result.stdout
+    assert "1/1" in result.stdout
+
+
+def test_subtests_still_failing_and_always_passing_are_distinguished(repo):
+    write(repo, "tests/test_limit.py",
+          "import unittest\n"
+          "class TestLimit(unittest.TestCase):\n"
+          "    def test_broken(self):\n"
+          "        for x in (1, 2):\n"
+          "            with self.subTest(part=x):\n"
+          "                self.assertLess(x, 2)\n"
+          "    def test_ok(self):\n"
+          "        for x in (1, 2):\n"
+          "            with self.subTest(part=x):\n"
+          "                self.assertLess(x, 3)\n")
+    result = check(repo)
+    assert result.returncode == 1, result.stdout
+    assert "0/2" in result.stdout
+    assert result.stdout.splitlines()[1:] == [
+        "failed on head: tests/test_limit.py::TestLimit::test_broken",
+        "already passed on base: tests/test_limit.py::TestLimit::test_ok",
+    ]
+
+
 def test_import_error_counts_each_head_test_and_other_files_still_run(repo):
     write(repo, "new_module.py", "value = 2\n")
     write(repo, "tests/test_new.py",

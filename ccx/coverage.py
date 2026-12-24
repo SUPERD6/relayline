@@ -16,8 +16,11 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from .review import edited_tests, is_test_file
-from .runners import exe_path
+from .assessment import review_shown
+from .changed import is_test_file
+from .gitpaths import SIBLING_WORKTREE_DIR
+from .runners import git_exe
+from .testrules import edited_tests, is_test_settings
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)
@@ -214,10 +217,9 @@ def _wanted(n: str, pattern: str | None) -> bool:
 
 def _folder_tests(d: Path, pattern: str | None = None) -> tuple[list[Path], bool]:
     """Test files in a folder: from git (fast, .gitignore respected), else a capped walk. (files, complete)."""
-    from .workspace import SIBLING_WORKTREE_DIR
     skip_dirs = _SKIP_DIRS | {SIBLING_WORKTREE_DIR}
     try:
-        r = subprocess.run([exe_path("git"), "-C", str(d), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        r = subprocess.run([git_exe(d), "-C", str(d), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                            capture_output=True, timeout=20)
         if r.returncode == 0:
             names = [n for n in r.stdout.decode("utf-8", "replace").split("\0") if n]
@@ -336,8 +338,9 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
 
     def inside(f: str) -> bool:
         k = _key(f)
-        if k.rsplit("/", 1)[-1] == "conftest.py":       # fixtures of every test below its folder
-            d = k[: -len("conftest.py")]
+        folder, _, name = k.rpartition("/")
+        if name.lstrip(".") in ("conftest.py", "pytest.ini", "pytest.toml", "pyproject.toml", "setup.cfg", "tox.ini"):
+            d = folder and folder + "/"                 # fixtures and settings of every test below its folder
             return any(x.startswith(d) for x in keys) or any(u.startswith(d) or d.startswith(u) for u in under)
         return k.endswith(".py") and (k in keys or any(k.startswith(d) for d in under))
     ed = [f for f in edited if inside(f)]
@@ -357,7 +360,7 @@ def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[
         out["added_to"] = ad
     if wr:
         out["written"] = wr
-    if files and {_key(f) for f in written} >= keys and not ed:
+    if files and {_key(f) for f in written} >= keys and all(map(is_test_settings, ed)):
         out["own_tests_only"] = True       # every test the check runs is one the sub-agent wrote
     own = [f for f in ed if rewritten is None or _key(f) in {_key(x) for x in rewritten}]
     if files and complete and {_key(f) for f in [*written, *own]} >= keys and only_tests(cmd):
@@ -382,8 +385,7 @@ SELF_CHECKED_NOTE = ("check basis self-authored: every test the check ran was wr
 def reviewed_ok(record: dict) -> bool:
     """An ok_self_checked run whose review was told to hold it against the task text, and passed (not downgraded)."""
     rv = record.get("review") or {}
-    return bool(rv.get("self_checked") and rv.get("verdict") == "pass" and not rv.get("downgraded")
-                and rv.get("independent") is not False)       # #1315: a same-vendor pass is not independent
+    return bool(rv.get("self_checked") and review_shown(rv) == "pass")       # #1315: a same-vendor pass is not independent
 
 
 def on_self_checked(cfg: dict) -> str:
@@ -412,7 +414,7 @@ def text(cov: dict | None, limit: int = 3) -> str:
     if cov.get("filtered"):
         out += f" (only {', '.join(cov['filtered'][:2])})"
     if cov.get("basis_changed"):
-        out += f" | basis changed: {', '.join(cov['edited'][:limit])} edited by the sub-agent"
+        out += f" | basis changed: {', '.join((cov.get('edited') or ['a test'])[:limit])} edited by the sub-agent"
     if cov.get("added_to"):
         out += f" | tests added by the sub-agent in {', '.join(cov['added_to'][:limit])}"
     if cov.get("own_tests_only"):

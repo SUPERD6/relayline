@@ -20,7 +20,7 @@ about speed or money. If "done" can't be checked at all, ask that one question b
 
 ## 2. Find the project
 
-`ccx where "<their words>"` (code only, free).
+`ccx where "<the project as they call it>"` (code only, free).
 - one `pick` → use that name;
 - several candidates, or none → ask the person which (section 6). Never guess a project;
 - `ccx projects show <name>` only if you need its path or rule files to decide.
@@ -39,7 +39,7 @@ not tested):
 
 Default:
 ```
-ccx run --project <name> --minutes <n> --tradeoff save --review on --check "CMD" "brief..."
+ccx run --project <name> --minutes <n> --tradeoff save --review on --check "CMD" --brief-file FILE
 ```
 `--review on` has another vendor's cheap model read every diff (docs/DECISIONS.md; unlike auto it has no daily cap,
 and an L2 auto-merge needs it). `--tradeoff save` keeps routing cheap; in that round
@@ -54,7 +54,7 @@ work, dominates small runs.
 
 Large work: draft the split yourself with the task-split skill (or a read-only `ccx run --project <name> --mode read`
 when the code must be read first), then have another vendor's cheap model review the draft read-only:
-`ccx run --project <name> --mode read --to <other vendor> --tier T1 --brief-file draft.md`. Fix what it marks
+`ccx run --project <name> --mode read --to <other vendor> --tier T1 --brief-file .ccx/draft.md`. Fix what it marks
 must, then dispatch each piece the default way. Don't use `ccx way` or `ccx discuss` unless a wrong answer would be
 costly (agent-delegate section 7) — they cost 20-39× more for the same rate of right answers here.
 
@@ -76,7 +76,7 @@ done.
 
 Other tools: `ccx ui` (a live page of who works on what, what waits for the person), `ccx say` / `ccx board` /
 `ccx peek` (talk to or read the other open sessions here), `ccx intake pull` (takes tasks the person filed as issues in
-their private repository; `ccx intake ask` / `done` comment on those issues as the person, which is sending outside
+their private repository; not recommended: give the lead session the issue link instead; `ccx intake ask` / `done` comment on those issues as the person, which is sending outside
 this machine: section 6),
 `ccx stats` / `ccx report` (spend and savings). A piece for a new lead conversation: `ccx fresh` / `ccx handoff`
 with `--minutes` (by-difficulty model when the person turned on `lead.model_by_task`); your own built-in
@@ -217,9 +217,8 @@ asking again; only step 2's one question and what step 7 lists stop you.
 10. Land: worktree pieces with `ccx q accept <ids>` (each runs its own check by default; `--check` only for a real
     joint check, which then stands for every piece); `--into-protected` only on the person's yes. A piece with no
     check (or whose check did not run): read its diff, `ccx verify <run_id> --ok 1 --note "..."` (a verdict on that
-    run only), then `q accept`. A piece that ran in this folder: `ccx q done <id> --ok 1|0`. Not `q done --ok 1` for
-    a worktree piece before it landed, though `ccx q ls` suggests that order: what waits on it would start from code
-    without it. The runner stopped with pieces still waiting: `ccx q run --bg --max <N>` again.
+    run only), then `q accept`. A piece that ran in this folder: `ccx q done <id> --ok 1|0`. No `q done --ok 1`
+    on a worktree piece between that yes and its merge: a second yes releases what waits, merged or not. The runner stopped with pieces still waiting: `ccx q run --bg --max <N>` again.
 11. Report: the same table with a result column (landed / failed / waiting, the model it actually ran on: the `run`
     of each piece in `ccx q ls --long`, then `ccx show <run>`; $), and what was not verified.
     `ccx archive --older-than 1 --apply`.
@@ -228,13 +227,14 @@ asking again; only step 2's one question and what step 7 lists stop you.
 - After a failed attempt, independent pieces continue and dependents show `dep_blocked`. A result with `retry`
   means the piece is `todo` and the next `ccx q run` retries it automatically. At the limit (default 3) it stays
   `failed`. To retry it once use `ccx q run --retry ID --force --reason "what changed"`. This also overrides
-  `routing.mode=off` and `self_first`. For a split piece, retry the failed child.
+  `routing.mode=off` and `self_first`. For a split piece, retry the failed child. A piece ended with `ccx stop`
+  starts again only by name: `ccx q run --retry ID`, when the person wants it.
 - To take over by hand, wait until `ccx q ls` shows no runner. First park the piece with `ccx q done <id> --ok 0`
   (also records its run as wrong). A parked piece cannot rejoin the queue with `--retry`. Finish it yourself
-  or use `ccx resume <run_id> "what is missing"` if there is a run, then mark it with `ccx q done <id> --ok 1`.
+  or use `ccx resume <run_id> --brief-file FILE` (what is missing) if there is a run, then mark it with `ccx q done <id> --ok 1`.
   Without parking first, the queue can start the same work again while you are doing it. A worktree
-  piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next` says (else `q accept`
-  sees nothing new and refuses it as already in); then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
+  piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next`
+  says; then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
   and at once `ccx q accept <id>`, then `ccx q run --bg --max <N>`. Or do it yourself, or split it. Done by you
   (outside its worktree): commit your work (later worktrees start from the branch), `git worktree remove --force
   <its worktree>` (the branch stays), then `ccx q done <id> --ok 1 --note "done by the lead"` releases what waits
@@ -254,7 +254,7 @@ asking again; only step 2's one question and what step 7 lists stop you.
 fixed chain of stages, each by one vendor (plan → build → review → docs), is `ccx way --preset` (#917,
 experimental, effect Unknown). Use it only when the person has a lineup of their own (a `[presets.<name>]` other than
 the built-in `code` and `full`) and says to use it ("照我的阵容做", "use my lineup"): `ccx way --preset <name> --dry-run
-"<task>"` shows who does each stage (an unknown name lists the configured ones). Tell the person in a sentence or two
+--brief-file FILE` shows who does each stage (an unknown name lists the configured ones). Tell the person in a sentence or two
 who does each stage, what such runs cost before and the cap (`--max-usd USD` on that command caps this pipeline;
 without it `[run] max_usd` does); with no cap (no `--max-usd`, `[run] max_usd` is 0) or an unknown cost,
 ask once before running, unless they already settled the cost or said to just run it. Then the same command with

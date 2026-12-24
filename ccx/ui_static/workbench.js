@@ -25,6 +25,8 @@
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
+  let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
+  const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
   const drafts = new Map(), notes = new Map();
   const t = (zh, en) => lang === "zh" ? zh : en;
@@ -46,6 +48,7 @@
     blocked:["受阻","Blocked"], missing:["无记录","No record"], broken:["检查器异常","Check broken"],
     passed:["通过","Passed"], pending:["待判断","Pending"], provisional:["暂时推断","Provisional"],
     unconfirmed:["回执待核对","Receipt unconfirmed"],
+    "not-independent":["不是别家审的，不算审过","Not independent, counts as not reviewed"],
     skipped:["已跳过","Skipped"], "not-run":["未执行","Not run"], weak:["证据不足","Weak evidence"],
     self_checked:["自编检查","Self-authored check"], issues:["有问题","Issues"],
     accepted:["已验收","Accepted"], rejected:["已退回","Returned"], read:["只读","Read"], write:["可写","Write"]
@@ -138,6 +141,8 @@
                                "The workspace could not be compared at the preview; now it can. Nothing was written: preview again to see the current version."],
     queue_busy:["这个队列正在运行（ccx q run）。等它停下再验收或退回，免得和它同时写。什么也没写。",
                 "This queue is running (ccx q run). Decide after it stops so the two do not write at once. Nothing was written."],
+    queue_unreadable:["队列文件（.ccx/queue/queue.jsonl）现在读不了：有坏掉的行，或者正被别的程序占着，队列命令会拒绝写入。什么也没写。用 ccx q ls 看报的是什么错，修好文件或关掉那个程序后再验收或退回。",
+                      "A queue file (.ccx/queue/queue.jsonl) cannot be read: it has a damaged line, or another program holds it, so queue commands refuse to write. Nothing was written. ccx q ls says what is wrong: repair the file or close that program, then decide."],
     expired:["这次确认已过期或已经用过（预览后 2 分钟内有效）。什么也没写，请重新预览。",
              "This confirmation expired or was already used (it lasts 2 minutes). Nothing was written: preview again."],
     stale:["这个预览已失效。它之前可能已经写过：请先看记录（刷新后看这条的状态），需要的话再重新预览。",
@@ -158,7 +163,7 @@
                      "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
   };
   const noteWhy = {
-    unverified:["没有 ccx 自己跑过并通过的检查。验收前请写下你核对了什么。","No check of ccx's own passed. Write what you checked before accepting."],
+    unverified:["没有能作数的检查。验收前请写下你核对了什么。","No check that counts passed. Write what you checked before accepting."],
     version_changed:["现在的文件和检查时那一版不一样。验收前请写下你看过哪些改动。","The files now differ from the checked version. Write which changes you looked at."],
     version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
   };
@@ -217,7 +222,7 @@
     $("sync").textContent = online ? t("更新于 ","Updated ") + date(data.generated) : t("已离线","Offline");
     $("notice").hidden = online && !data?.incomplete;
     $("notice").textContent = error ? errorText(error) : data?.incomplete ?
-      t("部分记录无法读取。请刷新后核对。","Some records could not be read. Refresh and verify.") : "";
+      t("有 "+data.incomplete+" 条记录无法读取。请刷新后核对。",data.incomplete+" record(s) could not be read. Refresh and verify.") : "";
   }
   const projectOf = p => data.projects.find(proj => proj.key === p);
   const filterNames = () => ({
@@ -333,10 +338,73 @@
       toast(e.message === "changed" ? t(...seenChanged) : writeError(e, "seen"));
     } finally { marking = false; refresh(true); }
   }
+  function destroyStream() {
+    if (activeStream) {
+      try { activeStream.destroy(); } catch (_) {}
+      activeStream = null;
+      activeStreamRunId = "";
+      activeStreamHost = null;
+      activeStreamHead = null;
+    }
+  }
+  function renderHealthBar() {
+    const box = $("healthbar");
+    if (!box) return;
+    if (!project) { box.hidden = true; box.replaceChildren(); return; }
+    box.hidden = false;
+    const entry = healthCache.get(project) || { state: "idle" };
+    const top = dom("div", "healthbar-top");
+    const labelEl = span(t("防爆护栏与交接雷达（只读预演）", "Guardrails & handoff radar (read-only)"), "small");
+    const btn = button(
+      entry.state === "loading" ? t("检查中…", "Checking…") :
+        entry.state === "ready" ? t("重新体检", "Re-check") : t("护栏体检", "Run health check"),
+      "outline compact",
+      () => loadHealth(project),
+    );
+    btn.disabled = entry.state === "loading";
+    top.append(labelEl, btn);
+    const kids = [top];
+    if (entry.state === "error") {
+      kids.push(dom("div", "bad small", t("体检读取失败：", "Health check failed: ") + entry.error));
+    } else if (entry.state === "ready" && entry.data) {
+      const g = entry.data.guardrails || {}, rObj = entry.data.receipts || {}, rc = rObj.counts || {};
+      const grid = dom("div", "health-grid");
+      const receiptTxt = lang === "zh"
+        ? `交接回执 ${rc.delivered ?? 0}投/${rc.read ?? 0}读/${rc.accepted ?? 0}接/${rc.blocked ?? 0}阻`
+        : `Receipts: ${rc.delivered ?? 0} deliv / ${rc.read ?? 0} read / ${rc.accepted ?? 0} acc / ${rc.blocked ?? 0} blk`;
+      const errWords = { unreadable: t("无法读取", "unreadable"), too_large: t("文件过大", "too large"), unsafe_path: t("路径受限", "unsafe path") };
+      const errLabel = rObj.error ? (errWords[rObj.error] || rObj.error) : "";
+      const chips = [
+        [t("旧交接待归档 ", "Handoffs prune: ") + (g.handoffs_candidates ?? 0) + "/" + (g.handoffs_total ?? 0), "health-chip"],
+        [t("超期报告 ", "Old reports: ") + (g.reports_candidates ?? 0) + "/" + (g.reports_total ?? 0), "health-chip"],
+        [t("可收工作树 ", "Clean worktrees: ") + (g.worktrees_candidates ?? 0), "health-chip"],
+        [rObj.error ? t("交接回执异常：", "Receipts error: ") + errLabel : receiptTxt, rObj.error ? "health-chip bad" : "health-chip"],
+      ];
+      if ((g.errors_count || 0) > 0) {
+        chips.push([t("护栏告警 ", "Guardrail errors: ") + g.errors_count, "health-chip bad"]);
+      }
+      for (const [txt, cls] of chips) grid.append(span(txt, cls));
+      kids.push(grid);
+    }
+    box.replaceChildren(...kids);
+  }
+  async function loadHealth(pkey) {
+    if (!pkey) return;
+    healthCache.set(pkey, { state: "loading" });
+    renderHealthBar();
+    try {
+      const res = await request(api + "/health/" + pkey);
+      healthCache.set(pkey, { state: "ready", data: res });
+    } catch (e) {
+      healthCache.set(pkey, { state: "error", error: errorText(e) });
+    }
+    renderHealthBar();
+  }
   function renderList() {
     if (!data) return;
     const rows = data.tasks.filter(r => !project || r.project === project);
     seenBar(rows);
+    renderHealthBar();
     const q = $("query").value.trim().toLowerCase();
     const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
       projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
@@ -376,6 +444,7 @@
       $("tasks").replaceChildren(...list);
     }
     if (!active) {
+      destroyStream();
       generation++; detail = null; selected = ""; body.classList.remove("showItem");
       if (location.hash.startsWith("#task=")) history.replaceState(null,"",location.pathname+location.search);
       $("detail").replaceChildren(empty(t("未选中任务","No task selected"),t("选择左侧项目或查看所有任务。","Choose a project or view all tasks."),"layers"));
@@ -391,6 +460,11 @@
         JSON.stringify(detail?.overlap)!==JSON.stringify(active.overlap)) select(active,false);
   }
   async function select(row,user=true) {
+    // Keep live stream surface instance across background refreshes of the same task/run;
+    // still re-render the header/buttons on status transitions by re-attaching activeStreamHost.
+    const preserveStream = !user && tab === "stream" && selected === row.key && !row.unreadable &&
+      row.source !== "message" && Boolean(activeStream && activeStreamRunId === row.run_id && activeStreamHost && activeStreamHead);
+    if (!preserveStream) destroyStream();
     const id = ++generation;
     history.replaceState(null,"","#task="+row.key);
     if (user) {
@@ -398,16 +472,26 @@
       document.querySelectorAll(".task").forEach(e=>e.setAttribute("aria-current",e.dataset.key===row.key));
     }
     if (selected !== row.key || user) { tab = "main"; $("detail").scrollTop=0; }
-    selected = row.key; detail = null;
-    $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+    selected = row.key;
+    if (!preserveStream) {
+      detail = null;
+      $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+    }
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
-      detail = info; panel();
+      detail = info;
+      panel();
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
+      if (preserveStream && e.message === "changed") {
+        // Retry on the next refresh tick so header metadata catches up once disk writes settle.
+        lastIndex = "";
+        return;
+      }
+      destroyStream();
       const blank = empty(t("未能读取任务","Cannot load task"),errorText(e),"warning");
       blank.append(button(t("刷新","Refresh"),"outline",()=>refresh(true)));
       $("detail").replaceChildren(back(),blank);
@@ -465,6 +549,15 @@
     running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
     history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]
   };
+  // A finished queue piece not merged yet, as far as the queue knows (the server says which): what is missing, and how.
+  function guide(r) {
+    if (!r.to_land) return t(...guidance[r.status]);
+    return r.facts.decision==="accepted" ?
+      t("你已经验收，但队列里没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
+        "You accepted this piece, but the queue has no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
+      t("这一块做完了，但队列里没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。核对后要收下，请在命令行运行：",
+        "This piece is finished, but the queue has no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. To keep it after checking, run in a terminal: ")+r.to_land;
+  }
   // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
   function noteBox(key) {
     const n = notes.get(key), p = dom("p","note"+(n ? " "+n.kind : ""), n?.text() || "");
@@ -481,7 +574,7 @@
     else if (msg) box.append(dom("h2","",t("回复 ","Reply to ")+name(r.to)+" · #"+r.message_id),
       dom("p","small",t("没有在等你：这是助手发出的消息，不需要你答复。想补一句可以在这里写。",
                         "Not waiting for you: an agent's message that needs no answer. You can still add a reply here.")));
-    else box.append(dom("h2","",t("等你决定","Waiting for your decision")),dom("p","small",t(...guidance[r.status])));
+    else box.append(dom("h2","",t("等你决定","Waiting for your decision")),dom("p","small",guide(r)));
     const field = dom("label","field",msg ? t("你的回复","Your reply") : t("说明","Note")), input = dom("textarea");
     input.id = "draft"; field.htmlFor = "draft"; input.rows = 3; input.maxLength = 4000; input.value = draft.text;
     const hint = dom("p","small hint",msg ?
@@ -557,6 +650,7 @@
     if (r.check) {
       if (r.check.cmd) b.append(line(t("检查命令","Command"),r.check.cmd,true));
       if (r.check.exit!=null) b.append(line(t("退出码","Exit code"),r.check.exit));
+      if (r.check.weak) b.append(line(t("检查提醒","Check note"),r.check.weak));
       if (r.check.tail) b.append(dom("pre","",r.check.tail));
     }
     if (r.reviewer) b.append(line(t("复核人","Reviewer"),r.reviewer));
@@ -663,7 +757,13 @@
   }
   function panel() {
     const r=detail, target=$("detail");
-    if (!r) return;
+    if (!r) { destroyStream(); return; }
+    const keepStream = Boolean(
+      tab === "stream" && r.run_id && !r.unreadable && r.source !== "message" &&
+      window.CcxStreamSurface && activeStream && activeStreamRunId === r.run_id &&
+      activeStreamHost && activeStreamHead
+    );
+    if (!keepStream) destroyStream();
     const typing = document.activeElement?.id==="draft" ? [$("draft").selectionStart,$("draft").selectionEnd] : null;
     render(r,target);
     if (typing && $("draft")) { $("draft").focus({preventScroll:true}); $("draft").setSelectionRange(...typing); }
@@ -682,20 +782,48 @@
     if (r.model) by.append(span(r.model,"mono"));
     if (r.mode) by.append(span(label(r.mode)));
     if (r.caller) by.append(span(t("由 ","From ")+name(r.caller)+t(" 派发","")));
-    target.replaceChildren(back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by);
+    const headNodes = [back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by];
     if (r.unreadable) {
+      target.replaceChildren(...headNodes);
       target.append(dom("p","panel",t("这条记录有字段读不了，只显示列表里的信息。请在命令行用 ccx show 查看原始记录。",
         "A field of this record cannot be read: only the list's information is shown. Use ccx show for the raw record.")));
       if (r.run_id) target.append(line(t("运行编号","Run"),r.run_id,true));
       return;
     }
-    if (r.source==="message") { messages(r,target); return; }
-    if (r.summary) target.append(dom("p","intro",r.summary));
+    if (r.source==="message") { target.replaceChildren(...headNodes); messages(r,target); return; }
+    const intro = r.summary ? dom("p","intro",r.summary) : null;
     const tabs=dom("nav","tabs");
-    for (const [k,title] of [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]]) {
-      const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]").focus({preventScroll:true}); });
+    const tabList = [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]];
+    if (r.run_id && window.CcxStreamSurface) tabList.splice(1, 0, ["stream", t("实时流","Live stream")]);
+    for (const [k,title] of tabList) {
+      const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]")?.focus({preventScroll:true}); });
       b.setAttribute("aria-pressed",k===tab); b.dataset.tab=k; tabs.append(b);
     }
+    if (tab==="stream" && r.run_id && window.CcxStreamSurface) {
+      const streamHeader = intro ? [...headNodes, intro, tabs] : [...headNodes, tabs];
+      if (activeStream && activeStreamRunId === r.run_id && activeStreamHost && activeStreamHead) {
+        // Update only the header container in place so activeStreamHost stays attached (preserving scrollTop & input focus).
+        activeStreamHead.replaceChildren(...streamHeader);
+        if (typeof activeStream.setLang === "function") activeStream.setLang(lang);
+      } else {
+        const headWrap = dom("div", "detail-head");
+        headWrap.replaceChildren(...streamHeader);
+        const host = dom("div", "stream-host");
+        target.replaceChildren(headWrap, host);
+        activeStreamRunId = r.run_id;
+        activeStreamHead = headWrap;
+        activeStreamHost = host;
+        activeStream = window.CcxStreamSurface.create(host, {
+          runId: r.run_id,
+          token,
+          lang,
+          transportName: window.CcxStreamSurface.getTransport("pty") ? "pty" : "readonly",
+        });
+      }
+      return;
+    }
+    target.replaceChildren(...headNodes);
+    if (intro) target.append(intro);
     target.append(tabs);
     if (tab==="usage") { target.append(usage(r)); return; }
     if (tab==="history") { target.append(historyView(r)); return; }
@@ -706,7 +834,7 @@
       r.overlap?.length ? t("相关任务仍可能写入，先核对下方运行号。","A related run may still be writing. Check its id below.") :
       r.status==="conflict" && r.checkpoint && !["matched","missing"].includes(r.checkpoint) ?
         t("任务步骤已由其他会话接手，或进度无法核对。请先查看当前任务的记录。","Another session owns this step or its checkpoint is unavailable. Check the current task.") :
-        t(...guidance[r.status])));
+        guide(r)));
     if (!r.actions.length) leftover(r,target);
     if (r.heartbeat) target.append(line(t("最近心跳","Last heartbeat"),date(r.heartbeat,true)));
     if (r.overlap?.length) target.append(line(t("请先核对仍在运行的记录","Check these unfinished runs"),r.overlap.join(", "),true));
@@ -786,8 +914,11 @@
     if (out.action==="reply") return again+t("已写进留言板（#"+out.posted.id+"，回给 "+name(out.posted.to)+"）。对方读没读，这里不知道。",
       "Written to the board (#"+out.posted.id+", to "+name(out.posted.to)+"). Whether they read it is unknown.");
     const q = out.queue_id ? t("，队列 "+out.queue_id+(out.verdict ? " 标为完成" : " 标为失败"),", queue item "+out.queue_id+(out.verdict ? " done" : " failed")) : "";
+    // Written, but split pieces and what waits on this one are not up to date (the queue was locked).
+    const late = out.not_updated ? t("排队里等它的活还没更新："+out.not_updated.why+"。不用再确认一次，下次 ccx q run 会补上。",
+      " What waits on it in the queue is not updated yet: "+out.not_updated.why+". No need to confirm again; the next ccx q run does it.") : "";
     return again+(out.verdict ? t("已记下验收（运行 "+out.run_id+q+"）。","Accepted (run "+out.run_id+q+").") :
-      t("已记下退回（运行 "+out.run_id+q+"），没有自动派返工。","Returned (run "+out.run_id+q+"). No rework was started."));
+      t("已记下退回（运行 "+out.run_id+q+"），没有自动派返工。","Returned (run "+out.run_id+q+"). No rework was started."))+late;
   }
   async function commit() {
     if (!job || saving) return;

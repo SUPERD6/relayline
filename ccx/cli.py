@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 import textwrap
+from pathlib import Path
 
-from . import __version__, commands, hooktimeout
-from .commands.common import _out
+from . import __version__, cmdline, commands, diskroom, hooktimeout
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -19,13 +20,13 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
 # "Between agents" are the commands open sessions call to talk to each other (the person reads and answers the
 # board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (
-    ("Everyday", ("setup", "doctor", "run", "ask", "resume", "stop", "undo", "verify", "show", "ui", "mem",
-                  "handoff", "now", "demo")),
+    ("Everyday", ("setup", "doctor", "run", "resume", "stop", "undo", "verify", "show", "ui", "mem", "handoff",
+                  "demo")),
     ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
     ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "ability", "roles", "relay")),
+                  "models", "ability", "roles", "relay", "notify", "ask", "now", "held")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),
@@ -89,16 +90,18 @@ def _print(text: str) -> int:
     return 0
 
 
-def build_parser(full: bool = False) -> argparse.ArgumentParser:
-    """The parser; its help lists the person's commands, or every group with full (`ccx -h --all`)."""
-    ap = argparse.ArgumentParser(prog="ccx", usage="ccx [-h] [--version] <command> ...",
+def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser,
+                 only: tuple[str, ...] | None = None) -> argparse.ArgumentParser:
+    """The parser; its help lists the person's commands, or every group with full (`ccx -h --all`). `only`: the
+    command modules to register (default every one); `parse` passes the one module a command line needs (#1686)."""
+    ap = parser_class(prog="ccx", usage="ccx [-h] [--version] <command> ...",
                                  description=textwrap.fill(DESCRIPTION, _width()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"ccx {__version__}")
     ap.add_argument("--all", action="store_true", dest="help_all", help="with -h: list every command, also the "
                     "ones agents call and the advanced, maintenance and developer ones (same as `ccx advanced`)")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>", help=argparse.SUPPRESS, prog="ccx")
-    for m in commands.MODULES:
+    for m in commands.modules(commands.NAMES if only is None else only):
         m.register(sub)
     ap.epilog = _grouped_help(sub, full)
     dev_text = _dev_help(sub)
@@ -114,7 +117,7 @@ def build_parser(full: bool = False) -> argparse.ArgumentParser:
     return ap
 
 
-def parse(argv: list[str]) -> argparse.Namespace:
+def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.Namespace:
     """parse_args, except that words left over after an option join the brief. `ccx resume R --check X "fix"` and
     `ccx run --check pytest --to codex do it` stopped with "unrecognized arguments": argparse fills a `nargs="*"`
     brief only once. A leftover that starts with '-' is still a mistyped option and exits 2, as does any leftover for
@@ -124,12 +127,14 @@ def parse(argv: list[str]) -> argparse.Namespace:
     if len(argv) > 1 and argv[0] == "dev" and argv[1] in DEV:
         argv = argv[1:]                               # `ccx dev trial ...` is `ccx trial ...`
     if argv and "--all" in argv and set(argv) <={"-h", "--help", "--all"} and len(set(argv)) > 1:
-        build_parser(full=True).print_help()          # `ccx -h --all` (either order): every group
+        build_parser(full=True, parser_class=parser_class).print_help()  # `ccx -h --all`
         raise SystemExit(0)
-    ap = build_parser()
+    ap = build_parser(parser_class=parser_class, only=_modules_for(argv))
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
+    if getattr(a, "carry_on", None):
+        a._typed = normalized                          # to be given back with the folder named (commands/carry_on.py)
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True
@@ -145,6 +150,18 @@ def parse(argv: list[str]) -> argparse.Namespace:
             ap.error(f"{word!r} right after {opt}'s value: {opt} takes one value. Quote a value of several words "
                      f"({opt} \"make test\"), or put the brief before the options")
     return a
+
+
+def _modules_for(argv: list[str]) -> tuple[str, ...] | None:
+    """The command modules this command line needs (#1686): none for `ccx --version`, the defining one when it names
+    a command first (the hooks, and every other command: its parser and its help are the same either way), None
+    (every module) for anything else: the top-level help, `advanced`, `dev`, an unknown or a misspelled command, an
+    option first, so that every help text and error message stays as it was."""
+    first = argv[0] if argv else None
+    if first == "--version":
+        return ()
+    mod = commands.COMMANDS.get(first)
+    return (mod,) if mod else None
 
 
 def _canonical_options(ap: argparse.ArgumentParser, args, argv: list[str]) -> list[str]:
@@ -190,20 +207,50 @@ def _split_value(ap: argparse.ArgumentParser, cmd: str, argv: list[str], brief: 
     return None
 
 
+def _say_left_outside(a) -> None:
+    """One line on stderr while this repository has none of its own yet (#1425): an empty list would look like a loss.
+    Whether the outer one was used from here is not recorded, so it is said as a possibility."""
+    what = {"q": "queue", "say": "message board", "reply": "message board", "board": "message board",
+            "handoff": "handoffs", "fresh": "handoffs", "inbox": "memory", "project": "memory",
+            "mem": "memory" if getattr(a, "project", None) else None}.get(a.cmd)
+    if not what or getattr(a, "project_cmd", None) == "init":
+        return
+    from .project import left_outside
+    try:
+        if outer := left_outside(Path(getattr(a, "cwd", None) or os.getcwd()), what):
+            print(f"ccx: note: this repository has nothing in its own {what} yet. Older ccx versions used the {what} "
+                  f"of the project around it here, unless this repository had its own .ccx/context.md. If you used it from "
+                  f"here, it is still in {outer / '.ccx'}: run the command in {outer} (or with --cwd {outer}, where it "
+                  "takes that) to go on with it",
+                  file=sys.stderr, flush=True)
+    except (OSError, ValueError):       # a folder gone, a name the terminal cannot print: the command itself still runs
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         try:
             s.reconfigure(encoding="utf-8")
         except Exception:
             pass
-    argv = sys.argv[1:] if argv is None else argv
+    if argv is None:
+        try:
+            argv = sys.argv[1:] = cmdline.given(sys.argv[1:])       # sys.argv too: a run in the background is started from it
+        except ValueError as e:
+            from .commands.common import _out
+            _out({"ok": False, "error": str(e)})
+            return 3
     a = parse(argv)
+    if a.cmd in ("ui", "demo"):
+        a.parse = parse        # the page checks what a button would run with this same parser
     try:
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
+        _say_left_outside(a)
         return a.fn(a)
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
+        from .commands.common import _out
         out = {"ok": False, "error": str(e)}
         if isinstance(e, PermissionError):
             # seen on a real headless Codex lead: its workspace-write sandbox may not write outside the project
@@ -211,4 +258,12 @@ def main(argv: list[str] | None = None) -> int:
                            "let it write to the ccx hub and use the network: see `ccx doctor --codex-lead`, row "
                            "'Codex as lead (sandbox)'.")
         _out(out)
+        return 3
+    except OSError as e:
+        if not diskroom.is_full(e):
+            raise
+        from .commands.common import _out
+        # #1876. It may have done a part of its work: "run it again" is not ccx's to say here
+        _out({"ok": False, "error": str(e) if isinstance(e, diskroom.DiskFull) else
+              f"a disk is full, and this command stopped there ({e}). Free some space; what it had finished before is kept"})
         return 3

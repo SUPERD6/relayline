@@ -69,9 +69,9 @@ def _preset(a, p) -> int:
         raise ValueError("--stats can't go with --preset: --stats only reads past runs; run one or the other")
     brief = " ".join(a.brief).strip()
     if a.brief_file:
-        brief = read_user_text(a.brief_file).strip()
+        brief = read_user_text(a.brief_file, "--brief-file", or_text=True).strip()
     if not brief:
-        raise ValueError("give the task: ccx way --preset NAME \"...\" (or --brief-file)")
+        raise ValueError("give the task: ccx way --preset NAME --brief-file FILE, or one line in quotes")
     cfg = load_config(p)
     from .delegation import _refused_off, max_usd
     given = getattr(a, "max_usd", None) is not None
@@ -135,15 +135,17 @@ def cmd_way(a) -> int:
         raise ValueError("--max-usd goes only with --preset: it caps a whole pipeline, and a plain `ccx way` has none "
                          "(for one run the cap is `ccx run --max-usd`)")
     if a.stats:
-        _out({"by_kind": ways.track(p, a.days, include_evals=a.include_evals), "min_judged": ways.MIN_JUDGED,
+        unread = []                                # their records are there but cannot be read: not in the rates
+        _out({"by_kind": ways.track(p, a.days, include_evals=a.include_evals, unread=unread),
+              **({"unreadable": unread} if unread else {}), "min_judged": ways.MIN_JUDGED,
               "evals": "included" if a.include_evals else "left out (--include-evals to count them)",
               "note": "rates over judged pieces only; below min_judged a rate does not steer anything"})
         return 0
     brief = " ".join(a.brief).strip()
     if a.brief_file:
-        brief = read_user_text(a.brief_file).strip()
+        brief = read_user_text(a.brief_file, "--brief-file", or_text=True).strip()
     if not brief:
-        raise ValueError("give the task: ccx way \"...\" (or --brief-file)")
+        raise ValueError("give the task: ccx way --brief-file FILE, or one line in quotes")
     from ..learn import task_kind
     cfg = load_config(p)
     if not a.dry_run:

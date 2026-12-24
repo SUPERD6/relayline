@@ -16,8 +16,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, ui, workbench_history, workspace
+from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, runroot, viewdata, viewreader
+from . import workbench_history, workspace
 from .assessment import assess
+from .gitpaths import _group
 from .workbench_history import parent as _parent
 
 RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
@@ -34,22 +36,6 @@ def _project(root: Path) -> str:
     return _digest(os.path.normcase(str(root)))
 
 
-def _group(home: Path) -> Path:
-    """The repository a linked Git worktree (`git worktree add`) belongs to, for showing and counting only.
-
-    `home` is where a run's queue and board live (`ui.project_root`), and every read or write still uses it. A
-    submodule, a bare repository's worktree or a broken `.git` file keeps its own folder: one entry, never the page.
-    """
-    try:
-        if (home / ".git").is_file():
-            repo = workbench_history._owner(home)
-            if repo != home and (repo / ".git").is_dir():
-                return repo
-    except (OSError, ValueError, UnicodeDecodeError, RuntimeError):    # RuntimeError: a symlink loop (3.11, 3.12)
-        pass
-    return home
-
-
 def _number(n):
     return n if ledger._is_finite_num(n) else None
 
@@ -59,7 +45,7 @@ def _dict(x) -> dict:
 
 
 def _text(x, limit=2000) -> str:
-    return ui._clip(str(x or ""), limit)
+    return viewdata._clip(str(x or ""), limit)
 
 
 def _modified(path):
@@ -72,11 +58,11 @@ def _modified(path):
 def _recent_activity(rd, run_dir, rec):
     """Just the last observable action. Do not fetch a vendor session or forward log text."""
     try:
-        events = ui.run_activity(rd, run_dir, {**rec, "session_id": None})["events"]
+        events = viewdata.run_activity(rd, run_dir, {**rec, "session_id": None})["events"]
         for event in reversed(events):
             if event.get("kind") not in ("change", "command", "message", "read", "tool"):
                 continue
-            stamp = _number(ui._activity_ts(event.get("ts")))
+            stamp = _number(viewdata._activity_ts(event.get("ts")))
             if stamp and stamp < (_number(rec.get("ts")) or 0):
                 continue
             return {"ts": stamp, "kind": event["kind"], "phase": event.get("phase"),
@@ -133,7 +119,7 @@ def _state(rec, item, facts, now, beat, conflict, undone):
             return "blocked", []
         return ("stale" if status == "doing" else "queued" if status in ("todo", "split") else "history"), []
     if facts["execution"] == "running":
-        return ("running" if beat and now - beat < ui.STALE_MIN * 60 else "stale"), []
+        return ("running" if beat and now - beat < viewdata.STALE_MIN * 60 else "stale"), []
     if facts["decision"] == "accepted" and queue.awaiting_merge(item):
         return "blocked", []  # the run passed, but q accept must still land the branch
     if facts["decision"] in ("accepted", "rejected"):
@@ -166,7 +152,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     label = str(rec.get("label") or "")
     if label.startswith("q:") and label[2:] != item.get("id"):
         conflict = True
-    undone = ui._undo_state(rd, rec)[1] if rec else {}
+    undone = viewdata._undo_state(rd, rec)[1] if rec else {}
     if run_dir and not undone and (run_dir / "undone.json").exists():
         undone = {"undo_unreadable": True}
     result = _dict(rec.get("result"))
@@ -189,7 +175,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
         conflict = True
     # A run rejected by verify stays done in the queue, held by judged() until corrected.
     if item and decisions:
-        run_verdict = rid and item.get("verified_run") == rid and item.get("status") == "done"
+        run_verdict = rid and item.get("status") == "done" and (item.get("verified_run") == rid or item.get("verdict_run"))
         expected = "done" if decisions[0]["ok"] or run_verdict else "failed"
         if item.get("verdict") is None or item.get("status") != expected:
             conflict = True
@@ -216,7 +202,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     worker = current if current else last
     title = item.get("title") or rec.get("label")
     if not title and run_dir:
-        title = ui._brief_of(run_dir, rd)
+        title = viewdata._brief_of(run_dir, rd)
     pid = _project(root)
     qid = item.get("id")
     end = _dict(rd.json_file(run_dir / "end.json")).get("tree") if run_dir else None
@@ -224,7 +210,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
     row = {"key": _digest(pid, "q" if qid else "run", qid or rid), "project": pid,
            "revision": _digest(rec, item, event, undone, end, undo, conflict, checkpoint),
            "source": "queue" if qid else "run", "checkpoint": checkpoint[1] if checkpoint else None,
-           "queue_id": qid, "run_id": rid if rec else None, "title": ui._short(str(title or rid or qid)),
+           "queue_id": qid, "run_id": rid if rec else None, "title": viewdata._short(str(title or rid or qid)),
            "status": status, "actions": actions, "at": _number(verdict.get("ts")) or stamp, "heartbeat": beat,
            "owner_alive": owner_alive, "activity": activity,
            "worker": _text(worker.get("agent") or rec.get("to") or item.get("agent") or item.get("to"), 90),
@@ -246,10 +232,9 @@ def thread_messages(es) -> list[dict]:
             and e.get("kind") != "run" and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
 
 
-def _threads(rd, root, since, cfg):
-    es = thread_messages(ui.board_entries(rd, root))
+def _threads(rd, root, es, since, cfg):
     counts = Counter(e["id"] for e in es)
-    waits = {w["id"]: w["kind"] for w in ui._waits(rd, root, es, cfg)}
+    waits = {w["id"]: w["kind"] for w in viewdata._waits(rd, root, es, cfg)}
     threads = defaultdict(list)
     for e in es:
         threads[e["thread"]].append(e)
@@ -268,17 +253,17 @@ def _threads(rd, root, since, cfg):
             status = waits.get(mid) or ("answered" if answer else "message")
             if status == "message" and parent is not machine[-1]:
                 continue
-            at = ui._board_ts((answer or parent).get("ts"))
+            at = viewdata._board_ts((answer or parent).get("ts"))
             if not waits.get(mid) and at and at < since:
                 continue
             try:
-                target = board.norm(ui._reply_address(parent))
+                target = board.norm(viewdata._reply_address(parent))
             except ValueError:
                 target = None
             actions = ["reply"] if target and counts[mid] == 1 and not answer else []
             row = {"key": _digest(pid, "message", thread, mid), "project": pid, "source": "message",
                    "revision": _digest(revision, mid, status, actions), "status": status, "actions": actions,
-                   "title": ui._short(str(parent.get("text") or thread)), "thread": thread,
+                   "title": viewdata._short(str(parent.get("text") or thread)), "thread": thread,
                    "worker": _text(parent["from"], 100), "to": target, "message_id": mid, "at": at}
             yield Entry(root, row, messages=messages, parent=parent)
 
@@ -298,16 +283,26 @@ class Entry:
     messages: list | None = None
     parent: dict | None = None
 
-    def detail(self, rd: ui.Reader, entries: dict) -> dict:
+    def _to_land(self) -> str | None:
+        """The command that merges a finished piece whose files are still only on its own branch, as far as the queue
+        knows. Accepting such a piece here would release what waits on it without those files, so the page names what
+        is missing. None: nothing to land."""
+        it = self.item or {}
+        if (self.row["status"] not in ("blocked", "unverified") or self.row["facts"]["delivery"] != "done"
+                or it.get("status") not in ("done", "unverified") or not it.get("worktree") or it.get("merged")):
+            return None
+        return f"ccx q accept {viewdata._q(str(it['id']))} --cwd {viewdata._q(str(self.root))}"
+
+    def detail(self, rd: viewreader.Reader, entries: dict) -> dict:
         if self.parent:
             # Keep the parent and its last direct human receipt together, even on a long thread.
             answer = next((m for m in reversed(self.messages) if m.get("reply_to") == self.parent["id"]
                            and board.vendor_of(m["from"]) == "user"), None)
-            start = len(self.messages) - ui.CONV_MSGS_MAX
+            start = len(self.messages) - viewdata.CONV_MSGS_MAX
             messages = [m for i, m in enumerate(self.messages) if i >= start or m is self.parent or m is answer]
             return {**self.row, "messages": [
                 {**{k: m.get(k) for k in ("id", "from", "to", "reply_to", "ts")},
-                 "text": _text(m.get("text"), ui.CONV_MSG_CHARS)} for m in messages],
+                 "text": _text(m.get("text"), viewdata.CONV_MSG_CHARS)} for m in messages],
                 "omitted": len(self.messages) - len(messages)}
         rec, item = self.record or {}, self.item or {}
         result, review = _dict(rec.get("result")), _dict(rec.get("review"))
@@ -322,19 +317,20 @@ class Entry:
         return {**self.row, "cwd": rec.get("cwd") or str(self.root), "kind": rec.get("kind"),
                 "caller": rec.get("caller"), "session": rec.get("session_id"), "started": rec.get("ts"),
                 "retry_after": _text(_dict((rec.get("attempts") or [{}])[-1]).get("retry_after"), 150),
-                "brief": _text(item.get("brief") or (ui._brief_of(rd.p.runs / rec["run_id"], rd) if rec else "")),
+                "brief": _text(item.get("brief") or (viewdata._brief_of(rd.p.runs / rec["run_id"], rd) if rec else "")),
                 "summary": _text(result.get("summary") or rec.get("error") or item.get("summary"), 6000),
                 "next": _text(result.get("next_step") or item.get("why")),
-                "files": (result.get("files_changed") or [])[:ui.JUDGE_FILES_MAX],
-                "verification": _text(result.get("verification")), "check": ui.check_view(_dict(rec.get("check"))),
+                "files": (result.get("files_changed") or [])[:viewdata.JUDGE_FILES_MAX],
+                "verification": _text(result.get("verification")), "check": viewdata.check_view(_dict(rec.get("check"))),
                 "reviewer": _text(review.get("by")), "issues": (review.get("issues") or [])[:50],
                 "note": _text(verdict.get("note")), "reason": verdict.get("reason"),
                 "receipts": self.receipts, "undo": self.undo,
                 "side_step": bool(self.row.get("side_step") or workbench_history.is_side(rec)),
                 "queue": {k: item.get(k) for k in ("status", "deps", "parent", "blocked_by", "worktree", "merged")},
+                "to_land": self._to_land(),
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
-                "handoffs": ui.handoff_history(rd, self.root)[-5:],
+                "handoffs": viewdata.handoff_history(rd, self.root)[-5:],
                 "attempts": [{k: a.get(k) for k in ("agent", "model", "effort", "seconds", "ae_usd")}
                              for a in rec.get("attempts") or [] if isinstance(a, dict)],
                 "usage": _totals(rec), "chain": _dict(rec.get("cost_chain")) or None}
@@ -351,7 +347,7 @@ def _read_run(rd, rid, scratch, demo, locations, rec=None):
         if f.exists():
             raise ValueError("incomplete run")
         return None
-    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(ui.INTERNAL)
+    if (rec.get("ephemeral") or rec.get("dismissed") or str(rec.get("label") or "").startswith(viewdata.INTERNAL)
             or not demo and ledger.is_eval({**rec, "no_ab": _dict(rec.get("route")).get("no_ab")})):
         return None
     cwd = rec["cwd"]
@@ -360,7 +356,7 @@ def _read_run(rd, rid, scratch, demo, locations, rec=None):
     # Many runs share the same checkout. Resolve it once per scan, never reuse it to authorize a later click.
     if cwd not in locations:
         owner = workspace.worktree_repo(cwd) or cwd
-        locations[cwd] = None if not demo and ui.is_scratch(owner, scratch) else ui.project_root(cwd)
+        locations[cwd] = None if not demo and viewdata.is_scratch(owner, scratch) else runroot.project_root(cwd)
     root = locations[cwd]
     return (root, rec) if root else None
 
@@ -369,12 +365,21 @@ def _bound_run(item):
     return item.get("live") if item.get("status") == "doing" else item.get("run")
 
 
-def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, load_queue=None):
+def _writable(rd, root, q):
+    """Whether queue commands read this queue as the page did. Only one with unreadable lines is read again:
+    `queue.load` skips a half-written line and refuses others; then a verdict would reach the run and not its queue
+    item, so none is offered. No wait, unless the reader has one: a page or `ccx now` asks again soon."""
+    try:
+        return queue.journal(root) not in [f for f, n in rd.skipped.items() if n] or queue.load(root, rd.patience * 0.05) == q
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now=None, *, scratch=None):
     """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
-    from .demo import is_demo
     now = time.time() if now is None else now
     since = now - days * 86400 if days is not None else float("-inf")
-    cfg, demo = rd.cfg(), is_demo(rd.p)
+    cfg, demo = rd.cfg(), viewdata.is_demo(rd.p)
     scope = project.resolve() if project else None
     groups = {}
 
@@ -384,12 +389,14 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
         return groups[home]
     # An explicit, all-time project scan includes that project even in a temporary directory.
     # tempfile.gettempdir() in scratch_roots can itself create a probe file.
-    scratch = [] if scope and days is None else ui.scratch_roots(rd.p)
-    catalog = ui._catalog(rd)
-    roots = {scope} if scope else {r for r in catalog if demo or not ui.is_scratch(r, scratch)}
+    if scratch is None:
+        scratch = [] if scope and days is None else viewdata.scratch_roots(rd.p)
+    catalog = viewdata._catalog(rd)
+    roots = {scope} if scope else {r for r in catalog if demo or not viewdata.is_scratch(r, scratch)}
     if scope and days is None:
         roots.add(group(scope))  # the main checkout can have a board or queue even without runs
-    events = rd.lines(rd.p.ledger, ui._verdict_rows, {})
+    rd.skipped.clear()                               # counted again below, for the files this page shows
+    events = ledger.last_verdicts(rd.ledger_rows())
     runs, observed, locations = defaultdict(dict), {}, {}
     incomplete = 0
     try:
@@ -423,14 +430,14 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     entries, shown, visible = {}, {}, {}
     for root in sorted(roots):
         rows = []
-        qfile = queue.qdir(root) / "queue.jsonl"
         try:
-            load = load_queue or queue.load
-            items = queue.view(load(root), queue.failure_limit(cfg))["items"] if qfile.is_file() else {}
+            q = queue.from_events(root, rd.records(queue.journal(root), queue.read_event))
+            held = not _writable(rd, root, q)
+            items = queue.view(q, queue.failure_limit(cfg))["items"] if q["items"] else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
-            items, linked = {}, {}
+            items, linked, held = {}, {}, False
         for item in items.values():
             rid = _bound_run(item)
             try:
@@ -442,6 +449,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
                         rec = found[1]
                 rows.append(_run_entry(rd, root, rid, rec or {}, item, events.get(rid, {}), now,
                                        conflict=bool(rid and (not rec or linked[rid] != 1))))
+                if held:
+                    rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 incomplete += 1           # e.g. a deeply nested end.json or undo.json: this entry only
         for rid, rec in runs[root].items():
@@ -460,7 +469,10 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
         work = [e for e in rows if e.row["status"] != "history" and (e.item or {}).get("status") != "split"]
         progress = {"total": len(work), "accepted": sum(e.row["status"] == "accepted" for e in work)}
         try:
-            rows.extend(_threads(rd, root, since, cfg))
+            es = viewreader.board_entries(rd, root)
+            said = thread_messages(es)
+            incomplete += sum(e.get("kind") != "run" for e in es) - len(said)      # a message with no thread or writer
+            rows.extend(_threads(rd, root, said, since, cfg))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
         # Linked worktrees of one repository show as that repository; row keys and writes keep their own folder.
@@ -480,8 +492,9 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     projects = [{**one, "counts": dict(one["counts"])} for one in shown.values()]
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
-    return {"version": 1, "generated": now, "demo": demo, "lang": ui.ui_lang(cfg), "days": days,
-            "attention": ATTENTION, "incomplete": incomplete, "projects": projects, "tasks": tasks}, entries
+    return {"version": 1, "generated": now, "demo": demo, "lang": viewdata.ui_lang(cfg), "days": days,
+            "attention": ATTENTION, "incomplete": incomplete + sum(rd.skipped.values()), "projects": projects,
+            "tasks": tasks}, entries
 
 
 class Desk:
@@ -492,14 +505,16 @@ class Desk:
 
     def __init__(self, p, project, days):
         self.p, self.project, self.days = p, project, days
-        self.reader = ui.Reader(p, keep_last=False)     # a half-written record shows as unreadable, not old
+        self.reader = viewreader.Reader(p, keep_last=False)     # a half-written record shows as unreadable, not old
         self.lock = threading.Lock()
         self.entries = {}
+        self.project_roots = {}                         # 32-hex project key -> canonical repository Path
         self.shown = {}                                 # generated -> the rows of that snapshot, as `mark` wants them
 
     def snapshot(self):
         with self.lock:
             index, self.entries = collect(self.reader, self.project, self.days)
+            self.project_roots = {row["key"]: Path(row["path"]) for row in index["projects"] if row.get("path")}
             judged, state, bad = desk_seen.judge(index["tasks"], *desk_seen.read(self.p))
             index["tasks"] = [{**row, "changed": hit[0]} if hit else row for row, hit in judged]
             index["seen"] = {"state": state, "unreadable": bad}
@@ -521,6 +536,17 @@ class Desk:
                     raise LookupError("changed")
                 groups = {project: groups[project]}
             return desk_seen.mark(self.p, groups, generated)
+
+    def project_root(self, project_key: str) -> Path:
+        """Resolve an opaque 32-hex project key from the latest workbench snapshot to its local folder."""
+        with self.lock:
+            if project_key not in self.project_roots:
+                index, self.entries = collect(self.reader, self.project, self.days)
+                self.project_roots = {row["key"]: Path(row["path"]) for row in index["projects"] if row.get("path")}
+            root = self.project_roots.get(project_key)
+            if root is None:
+                raise FileNotFoundError("not found")
+            return root
 
     def detail(self, key):
         with self.lock:

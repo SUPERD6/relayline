@@ -19,6 +19,7 @@ Thresholds live in config/tiers.toml [lead_by_task]; they are provisional, to be
 """
 from __future__ import annotations
 
+import sys
 import time
 
 ON = ("on", "true", "yes", "1")
@@ -84,12 +85,20 @@ def difficulty(p, minutes: float | None = None, b: float | None = None, lead: st
         return float(learn.combine_difficulty(p, None, float(minutes), lead)["b"])
     except ValueError:      # an older task-routing copy without --minutes support: no pick, the command still works
         return None
+    except learn.SkillError as e:       # a broken copy or state (#1757): the same, said
+        print(f"ccx: no model is picked for the new conversation: {e}", file=sys.stderr)
+        return None
+
+
+# The tools whose flag for starting a conversation on a model was checked (model_argv). A list and not an adapter field:
+# no third tool has a checked one yet (an adapter's `model_args` is about headless runs); `not_started` says so.
+STARTS_ON_A_MODEL = ("claude", "codex")
 
 
 def model_argv(agent: str, model: str) -> list[str]:
     """The flag that starts a new conversation of `agent` on `model` (Claude Code 2.1.309 `--model <model>`,
     codex-cli 0.164.0 `-m, --model <MODEL>`, both checked with --help); [] for any other lead."""
-    return ["--model", model] if agent in ("claude", "codex") and model else []
+    return ["--model", model] if agent in STARTS_ON_A_MODEL and model else []
 
 
 def start_argv(choice: dict | None) -> list[str]:
@@ -99,6 +108,18 @@ def start_argv(choice: dict | None) -> list[str]:
     if not choice or choice.get("band") != "easy" or choice["model"] == (choice.get("rule") or {}).get("strong"):
         return []
     return model_argv(choice["agent"], choice["model"])
+
+
+def not_started(choice: dict | None) -> str:
+    """What to say when a cheaper model was picked for the new conversation and ccx has no flag to start it with;
+    "" when it has one, or when none is needed."""
+    if not choice or start_argv(choice) or choice.get("band") != "easy" \
+            or choice["model"] == (choice.get("rule") or {}).get("strong"):
+        return ""
+    from .agents import NAMES, get
+    agent = choice["agent"]
+    return (f"starting {get(agent).display() if agent in NAMES else agent} on a model is not supported by ccx yet: "
+            f"choose {choice['model']} in it yourself")
 
 
 def record(p, choice: dict, where: str, extra: dict | None = None) -> None:

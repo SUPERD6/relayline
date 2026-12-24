@@ -38,9 +38,9 @@ only after a passing check in this mode, avoiding a review while baseline diagno
 | Complete failure lists; new cases | Existing retry ladder; retry prompts list only new case names; raw output remains in logs |
 | Cannot compare | `baseline_comparison=Unknown`; retain exit codes and existing failure/retry behavior |
 
-`check_baseline_failed`, like `check_failed`, reports `ok=true` and CLI exit code **0**: execution completed,
+`check_baseline_failed`, like `check_failed`, reports `ok=false` with CLI exit code **0**: execution completed,
 but acceptance failed. Scripts must inspect `kind`, `check.passed` and `check.baseline_comparison` rather than
-accepting from the process exit code or `ok` alone.
+accepting from the process exit code alone. (Until v0.8.2 `ok` was true here.)
 
 Case comparison currently accepts complete pytest short-summary `FAILED` / `ERROR` node IDs, including parametrized
 IDs. Counts must match the terminal failure/error totals. Interrupted output, collection failures, opaque output

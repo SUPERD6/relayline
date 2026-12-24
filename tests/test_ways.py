@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -67,6 +68,8 @@ class TestWays(WayEnv):
                      env={"FAKE_WRITE": "a.py=x = 2\n"})
         self.assertEqual(out["way"], "two_versions")
         self.assertEqual(out["pick"]["slot"], "B")
+        rec = self.hub / "ccx" / "runs" / out["versions"]["A"]["run_id"] / "run.json"
+        self.assertTrue(json.loads(rec.read_text(encoding="utf-8"))["route"]["careful"])
         self.assertEqual(out["run_id"], out["versions"]["B"]["run_id"])
         self.assertIn(".ccx-worktrees", out["versions"]["A"]["worktree"].replace("\\", "/"))
         pick = next(x for x in self.prompts("gemini") if ": pick]" in x)
@@ -79,6 +82,48 @@ def _run(p, rid, to, kind="code", **extra):
     rec = {"run_id": rid, "to": to, "mode": "write", "state": "done", "route": {"kind": kind}, "ts": time.time(),
            "attempts": [], **extra}
     (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+
+
+class TestGitWaitsForAPerson(unittest.TestCase):
+    """#1656: a step whose run was held ends the way: nothing after it, no verdict, no pick."""
+
+    def go(self, choice, at, kind="env"):
+        with tempfile.TemporaryDirectory() as t:
+            ran = []
+
+            def runner(**kw):
+                label = kw.get("label") or ""
+                name = ("accept" if label.startswith("review:") else label.rsplit(":", 1)[-1]
+                        if label.endswith((":plan", ":pick")) else "build")
+                ran.append(name)
+                held = len(ran) == at
+                summary = {"accept": "REVIEW: pass", "pick": "PICK: A"}.get(name, "done")
+                return {"run_id": f"r{len(ran)}", "to": kw["to"], "cwd": t, "ok": not held, "attempts": [],
+                        "kind": kind if held else "ok",
+                        "result": {"status": "done", "summary": summary, "open_questions": ["[step] a"]},
+                        **({"git_config_changed": ["core.pager"], "git_held": ["core.pager"]} if held else {})}
+            return ways.run(Paths(Path(t) / "hub"), "task", choice, cwd=Path(t), runner=runner, yes=True), ran
+
+    def test_every_step(self):
+        plan = {"way": "plan_build", "roles": {"builder": "codex", "planner": "claude"}}
+        two = {"way": "two_versions", "roles": {"builder": "codex", "second": "claude", "judge": "gemini"}}
+        for choice, steps in ((plan, ["plan", "build", "accept"]), (two, ["build", "build", "pick"])):
+            for at in (1, 2, 3):
+                with self.subTest(way=choice["way"], at=at):
+                    out, ran = self.go(choice, at)
+                    self.assertEqual(ran, steps[:at])
+                    self.assertEqual((out["state"], out["git_held"]), ("failed", ["core.pager"]))
+                    self.assertIn("ccx held --kind git --ok", out["needs_lead"])
+                    if choice is two:
+                        self.assertIsNone(out["pick"]["slot"])
+                        self.assertIn("core.pager", out["pick"]["why"])
+                        self.assertNotIn("merge the picked", out["next"])
+                        self.assertNotIn("run_id", out)
+        for at in (1, 2, 3):                    # `ccx stop` came as well: still no git command is suggested
+            out, _ = self.go(two, at, "user_stopped")
+            self.assertEqual((out["state"], out["git_held"], out["pick"]["slot"]), ("stopped", ["core.pager"], None))
+            self.assertIn("needs_lead", out["next"])
+            self.assertNotIn("git worktree", out["next"])
 
 
 class TestTrack(unittest.TestCase):

@@ -24,6 +24,11 @@ python -m pip install -e . pytest
 python -m pytest -q tests            # must pass before every commit
 ```
 
+To run it faster, on one worker per core as CI does: `python -m pip install pytest-xdist`, then
+`python scripts/test_part.py 1/1 --workers auto -q`. A test must not rely on another file's tests, a fixed port or a shared
+folder. Mark one that fails when the machine is busy, because it allows the code only a few seconds of real time, with
+`@pytest.mark.serial`: it then runs on its own.
+
 Agents sharing one machine have exceptions (an evaluation running, parallel agents): see [AGENTS](AGENTS.md).
 
 The tests never call a real agent: `tests/fakes/` holds stand-in `codex`, `claude` and `gemini` CLIs that speak the
@@ -31,6 +36,14 @@ same event formats. A pull request runs them on Windows 3.11 and Ubuntu 3.13 and
 to main that changes more than docs, and every version tag, runs Linux, Windows and macOS × Python 3.11–3.13 and
 checks the wheel on all three (it installs the wheel and runs the installed `ccx`, `tests/smoke_installed.py`).
 A branch without a pull request runs nothing; start the full matrix by hand with `gh workflow run tests --ref <branch>`.
+
+The `ui-browser` job runs the headless UI tests on Ubuntu and fails on any skip. To run them locally, set
+`CCX_UI_BROWSER` to the Chrome or Chromium executable path and `CCX_TEST_REQUIRE_UI_BROWSER=1`, then run
+`python -m pytest -q -rs tests -m CCX_UI_BROWSER`. Mark a new test that needs a browser with `CCX_UI_BROWSER`.
+
+The `rust` job runs on full builds and on PRs touching `rs/`, `tests/test_rust_workspace_1415.py` or
+`.github/workflows/test.yml`. It checks formatting, Clippy, tests, the release build and the CLI on Linux, Windows
+and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python package needs no Rust toolchain.
 
 ## Rules
 
@@ -45,7 +58,7 @@ A branch without a pull request runs nothing; start the full matrix by hand with
     inside a mock to widen a race window. Never sleep or raise a timeout to wait for a result or hide a race.
   - Assert on what happened, not on how long it took. A test may not assume nothing else runs on the machine,
     and it stops any background process it started before it ends.
-- **Compare paths through `workspace.canonical()`.** In this repo, canonicalize paths before comparing, printing
+- **Compare paths through `workspace.canonical()`** (`gitpaths.canonical()`, the same function, in a module of an earlier layer). In this repo, canonicalize paths before comparing, printing
   or saving them in run records; construct test expectations with it too, not raw `tmp_path` values. macOS has
   `/var` symlinks to `/private/var`; Windows has 8.3 short names and `\\?\` prefixes. CI runs on Linux, Windows
   and macOS, so local spelling alone is not portable.
@@ -84,6 +97,11 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    `quota_readable` (ccx reads its quota: only then does `--to auto` pick it by itself, unless no such tool is
    installed), `pay_per_token` (billed per token: never picked by itself), `needs_tier_model` (ships no model),
    `live_cost`, `turn_hook`.
+   `repo_files` / `repo_files_off`: which files of a repository the tool loads by itself that can start programs. To
+   find out, run it through `ccx run --mode read` in a throwaway repository, in a folder it trusts and in one it does
+   not, with a command that only writes a marker file in every place it might read; write down what started. A tool that
+   can leave them out does so in read runs; for one that cannot, ccx asks a person first (`ccx/repofiles.py`).
+   `tests/test_repo_files.py` fails for a tool that says nothing.
 2. `ccx/config.py`: add the agent at the end of `DELEGATE_AGENTS`, the one list of agents (`ccx/agents` `NAMES`
    is that list). At the end, the order ties are broken in and the order leads are recognised in stay as they are.
 3. `config/tiers.toml`: a model and effort per tier, and `[permissions.<agent>]` for `read` and `write`.
@@ -111,7 +129,12 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    cannot read that tool's sessions yet and counts nothing for it.
 9. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
    when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
-   is skipped. Its read command (`ccx handoff --from-transcript`) reads the tool once `sessions` (step 8) is filled in.
+   is skipped. Its read command (`ccx handoff --from-transcript`) reads the tool once `sessions` (step 8) is filled in, or
+   `handoff` alone (an object with `find` / `read`, for a tool whose usage is not read yet; `ccx/agents/agy_transcript.py`).
+10. Optional: `context` in the adapter names a `ccx.context_share.Reader`, so the other tools can see what its open
+   session is about (`ccx run --context`, `ccx peek`, the per-turn line); `live_tokens` in its `sessions` gives the page
+   the tokens of a run still going. Without them `ccx peek` and the page say it is not supported
+   (`tests/test_tool_lists_1568.py` shows both on a made-up tool).
 
 ## Pull requests
 
@@ -120,6 +143,27 @@ matrix runs after it lands on main. The
 maintainer checks main's run (`gh run list --branch main --workflow tests -L 3`). A red main is fixed, or the pull
 request reverted, before anything else is merged. A change to platform-specific code (paths, processes, signals,
 worktrees, encodings) runs the full matrix before it is merged: `gh workflow run tests --ref <branch>`.
+
+Main has one full run at a time. A run that has started is never cancelled; of the merges waiting behind it only the
+newest keeps its run, and the others show as `cancelled`. So a red run can come from any merge since the last run that
+passed:
+
+1. List them: `git log --oneline <last green commit>..<red commit>`; the last green commit is the one in
+   `gh run list --branch main --workflow tests --event push --status success -L 1`. The failed test and the files each
+   merge changed usually name the one.
+2. If not, run that test file on your machine at each of those commits, or ask for a full run of one commit (below).
+3. Fix it, or revert that one commit; the others stay.
+
+A full run of one chosen commit (before a release or an evaluation, or to find a red merge): `--ref` takes only a branch
+or a tag, so give the commit a branch for as long as the run takes. Don't re-run an older run of main instead,
+cancelled or red: it goes back into main's queue, where it could take the place of the newest merge or lose its own to
+the next one. A version tag gets its own full run by itself.
+
+```bash
+git push origin <commit>:refs/heads/check-<short commit>
+gh workflow run tests --ref check-<short commit>
+git push origin --delete check-<short commit>      # after the run has ended
+```
 
 The `closing-keywords` check (in the `hygiene` workflow) fails a PR whose body says `Refs #N` while its title or a commit
 message would close #N on merge. When it is red, look for a closing keyword (close, fix, resolve and their forms) in the

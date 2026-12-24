@@ -97,6 +97,49 @@ def clean_unit(work: Path, key="1-t-ccx2") -> Path:
     return hub
 
 
+def test_startup_deferral_does_not_complete_a_partial_archive(tmp_path):
+    key = "1-t-ccx2"
+    hub = tmp_path / f"h-{key}"
+    make_run(hub, "run", cwd=tmp_path / key)
+    log = hub / "ccx" / "archived.jsonl"
+    deferred = {"run_id": "run", "sessions": [["codex", "z", None]], "archive_deferred": [["codex", "x"]]}
+    _w(log, [deferred])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.FAIL
+    _w(log, [deferred, {"run_id": "run", "sessions": [["codex", "x", None], ["codex", "z", None]]}])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.PASS
+
+
+def test_observing_an_older_transcript_does_not_complete_a_partial_archive(tmp_path):
+    key = "1-t-ccx2"
+    hub = tmp_path / f"h-{key}"
+    make_run(hub, "run", cwd=tmp_path / key)
+    log = hub / "ccx" / "archived.jsonl"
+    kept = [["claude", "a", "a.jsonl"]]
+    failed = {"run_id": "run", "sessions": kept, "archive_failed": ["b"]}
+    observed = {"run_id": "run", "sessions": kept, "why": "", "observed_file_ids": [["claude", "a", 1, 2]]}
+    _w(log, [failed, observed, failed])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.FAIL
+    success = {"run_id": "run", "sessions": kept + [["codex", "b", None]]}
+    _w(log, [failed, observed, failed, success, observed])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.PASS
+
+
+def test_restore_events_do_not_complete_a_partial_archive(tmp_path):
+    key = "1-t-ccx2"
+    hub = tmp_path / f"h-{key}"
+    make_run(hub, "run", cwd=tmp_path / key)
+    log = hub / "ccx" / "archived.jsonl"
+    first = {"run_id": "run", "sessions": [["codex", "a", None]], "archive_failed": ["b"]}
+    for event in ({"run_id": "run", "restored": True},
+                  {"run_id": "run", "restore_session": ["codex", "a"], "restore_failed": False},
+                  {"run_id": "run", "restore_failed": True, "sessions": first["sessions"]}):
+        _w(log, [first, event])
+        assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.FAIL
+    success = {"run_id": "run", "sessions": [["codex", "a", None], ["codex", "b", None]]}
+    _w(log, [first, success, {"run_id": "run", "restored": True}])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.PASS
+
+
 def test_a_clean_unit_passes_every_exercised_criterion(tmp_path):
     work = tmp_path / "r9a"
     clean_unit(work)

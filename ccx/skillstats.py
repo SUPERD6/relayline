@@ -144,7 +144,7 @@ def counted() -> list[str]:
 def not_counted() -> list[str]:
     """The installed tools it cannot count for (no reader, or one without a count): said, never shown as zeros."""
     from .agents import NAMES
-    from .runners import find_bin
+    from .agents import find_bin
     have = counted()
     return [n for n in NAMES if n not in have and find_bin(n)]
 

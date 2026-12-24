@@ -9,7 +9,8 @@ import sys
 import pytest
 
 from ccx import memory, sync
-from ccx.config import Paths, load_config, set_setting
+from ccx.config import Paths, load_config
+from ccx.settings import set_setting
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED = ("- 共享工作上下文：另一家开着的会话最近在做什么，用 `ccx peek claude|codex|deepseek` 看；ccx 每轮推来的"
@@ -31,19 +32,19 @@ def test_default_blocks_match_original_bytes(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "ccx_command", lambda: "python ccx.py ")
     claude = (f"## 共享记忆与协作（ccx）\n@{p.memory_index.as_posix()}\n"
               "- ccx 命令：`python ccx.py `（下文简写 ccx）\n"
-              '- 学到长期有效、Codex 也该知道的事实/偏好：`ccx mem add "一句话" --by claude`\n'
+              '- 学到长期有效、Codex 也该知道的事实/偏好：`ccx mem add "用自己的话写一句" --by claude`\n'
               "- 把子任务派给 Codex：按 agent-delegate 技能做。\n" + SHARED)
     codex = ("## 共享记忆与协作（ccx，自动生成，勿手改；原件 "
              f"{p.memory_index.as_posix()}）\n"
              "- ccx 命令：`python ccx.py `（下文简写 ccx）\n"
-             '- 学到长期有效、Claude 也该知道的事实/偏好：`ccx mem add "一句话" --by codex`\n'
+             '- 学到长期有效、Claude 也该知道的事实/偏好：`ccx mem add "用自己的话写一句" --by codex`\n'
              "- 把子任务派给 Claude Code：按 agent-delegate 技能做。\n" + SHARED + "\n\n# snapshot\nkeep this")
     assert load_config(p)["lead"]["slim_context"] is False
     for explicit in (False, True):
         if explicit:
             set_setting(p, "lead.slim_context", "false")
         assert sync.claude_memory_block(p).encode() == claude.encode()
-        assert sync.codex_memory_block(p).encode() == codex.encode()
+        assert sync.lead_memory_block(p, "codex").encode() == codex.encode()
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex", "dsh"])
@@ -69,7 +70,7 @@ def test_sync_and_hooks_as_processes_outside_repository(tmp_path, agent, monkeyp
     p = Paths(Path(os.environ["CCX_HUB"]))
     memory.add(p, "on-demand-context-marker", by="user")
     default_blocks = {"CLAUDE_CONFIG_DIR": sync.upsert_block("", "memory", sync.claude_memory_block(p)).encode(),
-                      "CODEX_HOME": sync.upsert_block("", "memory", sync.codex_memory_block(p)).encode()}
+                      "CODEX_HOME": sync.upsert_block("", "memory", sync.lead_memory_block(p, "codex")).encode()}
     # Default and explicit false preserve the full startup payload byte for byte.
     args = ["mem", "delta", "--as", agent, "--peek"]
     baseline = cli(args, tmp_path)
@@ -101,7 +102,7 @@ def test_sync_and_hooks_as_processes_outside_repository(tmp_path, agent, monkeyp
     # Disabling restores the same original managed block (including its snapshot).
     assert cli(["config", "set", "lead.slim_context", "false"], tmp_path).returncode == 0
     assert cli(["sync", "--only", "memory", "--apply"], tmp_path).returncode == 0
-    assert "on-demand-context-marker" not in sync.codex_memory_block(p)  # journal not compacted
+    assert "on-demand-context-marker" not in sync.lead_memory_block(p, "codex")  # journal not compacted
     for var, name in homes:
         assert (Path(os.environ[var]) / name).read_bytes() == default_blocks[var]
     help_ = cli(["-h"], tmp_path)

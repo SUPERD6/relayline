@@ -18,13 +18,16 @@ import json
 import math
 import os
 import re
-import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import hooktimeout
+from . import hooktimeout, oslock, tailread
 from .config import Paths
+from .hooktimeout import say_skipped
+from .inplace import NotRewritten, read, rewrite, text_of
+from .logfile import (append_separator, collect_lines, loads_line, log_lines, open_append,  # noqa: F401
+                      read_log_text, replace, write_log_text)    # moved (#1589); some still ask for them here
 
 NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
 NOTES_END = "<!-- ccx:notes end -->"
@@ -65,100 +68,19 @@ def _cursors(p: Paths) -> Path:
     return p.state / "cursors.json"
 
 
-def open_append(path: Path):
-    """Open a JSON-lines log for appending (#987). A last line cut off without its newline (killed mid-write, disk
-    full, edited by hand) would glue the next record onto itself and both would be unreadable: so when the file does
-    not end in a newline, one is written first. The cut-off line stays as it was. Reads only the last byte; call it
-    inside the lock the writer already holds, so nobody appends between the check and the write."""
-    try:
-        with open(path, "rb") as f:
-            cut = f.seek(0, os.SEEK_END) > 0
-            if cut:
-                f.seek(-1, os.SEEK_END)
-                cut = f.read(1) != b"\n"
-    except FileNotFoundError:
-        cut = False
-    f = open(path, "a", encoding="utf-8")
-    if cut:
-        f.write("\n")
-    return f
-
-
-_BAD_BYTE = re.compile("[\udc80-\udcff]")      # what `surrogateescape` makes of a byte that is not UTF-8
-
-
-def read_log_text(path: Path) -> str:
-    """A JSON-lines log as text (#997). A byte that is not UTF-8 (a last line cut in the middle of a multi-byte
-    character, a bad disk block) must not make the whole file unreadable: it comes back as a lone surrogate, which
-    `loads_line` refuses, so only that line is a damaged record. The text writes back to the same bytes with
-    `write_log_text`. Raises OSError as `read_text` does. Never print or store a line before `loads_line` took it."""
-    return path.read_text(encoding="utf-8", errors="surrogateescape")
-
-
-def write_log_text(path: Path, text: str) -> None:
-    """The counterpart of `read_log_text`: lines it handed out go back to the file as the bytes they were read from."""
-    path.write_text(text, encoding="utf-8", errors="surrogateescape")
-
-
-def log_lines(text: str) -> list[str]:
-    """The lines of a JSON-lines log, cut at "\\n" and nowhere else (#1002). `str.splitlines()` also cuts at U+2028,
-    U+2029, U+0085 and a few control characters, and `json.dumps(ensure_ascii=False)` writes the first three as they
-    are: a record with one of them in its text was read as two halves, neither of them JSON. `read_log_text` reads in
-    text mode, which already turns "\\r\\n" into "\\n"; a "\\r" before the "\\n" of text handed in some other way is
-    dropped here as a safeguard only; a "\\r" in the middle of a line stays (JSON escapes it, so a record has none). Blank lines are kept as empty strings, as `splitlines`
-    gave them; the last, empty piece after a final "\\n" is not a line."""
-    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
-    if lines and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
-def loads_line(line: str):
-    """`json.loads` for one line of `read_log_text`. A line with a byte that was not UTF-8 is damaged even when the
-    rest parses (that byte could sit inside a string), so it raises `json.JSONDecodeError` like any damaged line:
-    callers skip it as they skip other damaged lines, and no surrogate reaches print, JSON output or another file.
-    A line nested so deep that `json.loads` runs out of recursion (RecursionError, not a ValueError) is damaged too
-    (#1033): it raises `json.JSONDecodeError` as well, without the line's text."""
-    if _BAD_BYTE.search(line):
-        raise json.JSONDecodeError("not valid UTF-8", "", 0)
-    try:
-        return json.loads(line)
-    except RecursionError:
-        raise json.JSONDecodeError("nested too deep", "", 0) from None
-    except json.JSONDecodeError:
-        raise
-    except ValueError:
-        # An integer with more than `sys.get_int_max_str_digits()` digits (4300 by default, Python 3.11+) is a plain
-        # ValueError, not a JSONDecodeError, and most callers catch only the latter (#1087): the line is damaged too.
-        raise json.JSONDecodeError("number too long", "", 0) from None
+# #1526: an OS lock (oslock.hold), released by the system when its holder dies (a hook cut off by os._exit too). Its
+# own file name: an older ccx still makes and deletes `memory.lock` after 10 s, and must not delete this one. The file
+# stays; it ends in .lock, so a project's `.ccx/*.lock` ignore line covers it.
+LOCK_NAME = "memory.os.lock"
+LEGACY_NAME = "memory.lock"     # an older ccx's: waited for while young (oslock.hold), never deleted
+Busy = oslock.Busy
 
 
 @contextmanager
 def _lock(p: Paths, timeout: float = 10.0):
-    p.state.mkdir(parents=True, exist_ok=True)
-    lock = p.state / "memory.lock"
-    t0 = time.time()
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except FileExistsError:
-            if time.time() - t0 > timeout:
-                # stale lock (crashed writer) -> take it over
-                try:
-                    lock.unlink()
-                except FileNotFoundError:
-                    pass
-                continue
-            time.sleep(0.05)
-    try:
+    """Hold the memory lock of `p` (the hub's or a project's). Busy after `timeout` seconds (in a hook: far less)."""
+    with oslock.hold(p.state / LOCK_NAME, timeout, "memory", legacy=p.state / LEGACY_NAME):
         yield
-    finally:
-        os.close(fd)
-        try:
-            lock.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def ensure(p: Paths) -> None:
@@ -216,9 +138,10 @@ def archived_entries(p: Paths) -> list[dict]:
 
 def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
     """Remove these note lines from the snapshot's notes section (in place, keeps hard links)."""
-    if not texts or not p.memory_index.exists():
+    was = read(p.memory_index) if texts else None
+    if was is None:
         return
-    text = p.memory_index.read_text(encoding="utf-8")
+    text = text_of(was)
     m = NOTES_BEGIN.search(text)
     end = text.find(NOTES_END, m.end()) if m else -1
     if end == -1:
@@ -228,10 +151,7 @@ def _drop_from_snapshot(p: Paths, texts: set[str]) -> None:
             if not (ln.startswith("- ") and ln[2:].strip() in texts)]
     new = text[:m.end()] + "".join(kept) + text[end:]
     if new != text:
-        with open(p.memory_index, "r+", encoding="utf-8", newline="") as fh:
-            fh.seek(0)
-            fh.write(new)
-            fh.truncate()
+        rewrite(p.memory_index, new.encode("utf-8"), was)
 
 
 def _placed(e) -> bool:
@@ -252,15 +172,6 @@ def _shown(e: dict) -> dict:
     return out
 
 
-def say_skipped(what: str, errors: list[str]) -> None:
-    """One stderr line per error type for the damaged records of one batch: type names and counts, never content."""
-    for name in dict.fromkeys(errors):
-        n = errors.count(name)
-        said = f"a damaged {what} was" if n == 1 else f"{n} damaged {what}s were"
-        print(f"ccx: {said} skipped ({name})", file=sys.stderr)
-        hooktimeout.note(name, f"damaged {what}", n)
-
-
 def readable(es: list[dict]) -> list[dict]:
     """Notes as `ccx mem show` prints them (`_shown`): one without words is left out, with one stderr line."""
     out, bad = [], []
@@ -279,18 +190,14 @@ def _last_seq(p: Paths) -> int:
 
 
 def load_cursors(p: Paths) -> dict:
-    f = _cursors(p)
-    if f.exists():
-        try:
-            return json.loads(f.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    return {}
+    return tailread.read_json(_cursors(p))
 
 
 def _save_cursors(p: Paths, c: dict) -> None:
-    _cursors(p).parent.mkdir(parents=True, exist_ok=True)
-    _cursors(p).write_text(json.dumps(c, indent=2), encoding="utf-8")
+    try:
+        tailread.save_json(_cursors(p), c)
+    except PermissionError as e:      # in use (Windows): better the same notes once more than a note or a start lost
+        hooktimeout.note(e, "memory cursor")
 
 
 STALE_DAYS = 30
@@ -456,7 +363,7 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
             e["kind"] = parse_kind(kind)
         if source:
             e["source"] = source           # where the fact came from (a file, a command, a page)
-        fold_text = None
+        fold_text = not_replaced = None
         if supersedes:
             old = [x for x in es + archived_entries(p) if x["seq"] == supersedes]
             if not old:
@@ -466,13 +373,16 @@ def add(p: Paths, text: str, by: str, topic: str = "general", source: str | None
         with open_append(_journal(p)) as f:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
         if fold_text:
-            _drop_from_snapshot(p, {fold_text})    # after the journal write: a failed write must not lose the old line
+            try:                                   # after the journal write: a failed write must not lose the old line
+                _drop_from_snapshot(p, {fold_text})
+            except (NotRewritten, OSError) as x:   # the note is saved: an error here would make the caller save it twice
+                not_replaced = f"{x}. The new note is saved; the next `ccx mem compact` takes the old one out"
         # the writer has obviously "seen" its own entry
         c = load_cursors(p)
         if c.get(by, 0) == seq - 1:
             c[by] = seq
             _save_cursors(p, c)
-        return e
+        return {**e, "not_replaced": not_replaced} if not_replaced else e
 
 
 def delta(p: Paths, me: str, advance: bool = True) -> list[dict]:
@@ -809,7 +719,10 @@ def compact(p: Paths) -> dict:
         es, shown, left = _split_journal(p)
         if not es:
             return {"folded": 0, "seq": snapshot_seq(p)}
-        text = p.memory_index.read_text(encoding="utf-8")
+        was = read(p.memory_index)
+        if was is None:
+            raise FileNotFoundError(f"snapshot {p.memory_index} does not exist")
+        text = text_of(was)
         head, found, tail = _split_notes(text)
         blocks: dict[str, list[str]] = {}
         for topic, items in found.items():      # a heading or journal line from before the checks in `add`
@@ -831,15 +744,17 @@ def compact(p: Paths) -> dict:
         body = "\n".join(f"### {topic}\n" + "\n".join(f"- {t}" for t in items) for topic, items in blocks.items())
         section = f"<!-- ccx:notes begin seq={seq} -->\n{NOTES_TITLE}\n\n{body}\n{NOTES_END}"
         new = head.rstrip() + "\n\n" + section + ("\n" + tail.lstrip("\n") if tail.strip() else "\n")
-        with open(p.memory_index, "r+", encoding="utf-8", newline="") as f:   # in place: keeps hard links
-            f.seek(0)
-            f.write(new)
-            f.truncate()
+        rewrite(p.memory_index, new.encode("utf-8"), was)
         arch = p.memory / "journal.archive.jsonl"
         with open_append(arch) as f:
             for e in es:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        write_log_text(_journal(p), "".join(line + "\n" for line in left))
+        rest = _journal(p).with_name(f"{_journal(p).name}.{os.getpid()}.tmp")       # ccx's own file: replaced in one step
+        try:
+            write_log_text(rest, "".join(line + "\n" for line in left))
+            replace(rest, _journal(p))
+        finally:
+            rest.unlink(missing_ok=True)
         return {"folded": len(es), "seq": seq, "snapshot": str(p.memory_index),
                 "snapshot_bytes": len(new.encode("utf-8"))}
 

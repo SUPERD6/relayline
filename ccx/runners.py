@@ -2,20 +2,27 @@
 command line, its output, where its files are, what it can do) lives in ccx/agents/<name>.py."""
 from __future__ import annotations
 
-import locale
+import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
+
+from .agents import all_adapters
+from .cliparts import Invocation, Outcome, decode_output, quota_hint
 from .config import loads_deep_safe
+from .osproc import exe_path, git_exe, group_flags, kill_tree, pid_alive, which  # noqa: F401 — the names it had
+
+# what the adapters say, by agent name
+BUILDERS = {a.name: a.build for a in all_adapters()}
+PARSERS = {a.name: a.parse for a in all_adapters()}
+TESTED_VERSIONS = {a.name: a.tested_version for a in all_adapters()}
 
 
-LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID")
+LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID", "CCX_COPY_ADDED")
 
 
 def without_launcher_vars(env: Mapping[str, str]) -> dict[str, str]:
@@ -38,266 +45,16 @@ def real_objects(env: Mapping[str, str] | None = None, attrs: str | None = None)
             **({"GIT_ATTR_SOURCE": attrs} if attrs else {})}
 
 
-def decode_output(data: bytes) -> str:
-    """Text an agent CLI wrote (its stdout, stderr or an output file), without losing a character (#335).
+class AsksFirst:
+    """`subprocess` for a skill script that ccx loads (the copy in the hub may be an older one): its git commands ask
+    first like ccx's own. `Held` is an OSError, which it takes for a missing git."""
+    def __getattr__(self, name: str):
+        return getattr(subprocess, name)
 
-    UTF-8 first (what Codex, Claude and DeepSeek write). A line that is mostly UTF-8 with a stray bad byte stays
-    UTF-8; a line with more bad bytes than valid UTF-8 characters is tried in this machine's locale encoding
-    (cp936/GBK on a Chinese Windows, where a CLI that follows the code page writes it). Bytes still undecodable are
-    kept visible as \\xNN instead of becoming U+FFFD, which could never be turned back (best effort: a fragment of
-    such a line that happens to be valid UTF-8 is shown as that character). Newlines are normalised the way
-    text-mode pipes did (\\r\\n and \\r become \\n)."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        loose = data.decode("utf-8", errors="surrogateescape")       # bad bytes become U+DC80..U+DCFF
-        bad = sum(1 for c in loose if "\udc80" <= c <= "\udcff")
-        good = sum(1 for c in loose if ord(c) > 127) - bad
-        text = None
-        if good <= bad:
-            try:
-                text = data.decode(locale.getpreferredencoding(False))
-            except (UnicodeDecodeError, LookupError):
-                pass
-        if text is None:
-            text = "".join(f"\\x{ord(c) - 0xDC00:02x}" if "\udc80" <= c <= "\udcff" else c for c in loose)
-    return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
-AUTH_HINTS = ("401", "unauthorized", "not logged in", "login", "authenticate", "api key")
-QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resource_exhausted", "too many requests",
-               "limit reached", "credits", "exhausted your capacity")
-
-
-MODEL_HINTS = ("model is not supported", "is not supported when using", "model_not_found", "model not found",
-               "does not exist or you do not have access", "unsupported model", "not available for your",
-               "invalid model", "unknown model")
-
-
-def match_hint(text: str, hints: tuple[str, ...]) -> tuple[str, int] | None:
-    """Return the first matching hint and its position, preserving hint-list priority.
-
-    Text hints keep substring matching; numeric hints reject adjacent ASCII letters/digits so ASCII identifiers
-    and longer numbers cannot look like HTTP statuses. Non-ASCII text, underscores and punctuation are valid boundaries.
-    """
-    low = (text or "").lower()
-    for hint in hints:
-        numeric = hint.isdigit()
-        # Keep numeric offsets in the original text; lowercasing can expand a letter (e.g. U+0130).
-        source = (text or "") if numeric else low
-        i = source.find(hint)
-        while i != -1:
-            end = i + len(hint)
-            if not numeric or (
-                (i == 0 or not (source[i - 1].isascii() and source[i - 1].isalnum()))
-                and (end == len(source) or not (source[end].isascii() and source[end].isalnum()))
-            ):
-                return hint, i
-            i = source.find(hint, i + 1)
-    return None
-
-
-def classify(text: str) -> str:
-    if match_hint(text, MODEL_HINTS):
-        return "model"          # this account can't use this model: try another model, not a stronger effort
-    if match_hint(text, QUOTA_HINTS):
-        return "quota"
-    if match_hint(text, AUTH_HINTS):
-        return "auth"
-    return "error"
-
-
-_WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD"
-_LAUNCH_EXTS = (".exe", ".com")        # what CreateProcess itself adds to a bare name; .cmd/.bat go through cmd.exe
-
-
-def which(name: str, path: str | None = None, exts: tuple[str, ...] | None = None) -> str | None:
-    """`shutil.which` that never finds a program through the current directory on Windows (#727).
-
-    A task repository is untrusted: a `node.exe` / `claude.cmd` / `git.exe` it carries must not win over the
-    program on PATH. `shutil.which` searches "." first on Windows in Python 3.11, and in 3.12+ unless
-    NeedCurrentDirectoryForExePath says no (that is the `NoDefaultCurrentDirectoryInExePath` environment variable,
-    which we cannot ask every user to set); passing `path=` does not help in any of them. So on Windows the PATH
-    directories are walked here and the answer is an absolute path. Only absolute PATH entries are searched: an
-    empty entry, "." , a relative directory, a drive-relative `C:bin`, a root-relative `\\bin` (no drive) and an unexpanded `%VAR%\\bin` would all
-    resolve against the current directory or its drive (and Python 3.11 and 3.13 disagree on whether `\\bin` is
-    absolute), so only an entry with a drive letter or a UNC share is searched and the rest are skipped.
-
-    Differences from `shutil.which`, besides the current directory: a PATHEXT that is unset or empty falls back to
-    `.COM;.EXE;.BAT;.CMD` (shutil's default is longer); a name that already ends in one of those extensions is tried
-    as written only; double quotes around a PATH entry are removed; and `exts`, when given, replaces PATHEXT
-    (`exe_path` passes `.exe`/`.com`). A name with a directory part or a drive (`.\\x`, `C:\\x`) is an explicit path
-    and goes to `shutil.which` unchanged, as does everything on Linux and macOS."""
-    if os.name != "nt" or os.path.isabs(name) or any(c in name for c in "/\\:"):
-        return shutil.which(name, path=path)
-    raw = os.environ.get("PATH", "") if path is None else path
-    wanted = exts if exts is not None else tuple((os.environ.get("PATHEXT") or _WIN_PATHEXT).split(";"))
-    wanted = tuple(e for e in wanted if e)
-    low = name.lower()
-    names = [name] if any(low.endswith(e.lower()) for e in wanted) else [name + e for e in wanted]
-    seen: set[str] = set()
-    for d in raw.split(os.pathsep):
-        d = d.strip().strip('"')
-        if not d or not (os.path.splitdrive(d)[0] and os.path.isabs(d)) or os.path.normcase(d) in seen:
-            continue
-        seen.add(os.path.normcase(d))
-        for n in names:
-            cand = os.path.join(d, n)
-            if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                return cand
-    return None
-
-
-_EXE_CACHE: dict[tuple[str, str], str] = {}
-
-
-def exe_path(name: str) -> str:
-    """What to put first in an argv that starts a helper program by its bare name (`git`, `taskkill`...). On Windows
-    that is the absolute path of an `.exe`/`.com` on PATH: a bare name handed to `subprocess` is searched for in the
-    parent process's current directory too (measured: a planted `gh.exe` ran when the parent had no
-    `NoDefaultCurrentDirectoryInExePath` in its own environment), and a `.cmd`/`.bat` is never chosen, because Python
-    starts those through cmd.exe without escaping the arguments. Raises FileNotFoundError when there is none
-    (what `subprocess` would have raised). Elsewhere the name itself: nothing changes on Linux and macOS."""
-    if os.name != "nt":
-        return name
-    key = (name, os.environ.get("PATH", ""))
-    hit = _EXE_CACHE.get(key)
-    if hit and os.path.isfile(hit):
-        return hit
-    found = which(name, exts=_LAUNCH_EXTS)
-    if not found:
-        raise FileNotFoundError(f"{name} (.exe) not found on PATH")
-    _EXE_CACHE[key] = found
-    return found
-
-
-def _adapter(agent: str):
-    try:
-        from .agents import NAMES, get
-        return get(agent) if agent in NAMES else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def command_name(agent: str) -> str:
-    ad = _adapter(agent)
-    return (ad.command if ad else "") or agent
-
-
-def path_bin(agent: str) -> str | None:
-    """The agent's program on PATH, by the name its adapter gives."""
-    name = command_name(agent)
-    return which(name) or (which(name + ".cmd") if os.name == "nt" else None)
-
-
-def find_bin(agent: str) -> str | None:
-    override = os.environ.get(f"CCX_{agent.upper()}_BIN")
-    if override:
-        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
-            return which(override)             # a bare program name: PATH decides, never the current directory
-        return override
-    found = path_bin(agent)
-    if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
-        return found
-    ad = _adapter(agent)                  # not on PATH: the adapter may know where its app keeps it
-    return ad.locate() if ad and ad.locate else None
-
-
-def bin_argv(agent: str) -> list[str]:
-    """argv prefix for the agent. Overrides may be 'python path/to/fake.py'."""
-    b = find_bin(agent)
-    if not b:
-        raise FileNotFoundError(
-            f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN.")
-    if b.endswith(".py"):
-        import sys
-        return [sys.executable, b]
-    return [b]
-
-
-@lru_cache(maxsize=None)
-def cli_version(agent: str) -> str:
-    """First line of `<agent> --version`, "" when unknown. Cached per process."""
-    try:
-        r = subprocess.run([*bin_argv(agent), "--version"], capture_output=True, text=True, timeout=20,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
-
-
-@dataclass
-class Invocation:
-    argv: list[str]
-    stdin: str
-    cwd: Path
-    last_message_file: Path | None = None
-    spill_dir: Path | None = None        # where a long --settings JSON goes as a file (#585); None = always inline
-    settings_file: Path | None = None    # the file ccx wrote for `--settings` (the credential guard may rewrite it)
-    receipt: dict | None = None          # task and dispatch IDs of this launch, for delegate.run
-
-
-@dataclass
-class Outcome:
-    ok: bool
-    session_id: str | None = None
-    result: dict | None = None
-    raw_text: str = ""
-    usage: dict = field(default_factory=dict)
-    cost_usd: float | None = None
-    error: str | None = None
-    auth_problem: bool = False
-    kind: str = "ok"            # ok | quota | auth | error | timeout
-    retry_after: str | None = None
-    permission_denials: int | None = None   # tool calls the CLI refused (Claude's result event); None: not reported
-    stalled: bool = False       # kind "timeout" because no stdout line came for stall_sec (run.stall_minutes)
-    # #392 timing (None: the process never started, or no stdout line came): when the CLI process started and when
-    # its first stdout line arrived, wall clock (UTC ISO 8601); startup_seconds is the gap on a monotonic clock. That
-    # line is usually the CLI's start event (Claude's system init, Codex's thread.started): process start-up, not the
-    # first model request's latency; a non-JSON warning line printed first counts as well
-    started_at: str | None = None
-    first_event_at: str | None = None
-    startup_seconds: float | None = None
-    # #817 (Claude only, never written to a record): the last request's own usage (`result.usage`) when `usage` above
-    # is the session's `modelUsage` totals; None when `usage` came from `result.usage` alone (no modelUsage), which a
-    # resumed session must not have an earlier total subtracted from
-    cumulative_from: dict | None = None
-    receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
-
-
-# Usage is normalized to the same four buckets for every agent (billing differs per bucket):
-#   input_tokens        fresh, uncached input
-#   cache_write_tokens  input written to the prompt cache (Anthropic bills 1.25x input for 5-minute,
-#                       2x for 1-hour entries; cache_write_1h_tokens is the 1-hour part)
-#   cached_input_tokens input read from the cache (~0.1x input)
-#   output_tokens       output incl. reasoning
-# OpenAI/Codex reports cached tokens INSIDE input_tokens; Anthropic reports them separately.
-def usage_dict(fresh=0, write=0, write_1h=0, cached=0, out=0) -> dict:
-    return {"input_tokens": int(fresh), "cache_write_tokens": int(write), "cache_write_1h_tokens": int(write_1h),
-            "cached_input_tokens": int(cached), "output_tokens": int(out)}
-
-
-def _json_from_text(text: str) -> dict | None:
-    if not text:
-        return None
-    t = text.strip()
-    if t.startswith("```"):
-        t = t.strip("`")
-        t = t[t.find("{"):] if "{" in t else t
-    try:
-        v = loads_deep_safe(t)
-        return v if isinstance(v, dict) else None
-    except ValueError:
-        a, b = t.find("{"), t.rfind("}")
-        if a != -1 and b > a:
-            try:
-                v = loads_deep_safe(t[a:b + 1])
-                return v if isinstance(v, dict) else None
-            except ValueError:
-                return None
-    return None
-
-
+    def run(self, argv, **kwargs):
+        if argv[0] == "git":
+            argv = [git_exe(kwargs.get("cwd")), *argv[1:]]
+        return subprocess.run(argv, **kwargs)
 
 
 def _first_session_id(agent: str, line: str) -> str | None:
@@ -310,38 +67,14 @@ def _first_session_id(agent: str, line: str) -> str | None:
     if agent == "codex" and ev.get("type") == "thread.started":
         return ev.get("thread_id")
     if agent != "codex":
-        return ev.get("session_id")
+        return ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
     return None
 
 
-def group_flags() -> dict:
-    """Popen arguments that start a child in its own process group, so it and everything it starts (a .cmd shim's
-    real CLI, the CLI's own tool processes) can be stopped together by kill_tree."""
-    if os.name == "nt":
-        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    return {"start_new_session": True}
-
-
-def kill_tree(pid: int | None) -> bool:
-    """Kill a process started with group_flags() and every process under it: Windows `taskkill /T /F`, POSIX its
-    process group (start_new_session makes the group id the child's pid, and the group outlives its leader)."""
-    if not pid:
-        return False
-    try:
-        if os.name == "nt":
-            r = subprocess.run([exe_path("taskkill"), "/PID", str(int(pid)), "/T", "/F"], capture_output=True,
-                               stdin=subprocess.DEVNULL, timeout=30)
-            return r.returncode == 0
-        import signal
-        os.killpg(int(pid), signal.SIGKILL)
-        return True
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-# #911: a Windows Job Object around a check's process tree, so a timeout or `ccx stop` also ends the orphans that
-# `taskkill /T` cannot find (their parent already exited). No limit is set: not kill-on-close (what a check that ended
-# normally leaves running keeps running) and not breakaway-OK (Git Bash would take every child out of the job).
+# #911: a Windows Job Object around the process tree of a check, and of a sub-agent (_AgentJob, #1885), so a timeout or
+# `ccx stop` also ends the orphans that `taskkill /T` cannot find (their parent already exited). No limit is set: not
+# kill-on-close (what one that ended normally leaves running keeps running) and not breakaway-OK (Git Bash would take
+# every child out of the job).
 # Each helper returns a reason instead of raising, so a machine without jobs falls back to kill_tree alone.
 _JOB_API = None                 # (kernel32, ctypes) once prepared, or the exception that stopped it
 
@@ -360,6 +93,11 @@ def _job_api():
             k.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
             k.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
             k.CloseHandle.argtypes = (wintypes.HANDLE,)
+            k.QueryInformationJobObject.restype = wintypes.BOOL
+            k.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                    ctypes.c_void_p)
+            k.WaitForSingleObject.restype = wintypes.DWORD
+            k.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
             _JOB_API = (k, ctypes)
         except Exception as e:  # noqa: BLE001 — no job, today's kill
             _JOB_API = e
@@ -426,6 +164,85 @@ def _tree_job_close(job) -> None:
         _JOB_API[0].CloseHandle(job)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _tree_job_hold(job) -> dict:
+    """{number: a handle to wait on} for every process in the job now. A process has let go of its files only when such a
+    handle says it has ended: its number and the job's own count may be gone earlier."""
+    k, ct = _JOB_API
+    buf = ct.create_string_buffer(8 + 8 * 4096)              # JOBOBJECT_BASIC_PROCESS_ID_LIST: two counts, then the numbers
+    if not k.QueryInformationJobObject(job, 3, buf, len(buf), None) and ct.get_last_error() != 234:     # MORE_DATA
+        raise OSError(f"QueryInformationJobObject failed (winerror {ct.get_last_error()})")
+    n = ct.cast(buf, ct.POINTER(ct.c_uint32))[1]
+    pids = (ct.c_size_t * n).from_buffer(buf, 8)
+    return {pid: h for pid in pids if (h := k.OpenProcess(0x00100000, False, pid))}                     # SYNCHRONIZE
+
+
+JOB_END_SEC = 5.0               # the most a stop waits for the processes it ended to be gone
+
+
+class _AgentJob:
+    """The Windows Job Object around a sub-agent's process tree (`execute`), the one a check has (#911); it does nothing
+    on other systems, where killing the process group reaches such an orphan (#1885). `why`: why it is not there, or did
+    not end everything; "" otherwise. The threads that stop a run share it with the one that closes it, hence the lock."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.job, self.why = _tree_job_new() if os.name == "nt" else (None, "")
+
+    def add(self, proc) -> None:
+        if self.job is None:
+            return
+        why = _tree_job_add(self.job, proc.pid)
+        if why:
+            self.close()
+            self.why = "" if proc.poll() is not None else why       # one that already ended cannot join: no fallback
+
+    def end(self, tree=lambda: None) -> None:
+        """End the process tree (`tree`: what started before the job held it is found only that way), then everything in
+        the job, and wait until those processes are gone, so that nothing holds their files any more."""
+        import time
+        with self.lock:
+            if self.job is None:
+                tree()
+                return
+            held: dict = {}
+            try:
+                held = _tree_job_hold(self.job)
+            except Exception as e:  # noqa: BLE001 — not waited for, but ended
+                self.why = f"{type(e).__name__}: {e}"
+            try:
+                try:
+                    tree()
+                finally:                            # also on a second Ctrl-C while taskkill runs
+                    _tree_job_end(self.job)
+                late = time.monotonic() + JOB_END_SEC
+                while held:
+                    left = [pid for pid, h in held.items() if _JOB_API[0].WaitForSingleObject(
+                        h, max(0, int((late - time.monotonic()) * 1000)))]
+                    if left:
+                        self.why = f"{len(left)} of the processes it ended were not gone after {JOB_END_SEC:g} s: {left}"
+                        return
+                    _drop(held)
+                    held = _tree_job_hold(self.job)             # one that was just starting
+                    _tree_job_end(self.job)
+            except OSError as e:
+                self.why = f"{type(e).__name__}: {e}"
+            finally:
+                _drop(held)
+
+    def close(self) -> None:
+        with self.lock:
+            job, self.job = self.job, None
+            if job is not None:
+                _tree_job_close(job)
+
+
+def _drop(held: dict) -> None:
+    while held:
+        _JOB_API[0].CloseHandle(held.popitem()[1])
+
 
 # #959, Linux only: a process in a check that moved to a session or process group of its own is not reached by
 # kill_tree (killpg). ccx does not end it (the maintainer chose "report only", 2026-12-11), but says it is left: the
@@ -723,8 +540,10 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
         holder = None
         if pid in table:
             holder = _win_start_int(pid)
-            if holder is None:
-                return []                      # something holds the number and cannot be read: nothing to compare with
+            # Not readable: it left the system after the snapshot, as if it had never been in it (#1636), or something
+            # holds the number and refuses. pid_alive says no to both; a new snapshot tells them apart.
+            if holder is None and pid in (_win_table() or {pid: None}):
+                return []                      # nothing to compare with
             if holder == s0 and pid_alive(pid):
                 return []                      # the sub-agent itself is still there: nothing was left
             holder = None if holder == s0 else holder
@@ -878,30 +697,6 @@ def _tree_job_left(job, how: str) -> tuple[tuple[int, bool] | None, str]:
         return None, f"the look for processes it started that are still running failed ({type(e).__name__})"
 
 
-def pid_alive(pid: int | None) -> bool:
-    """Is this process still running? (Windows: os.kill(pid, 0) would terminate it, so ask the kernel instead.)"""
-    if not pid:
-        return False
-    if os.name == "nt":
-        import ctypes
-        k = ctypes.windll.kernel32
-        h = k.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
-        finally:
-            k.CloseHandle(h)
-    try:
-        os.kill(int(pid), 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
 def _win_start(pid: int) -> str | None:
     """Windows: the process's creation time (a FILETIME, fixed when it started: a changed clock does not move it)."""
     import ctypes
@@ -922,6 +717,39 @@ def _win_start(pid: int) -> str | None:
         return f"nt:{(t[0].dwHighDateTime << 32) | t[0].dwLowDateTime}"
     finally:
         k.CloseHandle(h)
+
+
+def win_starts() -> dict[int, str]:
+    """Windows: {process number: its start, as proc_start gives it} for every process, also those this account may not
+    open, from one NtQuerySystemInformation list (kind 5). {} elsewhere and when it cannot be read."""
+    if os.name != "nt":
+        return {}
+    try:
+        import ctypes
+        import struct
+        ask = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+        ask.argtypes = (ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong))
+        size, need = 1 << 20, ctypes.c_ulong()
+        for _ in range(8):
+            buf = ctypes.create_string_buffer(size)
+            status = ask(5, buf, size, ctypes.byref(need)) & 0xffffffff
+            if status != 0xc0000004:                        # STATUS_INFO_LENGTH_MISMATCH: more processes than room
+                break
+            size = max(size * 2, need.value + 65536)
+        if status:
+            return {}
+        # each entry: how far the next one is at 0, CreateTime at 32, UniqueProcessId at 80 (68 in a 32-bit Python)
+        number, out, at = (("=Q", 80) if ctypes.sizeof(ctypes.c_void_p) == 8 else ("=I", 68)), {}, 0
+        while True:
+            began, = struct.unpack_from("=Q", buf, at + 32)
+            if began:
+                out[struct.unpack_from(number[0], buf, at + number[1])[0]] = f"nt:{began}"
+            step, = struct.unpack_from("=I", buf, at)
+            if not step:
+                return out
+            at += step
+    except Exception:  # noqa: BLE001 — not known, as in proc_start
+        return {}
 
 
 def _linux_start(pid: int) -> str | None:
@@ -986,6 +814,23 @@ def proc_start(pid: int | None) -> str | None:
     return None
 
 
+def clock_base() -> float:
+    """The time of day this machine started at, by its clock now: less than earlier when the clock was set back since.
+    Windows: always from the tick count, because time.monotonic reads another counter from Python 3.13 on."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.GetTickCount64.restype = ctypes.c_ulonglong
+            return round(time.time() - k.GetTickCount64() / 1000, 3)
+        except Exception:  # noqa: BLE001 — read while this module loads: no ccx command may fail on it
+            pass
+    return round(time.time() - time.monotonic(), 3)
+
+
+CLOCK_BASE_AT_START = clock_base()          # of this process: its own start is compared with others' too (ccx.nested)
+
+
 def same_process(pid: int | None, recorded: str | None) -> bool:
     """False only when it is proven that `pid` is not the process `recorded` (a proc_start string) was taken from: both
     can be read, are from the same kind of reader, and differ. Anything else (nothing recorded, an old record, not
@@ -1016,6 +861,26 @@ def same_process(pid: int | None, recorded: str | None) -> bool:
     return True
 
 
+def _start_matches(recorded, now: str | None) -> bool | None:
+    """True when a recorded process start (proc_start) and the one read now prove the same process, False when
+    they prove another one, None when they cannot be compared (nothing recorded or readable, another reader or pid
+    namespace). Stricter than same_process, which answers True for "cannot tell"."""
+    if not (isinstance(recorded, str) and recorded and now):
+        return None
+    old, new = recorded.split(":"), now.split(":")
+    if old[0] != new[0]:
+        return None
+    if old[0] in ("nt", "mac"):
+        return recorded == now
+    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
+        if old[1] != new[1]:
+            return False                 # another boot
+        if old[2] != new[2] or old[3] != new[3]:
+            return None
+        return old[4] == new[4]
+    return None
+
+
 def ccx_alive(rec: dict) -> bool:
     """Is the ccx process that owns this run record still there? Its number is alive and, where the record kept its
     start (`ccx_start`), the process holding it is the one that started the run. A number reused by an unrelated
@@ -1036,12 +901,58 @@ def wall_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+def bind_receipt(inv, ids: dict) -> None:
+    """Add the per-launch receipt to the wire prompt and its schema. The reusable task
+    text (including a retry's original prompt) must never carry an earlier attempt's IDs."""
+    from .config import RESULT_SCHEMA
+
+    note = ("\nFor these IDs, use null if you do not know them. "
+            "Return these two fields unchanged in the final JSON result: " + json.dumps(ids) + "\n")
+    schema = RESULT_SCHEMA.read_text(encoding="utf-8")
+    extended = json.loads(schema)
+    fields = {k: {"type": ["string", "null"]} for k in ids}
+    extended["properties"].update(fields)
+    extended["required"].extend(ids)
+    encoded = json.dumps(extended)
+    # The adapters send the schema as a file, inline on argv, or in the task text.
+    for flag in ("--output-schema", "--json-schema"):
+        if flag not in inv.argv:
+            continue
+        i = inv.argv.index(flag) + 1
+        if inv.argv[i] == str(RESULT_SCHEMA):
+            directory = inv.last_message_file.parent if inv.last_message_file else inv.spill_dir
+            if directory is None:
+                continue  # no per-run file location: keep the original schema and still send the note
+            path = directory / "receipt.schema.json"
+            path.write_text(encoded, encoding="utf-8")
+            inv.argv[i] = str(path)
+        else:
+            # Keep the inline adapter's relaxed required list.
+            inline = json.loads(inv.argv[i])
+            inline["properties"].update(fields)
+            inv.argv[i] = json.dumps(inline)
+    if "--input-format" in inv.argv and inv.argv[inv.argv.index("--input-format") + 1] == "stream-json":
+        msg = json.loads(inv.stdin)
+        msg["message"]["content"] = msg["message"]["content"].removesuffix(schema) + encoded + note
+        inv.stdin = json.dumps(msg) + "\n"
+    else:
+        if inv.stdin.endswith(schema):
+            inv.stdin = inv.stdin.removesuffix(schema) + encoded
+        inv.stdin += note
+
+
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
-            stall_sec: float = 0) -> tuple[Outcome, str, str]:
+            stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
-    asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap).
+    asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap): a text,
+    or (kind, text) for another kind than over_budget.
+    `on_line(line)` gets each stdout line as it arrives.
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
+    Windows: the sub-agent and what it starts are held in a Job Object, so every way of stopping it also ends a program
+    whose parent has already exited, which `taskkill /T` cannot find. One that ends by itself leaves what it started
+    running. `Outcome.tree_job` says why a stop may have missed one: the job could not be made or joined (the kill is
+    then the tree alone), or a process in it was not gone in time. Ctrl-C is passed on, without an outcome.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
     process: the outcome is user_stopped at once (#1046)."""
@@ -1050,97 +961,114 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     if stop_file and stop_file.exists():
         # #1046: a `ccx stop` that landed while the run was getting ready: the sub-agent is not started at all
         return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
+    if inv.last_message_file:
+        # an earlier attempt of this run wrote its answer there: a program that ends without one must not hand that in as
+        # its own (it was then refused as another dispatch's receipt, and the run stopped there)
+        try:
+            inv.last_message_file.unlink(missing_ok=True)
+        except OSError:
+            pass
     try:
         from .semantic_cli import launch_argv
         if inv.receipt:
-            from .prompts import bind_receipt
             bind_receipt(inv, inv.receipt)
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
     except ValueError as e:
         return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
+    job = _AgentJob()                    # before Popen: only the join is left between the start and the job
     try:
         # bytes, decoded line by line with decode_output (#335): a text-mode pipe with errors="replace" turned any
         # non-UTF-8 byte into U+FFFD for good
         proc = subprocess.Popen(argv, cwd=str(inv.cwd), env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags())
     except OSError as e:
+        job.close()
         oc = Outcome(ok=False, error=f"could not start {agent} (ccx launch failed): {e}", kind="error")
         return oc, "", ""
-    started_at, t_launch = wall_now(), time.perf_counter()       # #392: launch moment
-    first_event: list = []                                         # [(wall, monotonic)] of the first stdout line
-    if on_start:
-        try:
-            on_start(proc.pid)
-        except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
-            pass
     err_chunks: list[str] = []
-    t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
-                             daemon=True)
-    t_err.start()
-    try:
-        # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
-        proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
-        proc.stdin.close()
-    except (BrokenPipeError, OSError):
-        pass
     out_lines: list[str] = []
     seen = False
     fired: list[bool] = []
-
-    def _stop():
-        if not kill_tree(proc.pid):       # the whole tree: a .cmd shim's child would otherwise run on
-            proc.kill()
-
-    def _kill():
-        fired.append(True)
-        _stop()
-
-    timer = threading.Timer(timeout, _kill)
-    timer.start()
     stopped: list[tuple[str, str]] = []      # (kind, why)
     done_ev = threading.Event()
-
-    def _watch():
-        import time
-        nxt = time.monotonic() + watch_every
-        while not done_ev.wait(min(1.0, watch_every) if stop_file else watch_every):
-            if stop_file and stop_file.exists():
-                stopped.append(("user_stopped", "stopped by `ccx stop`"))
-                _stop()
-                return
-            if not watch or time.monotonic() < nxt:
-                continue
-            nxt = time.monotonic() + watch_every
-            try:
-                why = watch()
-            except Exception:  # noqa: BLE001 — a failing check never stops the run
-                why = None
-            if why:
-                stopped.append(("over_budget", why))
-                _stop()
-                return
-    if watch or stop_file:
-        threading.Thread(target=_watch, daemon=True).start()
-    last_event = [time.monotonic()]          # the last stdout line (each is one event of the CLI's JSON stream)
-
-    def _stall():
-        while not done_ev.wait(min(1.0, stall_sec / 4)):
-            quiet = time.monotonic() - last_event[0]
-            if quiet >= stall_sec and not fired and not stopped and not (stop_file and stop_file.exists()):
-                stopped.append(("stalled", f"stalled: no event from {agent} for {quiet:.0f}s "
-                                           f"(run.stall_minutes = {stall_sec / 60:g})"))
-                _stop()
-                return
-    if stall_sec and stall_sec > 0:
-        threading.Thread(target=_stall, daemon=True).start()
+    timer = None
     rc = -1
-    try:
+
+    def _stop():
+        def tree():
+            if not kill_tree(proc.pid):       # the whole tree: a .cmd shim's child would otherwise run on
+                proc.kill()
+        job.end(tree)
+    try:                        # from here on Ctrl-C ends the sub-agent, also while it is still starting
+        job.add(proc)
+        started_at, t_launch = wall_now(), time.perf_counter()       # #392: launch moment
+        first_event: list = []                                         # [(wall, monotonic)] of the first stdout line
+        if on_start:
+            try:
+                on_start(proc.pid)
+            except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
+                pass
+        t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
+                                 daemon=True)
+        t_err.start()
+        try:
+            # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
+            proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+        def _kill():
+            fired.append(True)
+            _stop()
+
+        timer = threading.Timer(timeout, _kill)
+        timer.start()
+
+        def _watch():
+            import time
+            nxt = time.monotonic() + watch_every
+            while not done_ev.wait(min(1.0, watch_every) if stop_file else watch_every):
+                if stop_file and stop_file.exists():
+                    stopped.append(("user_stopped", "stopped by `ccx stop`"))
+                    _stop()
+                    return
+                if not watch or time.monotonic() < nxt:
+                    continue
+                nxt = time.monotonic() + watch_every
+                try:
+                    why = watch()
+                except Exception:  # noqa: BLE001 — a failing check never stops the run
+                    why = None
+                if why:
+                    stopped.append(why if isinstance(why, tuple) else ("over_budget", why))
+                    _stop()
+                    return
+        if watch or stop_file:
+            threading.Thread(target=_watch, daemon=True).start()
+        last_event = [time.monotonic()]          # the last stdout line (each is one event of the CLI's JSON stream)
+
+        def _stall():
+            while not done_ev.wait(min(1.0, stall_sec / 4)):
+                quiet = time.monotonic() - last_event[0]
+                if quiet >= stall_sec and not fired and not stopped and not (stop_file and stop_file.exists()):
+                    stopped.append(("stalled", f"stalled: no event from {agent} for {quiet:.0f}s "
+                                               f"(run.stall_minutes = {stall_sec / 60:g})"))
+                    _stop()
+                    return
+        if stall_sec and stall_sec > 0:
+            threading.Thread(target=_stall, daemon=True).start()
         for raw in proc.stdout:
             last_event[0] = time.monotonic()
             if not first_event:
                 first_event.append((wall_now(), time.perf_counter()))
             line = decode_output(raw)
             out_lines.append(line)
+            if on_line:
+                try:
+                    on_line(line)
+                except Exception:  # noqa: BLE001 — showing the output must never kill the run
+                    pass
             if not seen and on_session:
                 sid = _first_session_id(agent, line.strip())
                 if sid:
@@ -1150,12 +1078,16 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                     except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                         pass
         rc = proc.wait()
+        if fired or stopped or stop_file and stop_file.exists():
+            job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
     finally:
-        timer.cancel()
+        if timer:
+            timer.cancel()
         done_ev.set()
+        job.close()
     timed_out = bool(fired)
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
@@ -1164,7 +1096,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
-    oc.started_at = started_at
+    oc.started_at, oc.exit_code, oc.tree_job = started_at, rc, job.why
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)
@@ -1172,22 +1104,15 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         oc.error, oc.kind = f"timed out after {timeout}s", "timeout"
     if not stopped and stop_file and stop_file.exists() and not oc.ok:
         stopped.append(("user_stopped", "stopped by `ccx stop`"))   # `ccx stop` killed the tree itself
-    if stopped and not (stopped[0][0] in ("user_stopped", "stalled") and oc.ok):
+    if stopped and not (stopped[0][0] in ("user_stopped", "stalled", "max_usd") and oc.ok):
         # a stop that came as the sub-agent finished keeps its finished result: nothing done is thrown away
         oc.ok, oc.kind, oc.error = False, *stopped[0]
         if oc.kind == "stalled":
             # kept as a timeout: every rule for a timeout (no climb, resumable, not learned as the model's
             # failure, ccx resume / ui / lanes / merge) applies unchanged; `stalled` says which kind of timeout
             oc.kind, oc.stalled = "timeout", True
+    if oc.kind == "quota" and not oc.retry_after and quota_hint(oc.error or ""):
+        # whatever the agent, but only from an error that is itself the quota one: a later error may name another time
+        from .quota_signals import parse_reset_time
+        oc.retry_after = parse_reset_time(oc.error)
     return oc, so, se
-
-
-# per-agent builders and parsers, from the adapters (imported last: they use the shared pieces above)
-from .agents import all_adapters as _adapters  # noqa: E402
-from .agents.claude import claude_invocation, parse_claude  # noqa: E402,F401
-from .agents.codex import CODEX_KEEP, _codex_kept_settings, codex_invocation, parse_codex  # noqa: E402,F401
-from .agents.gemini import GEMINI_P, gemini_invocation, parse_gemini  # noqa: E402,F401
-
-BUILDERS = {a.name: a.build for a in _adapters()}
-PARSERS = {a.name: a.parse for a in _adapters()}
-TESTED_VERSIONS = {a.name: a.tested_version for a in _adapters()}

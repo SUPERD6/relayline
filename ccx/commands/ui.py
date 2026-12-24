@@ -6,12 +6,13 @@ import os
 import sys
 from pathlib import Path
 
-from .. import desk_seen, ui
+from .. import desk_seen
 from ..config import paths
 from .common import _out
 
 
 def _serve(p, project, days: float, a) -> int:
+    from .. import ui            # the web UI (http.server, email, ssl): only for the page, not to register (#1686)
     workbench = getattr(a, "workbench", False)
     if workbench and a.export:
         print("--workbench is a live page only: use --export without it for a snapshot", file=sys.stderr)
@@ -21,7 +22,7 @@ def _serve(p, project, days: float, a) -> int:
         _out({"snapshot": str(out)})
         print(f"next: open {out} in a browser", file=sys.stderr, flush=True)
         return 0
-    srv = ui.UI(p, project, days, port=a.port, workbench=workbench)
+    srv = ui.UI(p, project, days, port=a.port, workbench=workbench, parse=getattr(a, "parse", None))
     print(f"ccx ui: {srv.url}", flush=True)
     print(f"next: open {srv.url} in a browser" + ("" if a.no_open else " (opening it now)"), file=sys.stderr,
           flush=True)
@@ -40,11 +41,21 @@ def _serve(p, project, days: float, a) -> int:
 
 
 def _changes(p, project, days: float, a) -> int:
-    """#1257: what is news since this machine's last look, as JSON; reads only, unless --seen says the list was shown."""
-    from .. import ui as page, workbench
-    index, _ = workbench.collect(page.Reader(p, keep_last=False), project, days)
-    out = desk_seen.report(p, index, days, seen=a.seen, offset=a.offset, limit=a.limit)
-    _out(out)
+    """A named reader never reads or advances the person's last-look position."""
+    from .. import desk_events, desk_reader
+    if a.reader:
+        out = desk_reader.report(p, project, days, reader=a.reader, seen=a.seen, ack=a.ack, offset=a.offset, limit=a.limit)
+    else:
+        index = desk_events.collect(p, project, days)
+        out = desk_seen.report(p, index, days, seen=a.seen, offset=a.offset, limit=a.limit)
+    try:
+        _out(out)
+    except UnicodeEncodeError:  # Unpaired surrogates can occur in the text of a question.
+        import json
+        print(json.dumps(out, indent=2))
+    if out.get("mark_error") == "UnknownEvent":
+        print("ccx ui: event_id is stale or outside this query; nothing was marked", file=sys.stderr)
+        return 1
     if out.get("mark_error"):
         print(f"ccx ui: could not write the position of what was last seen ({out['mark_error']}); nothing was marked",
               file=sys.stderr)
@@ -53,7 +64,16 @@ def _changes(p, project, days: float, a) -> int:
 
 
 def cmd_ui(a) -> int:
+    from .. import desk_reader
     changes, seen = getattr(a, "changes", False), getattr(a, "seen", False)
+    a.reader, a.ack = getattr(a, "reader", None), getattr(a, "ack", None)
+    if a.reader is not None and (not changes or not desk_reader.NAME.fullmatch(a.reader)):
+        print("--reader needs --changes and a name of 1-64 ASCII letters, digits, dots, dashes or underscores "
+              "starting with a letter or digit", file=sys.stderr)
+        return 2
+    if a.ack is not None and (not a.reader or seen or not desk_reader.EVENT.fullmatch(a.ack)):
+        print("--ack needs --changes --reader NAME and one event_id, without --seen", file=sys.stderr)
+        return 2
     if seen and not changes:
         print("--seen goes with --changes", file=sys.stderr)
         return 2
@@ -101,10 +121,15 @@ def cmd_demo(a) -> int:
             print(f"ccx demo: kept {base}", file=sys.stderr, flush=True)
 
 
+def cmd_notify(a) -> int:
+    from .. import notify
+    return notify.run(paths(), once=a.once)
+
+
 def cmd_now(a) -> int:
     import json
     from .. import now
-    card = now.collect(paths(), Path.cwd())
+    card = now.collect(paths(), Path.cwd(), offline=a.offline, refresh=a.refresh)
     if a.json:
         print(json.dumps(card, indent=2))  # escape even a lone surrogate in an agent's text
     else:
@@ -113,9 +138,17 @@ def cmd_now(a) -> int:
 
 
 def register(sub) -> None:
+    n = sub.add_parser("notify", help="experimental: silent local desktop notifications (off by default)",
+                       description="Watch local records until Ctrl+C. Set enabled = true under [notify] in "
+                       "<hub>/ccx/tiers.toml first. The first scan establishes a baseline.")
+    n.add_argument("--once", action="store_true", help="scan once and exit, keeping held events for next time")
+    n.set_defaults(fn=cmd_notify)
     n = sub.add_parser("now", help="experimental: show open work in this project, read-only")
     n.add_argument("--all", action="store_true", help="show every item without the short card's length limit")
     n.add_argument("--json", action="store_true", help="print all items as JSON")
+    network = n.add_mutually_exclusive_group()
+    network.add_argument("--offline", action="store_true", help="use only cached GitHub PRs, never start gh")
+    network.add_argument("--refresh", action="store_true", help="refresh GitHub PRs before the five-minute cache expires")
     n.set_defaults(fn=cmd_now)
     u = sub.add_parser("ui", help="a live page on this machine: who works on what across projects, what waits "
                        "for you, quota, this month's spend; buttons run ccx commands after a second click")
@@ -134,8 +167,12 @@ def register(sub) -> None:
                    "output says which --offset follows)")
     u.add_argument("--limit", type=int, default=None, help="with --changes: items per page (0 = all; "
                    f"default {desk_seen.SHOWN})")
+    u.add_argument("--reader", metavar="NAME", help="experimental: with --changes, read this name's own feed on this "
+                   "machine, separate from the person and other names. Only --seen or --ack writes receipts.")
+    u.add_argument("--ack", metavar="EVENT_ID", help="with --changes --reader NAME: acknowledge just this current event "
+                   "in the selected projects and days, even if on another page")
     u.add_argument("--seen", action="store_true", help="with --changes: after the list was shown to the person, move "
-                   "this machine's last-look position to now for the items listed by this call (the ones not listed stay new)")
+                   "this machine's last-look position for the items listed by this call (with --reader, only for that name)")
     u.add_argument("--demo", action="store_true", help="the page on made-up data (same as `ccx demo`)")
     u.add_argument("--keep", action="store_true", help="with --demo: keep the demo folder after the page closes")
     u.set_defaults(fn=cmd_ui)

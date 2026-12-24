@@ -17,7 +17,8 @@ check_status(record) -> str          the check ccx itself ran
     "passed"        it passed
     "self_checked"  it passed, but only on tests the sub-agent wrote or changed (kind ok_self_checked)
     "weak"          it passed, but the check is weak: a check that passed wrong work before (J7), an unchanged
-                    tree, or tests the sub-agent edited (basis_changed)
+                    tree, tests the sub-agent edited (basis_changed), or a program from the folder the sub-agent
+                    worked in (`program_from_task_dir`, `programs_passed_over`, #774: ccx/check_programs.py)
     "failed"        it failed (kind check_failed / check_baseline_failed, or a non-zero exit)
     "broken"        the command tested nothing (kind check_broken)
     "unknown"       stopped, never started, or fields of the wrong type
@@ -31,6 +32,13 @@ review_status(record) -> str         the independent review
     "skipped"       the review policy skipped it
     "not-run"       it was due but did not run (an error, the --max-usd cap, `ccx stop`)
     "unknown"       unclear, downgraded, partial, or fields of the wrong type
+
+review_shown(review) -> str           what to show for `record["review"]`, the one place that decides when a review may
+    read as passed (#1796): its verdict as recorded ("none" without one), except a "pass" that review_status does not
+    count, which gives that status ("not-independent", "issues" or "unknown"). Every page, receipt and hand-over takes
+    its word from here or from review_word, never from `verdict` alone
+review_word(review) -> str            the same for a line of text: such a pass keeps its "pass" and says why it does not
+    count, "pass (not independent: counts as not reviewed)"
 
 assess(record, *, current_tree=None) -> dict, always these seven keys:
     {"version": 1,
@@ -55,6 +63,12 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
     not "was it verified".
+
+receipt_ok(record) -> bool           the `ok` of a receipt and of `ccx show`: may a reader who looks at nothing else take
+    the run as having gone well? False for whatever exit_ok refuses, a sub-agent that said blocked or failed, an
+    environment problem, and a check that failed (new or old failures) or tested nothing. True is still not a verdict.
+exit_ok(record) -> bool              does `ccx run` / `resume` exit with 0? The one function here that needs a record with
+    an `ok` and raises without it.
 """
 from __future__ import annotations
 
@@ -148,11 +162,25 @@ def check_status(record: object) -> str:
     # covers.unknown is normal for every non-Python command. It describes test discovery,
     # not the exit status of the command the person explicitly requested.
     if (check.get("weak") or check.get("unchanged_tree") or check.get("basis_changed")
-            or covers.get("basis_changed")):
+            or covers.get("basis_changed") or task_program(check)):
         return "weak"
     if kind == "ok_self_checked" or check.get("basis") or covers.get("self_authored"):
         return "self_checked"
     return "passed"
+
+
+def task_program(check: dict) -> str:
+    """#774 (Windows): what to say about a check whose program may have come from the folder the sub-agent worked in,
+    "" when there is nothing. A passed check with something to say is weak evidence until somebody has looked."""
+    ran, passed = check.get("program_from_task_dir"), check.get("programs_passed_over")
+    if ran:
+        return (f"the check may have run {ran} from the task directory, new or changed since the run began, or nobody "
+                "can tell since when: read it before trusting the check")
+    if passed and isinstance(passed, list):
+        names = ", ".join(map(str, passed[:3])) + (f" and {len(passed) - 3} more" if len(passed) > 3 else "")
+        return (f"the run left {names} in the task directory, named like a program on PATH: the check ran with the one "
+                f"on PATH; look at the new file, and write .\\{str(passed[0])} in --check if the check is meant to run it")
+    return ""
 
 
 def _no_reviewer(review: dict) -> bool:
@@ -183,12 +211,35 @@ def review_status(record: object) -> str:
     verdict = review.get("verdict")
     if verdict in ("fail", "issues"):
         return "issues"
+    # Older records can pair a pass with outstanding findings (#1392). Notes are stored separately.
+    if verdict == "pass" and (review.get("issues") or review.get("issues_full")):
+        return "issues"
     if verdict in ("skipped", "not-run"):
         return verdict
     if (verdict != "pass" or review.get("error") or review.get("downgraded")
             or review.get("status", "done") != "done"):
         return "unknown"
     return "not-independent" if review.get("independent") is False else "passed"
+
+
+# what a line of text adds to a pass that review_status does not count
+NOT_COUNTED = {"not-independent": " (not independent: counts as not reviewed)",
+               "issues": " (it lists problems: not counted as passed)"}
+NOT_CERTAIN = " (incomplete or in doubt: not counted as passed)"
+
+
+def review_shown(review: object) -> str:
+    """See the module docstring."""
+    verdict = review.get("verdict") if isinstance(review, dict) else None
+    status = review_status({"review": review}) if verdict == "pass" else "passed"
+    return str(verdict or "none") if status == "passed" else status
+
+
+def review_word(review: object) -> str:
+    """See the module docstring."""
+    shown = review_shown(review)
+    return shown if not isinstance(review, dict) or review.get("verdict") != "pass" or shown == "pass" else (
+        "pass" + NOT_COUNTED.get(shown, NOT_CERTAIN))
 
 
 def _text(value: object) -> str:
@@ -221,7 +272,7 @@ _REVIEW_GOES = ("passed", "missing", "skipped", "not-independent")   # #1315: sa
 
 
 def why_stop(assessment: object, *, ok: object) -> str | None:
-    """See the module docstring. `ok`: the receipt's `ok` (delegate.compact), which says what the seven keys cannot:
+    """See the module docstring. `ok`: the receipt's `ok` (receipt.compact), which says what the seven keys cannot:
     a run ccx itself called a failure (no_changes, no_answer, a sub-agent that failed) ends finished and done.
     Reads nothing else, never the record or the disk. Only the listed values let it run: a value it does not know,
     or a key that is missing, stops it."""
@@ -234,7 +285,7 @@ def why_stop(assessment: object, *, ok: object) -> str | None:
         return "the lead rejected the previous step"
     if a.get("decision") == "accepted":
         return None
-    if ok is not True:
+    if ok is not True and a.get("check") != "failed":            # that has words of its own, below
         return "the previous step did not end ok"
     if a.get("delivery") != "done":
         return f"the previous step was not done (delivery: {a.get('delivery')})"
@@ -243,3 +294,18 @@ def why_stop(assessment: object, *, ok: object) -> str | None:
     if a.get("review") not in _REVIEW_GOES:
         return f"the previous step's review did not pass (review: {a.get('review')})"
     return None
+
+
+def receipt_ok(record: dict) -> bool:
+    """See the module docstring. The record's own `ok` (the sub-agent ended well) and the exit codes stay as they were."""
+    said = (record.get("result") or {}).get("status")
+    return (exit_ok(record) and said not in ("blocked", "failed") and record.get("kind") != "env"
+            and check_status(record) not in ("failed", "broken"))
+
+
+def exit_ok(record: dict) -> bool:
+    """What decides `ccx run` / `resume`'s exit code (0 or 2), as before `ok` also said no for status blocked/failed:
+    exit codes of existing commands stay as they were."""
+    # review_issues as a final kind = the review found problems and no fix round ran: not a success either
+    return bool(record["ok"]) and record.get("kind") not in ("review_issues", "review_failed", "check_broken",
+                                                              "no_changes", "no_answer")

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, workbench_actions, workspace
+from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, viewdata, workbench_actions, workspace
 from ccx.config import Paths
 from ccx.workbench import Desk
 from ccx.workbench_actions import Clerk, Invalid, Refused, Unconfirmed
@@ -208,16 +208,23 @@ def test_one_sided_receipt_is_shown_as_unconfirmed(tmp_path, desk):
     assert detail["note"] == "read result"
 
 
-def test_queue_membership_must_be_readable_and_unique(tmp_path, desk, monkeypatch):
+def test_queue_membership_must_be_readable_and_unique(tmp_path, desk):
     root = tmp_path / "work"
     _run(desk.p, root, label="q:q1")
     queue.add(root, "job", "brief")
     queue.update(root, "q1", run="receipt", status="done")
     assert "accept" in _find(desk, queue_id="q1")["actions"]
-    with monkeypatch.context() as m:
-        m.setattr(queue, "load", lambda path: (_ for _ in ()).throw(OSError("cannot read queue")))
-        missing = _find(desk, run_id="receipt")
-        assert missing["status"] == "conflict" and not missing["actions"]
+    f = queue.journal(root)
+    kept = f.rename(f.with_name("kept"))
+    f.mkdir()                                       # there, but it cannot be opened (#1567: read by ui.Reader.records)
+    kept_row = _find(desk, queue_id="q1")           # as read before, with nothing to press
+    assert kept_row["status"] == "unverified" and not kept_row["actions"]
+    assert desk.snapshot()["incomplete"] == 1
+    missing = _find(type(desk)(desk.p, desk.project, desk.days), run_id="receipt")      # nothing was read before
+    assert missing["status"] == "conflict" and not missing["actions"]
+    f.rmdir()
+    kept.rename(f)
+    assert "accept" in _find(desk, queue_id="q1")["actions"]
     _run(desk.p, root, "other", label="q:q1", resumed_from="receipt", resume_chain=1)
     assert _find(desk, queue_id="q1")["status"] == "history"
     orphan = _find(desk, run_id="other")
@@ -258,7 +265,7 @@ def test_recent_heartbeat_keeps_an_old_run_visible_without_claiming_progress(tmp
 def test_direct_reply_receipt_survives_a_long_thread(tmp_path, desk, monkeypatch):
     root = tmp_path / "work"
     _run(desk.p, root)
-    monkeypatch.setattr(ui, "CONV_MSGS_MAX", 2)
+    monkeypatch.setattr(viewdata, "CONV_MSGS_MAX", 2)
     prompt = board.post(root, "codex:one", "all", "@person date?", "thread")
     answer = board.post(root, "user", "codex:one", "Friday", reply_to=prompt["id"])
     for i in range(4):
@@ -681,7 +688,7 @@ def test_a_message_added_inside_the_board_lock_window_is_caught(tmp_path, desk, 
 
 
 def test_a_running_queue_refuses_a_verdict(tmp_path, desk, clerk):
-    from ccx.commands.workqueue import RUNNER
+    from ccx.queueruns import RUNNER
     root = tmp_path / "work"
     _run(desk.p, root, check={"passed": True})
     queue.add(root, "piece", "brief")
@@ -1221,14 +1228,14 @@ def test_a_broken_line_in_a_thread_does_not_block_replies(tmp_path, desk, clerk)
 
 
 def test_a_folder_that_cannot_be_resolved_keeps_the_page(tmp_path, desk, monkeypatch):
-    from ccx import workbench, workbench_history
+    from ccx import gitpaths, workbench
     _linked(tmp_path / "repo", "loop")
     (tmp_path / "repo" / ".git" / "HEAD").parent.mkdir(parents=True, exist_ok=True)
     _run(desk.p, tmp_path / "repo" / ".claude" / "worktrees" / "loop", "looped", check={"passed": True})
 
     def loop(_):
         raise RuntimeError("Symlink loop")   # what Path.resolve raises on a symlink loop in 3.11 and 3.12
-    monkeypatch.setattr(workbench_history, "_owner", loop)
+    monkeypatch.setattr(gitpaths, "_owner", loop)
     srv = ui.UI(desk.p, idle_s=60, workbench=True)
     t = _serve(srv)
     try:
@@ -1254,23 +1261,44 @@ def _find_project(desk, row):
     return next(p for p in desk.snapshot()["projects"] if p["key"] == row["project"])
 
 
-@pytest.mark.parametrize("case", ["after_run", "off", "archived already", "no session"])
+@pytest.mark.parametrize("case", ["after_run", "off", "archived already", "failed before", "no session"])
 def test_the_preview_says_when_a_verdict_archives_the_session(tmp_path, desk, clerk, monkeypatch, case):
     from ccx import archive
-    _run(desk.p, tmp_path / "work", check={"passed": True}, **({} if case == "no session" else {"session_id": "s-1"}))
+    # Keep archive selection and the journal real. Stub only the external session command.
+    attempted = []
+
+    def codex(verb, sid):
+        attempted.append((verb, sid))
+        return True, ""
+
+    monkeypatch.setattr(archive, "_codex", codex)
+    fields = {} if case == "no session" else {"session_id": "s-1",
+                                              "attempts": [{"agent": "codex", "session_id": "s-1", "seconds": 1}]}
+    _run(desk.p, tmp_path / "work", check={"passed": True}, **fields)
     row = _find(desk, run_id="receipt")
     assert "archive" not in clerk.prepare(_job(row))["writes"]           # tests switch auto-archiving off
     monkeypatch.delenv("CCX_NO_AUTO_ARCHIVE")
     if case == "off":
         monkeypatch.setattr(archive, "mode", lambda p: "off")
+    session = [["codex", "s-1", None]]
     if case == "archived already":
-        monkeypatch.setattr(archive, "archived_ids", lambda p, after_run=True: {"receipt"})
-    said = "archive" in clerk.prepare(_job(row))["writes"]
-    done = []                                # the archiving itself, replaced: what the real verdict would set off
-    monkeypatch.setattr(archive, "archive", lambda p, ids, apply=False, why="": done.append((ids, why)) or {})
-    clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
-    assert said == bool(done) == (case == "after_run")
-    assert done in ([], [(["receipt"], "after_run")])
+        archive._record(desk.p, {"run_id": "receipt", "sessions": session, "why": "after_run"})
+    if case == "failed before":
+        archive._record(desk.p, {"run_id": "receipt", "sessions": [], "archive_failed": ["s-1"],
+                                 "failed_agents": {"s-1": "codex"}, "why": "after_run"})
+    before = archive._entries(desk.p)
+    job = clerk.prepare(_job(row))
+    said = "archive" in job["writes"]
+    assert not attempted and archive._entries(desk.p) == before
+    clerk.confirm({"nonce": job["nonce"]})
+    assert said == bool(attempted) == (case in ("after_run", "failed before"))
+    assert attempted == ([("archive", "s-1")] if said else [])
+    entries = archive._entries(desk.p)
+    assert entries[:len(before)] == before and len(entries) == len(before) + int(said)
+    if said:
+        assert entries[-1]["run_id"] == "receipt" and entries[-1]["why"] == "after_run"
+        assert entries[-1]["sessions"] == session and "archive_failed" not in entries[-1]
+    assert ("receipt" in archive.archived_ids(desk.p)) == (said or case == "archived already")
 
 
 # ---------------------------------------------------------------- linked Git worktrees
@@ -1317,7 +1345,7 @@ def test_linked_worktrees_show_under_their_repository_and_write_in_their_own_fol
     assert board.entries(tree)[-1]["text"] == "the second one" and not board.entries(main)
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the workbench smoke")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the workbench smoke")
 def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_path, desk):
     from test_ui_runs import HeadlessBrowser
     root, other = tmp_path / "one", tmp_path / "two"
@@ -1444,3 +1472,55 @@ def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_pa
             b.close()
         srv.stop()
         thread.join(5)
+
+
+def _unverified(desk, root):
+    """A read-only piece whose result nobody checked: the page offers to accept it."""
+    _run(desk.p, root, "receipt", label="q:q1")
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="unverified", run="receipt")
+    return _find(desk, run_id="receipt")
+
+
+@pytest.mark.parametrize("where", ["page", "terminal"])
+def test_an_accept_taken_back_by_ccx_verify_reads_the_same_wherever_it_was_given(tmp_path, desk, clerk, monkeypatch, where):
+    root = tmp_path / "work"
+    row = _unverified(desk, root)
+    if where == "page":
+        clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
+    else:
+        assert cli.main(["q", "done", "q1", "--ok", "1", "--note", "read the result", "--cwd", str(root)]) == 0
+    monkeypatch.chdir(root)
+    assert cli.main(["verify", "receipt", "--ok", "0", "--note", "the totals are wrong after all"]) == 0
+    item = queue.load(root)["items"]["q1"]
+    assert (item["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")
+
+
+def test_a_done_piece_accepted_in_the_terminal_and_taken_back_reads_rejected(tmp_path, desk, monkeypatch):
+    """#1626: not "contradicting records" with nothing to press."""
+    root = tmp_path / "work"
+    _unverified(desk, root)
+    queue.update(root, "q1", status="done")
+    assert cli.main(["q", "done", "q1", "--ok", "1", "--note", "read the result", "--cwd", str(root)]) == 0
+    monkeypatch.chdir(root)
+    assert cli.main(["verify", "receipt", "--ok", "0", "--note", "the totals are wrong after all"]) == 0
+    assert (queue.load(root)["items"]["q1"]["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_an_accept_whose_parents_cannot_be_updated_now_still_counts(tmp_path, desk, clerk, monkeypatch, held):
+    """#1629: the verdict and the queue are written; only the update after them met a busy queue. `held`: another
+    program has the queue file open, so that it cannot be read back either."""
+    root = tmp_path / "work"
+    row = _unverified(desk, root)
+
+    def busy(*_, **__):
+        if not held:
+            raise RuntimeError("queue lock still busy")
+        mp.setattr(queue, "load", busy)
+        raise queue.QueueUnreadable("queue file still busy")
+    with monkeypatch.context() as mp:
+        mp.setattr(queue, "close_parents", busy)
+        out = clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
+    assert "still busy" in str(out) and "ccx q run" in str(out), out
+    assert queue.load(root)["items"]["q1"]["verdict"] is True

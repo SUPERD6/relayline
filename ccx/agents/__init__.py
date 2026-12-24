@@ -7,9 +7,14 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
+import subprocess
+import sys
 import time
+from functools import lru_cache
 
 from ..config import DELEGATE_AGENTS
+from ..osproc import which
 from .base import Adapter
 
 # The order breaks ties (others(), official first) and decides who is taken as the lead when several tools' variables
@@ -33,6 +38,20 @@ def leads() -> tuple[str, ...]:
     return tuple(a.name for a in all_adapters() if a.can_lead)
 
 
+def start_notices() -> tuple[str, ...]:
+    """Tools that cannot lead but whose session-start hook shows the takeover notice (`start_notice`, #610): also
+    `ccx mem delta --as` choices."""
+    return tuple(a.name for a in all_adapters() if a.start_notice and not a.can_lead)
+
+
+def can_ask(name: str, version: str | None) -> bool:
+    """Its login, quota and model commands exist in this version (what `--version` printed). An older program can take
+    them for something else, e.g. a login-status question for a login."""
+    since = get(name).asks_since
+    m = re.search(r"\d+(?:\.\d+)+", version or "")
+    return not since or bool(m) and tuple(map(int, m.group(0).split("."))) >= since
+
+
 def quota_readers() -> tuple[str, ...]:
     """Agents whose subscription quota ccx can read (`quota_readable`), in NAMES order. Refreshing, showing and
     weighing quota is about these; nothing else is probed (#1199)."""
@@ -42,7 +61,7 @@ def quota_readers() -> tuple[str, ...]:
 def auto_routed() -> tuple[str, ...]:
     """Agents `--to auto` and quota pressure may pick by themselves: they can work, ccx reads their quota, and they
     are on a subscription, not billed per token. Another installed agent is used when the person names it (--to,
-    a role), or when none of these is installed (commands.common.auto_pool), #1199."""
+    a role), or when none of these is installed (pickable.auto_pool), #1199."""
     return tuple(a.name for a in all_adapters() if a.can_work and a.quota_readable and not a.pay_per_token)
 
 
@@ -80,8 +99,70 @@ def same_vendor(a: str, b: str, cfg: dict | None = None) -> bool:
     return vendor(a, cfg) == vendor(b, cfg)
 
 
+# ---- where a tool's program is: its adapter gives the name, CCX_<NAME>_BIN another place
+def _adapter(agent: str):
+    try:
+        return get(agent) if agent in NAMES else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def command_name(agent: str) -> str:
+    ad = _adapter(agent)
+    return (ad.command if ad else "") or agent
+
+
+def path_bin(agent: str) -> str | None:
+    """The agent's program on PATH, by the name its adapter gives."""
+    name = command_name(agent)
+    return which(name) or (which(name + ".cmd") if os.name == "nt" else None)
+
+
+def find_bin(agent: str) -> str | None:
+    override = os.environ.get(f"CCX_{agent.upper()}_BIN")
+    if override == "none":                    # as if it were not installed (practice.py), whatever is on PATH
+        return None
+    if override:
+        if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
+            return which(override)             # a bare program name: PATH decides, never the current directory
+        return override
+    found = path_bin(agent)
+    if found or os.environ.get("CCX_NO_LOCATE"):     # tests set it: never find a real CLI by itself
+        return found
+    ad = _adapter(agent)                  # not on PATH: the adapter may know where its app keeps it
+    return ad.locate() if ad and ad.locate else None
+
+
+def missing(agent: str) -> str | None:
+    """What to tell the person when this agent's program is not on this machine, else None. delegate.check_listed
+    asks here before a run writes, claims or starts anything (#1658)."""
+    if find_bin(agent):
+        return None
+    return f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN."
+
+
+def bin_argv(agent: str) -> list[str]:
+    """argv prefix for the agent. Overrides may be 'python path/to/fake.py'."""
+    b = find_bin(agent)
+    if not b:
+        raise FileNotFoundError(missing(agent))
+    if b.endswith(".py"):
+        return [sys.executable, b]
+    return [b]
+
+
+@lru_cache(maxsize=None)
+def cli_version(agent: str) -> str:
+    """First line of `<agent> --version`, "" when unknown. Cached per process."""
+    try:
+        r = subprocess.run([*bin_argv(agent), "--version"], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (r.stdout.strip().splitlines() or [""])[0] if r.returncode == 0 else ""
+
+
 def installed(names=None) -> list[str]:
-    from ..runners import find_bin
     return [n for n in (names or NAMES) if find_bin(n)]
 
 
@@ -95,12 +176,29 @@ def has_model(name: str, cfg: dict, tier: str | None = None) -> bool:
     return bool(wanted) and all(((tiers.get(t) or {}).get(name) or {}).get("model") for t in wanted)
 
 
-def model_hint(name: str) -> str:
-    """What to add to a "no model configured" message for an adapter that ships none; "" for the others."""
+def has_any_model(name: str, cfg: dict) -> bool:
+    """Like has_model, for one pick made in a pinch (a takeover): one filled tier is enough."""
+    return (name in NAMES and not get(name).needs_tier_model) or any(
+        has_model(name, cfg, t) for t, row in (cfg.get("tiers") or {}).items() if row.get("delegate") is not False)
+
+
+def model_hint(name: str, tier: str | None = None) -> str:
+    """What to add to a "no model configured" message for an adapter that ships none; "" for the others. `tier`: the one
+    that lets it take over the job at hand."""
     if name not in NAMES or not get(name).needs_tier_model:
         return ""
+    if tier:
+        return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.{tier}] in tiers.toml (the ccx folder '
+                "of your hub) and it can take over")
     return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.T1] .. [tiers.T4] in '
             "tiers.toml (the ccx folder of your hub), or give --model")
+
+
+def own_model(name: str) -> dict | None:
+    """The tier row of an agent the person named without a model, when its CLI can use the account's own (the adapter's
+    `account_model`); None: a model has to be given. The word `default` is the model everywhere a name is shown or
+    checked: security.allowed_models lets it through only as "<agent>:default". Never used to pick an agent."""
+    return {"model": "default", "effort": "default"} if name in NAMES and get(name).account_model else None
 
 
 def require_ready(cfg: dict | None = None) -> bool:
@@ -127,24 +225,49 @@ def _save_readiness(p, data: dict) -> None:
 
 def cache_login(p, agent: str, logged_in: bool) -> None:
     """Keep only doctor's boolean result, never its output, tokens or credential contents."""
-    from ..workspace import canonical
+    from ..gitpaths import canonical
     data = _login_cache(p)
     data[agent] = {"ts": time.time(), "home": str(canonical(get(agent).home())),
-                   "logged_in": logged_in, "source": "doctor"}
+                   "logged_in": logged_in, "source": "doctor", **_kept_version(data.get(agent))}
     _save_readiness(p, data)
 
 
-def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
-    """Installed + local login evidence. Only doctor results use quota.auto_refresh_min caching.
+def _kept_version(entry) -> dict:
+    """The version part of a saved entry, carried over when the login part is written again."""
+    cli = entry.get("cli") if isinstance(entry, dict) else None
+    return {"cli": cli} if isinstance(cli, dict) else {}
+
+
+def cache_version(p, agent: str, version: str, binary: list) -> None:
+    """The version the CLI gave, with the program it was asked of (ccx/available.py)."""
+    data = _login_cache(p)
+    old = data.get(agent)
+    data[agent] = {**(old if isinstance(old, dict) else {}),
+                   "cli": {"version": version, "at": time.time(), "binary": binary}}
+    _save_readiness(p, data)
+
+
+def cached_version(p, agent: str, binary: list) -> dict | None:
+    """{"version", "at"} when it was asked of this same program, else None."""
+    cli = _kept_version(_login_cache(p).get(agent)).get("cli") or {}
+    ok = cli.get("binary") == binary and isinstance(cli.get("version"), str) and isinstance(cli.get("at"), (int, float))
+    return {"version": cli["version"], "at": cli["at"]} if ok else None
+
+
+def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> dict[str, dict]:
+    """Installed + local login evidence. Only doctor results use quota.auto_refresh_min caching (max_age_min instead,
+    when given: with auto_refresh_min = 0 routing uses no kept answer, `ccx agents --now` still has to).
 
     Credential paths are stat'ed on every file-based check, never read. No CLI or network calls.
-    A fresh doctor result also covers OS keychains. A newer login file invalidates that result.
+    A fresh doctor result also covers OS keychains. A newer login file invalidates that result; for a tool without one,
+    "logged out" counts 5 minutes at most.
     Missing files mean Unknown: a keychain or environment login may exist. Presence is not token validity.
     """
-    from ..config import provider_of
-    from ..runners import find_bin
-    from ..workspace import canonical
-    interval = max(0, float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)) * 60
+    from ..config import provider_of, provider_ready
+    from ..gitpaths import canonical
+    if max_age_min is None:
+        max_age_min = float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)
+    interval = max(0, max_age_min) * 60
     data, out, now = _login_cache(p), {}, time.time()
     for agent in names if names is not None else NAMES:
         pv = provider_of(cfg, agent)
@@ -156,7 +279,9 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
         cached = data.get(agent)
         cached = cached if isinstance(cached, dict) else {}
         try:
-            fresh = 0 <= now - float(cached.get("ts", 0)) < interval
+            # "logged out" goes stale when the person logs in. With a login file that shows; without one it holds briefly
+            told_no = cached.get("logged_in") is False and ad is not None and not ad.login_files
+            fresh = 0 <= now - float(cached.get("ts", 0)) < (min(interval, 300) if told_no else interval)
         except (TypeError, ValueError):
             fresh = False
         login_mtime = None
@@ -171,8 +296,7 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
         if fresh and login_mtime is not None and login_mtime > float(cached["ts"]):
             fresh = False
         if pv:
-            keys = [str(v)[1:] for v in (pv.get("env") or {}).values() if str(v).startswith("$")]
-            logged = True if all(bool(os.environ.get(k)) for k in keys) else None
+            logged = True if provider_ready(cfg, agent) else None
             source = "provider environment"
         elif ad and ad.login_env and not ad.login_files:
             # a tool that logs in by a variable and has no login file or status command (dsh: DEEPSEEK_API_KEY)
@@ -186,11 +310,12 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
         row = {"ts": cached["ts"] if source == "doctor" else now,
                "home": key, "binary": str(found), "installed": bool(found), "logged_in": logged,
                "login_state": "unknown" if logged is None else "logged_in" if logged else "not_logged_in",
-               "ready": bool(found and logged), "source": source}
+               "ready": bool(found and logged), "source": source, "login_file_at": login_mtime}
         row["why"] = (f"{agent}: not installed" if not found else
                       f"{agent}: no login file found; keychain or env login possible" if logged is None else
                       f"{agent}: installed, {'logged in' if logged else 'not logged in'}")
-        data[agent] = out[agent] = row
+        out[agent] = row
+        data[agent] = {**row, **_kept_version(cached)}
     _save_readiness(p, data)
     return out
 
@@ -202,16 +327,16 @@ def ready(agent: str, cfg: dict | None = None, *, p=None) -> bool:
 
 
 def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_installed: bool = True,
-           tier: str | None = None) -> list[str]:
+           tier: str | None = None, model=None) -> list[str]:
     """Agents of a different vendor that can do `need`, official ones first (I3/I4). Routing then picks among
     them by total cost; this list never decides on its own which one is cheapest. Pay-per-token agents (dsh) are
-    left out, like the providers: real money is spent only when the person or routing's cash rule asks for it."""
-    from ..runners import find_bin
+    left out, like the providers: real money is spent only when the person or routing's cash rule asks for it.
+    `model`: (name, cfg) -> bool instead of has_model."""
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
     out = [a for a in all_adapters() if getattr(a, need) and not same_vendor(a.name, agent, cfg)
-           and not a.pay_per_token and has_model(a.name, cfg, tier) and (not only_installed or find_bin(a.name))]
+           and not a.pay_per_token and (model(a.name, cfg) if model else has_model(a.name, cfg, tier)) and (not only_installed or find_bin(a.name))]
     out.sort(key=lambda a: (a.support != "official", NAMES.index(a.name)))
     if require_ready(cfg):
         from ..config import paths
@@ -219,9 +344,3 @@ def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_
         states = readiness(p, cfg, [a.name for a in out])
         out.sort(key=lambda a: not states[a.name]["installed"] or states[a.name]["logged_in"] is False)
     return [a.name for a in out]
-
-
-# Keep this last. The adapters and ccx.runners import each other (runners imports them at its very end), and that
-# only works when runners starts first. Importing a package runs its __init__ before any submodule, so loading
-# runners here makes `import ccx.agents.<name>` on its own go through the same order as `import ccx.runners`.
-from .. import runners as _runners  # noqa: E402,F401

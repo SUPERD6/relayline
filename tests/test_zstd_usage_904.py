@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import cli, context, context_share, ledger, report, rolloutcache, trial, usage, verdicts, zstdlines
+from ccx import cli, context, ledger, logfile, report, rolloutcache, trial, usage, verdicts, zstdlines
 from ccx.config import Paths
 
 from test_zstd_rollouts_904 import _need_node, raw_zstd
@@ -193,11 +193,11 @@ def test_readers_that_do_not_ask_never_decode(fake):
 
 @pytest.mark.parametrize("off", ["env", "no node"])
 def test_without_a_decoder_nothing_changes(monkeypatch, off):
-    from ccx import context_share
+    from ccx import zstdlines
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
     if off == "no node":
         monkeypatch.delenv("CCX_ZSTD_DECODER")
-        monkeypatch.setattr(context_share, "_node", lambda: None)
+        monkeypatch.setattr(zstdlines, "_node", lambda: None)
     monkeypatch.setattr(zstdlines, "iter_rollouts", lambda *a, **k: pytest.fail("decoded"))
     rolloutcache.forget()
     f = zst(1)
@@ -301,7 +301,7 @@ def test_a_hub_that_cannot_be_written_only_costs_the_cache(fake, monkeypatch, tr
     else:
         def refuse(tmp, dst):
             raise PermissionError(13, "held", str(dst))
-        monkeypatch.setattr(ledger, "replace", refuse)
+        monkeypatch.setattr(logfile, "replace", refuse)
     zst(1)
     assert len(read()[0]) == 1
     next_command()
@@ -604,7 +604,7 @@ def node_layer(monkeypatch):
     monkeypatch.setenv("CCX_ZSTD_DECODER", "auto")
     monkeypatch.setattr(zstdlines, "_py_zstd", lambda: None)
     argv = [sys.executable, str(ROOT / "tests" / "fakes" / "fake_node.py")]
-    monkeypatch.setattr(context_share, "_node", lambda: (argv, {}))
+    monkeypatch.setattr(zstdlines, "_node", lambda: (argv, {}))
     monkeypatch.setattr(zstdlines, "_BAD_NODES", {})
     rolloutcache.forget()
     yield

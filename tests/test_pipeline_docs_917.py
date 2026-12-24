@@ -52,6 +52,14 @@ class TestDocsStage(Base):
         lines = pipeline.receipt_lines(out)
         self.assertTrue(any("docs changed: README.md" in x for x in lines), lines)
 
+    def test_the_docs_stage_is_told_when_the_review_is_not_independent(self):
+        """#1796 (after a stop, when the review is read back from its record: test_pipeline_resume_917)."""
+        self.conf(preset(head='{ kind = "plan" }, { kind = "build", use = "codex:gpt-6.1-sol:low" }, '
+                              '{ kind = "review", use = "codex:gpt-6-luna:low" }'))
+        self.go("change x to 2", preset="d", env={"FAKE_REVIEW_BY": "codex"})
+        prompt = next(x for x in self.prompts("claude") if ": docs]" in x)
+        self.assertIn("REVIEW: pass (not independent: counts as not reviewed)", prompt)
+
     def test_the_built_in_full_preset_runs_and_no_change_is_not_a_failure(self):
         out = self.go("change x to 2", preset="full")
         row = self.docs(out)

@@ -7,6 +7,11 @@
       "name": "relayo",
       "source": "./",
       "description": "The five relayo skills (delegation, routing, splitting, checkpoints and the project manager) and ccx's start-of-session and per-turn hooks (ccx itself ships inside the plugin)."
+    },
+    {
+      "name": "relayline",
+      "source": "./",
+      "description": "The old name of relayo (the same plugin), kept so that an install made before the rename still loads and updates. New installs: relayo."
     }
   ]
 }

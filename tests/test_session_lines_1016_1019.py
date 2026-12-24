@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from ccx import context_share as cs
-from ccx import quota
+from ccx import quota, zstdlines
 from ccx.config import Paths
 
 SEPARATORS = {
@@ -91,7 +91,7 @@ def test_the_file_readers_read_it_whole(fmt, name, tmp_path):
 
 
 def _node_ok() -> bool:
-    node = cs._node()
+    node = zstdlines._node()
     if not node:
         return False
     try:

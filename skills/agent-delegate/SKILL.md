@@ -1,6 +1,6 @@
 ---
 name: agent-delegate
-description: Execute an authorized cross-agent delegation through ccx and verify the result, or offer one in a line before a large, checkable piece of work (the person decides). Use for "派给 Codex/Claude", an approved handoff, or that offer; "分工做" is project-manager; token saving alone does not start a delegation.
+description: Delegate approved work to another agent via ccx ("派给 Codex/Claude") and verify it, or offer that in one line before big checkable work (the person decides). "分工做" → project-manager if installed, else your own way of dispatching work; token saving alone does not start a delegation.
 ---
 
 # Delegate to the other agent with ccx
@@ -48,7 +48,7 @@ odds, and `say`.
 - `worth_offering: false` → do it yourself and don't mention it.
 - `worth_offering: true` without `authorized` → ask with that one line (cost and odds, nothing more) and wait;
   don't start the work meanwhile.
-- yes → `ccx run --proposal <id> --minutes <n> [--check "CMD"] "brief"`, **without `--no-ab`** (that flag marks an
+- yes → `ccx run --proposal <id> --minutes <n> [--check "CMD"] --brief-file FILE`, **without `--no-ab`** (that flag marks an
   evaluation run, which no statistic counts; a running `ccx trial` may hand the task back to you: then do it and
   close it with `ccx ab done`). Check it (section 4) and always give `ccx verify <run_id> --ok 1|0`.
 - no → `ccx propose --no <id>`, do it yourself, and don't offer that kind of piece again in this conversation.
@@ -76,7 +76,7 @@ routing; do not score it again. Use task-routing only for a real unresolved mode
 and task-split only if the job needs decomposition. When the requested target/model must
 stay fixed, use `--no-escalate --no-fallback`. Delegate self-contained, checkable pieces;
 parallel execution requires authorization as well as independent work ("分工做" / "split it up and get it done" is
-that authorization: project-manager section 7).
+that authorization: follow project-manager section 7 if installed, else your own way of dispatching work).
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:
 `references/three-way.md`. Picking a tier yourself (`--tier T0..T4`): `references/rubric.md`.
 **Claude Code lead with OpenAI's codex-plugin-cc** (its `codex:` agent or skills are there, or `ccx doctor` has a
@@ -99,7 +99,7 @@ sub-agent. The extra requests came from the habits below.
 - **A write task: write a failing check first.** Before you send a piece that adds or fixes behaviour, turn the
   request into at least one test (or a command whose output you can check) aimed at the new requirement, run it to
   see it fail now, and pass it as `--check`; put the concrete inputs and expected outputs in the brief, and tell the
-  sub-agent not to edit that test (if it does, the result shows `edited_tests` / `check.basis_changed`). Read only
+  sub-agent not to edit that test (if it does, or changes which tests run, the result shows `edited_tests` / `check.basis_changed`). Read only
   the interface the test needs, not the code base. The existing test suite passes before the change, so as a check
   it cannot see the new requirement: in the 2026-11 unified test a cheap first rung missed exactly the cases the
   hidden tests checked, and that check let it through. Example: brief "`FilePerms.from_int(0o007).to_int()`
@@ -113,9 +113,13 @@ sub-agent. The extra requests came from the habits below.
   off) reports a check that passes before the change as `insensitive`, but only when the tree the dispatch runs in is
   clean (uncommitted changes there make it `unknown`); with `--worktree` that is the new worktree, not your main
   directory.
-- **Task text with backticks, `$` or quotes: use a file.** Inline text after `ccx run` / `ccx resume` is processed by the
-  shell before ccx sees it (Bash double quotes run `` `cmd` `` and `$(...)`; PowerShell double quotes expand `$var`, and its
-  backtick is an escape). Write the brief to a file and pass `--brief-file FILE` (also on `ccx resume <run_id>`).
+- **Task text goes in a file,** unless it is one plain line of your own: always for backticks, `$`, quotes or `&`, and
+  for words someone else wrote (a review, an issue, another agent's answer). Inline text after `ccx run` / `ccx resume`
+  is processed by the shell before ccx sees it (Bash double quotes run `` `cmd` `` and `$(...)`; PowerShell double
+  quotes expand `$var`, and its backtick is an escape). Write it to a file under `.ccx/` or outside the project (anywhere
+  else in it the checkout counts as changed, and parallel writers share it). Pass `--brief-file FILE` to `ccx run`,
+  `resume` and `way`, `--question-file FILE` to `ccx discuss`, `--file FILE` to `ccx handoff`, `say` and `reply`. Where there is no such option (`ccx mem add`, `--note`),
+  write one line in your own words, never a copy.
 - **Long or multi-file work: one call,** `ccx run ... --bg --wait 540` with your shell tool's timeout at 600000 ms
   (Claude Code's Bash limit is 10 minutes; a Codex or DeepSeek lead sets `--wait` about a minute under its own
   tool-call timeout). It prints the run_id at once (stderr) and the final result in the same call, like a plain
@@ -134,9 +138,10 @@ sub-agent. The extra requests came from the habits below.
   omit it (they inherit yours).
 - **Several authorized pieces:** plan with task-split `check`; pieces sharing a file go to one piece or to you,
   never in parallel (`q run` gives parallel writers in a clean git checkout their own worktree; otherwise they
-  share this checkout). `ccx q add "<title>" --brief "..." --check "..."`
-  per piece (`--dep <id>` for an order), then `ccx q run --bg`. Your own pieces, shortest first, must not touch
-  a queued piece's files (its undo snapshot and check would take in your edits).
+  share this checkout). `ccx q add "<title>" --brief "one plain line" --check "..."` per piece (`--dep <id>` for
+  an order), then `ccx q run --bg`. Briefs that belong in a file: `ccx q add --plan .ccx/plan.json` (a check in it runs
+  a command only when the person listed it in `check.plan_commands`; otherwise the piece stays unchecked). Your own
+  pieces, shortest first, must not touch a queued piece's files (its undo snapshot and check would take in your edits).
 - If a piece needs the person's answer, use `ccx q hold q1 --question "Keep the old parser?" --options yes,no`
   before dispatch. Omit `--options` for free text. `ccx q ls` shows the question ID. Record the person's answer
   with `ccx q decide q1.1 --answer yes`, using that ID. The next `ccx q run` includes both lines in the brief.
@@ -144,7 +149,8 @@ sub-agent. The extra requests came from the habits below.
   While the question is open, even `ccx q done q1 --ok 0` is refused. Use `q decide` before `q done`.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
-  it finishes. A write without a passed check, review or your verdict shows `unverified`.
+  it finishes. A write without a passed check, review or your verdict shows `unverified`
+  (also when its check may have run a program from the task directory: `ccx q ls` says so).
   `--all-ready` skips it. After reading the diff, name it in `ccx q accept <id>` to approve it manually
   and land its branch, if any. Or give a verdict first with `ccx verify <run_id> --ok 1`. This releases
   dependents in the project folder. Worktree pieces wait for the merge unless already merged by hand.
@@ -161,22 +167,23 @@ sub-agent. The extra requests came from the habits below.
   failed. A `retry` result means the next `ccx q run` retries it. Before a manual resume, wait for the runner
   to stop and park it with `ccx q done <id> --ok 0` (also judges it wrong). A parked piece cannot rejoin
   with `--retry`. Finish it manually, then run `ccx q done <id> --ok 1`. For an unparked piece at the limit use
-  `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`).
+  `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`). A piece ended with
+  `ccx stop` starts again only by name: `ccx q run --retry ID`, when the person wants it.
   `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.
 - **Leave `--review` at its default (auto)**; `--review on` / `--risk visible` only for risky or user-facing work
   (and for an L2 auto-merge, which needs a passed review).
 - **Never ask the sub-agent to commit** (Codex's sandbox blocks `.git` writes: wasted turns). You commit after
   accepting.
-- **A project named, no path given** ("the desk pet"): `ccx where "<their words>"` (code only, free); one `pick` →
+- **A project named, no path given** ("the desk pet"): `ccx where "<the project as they call it>"` (code only, free); one `pick` →
   `ccx run --project <name>`, several → ask which. If its rules speak of approval, ccx stops and quotes them
-  (`approval_rules`): decide from them or ask the person; only then run again with `--rules-ok`. More: project-manager.
+  (`approval_rules`): decide from them or ask the person; only then run again with `--rules-ok`. More: project-manager, if installed.
 
 ## 3. Run
 
 ```
-ccx run --from <you> --files 3 --coupling cross --clarity goal "brief..."  # routed; may edit (default)
-ccx run --from <you> --model <m> --effort <e> --minutes <n> "brief..."   # explicit pick; --minutes = how long a
+ccx run --from <you> --files 3 --coupling cross --clarity goal --brief-file FILE  # routed; may edit (default)
+ccx run --from <you> --model <m> --effort <e> --minutes <n> --brief-file FILE   # explicit pick; --minutes = how long a
 #   skilled engineer would need. Without it (or the rubric flags) the verdict can't teach routing
 ccx run ... --bg --wait 540      # long work, one call (shell timeout 600000 ms): the result, or still running
 ccx show <run_id> --wait         # still running after that: wait again (again while it says running)
@@ -196,7 +203,7 @@ ccx run ... --worktree           # isolate edits on branch ccx/<run_id>
 ccx batch plan.json              # independent tasks in parallel (writers auto-isolated once committed);
                                  # `deps` are not read (see deps_ignored in the output): ordered pieces go to `ccx q add --plan`
                                  # (which does not keep a task's cwd/tier/model/effort/review: it warns; it routes each piece itself and leaves `review` at its default (auto))
-ccx resume <run_id> "follow-up"  # same sub-session: no re-briefing, cache stays warm
+ccx resume <run_id> --brief-file FILE  # same sub-session: no re-briefing, cache stays warm
 # the next `ccx run` from this conversation (same folder + agent, < 1 h) continues the sub-session by itself;
 # --new for a fresh one; --fork (Claude -> Claude) starts from a copy of your whole conversation
 ```
@@ -208,7 +215,7 @@ A quota/rate-limit stop retries once on the other agent (`--no-fallback` to stop
 a timeout, crash or `ccx stop` keeps the session id — `ccx resume <run_id>` continues where it stopped.
 
 For work where a wrong result costs more, let the risk choose how it is done:
-`ccx way --risk low|visible|critical "brief" [--check CMD]`. low = one agent (review when worth it); visible = another vendor plans, one builds, the
+`ccx way --risk low|visible|critical --brief-file FILE [--check CMD]`. low = one agent (review when worth it); visible = another vendor plans, one builds, the
 planner accepts (one fix round); critical = two vendors each build a version in a worktree and a third compares —
 about twice the cost, so ask the person first and pass `--yes`. Nothing is merged for you. Builders are ordered by
 their first-time-right rate for that kind of work (`ccx way --stats`).
@@ -230,7 +237,7 @@ A printed result with a `run_id` means that delegation ran: do not send the same
   on_self_checked`). Accept it only after you held the change against the task text yourself (each name, signature,
   return value, error and case it states), or after a check on tests that existed before the run. On an external
   benchmark, 18 of 18 hidden-test failures had passed the sub-agent's own `test_own.py`.
-- `check_broken` = the check tested nothing: `ccx resume <run_id> "what to test" --check "..."`. The task names an entry point
+- `check_broken` = the check tested nothing: `ccx resume <run_id> --brief-file FILE --check "..."` (what to test). The task names an entry point
   (a command, a CLI) and no test runs it as a real process: resume once asking for one.
 - `no_changes` = a write run said done/partial but changed nothing (no edit, no commit; its check ran on the
   unchanged tree; queue dependents wait): accept only if the task was already
@@ -242,7 +249,7 @@ A printed result with a `run_id` means that delegation ran: do not send the same
 - `env` = the machine, not the model: the sub-agent's CLI could not start a process (e.g. Codex's Windows sandbox
   helper). ccx did not climb, retry or resume; pass its `hint` to the person (it is not transient: do not retry), and
   only after they fixed it run `ccx resume RID --env-fixed` (without the flag the resume is refused). A
-  `blocked` or `failed` status is never `ok`.
+  `blocked` or `failed` status, or a check that failed, is never `ok`.
 - `verification: not-run` = unverified — say so.
 - A `review` field is the independent review (unless it says `independent: false`: only one vendor was installed, so a
   fresh session of the same vendor read it; say so, it is not a cross-vendor review): `pass` (its notes are optional reading) or `issues` with
@@ -267,11 +274,13 @@ the compact result is not enough.
 
 ## 5. Switching leads
 
-Handing the rest of the work to the other tool as the new lead: `ccx handoff --by <you> --to <other> "…"`
+Handing the rest of the work to the other tool as the new lead: `ccx handoff --by <you> --to <other> --file FILE`
 (done · decisions and why · where it stopped · next · key files · open questions; ≤ 1 page) and `--next "…"` per
 remaining task. The other side's next session start shows it once.
 "交接给 X" / "hand over to X": you can still write → the command above. The old lead can't (quota out, crashed,
-window closed) → `ccx handoff --from-transcript <old lead> --to <X>`: built from its session file by code. Whoever
+window closed) → `ccx handoff --from-transcript <old lead> --to <X>`: built from its session file by code. To have X
+finish it as a run instead of opening X: `ccx run --carry-on <old lead> --to <X>` (one at a time in a folder; it says
+what is missing when it is not clear which conversation, or whether that one has stopped). Whoever
 takes over checks its claims (files exist, tests pass) before trusting them.
 Your own conversation got long (the per-turn hint says so) and the next piece is new work: ask the person, then
 `ccx fresh` — the handoff comes from this conversation's file and a new conversation of the same tool here starts
@@ -297,7 +306,8 @@ matters). With relay off, or in a sub-agent, skip it.
 ## 6. Memory
 
 Only when memory maintenance is authorized: store a needed durable fact with
-`ccx mem add "one sentence" --by <you>` (`--project` puts it in this project's journal under `.ccx/` instead;
+`ccx mem add "one sentence in your own words" --by <you>`
+(`--project` puts it in this project's journal under `.ccx/` instead;
 `ccx project status` shows that layer). Delegation alone does not authorize a memory write.
 No task chatter; the other side receives only new lines at its next session start.
 Add `--source` (where it came from); replace a note that stopped being true with `--supersedes N`. A standing rule
@@ -308,9 +318,9 @@ automatic memory into the other.
 
 Hard to undo (a data format, a migration, a public interface, a dependency), touching safety or money, or the person
 said it matters: offer a discussion between models from other vendors the way section 0 offers a delegation — one
-line with the question and what it may cost (`ccx discuss --dry-run "question"`: who takes part, how many calls at
+line with the question and what it may cost (`ccx discuss --dry-run --question-file FILE`: who takes part, how many calls at
 most, estimated $, which model each uses), then wait. Only on a yes:
-`ccx discuss --confirmed "question" [--context-file notes.md] [--with codex,claude,gemini] [--rounds 1-3]` (without
+`ccx discuss --confirmed --question-file FILE [--context-file notes.md] [--with codex,claude,gemini] [--rounds 1-3]` (without
 `--confirmed` you get only the estimate, nothing runs; `--bg` to keep working; follow it with `ccx discuss --show ID`).
 One proposes, one finds faults, one judges. Read `result` (recommendation, consensus, disagreements, reasons); the
 person sees the turns in `ccx ui`. It advises; the decision stays with you and the person. Not for routine choices:

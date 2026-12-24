@@ -32,7 +32,7 @@ class SameFileEnv(QEnv):
         self.assertIn(a, out["open"])
         run = self.items()[a]["run"]
         self.assertIn(f"ccx q done {a} --ok 1", out["next"])
-        self.assertIn(f'ccx resume {run} "what is left"', out["next"])          # a run id and the task text
+        self.assertIn(f'ccx resume {run} --brief-file FILE', out["next"])          # a run id and the task text
         self.assertNotIn("<run>", out["next"])
         self.assertNotIn("ccx q accept", out["next"])                          # a is in the project folder
         self.assertNotIn("they wait for your verdict", out["next"])            # nothing is done-but-unaccepted
@@ -77,7 +77,7 @@ class TestPartialHoldsSameFile(SameFileEnv):
         self.assertEqual(out["waiting"], [{"id": b, "on": [a], "partial": [a], "worktrees": {a: "/w/a"}}])
         self.assertIn(f"waits on {a} (only part done: see its line)", self.ls_line(b))
         self.assertIn(f"ccx q done {a} --ok 1` and `ccx q accept {a}`", out["next"])    # the order for a worktree piece
-        self.assertIn("so accept the branch first", out["next"])
+        self.assertNotIn("alone already releases", out["next"])                          # not before the merge (#1219)
         self.assertEqual(out["next"].count("then `ccx q run` again"), 1)
         self.q("done", a, "--ok", "1", "--note", "finished by hand")
         self.assertEqual(self.items()[a]["verdict"], True)                   # accepted: a done and its verdict is yes
@@ -127,8 +127,8 @@ class TestPartialHoldsSameFile(SameFileEnv):
 
 class TestWorktreePartialThenAccept(AcceptEnv):
     def test_done_then_accept_merges_the_branch_of_a_partial_piece(self):
-        """A real worktree branch behind a partial piece: `q done --ok 1` releases the same-file piece (the existing
-        meaning of a verdict on a worktree piece), and `q accept` still merges the branch after that."""
+        """A real worktree branch behind a partial piece: after `q done --ok 1` the same-file piece still waits, until
+        `q accept` has merged the branch (#1219: it started before, without the first one's edit)."""
         self.repo()
         a = self.piece("half a", {"a.txt": "a\n"}, status="blocked")
         wq.update(self.work, a, why="partial", files=["x.py"])
@@ -140,11 +140,12 @@ class TestWorktreePartialThenAccept(AcceptEnv):
         self.assertIn("not done", r.stdout + r.stderr)
         self.q("done", a, "--ok", "1", "--note", "ok")
         q = wq.load(self.work)
-        self.assertEqual([x["id"] for x in wq.ready(q)], [b])                  # released at once ...
-        self.assertFalse((self.work / "a.txt").exists())                       # ... before the branch is in
+        self.assertEqual(wq.ready(q), [])
+        self.assertFalse((self.work / "a.txt").exists())
         out = self.accept(a)
         self.assertEqual([x["id"] for x in out["accepted"]], [a])
         self.assertEqual((self.work / "a.txt").read_text(encoding="utf-8"), "a\n")
+        self.assertEqual([x["id"] for x in wq.ready(wq.load(self.work))], [b])
 
 
 class TestOtherStatesStillDoNotHold(SameFileEnv):

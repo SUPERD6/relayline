@@ -109,7 +109,8 @@ def test_escalation_stop_is_a_parameter():
 
 
 def test_dry_run_prints_default_first_rung_reviewers_and_network(tmp_path):
-    from ccx.config import Paths, load_config, tier_spec
+    from ccx.config import Paths, load_config
+    from ccx.tiermodels import tier_spec
     f, sha = task_file(tmp_path, 3)
     r = dry(["--split", "r2b", "--tasks-file", str(f), "--tasks-sha256", sha,
              "--arms", "self,ccxcheapfirst2", "--max-escalation-rate", "none", "--budget", "10",
@@ -342,7 +343,8 @@ def test_engine_continues_past_invalid_rows_until_more_than_three(fake_engine, m
 
 
 def test_engine_v2_rows_record_check_sensitivity_and_first_rung(fake_engine, monkeypatch, tmp_path):
-    from ccx.config import Paths, load_config, tier_spec
+    from ccx.config import Paths, load_config
+    from ccx.tiermodels import tier_spec
 
     def ledger(hub):
         if not str(hub).endswith(D.ARM2):
@@ -532,6 +534,45 @@ def test_env_failure_reads_only_failed_results_and_receipts():
     assert P.env_failure({}, "Failed to authenticate", -9, []) is None   # our own timeout kill
     assert P.invalid_reason({"env_stop": "auth", "receipt_error": True, "cost_complete": True}) == "environment_error"
     assert P.env_failure({"subtype": "error_max_budget_usd", "is_error": False, "result": ""}, "", 1, []) is None
+
+
+@pytest.mark.parametrize("path, line", [
+    ("work/quota-example/fake.py", 14),
+    ('work/a"b/quota-example/fake.py', 14),
+    ('work/a", line 1, in x/quota-example/fake.py', 14),
+    (r"work\401-example\fake.py", 14),
+    ("work/429-example/fake.py", 14),
+    ("work/fake.py", 401),
+    ("work/fake.py", 429),
+])
+def test_env_failure_ignores_python_traceback_locations(path, line):
+    err = (f'Traceback (most recent call last):\r\n  File "{path}", line {line}, in <module>\r\n'
+           '    assert False\r\nAssertionError: expected a previous fake turn\r\n')
+    assert P.env_failure({}, err, 1, []) is None
+
+
+@pytest.mark.parametrize("frame", [
+    '  |   File "test data/quota demo/fake.py", line 13, in <module>\r\n',
+    '    |   File "work/fake.py", line 401, in test\n',
+    '      |   File "work/429 example/fake.py", line 8, in check\n',
+    '    File "test data/quota demo/example.py", line 10\n',
+    '  File "test data/quota demo/example.py", line 15\r\n',
+    '  File "test data/quota demo/example.py", line 15',
+])
+def test_env_failure_ignores_grouped_and_syntax_error_locations(frame):
+    assert P.env_failure({}, frame, 1, []) is None
+    assert P.env_failure({}, frame + "\n    | RuntimeError: HTTP 401", 1, []) == "auth"
+    assert P.env_failure({}, frame + "\n    | RuntimeError: quota exceeded", 1, []) == "quota"
+
+
+@pytest.mark.parametrize("message, kind", [("HTTP 401", "auth"), ("quota exceeded", "quota"),
+                                          ("HTTP 429", "quota"), ("not logged in", "auth")])
+def test_env_failure_keeps_diagnostics_beside_python_frames(message, kind):
+    frame = 'Traceback (most recent call last):\n  File "work/quota/401-example/fake.py", line 429\n'
+    assert P.env_failure({}, frame + "RuntimeError: " + message, 1, []) == kind
+    assert P.env_failure({}, message + "\n" + frame, 1, []) == kind
+    assert P.env_failure({"is_error": True, "result": message}, frame, 1, []) == kind
+    assert P.env_failure({}, frame, 1, [{"kind": kind}]) == kind
 
 
 def test_check_login_reads_only_auth_status(monkeypatch, tmp_path):

@@ -4,23 +4,15 @@ from __future__ import annotations
 import json
 import re
 import os
-import subprocess
 import sys
 
 from . import memory
+from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
 from .config import Paths, claude_home, codex_home, load_config, worktree_location
-from .runners import bin_argv, find_bin
+from .osproc import run_text as _run
+from .agents import bin_argv, find_bin
 from .runners import which as runners_which
 from .sync import BEGIN, OLD_PLUGIN, PLUGIN, PLUGIN_NAMES, codex_hook_needs_call_operator, plugin_names
-
-
-def _run(argv, timeout=20):
-    try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           encoding="utf-8", errors="replace")
-        return r.returncode, (r.stdout + r.stderr).strip()
-    except Exception as e:  # noqa: BLE001
-        return -1, str(e)
 
 
 def _absent(agent: str) -> str:
@@ -41,10 +33,10 @@ def login_cmd(agent: str) -> str:
 
 def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
     """(the names people read of the installed tools `--to auto` picks by itself, {an installed tool that takes work
-    but is not picked by itself: how to use it}). The picking is commands.common.auto_installed, the one auto_pool
+    but is not picked by itself: how to use it}). The picking is pickable.auto_installed, the one auto_pool
     uses, so doctor never calls a machine ready that `--to auto` cannot use (#1199)."""
     from .agents import all_adapters, get, has_model, model_hint
-    from .commands.common import auto_installed
+    from .pickable import auto_installed
     try:
         cfg = load_config(p)
     except Exception:  # noqa: BLE001 — the tiers row already says the config is broken
@@ -59,19 +51,9 @@ def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
             unpicked[ad.name] = (f"{ad.display()} is billed per token, so --to auto never picks it by itself: name it "
                                  f"(ccx run --to {ad.name} ...), or install a subscription tool")
         elif not has_model(ad.name, cfg):
-            unpicked[ad.name] = f"{ad.display()} has no model yet{model_hint(ad.name)}"
+            unpicked[ad.name] = (f"{ad.display()} has no model yet{model_hint(ad.name)}"
+                                 + (f"; named (--to {ad.name}) it runs on the account's own" if ad.account_model else ""))
     return [get(a).display() for a in picked], unpicked
-
-
-def login_line(out: str) -> str:
-    """The line of `<cli> login status` that says the state ("Not logged in" / "Logged in using ..."), not an
-    unrelated first line: codex-cli 0.164 can print a PATH-alias warning first (2026-10-29 walkthrough, CODEX_HOME
-    under a temp folder). Falls back to the first line."""
-    lines = [x.strip() for x in (out or "").splitlines() if x.strip()]
-    for x in lines:
-        if "logged in" in x.lower() or "logged out" in x.lower():
-            return x
-    return lines[0] if lines else ""
 
 
 def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
@@ -249,15 +231,27 @@ def codex_plugin(home) -> tuple[str, str] | None:
     return "info", detail
 
 
-def ccx_dist() -> str | None:
-    """The package this ccx was installed from: "relayo", "relayline" (an install made before the rename, #1384), or None
-    when there is none to tell (a plain source checkout). Nothing here raises."""
+def ccx_dists() -> set[str]:
+    """The packages this ccx was installed from: "relayo", "relayline" (an install made before the rename, #1384), both
+    (the new one put over the old one), or none (a plain source checkout). Nothing here raises."""
     try:
         from importlib import metadata
-        names = set(metadata.packages_distributions().get("ccx") or [])
+        return set(metadata.packages_distributions().get("ccx") or []) & set(PLUGIN_NAMES)
     except Exception:  # noqa: BLE001
-        return None
-    return PLUGIN if PLUGIN in names else OLD_PLUGIN if OLD_PLUGIN in names else None
+        return set()
+
+
+def package_name_row(dists: set[str]) -> tuple[str, str] | None:
+    """What to say about the package name, None when there is nothing to say. Both packages hold the same files, so
+    removing the old one after installing the new one takes the `ccx` command with it (checked with pip, 2026-12-24)."""
+    if dists == set(PLUGIN_NAMES):
+        return "WARN", (f"both {OLD_PLUGIN} and {PLUGIN} are installed here and they hold the same files, so uninstalling "
+                        f"{OLD_PLUGIN} alone removes ccx: `python -m pip uninstall {OLD_PLUGIN} {PLUGIN}`, then "
+                        f"`python -m pip install {PLUGIN}` (your data stays)")
+    if dists == {OLD_PLUGIN}:
+        return "WARN", (f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}. In this order: "
+                        f"`pipx uninstall {OLD_PLUGIN}`, then `pipx install {PLUGIN}` (the ccx command and your data stay)")
+    return None
 
 
 def plugin_copy_versions(homes=None) -> dict[str, str]:
@@ -329,7 +323,7 @@ def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = F
     pinned = {a: p for a, p in sorted((pins or {}).items()) if re.fullmatch(r"v\d+\.\d+\.\d+", str(p.get("ref") or ""))}
     if not pinned:
         return "Update both together (`pipx upgrade relayo` and `claude plugin update relayo`)"
-    from .setup import plugin_switch_manual, tag_problem
+    from .plugintag import plugin_switch_manual, tag_problem
     why = tag_problem(target, checkout)
     if why:
         return ("Update ccx with `pipx upgrade relayo`; " + "; ".join(
@@ -362,7 +356,7 @@ def plugin_version_row(running: str, copies: dict[str, str], running_from: str =
         return "ok", f"the plugin's bundled ccx and the standalone one are both {running}"
     other = {p: v for p, v in copies.items() if v != running}
     if checkout is None:
-        from .setup import _in_source_checkout
+        from .plugintag import _in_source_checkout
         checkout = _in_source_checkout()
     hint = plugin_update_hint(running, pins, checkout)
     if other:
@@ -371,13 +365,6 @@ def plugin_version_row(running: str, copies: dict[str, str], running_from: str =
                         "tool run the plugin copy, your terminal and Codex run this one, so they can behave "
                         "differently (copies are found in the plugin cache and may include an old folder). " + hint)
     return "ok", "the plugin's bundled ccx and this one are the same version (or none was found)"
-
-
-def plugin_version_drift(running: str, copies: dict[str, str], running_from: str = "") -> str | None:
-    """A warning when the plugin's bundled ccx differs from the ccx running now, else None (terminal direction
-    only; `plugin_version_row` also covers running from the plugin copy)."""
-    status, detail = plugin_version_row(running, copies, running_from, standalone=running)
-    return detail if status == "WARN" else None
 
 
 def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
@@ -405,6 +392,18 @@ def routing_prior(p: Paths) -> tuple[str, str]:
     except Exception as e:  # noqa: BLE001
         return "WARN", f"task-routing not readable: {e}"[:120]
     head = f"priors.toml {pri.get('as_of', '?')}"
+    from . import modeltable
+    try:
+        uses = modeltable.read(p).get("use") or {}
+    except (OSError, ValueError) as e:
+        return "WARN", f"replaced models are not applied: {e}"
+    if stale := modeltable.not_followed(p, uses):
+        return "WARN", (f"a pick by difficulty still names a replaced model ({', '.join(stale)}): the hub's task-routing "
+                        "predates `ccx models` (update the checkout it links to, or `ccx skills install --replace --apply`), "
+                        "or TASK_ROUTING_HOME points elsewhere")
+    if uses:
+        head += "; `ccx models use`: " + ", ".join(f"{a} {old} -> {new}" for a, olds in uses.items()
+                                                   for old, new in olds.items())
     if not hasattr(tr, "observed_offsets"):
         return "ok", head + (" (the hub's task-routing predates the built-in A/B head start: update the checkout "
                              "it links to, or `ccx skills install`)")
@@ -499,8 +498,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
 
     add("python", "ok" if sys.version_info >= (3, 11) else "FAIL", sys.version.split()[0])
     try:
-        load_config(p)
+        cfg = load_config(p)
         add("tiers.toml", "ok")
+        from . import takeover_run
+        if bad := takeover_run.wrong(cfg):
+            add("defaults.crash_fallback", "WARN", bad)
     except Exception as e:  # noqa: BLE001
         add("tiers.toml", "FAIL", str(e))
     add("ccx config", *config_row(p))
@@ -512,6 +514,17 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         unreadable = 0
     if unreadable:
         add("ledger", "WARN", f"unreadable lines: {unreadable} (left unchanged)")
+    side = len(ledger.side_stamp(p))           # #1679: rows kept aside while ledger.lock could not be had
+    if side:
+        add("ledger side files", "WARN",
+            f"{side} row(s) in {ledger.side_dir(p)} not merged into the ledger yet (ccx reads them already); the next "
+            f"ledger write merges them" + ("" if not (p.state / "ledger.lock").is_dir()
+                                            else f"; {p.state / 'ledger.lock'} is a folder: remove it, or they never are"))
+    from . import autonomy, grants
+    if bad := autonomy.problem(p):
+        add("autonomy levels", "WARN", bad)
+    if bad := grants.problem(p):
+        add("grants", "WARN", bad)
     add("worktree location", *worktree_row(p))
     try:                                   # a broken layout.toml: keep the table, skip the rows that read it
         lay = p.layout
@@ -519,7 +532,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters
+    from .agents import all_adapters, can_ask
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
     # each official one is a FAIL to install, as before, and a tool that is installed but not picked by itself says
@@ -535,8 +548,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
                 add(f"{agent} CLI (optional)", "info", f"not on PATH; not needed while {', '.join(workers)} can "
                     "take the work (install it to use it too)")
             continue
-        rc, out = _run([*bin_argv(agent), "--version"])
-        ver = out.splitlines()[0] if out else ""
+        got = ask_cli(agent, _run)                 # the tool's own answers, kept for routing and `ccx agents --now`
+        remember(p, agent, got)
+        rc, ver = got["rc"], got["version"]
         can = ", ".join(k for k, v in ad.capabilities().items() if v)
         add(f"{agent} CLI" + ("" if official else " (optional)"), "ok" if rc == 0 else ("FAIL" if official else "WARN"),
             f"{ver} (flags checked against {ad.tested_version}; {ad.support}; {ad.vendor}; {can})")
@@ -544,39 +558,12 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             add(f"{agent} version", *drift)
         if ad.locate and find_bin(agent) == ad.locate():        # not on PATH: say where ccx found it
             add(f"{agent} location", "ok", f"{find_bin(agent)} (found from the installed app, not on PATH)")
-        if not ad.login_argv:
+        if not ad.login_argv or not can_ask(agent, ver):
             add(f"{agent} login", "Unknown", "ccx can't check this tool's login; its first run will tell")
-            continue
-        rc, out = _run([*bin_argv(agent), *ad.login_argv])
-        if rc == -1:
-            add(f"{agent} login", "Unknown", out[:90])
-            continue                           # a timeout/launch error is not a negative login result
-        try:                                   # claude auth status prints JSON
-            import json as _j
-            js = _j.loads(out)
-            if isinstance(js, dict) and "loggedIn" in js:
-                ok_ = bool(js["loggedIn"])
-                from .agents import cache_login
-                cache_login(p, agent, ok_)
-                add(f"{agent} login", "ok" if ok_ else "FAIL",
-                    (js.get("authMethod") or "") if ok_ else
-                    f"not logged in -> run {login_cmd(agent)}")
-                continue
-        except ValueError:
-            pass
-        line = login_line(out)
-        low = line.lower()
-        if rc == 0 and "not" not in low:
-            state = "ok"
-        elif rc != 0 or "not logged" in low or "logged out" in low:
-            state = "FAIL"
+        elif got["logged_in"] is False:
+            add(f"{agent} login", "FAIL" if official else "WARN", f"{got['said']} -> run {login_cmd(agent)}")
         else:
-            state = "Unknown"
-        if state in ("ok", "FAIL"):
-            from .agents import cache_login
-            cache_login(p, agent, state == "ok")
-        add(f"{agent} login", state, line[:90] + (f" -> run {login_cmd(agent)}"
-                                                    if state == "FAIL" else ""))
+            add(f"{agent} login", "ok" if got["logged_in"] else "Unknown", got["said"])
     if not workers:
         for agent, why in unpicked.items():         # installed, but --to auto does not pick it: how to use it
             add(f"{agent} for --to auto", "WARN", why)
@@ -641,15 +628,14 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         pins = plugin_pins()
         add("plugin version", *plugin_version_row(running, copies, __file__, standalone_ccx_version(copies), pins=pins))
         if pins.get("codex", {}).get("missing"):
-            from .setup import plugin_pin_note
+            from .plugintag import plugin_pin_note
             add("plugin marketplace", "WARN", " ".join((plugin_pin_note("codex", pins) or "").split()))
-        for tool in sorted(t for t, n in names.items() if n == OLD_PLUGIN):
-            from .setup import plugin_pin_note       # installed before the rename (#1384): how to move it over
-            add(f"{tool} plugin name", "WARN", " ".join((plugin_pin_note(tool, pins) or
-                                                         f"installed under its old name {OLD_PLUGIN}").split()))
-    if ccx_dist() == OLD_PLUGIN:
-        add("package name", "WARN", f"this ccx was installed as the {OLD_PLUGIN} package; the project is now {PLUGIN}: "
-            f"`pipx uninstall {OLD_PLUGIN}`, then `pipx install {PLUGIN}` (the ccx command and your data stay)")
+        for tool, on in sorted(names.items()):
+            if OLD_PLUGIN in on:                         # installed before the rename (#1384): how to move it over
+                from .plugintag import plugin_name_note
+                add(f"{tool} plugin name", "WARN", " ".join(plugin_name_note(tool, on, pins).split()))
+    if row := package_name_row(ccx_dists()):
+        add("package name", *row)
     if (cp := codex_plugin(claude_home())):
         add("codex-plugin-cc", *cp)
     ct = codex_home() / "config.toml"
@@ -676,7 +662,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
     skill = "agent-delegate"
     for tool, d in (("claude", claude_home() / "skills"), ("codex", codex_home() / "skills")):
         if tool in plugged:
-            add(f"{tool} has {skill}", "ok", f"from the relayo plugin ({names.get(tool, PLUGIN)}:{skill})")
+            add(f"{tool} has {skill}", "ok", f"from the relayo plugin ({names[tool][0]}:{skill})")
         else:
             add(f"{tool} has {skill}", "ok" if (d / skill / "SKILL.md").exists() else "missing", str(d))
 

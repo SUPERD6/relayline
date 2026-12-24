@@ -8,9 +8,10 @@ import sys
 import threading
 import time
 
+import pytest
 from test_stop import StopEnv, wait_for
 
-from ccx import autonomy, ledger
+from ccx import automerge, ledger
 from ccx.config import Paths
 from ccx.runners import pid_alive
 from ccx.stop import stop
@@ -92,7 +93,7 @@ class TestStopFollowsTheFixRound(StopEnv):
         first = self.record(run_id)
         self.assertEqual((first["state"], first["kind"], first["ok"]), ("finished", "review_issues", True))  # as it was
         for rid in (run_id, fix["run_id"]):                               # no auto-merge of either after the stop
-            m = autonomy.merge(Paths(self.hub), rid, {"level": "L2", "auto_merge": True}, {})
+            m = automerge.merge(Paths(self.hub), rid, {"level": "L2", "auto_merge": True}, {})
             self.assertFalse(m["can_merge"], (rid, m["why_not"]))
         # once the whole chain is over, the first id answers exactly as before
         r = self.ccx("stop", run_id)
@@ -102,7 +103,7 @@ class TestStopFollowsTheFixRound(StopEnv):
 
     def test_the_fix_round_that_appears_a_moment_later_is_found_and_stopped(self):
         # the first run is on disk, its fix round's run.json is written a second later (it can take up to
-        # records.FIX_ROUND_GRACE): ccx stop looks for it while it waits
+        # fixrounds.FIX_ROUND_GRACE): ccx stop looks for it while it waits
         rid, fix = "20261202-000000-847k", "20261202-000001-847l"
         write_run(self, rid, state="finished", kind="review_issues", ok=True, session_id="s1", ccx_pid=os.getpid())
         timer = threading.Timer(1.0, write_run, (self, fix), dict(
@@ -119,6 +120,26 @@ class TestStopFollowsTheFixRound(StopEnv):
         self.assertTrue((self.run_dir(fix) / "stop.request").exists())
         self.assertFalse((self.run_dir(rid) / "stop.request").exists())
 
+    def test_a_fix_round_that_takes_longer_to_end_is_answered_as_by_its_own_id(self):
+        # #1864: on a slow machine its check had not ended when ccx stop answered. The request is in, so exit 0 on
+        # either id (docs/features.md); an active run the fix round started is still named, and is what makes it a 2
+        rid, fix, inner = "20261202-000000-847p", "20261202-000001-847q", "20261202-000002-847r"
+        alive = {"state": "running", "ccx_pid": os.getpid(), "pid": None, "child": "codex"}
+        write_run(self, rid, state="finished", kind="review_issues", ok=True, session_id="s1", ccx_pid=os.getpid())
+        write_run(self, fix, resumed_from=rid, review_round=1, **alive)
+        for given in (fix, rid):
+            r = self.ccx("stop", given, "--wait", "0.2")
+            out = json.loads(r.stdout)
+            self.assertEqual((r.returncode, out["run_id"], out["requested"], out["stopped"], out["state"]),
+                             (0, fix, True, False, "running"), r.stdout)
+            self.assertFalse({"status", "children"} & out.keys(), r.stdout)
+        write_run(self, inner, parent_run=fix, **alive)
+        r = self.ccx("stop", rid, "--wait", "0.2")
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["status"], [c["run_id"] for c in out["children"]]),
+                         (2, "stop_unknown", [inner]), r.stdout)
+        self.assertTrue((self.run_dir(inner) / "stop.request").exists())
+
     def test_no_fix_round_shows_up_while_it_may_still_start_says_so_and_exits_2(self):
         rid = "20261202-000000-847m"
         write_run(self, rid, state="finished", kind="review_issues", ok=True, session_id="s1", ccx_pid=os.getpid())
@@ -134,6 +155,7 @@ class TestStopFollowsTheFixRound(StopEnv):
         self.assertIn(f"ccx show {rid} --wait", out["why"])
         self.assertFalse((self.run_dir(rid) / "stop.request").exists())
 
+    @pytest.mark.serial
     def test_no_waiting_when_no_fix_round_is_due(self):
         plain = {"state": "finished", "kind": "review_issues", "ok": True, "session_id": "s1"}
         dead = subprocess.Popen([sys.executable, "-c", "pass"])

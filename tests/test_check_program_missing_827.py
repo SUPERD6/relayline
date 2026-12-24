@@ -262,8 +262,8 @@ def test_cmd_does_not_look_in_the_task_directory_when_the_variable_is_set(tmp_pa
 
 @win
 def test_no_cwd_exe_switch_makes_a_task_directory_program_not_found(tmp_path):
-    from ccx import config
-    config.set_setting(config.paths(), "check.no_cwd_exe", "true")
+    from ccx import config, settings
+    settings.set_setting(config.paths(), "check.no_cwd_exe", "true")
     work = tmp_path / "work"
     work.mkdir()
     (work / "tool827.cmd").write_text("@echo off\r\nexit /b 1\r\n")

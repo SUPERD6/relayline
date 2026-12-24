@@ -5,7 +5,9 @@ worktree branch into a working branch the project allowed.
 Where the level comes from (later wins): [autonomy] level in tiers.toml (or `ccx config set autonomy.level`) ->
 the hub's per-project setting (`ccx autonomy set L2 --project X`, <hub>/ccx/autonomy.json) -> the project's own
 `.ccx/autonomy.toml`, which may only lower it (a sub-agent can write into the project, so it can't raise it) ->
-`ccx run --autonomy L?` for one run. Merging may only be switched on per project, in the hub.
+`ccx run --autonomy L?` for one run. Merging may only be switched on per project, in the hub. A setting that is there
+but cannot be read counts as L0, never as "nothing set": the hub's file for each catalog project, a project's own file
+for that project.
 
 Whatever the level, these always go to the person (ALWAYS_ASK): sending outside this machine, merging into a
 protected branch (main and the like), spending over a cap, research approval. ccx already refuses or stops on the
@@ -14,7 +16,6 @@ does not repeat those, it only decides dispatching and the L2 merge."""
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import json
 import os
 import re
@@ -22,14 +23,14 @@ import subprocess
 import tempfile
 import time
 import tomllib
-from contextlib import contextmanager
 from pathlib import Path
 
 from . import ledger, oslock, projects
 from .assessment import assess
 from .config import Paths, load_config, paths
-from .printed import plain_name, shown
-from .runners import exe_path, pid_alive, real_objects
+from .jsonfile import atomic_json
+from .printed import _is_run_id, plain_name, shown
+from .runners import git_exe, real_objects
 
 LEVELS = ("L0", "L1", "L2")
 DEFAULTS = {"level": "L1", "max_lines": 80, "max_files": 5, "protected": ["main", "master", "trunk", "release/*"]}
@@ -52,7 +53,7 @@ def settings(cfg: dict) -> dict:
 
 
 def _norm(level) -> str:
-    v = str(level or "").strip().upper()
+    v = str("" if level is None else level).strip().upper()
     if v in ("0", "1", "2"):
         v = "L" + v
     if v not in LEVELS:
@@ -64,11 +65,57 @@ def store(p: Paths) -> Path:
     return p.state / "autonomy.json"
 
 
-def _hub(p: Paths) -> dict:
+# the `source` of a level that was set but cannot be read: the whole file, or one project's entry in it
+UNREADABLE, ODD_ENTRY = "hub autonomy.json, which cannot be read", "hub project, which cannot be read"
+
+
+def hub_levels(p: Paths) -> tuple[dict, str]:
+    """(<hub>/ccx/autonomy.json, "") or ({}, why it cannot be read). No file: nothing was set, no problem."""
+    f = store(p)
+    for i in range(10):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8-sig"))         # -sig: an editor may put a BOM there
+            break
+        except FileNotFoundError:
+            return {}, "it is a link that leads nowhere" if os.path.lexists(f) else ""
+        except PermissionError as e:             # Windows, for the moment another ccx replaces the file
+            if i == 9 or os.name != "nt":
+                return {}, type(e).__name__
+            time.sleep(0.05)
+        except (OSError, ValueError, RecursionError) as e:
+            return {}, " ".join(f"{type(e).__name__}: {e}".split())[:120]
+    if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
+        return {}, "it does not hold a table of projects"
+    return data, ""
+
+
+def _mend(p: Paths, wrong: str) -> str:
+    return (f"{store(p)} cannot be read ({wrong}), so ccx does not know what was set for any project in it and takes "
+            "each as L0. Put the file right by hand. If that cannot be done, move it away and set the level of every "
+            "project again with `ccx autonomy set` (级别文件读不出：先手动修好；修不好就移走，再逐个项目重设)")
+
+
+def _hub_level(p: Paths, name: str) -> tuple[dict, str, str]:
+    """(what the hub sets for one project, "", "") or ({}, the source to give, what is wrong) when it cannot be read."""
+    data, wrong = hub_levels(p)
+    if wrong:
+        return {}, UNREADABLE, _mend(p, wrong)
+    own = (data.get("projects") or {}).get(name)
     try:
-        return json.loads(store(p).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        if own is None:
+            return {}, "", ""
+        return {**own, **({"level": _norm(own["level"])} if own.get("level") is not None else {})}, "", ""
+    except (TypeError, AttributeError, ValueError):
+        return {}, ODD_ENTRY, (
+            f"what {store(p)} holds for {name} is not a level ccx knows, so it counts as L0: set it again with "
+            f'`ccx autonomy set LEVEL --project "{name}"` (这个项目的级别读不懂，按 L0 算，重设一次就行)')
+
+
+def problem(p: Paths) -> str:
+    """For `ccx doctor`: what is wrong with the levels the hub holds; "" when they can all be read."""
+    data, wrong = hub_levels(p)
+    return _mend(p, wrong) if wrong else "; ".join(
+        said for name in data.get("projects") or {} if (said := _hub_level(p, name)[2]))
 
 
 def _entry(p: Paths, project) -> dict | None:
@@ -100,9 +147,11 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
     level, source = _norm(st["level"]), "config"
     e = _entry(p, project)
     name = e["name"] if e else (project if isinstance(project, str) else None)
-    own = (_hub(p).get("projects") or {}).get(name or "") or {}
-    if own.get("level"):
-        level, source = _norm(own["level"]), "hub project"
+    own, bad, said = _hub_level(p, name) if name else ({}, "", "")
+    if bad:                                    # what it said is not known, so it counts as the strictest
+        level, source = "L0", bad
+    elif own.get("level"):
+        level, source = own["level"], "hub project"
     pf = _project_file(e.get("path") if e else None)
     if pf.get("level") is not None:
         try:
@@ -113,8 +162,8 @@ def level_for(project=None, p: Paths | None = None, cfg: dict | None = None, fla
             level, source = lower, "project .ccx/autonomy.toml"
     if flag:
         level, source = _norm(flag), "--autonomy"
-    return {"level": level, "source": source, "auto_merge": bool(own.get("auto_merge")) and level == "L2",
-            "project": name, "means": MEANS[level]}
+    return {"level": level, "source": source, "auto_merge": own.get("auto_merge") is True and level == "L2",
+            "project": name, "means": MEANS[level], **({"problem": said} if bad else {})}
 
 
 def set_level(p: Paths, level: str | None, project: str | None = None, auto_merge: bool | None = None) -> dict:
@@ -122,26 +171,33 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     if not project:
         if auto_merge is not None:
             raise ValueError("--auto-merge is per project: add --project NAME")
-        from .config import set_setting
+        from .settings import set_setting
         return set_setting(p, "autonomy.level", _norm(level))
     e = _entry(p, project)
     if not e:
         raise ValueError(f"no single project named {project!r} in the catalog; `ccx projects` lists them")
-    data = _hub(p)
-    row = data.setdefault("projects", {}).setdefault(e["name"], {})
-    if level:
-        row["level"] = _norm(level)
-    if auto_merge is not None:
-        row["auto_merge"] = auto_merge
-    store(p).parent.mkdir(parents=True, exist_ok=True)
-    store(p).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    with oslock.hold(p.state / "autonomy.lock", 10, "the projects' autonomy levels"):
+        data, wrong = hub_levels(p)
+        if wrong:                              # writing now would drop what it holds for the other projects
+            raise ValueError(f"nothing was set. {_mend(p, wrong)}")
+        rows = data.setdefault("projects", {})
+        row = rows.get(e["name"])
+        if row is not None and not isinstance(row, dict) and not level:         # dropping it would loosen the level
+            raise ValueError(f"nothing was set. {_hub_level(p, e['name'])[2]}")
+        row = rows[e["name"]] = row if isinstance(row, dict) else {}
+        if level:
+            row["level"] = _norm(level)
+        if auto_merge is not None:
+            row["auto_merge"] = auto_merge
+        atomic_json(store(p), data)
     return {"project": e["name"], **row}
 
 
 def overview(p: Paths, cfg: dict, project=None) -> dict:
+    data, wrong = hub_levels(p)
     return {**level_for(project, p, cfg), "default": _norm(settings(cfg)["level"]),
-            "projects": (_hub(p).get("projects") or {}), "always_ask": list(ALWAYS_ASK),
-            "levels": MEANS}
+            "projects": data.get("projects") or {}, **({"problem": _mend(p, wrong)} if wrong else {}),
+            "always_ask": list(ALWAYS_ASK), "levels": MEANS}
 
 
 def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
@@ -149,7 +205,9 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
     lv = info["level"]
     if approved or lv == "L2" or (lv == "L1" and mode == "read"):
         return None
-    why = ("L0: the manager only proposes" if lv == "L0"
+    why = ("L0, because the level set for this project cannot be read (级别读不出，按最严算): `ccx doctor` says what is wrong"
+           if info["source"] in (UNREADABLE, ODD_ENTRY)
+           else "L0: the manager only proposes" if lv == "L0"
            else "L1: this run may edit files, and edits wait for the person")
     return {"delegated": False, "autonomy": {k: info[k] for k in ("level", "source", "project")}, "why": why,
             "plan": plan,
@@ -159,99 +217,41 @@ def gate(info: dict, mode: str, approved: bool, plan: dict) -> dict | None:
 
 # ---------------------------------------------------------------- the L2 merge
 def _git(cwd, *args, env=None) -> tuple[int, str]:
-    r = subprocess.run([exe_path("git"), *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+    r = subprocess.run([git_exe(cwd), *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
                        errors="replace", stdin=subprocess.DEVNULL, env=real_objects(env))
     return r.returncode, (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
 
 
+def _confirmed(root: Path) -> tuple[str, str, str]:
+    """What the project has checked out: (branch as `symbolic-ref --short` gives it, full ref, its commit), all from one
+    read of HEAD; empty without a branch."""
+    rc, ref = _git(root, "symbolic-ref", "-q", "HEAD")
+    rc2, out = _git(root, "-c", "core.warnAmbiguousRefs=false", "for-each-ref",
+                             "--format=%(objectname) %(refname:short)", ref)
+    tip, _, name = out.partition(" ")
+    return (name, ref, tip) if rc == 0 and rc2 == 0 and name else ("", "", "")
+
+
 def _repo_of(wt: Path) -> Path | None:
-    from .workspace import canonical
-    rc, common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return canonical(common).parent if rc == 0 and common else None
-
-
-class Busy(Exception):
-    """#1212: another merge into the same working tree is under way; nothing was done."""
-
-
-def _landing_name(top: Path) -> str:
-    from .workspace import canonical
-    key = os.path.normcase(str(canonical(top)))
-    return "land-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16] + ".lock"
-
-
-LANDING_WAIT_S = 1.0       # only long enough to outlast a dry run's look (landing_busy), not another merge
-LOOK_WAIT_S = 0.25         # a dry run's look: long enough to outlast another look, never a merge
-_Unlockable = oslock.Unlockable           # the lock itself is ccx/oslock.py, shared with sessionguard (#1213 #1216)
-_let_go = oslock.let_go
-
-
-def _take_landing(p: Paths, name: str, wait: float):
-    """The open, locked lock file; Busy when another process holds it after `wait` seconds; _Unlockable when the file
-    cannot be made, opened or written, or this file system refuses locks."""
-    return oslock.take(p.state / name, wait, lambda: Busy(_holder(p, name)))
-
-
-@contextmanager
-def landing(p: Paths, top: Path, what: str):
-    """#1212: one merge at a time into the branch checked out at `top` (a working tree's top folder): `ccx q accept`
-    (also the workbench's Merge button, which runs it) and `ccx autonomy merge --apply`. Without it, a second accept
-    saw the first one's merge while that one's joint check was still running, recorded it as accepted, and the first
-    then took it back. An OS file lock in the hub (as the ability table's): the system lets go of it when the process
-    ends however it ends, so a killed holder never blocks later merges and no process id is ever trusted. Raises Busy
-    instead of waiting for the other one: a joint check can hold it for many minutes (check_timeout_sec), and what
-    the other one landed has to be judged again anyway. Where nothing can be locked (the hub is read-only, the file
-    system refuses locks) the merge goes on as before this lock: it yields why, else None. `what`: said to the one
-    turned away."""
-    name = _landing_name(top)
-    try:
-        f = _take_landing(p, name, LANDING_WAIT_S)
-    except _Unlockable as e:
-        yield (f"the merge lock could not be taken here ({e}), so this ran without it: do not start two "
-               "accepts or merges in this project at once (没能加锁，照旧运行：别同时开两个验收或合并)")
-        return
-    who = p.state / (name + ".who")      # only told to the one turned away; the lock itself is the truth
-    try:
-        try:
-            who.write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "what": what}), encoding="utf-8")
-        except OSError:
-            pass
-        yield None
-    finally:
-        try:
-            who.unlink()
-        except OSError:
-            pass
-        _let_go(f)
-
-
-def landing_busy(p: Paths, top: Path) -> str | None:
-    """What landing() would say now, without keeping it (for a dry run); None when nothing holds it, or when it cannot
-    be looked at (a read-only hub, a file system without locks): a look never fails for that. Creates nothing: with
-    no lock file yet, nobody can hold it (a dry run writes no hub files)."""
-    name = _landing_name(top)
-    if not (p.state / name).exists():
+    """The working tree the run's worktree `wt` was made from, as the worktree's own path says (#1289). The folder git
+    keeps the repository in does not tell: a linked worktree shares that of the main checkout, a submodule has it
+    inside the repository above. None when that is no working tree of the same repository (any more): what ccx cannot
+    tell it does not merge. A run without a worktree of its own: where the repository is."""
+    from .workspace import canonical, worktree_repo
+    ask = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    rc, common = _git(wt, *ask)
+    if rc != 0 or not common:
         return None
+    owner = worktree_repo(wt)
+    if owner is None:
+        return canonical(common).parent
+    rc, out = _git(owner, *ask, "--show-toplevel") if owner.is_dir() else (1, "")
+    said = out.splitlines()
     try:
-        _let_go(_take_landing(p, name, LOOK_WAIT_S))
-    except Busy as e:
-        return str(e)
-    except _Unlockable:
-        return None
-    return None
-
-
-def _holder(p: Paths, name: str) -> str:
-    try:
-        w = json.loads((p.state / (name + ".who")).read_text(encoding="utf-8"))
-        if not pid_alive(int(w["pid"])):    # a note left by a killed holder: only who to name, never who holds it
-            raise ValueError("gone")
-        about = (f" ({' '.join(str(w['what']).split())[:120]}, process {int(w['pid'])}, since "
-                 f"{time.strftime('%H:%M:%S', time.localtime(float(w['since'])))})")
-    except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        about = ""
-    return (f"another merge into this project is under way{about} (另一个验收或合并正在进行): nothing was done here; "
-            "wait until it has finished, then look again. When no ccx is running any more, its hold went with it")
+        same = (rc == 0 and len(said) == 2 and os.path.samefile(said[0], common) and os.path.samefile(said[1], owner))
+    except OSError:
+        same = False
+    return owner if same else None
 
 
 def protected(repo: Path, branch: str, patterns: list[str]) -> bool:
@@ -287,7 +287,7 @@ def _numstat(wt: Path, base: str) -> tuple[int, list[str]]:
 
 def _next_step(wt: Path, run_id: str) -> str:
     return (f"see what changed with `git -C \"{wt}\" status`, then merge it yourself. `ccx resume {run_id} "
-            "\"<follow-up>\" --review on` runs the check and a review again, but after an edit or a commit made outside a "
+            "--brief-file FILE --review on` runs the check and a review again, but after an edit or a commit made outside a "
             "run the merge is still yours: that review sees only what the resume itself changes (#1071)")
 
 
@@ -374,12 +374,6 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
             + _by_hand(repo, branch, wt)]
 
 
-def _is_run_id(rid) -> bool:
-    """Could `rid` be a run's id: one plain name (`plain_name`), no path. Any other value in a record is not looked
-    up and not taken for a branch."""
-    return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")
-
-
 def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:
     """The record of run `parent`, which the record of run `child` says it resumed -> (record, None), or (None, why
     there is none to go on from)."""
@@ -428,6 +422,12 @@ def _merged_before(p: Paths, chain: list[str], repo: Path) -> set[str]:
     heads = [h for h in (_run_head(p, i, "merge.json") for i in chain) if h]
     got = [_git(repo, "rev-parse", "--verify", "-q", f"{h}^2") for h in heads]
     return {sha for rc, sha in got if rc == 0 and sha}
+
+
+def keep_merge(p: Paths, run_id: str, row: dict) -> None:
+    """Write the run's merge.json: where its work was merged (the row that also went into the ledger). Written only
+    here; `ccx q accept` and `ccx autonomy merge` both call it."""
+    (p.runs / run_id / "merge.json").write_text(json.dumps(row), encoding="utf-8")
 
 
 def _counts_from(p: Paths, run_id: str, sha: str) -> bool:
@@ -512,278 +512,6 @@ def _failed(m: dict) -> str:
     kinds = list(dict.fromkeys(re.findall(r"^CONFLICT \(([a-z/ -]+)\)", m["error"], re.M)))
     return (f"conflict{' (' + ', '.join(kinds) + ')' if kinds else ''} in {', '.join(map(shown, m['conflicts']))} "
             "(这些文件和项目里的改动冲突)")
-
-
-def merge(p: Paths, run_id: str, info: dict, cfg: dict | None = None, rules: list | None = None,
-          apply: bool = False) -> dict:
-    """L2: merge run `run_id`'s worktree branch (ccx/<run_id>; ccx/<first run_id> for a resume, #374) into the
-    branch the project is on, if every condition holds. Dry run unless apply. Any condition that fails is listed and nothing is merged.
-    With apply, all of it is one landing() (#1212): not beside a `ccx q accept` into the same branch. #1254: and,
-    holding it, it first looks at what a `ccx q accept` killed after its merge left (ccx/unfinished.py): that merge
-    is in the branch unchecked, so nothing is committed or merged on top of it (see _cut_off); a dry run says so."""
-    from .workspace import worktree_repo
-    rec = ledger.load_run(p, run_id)
-    wt = Path(rec.get("cwd") or "")
-    repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
-    if not apply and repo is not None:        # the look only, nothing deleted, no lock (as before)
-        out = _merge(p, run_id, info, cfg, rules, apply)
-        try:              # an advice only: not while an accept is running (its record is not a cut-off one), never a crash
-            cut, extra = (None, {}) if landing_busy(p, repo) else _cut_off(p, repo, False)
-        except Exception:  # noqa: BLE001 — the real merge looks again, holding the lock
-            cut, extra = None, {}
-        if cut:
-            out = {**out, "can_merge": False, "why_not": [*out.get("why_not", []), cut["why"]],
-                   "unfinished": _shown_cut(cut)}
-            out.pop("next", None)
-        return {**out, **extra}
-    if apply:
-        if repo is not None:
-            try:
-                with landing(p, repo, f"ccx autonomy merge {run_id} --apply") as not_locked:
-                    cut, extra = _cut_off(p, repo, True)
-                    if cut:
-                        rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")   # the keys of a refusal below
-                        return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
-                                "into": target if rc == 0 else "", "can_merge": False, "why_not": [cut["why"]],
-                                "unfinished": _shown_cut(cut), "assessment": assess(rec), **extra,
-                                **({"not_locked": not_locked} if not_locked else {})}
-                    out = {**_merge(p, run_id, info, cfg, rules, apply), **extra}
-                    return {**out, "not_locked": not_locked} if not_locked else out
-            except Busy as e:
-                rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")    # the same keys as a refusal below
-                return {"run_id": run_id, "branch": f"ccx/{run_id}", "merged": False, "repo": str(repo),
-                        "into": target if rc == 0 else "", "can_merge": False, "busy": str(e),
-                        "why_not": [f"{e}; nothing was committed or merged: "
-                                    + _retry(run_id, "once it has finished", "等它结束后重新合并这次运行就行")],
-                        "assessment": assess(rec)}       # no fingerprint read here: revision unknown
-    return _merge(p, run_id, info, cfg, rules, apply)
-
-
-def _shown_cut(cut: dict) -> dict:
-    return {k: v for k, v in cut.items() if k != "elsewhere"}      # as `ccx q accept` shows it
-
-
-def _cut_off(p: Paths, repo: Path, clear: bool) -> tuple[dict | None, dict]:
-    """#1254: what `ccx q accept` killed after its merge left in the branch the project is on (ccx/unfinished.py, the
-    same records and the same judging as an accept's) -> (that, or None; the keys to add to the answer:
-    `unfinished_cleared` for records that no longer matched, dropped (only with `clear`, a real merge holding the
-    lock), `unfinished_elsewhere` for one of another branch). No records: nothing, the answer is as it was. Each record
-    names the queue its piece is in (`root`); one without (older) is judged against the project's own queue."""
-    from . import queue as wq, unfinished
-    from .project import find_root
-    rc, ref = _git(repo, "symbolic-ref", "-q", "HEAD")
-    queues: dict = {}
-
-    def items(rec: dict) -> dict:
-        root = Path(rec["root"]) if rec.get("root") else (find_root(repo) or repo)
-        if root not in queues:
-            queues[root] = wq.judged(p, wq.load(root))["items"]
-        return queues[root]
-    cut, cleared, elsewhere = unfinished.look(p, repo, repo, items, ref if rc == 0 else "", clear)
-    return cut, {k: v for k, v in (("unfinished_cleared", cleared), ("unfinished_elsewhere", elsewhere)) if v}
-
-
-def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | None, apply: bool) -> dict:
-    from .workspace import worktree_repo
-    cfg = cfg if cfg is not None else load_config(p)
-    st = settings(cfg)
-    rec = ledger.load_run(p, run_id)
-    wt = Path(rec.get("cwd") or "")
-    branch = f"ccx/{run_id}"
-    no = []
-    if info["level"] != "L2":
-        no.append(f"autonomy is {info['level']}, merging needs L2")
-    if not info.get("auto_merge"):
-        no.append("this project does not allow merging: `ccx autonomy set L2 --project NAME --auto-merge on`")
-    if rules:
-        no.append("the project has approval rules: the person merges")
-    if rec.get("stop_requested") or (p.runs / run_id / "stop.request").exists():
-        # also the file itself: a stop can land after the record was written (#828)
-        no.append("a stop was requested (`ccx stop`): the person decides")
-    if not rec.get("ok") or (rec.get("kind") not in (None, "ok")):
-        no.append(f"the run did not end ok ({rec.get('kind') or rec.get('state')})")
-    c = rec.get("check") or {}
-    if not c:
-        no.append("no --check ran")
-    elif c.get("stopped"):
-        no.append("the check was stopped (`ccx stop`): no verdict")
-    elif not c.get("passed"):
-        no.append("the check failed")
-    elif c.get("weak"):
-        no.append(f"the check is weak here ({c['weak']})")
-    rv = (rec.get("review") or {}).get("verdict")
-    if rv == "pass" and (rec.get("review") or {}).get("downgraded"):
-        no.append("the review's [must] items were only downgraded for lack of a repro (must_needs_repro)")
-    elif rv == "skipped":     # #427 [review] skip_when_clean: no review ran, which is not a failed one
-        no.append("the independent review was skipped as clean ([review] skip_when_clean): use --review on")
-    elif rv == "pass" and (rec.get("review") or {}).get("independent") is False:     # #1315
-        no.append("the review was done by the same vendor as the sub-agent, not an independent one: "
-                  "merge it yourself, or have another vendor review it")
-    elif rv != "pass":
-        no.append(f"the independent review did not pass ({rv or 'none ran'}): use --review on")
-    if (rec.get("result") or {}).get("status") == "partial":
-        no.append("the sub-agent reported partial: the work is not finished")
-    # #1134: what the record's own fields refused already; assessment.assess adds only what they missed
-    told = {k for k, said in (("check", not c or c.get("stopped") or not c.get("passed") or c.get("weak")),
-                              ("review", rv != "pass" or (rec.get("review") or {}).get("downgraded")
-                               or (rec.get("review") or {}).get("independent") is False),
-                              ("delivery", (rec.get("result") or {}).get("status") == "partial")) if said}
-    if rec.get("risk") in ("visible", "critical"):
-        no.append(f"risk is {rec['risk']}")
-    out = {"run_id": run_id, "branch": branch, "merged": False}
-    repo = _repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
-    if not repo:
-        no.append("not a --worktree run (nothing separate to merge)")
-        said = assess(rec)                    # no worktree, so no fingerprint: revision unknown
-        no.extend(_assessed(said, told))
-        return {**out, "can_merge": False, "why_not": no, "assessment": said}
-    rc, target = _git(repo, "symbolic-ref", "--short", "HEAD")
-    target = target if rc == 0 else ""
-    rc, head0 = _git(repo, "rev-parse", "HEAD")      # #1086: where the project stood when the branch was confirmed
-    head0 = head0 if rc == 0 else ""
-    found, why = run_branch(p, rec, wt, run_id)   # #374: a resumed run's branch is the first run's
-    if found:
-        branch = out["branch"] = found
-    else:
-        no.append(why)
-    out.update(repo=str(repo), into=target)
-    if not target:
-        no.append("the project is not on a branch")
-    elif protected(repo, target, st["protected"]):
-        no.append(f"{shown(target)} is protected: merging into it always goes to the person")
-    _, dirty = _git(repo, "status", "--porcelain", "--untracked-files=no")
-    if dirty:
-        no.append("the project has uncommitted changes")
-    start, unmeasured = upstream_start(p, rec), False
-    if start and start.get("unknown"):   # #349: never fall back to the merge-base, which counts the upstream too
-        rc, base = 1, ""
-        no.append(unknown_start(start))
-    elif start:    # #349: a --base upstream run is measured from where its worktree started, not the merge-base
-        rc, base = 0, start["sha"]
-        why = behind_start(repo, target or "HEAD", start)
-        if why:
-            no.append(why)
-        elif found:    # ccx merged it before: what a merge would bring in starts at that commit, not at the start
-            rc, meet = _git(repo, "merge-base", "HEAD", f"refs/heads/{branch}")
-            after, said = _git(repo, "merge-base", "--is-ancestor", base, meet) if rc == 0 else (rc, meet)
-            if after == 0:
-                base = meet
-            elif rc != 0 or after != 1:      # 1: they meet before the start. No answer: the start may count too little
-                rc, unmeasured = rc or after, True
-                no.append("cannot measure the change (无法统计改动大小), so the person merges it: git merge-base gave no "
-                          f"answer ({' '.join(said.split())[-150:] or f'exit {after}'})")
-    else:
-        rc, base = _git(repo, "merge-base", target or "HEAD", branch)
-    since = base if rc == 0 else None
-    seen: dict = {}
-    no.extend(_unverified(rec, wt, since, run_id, seen))
-    out["assessment"] = seen["assessment"]
-    no.extend(_assessed(seen["assessment"], told))
-    if found and not why:    # `why`: the target lacks where the run started, which says what to do first
-        no.extend(_not_straight(p, rec, run_id, start, repo, f"refs/heads/{branch}", branch, wt))
-    lines, files = 0, []
-    if rc == 0:
-        try:        # #1078: its throwaway index can fail like full_tree's (no space, unwritable temp folder)
-            lines, files = _numstat(wt, base)
-        except Exception as e:  # noqa: BLE001
-            unmeasured = True
-            no.append("cannot measure the change (无法统计改动大小), so the person merges it: "
-                      + " ".join(f"{type(e).__name__}: {e}".split())[:200])
-    out.update(lines=lines, files=files)    # 0 and [] where it could not be measured; the reason says so
-    had = None
-    if found and target and head0 and (files or (start and start.get("sha"))):
-        # #1086: with nothing left to commit, --apply merges the worktree's HEAD as it is; if the project's branch
-        # has it already, --apply refuses below, and the preview says so too. An upstream-based run says so also
-        # where nothing is left to merge, unless it never had a commit of its own: that is `nothing changed`
-        rc_t, wtip = _git(wt, "rev-parse", "HEAD")
-        rc_s, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
-        if rc_t == 0 and wtip and rc_s == 0 and not wdirty and (files or wtip != start["sha"]):
-            had = already_in(repo, wtip, target, head0)
-    if not files and not had and found and not unmeasured and not (start and start.get("unknown")):
-        no.append("nothing changed")                     # an unknown branch or start says why already
-    if lines > int(st["max_lines"]) or len(files) > int(st["max_files"]):
-        no.append(f"too big for a merge without the person: {lines} lines in {len(files)} files "
-                  f"(limit {st['max_lines']} lines, {st['max_files']} files)")
-    if had:
-        no.append(had)
-    out["can_merge"] = not no
-    if no:
-        return {**out, "why_not": no}
-    if not apply:
-        return {**out, "next": f"ccx autonomy merge {run_id} --apply"}
-    moved = _unverified(rec, wt, since, run_id)   # #1054: again, the comparison being the last step before the commit
-    if moved:
-        return {**out, "can_merge": False, "why_not": moved}
-    sha, err = commit_sha(wt, f"ccx run {run_id}: {rec.get('label') or 'sub-agent changes'}")
-    if err is not None or sha is None:
-        return {**out, "can_merge": False, "why_not": [f"could not commit the worktree: {err or 'unknown'}"]}
-    bent = _not_straight(p, rec, run_id, start, repo, sha, branch, wt)   # again, on the very commit that gets merged
-    if bent:
-        return {**out, "can_merge": False, "why_not": bent}
-    # #1077: the comparison above is a look at the working tree; writes landing between it and the commit are
-    # committed too. So the last word is on the commit itself, and that commit (by sha) is what gets merged. A
-    # mismatch leaves the commit on the branch: nothing is rolled back or deleted.
-    same = committed_matches(wt, sha, rec.get("checked_tree") or "")
-    if same is not True:
-        look = f"the commit {sha[:12]} stays on {branch}: look at it with `git -C \"{wt}\" show {sha[:12]}`; "
-        if same is None:
-            head = "cannot tell what was committed (无法确认提交的内容)"
-            step = _retry(run_id, "git could not read that commit's content just now; when it can",
-                          "git 暂时读不出这次提交的内容，能读之后再合并一次这次运行就行")
-        else:
-            step = _next_step(wt, run_id)    # not _retry: this content is not the checked one, so it is refused again
-            head = ("what was committed is not what the check and review saw "
-                    "(提交的内容和检查过的不一致，没合并): the worktree changed while it was being committed, or a "
-                    "commit hook changed it")
-            look += (f"what came in after the check: `git -C \"{wt}\" diff {str(rec.get('checked_tree'))[:12]} "
-                     f"{sha[:12]}`; ")
-        return {**out, "can_merge": False, "why_not": [f"{head}; {look}{step}"]}
-    # #1086: what only needs fixed values or is about the commit, not the project's checkout, is asked here, before
-    # the last look, so that nothing but merge_branch's own `rev-parse` runs between that look and `git merge`.
-    # A commit the project already has: `git merge` would say "Already up to date" and make no merge commit
-    had = already_in(repo, sha, target, head0)
-    if had:
-        return {**out, "can_merge": False, "why_not": [f"{had}; it stays on {branch}"]}
-    # the merges of this commit that exist already (merged into another branch before): never taken for this one's
-    old = merges_of(repo, sha, head0)
-    if old is None:
-        return {**out, "can_merge": False, "why_not": [
-            f"cannot tell whether the commit {sha[:12]} was merged before anywhere, so where this merge lands could "
-            f"not be told apart (无法确认这个提交以前有没有被合并过，没合并); it stays on {branch}"]}
-    # The branch, its tip and the cleanliness were looked at at the top, before the checks and the commit (which can
-    # take a while: hooks). Looked at again now, right before `git merge`; a change in between means nothing is
-    # merged, and the commit stays on the run's branch.
-    moved = project_moved(repo, target, head0)
-    if moved:
-        return {**out, "can_merge": False,
-                "why_not": [f"{moved}; the commit {sha[:12]} stays on {branch}: {_retry(run_id)}"]}
-    m = merge_branch(repo, branch, f"Merge {branch} (ccx autonomy L2)", ref=sha)
-    if not m["merged"]:
-        return {**out, "can_merge": False, "why_not": [f"merge failed, aborted: {_failed(m)}"]}
-    # What is left of the window: after project_moved read the branch name, merge_branch's own `rev-parse` and the
-    # start of `git merge` (after the tip was read, the name's read too). Where the merge landed is read from the
-    # merge commit itself, not from what is checked out now or from merge_branch's `prev` (read before `git merge`)
-    where = landed(repo, sha, target, head0, st["protected"], m["head"], old)
-    if where is None:
-        # `--no-ff` makes a merge commit whenever there is something to merge, and there is none: what the project
-        # had checked out by then had the commit already. No branch moved, so nothing is written and nothing undone
-        return {**out, "can_merge": False, "why_not": [
-            f"git merge made no new merge commit: by then the project had moved off {shown(target)} at {head0[:12]} (as "
-            f"confirmed) to something that has the commit {sha[:12]} already, so nothing was merged and no branch "
-            f"moved (git merge 没有建新的合并提交：合并那一刻项目检出的已经包含这个提交，什么也没合并); it stays on "
-            f"{branch}: `git -C \"{repo}\" log --graph -5 --oneline --all`"]}
-    row = {"type": "auto_merge", "run_id": run_id, "repo": str(repo), "into": where["into"],
-           "from": where["from"], "head": where["head"], "lines": lines, "files": len(files), "ts": time.time()}
-    if where["warning"]:
-        row.update(confirmed_into=target, off_target=True)
-    ledger.append_event(p, row)
-    (p.runs / run_id / "merge.json").write_text(json.dumps(row), encoding="utf-8")
-    note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
-    if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent
-        return {**out, "merged": True, "head": where["head"],
-                "undo": undo_text(repo, where["into"], where["head"], where["from"]), **note}
-    # no `undo` key then: where it went is not what was confirmed, and its text would name the wrong branch
-    return {**out, "merged": True, "head": where["head"], "into": where["into"], "warning": where["warning"], **note}
 
 
 PLACEHOLDER = "<branch>"      # in a command, for a name that is not `plain_name`: no quoting is right in every shell
@@ -1071,7 +799,7 @@ def _ident(repo: Path) -> list[str]:
     return [] if rc == 0 and email else ["-c", "user.name=ccx", "-c", "user.email=ccx@localhost"]
 
 
-def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None, str | None]:
+def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | None = None) -> tuple[str | None, str | None]:
     """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already) and say
     which commit that leaves it on. -> (sha of the worktree's HEAD, None), or (None, why it could not: never empty).
     #1077: the untracked files are listed with --untracked-files=all, so `status.showUntrackedFiles=no` cannot hide a
@@ -1084,11 +812,15 @@ def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None,
     rc, wdirty = _git(wt, "status", "--porcelain", "--untracked-files=all")
     if rc != 0:
         return None, f"cannot read the worktree's status: {wdirty[-300:] or 'no output'}"
+    if approved is not None and (pre != approved["head"] or bool(wdirty) != approved["dirty"]):
+        return None, "the approved worktree changed before staging"
     if not wdirty:
         return pre, None
     rc, msg = _git(wt, "add", "-A")
     if rc != 0:
         return None, f"git add -A failed: {msg[-300:] or f'exit {rc}, no output'}"
+    if approved is not None and _git(wt, "write-tree") != (0, approved["tree"]):
+        return None, "the worktree changed during staging. Changes are staged, nothing committed"
     rc, msg = _git(wt, *(_ident(wt) if ident else []), "commit", "-qm", message)
     if rc != 0:
         return None, msg[-300:] or f"git commit failed (exit {rc}, no output)"
@@ -1107,12 +839,6 @@ def commit_sha(wt: Path, message: str, ident: bool = False) -> tuple[str | None,
         return None, (f"the branch moved while the worktree was being committed, or a commit hook made another commit "
                       f"({what}): the commit stays, nothing is merged")
     return sha, None
-
-
-def commit_worktree(wt: Path, message: str, ident: bool = False) -> str | None:
-    """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already).
-    -> None, or why it could not."""
-    return commit_sha(wt, message, ident)[1]
 
 
 def committed_matches(wt: Path, sha: str, checked: str) -> bool | None:

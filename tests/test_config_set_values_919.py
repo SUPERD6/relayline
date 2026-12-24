@@ -1,5 +1,5 @@
 """#919: what `ccx config set` does today, key by key: what each accepted value is stored as and what each rejected
-value is told. Recorded before the checks moved next to the keys in ccx/config.py, so that move is seen to change
+value is told. Recorded before the checks moved next to the keys (now in ccx/settings.py), so that move is seen to change
 nothing. Some rows record odd behaviour on purpose (some messages are Python's own): changing one is a behaviour change, not a
 tidy-up.
 
@@ -12,7 +12,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ccx.config import SETTINGS, Paths, set_setting  # noqa: E402
+from ccx.agents import NAMES  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from ccx.settings import SETTINGS, set_setting  # noqa: E402
 
 INF, NAN = float("inf"), float("nan")
 
@@ -81,12 +83,17 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
         {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "
                          "'codex:a:high' has three parts; write agent:model (this list does not limit effort)"}),
+    "acp.agents": (
+        {"antigravity": ["antigravity"], " antigravity ;;": ["antigravity"], "": []},
+        {"codex": "acp.agents needs a list of agent names: [acp] agents must be a list of agents ccx can drive over ACP "
+                  "(antigravity) or empty, not ['codex']"}),
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
     "check.sensitivity": choice("check.sensitivity", "off, warn or escalate", "off", "warn", "escalate"),
     "check.plan_commands": ({"pytest -q": ["pytest -q"], " pytest -q tests ; ruff check . ;;": ["pytest -q tests", "ruff check ."],
                              "": []}, {}),
     "check.no_cwd_exe": on_off("check.no_cwd_exe"),
+    "check.skip_new_programs": on_off("check.skip_new_programs"),
     "review.mode": choice("review.mode", "read, tests, auto, on or off", "read", "tests", "auto", "on", "off"),
     "review.tests_model": text(),
     "review.tests_effort": text(),
@@ -118,8 +125,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "routing.default": choice("routing.default", "auto or self_first", "auto", "self_first"),
     "relay.enabled": on_off("relay.enabled"),
     "routing.require_ready": on_off("routing.require_ready"),
+    "routing.auto_paid": on_off("routing.auto_paid"),
     "routing.small_self_run": on_off("routing.small_self_run"),
     "routing.strict_escalate": on_off("routing.strict_escalate"),
+    "routing.find_models": on_off("routing.find_models"),
     "routing.cold_start": on_off("routing.cold_start"),
     "routing.small_self": on_off("routing.small_self"),
     "routing.small_self_files": whole("routing.small_self_files"),
@@ -129,6 +138,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "defaults.ab_self_rate": number("defaults.ab_self_rate"),
     "defaults.max_escalations": whole("defaults.max_escalations"),
     "defaults.capacity_fallback": on_off("defaults.capacity_fallback"),
+    "defaults.crash_fallback": (
+        {**on_off("")[0], "claude": ["claude"], " claude ; antigravity;": ["claude", "antigravity"]},
+        {v: f"defaults.crash_fallback needs a true | false | list of agent names: {v!r} is not true, false or names of "
+            f"{', '.join(NAMES)} separated by ';'" for v in ("", "maybe", "claude;codx", "claude,antigravity")}),
     "defaults.focused_retry": on_off("defaults.focused_retry"),
     "escalate.on_self_checked": choice("escalate.on_self_checked", "review, rung or off", "review", "rung", "off"),
     "defaults.max_parallel": whole("defaults.max_parallel"),
@@ -150,6 +163,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "lead.slim_small": on_off("lead.slim_small"),
     "lead.route_map": on_off("lead.route_map"),
     "lead.slim_context": on_off("lead.slim_context"),
+    "lead.now_inject": on_off("lead.now_inject"),
     "prompt.slim": on_off("prompt.slim"),
     "brief.slim": on_off("brief.slim"),
     "run.stall_minutes": number("run.stall_minutes"),
@@ -158,9 +172,14 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {**{v: "run.max_usd must be 0 (no limit) or a positive amount" for v in ("-1", "nan", "inf", "1e999")},
          # the range check reads float(raw) before the conversion: Python's bare message
          **{v: f"could not convert string to float: {v!r}" for v in ("", "abc")}}),
+    "run.max_tokens": (
+        {"0": 0, "200000": 200000, " 3 ": 3},
+        {"-1": "run.max_tokens must be 0 (no limit) or a positive whole number",
+         **{v: f"invalid literal for int() with base 10: {v!r}" for v in ("", "abc", "2.5", "inf")}}),
     "run.preflight_files": on_off("run.preflight_files"),
     "wake.enabled": on_off("wake.enabled"),
     "wake.trust_socket": on_off("wake.trust_socket"),
+    "handoff.auto_wake": on_off("handoff.auto_wake"),
     "output.lead": choice("output.lead", "line or full", "line", "full"),
     "lead.model_by_task": on_off("lead.model_by_task"),
     "sessions.archive": choice("sessions.archive", "after_run, hours or off", "after_run", "hours", "off"),
@@ -171,6 +190,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "intake.label": text(),
     "board.max_machine_turns": whole("board.max_machine_turns"),
     "projects.roots": folders(),
+    "projects.exclude": ({"~/a; ~/b": ["~/a", "~/b"], "": []},
+                         {"a": "projects.exclude takes absolute paths (or ~/...): 'a' is relative"}),
     "autonomy.level": choice("autonomy.level", "L0, L1 or L2", "L0", "L1", "L2"),
     "memory.by_kind": on_off("memory.by_kind"),
     "memory.start_scene": on_off("memory.start_scene"),
@@ -180,7 +201,9 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
          **{v: no_int("memory.suggest_expire_days", v) for v in ("", "abc", "1.5")}}),
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
+    "hooks.antigravity_start": on_off("hooks.antigravity_start"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
+    "ui.agent_friendly": on_off("ui.agent_friendly"),
 }
 
 

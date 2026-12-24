@@ -26,6 +26,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import errno
+import functools
 import json
 import math
 import os
@@ -72,32 +74,77 @@ def state_path() -> Path:
     return Path.home() / ".task-routing" / "state.json"
 
 
+class LockBusy(RuntimeError):
+    """Another process held the state lock for the whole wait; nothing was written."""
+
+
 class _Lock:
-    """Tiny cross-process lock so two agents recording at once don't lose an update."""
-    def __init__(self, target: Path):
-        self.path = target.with_suffix(target.suffix + ".lock")
+    """Cross-process lock so two agents recording at once don't lose an update (#1526). An OS lock on byte 0 of
+    `<state file>.os.lock` (msvcrt.locking / fcntl.flock, as ccx/oslock.py): the system lets go of it when its holder
+    dies however it dies, so it is never deleted or taken away. ccx (learn.state_lock) takes the same file the same
+    way. Not `<state file>.lock`: an older copy of this script makes and deletes that one after 10 s. LockBusy after
+    `wait` seconds; a file system that refuses locks is said on stderr and the block runs without one."""
+    HELD = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLK", None),
+                        getattr(errno, "EDEADLOCK", None)) if e is not None}
+
+    def __init__(self, target: Path, wait: float = 10.0):
+        self.path = target.with_name(target.name + ".os.lock")
+        self.wait = wait
+        self.f = None
+
+    @staticmethod
+    def _step(f, unlock: bool = False) -> None:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        t0 = time.time()
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            f = open(self.path, "a+b")
+        except OSError as e:
+            print(f"task-routing: no lock at {self.path} ({type(e).__name__}); going on without it", file=sys.stderr)
+            return self
+        end = time.monotonic() + self.wait
         while True:
             try:
-                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                return self
-            except FileExistsError:
-                if time.time() - t0 > 10:          # stale lock from a crashed writer
-                    try:
-                        self.path.unlink()
-                    except FileNotFoundError:
-                        pass
-                time.sleep(0.05)
+                self._step(f)
+                break
+            except OSError as e:
+                if e.errno not in self.HELD:
+                    f.close()
+                    print(f"task-routing: this file system refuses locks ({type(e).__name__}); going on without one",
+                          file=sys.stderr)
+                    return self
+                if time.monotonic() >= end:
+                    f.close()
+                    raise LockBusy(f"the learned state {self.path.name} is busy: another process held it for "
+                                   f"{self.wait:g}s; nothing was written, try again") from None
+                time.sleep(0.02)
+        try:                    # a byte to lock, written only once the lock is held (#1503)
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(b"0")
+                f.flush()
+        except OSError:
+            pass
+        self.f = f
+        return self
 
     def __exit__(self, *exc):
-        os.close(self.fd)
+        f, self.f = self.f, None
+        if f is None:
+            return
         try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+            self._step(f, unlock=True)
+        except OSError:
+            pass                # closing the file lets go of it as well
+        finally:
+            f.close()
 
 
 def installed_hub(skills_dir: Path) -> Path | None:
@@ -112,20 +159,78 @@ def installed_hub(skills_dir: Path) -> Path | None:
 
 
 def load_state(p: Path | None = None) -> dict:
+    """What was learned so far. A missing file is empty, a damaged one too (save_state keeps it); one that cannot be
+    read raises, so nothing is written over it."""
     p = p or state_path()
-    if p.exists():
+    for i in range(3):                # an older copy of this script writes in place: it may be in the middle of that
+        if i:
+            time.sleep(0.05)
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            s = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(s, dict):
+                return s
+        except FileNotFoundError:
+            break
+        except PermissionError:       # Windows, while another process replaces it
+            if i == 2:
+                raise
+        except (ValueError, RecursionError):
             pass
     return {"offsets": {}, "counts": {}, "last_decay": time.time(), "outcomes": []}
 
 
 def save_state(s: dict, p: Path | None = None) -> None:
+    """Replace the file in one step (under the caller's _Lock); a damaged one is first moved to `<name>.bad-<time>`.
+    OSError when it could not be done; the old file is then as it was. The same as ccx/tailread.py save_json, which
+    this standalone script cannot import."""
     p = p or state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     s["outcomes"] = s.get("outcomes", [])[-1000:]
-    p.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    for old in p.parent.glob(f"{p.name}.*.tmp"):               # left by a writer that was killed
+        try:
+            if time.time() - old.stat().st_mtime > 3600:
+                old.unlink()
+        except OSError:
+            pass
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    try:
+        for i in range(6):            # Windows does not replace a file while someone reads it: wait up to 0.5 s
+            try:
+                _keep_bad(p)
+                tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
+                os.replace(tmp, p)
+                return
+            except PermissionError:
+                if i == 5:
+                    raise
+                time.sleep(0.1)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _keep_bad(path: Path) -> None:
+    """Move `path` aside when it is not a JSON object."""
+    for i in range(2):                # looked at twice, as in load_state
+        if i:
+            time.sleep(0.05)
+        try:
+            if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+                return
+            why = "not a JSON object"
+        except FileNotFoundError:
+            return
+        except (ValueError, RecursionError) as e:
+            why = type(e).__name__
+    name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
+    kept = path.with_name(name)
+    while kept.exists():
+        n += 1
+        kept = path.with_name(f"{name}-{n}")
+    os.rename(path, kept)
+    print(f"task-routing: {path.name} was damaged ({why}); kept as {kept.name}, a new one was started", file=sys.stderr)
 
 
 def bench():
@@ -160,7 +265,7 @@ def with_benchmarks(pri: dict, kind: str = "code") -> dict:
         stamp = f.stat().st_mtime
     except OSError:
         return pri
-    key = (str(f), stamp, kind, id(pri.get("rungs")))
+    key = (str(f), stamp, kind, tuple((rung_key(r), r["theta"], r.get("guess_of")) for r in pri["rungs"]))
     if key not in _MERGE_CACHE:
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
@@ -186,7 +291,89 @@ def with_benchmarks(pri: dict, kind: str = "code") -> dict:
 
 def load_priors(path: Path = PRIORS) -> dict:
     with open(path, "rb") as f:
-        return tomllib.load(f)
+        pri = tomllib.load(f)
+    return with_replacements(pri, replacements()) if path == PRIORS else pri
+
+
+def replacements() -> dict:
+    """The table `ccx models use` keeps next to the learned state: {"use": {agent: {model the priors name: the one that
+    runs}}, "seen": ..., "changes": [...]} (ccx/modeltable.py has the format). {} without it, or when any of it cannot be used, as
+    there."""
+    try:
+        got = json.loads(state_path().with_name("models.json").read_text(encoding="utf-8"))
+        maps = [*got["use"].values(), *got["seen"].values(), *(c["before"] for c in got["changes"])]
+        return got if all(isinstance(m, str) and m for m in [*(c["agent"] for c in got["changes"]),
+                                                             *(m for olds in maps for m in olds.values())]) else {}
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def published_prices() -> dict[str, dict]:
+    """{model: USD per 1M tokens} of the list models.dev publishes, from the copy kept with the benchmarks."""
+    try:
+        at = bench_path().stat()
+    except OSError:
+        return {}
+    return _published(bench_path(), at.st_mtime_ns, at.st_size)
+
+
+@functools.lru_cache(maxsize=2)
+def _published(path: Path, *_stamp) -> dict[str, dict]:
+    out = {}
+    for key, v in (bench().load(path).get("prices") or {}).items():
+        try:
+            out[key.split("/", 1)[1]] = {"input": float(v["input"]), "cached": float(v["cache_read"]),
+                                         "output": float(v["output"])}
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def family(pri: dict, agent: str, model: str) -> str | None:
+    """The name in the priors a full name belongs to and is priced by: "opus" for claude-opus-5-5."""
+    name = re.sub(r"\[[^\]]*\]$", "", model)                     # "opus[1m]": the same model with a longer context
+    return next((r["model"] for r in pri["rungs"] if r["agent"] == agent
+                 and (f"-{r['model']}-" in f"{name}-" or r["model"] == name != model)), None)
+
+
+def with_replacements(pri: dict, table: dict) -> dict:
+    """The priors with each replaced model's rungs taken over by the one that runs instead. It starts from the ability
+    guess of the model it replaces (`guess_of`), as a new rung with nothing learned yet, and with public benchmarks that
+    carry its name. The old rungs stay (a lead on that model, or past runs, are still priced by them) with
+    `replaced_by`: picks use those only while the new model cannot be used.
+    Every model ever put in use has an entry in "agent_prices" {agent: {model: ...}}: its published price, or None, not
+    known; the pick then estimates with the old model's (`price_assumed`)."""
+    if not table:
+        return pri
+    rungs, prices, aliases = [dict(r) for r in pri["rungs"]], dict(pri["prices"]), dict(pri.get("aliases") or {})
+    model_prices, agent_prices = pri.get("model_prices") or {}, {}
+    rated = {(r["agent"], r["model"]): r["price"] for r in rungs}
+    unpriced = [(a, model, old) for a, olds in table["seen"].items() for model, old in olds.items()
+                if (a, model) not in rated and model not in model_prices]
+    published = published_prices() if unpriced else {}
+    for agent, model, old in unpriced:
+        own = rated.get((agent, family(pri, agent, model)))          # its family's price, long prompts and all
+        if model in published:                           # what a maker charges for cache writes: as for the old one
+            like = prices.get(own or rated.get((agent, old), model_prices.get(old)), {})
+            key = f"{agent}:{model}"
+            prices[key] = {k: v for k, v in like.items() if own or k.startswith("cache_write")} | published[model]
+        else:
+            key = own
+        agent_prices.setdefault(agent, {})[model] = key
+    for agent, olds in table["use"].items():
+        for old, new in reversed(olds.items()):          # two models replaced by one: it starts from the later
+            own = {r["effort"]: r for r in rungs if r["agent"] == agent and r["model"] == new}
+            known = rated.get((agent, new)) or agent_prices.get(agent, {}).get(new, model_prices.get(new))
+            for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
+                r["replaced_by"] = new
+                if r["effort"] in own:                   # the priors rate the new one themselves
+                    if not r.get("unmeasured") and own[r["effort"]].pop("unmeasured", None):
+                        own[r["effort"]]["guess_of"] = old
+                    continue
+                rungs.append({k: v for k, v in r.items() if k != "replaced_by"}    # `unmeasured` stays: held back
+                             | {"model": new, "guess_of": old} | ({"price": known} if known else {"price_assumed": True}))
+            aliases.setdefault(new, [[re.escape(re.sub(r"[^a-z0-9]", "", new.lower())), 1]])
+    return {**pri, "rungs": rungs, "prices": prices, "agent_prices": agent_prices, "aliases": aliases}
 
 
 def rung_key(r: dict) -> str:
@@ -420,6 +607,11 @@ def available_codex_models() -> set[str] | None:
 UNAVAILABLE_DAYS = 7       # re-try after a week: model access changes with rollouts and CLI versions
 
 
+def listed_models(agent: str) -> set[str] | None:
+    """The models an agent's own files on this computer say the account has; None when they do not say."""
+    return available_codex_models() if agent == "codex" else None
+
+
 def unavailable(state: dict, agent: str, model: str, cli: str | None = None) -> bool:
     """True while the mark is fresh. A mark made under another CLI version (`cli`) no longer counts."""
     e = (state.get("unavailable") or {}).get(f"{agent}:{model}")
@@ -464,13 +656,17 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
     a = pri["irt"]["a"]
     avail = available_codex_models()
     unknown_new = sorted(avail - {r["model"] for r in pri["rungs"]}) if avail else []
+    # a replacement (`ccx models use`) nobody has published a price for is refused by an agent paid per token, and one the
+    # caller left out (an allow list) is not there: the old one goes on
+    cash = set((pri.get("cash") or {}).get("agents", []))
+    there = {(r["agent"], r["model"]) for r in pri["rungs"] if not (r.get("price_assumed") and r["agent"] in cash)}
+    usable = lambda agent, model: (agent, model) in there and not (  # noqa: E731
+        agent == "codex" and avail is not None and model not in avail or unavailable(state, agent, model))
     rows = []
     for r in pri["rungs"]:
-        if r["agent"] not in agents:
+        if r["agent"] not in agents or not usable(r["agent"], r["model"]):
             continue
-        if r["agent"] == "codex" and avail is not None and r["model"] not in avail:
-            continue
-        if unavailable(state, r["agent"], r["model"]):
+        if r.get("replaced_by") and usable(r["agent"], r["replaced_by"]):
             continue
         k = rung_key(r)
         theta = r["theta"] + offset(state, pri, k)
@@ -481,11 +677,13 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
                      "n": state["counts"].get(k, 0),
                      **({"theta_prior": r["theta_prior"], "bench": r["bench"]} if "bench" in r else {})})
     # a rung marked `unmeasured` (#1313) takes no part in automatic picking until an outcome was recorded on it; it stays
-    # when it is all that is left for its agent (an allow list that names only it, `--model` never comes through here)
+    # when its model is all that is left for its agent (an allow list that names only it; `--model` never comes through
+    # here), whichever of its efforts have outcomes
     unmeasured = {rung_key(x) for x in pri["rungs"] if x.get("unmeasured")}
     held_back = lambda r: r["rung"] in unmeasured and r["n"] == 0       # noqa: E731
-    has_others = {r["agent"] for r in rows if not held_back(r)}
-    rows = [r for r in rows if not (held_back(r) and r["agent"] in has_others)]
+    model_of = lambda r: r["rung"].split(":", 1)[1].rpartition(":")[0]  # noqa: E731
+    known = {(r["agent"], model_of(r)) for r in rows if not held_back(r)}
+    rows = [r for r in rows if not (held_back(r) and any(a == r["agent"] and m != model_of(r) for a, m in known))]
     if not rows:
         raise ValueError("no rungs available for agents " + ",".join(agents))
 
@@ -622,7 +820,8 @@ def builtin_rungs(pri: dict, lead: str) -> list[dict]:
         base = next((x for x in pri["rungs"] if x["agent"] == agent and x["model"] == m and x["effort"] == e), None) \
             or next((x for x in pri["rungs"] if x["agent"] == agent and x["model"] == m), None)
         if base:
-            out.append({**base, "agent": f"{agent}-builtin"})
+            # the tool itself says which models its sub-agents run on: a replacement does not reach them
+            out.append({k: v for k, v in base.items() if k != "replaced_by"} | {"agent": f"{agent}-builtin"})
     return out
 
 
@@ -928,10 +1127,14 @@ def main(argv=None) -> int:
                           "outcomes": len(state.get("outcomes", []))}, indent=2))
         return 0
     if a.cmd == "record":
-        with _Lock(state_path()):
-            state = load_state()            # re-read under the lock: the other agent may have written
-            out = record(a.rung, a.b, bool(a.ok), pri, state, a.cost_usd)
-            save_state(state)
+        try:
+            with _Lock(state_path()):
+                state = load_state()            # re-read under the lock: the other agent may have written
+                out = record(a.rung, a.b, bool(a.ok), pri, state, a.cost_usd)
+                save_state(state)
+        except LockBusy as e:
+            print(json.dumps({"ok": False, "error": str(e)}))
+            return 3
         print(json.dumps(out))
         return 0
     items = [a.coupling, a.clarity, a.risk, a.novelty]

@@ -9,8 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
-from ccx import quota
+from ccx import quota, quotaprobe
 from ccx.agents.claude import parse_claude
 from ccx.config import Paths
 
@@ -41,7 +40,7 @@ class TestProbeEntry(Base):
         fake.write_text(FAKE, encoding="utf-8", newline="")
         env = {"CCX_CLAUDE_BIN": str(fake), "FAKE_1109_LINES": "\n".join(lines)}
         with mock.patch.dict(os.environ, env):
-            return quota._probe_agent(self.p, "claude")
+            return quotaprobe._probe_agent(self.p, "claude")
 
     def test_non_object_lines_are_skipped_and_good_reading_kept(self):
         for bad in NON_OBJECT:

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import dispatch, relay, relay_state, review_pipeline
+from ccx import dispatch, folderhold, relay, relay_state, receipt
 from ccx.relay_lock import WorkspaceLock, known_writers
 import test_relay
 import test_dispatch
@@ -43,6 +43,19 @@ class TestHookRegressions(test_relay.TestRelay):
                 relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
         assert not list((self.work / ".ccx/relay").glob("*.launch-lock"))
 
+    def test_the_start_is_read_with_the_packet_still_free_to_give_back(self):
+        """#774: Ctrl+C there gives the packet back; no room for git's temporary index stops nothing."""
+        self.enable()
+        packet = self.capture()
+        env = patch.dict("os.environ", self.env, clear=True)
+        with env, patch("ccx.workspace.full_tree", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+            relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        folder = self.work / ".ccx/relay"
+        assert not list(folder.glob("*.launch-lock"))
+        assert [json.loads(f.read_text(encoding="utf-8"))["state"] for f in folder.glob("*.continue-*.json")] == ["interrupted"]
+        with env, patch("ccx.workspace.full_tree", side_effect=OSError("no space left")):
+            assert relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)["exit_code"] == 0
+
     def test_different_packets_share_workspace_lock(self):
         self.enable()
         first, second = self.capture(), self.capture()
@@ -54,6 +67,14 @@ class TestHookRegressions(test_relay.TestRelay):
                     relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
         finally:
             lock.release()
+
+    def test_it_does_not_start_where_another_goes_on_with_the_work(self):
+        self.enable()
+        packet = self.capture()
+        with patch("ccx.relay.folderhold.hold", side_effect=folderhold.InUse("another ccx is going on")), \
+                patch("ccx.relay._launch") as launch, pytest.raises(ValueError, match="another ccx is going on"):
+            relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        launch.assert_not_called()
 
 
 class TestIndependentDispatch(test_dispatch.TestDispatchCommand):
@@ -97,7 +118,7 @@ def test_cli_retry_policy_without_a_clock(kind, expected):
 
 def test_filtered_check_cannot_claim_file_verified():
     record = {"check": {"passed": True, "covers": {"files": ["test_a.py"], "filtered": ["-k one"]}}}
-    assert review_pipeline.evidence(record)["evidence_level"] == "unverified"
+    assert receipt.evidence(record)["evidence_level"] == "unverified"
 
 
 @pytest.mark.parametrize("data", [{}, {"hooks": {}}, {"hooks": {"StopFailure": []}},

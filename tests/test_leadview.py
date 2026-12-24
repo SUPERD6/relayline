@@ -54,7 +54,30 @@ class TestClean(unittest.TestCase):
         for c in cases:
             obj, one = leadview.render(c, {})
             self.assertFalse(one, c)
-            self.assertIs(obj, c)
+            self.assertEqual(obj, {k: v for k, v in c.items() if v not in ("", [])})
+
+    def test_the_whole_result_leaves_out_only_what_says_nothing(self):
+        quiet = {"rung_why": {"agent": "a", "model": "m", "effort": "e"}, "tier": "rung", "requested_agent": "codex",
+                 "requested_model": "gpt", "planned_first_rung": "codex:gpt:low", "actual_first_rung": "codex:gpt:low",
+                 "edited_tests": [], "escalations": [], "extra": {"a": {}, "b": ""},
+                 "git_pending": {"status": "known", "steps": [], "auto_stage": {"enabled": False}}}
+        base = {**{k: v for k, v in PASSED.items() if k != "tier" and v not in ("", [])}, "agent": "codex", "model": "gpt/low", "ok": False}
+        self.assertEqual(leadview.pruned({**base, **quiet}), base)
+        self.assertEqual(leadview.render({**base, **quiet}, {"output": {"lead": "full"}})[0], {**base, **quiet})
+
+        says = {"rung_why": {"changes": ["claude: left out"]}, "tier": "T2", "requested_agent": "claude",
+                "requested_model": "opus", "planned_first_rung": "claude:opus:high", "actual_first_rung": "codex:gpt:low",
+                "kind": "check_failed", "error": "e", "tokens": None, "ledger_row_missing": "x", "diffstat_dropped": 0,
+                "git_pending": {"status": "Unknown"}, "review": {"verdict": "not-run", "reason": "r"},
+                "check": {"cmd": "pytest", "passed": False, "exit": 1, "tail": "1 failed", "stdout_path": "o",
+                          "stderr_path": "e", "stdout_truncated": True}}
+        self.assertEqual(leadview.pruned({**base, **says}), {**base, **says})
+        self.assertEqual(leadview.pruned({"files_changed": [], "open_questions": []}), {"files_changed": []})
+        for status in ({"passed": None, "status": "unchanged tree"}, {"passed": False, "stderr_path": "e"}):
+            self.assertEqual(leadview.pruned({"check": {**status, "stderr_truncated": False}}), {"check": status})
+        self.assertEqual(leadview.pruned({"check": {"passed": True, "stdout_path": "o", "stdout_truncated": False,
+                                                    "stderr_path": "e", "stderr_truncated": True}}),
+                         {"check": {"passed": True, "stderr_path": "e", "stderr_truncated": True}})
 
     def test_no_review_ran_is_still_one_line(self):
         self.assertTrue(leadview.render({k: v for k, v in PASSED.items() if k != "review"}, {})[1])
@@ -208,11 +231,26 @@ class TestReceiptHonesty(Env):
         shown = self.run_json("show", out["run_id"])
         self.assertIn("stopped: budget $1e-07 reached, review not run", shown["recap"])
 
+    def test_a_part_done_run_is_not_reported_as_plain_ok(self):
+        """#826: the sub-agent itself says that it is not all done. Only what is shown changes: `ok` and the exit code
+        stay what they were."""
+        self.init_repo()
+        for n, check in enumerate(((), ("--check", "python -c pass")), 2):
+            with self.subTest(check=check):
+                out = self.run_json("run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
+                                    "--review", "off", *check, "change x to 2",
+                                    env={"FAKE_WRITE": f"a.py=x = {n}\n", "FAKE_STATUS_CODEX": "partial"})
+                self.assertIs(out["ok"], True)
+                self.assertIn("status=partial ok?", out["recap"])
+                self.assertNotIn("ok=true", json.dumps(out))
+                shown = self.run_json("show", out["run_id"])
+                self.assertIn("status=partial ok?", shown["recap"])
+
     def test_review_error_is_not_reported_as_plain_ok(self):
         self.init_repo()
         config = self.hub / "ccx" / "tiers.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('[review.by]\ncodex="invalid-rung"\n', encoding="utf-8")
+        config.write_text('[review]\nmax_diff_chars="invalid"\n', encoding="utf-8")
         out = self.run_json("run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
                             "--review", "on", "--check", "python -c pass", "change x to 2",
                             env={"FAKE_WRITE": "a.py=x = 2\n"})
@@ -282,29 +320,48 @@ class TestReceiptHonesty(Env):
         self.assertIn("status=partial ok?", out["recap"])
         self.assertTrue(any("[ccx review" in c["prompt"] for c in self.calls()))
 
-    def test_quota_reassignment_survives_a_review_fix_round(self):
+    def quota_then_review(self):
         self.init_repo()
-        wrapper = self.work / "quota_then_review.py"
+        # Keep the fake executable outside the project. The undo baseline only records
+        # names of untracked files and cannot prove their contents stayed unchanged.
+        wrapper = self.work.parent / "quota_then_review.py"
         fake = ROOT / "tests" / "fakes" / "fake_codex.py"
         wrapper.write_text("import io, os, runpy, sys\nprompt = sys.stdin.read()\n"
                            "if '[ccx review' in prompt:\n"
                            "    os.environ['FAKE_STATUS_CODEX'] = 'done'\n"
-                           "    os.environ['FAKE_SUMMARY'] = 'REVIEW: pass'\n"
                            "sys.stdin = io.StringIO(prompt)\n"
                            f"sys.path.insert(0, {str(fake.parent)!r})\n"
                            f"runpy.run_path({str(fake)!r}, run_name='__main__')\n", encoding="utf-8", newline="")
         out = self.run_json("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "on",
                             "--check", "python -c pass", "change x to 2",
                             env={"CCX_CODEX_BIN": str(wrapper), "FAKE_STATUS_CODEX": "quota",
-                                 "FAKE_WRITE": "a.py=x = 2\n", "FAKE_REVIEW": "issues,pass"})
+                                 "FAKE_WRITE": "a.py=x = 2\n", "FAKE_REVIEW": "issues,pass",
+                                 "FAKE_REVIEW_BY": "codex"})
         rec = self.record(out)
         parent = self.record({"run_id": out["fixed_after_review_of"]})
         self.assertEqual(parent["review"]["verdict"], "issues")
         self.assertEqual(out["review"]["verdict"], "pass")
+        return out, rec, parent
+
+    def test_quota_reassignment_with_an_untracked_file_keeps_both_possible_writers(self):
+        (self.work / "notes.txt").write_bytes(b"existing")
+        _, rec, parent = self.quota_then_review()
+        self.assertIsNot(parent["attempts"][0].get("contributed"), False)
+        for review in (parent["review"], rec["review"]):
+            self.assertIs(review.get("independent"), False, review)
+
+    def test_quota_reassignment_survives_a_review_fix_round(self):
+        out, rec, parent = self.quota_then_review()
+        self.assertIs(parent["attempts"][0].get("contributed"), False)
+        for review in (parent["review"], rec["review"]):      # claude wrote both rounds: the other vendor reviews
+            self.assertTrue(review["by"].startswith("codex:"), review)
         self.assertEqual(rec["review_round"], 1)
         for key in ("requested_agent", "requested_model", "quota_fallback"):
-            self.assertEqual(rec[key], parent[key])
-            self.assertEqual(out[key], parent[key])
+            want = parent[key]
+            if key == "quota_fallback":        # what the first run's second agent was sent is that run's file
+                want = {k: v for k, v in want.items() if k != "prompt"}
+            self.assertEqual(rec[key], want)
+            self.assertEqual(out[key], want)
         self.assertEqual((out["requested_agent"], out["agent"]), ("codex", "claude"))
         self.assertIn("reassigned codex→claude (quota)", out["recap"])
         self.assertIn("status=partial ok?", out["recap"])

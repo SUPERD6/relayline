@@ -1,0 +1,1 @@
+| 2026-12-20 | Keep one receipt file per machine and named reader, with the latest event per row | 每台机器为每个具名读者单独保存各条目的最近回执 | A delayed acknowledgement must leave newer work visible and preserve the person's position. Polls reconstruct current events without writing a history. / 迟到的确认不能遮住新进展或改变本人的已读位置。轮询按已有记录还原当前事件，不写历史。 | #1316, `ccx/desk_reader.py`, `ccx/desk_events.py` |

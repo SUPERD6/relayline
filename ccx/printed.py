@@ -4,6 +4,7 @@ every character, so a name is written as it is when it is ordinary, in double qu
 three, and otherwise not into the command at all. Only about what is printed: nothing here changes what ccx runs."""
 from __future__ import annotations
 
+import re
 import unicodedata
 
 MASK = "?"
@@ -13,6 +14,12 @@ def plain_name(s: str) -> bool:
     """Can this branch name go into a command as it is: not empty, only ASCII letters and digits and `.`, `_`, `/`,
     `-`, and not starting with `-`."""
     return bool(s) and not s.startswith("-") and all((c.isascii() and c.isalnum()) or c in "._/-" for c in s)
+
+
+def _is_run_id(rid) -> bool:
+    """Could `rid` be a run's id: one plain name (`plain_name`), no path. Any other value in a record is not looked
+    up and not taken for a branch."""
+    return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")
 
 
 def shown(name: str) -> str:
@@ -64,6 +71,20 @@ def inside_quotes(s: str) -> str:
     return spaced(s)
 
 
+def one_line(text, size: int) -> str:
+    """Someone else's text as one line to print anywhere: no line breaks, terminal codes or marks that turn the reading
+    direction, half characters as "?", cut to `size`."""
+    s = spaced(str(text or "").encode("utf-8", "replace").decode("utf-8"))
+    s = " ".join(re.sub("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", " ", s).split())
+    return s if len(s) <= size else s[:size - 1] + "…"
+
+
 def spaced(s: str) -> str:
     """`s` with line breaks and other control characters as spaces."""
     return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in s)
+
+
+def file_name(name, most: int = 200) -> str:
+    """A file's name in the text of a brief: one line, without the backtick that would end a quotation, cut to `most`."""
+    s = spaced(str(name)).replace("`", "'")
+    return s if len(s) <= most else s[:most - 1] + "…"

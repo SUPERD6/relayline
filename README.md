@@ -20,6 +20,15 @@ and one ledger counts the usage of both (costs are API-equivalent estimates; a s
      animation below stays, labelled as stand-in CLIs and made-up costs. -->
 <p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayo/main/docs/assets/demo.svg" width="100%"></p>
 
+**Try a handoff before setup** (experimental). From the trusted source tree with Python 3.11+, run
+`python -I -S -B scripts/demo/mcp_handoff.py` or double-click `scripts/demo/try-handoff.cmd` on Windows.
+Two scripted clients exchange one question over MCP. Watch the first client reconnect and recover the same ticket.
+No login or model call. See `docs/mcp-handoff.md` for client setup and limitations.
+
+**Watch two changes fail together.** With Git and Python 3.11+, run `python -I -S -B scripts/demo/joint_check.py`
+or double-click `scripts/demo/try-joint-check.cmd` on Windows. Two scripted workers pass their own checks.
+In a temporary shop project, ccx rolls back the wrong price, keeps the currency change and accepts the repair.
+
 ```bash
 pipx install relayline      # no pipx: python -m pip install relayline (details under "Quick start")
 ccx setup     # setup asks one question; the full steps are under "Quick start"
@@ -65,7 +74,7 @@ prints each change and makes it, backing up every changed file first (`ccx unins
 `ccx setup --advanced` prints the same list and asks "Make these changes?" before it writes.
 
 The last line of that block is a read-only first try: Codex reads the `README.md` in your current folder and answers in three lines, on the cheapest model. Run it inside a git project that has its own `README.md` and no unstaged edits to it; elsewhere the `--check` fails, or passes while Codex summarises a file that is not there. The `--check` passes only if the run left `README.md` untouched; ccx runs it itself.
-From your own terminal (no Claude Code or Codex session around ccx), `--to` delegates even a task that scores as very small, with one stderr line that doing it yourself is cheaper (a larger task gets no such line);
+From your own terminal (no Claude Code or Codex session around ccx), `--to` delegates even a task that scores as very small, with one stderr line that doing it yourself is cheaper (a larger task gets no such line; with `--project` or `--autonomy` it is a manager's dispatch, and a task that small is turned back, unless you also name the model, the provider or a tier above T0);
 when a lead session calls ccx (an agent's subprocess counts), a task that small is still turned back to it: `delegated: false` in the JSON on stdout, nothing on stderr.
 The hub `ccx setup` asks about is one folder of your own for shared memory, skills and the record of every run.
 
@@ -303,10 +312,11 @@ there. The task timeline shows which lead worked when.
 | Claude Code | yes | yes |
 | Codex | yes | yes |
 | DeepSeek (`dsh`, or through Claude Code; as a sub-agent also through Codex) | yes | yes |
-| Gemini CLI; Antigravity CLI (`agy`); Kimi, GLM, Qwen, OpenRouter through Claude Code | no | experimental: adapted, not run for real |
+| Antigravity CLI (`agy`) | no | experimental: a few read-only runs and small write tasks with an account |
+| Gemini CLI; Kimi, GLM, Qwen, OpenRouter through Claude Code | no | experimental: adapted, not run for real |
 
 All "yes" cells ran for real on one Windows machine. **Experimental**, the main ones (not run for real; said so where
-each is described, and STATUS says how each is tested): Gemini CLI, a real quota stop, macOS and Linux (CI only, no real
+each is described, and STATUS says how each is tested): Gemini CLI, a real quota stop (one real switch so far, Antigravity to Claude), macOS and Linux (CI only, no real
 agent CLIs), using the skills of the Codex plugin installed from GitHub (the install itself ran for real, 2026-11-28; a session using them needs login, not run), H11 (`memory.by_kind=false`, off by default; original trial voided), `ccx intake` against real GitHub; the full list is
 in STATUS. Still work in progress (the release badge above says which version): what is verified and how is in
 [docs/STATUS.md](https://github.com/SUPERD6/relayo/blob/main/docs/STATUS.md).

@@ -4,12 +4,17 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import hooktimeout, leadview, ledger, recover, report
-from ..config import SETTINGS, daily_cap, load_config, paths, set_setting
+from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report
+from ..config import daily_cap, load_config, paths
+from ..settings import SETTINGS, set_setting
 from ..agents import leads
-from ..delegate import compact, recap, undo
-from .common import _out, lead_out, lead_session_id, provider_agents
-from ..usage import unread_note
+from ..delegate import undo
+from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, _fix_round, fix_round_due, fix_round_finishing,
+                         follow_chain)
+from ..pickable import provider_agents
+from .common import _out, lead_out, lead_session_id
+from ..receipt import compact, recap
+from ..usage import unread_fields, unread_note
 
 
 def cmd_report(a) -> int:
@@ -39,7 +44,16 @@ def cmd_report(a) -> int:
 def cmd_config(a) -> int:
     p = paths()
     if a.config_cmd == "set":
-        _out(set_setting(p, a.key, a.value))
+        out = set_setting(p, a.key, a.value)
+        if out == {"security.credential_guard": False}:
+            from ..deny_marks import take_back
+            back = take_back(p.state)
+            if back:
+                out["codex_deny_entries"] = back
+                out["next"] = ("a Codex job still running can bring entries back, `failed` was not changed and `not_there` "
+                               "may be on a drive that is away: run the same command again then. A pattern with `*` "
+                               "that stands for no file is listed there too, which is fine (docs/credential-guard.md)")
+        _out(out)
         return 0
     cfg = load_config(p)
     def get(key):
@@ -53,7 +67,7 @@ def cmd_config(a) -> int:
 
 
 def cmd_repair(a) -> int:
-    out = ledger.repair(paths(), apply=a.apply)
+    out = ledger_repair.repair(paths(), apply=a.apply)
     _out(out)
     return 1 if out.get("locked") else 0       # the ledger was busy or its lock file would not open; nothing was rewritten: try again
 
@@ -62,14 +76,17 @@ def cmd_archive(a) -> int:
     from .. import archive as arc
     p = paths()
     if a.restore:
-        _out(arc.restore(p, a.restore))
-        return 0
-    ids = a.run_ids or arc.finished_runs(p, older_than_h=a.older_than)
-    _out(arc.archive(p, ids, apply=a.apply))
-    return 0
+        result = arc.restore(p, a.restore)
+    else:
+        result = arc.archive(p, a.run_ids or None, apply=a.apply, older_than_h=a.older_than)
+    _out(result)
+    return 1 if result["failed"] else 0
 
 
 def cmd_undo(a) -> int:
+    if a.grant is not None:
+        from ..grant_actions import run_action
+        return run_action(paths(), a)
     out = undo(paths(), a.run_id, a.apply, wrong=a.wrong, piece=getattr(a, "piece", None))
     _out(out)
     if out.get("refused"):                  # #870: asked to apply, nothing was done: exit 2, as "not done" elsewhere
@@ -78,51 +95,6 @@ def cmd_undo(a) -> int:
         from ..ability import after_verdict
         after_verdict(paths())
     return 0
-
-
-POLL_SEC = 2.0                          # `ccx show --wait` reads run.json this often
-FIX_ROUND_GRACE = 30.0                  # a review fix round's run.json appears within this after its parent ends
-
-
-def _is_fix_round_of(r: dict, rid: str) -> bool:
-    """Is r the review fix round of run rid? review_of is written when the fix round ends; while it runs, its own
-    review_round (>= 1) says so. A `ccx resume rid` the lead started later has review_round 0: not followed. Records
-    from before review_round was kept (no key) are matched by resumed_from alone, as then."""
-    if r.get("review_of") == rid:
-        return True
-    return r.get("resumed_from") == rid and ("review_round" not in r or int(r.get("review_round") or 0) >= 1)
-
-
-def _fix_may_start(rec: dict) -> bool:
-    """A finished review_issues run with a session to fix in: its fix round may still be about to start. Not once
-    the lead has given a verdict or dismissed it (that rewrites run.json, which says nothing about a fix round)."""
-    from ..delegate import FIX_ROUND_STEP
-    return (rec.get("state") != "running" and rec.get("kind") == "review_issues" and bool(rec.get("session_id"))
-            and not rec.get("verdict") and not rec.get("dismissed")
-            and not any((x or {}).get("step") == FIX_ROUND_STEP         # #1059: the model list refused it: none will start
-                        for x in [rec.get("model_allowlist"), *(rec.get("model_allowlist_earlier") or [])]))
-
-
-def _fix_round(p, rec: dict) -> dict | None:
-    """The review fix round a finished run started (delegate.run resumes the same sub-session once when the
-    independent review finds problems), or None. The fix run's record points back with review_of / review_round."""
-    if rec.get("kind") != "review_issues" or not rec.get("session_id") or not p.runs.exists():
-        return None
-    rid = rec["run_id"]
-    # run ids sort by start second (YYYYMMDD-HHMMSS), then 4 random hex digits: a fix round started in the same
-    # second may sort below its parent (CI on Linux/macOS: fast fakes), so compare the second, not the whole id
-    stamp = rid[:15]
-    for d in sorted(x for x in p.runs.iterdir() if x.name[:15] >= stamp and x.name != rid):
-        f = d / "run.json"
-        if not f.exists():
-            continue
-        try:
-            r = ledger.read_record(f)
-        except (OSError, ValueError):
-            continue
-        if _is_fix_round_of(r, rid):
-            return r
-    return None
 
 
 class RunWaiter:
@@ -221,6 +193,16 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
     return leadview.with_headline(res)
 
 
+def _doing(p, rec, rid) -> dict:
+    """{"doing": what a running job's AI was last seen to do}, or {}. Read from its log each time, never kept."""
+    if not isinstance(rec, dict) or rec.get("state") != "running":
+        return {}
+    from ..viewdata import doing
+    from ..viewreader import Reader
+    seen = doing(Reader(p, keep_last=False), p.runs / rid, rec)
+    return {"doing": seen} if seen else {}
+
+
 def cmd_show(a) -> int:
     p = paths()
     ids = a.run_id
@@ -247,7 +229,8 @@ def cmd_show(a) -> int:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)
         if rec is None:
-            _out({"run_id": rid, "status": "running", "waited_s": round(time.time() - t0, 1),
+            _out({"run_id": rid, "status": "running", **_doing(p, ledger.look_record(p.runs / rid / "run.json")[0], rid),
+                  "waited_s": round(time.time() - t0, 1),
                   "next": f"ccx show {rid} --wait"})
             return 0
         if a.full:
@@ -262,6 +245,8 @@ def cmd_show(a) -> int:
         if rid != run_id:
             print(f"\nchain: {run_id} -> {rid}")
             print(f"\nlogs of {run_id}: {p.runs / run_id}")
+        if seen := _doing(p, rec, rid):
+            print(f"\n{seen['doing']}")
         print(f"\nlogs: {p.runs / rid}")
         return 0
     res = _result(rec, run_id, rid, False)           # as --wait reports the chain, including role evidence
@@ -278,44 +263,14 @@ def cmd_show(a) -> int:
     elif rec.get("state") != "running" and recover.row_missing(p, rid):
         # #1132: it ended, but its ledger row could not be written: stats and the caps do not count it
         res["ledger_row_missing"] = recover.ROW_NOTE.format(dir=p.runs / rid, days=recover.SWEEP_DAYS)
+    res.update(_doing(p, rec, rid))
     res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap
-    _out(leadview.with_headline(res))
-    return 0
-
-
-def follow_chain(p, rec: dict) -> tuple[dict, str]:
-    """The last record of the review fix round chain rec started (rec itself when there is none yet), and its id.
-    `ccx show ID` without --wait reports the same final state and kind as `--wait`, never the first run's stale
-    result; a fix round still running shows as running."""
-    seen = {rec["run_id"]}
-    while True:
-        nxt = _fix_round(p, rec)
-        if not nxt or nxt.get("run_id") in seen:
-            return rec, rec["run_id"]
-        seen.add(nxt["run_id"])
-        rec = nxt
-
-
-def fix_round_due(p, rec: dict) -> bool:
-    """A finished run whose review found problems, with a session to fix them in and no fix round yet, that ended
-    less than FIX_ROUND_GRACE ago (by its run.json): the fix round is about to start (the rule RunWaiter waits by).
-    Later than that, none started: review_issues is then its final kind."""
-    if not _fix_may_start(rec):
-        return False
-    return _written_within(p, rec, FIX_ROUND_GRACE)
-
-
-def fix_round_finishing(p, rec: dict) -> bool:
-    """A finished fix round its parent has not tagged yet (no review_of), written moments ago."""
-    return rec.get("state") != "running" and not rec.get("review_of") and _written_within(p, rec, 5 * POLL_SEC)
-
-
-def _written_within(p, rec: dict, seconds: float) -> bool:
     try:
-        ended = (p.runs / rec["run_id"] / "run.json").stat().st_mtime
-    except OSError:
-        return False
-    return time.time() - ended < seconds
+        cfg = load_config(p)
+    except (OSError, ValueError):                  # a damaged settings file does not keep a record from being shown
+        cfg = {}
+    _out(leadview.with_headline(leadview.whole(res, cfg)))
+    return 0
 
 
 def cmd_stats(a) -> int:
@@ -339,9 +294,9 @@ def cmd_stats(a) -> int:
                   "quota": s["quota"]}
         if "billing" in s:
             result["billing"] = s["billing"]
-        if "codex_compressed_unread" in s:
-            result["codex_compressed_unread"] = s["codex_compressed_unread"]
-            result["codex_unread_note"] = unread_note(s["codex_compressed_unread"])
+        counts = {k: s[k] for k in ("codex_compressed_unread", "codex_format_unread") if k in s}
+        if counts:
+            result |= {**counts, "codex_unread_note": unread_note(sum(counts.values()))}
         _out(result)
         return 0
     p = paths()
@@ -355,6 +310,9 @@ def cmd_stats(a) -> int:
         cols[-1:] = ["quota_units", "ae_usd", "cost_usd"]
     if any(r["cost_unknown_runs"] for r in rows):       # #1214: runs that spent an amount nobody could read back
         cols.append("cost_unknown_runs")
+    if any(r["usage_unread_runs"] for r in rows):       # #1564: their tokens are in none of the averages
+        cols.append("usage_unread_runs")
+        rows = [{k: "unknown" if v is None and k.startswith("avg_") else v for k, v in r.items()} for r in rows]
     labels = {"ae_usd": "api_equivalent_usd"}
     w = {c: max(len(labels.get(c, c)), *(len(str(r[c])) for r in rows)) for c in cols}
     print("  ".join(labels.get(c, c).ljust(w[c]) for c in cols))
@@ -418,7 +376,7 @@ def cmd_lead(a) -> int:
     for r in rows:
         r["advice"] = context.advice(r, a.threshold) or None
     _out({"sessions": rows[: a.limit], "threshold_tokens": a.threshold,
-          **({"codex_compressed_unread": len(unread), "codex_unread_note": unread_note(len(unread))}
+          **({**unread_fields(unread), "codex_unread_note": unread_note(len(unread))}
              if unread else {}),
           "note": "each turn re-reads the whole conversation; a shorter lead conversation is the biggest saving"})
     return 0
@@ -480,10 +438,21 @@ def cmd_sum(a) -> int:
 
 
 def cmd_agents(a) -> int:
-    """What each agent CLI can do, which vendor it is, and whether ccx tests it on a real machine (I2, I8)."""
+    """What each agent CLI can do, which vendor it is, and whether ccx tests it on a real machine (I2, I8).
+    --now: which of them can take work now (ccx/available.py)."""
     from .. import agents
-    from ..runners import find_bin
+    from ..agents import find_bin
     cfg = load_config(paths())
+    if a.now or a.refresh:
+        from .. import available
+        from ..lang import current
+        got = available.survey(paths(), cfg, ask=True, refresh=a.refresh)
+        choice = available.pick(paths(), cfg, rows_=got["agents"])
+        if a.json:
+            _out({"agents": got["agents"], "pick": choice, **({"refreshed": got["refreshed"], "requests": got["requests"]} if a.refresh or got["refreshed"] else {})})
+        else:
+            print(available.text(got, choice, current(paths())))
+        return 0
     rows = [{"agent": ad.name, "vendor": ad.vendor, "support": ad.support, "tested_version": ad.tested_version,
              "installed": bool(find_bin(ad.name)), **ad.capabilities(), "context_file": ad.context_file,
              "start_hook": ad.start_hook, "session_files": ad.session_files,
@@ -512,6 +481,11 @@ def register(sub) -> None:
     sm.add_argument("argv", nargs="+", help="-- then the command")
     sm.set_defaults(fn=cmd_sum)
     ag = sub.add_parser("agents", help="each agent CLI: vendor, what it can do, tested version, official or community")
+    ag.add_argument("--now", action="store_true", help="which of them can take work now: installed, version, login, "
+                    "models, quota, each with its source and time, and who to give work to; asks no model")
+    ag.add_argument("--refresh", action="store_true", help="--now, with the quota read now: from the tools that say it "
+                    "themselves (no model), else one tiny model request where the reading is missing or old")
+    ag.add_argument("--json", action="store_true", help="--now as JSON (without --now the output is JSON already)")
     ag.set_defaults(fn=cmd_agents)
     tr = sub.add_parser("trial", help="a formal comparison over a week: half the delegable tasks done by the lead "
                         "itself, half delegated, measured the same way")
@@ -563,6 +537,7 @@ def register(sub) -> None:
     ar.set_defaults(fn=cmd_archive)
     ud = sub.add_parser("undo", help="put back the files a write run changed (dry run unless --apply)")
     ud.add_argument("run_id")
+    ud.add_argument("--grant", metavar="ID", help="one-use verified grant for undo RUN --apply")
     ud.add_argument("--apply", action="store_true",
                     help="really restore the files; without it, only shows what would change")
     ud.add_argument("--wrong", action="store_true", help="with --apply: also record the run as wrong (teaches "

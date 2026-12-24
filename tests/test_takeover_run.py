@@ -1,0 +1,924 @@
+"""An agent's program that ends without a result: another vendor's agent goes on once, told how far it got. Fake CLIs
+only."""
+import contextlib
+import importlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from ccx import doctor, relaypack, takeover_run
+from ccx.config import Paths, load_config
+from ccx.cliparts import Outcome
+from test_adapters import AdapterEnv
+from test_ccx import FAKES
+from test_takeover import CSID, QUOTA_CLAUDE, TOOL, claude_lines
+
+CRASH = '''import os, runpy, sys
+from pathlib import Path
+name = {name!r}
+work = any(a in sys.argv for a in ("exec", "-p", "--print", "--json-schema")) and "--version" not in sys.argv
+if work:
+    log = Path(os.environ["CRASH_LOG"]) / name
+    n = int(log.read_text()) + 1 if log.exists() else 1
+    log.write_text(str(n))
+    if n in {crash_on!r}:
+        sys.stdin.buffer.read()
+        Path("half.py").write_text("def half():\\n    # written before it was cut off\\n", encoding="utf-8")
+        if os.environ.get("CRASH_CHILD"):
+            import subprocess
+            q = subprocess.DEVNULL
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"], stdin=q, stdout=q, stderr=q)
+            Path(os.environ["CRASH_CHILD"]).write_text(str(child.pid))
+        os._exit(9)
+    if name != "claude":                # claude is also the reviewer: it must not change files
+        Path("half.py").write_text(f"done = {{n}}\\n", encoding="utf-8")
+sys.path.insert(0, {fakes!r})
+sys.argv[0] = str(Path({fakes!r}) / {fake!r})
+runpy.run_path(sys.argv[0], run_name="__main__")
+'''
+
+
+class TestRun(AdapterEnv):
+    def setUp(self):
+        super().setUp()
+        self.tmp2 = Path(tempfile.mkdtemp())
+        self.env.pop("CCX_GEMINI_BIN")             # only the tools a test names
+        self.env["CRASH_LOG"] = str(self.tmp2)
+        self.repo = self.tmp2 / "repo"
+        self.repo.mkdir()
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                     ["commit", "-q", "--allow-empty", "-m", "start"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        self.switch("true")
+
+    def switch(self, value):
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", value).returncode, 0)
+
+    def crashing(self, agent, fake, crash_on):
+        f = self.tmp2 / f"{agent}_crash.py"
+        f.write_text(CRASH.format(name=agent, crash_on=crash_on, fakes=str(FAKES), fake=fake), encoding="utf-8")
+        self.env[f"CCX_{agent.upper()}_BIN"] = str(f)
+
+    def write(self, *args, **kw):
+        return self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "write", "--no-worktree",
+                        "--cwd", str(self.repo), *args, "write half.py", **kw)
+
+    def calls_of(self, agent):
+        f = self.tmp2 / agent
+        return int(f.read_text()) if f.exists() else 0
+
+    def test_another_vendor_goes_on_and_is_told_how_far_it_got(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        r = self.write("--review", "off")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        rec = self.rec(out["run_id"])
+        self.assertEqual((rec["agent"], rec["ok"], rec["takeover"]["from"], rec["takeover"]["to"]),
+                         ("claude", True, "codex", "claude"))
+        self.assertEqual(self.calls_of("claude"), 1)
+        prompt = self.calls()[-1]["prompt"]
+        self.assertIn("write half.py", prompt)
+        self.assertIn("- half.py", prompt)                     # from git, not from what the agent said
+        self.assertIn("[ccx relay:", prompt)
+        self.assertEqual(out["takeover"]["to"], "claude")
+        self.assertTrue(out["takeover"]["chosen"])             # what was known about it when it was picked
+        kept = self.hub / "ccx" / "runs" / out["run_id"] / out["takeover"]["prompt"]
+        self.assertIn("[ccx relay:", kept.read_text(encoding="utf-8"))
+        self.assertNotIn("[ccx relay:", (kept.parent / "prompt.md").read_text(encoding="utf-8"))
+
+    def test_critical_work_is_not_handed_over_at_an_effort_whose_ability_is_only_guessed(self):
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8", newline="") as f:
+            f.write('\n[tiers.T2]\ncodex = { model = "gpt-6.3-astra", effort = "medium" }\n')
+        for risk, effort in (("visible", "medium"), ("critical", "xhigh")):
+            r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T2", "--risk", risk, "--mode", "write",
+                         "--no-worktree", "--new", "--review", "off", "--no-ab", "--cwd", str(self.repo), "write half.py")
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            last = rec["attempts"][-1]
+            self.assertEqual((rec["takeover"]["to"], last["rung"]), ("codex", f"codex:gpt-6.3-astra:{effort}"), r.stderr)
+
+    def test_a_read_run_whose_settings_name_a_writing_tool_is_taken_over_too(self):
+        """Claude's read run is refused that tool; the names of such tools were once taken for the reviewer's."""
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text('[claude_subagent]\ntools_read = "Read,Write"\n', encoding="utf-8")
+        r = self.ccx("run", "--from", "user", "--to", "claude", "--mode", "read", "--cwd", str(self.repo), "look around")
+        self.assertIn("read mode refuses Write", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(json.loads(r.stdout)["takeover"]["to"], "codex", r.stdout + r.stderr)
+
+    def test_an_agent_whose_model_was_named_is_taken_over_too(self):
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        r = self.ccx("run", "--from", "user", "--to", "claude", "--model", "sonnet", "--mode", "write", "--no-worktree",
+                     "--review", "off", "--cwd", str(self.repo), "write half.py; the key is token=abcdef123456")
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["takeover"]["to"]), (0, "codex"), r.stdout + r.stderr)
+        self.assertNotIn("sonnet", self.rec(out["run_id"])["attempts"][-1]["model"])
+        kept = self.hub / "ccx" / "runs" / out["run_id"] / out["takeover"]["prompt"]
+        self.assertNotIn("abcdef123456", kept.read_text(encoding="utf-8"))
+
+    def test_one_whose_quota_is_used_up_is_not_started_and_the_reason_is_said(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        state = Paths(self.hub).state
+        state.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        (state / "quota.jsonl").write_text(json.dumps({"ts": now, "agent": "claude", "window": "five_hour", "used": 1.0,
+                                                       "resets_at": now + 7200, "window_minutes": 300}) + "\n")
+        r = self.write("--review", "off")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.calls_of("claude"), 0)
+        self.assertRegex(json.loads(r.stdout)["takeover"]["not_switched"], "claude: .*used up")
+
+    def test_as_shipped_only_claude_and_antigravity_go_on_for_each_other(self):
+        self.assertEqual(takeover_run.who(load_config(Paths(self.tmp2 / "other"))), {"claude", "antigravity"})
+        self.switch("claude;antigravity")
+        always = tuple(range(1, 9))
+        for name, fake in (("codex", "fake_codex.py"), ("claude", "fake_claude.py"), ("antigravity", "fake_antigravity.py")):
+            self.crashing(name, fake, () if name == "antigravity" else always)
+        said = json.loads(self.write("--review", "off").stdout)
+        self.assertNotIn("takeover", said)                     # Codex was not tried for real yet: it stops, as before
+        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (0, 0))
+        said = json.loads(self.write("--review", "off", "--to", "claude").stdout)
+        self.assertEqual(said["takeover"]["to"], None)
+        self.assertRegex(said["takeover"]["not_switched"], r"antigravity: no model is set up for it at T2 or above: add .*codex: not named in")
+        self.antigravity_model()
+        said = json.loads(self.write("--review", "off", "--to", "claude").stdout)
+        self.assertEqual((said["ok"], said["takeover"]["to"]), (True, "antigravity"), said)
+
+    def test_a_quota_stop_asks_those_named_as_well_as_claude_and_codex(self):
+        self.switch("claude;antigravity")
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        for out, to in ((("CLAUDE",), "codex"), (("CLAUDE", "CODEX"), "antigravity")):
+            env = {**self.env, **{f"FAKE_STATUS_{a}": "quota" for a in out}}
+            if len(out) == 2:                                  # Codex is known to have none left
+                self.write("--review", "off", "--no-fallback", env=env)
+            said = json.loads(self.write("--review", "off", "--to", "claude", env=env).stdout)
+            self.assertEqual(said["quota_fallback"]["to"], to, said)
+
+    def test_a_quota_stop_in_the_fix_round_moves_only_when_its_writer_is_named(self):
+        self.switch("claude;antigravity")
+        rec = self.quota_in_the_fix_round()                    # Codex writes and is not named
+        self.assertNotIn("quota_fallback", rec)
+        self.assertIn("defaults.crash_fallback on for codex", rec["quota_no_switch"]["why"])
+        self.assertEqual(self.calls_of("antigravity"), 0)
+
+    def test_a_value_written_by_hand_that_ccx_does_not_know(self):
+        def cfg(value):
+            return {"defaults": {"crash_fallback": value}}
+        for value, on, says in ((["claude", "antigravity"], True, None), (True, True, None), (False, False, None),
+                                (["codx"], False, "codx"), (["Claude", "codex"], True, "Claude"), ("claude", False, "false"),
+                                ([3, {}], False, "3, {}")):
+            with self.subTest(value=value):
+                self.assertEqual(takeover_run.enabled(cfg(value)), on)
+                said = takeover_run.wrong(cfg(value))
+                self.assertIn(says, said) if says else self.assertIsNone(said)
+        self.assertNotIn("defaults.crash_fallback", self.ccx("doctor").stdout)
+        with mock.patch("ccx.doctor.load_config", return_value=cfg(["codx"])), mock.patch("builtins.print") as out:
+            doctor.doctor(Paths(self.tmp2 / "other"))
+        self.assertIn("no agent of this name: codx", str(out.call_args_list))
+
+    def test_switched_off_and_never_with_no_fallback(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        self.assertNotEqual(self.write("--review", "off", "--no-fallback").returncode, 0)
+        self.assertEqual(self.calls_of("claude"), 0)
+        self.switch("false")
+        self.assertNotEqual(self.write("--review", "off").returncode, 0)
+        self.assertEqual(self.calls_of("claude"), 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc")
+    def test_nobody_goes_on_while_a_program_it_started_still_runs(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        pid = self.tmp2 / "child"
+        r = self.write("--review", "off", env={**self.env, "CRASH_CHILD": str(pid)})
+        try:
+            self.assertEqual(self.calls_of("claude"), 0, r.stdout + r.stderr)
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            self.assertIn("still runs and may edit the files", rec["takeover"]["not_switched"])
+        finally:
+            os.kill(int(pid.read_text()), 9)
+
+    def run_here(self, codex="crash", **patches):
+        """One write job of codex's in this process, whose `patches` ({"module.name": wrapper of the real one}) act
+        between ccx's looks. (record, how often claude was started)"""
+        from ccx import delegate
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)) if codex == "crash" else ())
+        self.crashing("claude", "fake_claude.py", ())
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": codex}), contextlib.ExitStack() as stack:
+            for name, wrap in patches.items():
+                module = importlib.import_module("ccx." + name.split(".")[0])
+                stack.enter_context(mock.patch.object(module, name.split(".")[1], wrap(getattr(module, name.split(".")[1]))))
+            rec = delegate.run(delegate.Request(to="codex", brief="write half.py", cwd=self.repo, mode="write",
+                                                caller="user", review="off"), Paths(self.hub))
+        return rec, self.calls_of("claude")
+
+    def changes_a_hook(self, real):
+        """`real`, and while it works something writes a git hook."""
+        def wrapped(*a, **kw):
+            (self.repo / ".git" / "hooks").mkdir(exist_ok=True)
+            hook = self.repo / ".git" / "hooks" / "pre-commit"
+            hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+            hook.chmod(0o755)
+            return real(*a, **kw)
+        return wrapped
+
+    def test_a_hook_changed_before_somebody_goes_on_stops_the_job_before_git_runs(self):
+        """While ccx waits for what the stopped agent left running, or asks who can go on; and once it is decided."""
+        for codex, where in (("crash", "takeover_run.still_running"), ("crash", "delegate._fallback_plan"),
+                             ("quota", "delegate._fallback_plan"), ("quota", "relaypack.render"), ("crash", "relaypack.render")):
+            with self.subTest(codex=codex, where=where):
+                packets = []
+
+                def packet(real):
+                    return lambda *a, **kw: packets.append(1) or real(*a, **kw)
+                rec, claude = self.run_here(codex, **{where: self.changes_a_hook, "relaypack.build": packet})
+                self.assertEqual(rec["git_held"], ["hooks/pre-commit"])
+                self.assertEqual((claude, len(packets)), (0, int(where == "relaypack.render")))
+                self.assertEqual([a["agent"] for a in rec["attempts"]], ["codex"])
+                self.assertEqual((rec["ok"], rec["kind"]), (False, "env" if codex == "crash" else "quota"))
+                self.assertNotIn("quota_fallback", rec)
+                if codex == "crash":
+                    self.assertIsNone(rec["takeover"]["to"])
+                    said = rec["takeover"]["not_switched"]
+                else:
+                    said = rec["quota_no_switch"]["why"]
+                self.assertIn("git_config: settings or hooks", said)       # a person looks first; not "its quota is used up"
+            shutil.rmtree(self.hub / "ccx" / "held")
+            (self.repo / ".git" / "hooks" / "pre-commit").unlink()
+
+    def test_a_program_that_still_runs_is_named_beside_the_changed_hook(self):
+        """It may have changed the hook, and may do it again after the person has looked."""
+        rec, claude = self.run_here(**{"takeover_run.still_running": lambda real: self.changes_a_hook(lambda *a: ["node (12)"])})
+        self.assertEqual((rec["git_held"], rec["kind"], claude), (["hooks/pre-commit"], "env", 0))
+        self.assertIn("node (12) still runs and may edit the files; git_config: settings", rec["takeover"]["not_switched"])
+
+    def test_a_hook_changed_by_the_agent_that_stops_midway_hands_nothing_on(self):
+        self.stops_midway_after_a_new_hook()
+        out = json.loads(self.write("--review", "off").stdout)
+        self.nobody_went_on(out)
+
+    def test_nor_does_one_that_was_only_to_read(self):
+        self.stops_midway_after_a_new_hook()
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", "--cwd", str(self.repo), "look")
+        self.nobody_went_on(json.loads(r.stdout))
+
+    def test_nor_one_that_only_read_and_carried_on_a_conversation(self):
+        self.stops_midway_after_a_new_hook()
+        here = str(self.repo.resolve())
+        f = Path(self.env["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", here) / f"{CSID}.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text("".join(json.dumps({"cwd": here, **x}) + "\n" for x in claude_lines(*TOOL, QUOTA_CLAUDE)),
+                     encoding="utf-8", newline="")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", "--cwd", str(self.repo),
+                     "--carry-on", f"claude:{CSID}")
+        out = json.loads(r.stdout)
+        self.assertEqual(out["route"]["carried_on"]["session"], CSID, r.stderr)
+        self.nobody_went_on(out)
+
+    def nobody_went_on(self, out):
+        self.assertFalse(out["ok"])
+        self.assertEqual((out["kind"], out["git_held"]), ("env", ["hooks/pre-commit"]), out)
+        self.assertEqual((self.calls_of("codex"), self.calls_of("claude")), (1, 0))
+
+    def stops_midway_after_a_new_hook(self):
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        f = self.tmp2 / "codex_crash.py"
+        f.write_text(f.read_text(encoding="utf-8").replace("        os._exit(9)", f"""
+        Path({str(hook)!r}).parent.mkdir(exist_ok=True)
+        Path({str(hook)!r}).write_text("exit 0", encoding="utf-8")
+        os.chmod({str(hook)!r}, 0o755)
+        os._exit(9)"""), encoding="utf-8")
+        self.crashing("claude", "fake_claude.py", ())
+
+    def test_the_packet_carries_the_check_that_failed_before(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        check = f'"{sys.executable}" -c "print(\'two rows short\'); raise SystemExit(3)"'
+        self.write("--review", "off", "--check", check)
+        prompt = next(c["prompt"] for c in self.calls() if "[ccx relay:" in (c.get("prompt") or ""))
+        self.assertIn("Last check (failed, before the latest edits)", prompt)
+        self.assertIn("| two rows short", prompt)
+
+    def test_without_git_it_says_the_changes_cannot_be_read(self):
+        plain = self.tmp2 / "plain"
+        plain.mkdir()
+        self.repo = plain
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        r = self.write("--review", "off")
+        self.assertEqual(self.calls_of("claude"), 1, r.stdout + r.stderr)
+        prompt = self.calls()[-1]["prompt"]
+        self.assertIn("[ccx relay:", prompt)
+        self.assertIn("git could not tell", prompt)
+
+    def test_a_cap_reached_before_it_starts_is_not_recorded_as_a_takeover(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch("ccx.delegate._capped", side_effect=lambda req, rec, before: len(rec["attempts"]) > 0):
+            from ccx.delegate import Request, run
+            out = run(Request(to="codex", tier="T2", brief="write half.py", mode="write", review="off", worktree=False,
+                              cwd=self.repo), Paths(self.hub))
+        self.assertEqual(self.calls_of("claude"), 0)
+        self.assertIsNone(out["takeover"]["to"], out["takeover"])
+        self.assertIn("budget cap", out["takeover"]["not_switched"])
+
+    def test_a_model_replaced_after_the_takeover_still_gets_the_packet(self):
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        args = ("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "write", "--no-worktree", "--review",
+                "off", "--cwd", str(self.repo))
+        first = self.rec(json.loads(self.ccx(*args, "write half.py").stdout)["run_id"])
+        self.assertEqual(first["takeover"]["to"], "codex")
+        (self.tmp2 / "claude").unlink()
+        (self.repo / "half.py").unlink()
+        r = self.ccx(*args, "write half.py", env={**self.env, "FAKE_UNSUPPORTED": first["model"]})
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertNotEqual(rec["model"], first["model"], rec["attempts"])
+        self.assertIn("[ccx relay:", self.calls()[-1]["prompt"])
+
+    def test_it_switches_once_only(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        r = self.write("--review", "off")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.calls_of("claude"), 1)
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertEqual(rec["agent"], "claude")
+        self.assertFalse(rec["ok"])
+
+    def test_one_switch_a_job_its_fix_round_included(self):
+        """codex is cut off, claude goes on, a review finds a problem, claude is cut off fixing it: it stops there."""
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        prev = {"takeover": {"from": "codex", "to": "claude"}, "review": {"by": "antigravity:m:default"}}
+        r = self.write("--review", "off")
+        first = json.loads(r.stdout)["run_id"]
+        f = self.hub / "ccx" / "runs" / first / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec.update(prev)
+        f.write_text(json.dumps(rec), encoding="utf-8")
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 20)))
+        from ccx.delegate import Request, run
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            out = run(Request(to="claude", brief="fix it", resume_run=first, review_round=1, review="off",
+                                   cwd=self.repo), Paths(self.hub))
+        self.assertFalse(out["ok"])
+        self.assertNotIn("prompt", out["takeover"])            # the kept text is in the earlier run's folder
+        self.assertEqual({a["agent"] for a in out["attempts"]}, {"claude"})
+        self.assertEqual(self.calls_of("antigravity"), 0)
+
+    def antigravity_model(self):
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("".join(
+            f'[tiers.{t}]\nantigravity = {{ model = "demo-model", effort = "default" }}\n' for t in ("T1", "T2", "T3", "T4")),
+            encoding="utf-8")
+
+    def test_the_cap_says_it_when_the_one_that_goes_on_has_no_price(self):
+        """The first plan named only models with a price, so nothing was said before the start (#1616)."""
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        r = self.fix_round("--max-usd", "5")
+        self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["takeover"]["to"], "antigravity", r.stderr)
+        self.assertEqual(r.stderr.count("no price for antigravity:demo-model"), 1, r.stderr)
+
+    def fix_round(self, *args):
+        """codex writes, claude's review finds a problem, codex is cut off in the fix round."""
+        self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        env = {**self.env, "FAKE_REVIEW": "issues,pass"}
+        return self.write("--review", "on", *args, env=env)
+
+    def test_a_fix_round_cut_off_moves_only_when_its_writer_is_named(self):
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        for names, to in (("claude;antigravity", None), ("codex;antigravity", "antigravity")):
+            with self.subTest(names):
+                self.switch(names)
+                for f in ("codex", "claude", "antigravity"):
+                    (self.tmp2 / f).unlink(missing_ok=True)
+                for f in (self.log.parent / "fake-review-count", self.repo / "half.py"):
+                    f.unlink(missing_ok=True)
+                rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
+                self.assertEqual((rec.get("takeover") or {}).get("to"), to, rec["attempts"])
+
+    def quota_in_the_fix_round(self, third=True):
+        if third:
+            self.crashing("antigravity", "fake_antigravity.py", ())
+            self.antigravity_model()
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        wrapper = self.tmp2 / "codex_crash.py"
+        wrapper.write_text(wrapper.read_text(encoding="utf-8").replace(
+            "if work:\n", "if work:\n    if (Path(os.environ['CRASH_LOG']) / name).exists():\n"
+                          "        os.environ['FAKE_STATUS_CODEX'] = 'quota_real'\n", 1), encoding="utf-8")
+        return self.rec(json.loads(self.write("--review", "on", env={**self.env, "FAKE_REVIEW": "issues,pass"}).stdout)["run_id"])
+
+    def test_a_quota_stop_in_the_fix_round_switches_only_with_the_setting_on(self):
+        rec = self.quota_in_the_fix_round()
+        self.assertEqual((rec.get("quota_fallback") or {}).get("to"), "antigravity", rec["attempts"])
+        self.assertIn("What is left to do", next(c["prompt"] for c in self.calls() if c.get("agent") == "antigravity"))
+        self.switch("false")
+        for f in ("codex", "claude", "antigravity"):
+            (self.tmp2 / f).unlink(missing_ok=True)
+        (self.log.parent / "fake-review-count").unlink()          # the reviewer finds a problem again ...
+        (self.repo / "half.py").unlink()                          # ... in a file that is new again
+        rec = self.quota_in_the_fix_round()
+        self.assertNotIn("quota_fallback", rec)
+        self.assertIn("defaults.crash_fallback", rec["quota_no_switch"]["why"])
+        self.assertEqual(self.calls_of("antigravity"), 0)
+
+    def test_a_quota_stop_in_the_fix_round_nobody_can_take_says_why(self):
+        rec = self.quota_in_the_fix_round(third=False)
+        self.assertIn("besides claude which reviewed this job", rec["quota_no_switch"]["why"])
+
+    def test_the_fix_round_of_a_continued_run_passes_on_that_runs_task(self):
+        """A new task in an old session: what the old session was first asked is another job, long finished."""
+        self.crashing("codex", "fake_codex.py", tuple(range(3, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        first = json.loads(self.write("--review", "off").stdout)["run_id"]
+        for args in (["add", "half.py"], ["commit", "-q", "-m", "first task"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        from ccx.delegate import Request, run
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_REVIEW": "issues,pass"}, clear=True):
+            run(Request(to="codex", tier="T2", brief="SECOND TASK: add bbb.py", mode="write", review="on", worktree=False,
+                        cwd=self.repo, resume_run=first, continued=True), Paths(self.hub))
+        prompt = next(c["prompt"] for c in self.calls() if c.get("agent") == "antigravity")
+        self.assertIn("SECOND TASK", prompt)
+        self.assertNotIn("write half.py", prompt)
+
+    def test_the_reviewer_named_for_the_run_is_kept_for_the_review_when_another_can_go_on(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        for third, writer, independent in ((False, "claude", False), (True, "antigravity", None)):
+            if third:
+                self.crashing("antigravity", "fake_antigravity.py", ())
+                self.antigravity_model()
+                (self.tmp2 / "codex").unlink()
+                (self.repo / "half.py").unlink()
+            r = self.write("--reviewer", "claude", env={**self.env, "FAKE_WRITE": "half.py=done = 1"})
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            self.assertEqual(rec["takeover"]["to"], writer)
+            self.assertTrue(rec["review"]["by"].startswith("claude:"), rec["review"])
+            self.assertIs(rec["review"].get("independent"), independent)
+
+    def test_the_reviewer_never_takes_over_the_fix_round(self):
+        r = self.fix_round()
+        self.assertNotEqual(r.returncode, 0)
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
+        self.assertIn("besides claude which reviewed this job", rec["takeover"]["not_switched"])
+
+    def test_nor_does_it_when_its_answer_named_a_reset_time(self):
+        """#1677: with the time on it the receipt named nobody, and Claude went on to write the fix it asked for."""
+        self.env["FAKE_RAW_LINES_CLAUDE"] = json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "resetsAt": 1797962400, "rateLimitType": "five_hour"}})
+        rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
+        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
+        self.assertIn("besides claude which reviewed this job", rec["takeover"]["not_switched"])
+        self.assertEqual(self.calls_of("claude"), 1)
+        first = self.rec(rec["resumed_from"])["review"]
+        self.assertTrue(first["by"].startswith("claude:"), first)
+
+    def unknown_reviewer(self):
+        """A receipt that names nobody, whatever the reason (here: written into what ccx makes of any review)."""
+        site = self.tmp2 / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(
+            "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
+        self.env["PYTHONPATH"] = os.pathsep.join([str(site), str(FAKES.parents[1])])
+
+    def test_nobody_takes_over_when_the_reviewer_is_not_known(self):
+        self.unknown_reviewer()
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
+        self.assertEqual(self.rec(rec["resumed_from"])["review"]["by"], "unknown:unknown:unknown")
+        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
+        self.assertIn("not known who reviewed this job", rec["takeover"]["not_switched"])
+        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (1, 0))
+
+    def test_nor_after_a_quota_stop(self):
+        self.unknown_reviewer()
+        rec = self.quota_in_the_fix_round()
+        self.assertNotIn("quota_fallback", rec)
+        self.assertIn("not known who reviewed this job", rec["quota_no_switch"]["why"])
+        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (1, 0))
+
+    def test_a_third_tool_takes_the_fix_round_with_the_task_and_the_findings(self):
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        r = self.fix_round()
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertEqual((rec["takeover"]["from"], rec["takeover"]["to"]), ("codex", "antigravity"), r.stdout + r.stderr)
+        self.assertEqual(self.calls_of("antigravity"), 1)
+        prompt = next(c["prompt"] for c in self.calls() if c.get("agent") == "antigravity")
+        for piece in ("write half.py", "- half.py", "off by one in the loop", "What is left to do"):
+            self.assertIn(piece, prompt)
+        self.assertEqual((rec["ok"], rec["review"]["verdict"]), (True, "pass"), rec)
+
+
+def outcome(**kw):
+    return Outcome(**{"ok": False, "kind": "error", "exit_code": 9, **kw})
+
+
+@pytest.mark.parametrize("oc,expected", [
+    (outcome(), True), (outcome(result={"status": "failed"}), False), (outcome(kind="timeout"), False),
+    (outcome(kind="quota"), False), (outcome(kind="env"), False), (outcome(kind="user_stopped"), False),
+    (outcome(auth_problem=True), False), (Outcome(ok=True), False), (None, False),
+    (outcome(exit_code=0), False), (outcome(exit_code=None), False)])
+def test_only_a_program_that_ended_without_a_result_counts(oc, expected):
+    assert takeover_run.stopped_midway(oc) is expected
+
+
+def test_nobody_takes_over_while_something_it_started_still_runs():
+    with mock.patch("ccx.runners.left_others", return_value=[(4242, "node", "")]):
+        assert takeover_run.still_running(1, None, wait=0) == ["node (4242)"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_a_child_the_agent_left_behind_is_seen():
+    p = subprocess.Popen([sys.executable, "-c", "import subprocess,sys;"
+                          "print(subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']).pid,flush=True)"],
+                         stdout=subprocess.PIPE, text=True, start_new_session=True)
+    child = int(p.stdout.readline())
+    p.wait()
+    try:
+        assert takeover_run.still_running(p.pid, None, wait=0)
+    finally:
+        os.kill(child, 9)
+
+
+def test_reviewers():
+    assert takeover_run.reviewers({"review": {"by": "claude:sonnet:high", "first_by": "gemini:pro:high"}}) == ("claude", "gemini")
+    assert takeover_run.reviewers({"review": {"by": "claude:sonnet:high"}}) == ("claude",)
+
+
+@pytest.mark.parametrize("prev", [
+    {"review": {"by": "unknown:unknown:unknown", "requested_by": "claude:sonnet:high"}}, {"review": {"by": None}},
+    {"review": {"by": ":m:high"}}, {"review": {"by": 3}}, {"review": {}}, {"review": None}, {}, None,
+    {"review": {"by": "claude:sonnet:high", "first_by": "unknown:unknown:unknown"}}])
+def test_a_review_that_does_not_say_who_did_it_leaves_nobody_to_take_over(prev, tmp_path):
+    from ccx import plan
+    who = takeover_run.reviewers(prev)
+    assert "unknown" in who
+    with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
+        assert plan._switch_candidates(Paths(tmp_path), {"defaults": {"crash_fallback": True}}, "codex", who, True)[1] == []
+        why = takeover_run.why_not(Paths(tmp_path), {}, "codex", reviewed=who)
+    assert why.startswith("it is not known who reviewed this job")
+
+
+@pytest.mark.parametrize("prev,expected", [
+    ({}, False), ({"takeover": {"from": "codex", "to": None}}, False), ({"takeover": {"to": "claude"}}, True),
+    ({"quota_fallback": {"to": "claude"}}, True), ({"capacity_recovery": [{"to": "codex:b:high", "same_vendor": True}]}, False),
+    ({"capacity_recovery": [{"to": "claude:b:high", "same_vendor": False}]}, True), ({"capacity_recovery": 3}, False)])
+def test_what_counts_as_the_jobs_one_switch(prev, expected):
+    assert takeover_run.switched_before(prev) is expected
+
+
+def test_the_model_list_is_named_when_it_is_the_reason():
+    with mock.patch("ccx.plan.no_switch_reason", return_value="gemini: little quota left"):
+        why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
+                                   listed={"agent": "claude", "wanted": "opus"})
+    assert why == "claude: opus is not in security.allowed_models; gemini: little quota left"
+
+
+def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
+    from ccx import plan
+    with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
+        _, got, _ = plan._switch_candidates(Paths(tmp_path), {"defaults": {"crash_fallback": True}}, "codex", ("gemini",), True)
+    assert got == ["claude"]
+
+
+def test_nobody_paid_per_token_is_named_to_go_on_and_none_of_them_gets_a_command(tmp_path, monkeypatch):
+    """Not even in the command a person is given (`everyone`): real money is spent only where it was asked for."""
+    from types import SimpleNamespace
+
+    from ccx import agents, plan
+    from ccx.request import Request
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    monkeypatch.setattr(agents, "find_bin", lambda name: name)
+    p = Paths(tmp_path)
+    cfg = takeover_run.everyone(load_config(p))
+    cfg["routing"] = {**cfg["routing"], "require_ready": False, "auto_paid": True}
+    _, got, _ = plan._switch_candidates(p, cfg, "codex", ("codex",), "crash")
+    assert "claude" in got and not {"dsh", *cfg["providers"]} & set(got)
+    out = takeover_run.by_hand(Request(to="deepseek", brief="x"), {"attempts": [{"agent": "deepseek"}], "cwd": str(tmp_path),
+                               "mode": "write"}, SimpleNamespace(exit_code=9), "s-1", lambda: "claude")
+    assert "command" not in out and "deepseek" in out["why"]
+
+
+def row(agent, usable="yes", tight=False, used=0.2, old=0):
+    return {"agent": agent, "installed": {"ok": True}, "usable": usable, "models": {"list": []},
+            "quota": [{"used": used, "at": time.time() - old}], "why": f"{agent} {usable}",
+            **({"tight": True} if tight else {})}
+
+
+@pytest.mark.parametrize("rows, b, cheapest, expected", [
+    ([row("claude", "no"), row("gemini", "unknown")], None, None, "gemini"),
+    ([row("claude", tight=True), row("gemini")], 0.3, "claude", "gemini"),      # the cheap one has little quota left
+    ([row("claude"), row("gemini")], 0.3, "gemini", "gemini"),                  # both have room: price decides
+    ([row("claude", used=0.7), row("gemini", used=0.1)], None, None, "claude"),       # official before the rest
+    ([row("claude", old=86400), row("gemini")], 0.3, "claude", "gemini"),       # quota read lately before the cheap one's old reading
+    ([row("antigravity"), row("claude", tight=True)], None, None, "claude"),   # the first has no model at this tier
+    ([row("claude", "no"), row("gemini", "no")], None, None, None)])
+def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expected):
+    from types import SimpleNamespace
+    from ccx import plan
+    p, names = Paths(tmp_path), [r["agent"] for r in rows]
+    cfg = load_config(p)
+    cfg["defaults"]["crash_fallback"] = True
+    cfg["tiers"]["T2"].setdefault("gemini", cfg["tiers"]["T2"]["claude"])
+    cfg["tiers"]["T2"].pop("antigravity", None)
+    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None, given=None, model_named=False, resume_run=None)
+
+    def cheap(p, b, candidates, *a, **kw):
+        return {"rung": f"{cheapest if cheapest in candidates else candidates[0]}:m:high"}
+    with mock.patch("ccx.agents.others", return_value=names), mock.patch("ccx.available.rows", return_value=rows), \
+            mock.patch.object(plan, "quota_candidates", return_value={"candidates": names, "eligible": names}), \
+            mock.patch.object(plan.learn, "pick", cheap):
+        got = plan._fallback_target(req, p, cfg, {"agent": "codex", "tier": "T2"}, takeover=True)
+        why = plan.no_switch_reason(p, cfg, "codex", takeover=True)
+    assert (got or {}).get("agent") == expected
+    assert expected or why == "claude: claude no; gemini: gemini no"
+    if got:
+        assert got["why"] == next(r["why"] for r in rows if r["agent"] == expected)
+
+
+def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet", "medium"), tiers=None, b=None, settings=(),
+           logged_in=True):
+    """(who takes over from claude, whose model `stopped` was named, when only `tool` is installed, the request, the settings
+    and what was said about agents with no fit model)"""
+    from types import SimpleNamespace
+    from ccx import plan
+    monkeypatch.setenv("CCX_HUB", str(tmp_path))
+    monkeypatch.setattr("ccx.agents.find_bin", lambda name: "x" if name in ("claude", tool) else None)
+    p = Paths(tmp_path)
+    cfg = load_config(p)
+    cfg["defaults"]["crash_fallback"] = True
+    cfg["security"]["allowed_models"] = list(allowed)
+    for tier, row in (tiers or {}).items():
+        cfg["tiers"][tier][tool] = row
+    for table, key, value in settings:
+        cfg[table][key] = value
+    req = SimpleNamespace(route={"b": b} if b is not None else None, tier="rung", mode="write", allowlist_note=None, given=None,
+                          model_named=False, resume_run=None)
+    failed, unfit = {"agent": "claude", "model": stopped[0], "effort": stopped[1], "tier": None}, {}
+    states = {a: {"installed": True, "logged_in": logged_in, "ready": logged_in, "why": "", "source": "doctor", "ts": time.time()}
+              for a in ("claude", tool)}
+    monkeypatch.setattr("ccx.agents.readiness", lambda p, cfg, names, **kw: {a: states[a] for a in names})
+    return plan._fallback_plan(req, p, cfg, failed, takeover=True, why=unfit), req, (p, cfg, unfit)
+
+
+GEM = {"model": "gem", "effort": "medium"}
+FILL = (': add antigravity = { model = "<model>", effort = "default" } under [tiers.%s] in tiers.toml (the ccx folder of your hub) '
+        "and it can take over")
+
+
+@pytest.mark.parametrize("tiers, stopped, model", [
+    ({"T2": GEM}, ("sonnet", "medium"), "gem"),                           # the row sonnet/medium is in
+    ({"T2": GEM}, ("sonnet", "low"), "gem"),
+    ({"T1": {**GEM, "model": "small"}, "T3": {**GEM, "model": "big"}}, ("sonnet", "medium"), "big"),   # never the weaker one
+    ({"T4": GEM}, ("opus", "max"), "gem"),                                # filled in at the top: good enough for the top
+    ({"T4": GEM}, ("claude-opus-5-6", "xhigh"), "gem"),                   # by its full name, in no row
+    ({"T3": GEM, "T4": {**GEM, "model": "big"}}, ("sonnet", "high"), "gem"),     # in no row at that effort: T2's is weaker
+    ({"T2": GEM, "T3": GEM}, ("opus", "xhigh"), "no model is set up for it at T4 or above, where claude:opus:xhigh is" + FILL % "T4"),
+    ({"T2": GEM, "T4": GEM}, ("fable", "low"), "nothing says how able its models are next to claude:fable:low: that is in no tier "
+                                               "of tiers.toml, and above all of them or not rated"),
+    ({}, ("opus", "max"), "no model is set up for it at T4 or above, where claude:opus:max is" + FILL % "T4"),
+    ({}, ("sonnet", "medium"), "no model is set up for it at T2 or above, where claude:sonnet:medium is" + FILL % "T2")])
+def test_a_tool_nobody_rated_goes_on_with_a_model_of_the_same_tier_or_a_stronger_one(tmp_path, monkeypatch, tiers, stopped, model):
+    got, _, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, stopped=stopped)
+    if got:
+        assert got["model"] == model
+    else:
+        assert takeover_run.why_not(p, cfg, "claude", unfit=unfit) == f"antigravity: {model}"
+
+
+@pytest.mark.parametrize("stopped, allowed, rung", [
+    (("opus", "xhigh"), [], "codex:gpt-6-astra:xhigh"),                  # not the cheap one a short task would get
+    (("claude-opus-5-6", "xhigh"), [], "codex:gpt-6-astra:xhigh"),       # the full name of a model the table rates
+    (("opus", "xhigh"), ["codex:gpt-6.3-astra"], "codex:gpt-6.3-astra:xhigh"),
+    (("sonnet", "medium"), [], "codex:gpt-6.1-sol:medium"),
+    (("sonnet", "xhigh"), [], "codex:gpt-6.1-sol:xhigh"),                # able enough at high, but not to think less
+    (("haiku", "low"), [], "codex:gpt-6-luna:low"),
+    (("fable", "high"), [], None)])
+def test_who_goes_on_is_never_weaker_than_the_model_that_was_named(tmp_path, monkeypatch, stopped, allowed, rung):
+    got, req, _ = target(tmp_path, monkeypatch, stopped=stopped, allowed=allowed)
+    assert (got or {}).get("rung") == rung and not (req.allowlist_note or {}).get("stopped")
+    assert target(tmp_path, monkeypatch, stopped=stopped, allowed=allowed, b=1.0)[0]["model"] == "gpt-6-luna" or allowed
+
+
+def test_a_model_named_with_a_difficulty_still_sets_how_strong_the_next_has_to_be():
+    from ccx import plan
+    from ccx.delegate import Request
+    for kw in ({"route": {"b": 1, "source": "explicit"}}, {"given": {"model": "opus"}}, {"model_named": True},
+               {"route": {"role_fixed_model": True}}):
+        assert plan._model_named(Request(to="claude", brief="", **kw))
+    assert not plan._model_named(Request(to="claude", brief="", model="opus", route={"b": 1, "source": "task-routing"}))
+
+
+def test_a_tool_with_one_filled_tier_is_not_started_when_its_quota_just_stopped_it(tmp_path, monkeypatch):
+    from ccx import available
+    monkeypatch.setattr(available, "_stopped", lambda *a: {"reset": time.time() + 7200, "model": None})
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, tool="antigravity", tiers={"T2": GEM})
+    assert got is None and "quota used up" in takeover_run.why_not(p, cfg, "claude")
+
+
+def agy_quota(tmp_path, gemini, others):
+    state = Paths(tmp_path).state
+    state.mkdir(parents=True, exist_ok=True)
+    read = [{"window": f"{group}-5h", "minutes": 300, "used": used, "resets_at": time.time() + 7200, "group": group}
+            for group, used in (("gemini", gemini), ("3p", others))]
+    (state / "agents-asked.jsonl").write_text(json.dumps({"ts": time.time() - 5, "agent": "antigravity", "quota": read}) + "\n",
+                                              encoding="utf-8")
+
+
+@pytest.mark.parametrize("tiers", [["T2"], ["T1", "T2", "T3", "T4"]])
+@pytest.mark.parametrize("gemini, others, taken", [(1.0, 1.0, False), (1.0, 0.1, False), (0.2, 1.0, True)])
+def test_antigravity_with_its_models_quota_used_up_is_not_started(tmp_path, monkeypatch, tiers, gemini, others, taken):
+    agy_quota(tmp_path, gemini, others)
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, tool="antigravity",
+                              tiers=dict.fromkeys(tiers, {"model": "gemini-3-pro", "effort": "medium"}))
+    assert bool(got) == taken, got
+    assert taken or "used up" in takeover_run.why_not(p, cfg, "claude")
+
+
+OPUS, PRO = ({"model": m, "effort": "medium"} for m in ("claude-opus-x", "gemini-3-pro"))      # one on each quota
+
+
+@pytest.mark.parametrize("tiers, gemini, others, takes, said", [
+    ({"T2": OPUS, "T3": PRO}, 0.2, 0.3, "claude-opus-x", "Claude and GPT models in Antigravity 3p-5h quota 70% left"),
+    ({"T2": OPUS, "T3": PRO}, 0.2, 1.0, "gemini-3-pro", "Gemini models in Antigravity gemini-5h quota 80% left"),
+    ({"T2": PRO, "T3": OPUS}, 1.0, 0.1, "claude-opus-x", "Claude and GPT models in Antigravity 3p-5h quota 90% left"),
+    ({"T1": OPUS, "T2": PRO}, 1.0, 0.1, None, "gemini-3-pro: "),                  # the lighter one is no stand-in
+    ({"T2": PRO, "T3": PRO, "T4": PRO, "T1": OPUS}, 1.0, 0.1, None, "used up")])
+def test_antigravity_goes_on_with_a_model_whose_own_quota_is_left(tmp_path, monkeypatch, tiers, gemini, others, takes, said):
+    agy_quota(tmp_path, gemini, others)
+    got, _, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers)
+    assert (got or {}).get("model") == takes
+    assert said in (got["why"] if got else takeover_run.why_not(p, cfg, "claude", unfit=unfit))
+    if takes == "gemini-3-pro":
+        got, _, _ = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, settings=[("quota", "routing", False)])
+        assert got["model"] == "claude-opus-x"                       # the person said not to look at the quota
+
+
+def test_what_is_said_when_the_model_list_and_the_quota_each_leave_one_out(tmp_path, monkeypatch):
+    agy_quota(tmp_path, 1.0, 0.1)
+    for tiers in ({"T2": PRO, "T3": OPUS}, {"T2": OPUS, "T3": PRO}):
+        got, req, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity", allowed=["antigravity:gemini-3-pro", "antigravity:claude-x"],
+                                           tiers={"T1": {**PRO, "model": "claude-x"}, **tiers})
+        said = takeover_run.why_not(p, cfg, "claude", unfit=unfit, listed=(req.allowlist_note or {}).get("stopped"))
+        assert got is None and said.count("claude-opus-x is not in security.allowed_models") == 1
+        assert "gemini-3-pro: " in said and "used up" in said
+
+
+def test_the_quota_is_still_named_when_the_account_lacks_the_next_model(tmp_path, monkeypatch):
+    agy_quota(tmp_path, 1.0, 0.1)
+    monkeypatch.setattr("ccx.learn.is_unavailable", lambda p, agent, model, *a: model == "claude-gone")
+    from ccx import plan
+    _, req, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity",
+                                     tiers={"T1": OPUS, "T2": PRO, "T3": {**OPUS, "model": "claude-gone"}, "T4": PRO})
+    got = plan._fallback_plan(req, p, cfg, {"agent": "claude", "model": "sonnet", "effort": "medium", "tier": "T2"},
+                              takeover=True, why=unfit)
+    said = takeover_run.why_not(p, cfg, "claude", unfit=unfit)
+    assert got is None and "this account lacks its model" in said and "gemini-3-pro: " in said and "used up" in said, said
+
+
+@pytest.mark.parametrize("gemini, others", [(0.1, 1.0), (1.0, 0.1)])
+def test_the_accounts_own_model_is_on_a_quota_nobody_knows(tmp_path, monkeypatch, gemini, others):
+    agy_quota(tmp_path, gemini, others)
+    got, _, _ = target(tmp_path, monkeypatch, tool="antigravity",
+                       tiers={"T1": PRO, "T4": OPUS, **dict.fromkeys(("T2", "T3"), {"model": "default", "effort": "medium"})})
+    assert got["model"] == "default" and got["why"].startswith("it is not known which")
+
+
+def test_a_quota_that_could_not_be_read_leaves_nothing_out_and_each_model_has_its_own_reason(tmp_path, monkeypatch):
+    from ccx import available
+    asked = []
+
+    def row_for(p, cfg, agent, model):
+        asked.append(model)
+        return {"usable": "no" if model == "gemini-old" else "unknown", "why": f"about {model}"}
+    monkeypatch.setattr(available, "row_for", row_for)
+    got, _, _ = target(tmp_path, monkeypatch, tool="antigravity", tiers={"T2": {**PRO, "model": "gemini-old"}, "T3": PRO})
+    assert (got["model"], got["why"], len(asked)) == ("gemini-3-pro", "about gemini-3-pro", len(set(asked)))
+
+
+def test_so_it_does_where_the_difficulty_picks_and_where_the_account_lacks_the_model(tmp_path, monkeypatch):
+    from ccx import plan
+    agy_quota(tmp_path, 1.0, 0.1)
+    monkeypatch.setattr("ccx.learn.pick", lambda p, b, names, *a, allow=None, **kw: {"rung": "antigravity:%s:medium" % next(
+        m for m in ("gemini-3-pro", "claude-opus-x") if allow is None or allow("antigravity", m))})
+    tiers = {"T2": PRO, "T3": PRO, "T4": OPUS}
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, b=0.4)
+    assert got["model"] == "claude-opus-x" and "Claude and GPT" in got["why"]
+    cfg["tiers"]["T2"]["antigravity"] = {"model": "gone", "effort": "medium"}
+    spec = {"agent": "antigravity", "model": "gone", "effort": "medium", "rung": "antigravity:gone:medium", "tier": "T2"}
+    assert plan.swap_no_weaker(p, cfg, {**spec, "floor": spec}, None)["model"] == "claude-opus-x"
+
+
+@pytest.mark.parametrize("settings", [[("quota", "routing", False)], []])
+def test_one_known_to_be_logged_out_is_not_started_also_when_the_quota_is_not_looked_at(tmp_path, monkeypatch, settings):
+    from ccx import available
+    if not settings:
+        monkeypatch.setattr(available, "rows", lambda *a, **kw: 1 / 0)
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, settings=settings, logged_in=False)
+    assert got is None and takeover_run.why_not(p, cfg, "claude") == "codex: not logged in"
+
+
+def test_the_model_list_may_name_a_model_no_tier_has(tmp_path, monkeypatch):
+    monkeypatch.setattr("ccx.learn.pick", lambda p, b, names, *a, allow=None, **kw:
+                        {"rung": "codex:other:high"} if allow("codex", "other") else 1 / 0)
+    got, _, _ = target(tmp_path, monkeypatch, allowed=["codex:other"], b=0.4)
+    assert got["model"] == "other"
+
+
+def test_a_takeover_the_model_list_forbids_is_said_to_be_just_that(tmp_path, monkeypatch):
+    got, req, _ = target(tmp_path, monkeypatch, allowed=["codex:other"])
+    assert got is None and req.allowlist_note["stopped"]["agent"] == "codex"
+
+
+def test_the_quota_is_read_again_and_a_reading_that_fails_ends_nothing(tmp_path, monkeypatch):
+    from ccx import available, quota
+    seen = []
+
+    def rows(p, cfg, names, refresh=False, **kw):
+        seen.append((refresh, dict(quota._READINGS.get())))
+        if refresh:
+            raise OSError("disk full")
+        return [row("codex")]
+    monkeypatch.setattr(available, "rows", rows)
+    with quota.reading_scope():
+        quota._READINGS.get()["old"] = ([], None)
+        got, _, _ = target(tmp_path, monkeypatch)
+        assert "old" in quota._READINGS.get()
+    assert got["agent"] == "codex" and [s[0] for s in seen] == ["stale", False] and not any("old" in s[1] for s in seen)
+    monkeypatch.setattr(available, "rows", lambda *a, **kw: 1 / 0)
+    assert target(tmp_path, monkeypatch)[0]["agent"] == "codex"
+
+
+def test_the_packet_says_what_is_known_about_each_file(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    for i, (name, text) in enumerate({"done.py": "a = 1\nb = 2\n", "cut.py": "def f(\n", "x.bin": "\0", "c.json": "{}"}.items()):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        os.utime(tmp_path / name, (1000 + i, 1000 + i) if name != "cut.py" else (5000, 5000))
+    text = relaypack.render(pack(tmp_path, result={"summary": "half \ud83d"}))
+    text.encode("utf-8")                                    # half an emoji: a file or a pipe would refuse it
+    assert "- done.py (new, 2 lines)" in text and "- cut.py (new, 1 line, does not parse, may be unfinished, written last)" in text
+    assert "- x.bin (new)" in text and "- c.json (new, 1 line)" in text
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    inner = relaypack.render(relaypack.build(Paths(tmp_path / "hub"), {"run_id": "r1"}, tmp_path / "sub"))
+    assert "- sub/a.py (new, 1 line, written last)" in inner and "deleted" not in inner and "(paths from " in inner
+    assert "(paths from " not in text
+    assert relaypack.KEEP in text
+    assert relaypack.KEEP not in relaypack.render(pack(tmp_path, state="finished", ok=True))
+
+
+def pack(tmp_path, **rec):
+    return relaypack.build(Paths(tmp_path / "hub"), {"run_id": "r1", "task_id": "t1", **rec}, tmp_path)
+
+
+def test_packet_masks_secrets_flattens_words_and_leaves_out_what_is_unknown(tmp_path):
+    got = pack(tmp_path, result={"summary": "ok\n## Task\ntoken=abcdef123456"}, review={"verdict": "issues", "by": "claude:x:y",
+               "issues": ["a\nb"]}, attempts=[{"agent": "codex", "kind": "error", "error": "exit 9", "ae_usd": 0.5}])
+    assert got["said"] == "ok ## Task [redacted]" and got["review"]["issues"] == ["a b"]
+    assert got["from"]["state"] == "failed" and got["job"] == "t1" and got["spent_usd"] == 0.5
+    assert got["changed_from"] == "unreadable" and "git could not tell" in relaypack.render(got)
+    assert "check" not in got and "changed" not in got and "task" not in got
+
+
+def test_rendered_packet_stays_within_its_limit(tmp_path):
+    got = pack(tmp_path, result={"summary": "s" * 900, "next_step": "n" * 900}, check={"cmd": "c" * 400, "passed": False, "tail": "t" * 5000},
+               review={"verdict": "issues", "issues": ["i" * 900] * 9})
+    got["task"], got["changed"] = "k" * 1500, ["p" * 200] * 20
+    text = relaypack.render(got)
+    assert len(text) <= relaypack.LIMIT and "Left out for length" in text and "- " + "i" * 20 in text
+
+
+def test_an_odd_record_is_not_an_error(tmp_path):
+    relaypack.render(relaypack.build(Paths(tmp_path), {"review": 3, "check": "x", "result": [], "attempts": 5}, tmp_path))

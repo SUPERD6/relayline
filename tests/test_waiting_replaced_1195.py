@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ui, workbench  # noqa: E402
+from ccx import needsyou, ui, workbench  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 from test_ui import put_run  # noqa: E402
@@ -39,7 +39,7 @@ class Base(Env):
             fh.write(json.dumps({"type": "verify", "run_id": rid, "ok": ok}) + "\n")
 
     def waiting(self):
-        return ui.waiting(self.p)                                # a new reader, as a session start has
+        return needsyou.waiting(self.p)                                # a new reader, as a session start has
 
     def workbench_waiting(self):
         index, _ = workbench.collect(ui.Reader(self.p, keep_last=False), None, 7)

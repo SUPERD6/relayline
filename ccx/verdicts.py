@@ -2,12 +2,13 @@
 draws from the evidence (H13) (from delegate.py)."""
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 
-from . import learn, ledger
-from .assessment import check_status, review_status
-from .coverage import reviewed_ok
+from . import learn, ledger, oslock
+from .assessment import assess, check_status, review_status, task_program
+from .coverage import reviewed_ok, text
 from .config import Paths
 from .ledger import write_record as _write_record
 
@@ -18,10 +19,38 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
-def unverified_write(record: dict, facts: dict) -> bool:
-    """A reported write needs a passed check, independent review or explicit lead acceptance."""
-    return (record.get("mode") == "write" and facts["decision"] != "accepted"
-            and facts["review"] != "passed" and facts["check"] not in ("passed", "weak", "self_checked"))
+def evidence(record: dict) -> str | None:
+    """What says a piece's work is right: its check passed, its review passed, or your verdict. None = nothing.
+    The one answer to that: `q run` and `q resume` settle a piece with it (unverified_write), `q accept` and
+    `q done` of several pieces ask it too."""
+    said = assess(record)
+    if said["decision"] == "accepted":
+        return "your verdict: ok"
+    if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
+        return None
+    # A self-written, edited or otherwise weak check stays evidence: an ordinary run. #774: one that may have run a
+    # program the run brought in is none
+    if said["check"] in ("passed", "self_checked", "weak") and not record["check"].get("program_from_task_dir"):
+        c = record["check"]
+        cov, note = text(c.get("covers")), task_program(c)
+        return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
+    if said["review"] == "passed":      # an independent one: the writer's own vendor is no evidence (#1796)
+        return "review passed"
+    return None
+
+
+def unverified_write(record: dict) -> bool:
+    """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
+    return record.get("mode") == "write" and evidence(record) is None
+
+
+def check_not_counted(record: dict | None) -> str:
+    """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
+    it, the piece looks stuck although its check passed."""
+    if not record or evidence(record) is not None or check_status(record) != "weak":
+        return ""
+    return (f"its check passed but is not counted: {task_program(record['check'])}"
+            if record["check"].get("program_from_task_dir") else "")
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
@@ -46,7 +75,20 @@ def _hard_verdict(record: dict) -> bool:
     return bool(v) and not v.get("soft")
 
 
-def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> None:
+def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> bool:
+    rid = record["run_id"]
+    try:
+        with ledger.verdict_lock(p, rid, required=True):
+            # The sweep may have read its evidence before a person judged or dismissed the run.
+            if (p.runs / rid / "run.json").exists() and ledger.load_run(p, rid) != record:
+                return False
+            _write_soft(p, record, ok, reason, note)
+            return True
+    except oslock.Unlockable:
+        return False  # A later sweep can try again.
+
+
+def _write_soft(p: Paths, record: dict, ok: bool, reason: str, note: str) -> None:
     """A verdict ccx draws from the evidence. Kept apart from the lead's (`soft`), and a later `ccx verify`
     overrides it. It feeds routing only where nothing was learned yet, or to correct the provisional record."""
     record["verdict"] = {"ok": ok, "soft": True, "reason": reason, "note": note, "ts": time.time()}
@@ -57,6 +99,8 @@ def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> N
         try:
             learn.record_outcomes(p, record, final_ok=ok)
             record["learned"] = "soft"
+        except (learn.Busy, learn.SkillError):
+            raise       # #1526, #1565: nothing learned nor written: the run stays unjudged and a later sweep does all of it
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     _write_record(p.runs / record["run_id"], record)
@@ -64,15 +108,17 @@ def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> N
                             "reason": reason, "ts": time.time()})
 
 
-def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None = None) -> list[dict]:
+def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None = None,
+                  waiting: list | None = None) -> list[dict]:
     """Finished runs nobody judged within `min_age_h`: 'probably right' when ccx's own check passed,
     any required review finished successfully, it was neither undone nor sent back, and the
     check command has not let wrong work through before (J7). Undone runs and runs without such evidence stay
-    unjudged: they wait for the person (the UI's 'please review' list)."""
+    unjudged: they wait for the person (the UI's 'please review' list). `waiting` gets the line that says how many could
+    not be judged because the installed skill is broken (#1565)."""
     now = now or time.time()
     rows = ledger.rows(p)
     judged = {r.get("run_id") for r in rows if r.get("type") in ("verify", "dismiss")}
-    out, trust = [], None
+    out, trust, held, broken = [], None, 0, None
     for r in rows:
         if r.get("type") or r.get("run_id") in judged or not r.get("ok") or r.get("status") != "done":
             continue
@@ -105,7 +151,7 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
         status = check_status(record)
         chk = check if isinstance(check, dict) else {}
         covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
-        basis_only = (status == "weak" and not chk.get("weak") and not chk.get("unchanged_tree")
+        basis_only = (status == "weak" and not chk.get("weak") and not chk.get("unchanged_tree") and not task_program(chk)
                       and (chk.get("basis_changed") or covers.get("basis_changed")))
         own_tests = (record.get("kind") == "ok_self_checked" or chk.get("basis") or covers.get("self_authored"))
         if status == "passed":
@@ -127,13 +173,58 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
             continue
         why = "ccx check passed"
         if check.get("covers"):
-            from .coverage import text
             why += f" ({text(check['covers'])})"
         if rev == "passed":
             why += ", review passed"
-        _soft_verdict(p, record, True, "", f"auto after {min_age_h:g} h: {why}, not undone or reworked")
-        out.append({"run_id": r["run_id"], "ok": True, "why": why})
+        try:
+            if _soft_verdict(p, record, True, "", f"auto after {min_age_h:g} h: {why}, not undone or reworked"):
+                out.append({"run_id": r["run_id"], "ok": True, "why": why})
+        except learn.SkillError as e:    # #1565: these wait until the installed skill works again; the others go on
+            held, broken = held + 1, e
+    if held:
+        said = f"{held} run(s) without a verdict wait for the installed skill: {broken}"
+        print(f"ccx: {said}", file=sys.stderr)
+        if waiting is not None:
+            waiting.append(said)
     return out
+
+
+def learn_pending_sweep(p: Paths) -> list[str]:
+    """#1526: learn the lead verdicts whose learning was left pending (the routing state was busy when they were
+    written): the runs whose last `learn_pending` event is open. A run still busy stays pending for the next sweep.
+    The run ids learned now."""
+    open_ids: dict[str, bool] = {}
+    for r in ledger.rows(p):
+        if r.get("type") == "learn_pending" and r.get("run_id"):
+            open_ids[r["run_id"]] = bool(r.get("open"))
+    done = []
+    for rid in (k for k, v in open_ids.items() if v):
+        if not (p.runs / rid).is_dir():           # the run is gone: nothing left to learn, close its pending mark
+            ledger.append_event(p, {"type": "learn_pending", "run_id": rid, "open": False, "gone": True,
+                                    "ts": time.time()})
+            continue
+        try:
+            with ledger.verdict_lock(p, rid, required=True):
+                record = ledger.load_run(p, rid)
+                pending = record.get("learn_pending")
+                if isinstance(pending, dict):
+                    learn.record_outcomes(p, record, final_ok=bool(pending.get("ok")))
+                    if (record.get("route") or {}).get("b") is not None:
+                        record["learned"] = "lead"
+                    record.pop("learn_pending", None)
+                    _write_record(p.runs / rid, record)
+                ledger.append_event(p, {"type": "learn_pending", "run_id": rid, "open": False, "ts": time.time()})
+                done.append(rid)
+        except learn.Busy:
+            break                       # the state is still busy: the rest wait for the next sweep (a hook's time)
+        except oslock.Unlockable:
+            continue                    # this run's verdict is being written: the next sweep tries again
+        except (FileNotFoundError, KeyError, ValueError):
+            ledger.append_event(p, {"type": "learn_pending", "run_id": rid, "open": False, "gone": True,
+                                    "ts": time.time()})
+        except Exception as e:  # noqa: BLE001 — a broken skill copy, say: this one stays pending, the others are learned
+            print(f"ccx: {rid}: not learned yet ({type(e).__name__}): {e}", file=sys.stderr)
+    return done
 
 
 def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None = None, note: str = "") -> dict:
@@ -146,30 +237,45 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
         ids = {agent_id, f"agent-{agent_id}"}
         lead = rung.split(":", 1)[0].removesuffix("-builtin")           # "claude-builtin:haiku:low" -> claude
         events = sessions.events(lead, since, set())[0]                     # the lead's own reader (#1199 step 4)
-        mine = [e for e in events if e.get("role") == "builtin" and e.get("session") in ids]
+        mine = [e for e in events if e.get("role") == "builtin" and e.get("session") in ids
+                and any(e["usage"].values())]                     # a line without tokens (an API error) costs nothing
         if mine:
             agent = rung.split("-")[0]
-            cost = round(sum(learn.price_usd(p, agent, e["model"], e["usage"]) or 0 for e in mine), 6)
-    tr = learn.module(p, "routing")
-    with tr._Lock(tr.state_path()):
-        pri, st = tr.load_priors(), tr.load_state()
-        if hasattr(tr, "builtin_rungs"):                 # built-in rungs are not in the priors file itself
-            pri = {**pri, "rungs": pri["rungs"] + tr.builtin_rungs(pri, rung.replace("-builtin", "", 1))}
-        learned = tr.record(rung, float(b), ok, pri, st, cost_usd=cost)
-        tr.save_state(st)
+            each = [learn.price_usd(p, agent, e["model"], e["usage"]) for e in mine]
+            cost = None if None in each else round(sum(each), 6)
+    learned = learn.record_builtin(p, rung, b, ok, cost)
     ledger.append_event(p, {"type": "builtin_verdict", "rung": rung, "b": b, "ok": ok, "cost_usd": cost,
                             "agent_id": agent_id, "note": note, "ts": time.time()})
     return {"builtin": rung, "verdict": ok, "cost_usd": cost, "learned": learned,
-            **({} if cost is not None or not agent_id else {"note": "no transcript found for that id: cost not learned"})}
+            **({} if cost is not None or not agent_id else {"note": "no transcript found for that id, or no "
+                                                                      "price for its model: cost not learned"})}
 
 
-def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") -> dict:
+def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "", *, strict: bool = False) -> dict:
     """The lead's verdict after checking the work. This is the authoritative learning signal; it overrides a
-    verdict ccx drew by itself (soft). `reason` (when not ok): unfinished | wrong | overreach | other."""
+    verdict ccx drew by itself (soft). `reason` (when not ok): unfinished | wrong | overreach | other.
+    `strict` (the `ccx verify` command, which has done nothing else yet): a busy routing state (learn.Busy) raises
+    before anything is written, as before #1526."""
+    with ledger.verdict_lock(p, run_id):
+        return verify_locked(p, run_id, ok, note, reason, strict=strict)
+
+
+# #1526: a verdict whose learning can wait (everything but `ccx verify` alone) waits this long for the learned state,
+# not 10 s: `ccx accept` and `ccx q done` write it under the queue lock, which another writer takes over after 10 s
+LEARN_WAIT_S = 1.0
+LEARN_LATER = "`ccx verify --sweep` (also the next session start, or `ccx verify` of this run) learns it"
+
+
+def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, strict: bool = False) -> dict:
     if reason and reason not in REASONS:
         raise ValueError(f"--reason must be one of {', '.join(REASONS)}")
     record = ledger.load_run(p, run_id)
     prev = record.get("verdict")
+    pending = record.pop("learn_pending", None)
+    if isinstance(pending, dict) and "prev" in pending:
+        # #1526: the verdict before this one was written but never learned: decide as if the verdict it replaced
+        # were still the last one, so learning neither counts twice nor misses the correction
+        prev = pending["prev"]
     # #1069: the run itself said "partial" and the lead accepted the work (ok): the work counts as done (verdict.ok,
     # queue, checkpoint stay), but routing/splitting learn "this run did not get it right", like `--ok 0 --reason unfinished`
     partial = (record.get("result") or {}).get("status") == "partial"
@@ -177,7 +283,7 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") ->
     record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time(),
                          **({"run_status": "partial"} if partial else {})}
     record.pop("dismissed", None)                     # a real verdict counts again (ledger._mark_dismissed too)
-    learned = []
+    learned, learn_skipped = [], None
     how = record.get("learned")
     # #1123: what the run taught when it ended (delegate.py: `... and check_passed is not False`): a check that failed
     # (not broken, not stopped) already taught "not right". Records without `check` count as no failed check.
@@ -197,9 +303,23 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") ->
             or (how in ("auto", "soft") and provisional_ok != learn_ok)   # the provisional record was wrong: correct it
             or (how == "lead" and prev and prev.get("ok") != ok     # the lead changed its mind (and it changes
                 and prev_learn_ok != learn_ok)):                    # what was learned: partial 0 <-> 1 does not)
-        learned = learn.record_outcomes(p, record, final_ok=learn_ok)
-        if (record.get("route") or {}).get("b") is not None:
-            record["learned"] = "lead"
+        try:
+            learned = learn.record_outcomes(p, record, final_ok=learn_ok, wait=10.0 if strict else LEARN_WAIT_S)
+            if (record.get("route") or {}).get("b") is not None:
+                record["learned"] = "lead"
+        except (learn.Busy, learn.SkillError) as e:
+            busy = isinstance(e, learn.Busy)
+            if strict and busy:
+                raise           # `ccx verify`: nothing written yet; the Busy text says so
+            # #1565, #1777: a broken skill or price table does not pass by itself: the verdict is written even then
+            what = "the routing state was busy" if busy else str(e)
+            # #1526: the verdict is the person's or the lead's decision and is written all the same (callers such as
+            # `ccx accept` or `ccx undo --wrong` have done their part already); learning it is left pending in the
+            # run record (`learned` stays as it was) for the sweep (learn_pending_sweep) or the next verify.
+            record["learn_pending"] = {"ok": learn_ok, "prev": prev, "ts": time.time()}
+            learn_skipped = f"{what}: the verdict is written, learning it is pending; {LEARN_LATER}"
+            print(f"ccx: verdict on {run_id} written, not learned yet ({'routing state busy' if busy else what}); "
+                  f"{LEARN_LATER}", file=sys.stderr)
     if record.get("task") and record.get("step"):
         cwd = Path(record["cwd"])
         if ok:
@@ -211,12 +331,16 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") ->
     _write_record(p.runs / run_id, record)
     ledger.append_event(p, {"type": "verify", "run_id": run_id, "ok": ok, "reason": reason, "ts": time.time(),
                             **({"run_status": "partial"} if partial else {})})
+    if pending or learn_skipped:
+        ledger.append_event(p, {"type": "learn_pending", "run_id": run_id, "open": bool(learn_skipped),
+                                "ts": time.time()})
     try:                                   # judged: final now (sessions.archive = after_run)
         from . import archive
         archive.after_run(p, record)
     except Exception:  # noqa: BLE001
         pass
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
+            **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
                if partial and ok else {})}
 
@@ -226,6 +350,11 @@ def dismiss(p: Paths, run_id: str, note: str = "") -> dict:
     It leaves the 'waits for you' lists, `--sweep` skips it and routing and splitting never learn from it
     (`ledger.is_eval`). A run the person or the lead already judged keeps that verdict: dismissing it is refused.
     What a run taught routing when it ended (its provisional record) cannot be taken back; the answer says so."""
+    with ledger.verdict_lock(p, run_id):
+        return _dismiss_locked(p, run_id, note)
+
+
+def _dismiss_locked(p: Paths, run_id: str, note: str) -> dict:
     record = ledger.load_run(p, run_id)
     if _hard_verdict(record):
         raise ValueError(f"run {run_id} already has a verdict ({'ok' if record['verdict'].get('ok') else 'not ok'}); "

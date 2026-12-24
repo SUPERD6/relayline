@@ -23,10 +23,10 @@
 
    子智能体必须按 JSON schema 交回结果，主导只读这一段压缩结果，完整日志留在硬盘上。
    - 会话 ID 一出现就写盘，崩溃或超时后可以 `ccx resume`。
-   - 失败分为 ok / quota / auth / timeout / error 五类：额度用完时换另一个智能体重试一次；`blocked` 或 `failed` 时在同一会话里升一档。
+   - 失败分为 ok / quota / auth / timeout / error 五类：额度用完时换另一个智能体重试一次（续跑也算；不换成比点名的（或顶替它的）更弱的型号；没换时 `quota_no_switch` 写明原因）；`[defaults] crash_fallback` 写了名字的几家之间（默认是真机试过的 Claude 和 Antigravity），程序带错误退出、没给结果（不管它说的是什么原因），自己又没有可升的档时，换另一家接着现有文件做一次（结果里的 `takeover`；从现在能接活的几家里挑，`ccx/available.py`）：它启动的程序还在跑时不换，审过这件活的那一家不接（审查记录认不出是谁审的，就谁也不接），一件活连返修在内只换一次（返修时额度用完也算）。接手的一家会收到原任务和接力包（`ccx/relaypack.py`：git 查到的改动、上次检查、它最后说的话，最多 4000 字符；开关关着时，额度换家也带）；`blocked` 或 `failed` 时在同一会话里升一档；会升到另一家去的（DeepSeek 往上是 Claude），返修时如果审过这件活的就是那一家，或者认不出是谁审的，就不升过去。
    - “模型来源”（provider）＝同一个工具换一个 API，比如 DeepSeek 通过 Claude Code，或通过 Codex（用 `-c model_providers.<id>` 覆盖），密钥只从环境变量读取。
    - DeepSeek 自成一家，不管走哪条路：`dsh`（DeepSeek Harness：`dsh --profile headless --patch <run>/dsh.patch.yml --json -`，模型写在 patch 里，沙箱用 `DSH_PERMISSION_MODE`）、`deepseek`、`deepseek-codex` 的厂商都是 deepseek，所以审查和换边把它们当成 Claude、Codex 之外的“另一家”，`ccx report` 把它们算成一条 DeepSeek 线。
-   - 按 token 付费的智能体（provider 和 `dsh`）有 `daily_usd` 上限；没有价格的模型拒绝运行；除非你在配置里指定，它们不会被选为额度用完时的接班者或审查者。
+   - 按 token 付费的智能体（provider 和 `dsh`）有 `daily_usd` 上限；没有价格的模型拒绝运行；它们从不会被选为额度用完时的接班者；只有点名或写进 `[review]` 时才当审查者。
 2. **选模型**（技能 task-routing，`ccx/learn.py` 接入）：
    - 按 5 项打分得到难度 b，用 IRT 公式 P = 1/(1+e^(−1.2(θ−b))) 算每个“智能体:模型:强度”的成功率。
    - 按“每成功一次的花费”和级联规则挑出起点和升级路线。
@@ -44,7 +44,7 @@
    - 两边的 SessionStart hook 只输出对方新增、自己没见过的条目，还会提示未完成的任务；没有新内容就什么都不输出。
    - 子智能体（不论哪个工具）不收增量；它的任务说明里附上最多 4 条和任务有共同词的记忆（`memory.for_brief`，最多约 300 token），没有共同词就不附。
    - 每次用到（开局显示、搜索命中、放进任务说明）都记下谁看到、在哪个项目；`ccx mem report --days 14` 输出“谁写的记忆被谁用到”。
-   - 项目层（`.ccx/`）同理；用户交给一边的文件或邮件，经 `ccx inbox` 存档，另一边只多读一行。
+   - 项目层（`.ccx/`）同理；用户交给一边的文件或邮件，经 `ccx inbox` 存档（现已不推荐：直接把文件路径给会话），另一边只多读一行。
 6. **同步**（`ccx/sync.py`）：
    - 技能只保留一份原件，另一边用目录链接（Windows 用 junction，其他系统用 symlink）；MCP 通过各自官方 CLI 注册。
    - 所有改动默认先预演，并自动备份；`ccx uninstall` 只删 ccx 自己加的东西。
@@ -52,14 +52,14 @@
 7. **记账与看板**（`ccx/ledger.py`、`ccx/usage.py`、`ccx/report.py`）：
    - token 统一成 4 类（新输入、写缓存、读缓存、输出），按价格表折算成 API 等价美元（AE$）。
    - 主导自己的用量从工具自带的会话记录里读，并排除子智能体会话。
-   - 节省有两个来源：每个任务的估算（附置信区间），以及约 10% 的 A/B 实测。
+   - 节省有两个来源：每个任务的估算（附置信区间），以及 A/B 实测（默认关）。
    - `ccx report` 生成离线单文件看板；`--publish` 提交到私有仓库。
 8. **读压缩的 Codex 会话**（`ccx/zstdlines.py` 解码，`ccx/rolloutcache.py` 缓存；#904；实验性）：
    - 谁解码：`usage.codex_events(compressed=True)`，只有 `ccx report`、`ccx stats --summary`、`ccx lead` 列表和
      `ccx trial report` 这样要。钩子、路由、A/B 和 relay 记账、判定、`ccx ui` 保持默认的 `False`：`.zst` 文件什么都
      不算，也不起解码器。只解窗口内改过的文件；明文文件旁边的压缩文件从不解；文件名里是 ccx 子运行会话 id 的整个跳过
      （明文文件是逐行过滤的，所以一个文件里还有第二个会话时两边会不同）。
-   - 两种文件用同一套折叠（`usage.RolloutFolder`）：每条用量带上它上面那条 `session_meta` 的会话和父会话（一个 rollout
+   - 两种文件用同一套折叠（`agents.rollout_codex.RolloutFolder`）：每条用量带上它上面那条 `session_meta` 的会话和父会话（一个 rollout
      可以有两条）；按时间和排除会话过滤放在折叠之后，所以一份缓存服务所有窗口。没有 `session_meta`（`no_meta`）或记录
      形状不对（`bad_record`）的压缩文件算没读。
    - 缓存：`<hub>/ccx/codex-zst-usage/<sessions/ 下相对路径的 sha1>.json`，路径、文件修改时间和大小、折叠版本、上限版本
@@ -76,9 +76,9 @@
      记为 `unmeasured`。要解的超过 20 个文件或 200 MB 时在 stderr 说一声。
    - `iter_rollouts(paths, needles)` 对每个 `rollout-*.jsonl.zst` 按顺序交回一个结果，只含带 needle 的行；状态是 `ok`、
      `partial` 或 `fail`，并带原因码。它是生成器：调用方提前停下就关掉它，`finally` 会结束自己起的那棵 Node 进程树
-     （`runners.kill_tree`）。
+     （`osproc.kill_tree`）。
    - 路线 1，Python >= 3.14 且有 `compression.zstd`：一次一个文件，用 `ZstdFile.readline(limit)`。路线 2，任何带 zlib zstd
-     的 Node（>= 22.15，找法同 `context_share._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
+     的 Node（>= 22.15，找法同 `zstdlines._node`）：一个进程解一批文件，回传带长度前缀的块（`@@data <i> <n>`、
      `@@end <i> ...`），所以行里无论写什么都不会被当成协议。`decoder_available()` 不起任何进程；
      `CCX_ZSTD_DECODER=none` 让它回答“没有”。
    - 两条路线都把多个 frame 算同一个文件、只按 `\n` 切行、留下带 needle 的行，再在 Python 里过滤
@@ -141,7 +141,7 @@ ccx run（按打分选模型）→ 子智能体执行 → 结果写进账本
 | A2 | Claude → Codex 委派 | `ccx selftest --agents codex`，再在 Claude Code 里真派一个小任务 |
 | A3 | Codex → Claude 委派 | `ccx selftest --agents claude`，再在 Codex 里真派一个小任务 |
 | A4 | 增量记忆只推新增 | 一边 `ccx mem add`，另一边新开会话只看到这一条 |
-| A5 | 项目层两边可见 | `ccx inbox "…" --file 邮件.eml`，另一边新会话看到一行 |
+| A5 | 项目层两边可见 | `ccx inbox "…" --file 邮件.eml`（不推荐：直接把文件路径给会话），另一边新会话看到一行 |
 | A6 | 技能两边可用 | 两边都能列出同一个技能 |
 | A7 | MCP 两边可用 | 两边都能列出同一个 MCP 服务器 |
 | A8 | 看板 | `ccx report` 打开后能看到主/子、Claude/Codex 的 token 和 AE$ |

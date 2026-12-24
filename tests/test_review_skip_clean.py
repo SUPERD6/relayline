@@ -10,7 +10,8 @@ import sys
 import pytest
 
 from ccx import leadview, review
-from ccx.config import SETTINGS, Paths, load_config, set_setting
+from ccx.config import Paths, load_config
+from ccx.settings import SETTINGS, set_setting
 from test_adapters import AdapterEnv
 from test_check_baseline import git, repository
 
@@ -76,7 +77,10 @@ def test_clean_run_meets_every_condition():
     ({"committed": True}, "committed"),
     ({"result": {"open_questions": ["is this right?"]}}, "open questions"),
     # #434 reviews: ways around edited_tests; a whitelist of source files instead of a blacklist of configs
-    ({"diff": DIFF + SKIP_MARK, "actual": ["state.py", "test_acceptance.py"]}, "lines added to existing tests"),
+    ({"diff": DIFF + SKIP_MARK, "edited": review.edited_tests(DIFF + SKIP_MARK),
+      "actual": ["state.py", "test_acceptance.py"]}, "edited tests"),
+    ({"diff": DIFF + SKIP_MARK.replace("@pytest.mark.skip", "collect = None"),
+      "actual": ["state.py", "test_acceptance.py"]}, "lines added to existing tests"),
     ({"status": None}, "file status unknown"),
     ({"status": [("M", "state.py"), ("D", "test_acceptance.py"), ("A", "acceptance_off.py")]}, "deleted or renamed"),
     ({"status": [("M", "state.py"), ("D", "setup.cfg"), ("A", "docs/setup.cfg.txt")]}, "deleted or renamed"),
@@ -220,8 +224,8 @@ def test_ledger_row_marks_a_skipped_review():
 
 def test_autonomy_says_skipped_not_failed():
     import inspect
-    from ccx import autonomy
-    assert "skipped as clean" in inspect.getsource(autonomy)
+    from ccx import automerge
+    assert "skipped as clean" in inspect.getsource(automerge)
 
 
 def test_ui_shows_skipped_neutral_with_text():

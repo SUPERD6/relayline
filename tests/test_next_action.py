@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import ui
+from ccx import needsyou
 from ccx.delegate import compact
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,7 +68,7 @@ def test_hint_ui_and_skill_agree_on_the_first_action(kind, action, in_skill):
     rec = record(kind)
     hint = compact(rec).get("hint") or ""
     assert first_action(hint) == action, hint
-    card = ui._act(rec, None, time.time(), None)
+    card = needsyou._act(rec, None, time.time(), None)
     assert card and card["kind"] == "decide", card
     primary = [b for b in card["buttons"] if b["style"] == "primary"]
     assert len(primary) == 1, card["buttons"]
@@ -80,7 +80,7 @@ def test_hint_ui_and_skill_agree_on_the_first_action(kind, action, in_skill):
 
 
 def test_review_failed_keeps_one_more_round_as_a_secondary_choice_that_costs_a_run():
-    card = ui._act(record("review_failed"), None, time.time(), None)
+    card = needsyou._act(record("review_failed"), None, time.time(), None)
     more = [b for b in card["buttons"] if b["label"] == "b_one_more"]
     assert more and more[0]["style"] != "primary" and more[0]["argv"][:2] == ["ccx", "resume"]
     assert more[0]["spends"]                                     # the page asks before it spends

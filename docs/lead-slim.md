@@ -38,11 +38,17 @@ In managed snapshot mode the Claude/Codex (and other lead) memory block becomes 
 agent-delegate skill, and the command for loading context on demand. The help and context commands in that block
 use the actual Python / ccx executable path, so discovery works without ccx on PATH. The snapshot import / inline
 snapshot and `slim_small` guidance are omitted. SessionStart (including the Claude plugin) runs the unchanged
-`ccx mem delta` command, which prints nothing in managed snapshot mode, avoiding duplicate entry lines.
+`ccx mem delta` command, which omits the entry lines in managed snapshot mode to avoid duplicates.
 Only external snapshot mode prints the two-line entry at SessionStart; both commands expand to the same actual
-Python / ccx path used in managed blocks. UserPromptSubmit (`ccx turn`) suppresses memory notes, handoffs,
+Python / ccx path used in managed blocks. With work left by another session it adds a line, and nothing otherwise: a
+handoff to this tool (or to `any`) is named once, at the first new conversation (a resume or compact before that
+names it too), with its file and first line of text but not whole; an unfinished turn or relay packet is told as at a
+normal start. UserPromptSubmit (`ccx turn`) suppresses memory notes, handoffs,
 unfinished tasks, board messages, shared-context deltas and advice, but **retains short background completion
 notices**. Legacy `ccx lead --hint` prints nothing. Hidden context remains unread.
+
+If you also enable `lead.now_inject` (experimental, off by default), slim startup still adds a short
+`ccx now` card with counts by group. The turn hook still reports changes for that session.
 
 Quiet startup maintenance still runs: probable verdicts and ability updates, session archiving, project catalog
 refresh and benchmark refresh retain their existing guards and failure isolation. `--peek` and sub-agent startup
@@ -51,7 +57,7 @@ machine-loop guard) and run configured background board synchronization; they do
 
 Use `ccx mem delta --as claude --full` (or `codex` / another lead) to request full startup context explicitly;
 `--peek` still avoids advancing cursors. Board messages remain available through `ccx board`, other sessions
-through `ccx peek`, and completion state through `ccx show` / `ccx q ls`. Handoffs and context need explicit loading;
+through `ccx peek`, and completion state through `ccx show` / `ccx q ls`. A handoff's text and context need explicit loading;
 background completion delivery retains its existing settings and session targeting. All existing commands/options, JSON
 meanings, exit codes and verdict rules remain. With the switch off, managed text and hook output are unchanged.
 
@@ -73,7 +79,7 @@ make live sizes variable; no user home/config was inspected.
 |---|---|---|
 | Claude sync memory block | 306 + imported snapshot; seed snapshot is 202 | 180, two lines with both commands expanded |
 | Codex sync memory block | 525 including the 202-character seed snapshot | 180, two lines |
-| SessionStart / plugin `mem delta` | 0 in an empty hub; one `on-demand-context-marker` note formats to 95 (Codex adds its text wrapper); handoffs/advice/etc. are variable, live total Unknown | 0 with managed blocks; 181 including final newline in external mode (both commands expanded) |
+| SessionStart / plugin `mem delta` | 0 in an empty hub; one `on-demand-context-marker` note formats to 95 (Codex adds its text wrapper); handoffs/advice/etc. are variable, live total Unknown | 0 with managed blocks; 181 including final newline in external mode (both commands expanded); one more line when a handoff to this tool waits |
 | `turn` / legacy `lead --hint` | 0 when nothing is new; board/context/completion/advice are variable, live total Unknown | Only short completion notices in `turn` (variable, 0 when none); legacy hint 0 |
 | Existing `slim_small` guidance | 0 by default; 381 when enabled with default thresholds, in block and lead turn hook | 0 automatically |
 | Skill description: agent-delegate | 301 | 301 (client metadata) |
