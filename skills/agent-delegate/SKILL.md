@@ -237,8 +237,9 @@ A printed result with a `run_id` means that delegation ran: do not send the same
   on_self_checked`). Accept it only after you held the change against the task text yourself (each name, signature,
   return value, error and case it states), or after a check on tests that existed before the run. On an external
   benchmark, 18 of 18 hidden-test failures had passed the sub-agent's own `test_own.py`.
-- `check_broken` = the check tested nothing: `ccx resume <run_id> --brief-file FILE --check "..."` (what to test). The task names an entry point
-  (a command, a CLI) and no test runs it as a real process: resume once asking for one.
+- `check_broken` = the check tested nothing: `ccx resume <run_id> --brief-file FILE --check "..."` (what to test);
+  with `check.own_files_changed` do as its `hint` says: look, then run only the check again. The task names an
+  entry point (a command, a CLI) and no test runs it as a real process: resume once asking for one.
 - `no_changes` = a write run said done/partial but changed nothing (no edit, no commit; its check ran on the
   unchanged tree; queue dependents wait): accept only if the task was already
   met, else follow the queue retry rules above or resume a standalone run. `base` on a `--worktree` run: it
@@ -276,7 +277,8 @@ the compact result is not enough.
 
 Handing the rest of the work to the other tool as the new lead: `ccx handoff --by <you> --to <other> --file FILE`
 (done · decisions and why · where it stopped · next · key files · open questions; ≤ 1 page) and `--next "…"` per
-remaining task. The other side's next session start shows it once.
+remaining task. The other side's next session start shows it once: the person only says "go on" there. Tell them
+what `reaches` in the answer says; give them a line to paste only when it has `paste`.
 "交接给 X" / "hand over to X": you can still write → the command above. The old lead can't (quota out, crashed,
 window closed) → `ccx handoff --from-transcript <old lead> --to <X>`: built from its session file by code. To have X
 finish it as a run instead of opening X: `ccx run --carry-on <old lead> --to <X>` (one at a time in a folder; it says

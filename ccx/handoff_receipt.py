@@ -79,7 +79,7 @@ def _supports_wake(target: str) -> bool:
 def _wake_line(handoff_id: str, sender: str, rel_file: str) -> str:
     return (
         f"{MARK}: handoff {handoff_id} from {sender} is waiting] "
-        f"read `{rel_file}` and confirm with `ccx handoff --ack {handoff_id} --state accepted|blocked` "
+        f"read `{rel_file}`, say first in one line how far it got and what is next, and confirm with `ccx handoff --ack {handoff_id} --state accepted|blocked` "
         "(this is ccx's directed handoff notice, not the person)"
     )
 

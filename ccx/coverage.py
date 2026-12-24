@@ -316,19 +316,34 @@ def rewritten_tests(diff: str) -> list[str]:
     return out
 
 
+_RECIPES = {"make": "makefile", **dict.fromkeys(("npm", "npx", "pnpm", "yarn"), "package.json")}
+
+
+def named_in(cmd: str, diff: str) -> list[str]:
+    """The files of `diff` that `cmd` names (`bash tools/check.sh`), or that say what it does (`make`, `npm`)."""
+    words = {_key(t) for part in _parts(cmd) for t in part}
+    words |= {_RECIPES[w] for w in words if w in _RECIPES}
+    files = [ln[6:].strip() for ln in diff.splitlines() if ln.startswith(("--- a/", "+++ b/"))]
+    return [f for f in dict.fromkeys(files) if _key(f) in words or _key(f).rpartition("/")[2] in words]
+
+
 def _key(f: str) -> str:
     return f.replace("\\", "/").lstrip("./").lower()
 
 
 def summarize(cmd: str, cwd: Path, repo: Path, edited: list[str], written: list[str],
-              added: list[str] | None = None, rewritten: list[str] | None = None) -> dict:
+              added: list[str] | None = None, rewritten: list[str] | None = None,
+              named: list[str] | None = None) -> dict:
     """The record's check["covers"]: {"files" (at most SHOWN), "n_files", "dirs"?, "partial"?, "filtered"?,
-    "edited"?, "basis_changed"?, "added_to"?, "written"?, "own_tests_only"?, "self_authored"?}, or {"unknown": why} when
-    the command is not pytest / unittest. `rewritten` (rewritten_tests; default: all of `edited`): the edited files
-    that count as the sub-agent's own yardstick for self_authored."""
+    "edited"?, "basis_changed"?, "added_to"?, "written"?, "own_tests_only"?, "self_authored"?}, or {"unknown": why,
+    "touched"?} when the command is not pytest / unittest ("touched": what the run wrote or changed of the files the
+    command names, `named` (named_in), and of the tests). `rewritten` (rewritten_tests; default: all of `edited`): the
+    edited files that count as the sub-agent's own yardstick for self_authored."""
     r = parse(cmd)
     if r is None:
-        return {"unknown": "not a pytest / unittest command: which tests it ran is not known"}
+        touched = list(dict.fromkeys([*(named or []), *edited, *(added or []), *written]))
+        return {"unknown": "not a pytest / unittest command: which tests it ran is not known",
+                **({"touched": touched[:SHOWN]} if touched else {})}
     tgts, filters = r
     pattern = next((x[8:] for x in filters if x.startswith("pattern ")), None)
     filters = [x for x in filters if not x.startswith("pattern ")]
@@ -400,7 +415,10 @@ def text(cov: dict | None, limit: int = 3) -> str:
     if not cov:
         return ""
     if cov.get("unknown"):
-        return "covers: not known (not pytest / unittest)"
+        touched = cov.get("touched") or []
+        return "covers: not known (not pytest / unittest)" + (
+            f" | files the sub-agent wrote or changed that it may have run: {', '.join(touched[:limit])}"
+            + (f" +{len(touched) - limit} more" if len(touched) > limit else "") if touched else "")
     files = cov.get("files") or []
     n = cov.get("n_files", len(files))
     more = "+" if cov.get("partial") else ""

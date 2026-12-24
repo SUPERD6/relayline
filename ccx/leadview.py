@@ -32,6 +32,7 @@ ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_
              "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
+             "read_guard_unchecked",     # its shell commands, when nothing shows that ccx's check looked at them
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look
 
@@ -130,6 +131,9 @@ def receipt_notes(res: dict) -> list[str]:
     if res.get("changed_meanwhile"):                # #1228: a read-only mode is not a guarantee with every CLI
         from .readwatch import said
         notes.append(said(res["changed_meanwhile"]))
+    if res.get("read_guard_unchecked"):
+        from .agents.claude_start import not_checked
+        notes.append(not_checked(res["read_guard_unchecked"]))
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
@@ -169,6 +173,8 @@ def receipt_notes(res: dict) -> list[str]:
         n = missed.get("count")
         notes.append(f"namecheck: {n} file{'s' if n != 1 else ''} not checked" if n else
                      "namecheck: the changed files were not checked")
+    if res.get("subagent_tools") == "told only":    # #1880
+        notes.append("own sub-agents: only told not to start any (their tools could not be removed on this run)")
     planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged
     if planted:
         notes.append(planted)

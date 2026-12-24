@@ -3,17 +3,20 @@
   codex exec resume <id> ... (no -s/-C, so sandbox goes through -c)"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
+import time
 import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
 from ..cliparts import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, classify,
                         converse, decode_output, match_hint, usage_dict)
-from . import bin_argv, codex_log
+from . import bin_argv, cli_version, codex_log
 from .base import Adapter, ends_with
 from .modelargs import finder
 
@@ -77,6 +80,92 @@ def _project_folders(cwd: Path) -> list[str]:
     if os.name == "nt":
         names += [n.lower() for n in names] + [re.sub("[A-Z]", lambda m: m[0].lower(), n) for n in names]
     return list(dict.fromkeys(names))
+
+
+# #1880: codex-cli 0.177.3 offers its sub-agent tools (collaboration: spawn_agent ...; list_agent_models; the
+# <multi_agent_role> message) whatever --disable multi_agent / multi_agent_v2 say: the model's catalog entry turns
+# them on ("multi_agent_version": "v2"). A catalog without that key and the two --disable flags leave none
+# (stand-in model, 2026-12-24); the key's absence and "none" behaved alike.
+SUBAGENT_CATALOG_KEYS = ("multi_agent_version", "multi_agent_reasoning_effort")
+SUBAGENT_CATALOG_FILE = "model_catalog-{}.json"    # named by its content: one file per catalog, not per run
+
+
+def no_subagent_catalog(model: str, folder: Path, why: list | None = None) -> list[str]:
+    """`-c model_catalog_json=<file>` for a run that must not start agents of its own: the catalog Codex keeps in
+    CODEX_HOME/models_cache.json, every entry without SUBAGENT_CATALOG_KEYS, in `folder` under a name made from that
+    content (written when missing: ~600 KB, so not one per run; a changed cache makes a new name, and files of
+    earlier catalogs older than a day go). The cache is read anew for every attempt: only one the installed Codex
+    wrote itself (its client_version is that Codex's version, asked each time) is used, so the file is in the shape
+    that Codex reads. [] (the run is only told) when the versions differ or are unknown, the cache cannot be read
+    or has another shape, it does not list `model` (a provider's model: its own catalog is not replaced), or the
+    home is a relative path (the child would read it from another folder); `why` then gets the reason."""
+    def no(reason: str) -> list[str]:
+        if why is not None:
+            why.append(reason)
+        return []
+
+    home = codex_home()
+    if not home.is_absolute():
+        return no("CODEX_HOME is a relative path")
+    try:
+        cache = json.loads((home / "models_cache.json").read_text(encoding="utf-8-sig"))
+        installed = re.search(r"\d+\.\d+\.\d+", getattr(cli_version, "__wrapped__", cli_version)("codex"))
+        if not installed:
+            return no("the installed Codex's version is unknown")
+        if not cache.get("client_version"):
+            return no("models_cache.json has no client_version")
+        if str(cache["client_version"]) != installed.group():
+            return no(f"models_cache.json was written by Codex {cache['client_version']}, "
+                      f"not the installed {installed.group()}")
+        models = cache["models"]
+        if not isinstance(models, list):
+            return no("models_cache.json has another shape")
+        if not any(isinstance(m, dict) and m.get("slug") == model for m in models):
+            return no(f"{model} is not in models_cache.json")
+        out = [{k: v for k, v in m.items() if k not in SUBAGENT_CATALOG_KEYS} for m in models if isinstance(m, dict)]
+        text = json.dumps({"models": out}, ensure_ascii=False, sort_keys=True)
+        f = folder / SUBAGENT_CATALOG_FILE.format(hashlib.sha256(text.encode("utf-8")).hexdigest()[:16])
+    except FileNotFoundError:
+        return no("no models_cache.json")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        return no(f"models_cache.json could not be used ({type(e).__name__})")
+    try:
+        if f.is_file():
+            os.utime(f)                     # its time is when it was last used: the clean-up keeps what is in use
+        else:
+            _write_catalog(folder, f, text)
+    except OSError as e:
+        return no(f"the catalog file in {folder} could not be written ({type(e).__name__})")
+    return ["-c", f"model_catalog_json={json.dumps(str(f.resolve()))}"]
+
+
+def _write_catalog(folder: Path, f: Path, text: str) -> None:
+    """Writes `f` whole: runs at once (other processes, or threads of one `ccx batch`) each write a temp file of their
+    own and swap it in; one that loses the swap uses the file the other wrote. Then drops other catalogs not used for
+    a day (each use touches its file), and temp files a killed run left."""
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as h:
+            h.write(text)
+        try:
+            os.replace(tmp, f)
+        except OSError:
+            if not f.is_file():             # Windows refuses a swap onto a file still open; theirs is the same text
+                raise
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass                            # swapped in, or left for the clean-up below
+    old = time.time() - 86_400
+    pattern = SUBAGENT_CATALOG_FILE.format("*")
+    for g in [*folder.glob(pattern), *folder.glob(pattern + ".*.tmp")]:
+        try:
+            if g != f and g.stat().st_mtime < old:
+                g.unlink()
+        except OSError:
+            pass
 
 
 def has_repo_settings(cwd: Path) -> bool:
