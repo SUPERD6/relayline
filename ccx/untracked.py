@@ -161,36 +161,30 @@ def changed_commit(repo: Path, head: str) -> tuple[int, str, dict[str, list[int]
     """For a folder without git (ccx/folders.py), in place of `git stash create`: (git's exit code, a commit on `head` of
     the copied files as they are now, "" when nothing changed, {file: [size, write time]} of those that have grown over
     the size a copy may have). The commit has such a file as it was in `head`: its text is not taken in."""
-    def git(*args: str, data: bytes | None = None, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run([git_exe(repo), *args], cwd=repo, capture_output=True, input=data if data is not None else b"",
-                              env=real_objects({**os.environ, **env}))
-    said = git("ls-files", "-z", "--modified")
-    names = [x for x in said.stdout.split(b"\0") if x]
-    if said.returncode or not names:
-        return said.returncode, "", {}
     big: dict[str, list[int]] = {}
-    for raw in dict.fromkeys(names):
-        try:
-            st = os.lstat(_undo_path(repo / os.fsdecode(raw)))
-        except (OSError, ValueError):               # deleted
-            continue
-        if st.st_size > keptgit.BIG_BYTES and stat.S_ISREG(st.st_mode):
-            big[os.fsdecode(raw)] = [st.st_size, st.st_mtime_ns]
-    small = [x for x in dict.fromkeys(names) if os.fsdecode(x) not in big]
-    with tempfile.TemporaryDirectory(prefix="ccx-tree-") as tmp:
-        idx = str(Path(tmp) / "index")
-        made = git("read-tree", head, GIT_INDEX_FILE=idx)
-        for step in (lambda: git("update-index", "--add", "--remove", "-z", "--stdin", data=b"".join(x + b"\0" for x in small),
-                                 GIT_INDEX_FILE=idx),
-                     lambda: git("write-tree", GIT_INDEX_FILE=idx)):
-            if made.returncode:
-                return made.returncode, "", big
-            made = step()
-    tree = made.stdout.decode().strip()
-    if made.returncode or tree == git("rev-parse", f"{head}^{{tree}}").stdout.decode().strip():
-        return made.returncode, "", big
-    made = git("commit-tree", tree, "-p", head, "-m", "ccx: the files as they were")
-    return made.returncode, made.stdout.decode().strip(), big
+    try:
+        with tempfile.TemporaryDirectory(prefix="ccx-tree-") as tmp:
+            def git(*args: str, data: bytes = b"", **env: str) -> bytes:
+                return subprocess.run([git_exe(repo), *args], cwd=repo, capture_output=True, input=data, check=True,
+                                      env=real_objects({**os.environ, **env})).stdout
+            names = dict.fromkeys(x for x in git("ls-files", "-z", "--modified").split(b"\0") if x)
+            for raw in names:
+                try:
+                    st = os.lstat(_undo_path(repo / os.fsdecode(raw)))
+                except (OSError, ValueError):       # deleted
+                    continue
+                if st.st_size > keptgit.BIG_BYTES and stat.S_ISREG(st.st_mode):
+                    big[os.fsdecode(raw)] = [st.st_size, st.st_mtime_ns]
+            its = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            git("read-tree", head, **its)
+            git("update-index", "--add", "--remove", "-z", "--stdin", **its,
+                data=b"".join(x + b"\0" for x in names if os.fsdecode(x) not in big))
+            tree = git("write-tree", **its).decode().strip()
+            if tree == git("rev-parse", f"{head}^{{tree}}").decode().strip():
+                return 0, "", big
+            return 0, git("commit-tree", tree, "-p", head, "-m", "ccx: the files as they were").decode().strip(), big
+    except subprocess.CalledProcessError as e:
+        return e.returncode, "", big
 
 
 def _marks_now(repo: Path, marks: dict) -> dict[str, str | list]:
