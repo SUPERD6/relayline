@@ -17,7 +17,8 @@ WHY = {"quota": "a usage limit", "restart": "the computer went down"}
 
 
 def _start(p, one: dict):
-    """`ccx resume` as `--bg` starts it, so the conversation that gave the work hears of the end."""
+    """`ccx resume` as `--bg` starts it, so the conversation that gave the work hears of the end (wake.after_bg). (id of the
+    new run, its process), or None: it is not to start any more."""
     import json
 
     from ccx import ledger, standby
@@ -25,7 +26,8 @@ def _start(p, one: dict):
     rec, rid = one["rec"], ledger.new_run_id(p)
     before = rec["went_on"].get("n") if isinstance(rec.get("went_on"), dict) else 0
     came = {"at": time.time(), "why": one["why"], "n": (before or 0) + 1}
-    standby.starts(p, one)
+    if not standby.starts(p, one, rid):
+        return None
     argv = ["resume", rec["run_id"], TEXT.format(why=WHY[one["why"]])] + (["--from", rec["caller"]] if rec.get("caller") else [])
     return rid, detach(argv, p.runs / rid / "bg.log", {"CCX_RUN_ID": rid, "CCX_LEAD_VIEW": "full", "CCX_HUB": str(p.hub),
                                                        standby.WENT_ON: json.dumps(came)})
@@ -50,7 +52,7 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import awake, recover, standby
+    from ccx import awake, recover, standby, waitlist
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
     recover.sweep(p)
@@ -61,15 +63,15 @@ def go(p) -> None:
                 continue
             del works[rid]
             looked = 0.0
-            if rid in standby.listed(p):                    # taken over by the new run otherwise, as its first act
-                standby.tell(p, rid, f"ccx tried and was refused: see ccx show {new}")
+            if rid in waitlist.listed(p):                   # taken over by the new run otherwise, as its first act
+                waitlist.tell(p, rid, f"ccx tried and was refused: see ccx show {new}")
                 standby.settle(p, [rid])
         if not looked or time.monotonic() - looked >= LOOK_S:
             looked, cfg = time.monotonic(), load_config(p)
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
-                standby.clear(p)
+                waitlist.clear(p, why="it was switched off")
                 return
-            go_now, never = standby.due(p)
+            go_now, never = standby.due(p, cfg)
             mains, later = awake.on_mains(), []
             for one in go_now:
                 rec, rid = one["rec"], one["rec"]["run_id"]
@@ -80,21 +82,26 @@ def go(p) -> None:
                 elif (not mains or len(works) >= int(cfg["defaults"].get("max_parallel", 3))
                       or os.path.normcase(rec["cwd"]) in {folder for folder, *_ in works.values()} or _not_now(p, rec)):
                     later.append(one)
+                elif started := _start(p, one):
+                    works[rid] = os.path.normcase(rec["cwd"]), *started
                 else:
-                    works[rid] = os.path.normcase(rec["cwd"]), *_start(p, one)
+                    looked = 0.0                            # `due` says why not
             for rid, why in never.items():
                 if why:
-                    standby.tell(p, rid, why)
+                    waitlist.tell(p, rid, why)
             if never:
                 standby.settle(p, never)
-        if not works:
+        if not works and looked:
             standby.settle(p, later=later, again=time.time() + AGAIN_S)
             return
-        time.sleep(1)
+        if works:
+            time.sleep(1)
 
 
 def main(hub: str) -> int:
-    from ccx import oslock
+    import threading
+
+    from ccx import awake, oslock
     from ccx.config import Paths
     p = Paths(Path(hub))
     if not p.state.is_dir():                                # ccx's folder was moved or deleted: the entry goes too
@@ -104,6 +111,8 @@ def main(hub: str) -> int:
     os.environ["CCX_HUB"] = str(p.hub)
     try:
         with oslock.hold(p.state / "go-on-work.lock", 0.0, "going on by itself"):
+            over = threading.Event()        # a computer that was woken goes back to sleep within minutes otherwise
+            threading.Thread(target=awake.keep, args=(over,), daemon=True).start()
             try:
                 go(p)
             except Exception:  # noqa: BLE001 — nobody sees it here: kept in a file, and looked at again later
@@ -111,9 +120,9 @@ def main(hub: str) -> int:
 
                 from ccx import standby
                 (p.state / "go-on-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
-                waiting = [{"rec": {"run_id": rid}, "cut": e.get("cut")} for rid, e in standby.listed(p).items()
-                           if e.get("at")]
-                standby.settle(p, later=waiting, again=time.time() + AGAIN_S)
+                standby.stumbled(p, time.time() + AGAIN_S)
+            finally:
+                over.set()
     except oslock.Busy:
         pass                                                # the one at work sets the next alarm
     return 0

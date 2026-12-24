@@ -1,13 +1,10 @@
 """Work that goes on by itself: a run that waits for a usage limit to come back, and one a restart or a power cut ended.
-While there is such a run, or one that a power cut could end, Windows keeps one alarm for this ccx folder (ccx/alarm.py);
-when it rings, ccx/commands/go_on.py looks here for what is due. Off as shipped: `run.go_on`.
-
-`state/go-on.json` only says where to look: {"runs": {run id: {"at": when to look at it, or null while it works, "idle":
-tries in a row that got nowhere, "quiet": no reason to wake the computer, "cut": when it went down under this run}}, "set":
-the alarm as registered}. Whether a run may go on is told from its own
-record, at that moment: nothing in this file makes ccx start something."""
+While there is such a run, or one that a power cut could end, Windows keeps an alarm for this ccx folder (ccx/alarm.py);
+when it rings, ccx/commands/go_on.py looks here for what is due. Off as shipped: `run.go_on`. What waits is listed in
+ccx/waitlist.py."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -17,103 +14,62 @@ import threading
 import time
 from pathlib import Path
 
-from . import alarm, awake, jobcost, ledger
+from . import alarm, awake, jobcost, ledger, paidreview, waitlist
 from .config import load_config
 from .fixrounds import NOTHING_RAN
+from .gitpaths import _unquote
 from .gitstate import _git, _git_z
-from .jsonfile import atomic_json
-from .oslock import hold
 from .receipt import _tokens
 from .runners import clock_base
+from .stop import dispatch_mark
+from .untracked import blobs
 from .wake import _trial_hub
+from .workspace import tree_state
 
 HERE = os.name == "nt" or sys.platform == "darwin"      # where a computer is kept awake, or woken
-FMT = 1
 TRIES = 3                       # in a row, with next to nothing done: then a person looks
 NOTHING_DONE = 1000             # tokens: a run the limit stopped again at once used none
 MARGIN_S = 120.0                # after the limit is said to be back
 KEEP_S = 7.5 * 86400            # a weekly limit comes back within 7 days
-AGAIN_S = 86400.0               # an alarm registered longer ago is registered anew: Windows deletes it after 8 days
 DIED_S = 180.0                  # a run that worked shows a sign of life every minute (delegate's heartbeat)
 LOOK_AT_MOST = 20000            # files of a folder without git
 WENT_ON = "CCX_WENT_ON"         # set for the `ccx resume` that go_on.py starts: {"at", "why", "n"} (`came`)
 
 
 def on(p, cfg: dict) -> bool:
+    return _may(p) and (cfg.get("run") or {}).get("go_on") is True
+
+
+def _may(p) -> bool:
     """A trial hub never registers anything on the computer it runs on."""
-    return (alarm.here() and (cfg.get("run") or {}).get("go_on") is True and not os.environ.get("CCX_NO_ALARM")
-            and not _trial_hub(p))
+    return alarm.here() and not os.environ.get("CCX_NO_ALARM") and not _trial_hub(p)
 
 
-# ---------------------------------------------------------------- the list
-def _file(p) -> Path:
-    return p.state / "go-on.json"
-
-
-def _lock(p):
-    return hold(p.state / "go-on.lock", 10.0, "the list of work that goes on by itself")
-
-
-def _read(p) -> dict:
-    try:
-        got = json.loads(_file(p).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"runs": {}}
-    runs = got.get("runs") if isinstance(got, dict) and got.get("fmt") == FMT else None
-    return {**got, "runs": {k: v for k, v in runs.items() if isinstance(v, dict)}} if isinstance(runs, dict) else {"runs": {}}
-
-
-def _write(p, got: dict) -> None:
-    if got["runs"] or got.get("set"):
-        atomic_json(_file(p), {"fmt": FMT, **got})
-    else:
-        _file(p).unlink(missing_ok=True)
-
-
-def _arm(p, got: dict) -> None:
-    """The alarm as the list needs it now, or none. OSError: Windows did not take it."""
-    if not got["runs"]:
-        if got.pop("set", None) and not alarm.drop(p.hub):
-            got["set"] = {"left": True}                 # looked at again by the next run, `ccx doctor` and uninstall
-        return
-    times = [(e["at"], bool(e.get("quiet"))) for e in got["runs"].values() if ledger._is_finite_num(e.get("at"))]
-    at, quiet = min(times, default=(None, True))
-    want = {"at": at, "wake": not quiet and awake.on_mains()}
-    have = got.get("set") or {}
-    if {k: have.get(k) for k in want} == want and 0 <= time.time() - (have.get("made") or 0) < AGAIN_S:
-        return
-    alarm.put(p.hub, [str(Path(__file__).parent / "commands" / "go_on.py"), str(p.hub)], want["at"], want["wake"])
-    got["set"] = {**want, "made": time.time()}
-
-
-def clear(p, run_id: str | None = None) -> bool:
-    """A person wants nothing (more) to go on by itself, or not this run. Was there anything?"""
-    if not _file(p).exists():
-        return False
-    with _lock(p):
-        got = _read(p)
-        gone = bool(got["runs"].pop(run_id, None)) if run_id else bool(got["runs"] or got.get("set"))
-        if not run_id:
-            got["runs"] = {}
-        _arm(p, got)
-        _write(p, got)
-    return gone
-
-
-def left(p) -> bool:
-    """Is an alarm registered, as far as this ccx folder knows?"""
-    return bool(_read(p).get("set"))
-
-
-def listed(p) -> dict[str, dict]:
-    return _read(p)["runs"]
+def _look(p, got: dict) -> None:
+    """Those of the list that ended without their ccx (its window was closed, say), which could not write down here what
+    became of them: one that waits for its limit gets its time, one that went down with the computer stays."""
+    for rid, e in list(got["runs"].items()):
+        if e.get("at") is not None or e.get("new"):
+            continue
+        try:
+            rec = ledger.load_run(p, rid)
+        except (OSError, ValueError):
+            rec = {}
+        if rec.get("state") == "running":
+            continue
+        e["at"] = back_at(rec)[0]
+        if e["at"] is None and not (rec and _cut(p, rid, e)):
+            del got["runs"][rid]
 
 
 # ---------------------------------------------------------------- a run begins and ends
-def own(rec: dict) -> bool:
+def own(rec: dict, cfg: dict) -> bool:
     """Work somebody gave ccx, that ccx alone goes on with: not a question, a review, a piece of a queue (`ccx q run` goes
     on with those), a run inside another one, or one billed per token."""
     label = str(rec.get("label") or "")
+    if any(paidreview.per_token(cfg, a) for a in {rec.get("agent"), rec.get("to"), *(a.get("agent") for a in
+                                                  ledger.attempts_of(rec))} if a):
+        return False
     return not (rec.get("ephemeral") or rec.get("parent_run") or rec.get("pipeline") or rec.get("provider")
                 or rec.get("queue_dispatch_id") or label.startswith((*ledger.OWN_LABELS, "q:"))
                 or str(rec.get("caller") or "").startswith("ccx"))
@@ -156,18 +112,18 @@ class Watch:
             if self.over.wait(0.2):
                 return
         rec = self.beat.record
-        if not own(rec):
+        if not own(rec, self.cfg):
             return
         try:
-            with _lock(self.p):
-                got = _read(self.p)
+            with waitlist.lock(self.p):
+                got = waitlist.read(self.p)
                 before = _before(got["runs"], rec)
                 idle = max((e.get("idle", 0) for e in before), default=0) if rec.get("went_on") else 0
                 got["runs"][rec["run_id"]] = {"at": None, "idle": idle}
                 try:
-                    _arm(self.p, got)
+                    waitlist.arm(self.p, got)
                 finally:
-                    _write(self.p, got)
+                    waitlist.write(self.p, got)
         except Exception as e:  # noqa: BLE001 — the work itself goes on; the receipt says it
             self.why = str(e)[:300]
 
@@ -176,55 +132,54 @@ class Watch:
         self.over.set()
         for t in self.threads:
             t.join(30)
-        if self.cfg is None:
+        if self.cfg is None or not _may(self.p):
             return
         rec = self.beat.record
-        if not on(self.p, self.cfg):
-            if not _trial_hub(self.p):                  # switched off by hand in the settings file, say
-                clear(self.p)
-            return
-        if rec is None or not own(rec):
-            return
         try:
-            said = self._settle(rec)
-        except Exception as e:  # noqa: BLE001 — as above
+            cfg = load_config(self.p)                   # as it is now: it may have been switched while this worked
+            if not on(self.p, cfg):
+                waitlist.clear(self.p, why="it was switched off")
+                return
+            if rec is None or not own(rec, cfg):
+                return
+            run_dir = self.p.runs / rec["run_id"]
+            by = ledger.final_holder(run_dir)
+            if by and by[1].get("pid") != os.getpid():
+                waitlist.clear(self.p, rec["run_id"])            # `ccx stop --abandon`, say: that record stands
+                return
+            self._settle(rec)
+            return
+        except Exception as e:  # noqa: BLE001 — the work is done; the receipt says it
             said = {"at": None, "why": str(e)[:300]}
-        if said:
-            rec["go_on"] = said
-            try:
-                ledger.write_record(self.p.runs / rec["run_id"], rec)
-            except OSError:
-                pass
+        if rec is not None:
+            self._say(rec, said)
 
-    def _settle(self, rec: dict) -> dict | None:
+    def _say(self, rec: dict, said: dict) -> None:
+        rec["go_on"] = said                             # for its receipt
+        waitlist.put(self.p, rec["run_id"], said)
+
+    def _settle(self, rec: dict) -> None:
         at, why = back_at(rec)
-        with _lock(self.p):
-            got = _read(self.p)
+        with waitlist.lock(self.p):
+            got = waitlist.read(self.p)
             mine = got["runs"].pop(rec["run_id"], {})
             idle = 0 if _tokens(rec)["tokens"] >= NOTHING_DONE else mine.get("idle", 0)
             if at and idle >= TRIES:
                 at, why = None, f"it went on by itself {idle} times in a row and got nowhere"
             if at:
                 got["runs"][rec["run_id"]] = {"at": at, "idle": idle}
-            for rid in [x for x, e in got["runs"].items() if e.get("at") is None and _over(self.p, x, e)]:
-                del got["runs"][rid]
+            _look(self.p, got)
             try:
-                _arm(self.p, got)
+                waitlist.arm(self.p, got)
             except OSError as e:
                 got["runs"].pop(rec["run_id"], None)
                 at, why = None, str(e)[:300]
+                with contextlib.suppress(OSError):      # without this one: nothing may stay behind for it
+                    waitlist.arm(self.p, got)
             finally:
-                _write(self.p, got)
-        return {"at": at} if at else {"at": None, "why": why} if why else {"at": None, "why": self.why} if self.why else None
-
-
-def _over(p, rid: str, e: dict) -> bool:
-    """A run of the list that ended without its ccx (its window was closed, say), and not with the computer."""
-    try:
-        rec = ledger.load_run(p, rid)
-    except (OSError, ValueError):
-        return True
-    return rec.get("state") != "running" and not back_at(rec)[0] and not _cut(p, rid, e)
+                waitlist.write(self.p, got)
+            if at or why or self.why:
+                self._say(rec, {"at": at} if at else {"at": None, "why": why or self.why})
 
 
 def _cut(p, rid: str, e: dict) -> float | None:
@@ -251,12 +206,12 @@ def back_at(rec: dict) -> tuple[float | None, str | None]:
 
 
 # ---------------------------------------------------------------- the alarm rang
-def due(p, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
+def due(p, cfg: dict, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
     """([{"rec", "why", "cut"}] of what goes on now, {run id: why not, for those that never will}). Everything is looked at
     anew: hours or days have passed."""
     now, go, never = now or time.time(), [], {}
     verdicts = ledger.read_verdicts(p)
-    for rid, e in listed(p).items():
+    for rid, e in waitlist.listed(p).items():
         try:
             rec = ledger.load_run(p, rid)
         except (OSError, ValueError):
@@ -270,7 +225,7 @@ def due(p, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
         since = _ended(p.runs / rid)
         cut = _cut(p, rid, e) if rec.get("kind") == "interrupted" else None
         why, since, no = ("restart", cut, None) if cut else ("quota", since, None if back_at(rec)[0] else "")
-        no = no if no is not None else _not_any_more(p, rec, verdicts, since, now)
+        no = no if no is not None else _not_any_more(p, cfg, rec, verdicts, since, now)
         if no is None and e.get("idle", 0) >= TRIES:
             no = f"it went on by itself {e['idle']} times in a row and got nowhere"
         if no is None:
@@ -280,10 +235,10 @@ def due(p, now: float | None = None) -> tuple[list[dict], dict[str, str]]:
     return go, never
 
 
-def _not_any_more(p, rec: dict, verdicts: dict, since: float, now: float) -> str | None:
+def _not_any_more(p, cfg: dict, rec: dict, verdicts: dict, since: float, now: float) -> str | None:
     """Why a run that waited is not gone on with, "" when somebody has settled it; None: go on."""
     rid = rec["run_id"]
-    if not own(rec) or rec.get("host") not in (None, socket.gethostname()):
+    if not own(rec, cfg) or rec.get("host") not in (None, socket.gethostname()):
         return ""
     if rec.get("dismissed") or rid in verdicts or (rec.get("verdict") or {}).get("ok") is not None:
         return ""
@@ -296,7 +251,7 @@ def _not_any_more(p, rec: dict, verdicts: dict, since: float, now: float) -> str
     cwd = Path(rec.get("cwd") or "")
     if not rec.get("cwd") or not cwd.is_dir():
         return f"its folder {cwd} is not there"
-    if rec.get("mode") != "read" and (what := touched(cwd, since)):
+    if rec.get("mode") != "read" and (what := _changed(p, rid, cwd, since)):
         return f"{what} since it stopped, so somebody has worked there"
     return None
 
@@ -336,8 +291,30 @@ def cut_at(run_dir: Path) -> float | None:
     return up if alive < up <= closed + 1 else None         # no shutdown since that sign of life, and yet it began anew
 
 
+def _changed(p, rid: str, cwd: Path, since: float) -> str | None:
+    """What is not as that run left it, in words; None = nothing. Told from the content, as `ccx resume` does; from the
+    files' times for a run that could not write down how it left them (a power cut), and in a folder without git."""
+    try:
+        snap = json.loads((p.runs / rid / "undo.json").read_text(encoding="utf-8"))
+        left, repo = snap["after"], Path(snap["repo"])
+        now = tree_state(cwd)
+        if left and now:
+            as_left = [{k: s.get(k) for k in ("head", "tree")} | {"new": {_unquote(n): t.get(_unquote(n)) for n in s["untracked"]
+                                                                          if not _unquote(n).startswith(".ccx/")}}
+                       for s, t in ((left, snap.get("end_blobs") or {}), (now, blobs(repo, now["untracked"])))]
+            if as_left[0] != as_left[1]:
+                return touched(cwd, since) or "the files are not as it left them"
+            # too long, or too many, to be compared by what is in them
+            late = next((n for n, t in as_left[1]["new"].items() if t is None and _mtime(repo / n) > since + 5), None)
+            return f"{late} was changed" if late else None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    return touched(cwd, since)
+
+
 def touched(cwd: Path, since: float) -> str | None:
-    """What somebody changed in that folder after `since`, in words; None = nothing seen."""
+    """What somebody changed in that folder after `since`, in words; None = nothing seen. A folder changes with what is
+    created or deleted in it."""
     since += 5
     try:
         log = _git(cwd, "rev-parse", "--git-path", "logs/HEAD")
@@ -348,57 +325,83 @@ def touched(cwd: Path, since: float) -> str | None:
             said = _git_z(cwd, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames")
             if said.returncode:
                 return "git cannot say what changed"
-            files = [Path(top) / x[3:] for x in os.fsdecode(said.stdout).split("\0") if len(x) > 3]
+            kept = _git_z(cwd, "ls-files", "-z", "--full-name", ":/")        # one put back to what git has is in no status
+            names = [x[3:] for x in os.fsdecode(said.stdout).split("\0") if len(x) > 3]
+            files = [Path(top) / x for x in {*names, *os.fsdecode(kept.stdout).split("\0")} if x]
+            files += {f.parent for f in files}
         else:
             files = _all(cwd)
     except (OSError, subprocess.SubprocessError) as e:
         return f"ccx cannot tell what changed ({type(e).__name__})"
     if files is None:
         return "ccx cannot tell what changed (no git, and too many files)"
-    late = next((f for f in files if ".ccx" not in f.parts and _mtime(f) > since), None)          # ccx's own notes there
-    return f"{late.name} was changed" if late else None
+    late = [f for f in files if ".ccx" not in f.parts and _mtime(f) > since]                      # ccx's own notes there
+    late.sort(key=Path.is_dir)
+    if not late:
+        return None
+    return f"{late[0].name} was changed" if not late[0].is_dir() else f"something was created or deleted in {late[0].name}"
 
 
 def _all(cwd: Path) -> list[Path] | None:
     out = []
     for d, _, names in os.walk(cwd):
-        out += [Path(d) / n for n in names]
+        out += [Path(d), *(Path(d) / n for n in names)]
         if len(out) > LOOK_AT_MOST:
             return None
     return out
 
 
-def starts(p, one: dict) -> None:
-    """Counted before it starts: a run that takes the computer down with it must not do so for ever."""
-    with _lock(p):
-        got = _read(p)
-        if e := got["runs"].get(one["rec"]["run_id"]):
-            got["runs"][one["rec"]["run_id"]] = {"at": None, "idle": e.get("idle", 0) + 1, "cut": one["cut"]}
-            _write(p, got)
+def starts(p, one: dict, new: str) -> bool:
+    """May it start now, as the run `new`? Looked at once more: minutes may have passed since `due`, and a person may have
+    stopped, judged or changed something. Counted before it starts: a run that takes the computer down with it must not do
+    so for ever."""
+    rid = one["rec"]["run_id"]
+    with waitlist.lock(p):
+        got, cfg, now = waitlist.read(p), load_config(p), time.time()
+        e = got["runs"].get(rid)
+        if not e or not on(p, cfg) or dispatch_mark(p).exists():
+            return False
+        since = one["cut"] or _ended(p.runs / rid)
+        if _not_any_more(p, cfg, ledger.load_run(p, rid), ledger.read_verdicts(p), since, now) is not None:
+            return False                                # `due` says why the next time it looks
+        got["runs"][rid] = {"at": None, "idle": e.get("idle", 0) + 1, "cut": one["cut"], "new": new}
+        waitlist.write(p, got)
+    return True
 
 
 def settle(p, drop=(), later=(), again: float | None = None) -> None:
     """After the alarm rang: forget `drop`, and set the next alarm, or none. `later`: those of `due` that could not go on
     yet; looked at `again`, without waking the computer for it."""
-    with _lock(p):
-        got = _read(p)
+    with waitlist.lock(p):
+        got = waitlist.read(p)
         for rid in drop:
             got["runs"].pop(rid, None)
-        got["set"] = {"left": True}                     # the one that rang is spent
         for one in later:
             if e := got["runs"].get(one["rec"]["run_id"]):
                 e.update(at=again, quiet=True, cut=one["cut"])
-        try:
-            _arm(p, got)
-        finally:
-            _write(p, got)
+        _set_anew(p, got)
 
 
-def tell(p, rid: str, why: str) -> None:
-    """Write in a run's record why it does not go on by itself, for its receipt and the list of what waits."""
+def stumbled(p, again: float) -> None:
+    """ccx itself failed when the alarm rang: what was due is looked at `again`, but not for ever."""
+    given_up = []
+    with waitlist.lock(p):
+        got = waitlist.read(p)
+        for rid, e in list(got["runs"].items()):
+            if e.get("at") and e["at"] <= time.time():
+                e.update(at=again, quiet=True, errors=e.get("errors", 0) + 1)
+                if e["errors"] >= TRIES:
+                    given_up.append(rid)
+                    del got["runs"][rid]
+        _set_anew(p, got)
+    for rid in given_up:
+        waitlist.tell(p, rid, f"ccx failed at it {TRIES} times: see {p.state / 'go-on-error.txt'}")
+
+
+def _set_anew(p, got: dict) -> None:
+    got["set"] = {"left": True}                         # the one that rang is spent
+    _look(p, got)
     try:
-        rec = ledger.load_run(p, rid)
-        rec["go_on"] = {"at": None, "why": why}
-        ledger.write_record(p.runs / rid, rec)
-    except (OSError, ValueError):
-        pass
+        waitlist.arm(p, got)
+    finally:
+        waitlist.write(p, got)

@@ -1714,7 +1714,7 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
-    from .. import pipeline_resume, standby
+    from .. import oslock, pipeline_resume, waitlist
     from ..stop import lift, stop_all, stop_for_cli
     p = paths()
     if a.yes and not a.lift:
@@ -1724,20 +1724,32 @@ def cmd_stop(a) -> int:
     if a.lift:
         _out(lift(p, a.yes))
         return 0
+
+    def called_off(out: dict, run_id: str | None = None) -> bool:
+        """Nor does it go on by itself (docs/go-on.md). Was that due?"""
+        try:
+            return waitlist.clear(p, run_id)
+        except (oslock.Busy, OSError) as e:
+            out["go_on"] = f"it may still go on by itself, run this command again: {e}"
+            return False
+
     if a.all:
-        standby.clear(p)
         out = stop_all(p, a.wait)
+        called_off(out)
         _out(out)
-        return 2 if out["stop_unknown"] else 0
+        return 2 if out["stop_unknown"] or "go_on" in out else 0
     if pipeline_resume.is_id(p, a.run_id):            # a `ccx way --preset` pipeline (experimental, #917 §6)
         if a.abandon:
             raise ValueError("--abandon requires a run id, not a pipeline id")
         out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
     else:
-        waited = standby.clear(p, a.run_id)
         out = stop_for_cli(p, a.run_id, a.wait, abandon=a.abandon)
-        if waited and out.get("why") == "not running: nothing to stop":
-            out.update(stopped=True, why="It had already ended. It will not go on by itself any more.")
+        new = waitlist.listed(p).get(a.run_id, {}).get("new")
+        if called_off(out, a.run_id) and out.get("why") == "not running: nothing to stop":
+            if new:
+                out["why"] = f"It had already ended, and goes on by itself right now: ccx stop {new}"
+            else:
+                out.update(stopped=True, why="It had already ended. It will not go on by itself any more.")
     _out(out)
     if out.get("status") == "abandoned":
         return 0

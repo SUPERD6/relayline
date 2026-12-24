@@ -54,10 +54,14 @@ def cmd_config(a) -> int:
                                "may be on a drive that is away: run the same command again then. A pattern with `*` "
                                "that stands for no file is listed there too, which is fine (docs/credential-guard.md)")
         elif out == {"run.go_on": False}:
-            from .. import standby
-            standby.clear(p)
-            if standby.left(p):
-                out["next"] = "Windows did not delete ccx's alarm: run the same command again (it goes by itself in 8 days)"
+            from .. import oslock, waitlist
+            try:
+                waitlist.clear(p, why="it was switched off")
+                why = "Windows did not delete ccx's alarm" if waitlist.left(p) else ""
+            except (oslock.Busy, OSError) as e:         # it is off all the same: when the alarm rings, nothing starts
+                why = str(e)
+            if why:
+                out["next"] = f"{why}: run the same command again (the alarm goes by itself in 8 days)"
         _out(out)
         return 0
     cfg = load_config(p)
