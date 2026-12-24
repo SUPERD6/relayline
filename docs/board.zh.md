@@ -25,7 +25,8 @@
 
 ## 命令
 
-- `ccx say --to codex|claude|deepseek|all [--thread T] "..."`：留言。
+- `ccx say --to codex|claude|deepseek|all [--thread T] "..."`：留言。超过一行，或是别人写的话，写进文件，用 `--file 文件` 代替后面的文字；
+  `ccx reply` 也一样。
 - `ccx reply <id> "..."`：回某一条（发给原发送者、同一话题）。
 - `ccx board [--as X] [--thread T] [--all]`：看给我的未读并移动游标；`--thread` 看整个话题；`--peek` 不动游标。
 

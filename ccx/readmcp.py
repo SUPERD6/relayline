@@ -16,9 +16,13 @@ def rules(cfg: dict) -> list[str]:
 
 def state(argv: list[str], cfg: dict) -> tuple[str, str | None]:
     """(run.json `read_mcp_tools`, warning or None), judged on the final argv: `--strict-mcp-config` (added late for
-    lean runs) means no MCP servers, unless `--mcp-config` supplies some."""
-    if "--strict-mcp-config" in argv and not any(a.split("=")[0] == "--mcp-config" for a in argv):
-        return "no MCP servers loaded", None
+    lean runs) means no MCP servers, unless `--mcp-config` supplies some; ccx's own search only reads."""
+    from .readsearch import is_own
+    if "--strict-mcp-config" in argv and not any(a.split("=")[0] == "--mcp-config" and not is_own(a) for a in argv):
+        if not any(map(is_own, argv)):
+            return "no MCP servers loaded", None
+        return "only ccx's own search, which reads" + (
+            "; your read_deny_mcp_tools may refuse it" if any(r.startswith(("mcp__*", "mcp__ccx_read")) for r in rules(cfg)) else ""), None
     if rules(cfg):
         return "denied: " + " ".join(rules(cfg)), None
     return ("open: MCP is on and ccx cannot tell which MCP tools write",

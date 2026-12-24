@@ -216,6 +216,9 @@ SETTINGS = {
                                     "behavior", choices=("auto", "self_first")),
     "relay.enabled": (_bool, "true | false: experimental quota capture and explicit continuation (default false)"),
     "routing.require_ready": (_bool, "true | false: prefer installed CLIs with local login evidence (default true)"),
+    "routing.auto_paid": (_bool, "true | false: `--to auto` may also pick an agent that costs money per token, when its key "
+                                 "is set (default false: such an agent works only when you name it, or as a "
+                                 "reviewer you wrote in [review])"),
     "routing.small_self_run": (_bool, "true | false: experimental small-task run refusal for leads; --force bypasses (default false)"),
     "routing.strict_escalate": (_bool, "true | false: experimental cheapest-rung guard for unchecked writes or strict interfaces (default false)"),
     "routing.find_models": (_bool, "true | false: experimental: once a day, at session start, ask each tool's own program "

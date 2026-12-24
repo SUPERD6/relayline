@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import printed
 from .config import DEFAULT_TIERS, ROLE_DEFAULTS, Paths, _deep_merge, load_config
+from .inplace import read, rewrite
 from .rungs import EFFORT_NAMES, split_rung
 
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
@@ -178,7 +179,8 @@ def set_role(p: Paths, cwd: Path, name: str, value: str | None, *, project: bool
     if value is not None:
         parse(value, load_config(p))
     path = canonical(project_root(cwd) / ".ccx" / "roles.toml" if project else p.user_tiers)
-    text = path.read_bytes().decode("utf-8") if path.exists() else ""
+    was = read(path)
+    text = (was or b"").decode("utf-8")
     data = tomllib.loads(text)
     _role_section(data, path)
     parts = _sections(text)
@@ -221,9 +223,9 @@ def set_role(p: Paths, cwd: Path, name: str, value: str | None, *, project: bool
             or "".join(b for s, b in parts if not _is_roles(s)).encode("utf-8") !=
                "".join(b for s, b in out if not _is_roles(s)).encode("utf-8")):
         raise ValueError(f"{path}: refusing to change content outside role sections")
-    if value is not None or path.exists():
+    if value is not None or was is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(result.encode("utf-8"))
+        rewrite(path, result.encode("utf-8"), was)
     return {"role": name, "value": value, "source": str(path),
             **_told(p, name, value, (data.get("roles") or {}).get(name), cwd, project)}
 
