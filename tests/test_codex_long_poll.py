@@ -22,8 +22,8 @@ def test_on_adds_only_the_waiting_line(name):
     to, mode, par = CASES[name]
     got = B.capture(to, mode, par, subagent={"codex_long_poll": True})
     g = GOLDEN[name]
-    line = cx.long_poll_note(300_000)
-    assert "yield_time_ms: 300000" in line and line in got["prompt"]
+    line = cx.long_poll_note(290_000)
+    assert "yield_time_ms: 290000" in line and '"yield_time_ms": 300000' in line and line in got["prompt"]
     assert got["prompt"].replace(line, "", 1) == g["prompt"]          # nothing else in the message moved
     assert got["argv"] == g["argv"] and got["env"] == g["env"]
     assert got["record"]["ledger"] == [["codex_long_poll"]]
@@ -37,11 +37,17 @@ def test_claude_is_left_alone(name):
 
 
 def test_the_wait_stays_under_the_stall_watchdog():
-    assert cx.long_poll_ms(0) == 300_000                          # off: the most write_stdin allows
-    assert cx.long_poll_ms(10 * 60) == 300_000
-    assert cx.long_poll_ms(5 * 60) == 240_000                     # a silent poll prints no event: a minute under it
-    assert cx.long_poll_ms(90) == 30_000
-    assert cx.long_poll_ms(30) == 10_000                          # never below 10 s
+    assert cx.long_poll_ms(0) == 290_000                          # off: the cell then gets 300 s
+    assert cx.long_poll_ms(10 * 60) == 290_000
+    assert cx.long_poll_ms(5 * 60) == 150_000                     # half of it: the watchdog counts from the last event
+    assert cx.long_poll_ms(30) == 15_000
+    assert cx.long_poll_ms(12) == 10_000                          # never below 10 s
+
+
+def test_stall_minutes_reach_the_message():
+    to, mode, par = CASES["codex-write"]
+    got = B.capture(to, mode, par, subagent={"codex_long_poll": True}, tiers_extra="[run]\nstall_minutes = 5\n")
+    assert cx.long_poll_note(150_000) in got["prompt"] and "yield_time_ms: 150000" in got["prompt"]
 
 
 def test_once_per_session(tmp_path):

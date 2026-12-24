@@ -104,8 +104,8 @@ def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pro
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
     provider and sandbox settings.
     repo_settings=False (a read run): see without_repo_settings.
-    poll_ms > 0 ([subagent] codex_long_poll = true): the first message also says how long to wait in one empty poll
-    (long_poll_note); a resumed session has it already."""
+    poll_ms > 0 ([subagent] codex_long_poll = true): the first message of a session also says how long to wait in one
+    empty poll (long_poll_note); not repeated on a resume (a session begun with the switch off does not get it)."""
     last = run_dir / "last_message.json"
     common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
@@ -141,26 +141,33 @@ EXEC_NOTE = ("[ccx note: commands] When you run a command with exec_command, pri
              "means the command is still running: continue it with write_stdin({session_id, chars: ''}) and do not "
              "start the same command again.\n\n")
 
-# A still-running command is waited for with empty write_stdin polls; its tool description says an empty poll waits
-# 5000-300000 ms and returns as soon as the command ends (codex-cli 0.177.3, read 2026-12-24). In 347 Codex runs
+# A still-running command is waited for with empty write_stdin polls, each inside an exec cell. The tool description
+# says an empty poll waits 5000-300000 ms and returns as soon as the command ends; the cell yields after its own
+# `// @exec: {"yield_time_ms": N}` pragma (default 30000), so a long poll needs both (codex-cli 0.177.3, read
+# 2026-12-24; the rollouts show exactly that pair, the longest cell 220000 ms). On one machine's 347 Codex runs
 # (2026-12-17..22) the polls asked for 15-30 s, 980 requests (18%) only polled, each re-reading the whole
-# conversation, and 11 of 20 long polls whose command ended returned before their time was up.
-LONG_POLL_MAX_MS = 300_000
+# conversation, and of 20 polls of 60 s or more whose command ended, 19 returned at least a second before their
+# time was up (the other at its end). Not checked: whether Windows cuts write_stdin's wait shorter, as it does
+# exec_command's (10-30 s), and whether `codex exec --json` prints an event while a poll waits.
+LONG_POLL_MAX_MS = 290_000          # the cell gets 10 s more: 300 s, the most write_stdin itself takes
 
 
 def long_poll_ms(stall_sec: float) -> int:
-    """How long one empty poll may wait: the most its tool allows, or a minute under run.stall_minutes when that is
-    on (a silent poll prints no event, and the stall watchdog would take it for a hang); at least 10 s."""
+    """How long one empty poll may wait: LONG_POLL_MAX_MS, or half of run.stall_minutes when that is on (the
+    watchdog counts from the last event line, and a waiting poll may print none; the model's own turn comes on top);
+    at least 10 s."""
     if stall_sec <= 0:
         return LONG_POLL_MAX_MS
-    return max(10_000, min(LONG_POLL_MAX_MS, int(stall_sec * 1000) - 60_000))
+    return max(10_000, min(LONG_POLL_MAX_MS, int(stall_sec * 500)))
 
 
 def long_poll_note(ms: int) -> str:
-    return ("[ccx note: waiting] When a command is still running and you only wait for it to end, poll with "
-            f"write_stdin({{session_id, chars: '', yield_time_ms: {ms}}}): an empty poll returns as soon as the "
-            "command ends, so a long wait loses no time, and each short poll makes you re-read the whole "
-            "conversation. Poll sooner only when you will act on partial output.\n\n")
+    cell = ms + 10_000
+    return ("[ccx note: waiting] When a command is still running and you only wait for it to end, wait in one go: "
+            f'an exec cell whose first line is // @exec: {{"yield_time_ms": {cell}}} and that runs '
+            f"write_stdin({{session_id, chars: '', yield_time_ms: {ms}}}). An empty poll returns as soon as the "
+            "command ends, and each short poll makes you re-read the whole conversation. Poll sooner only when you "
+            "will act on partial output.\n\n")
 
 
 # Codex runs its commands in Windows PowerShell 5.1 (checked on codex-cli 0.164). Round 5: `Get-Content` without
