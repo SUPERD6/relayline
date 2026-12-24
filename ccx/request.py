@@ -29,7 +29,7 @@ class Request:
     task: str | None = None         # task-checkpoint task id ...
     step: int | None = None         # ... and step this run belongs to
     provider: str | None = None     # e.g. deepseek: same agent CLI, another model API
-    mcp: bool | None = None         # Claude sub-agent: load MCP tool definitions (default from config)
+    mcp: bool | None = None         # load MCP tools (Claude: their schemas; Codex: ~/.codex servers); default from config
     continued: bool = False         # resume_run is a finished earlier task: reuse its session for a NEW task
     handover: bool = False          # resume_run is the leg before this one: the same job, a conversation of its own (handover.py)
     side_message: bool = False      # resume_run's session answers a board message: not a follow-up of its task

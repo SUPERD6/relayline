@@ -246,8 +246,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     for key in ("model_allowlist", "model_allowlist_earlier", "not_read_only"):
         if record.get(key):
             out[key] = record[key]
-    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
-             if not (k and atts[k - 1].get("kind") == "policy" and atts[k - 1]["rung"] == a["rung"])]
+    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy or MCP retry stays on its rung
+             if not (k and atts[k - 1].get("kind") in ("policy", "mcp") and atts[k - 1]["rung"] == a["rung"])]
     if len(chain) > 1:
         out["escalated"] = " -> ".join(chain)
     blocked = sum(a.get("kind") == "policy" for a in atts)
@@ -430,7 +430,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["base"] = record["base_note"]
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
-    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
+    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held",    # #1215, #1217, #1216: what this resume found
+                "mcp_off", "mcp_retry"):                                               # the person's MCP servers this run went without, and
+        #                                                                                the one go on with them its sub-agent asked for
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):
