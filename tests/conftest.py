@@ -15,6 +15,8 @@ os.environ["CCX_NO_LOCATE"] = "1"
 os.environ["CCX_NO_START_SUMMARY"] = "1"
 # and no test asks the real services whether this computer is online (ccx/netlook.py)
 os.environ["CCX_NO_NET_LOOK"] = "1"
+# nor registers anything with this computer, or keeps it awake (ccx/standby.py)
+os.environ["CCX_NO_ALARM"] = "1"
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo

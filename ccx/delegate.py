@@ -33,7 +33,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import handover, jobcost, metering, netlook, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import handover, jobcost, metering, netlook, plan_check, quota, readwatch, recover, repofiles, standby, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -899,6 +899,8 @@ def _with_beat(fn):
         beat = _Beat()
         try:
             with beat.after:
+                if standby.HERE:
+                    beat.after.callback(standby.Watch(p, beat).end)
                 try:
                     return fn(req, p, beat)
                 except OSError as e:
@@ -1505,7 +1507,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"asked_by": asked_by} if asked_by else {}), **({"shared_notes": "left out"} if private else {}),
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
-        "requested_agent": requested["agent"], "requested_model": requested["model"],
+        "requested_agent": requested["agent"], "requested_model": requested["model"], **standby.came(),
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
         **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         "caller_vendor": _vendor(req.caller, cfg),

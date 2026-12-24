@@ -165,7 +165,7 @@ if mode == "gone" and resuming:     # the shape seen on a real resume of a sessi
 if mode == "quota":
     if stream:
         print(json.dumps({"type": "rate_limit_event", "session_id": sid,
-                          "rate_limit_info": {"status": "rejected", "resetsAt": 1798000000}}))
+                          "rate_limit_info": {"status": "rejected", "resetsAt": int(os.environ.get("FAKE_RESETS") or 1798000000)}}))
     print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "session_id": sid,
                       "result": "Claude usage limit reached. Your limit will reset at 6pm.",
                       "usage": {"input_tokens": 5, "output_tokens": 0}, "total_cost_usd": 0.0}))

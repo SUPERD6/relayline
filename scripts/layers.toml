@@ -17,6 +17,7 @@ moving = [
 # helpers that know nothing about ccx's work or about one AI tool
 base = [
     "__init__",
+    "alarm",
     "allowlist",
     "awake",
     "cmdline",
@@ -208,6 +209,7 @@ work = [
     "sessionguard",
     "small_tasks",
     "startup_maintenance",
+    "standby",
     "stillthere",
     "stop",
     "summarize",
@@ -260,6 +262,7 @@ shells = [
     "commands.common",
     "commands.delegation",
     "commands.discuss",
+    "commands.go_on",
     "commands.held",
     "commands.install",
     "commands.intake",

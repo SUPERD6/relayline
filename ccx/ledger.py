@@ -90,6 +90,10 @@ def row_quota(row: dict) -> float:
     return _token_total(row.get("usage4") or row.get("usage") or {})
 
 
+# how the labels of runs begin that ccx starts for itself: not work somebody gave it
+OWN_LABELS = ("review:", "discuss:", "way:", "quota-probe", "selftest", "handoff-from-transcript")
+
+
 def new_run_id(p: Paths) -> str:
     """A fresh run id (YYYYMMDD-HHMMSS-xxxx) whose folder this call created, so no other run can have it: two runs
     started in the same second drew the same 4 hex digits once in a while (1 in 65536 per pair), shared one run

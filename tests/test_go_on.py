@@ -1,0 +1,425 @@
+"""Work that goes on by itself (ccx/standby.py, ccx/alarm.py, ccx/commands/go_on.py): after a usage limit, a restart, a
+power cut. Fake CLIs and a made-up Task Scheduler: nothing is registered on the computer the tests run on, none sleeps."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+from xml.etree import ElementTree
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from test_ccx import Env  # noqa: E402
+
+from ccx import alarm, awake, cli, doctor, ledger, needsyou, standby, sync  # noqa: E402
+from ccx.commands import common, go_on  # noqa: E402
+from ccx.config import paths  # noqa: E402
+
+HOUR = 3600.0
+
+
+class Scheduler:
+    """Windows' one: what is registered for the hub."""
+
+    def __init__(self):
+        self.entry, self.puts, self.refuses = None, [], None
+
+    def put(self, hub, args, at, wake):
+        if self.refuses:
+            raise OSError(self.refuses)
+        self.entry = {"at": at, "wake": wake, "args": args}
+        self.puts.append(self.entry)
+
+    def there(self, hub):
+        return self.entry is not None
+
+    def drop(self, hub):
+        self.entry = None
+        return True
+
+
+class Ended:
+    """A `ccx resume` that ran here instead of in a process of its own."""
+
+    def poll(self):
+        return 0
+
+
+class GoesOn(Env):
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in os.environ if k not in self.env]:
+            del os.environ[k]
+        os.environ.update(self.env, FAKE_RESETS=str(int(time.time() + 5 * HOUR)))
+        os.environ.pop("CCX_NO_ALARM", None)
+        self.windows, self.mains = Scheduler(), True
+        for where, name, value in (
+                (alarm, "here", lambda: True), (alarm, "put", self.windows.put), (alarm, "there", self.windows.there),
+                (alarm, "drop", self.windows.drop), (standby, "HERE", True), (standby, "_trial_hub", lambda p: False),
+                (awake, "on_mains", lambda: self.mains), (common, "detach", self.detach)):
+            patch = mock.patch.object(where, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        self.git("init", "-q")
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        self.git("add", "a.py")
+        self.git("commit", "-qm", "init")
+        self.old(self.work / ".git" / "logs" / "HEAD", self.work / "a.py")
+        self.p, self.resumed, self.refused = paths(), [], None
+        self.ccx("config", "set", "run.go_on", "true")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.work, check=True)
+
+    @staticmethod
+    def old(*files, ago=2 * HOUR):
+        for f in files:
+            os.utime(f, (time.time() - ago,) * 2)
+
+    def ccx(self, *argv):
+        out, here = io.StringIO(), os.getcwd()
+        os.chdir(self.work)
+        try:
+            with redirect_stdout(out), redirect_stderr(io.StringIO()) as err:
+                rc = cli.main(list(argv))
+        finally:
+            os.chdir(here)
+        self.err = err.getvalue()
+        return rc, json.loads(out.getvalue()) if out.getvalue().startswith("{") else out.getvalue()
+
+    def detach(self, args, log, env):
+        self.resumed.append(args)
+        with mock.patch.dict(os.environ, env):
+            try:
+                self.ccx(*args)
+            except (Exception, SystemExit) as e:          # as a process that fails
+                self.refused = repr(e)
+        return Ended()
+
+    def stopped(self, *more, status="quota"):
+        """A run that its usage limit stopped."""
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE=status):
+            got = self.ccx("run", "--from", "codex", "--to", "claude", "--mode", "write", "--no-fallback", "--review", "off",
+                           *more, "add b.py")[1]
+        return got["run_id"], got
+
+    def rings(self, status="done"):
+        """The alarm rings after the limit is back."""
+        for rid, e in self.waits().items():
+            self.wait_for(rid, time.time() - 60)
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE=status):
+            go_on.main(str(self.hub))
+        error = self.p.state / "go-on-error.txt"
+        self.assertFalse(error.exists() and error.read_text(encoding="utf-8"))
+
+    def waits(self):
+        return standby.listed(self.p)
+
+    def wait_for(self, rid, at):
+        f = self.p.state / "go-on.json"
+        got = json.loads(f.read_text(encoding="utf-8"))
+        got["runs"][rid]["at"] = at
+        f.write_text(json.dumps(got), encoding="utf-8")
+
+    def rec(self, rid):
+        return ledger.load_run(self.p, rid)
+
+    def last(self):
+        self.assertIsNone(self.refused)
+        return max((self.rec(d.name) for d in self.p.runs.iterdir()), key=lambda r: r["ts"])
+
+    # ------------------------------------------------------------ a usage limit
+    def test_a_run_its_limit_stopped_goes_on_when_the_limit_is_back(self):
+        rid, got = self.stopped()
+        at = int(os.environ["FAKE_RESETS"]) + standby.MARGIN_S
+        self.assertEqual((self.windows.entry["at"], self.windows.entry["wake"]), (at, True))
+        self.assertIn("by itself at " + time.strftime("%Y-%m-%d %H:%M", time.localtime(at)), got["go_on"])
+        self.assertIsNone(self.windows.puts[0]["at"], "while it worked: at sign-in only")
+        self.rings()
+        new = self.last()
+        self.assertEqual((new["resumed_from"], new["ok"], new["went_on"]["why"], new["went_on"]["n"]), (rid, True, "quota", 1))
+        self.assertEqual(new["session_id"], self.rec(rid)["session_id"])
+        self.assertIn("started by itself at ", self.ccx("show", new["run_id"])[1]["recap"])
+        self.assertIn("started by itself at ", self.ccx("show", new["run_id"])[1]["went_on"])
+        self.assertIsNone(self.windows.entry, "nothing is left behind")
+        self.assertFalse((self.p.state / "go-on.json").exists())
+
+    def test_the_list_of_what_waits_for_the_person(self):
+        rid, _ = self.stopped()
+        act = needsyou._act(self.rec(rid), None, time.time(), None)
+        self.assertEqual((act["why"][0], needsyou.waiting(self.p)), ("w_goes_on", 0), "nothing to do for them")
+        act = needsyou._act(self.rec(rid), None, time.time() + 9 * HOUR, None)
+        self.assertEqual(act["why"][0], "w_quota", "it did not go on after all")
+        self.rings(status="blocked")
+        act = needsyou._act(self.last(), None, time.time(), None)
+        self.assertEqual((act["went_on"][0], act["went_on"][1]["times"]), ("w_went_on", 1))
+        words = json.loads((Path(needsyou.__file__).parent / "ui_static" / "strings.json").read_text(encoding="utf-8"))
+        for lang in ("zh", "en"):
+            self.assertTrue({"w_goes_on", "w_went_on"} <= words[lang].keys())
+
+    def test_before_its_time_nothing_starts_and_the_alarm_is_set_again(self):
+        self.stopped()
+        n = len(self.windows.puts)
+        go_on.main(str(self.hub))
+        self.assertEqual((self.resumed, len(self.windows.puts)), ([], n + 1))
+        self.assertEqual(self.windows.entry["at"], int(os.environ["FAKE_RESETS"]) + standby.MARGIN_S)
+
+    def test_it_goes_on_again_after_the_next_limit_but_not_for_ever(self):
+        self.stopped()
+        for n in (1, 2, 3):
+            self.rings(status="quota")
+            self.assertEqual(self.last()["went_on"]["n"], n)
+        self.assertEqual(self.waits(), {})
+        self.assertIsNone(self.windows.entry)
+        self.assertIn("got nowhere", self.last()["go_on"]["why"])
+        self.assertIn("for the 3. time", self.ccx("show", self.last()["run_id"])[1]["went_on"])
+
+    def test_what_a_person_settled_meanwhile_is_left_alone(self):
+        for name, does in (("stopped", lambda rid: self.ccx("stop", rid)),
+                           ("judged", lambda rid: self.ccx("verify", rid, "--ok", "0", "--reason", "wrong")),
+                           ("resumed", lambda rid: self.ccx("resume", rid, "go on")),
+                           ("all stopped", lambda rid: self.ccx("stop", "--all"))):
+            with self.subTest(name):
+                rid, _ = self.stopped()
+                self.assertIn(rid, self.waits())
+                does(rid)
+                if self.waits():
+                    self.rings()
+                self.assertEqual((self.resumed, self.waits(), self.windows.entry), ([], {}, None))
+
+    def test_stop_says_that_it_will_not_go_on(self):
+        rid, _ = self.stopped()
+        rc, got = self.ccx("stop", rid)
+        self.assertEqual((rc, got["stopped"]), (0, True))
+        self.assertIn("will not go on by itself", got["why"])
+
+    def test_files_somebody_changed_meanwhile_keep_it_from_going_on(self):
+        rid, _ = self.stopped()
+        self.old(self.p.runs / rid / "final.lock", self.p.runs / rid / "run.json", ago=HOUR)
+        (self.work / "mine.txt").write_text("mine", encoding="utf-8")
+        self.rings()
+        self.assertEqual((self.resumed, self.waits(), self.windows.entry), ([], {}, None))
+        self.assertIn("mine.txt was changed", self.rec(rid)["go_on"]["why"])
+
+    def test_the_cap_of_the_job_holds_with_nobody_there(self):
+        rid, _ = self.stopped("--max-usd", "0.01")
+        rec = self.rec(rid)
+        rec["attempts"][-1].update(usd=0.5, ae_usd=0.5)
+        ledger.write_record(self.p.runs / rid, rec)
+        calls = len(self.calls())
+        self.rings()
+        self.assertEqual((len(self.resumed), len(self.calls())), (1, calls), "tried once, and no AI was started")
+        self.assertIn("refused", self.rec(rid)["go_on"]["why"])
+        self.assertIsNone(self.windows.entry)
+
+    def test_a_project_that_asks_each_time_is_asked(self):
+        rid, _ = self.stopped()
+        (self.work / ".ccx").mkdir(exist_ok=True)
+        (self.work / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+        self.old(self.work / ".ccx" / "autonomy.toml")
+        self.rings()
+        self.assertEqual((self.resumed, self.waits()), ([], {}))
+        self.assertIn("L0", self.rec(rid)["go_on"]["why"])
+
+    def test_on_battery_nothing_goes_on_and_nothing_wakes_the_computer(self):
+        self.mains = False
+        self.stopped()
+        self.assertFalse(self.windows.entry["wake"])
+        self.rings()
+        self.assertEqual((self.resumed, self.windows.entry["wake"], len(self.waits())), ([], False, 1))
+        self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
+        self.mains = True
+        self.rings()
+        self.assertEqual((len(self.resumed), self.windows.entry), (1, None))
+
+    def test_windows_refusing_the_alarm_is_said(self):
+        self.windows.refuses = "Windows refused the alarm: access is denied"
+        _, got = self.stopped()
+        self.assertEqual(got["go_on"], "not by itself: Windows refused the alarm: access is denied")
+        self.assertEqual(self.waits(), {})
+
+    def test_a_limit_with_no_time_given_is_said(self):
+        with mock.patch.dict(os.environ, FAKE_RESETS="-5"):
+            _, got = self.stopped()
+        self.assertIn("did not say when", got["go_on"])
+        self.assertIsNone(self.windows.entry)
+
+    # ------------------------------------------------------------ the switch
+    def test_off_as_shipped_and_off_removes_the_alarm_at_once(self):
+        self.stopped()
+        self.assertIsNotNone(self.windows.entry)
+        self.ccx("config", "set", "run.go_on", "false")
+        self.assertEqual((self.windows.entry, self.waits()), (None, {}))
+        n = len(self.windows.puts)
+        _, got = self.stopped()
+        self.assertEqual((len(self.windows.puts), "go_on" in got), (n, False))
+        (self.p.state / "settings.toml").unlink(missing_ok=True)
+        self.assertFalse(standby.on(self.p, standby.load_config(self.p)))
+
+    def test_uninstall_and_doctor_know_the_alarm(self):
+        self.assertEqual(doctor.go_on_row(self.p)[0], "ok")
+        self.stopped()
+        self.assertIn(alarm.name(self.hub), doctor.go_on_row(self.p)[1])
+        self.windows.entry = None                       # somebody deleted it
+        self.assertEqual(doctor.go_on_row(self.p)[0], "WARN")
+        self.assertTrue(any("alarm" in a for a in sync.uninstall(self.p, apply=True).actions))
+        self.assertFalse(standby.left(self.p))
+
+    def test_a_trial_hub_registers_nothing(self):
+        with mock.patch.object(standby, "_trial_hub", lambda p: True):
+            self.stopped()
+        self.assertEqual(self.windows.puts, [])
+
+    # ------------------------------------------------------------ the computer went down
+    def cut(self, **more):
+        """A run the power cut ended two hours ago; the computer is up again since one."""
+        rid, _ = self.stopped(status="done")
+        rec = {**self.rec(rid), "state": "finished", "kind": "interrupted", "ok": False, "result": None, **more}
+        rec.pop("verdict", None)
+        ledger.write_record(self.p.runs / rid, rec)
+        with contextlib.suppress(FileNotFoundError):
+            (self.p.runs / rid / "final.lock").unlink()
+        (self.p.runs / rid / "final.lock").write_text("{}", encoding="utf-8")
+        (self.p.runs / rid / "beat").write_text("x", encoding="utf-8")
+        self.old(self.p.runs / rid / "beat", *[f for f in self.work.glob("*") if f.is_file()])
+        (self.p.state / "go-on.json").write_text(json.dumps({"fmt": 1, "runs": {rid: {"at": None, "idle": 0}},
+                                                             "set": {"at": None, "wake": True, "made": 0}}), encoding="utf-8")
+        return rid
+
+    def boots(self, up=HOUR, down=99 * HOUR):
+        now = time.time()
+        return mock.patch.multiple(standby, clock_base=lambda: now - up, _last_shutdown=lambda: now - down)
+
+    def test_after_a_power_cut_the_run_goes_on_at_sign_in(self):
+        rid = self.cut()
+        with self.boots():
+            go_on.main(str(self.hub))
+        new = self.last()
+        self.assertEqual((new["resumed_from"], new["went_on"]["why"], new["ok"]), (rid, "restart", True))
+        self.assertIsNone(self.windows.entry)
+
+    def test_a_run_whose_window_was_closed_does_not_come_back(self):
+        rid = self.cut()
+        with self.boots(up=30 * HOUR):                          # the computer was up all the time
+            go_on.main(str(self.hub))
+        self.assertEqual((self.resumed, self.waits(), self.windows.entry), ([], {}, None))
+        self.assertNotIn("go_on", self.rec(rid))
+
+    def test_a_run_that_takes_the_computer_down_each_time_is_given_up(self):
+        rid = self.cut()
+        with mock.patch.object(common, "detach", lambda *a: mock.Mock(poll=lambda: None)), self.boots(), \
+                mock.patch.object(go_on.time, "sleep", mock.Mock(side_effect=KeyboardInterrupt)):
+            for n in (1, 2, 3):
+                with self.assertRaises(KeyboardInterrupt):      # the power goes just after it started
+                    go_on.main(str(self.hub))
+                self.assertEqual(self.waits()[rid]["idle"], n)
+            go_on.main(str(self.hub))
+        self.assertIn("got nowhere", self.rec(rid)["go_on"]["why"])
+        self.assertEqual(self.waits(), {})
+
+    def test_what_waits_for_an_answer_or_a_yes_is_not_touched(self):
+        """A piece of a queue has the queue's own states; ccx's own runs and those billed per token do not come back either."""
+        for more in ({"label": "q:t1"}, {"label": "review:x"}, {"parent_run": "x"}, {"provider": "deepseek"},
+                     {"ephemeral": True}, {"pipeline": "w-1"}):
+            self.cut(**more)
+            with self.subTest(more), self.boots():
+                go_on.main(str(self.hub))
+                self.assertEqual((self.resumed, self.waits(), self.windows.entry), ([], {}, None))
+
+    def test_one_folder_one_run_at_a_time(self):
+        self.cut()
+        with self.boots(), mock.patch.object(go_on, "_not_now", lambda p, rec: "somebody is at work there"):
+            go_on.main(str(self.hub))
+        self.assertEqual((self.resumed, len(self.waits())), ([], 1))
+        self.assertAlmostEqual(self.windows.entry["at"], time.time() + go_on.AGAIN_S, delta=30)
+
+
+@pytest.mark.parametrize("beat, closed, up, down, cut", [
+    (120, 50, 60, 900, 60),             # a power cut: no shutdown since the last sign of life
+    (120, 50, 60, 119, 119),            # Windows Update restarted it
+    (120, 50, 900, 119, 119),           # shut down and started with fast startup: its clock went on
+    (120, 50, 900, 800, None),          # it was up all the time: the window was closed
+    (300, 50, 60, 100, None),           # its window was closed, and later the computer was shut down
+    (120, 110, 60, 900, None),          # closed before the computer went down
+    (None, 50, 60, 900, None)])         # no sign of life at all
+def test_when_the_computer_went_down(tmp_path, beat, closed, up, down, cut):
+    now = time.time()
+    for name, ago in (("beat", beat), ("final.lock", closed)):
+        if ago:
+            (tmp_path / name).write_text("", encoding="utf-8")
+            os.utime(tmp_path / name, (now - ago * 60,) * 2)
+    with mock.patch.multiple(standby, clock_base=lambda: now - up * 60, _last_shutdown=lambda: now - down * 60):
+        got = standby.cut_at(tmp_path)
+    assert got == (None if cut is None else now - cut * 60)
+
+
+def test_a_folder_without_git_is_looked_through(tmp_path):
+    (tmp_path / "a.txt").write_text("", encoding="utf-8")
+    assert standby.touched(tmp_path, time.time() - 100) == "a.txt was changed"
+    assert standby.touched(tmp_path, time.time() + 100) is None
+
+
+def test_the_entry_says_what_windows_has_to_do():
+    now = 1_800_000_000.0
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+
+    def read(at, wake):
+        text = alarm.entry(["C:\\a & b\\pythonw.exe", "C:\\x y\\go_on.py", "D:\\hub"], "PC\\A & B", at, wake, now)
+        return ElementTree.fromstring(text.split("?>", 1)[1])
+    task = read(now + 7200, True)
+    assert task.findtext(".//t:TimeTrigger/t:StartBoundary", None, ns) == "2027-01-15T10:00:00Z"
+    assert task.findtext(".//t:LogonTrigger/t:UserId", None, ns) == "PC\\A & B"
+    assert task.findtext(".//t:WakeToRun", None, ns) == "true" and task.findtext(".//t:RunLevel", None, ns) == "LeastPrivilege"
+    assert task.findtext(".//t:Arguments", None, ns) == '"C:\\x y\\go_on.py" D:\\hub'
+    assert read(now - 50, True).findtext(".//t:StartBoundary", None, ns) == "2027-01-15T08:01:00Z", "never in the past"
+    task = read(None, True)
+    assert task.find(".//t:TimeTrigger", ns) is None and task.findtext(".//t:WakeToRun", None, ns) == "false"
+
+
+def test_nothing_of_it_reaches_what_a_run_starts(monkeypatch):
+    from ccx.runners import without_launcher_vars
+    monkeypatch.setenv(standby.WENT_ON, json.dumps({"at": 1, "why": "quota", "n": 1}))
+    assert standby.WENT_ON not in without_launcher_vars(os.environ)
+    assert standby.came() == {"went_on": {"at": 1, "why": "quota", "n": 1}} and standby.came() == {}
+
+
+def test_kept_awake_while_it_works(monkeypatch):
+    until, seen = threading.Event(), []
+
+    class Holder:
+        def __init__(self, argv, **_):
+            seen.append(argv)
+
+        def terminate(self):
+            seen.append("let go")
+
+        def wait(self):
+            pass
+    if os.name != "nt":
+        monkeypatch.setattr(awake.sys, "platform", "darwin")
+        monkeypatch.setattr(awake.subprocess, "Popen", Holder)
+    t = threading.Thread(target=awake.keep, args=(until,))
+    t.start()
+    until.wait(0.2)
+    assert t.is_alive()
+    until.set()
+    t.join(10)
+    assert not t.is_alive()
+    assert os.name == "nt" or (seen[0][:3] == ["/usr/bin/caffeinate", "-s", "-w"] and seen[1] == "let go")
+
+
+@unittest.skipUnless(os.name == "nt", "Windows")
+def test_windows_answers():
+    assert 0 < standby._last_shutdown() < time.time()
+    assert awake.on_mains() in (True, False)
+    assert "\\" in alarm._user()

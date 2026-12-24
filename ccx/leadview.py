@@ -155,6 +155,8 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(f"{x['from']} stopped midway; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
+    if res.get("went_on"):
+        notes.append(res["went_on"])
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:

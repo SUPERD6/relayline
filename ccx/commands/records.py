@@ -53,6 +53,11 @@ def cmd_config(a) -> int:
                 out["next"] = ("a Codex job still running can bring entries back, `failed` was not changed and `not_there` "
                                "may be on a drive that is away: run the same command again then. A pattern with `*` "
                                "that stands for no file is listed there too, which is fine (docs/credential-guard.md)")
+        elif out == {"run.go_on": False}:
+            from .. import standby
+            standby.clear(p)
+            if standby.left(p):
+                out["next"] = "Windows did not delete ccx's alarm: run the same command again (it goes by itself in 8 days)"
         _out(out)
         return 0
     cfg = load_config(p)

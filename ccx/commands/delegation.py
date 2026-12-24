@@ -1714,7 +1714,7 @@ def _session_gone(rec: dict) -> bool:
 
 
 def cmd_stop(a) -> int:
-    from .. import pipeline_resume
+    from .. import pipeline_resume, standby
     from ..stop import lift, stop_all, stop_for_cli
     p = paths()
     if a.yes and not a.lift:
@@ -1725,6 +1725,7 @@ def cmd_stop(a) -> int:
         _out(lift(p, a.yes))
         return 0
     if a.all:
+        standby.clear(p)
         out = stop_all(p, a.wait)
         _out(out)
         return 2 if out["stop_unknown"] else 0
@@ -1733,7 +1734,10 @@ def cmd_stop(a) -> int:
             raise ValueError("--abandon requires a run id, not a pipeline id")
         out = pipeline_resume.stop(p, a.run_id, wait=a.wait)
     else:
+        waited = standby.clear(p, a.run_id)
         out = stop_for_cli(p, a.run_id, a.wait, abandon=a.abandon)
+        if waited and out.get("why") == "not running: nothing to stop":
+            out.update(stopped=True, why="It had already ended. It will not go on by itself any more.")
     _out(out)
     if out.get("status") == "abandoned":
         return 0

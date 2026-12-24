@@ -1123,6 +1123,7 @@
     if (a) h += `<span class="tag ${a.kind}">${t(a.kind === "review" ? "t_review" : "t_decide")}</span>`;
     h += `<div class="what">${esc(p.title)}${a ? (LANG === "zh" ? "：" : ": ") + t(a.what) : ""}</div>`;
     if (a && a.why) h += `<p class="why">${whyText(a.why)}</p>`;
+    if (a && a.went_on) h += `<p class="why">${whyText(a.went_on)}</p>`;
     h += `<dl class="dl"><dt>${t("d_who")}</dt><dd>${p.worker ? who(p.worker, p.model) : esc(t("notyet"))}${p.effort ? ` <span style="color:var(--muted)">${esc(p.effort)}</span>` : ""}</dd>`;
     h += `<dt>${t("d_state")}</dt><dd>${statusHTML(p)}</dd>`;
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;

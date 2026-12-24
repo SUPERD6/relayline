@@ -303,6 +303,11 @@ SETTINGS = {
                                 "the same way (default true)"),
     "run.min_free_mb": (float, "experimental: start no run while fewer MB than this are free on the disk of ccx's folder, "
                                "the project or the temp folder (default 100; 0 = do not look)"),
+    "run.go_on": (_bool, "true | false: experimental, Windows only: work that a usage limit stopped goes on by itself when the "
+                         "limit is back, and work that a restart or a power cut ended goes on when you sign in; plugged in, "
+                         "ccx has Windows wake the computer for it. false removes ccx's alarm at once (default false)"),
+    "run.keep_awake": (_bool, "true | false: experimental: while a run is at work and the computer is plugged in, it does not "
+                              "go to sleep by itself (Windows, macOS; default false)"),
     "run.max_usd": Setting(float, "default --max-usd of ccx run / resume / way --preset: stop the delegation (its attempts, review "
                                   "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
                                   "the default; `ccx way --preset` reads it as the whole pipeline's cap, which its own --max-usd "

@@ -2,6 +2,7 @@
 the text a person reads at a terminal (`human_summary`). Made from the run record (#1589, out of ccx/delegate.py)."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -63,6 +64,23 @@ def _capped(req: Request, record: dict, before: str) -> bool:
     if hit:
         record["max_usd"] = {**hit, "stopped_before": before}
     return bool(hit)
+
+
+def alone(record: dict) -> dict:
+    """What ccx/standby.py did, or will do, with this run while nobody was there, in words."""
+    out, came, on = {}, record.get("went_on"), record.get("go_on")
+    if isinstance(came, dict):
+        why = "a usage limit was back" if came.get("why") == "quota" else "the computer had gone down under it"
+        n = f", for the {came['n']}. time in this job" if (came.get("n") or 0) > 1 else ""
+        out["went_on"] = f"started by itself at {clock(came.get('at'))}: {why}{n}"
+    if isinstance(on, dict):
+        out["go_on"] = (f"by itself at {clock(on['at'])}; not wanted: ccx stop {record['run_id']}" if on.get("at") else
+                        f"not by itself: {on.get('why')}")
+    return out
+
+
+def clock(at) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if ledger._is_finite_num(at) else "a time not kept"
 
 
 def _tokens(record: dict) -> dict:
@@ -236,6 +254,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["takeover"] = record["takeover"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
+    out |= alone(record)
     if record.get("quota_no_switch"):
         out["quota_no_switch"] = record["quota_no_switch"]
     if record.get("relay"):

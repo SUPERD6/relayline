@@ -23,7 +23,7 @@ PARSERS = {a.name: a.parse for a in all_adapters()}
 TESTED_VERSIONS = {a.name: a.tested_version for a in all_adapters()}
 
 
-LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID", "CCX_COPY_ADDED")
+LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID", "CCX_COPY_ADDED", "CCX_WENT_ON")
 
 
 def without_launcher_vars(env: Mapping[str, str]) -> dict[str, str]:
