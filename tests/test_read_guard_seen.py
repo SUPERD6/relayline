@@ -12,6 +12,7 @@ from ccx import readguard
 from ccx.agents import claude_start
 from ccx.config import Paths
 from test_ccx import Env
+from test_untracked_edit_1558 import make_repo
 
 NOT_SEEN = "in a read-only run, and nothing shows that ccx's check looked at"
 
@@ -43,6 +44,13 @@ class TestRun(Env):
         self.assertEqual(rec["read_guard"], "not confirmed: no Bash call was seen, and the check was not called")
         self.assertNotIn("confirm", out["recap"] + err)
         self.assertNotIn("read_guard_unchecked", out)
+
+    def test_of_a_reviewer_it_is_a_note_in_the_review(self):
+        make_repo(self.work)
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "write", "--review", "on", "--reviewer", "claude",
+                     "add a.py", env={"FAKE_WRITE_CODEX": f"{self.work}{os.sep}a.py=x = 1", "FAKE_BASH": "git status", "FAKE_HOOKS": "0"})
+        out = json.loads(r.stdout)
+        self.assertIn(f"[ccx] the reviewer: 1 shell command was asked for {NOT_SEEN} it", (out["review"].get("notes") or [""])[0], r.stderr)
 
     def test_a_write_run_has_none_and_says_nothing(self):
         out, rec, err = self.look("--no-fallback", mode="write", FAKE_BASH="git status")
@@ -109,7 +117,7 @@ def test_fewer_checks_than_answered_calls_is_not_on_and_brings_no_warning(tmp_pa
     record["attempts"].append({})
     kw = asked(tmp_path, record, monkeypatch)
     kw["read_guard_seen"].write_bytes(b".")
-    claude_start.settle_read_guard(record, kw, bash("d") + answers("d"))
+    claude_start.settle_read_guard(record, kw, bash("d") + answers("d").replace("ok", "\\u2028ok".encode().decode("unicode_escape")))
     assert record["read_guard"] == said                        # the next attempt does not make up for it
     assert not capsys.readouterr().err
 
@@ -123,6 +131,32 @@ def test_an_attempt_that_had_a_shell_and_no_check_is_not_hidden_by_the_next(tmp_
     kw["read_guard_seen"].write_bytes(b".")
     claude_start.settle_read_guard(record, kw, bash("a") + answers("a"))
     assert off.startswith("off: --bare") and record["read_guard"] == f"{off} (in another attempt of this run)"
+
+
+@pytest.mark.parametrize("marks, first", [(b"..", "on"), (b".", "not confirmed: 2 Bash calls were answered")])
+def test_an_attempt_without_a_shell_changes_nothing_of_the_one_before(tmp_path, monkeypatch, marks, first):
+    record = {"attempts": []}
+    kw = asked(tmp_path, record, monkeypatch)
+    kw["read_guard_seen"].write_bytes(marks)
+    claude_start.settle_read_guard(record, kw, bash("a", "b") + answers("a", "b"))
+    record["attempts"].append({})
+    claude_start.settle_read_guard(record, claude_start.ask_read_guard({}, ["--bare"], record, tmp_path, None, True), "")
+    assert record["read_guard"].startswith(first)
+
+
+def test_a_next_attempt_ccx_never_looked_at_does_not_stay_on(tmp_path, monkeypatch):
+    record = {"attempts": []}
+    kw = asked(tmp_path, record, monkeypatch)
+    kw["read_guard_seen"].write_bytes(b".")
+    claude_start.settle_read_guard(record, kw, bash("a"))
+    record["attempts"].append({})
+    asked(tmp_path, record, monkeypatch)
+    assert record["read_guard"].startswith("not confirmed: ccx looks")
+    record = {"attempts": []}
+    claude_start.ask_read_guard({}, ["--bare"], record, tmp_path, None, False)       # a shell, and no check
+    record["attempts"].append({})
+    asked(tmp_path, record, monkeypatch)
+    assert record["read_guard"].startswith("off: --bare")
 
 
 def test_an_attempt_without_a_shell_does_not_hide_the_unchecked_one_before(tmp_path, monkeypatch):

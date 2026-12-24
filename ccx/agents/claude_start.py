@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from ..config import loads_deep_safe
+from ..logfile import log_lines
 
 
 def claude_slim_flags(cfg: dict, mode: str, mcp: bool | None = None, agent_tool: bool = False) -> list[str]:
@@ -152,7 +153,8 @@ def ask_read_guard(cfg: dict, perm: list[str], record: dict, run_dir: Path, chec
     """The invocation's keywords for the guard of this attempt; none when it does not get one. Recorded as asked for."""
     state = read_guard_state(cfg, perm)
     if state == "on":
-        record["read_guard"] = "not confirmed: ccx looks when the agent has ended"
+        before = _whole_run(record, "on")           # "on" is only said after the look at this attempt too
+        record["read_guard"] = "not confirmed: ccx looks when the agent has ended" if before == "on" else before
         return {"read_guard": True,
                 "read_guard_seen": (run_dir / f"read-guard.{len(record['attempts'])}.seen").absolute(),
                 **({"read_guard_allow": (check,)} if check else {})}      # the acceptance command, allowed exactly as given
@@ -165,18 +167,20 @@ def ask_read_guard(cfg: dict, perm: list[str], record: dict, run_dir: Path, chec
 
 
 def _whole_run(record: dict, now: str) -> str:
-    """What `read_guard` says of the run when this attempt's answer is `now`: a guarded attempt does not make up for one
-    whose shell commands nothing was seen to check."""
+    """What `read_guard` says of the run when this attempt by itself gives `now`: the weakest answer of all its attempts.
+    One with nothing to check (no shell, no Bash call) takes nothing from what another showed."""
     if missed := record.get("read_guard_unchecked"):
         return f"not confirmed: {not_checked(missed)}"
     off = record.get("read_guard_warned")
-    return now if off in (None, now) else f"{off} (in another attempt of this run)"
+    if off:
+        return off if off == now else f"{off} (in another attempt of this run)"
+    return record.get("read_guard_partly") or ("on" if record.get("read_guard_checked") else now)
 
 
 def shell_calls(stdout: str) -> tuple[int, int]:
     """How many Bash calls a stream-json output shows, by the agent or a sub-agent of its own: (asked for, answered)."""
     asked, answered = set(), set()
-    for line in stdout.splitlines():
+    for line in log_lines(stdout):
         if "tool_use" not in line:                  # `tool_use` or the `tool_use_id` of an answer
             continue
         try:
@@ -213,8 +217,7 @@ def settle_read_guard(record: dict, asked: dict, stdout: str) -> None:
     elif calls:
         record["read_guard_unchecked"] = record.get("read_guard_unchecked", 0) + calls
         print(f"ccx: warning: {not_checked(calls)} (see docs/threat-model.md)", file=sys.stderr, flush=True)
-    record["read_guard"] = _whole_run(record, record.get("read_guard_partly") or (
-        "on" if record.get("read_guard_checked") else "not confirmed: no Bash call was seen, and the check was not called"))
+    record["read_guard"] = _whole_run(record, "not confirmed: no Bash call was seen, and the check was not called")
 
 
 def not_checked(n: int) -> str:

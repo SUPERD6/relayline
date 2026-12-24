@@ -104,7 +104,8 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    `tests/test_repo_files.py` fails for a tool that says nothing.
    Whether a protection is at work is confirmed by evidence from the run itself, never by the option ccx passed or the
    tool's version: without evidence `run.json` says `not confirmed` and why, not `on`. `settle_read_guard` in
-   `ccx/agents/claude_start.py` is an example: the check leaves a mark each time it is called.
+   `ccx/agents/claude_start.py` is an example: the check leaves a mark each time it is called. The older `read_*`
+   fields of `run.json` still say only what ccx asked for.
 2. `ccx/config.py`: add the agent at the end of `DELEGATE_AGENTS`, the one list of agents (`ccx/agents` `NAMES`
    is that list). At the end, the order ties are broken in and the order leads are recognised in stay as they are.
 3. `config/tiers.toml`: a model and effort per tier, and `[permissions.<agent>]` for `read` and `write`.
