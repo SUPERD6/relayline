@@ -226,7 +226,7 @@ class _Settle:
         return self.states[agent]
 
     def unusable(self, agent: str, model: str) -> str:
-        """Why agent:model could not start now ("" = nothing says so). Costs nothing: no CLI is started."""
+        """Why agent:model could not start now ("" = nothing says so). Costs nothing: no model is asked."""
         from .plan import _within_budget
         pv = provider_of(self.cfg, agent)
         cli = pv.get("agent", "claude") if pv else agent

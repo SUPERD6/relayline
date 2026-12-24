@@ -208,6 +208,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
     if record.get("offline") and record.get("kind") != "env":       # stopped by a limit meanwhile: its own hint stands
         out["offline"] = f"{record['offline']}: go on once the network is back"
+    for k in ("paid_overflow", "passed_over"):
+        if record.get(k):
+            out[k] = record[k]
     if record.get("not_saved"):
         out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
@@ -513,7 +516,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("git_config_not_compared"):
         out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
                                           "repository's git config is not known")
-    for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
+    for said in (f"not_started: {record['not_started']['why']}" if record.get("attempts") and record.get("not_started") else None,
+                 "repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
                  else None,
                  "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
                  "loads by itself and which can start programs; the next run of that tool here waits until a person has "

@@ -138,7 +138,7 @@ def who_changed(rec: dict, agent: str | None, model: str | None) -> str | None:
     if ran[0] != (first, wanted):
         changes = entry(rec.get("rung_why")).get("changes")
         why += [c for c in (changes if isinstance(changes, list) else []) if isinstance(c, str) and (
-            c.startswith(("cheap-first dispatch: starts on", "daily budget:")) or f"{first}:{wanted}:" in c and "left out" in c)]
+            c.startswith(("cheap-first dispatch: starts on", "daily budget:", "paid use past the plan:")) or f"{first}:{wanted}:" in c and "left out" in c)]
     swaps = [f"{a['substituted_for']} is not available on this account" for a in tried if a.get("substituted_for")]
     full = rec.get("capacity_recovery")
     moves = [str(m.get("from")) for m in map(entry, full if isinstance(full, list) else []) if m.get("to")]
@@ -216,6 +216,9 @@ def receipt_notes(res: dict) -> list[str]:
     notes += res.get("needs_login") or []
     if res.get("review_void"):
         notes.append(res["review_void"])
+    if res.get("paid_overflow"):
+        notes.append(res["paid_overflow"])
+    notes += res.get("passed_over") or []
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:
@@ -395,7 +398,7 @@ def line(res: dict) -> dict:
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "went_through", "needs_login", "review_void",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked",
-              "not_read_only"):
+              "not_read_only", "paid_overflow", "passed_over"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

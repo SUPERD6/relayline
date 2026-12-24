@@ -342,6 +342,23 @@ def model_limit(stop: dict) -> str | None:
     return said.group(1).lower() if said else None
 
 
+# Paid use past the plan ("extra usage", claude.ai Settings > Usage) in a rate_limit_event. The values are those of
+# SDKRateLimitInfo in the Agent SDK's types (0.3.353, read 2026-12-24); of these only "rejected" with "org_level_disabled"
+# was seen on a real run (tests/data/real_signals). Refused for another reason than "off" says nothing for sure, and
+# without money left it goes on as soon as there is some.
+_PAID_OFF = {"overage_not_provisioned", "org_level_disabled", "org_service_level_disabled", "seat_tier_level_disabled",
+             "member_level_disabled", "seat_tier_zero_credit_limit", "group_zero_credit_limit", "member_zero_credit_limit"}
+
+
+def paid_overflow(info: dict) -> bool | None:
+    """Would it go on for money once the plan is used up? None: the event does not say."""
+    status, why = info.get("overageStatus"), info.get("overageDisabledReason")
+    if (any(info.get(k) is True for k in ("isUsingOverage", "overageInUse", "overageEnabled"))
+            or status in ("allowed", "allowed_warning") or why == "out_of_credits"):
+        return True
+    return False if info.get("overageEnabled") is False or status == "rejected" and isinstance(why, str) and why in _PAID_OFF else None
+
+
 # Model arguments (#1081, security.allowed_models): `--model <model>` and `--fallback-model <model>` (a comma-separated
 # list to try in order), each also as --flag=value. Checked 2026-12-12 against claude 2.1.316 `claude --help`; there is
 # no short flag for the model. `--settings <file-or-json>` takes a file or an inline JSON string (same --help): a model
@@ -363,6 +380,7 @@ ADAPTER = Adapter(
     live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS, model_limit=model_limit, stand_in="ccx.agents.standin_claude:TOOL",
+    paid_where="claude.ai, Settings > Usage",
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
     services=("https://api.anthropic.com",),
     label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
