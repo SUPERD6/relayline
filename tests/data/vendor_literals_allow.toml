@@ -718,6 +718,12 @@ why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
 
 [[allow]]
 file = "ccx/chatdesk_sample.py"
+code = '''['codex', 'antigravity']'''
+kind = "demo"
+why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"
+
+[[allow]]
+file = "ccx/chatdesk_sample.py"
 code = '''a != 'antigravity''''
 kind = "demo"
 why = "made-up jobs, quotas and prices of `ccx ui --chat --demo`"

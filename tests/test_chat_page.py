@@ -50,7 +50,7 @@ def test_what_looks_like_a_key_is_refused_until_the_person_says_it_is_none():
 @pytest.mark.parametrize("name, ask", [
     ("delete", {}), ("text", {}), ("_seed", {}), ("plan", {"text": 5}), ("plan", {"text": "x" * (chatdesk.TEXT_MAX + 1)}), ("plan", {"text": "x", "wish": {"task": 5}}),
     ("plan", {"text": "x", "open": "p" * 301}), ("plan", {"text": "x", "wish": {"to": {"agent": "a" * 301}}}), ("plan", {"text": "x", "wish": [[[[[["a"]]]]]]}),
-    ("plan", {"text": "x", "not_secret": "yes"}),
+    ("plan", {"text": "x", "not_secret": "yes"}), ("plan", {"text": "x", "wish": {"to": {"task": "a" * 301}}}), ("plan", {"text": "x", "a" * 301: 1}),
 ])
 def test_an_odd_call_never_reaches_it(name, ask):
     src = Source()
@@ -89,12 +89,13 @@ class Demo:
 def test_a_plan_starts_nothing_and_a_start_takes_it_once():
     demo = Demo()
     plan = demo("plan", text="修好导出按钮，Codex 写，Claude 审", open="p-shop")["plan"]
-    assert (plan["by"]["agent"], plan["reviewer"]["agent"], plan["pieces"], plan["can_undo"]) == ("codex", "claude", [], "yes")
+    assert (plan["by"]["agent"], plan["reviewer"]["agent"], plan["can_undo"]) == ("codex", "claude", "yes")
     before = len(demo("look")["jobs"])
     assert demo("start", plan="made-up") == "changed"
     job = demo("start", plan=plan["id"], request_id="one")["done"]["job"]["id"]
     assert demo("start", plan=plan["id"], request_id="one")["done"]["job"]["id"] == job          # sent again: the same job
     assert demo("start", plan=plan["id"]) == "changed" and len(demo("look")["jobs"]) == before + 1
+    assert demo("start", plan="another", request_id="one") == "bad_request"                    # one id, two wishes
     late = demo("plan", text="改首页", open="p-shop")["plan"]["id"]
     demo.now += chatdesk_sample.PLAN_TTL_S
     assert demo("start", plan=late) == "changed"
@@ -108,7 +109,7 @@ def test_a_made_up_job_goes_through_its_life():
         row = demo.row(job)
         seen += [] if row["lane"] in seen else [row["lane"]]
         demo.now += 1
-    assert seen == ["doing", "reviewing", "ended"] and row["proof"] == "checked" and demo("job", id=job)["reviewer_said"]
+    assert seen == ["doing", "reviewing", "ended"] and (row["state"], row["proof"], row["review"]) == ("done", "checked", "passed") and demo("job", id=job)["reviewer_said"]
 
     def act(name, **more):
         return demo(name, job=job, seen=demo.row(job)["rev"], **more)
@@ -124,10 +125,11 @@ def test_a_made_up_job_goes_through_its_life():
     assert "undone" not in demo.row(job)
     act("go_on", say="再加一个测试")
     assert demo.row(job)["lane"] == "doing"
-    assert demo("stop", job=job)["stopped"] == [job] and demo.row(job)["state"] == "stopped"
+    assert demo("stop", job=job)["stopped"] == [job] and (demo.row(job)["state"], demo.row(job)["proof"]) == ("stopped", "unfinished")
+    assert [f["job"] for f in demo("stop", job=job)["failed"]] == [job]               # it had ended already: said, not passed over
     act("go_on")
     assert job in demo("stop", all=True)["stopped"] and not [r for r in demo("look")["jobs"] if r["state"] == "running"]
-    assert demo("stop") == "bad request"                                              # nothing named is not everything
+    assert demo("stop") == "bad_request"                                              # nothing named is not everything
 
 
 def test_a_question_is_answered_with_what_came_back():
@@ -135,19 +137,19 @@ def test_a_question_is_answered_with_what_came_back():
     text = "Codex 或者 Claude 都行，修导出按钮"
     first = demo("plan", text=text)
     assert "plan" not in first
-    second = demo("plan", text=text, wish=first["wish"], picked="do:codex")
+    second = demo("plan", text=text, wish=first["wish"], picked="0/do:codex")
     assert "plan" not in second and [o["key"] for o in second["ask"]["options"]] == ["p-shop", "p-docs", "p-photos"]        # which project, next
     third = demo("plan", text=text, wish=second["wish"], picked="p-docs")
     assert (third["project"], third["plan"]["by"]["agent"]) == ("p-docs", "codex")
-    assert demo("plan", text=text, wish=first["wish"], picked="rm -rf") == "bad request"
-    assert demo("plan", text="让 Kimi 写", wish={}, picked="any", open="p-shop")["ask"]["options"] == []           # still nothing said to do
+    assert demo("plan", text=text, wish=first["wish"], picked="rm -rf") == "bad_request"
+    assert demo("plan", text="让 Kimi 写", wish={}, picked="0/any", open="p-shop")["ask"]["options"] == []           # still nothing said to do
 
 
 def test_the_doer_is_never_made_its_own_reviewer():
     demo = Demo()
     got = demo("plan", text="改登录，Codex 写，Claude 审", open="p-shop")
     got = demo("plan", text="x", open="p-shop", wish={**got["wish"], "to": {"agent": "claude"}})
-    assert "plan" not in got and "review:codex" in [o["key"] for o in got["ask"]["options"]]
+    assert "plan" not in got and "same/review:codex" in [o["key"] for o in got["ask"]["options"]]
 
 
 def test_the_text_names_the_project_unless_one_was_picked():
@@ -156,12 +158,37 @@ def test_the_text_names_the_project_unless_one_was_picked():
     assert demo("plan", text="修 docs-site 的首页", project="p-shop")["project"] == "p-shop"
 
 
-def test_a_split_that_is_not_worth_it_is_said_and_done_only_when_insisted_on():
+@pytest.mark.parametrize("wish, options", [
+    ({"reviewer": {"agent": "claude"}, "not_these": ["codex", "antigravity"]}, ["same/no_review"]),
+    ({"not_these": ["claude", "codex", "antigravity"]}, ["same/do:claude", "same/do:codex", "same/do:antigravity"]),
+    ({"reviewer": {"agent": "claude"}, "not_these": ["claude", "codex", "antigravity"]}, ["same/do:codex", "same/do:antigravity"]),
+])
+def test_nobody_left_to_do_it_is_asked_and_no_ban_is_passed_over(wish, options):
     demo = Demo()
-    first = demo("plan", text="分工做：改个错别字", open="p-shop")
-    assert first["plan"]["pieces"] == [] and "not worth splitting" in first["plan"]["notes"]
-    again = demo("plan", text="x", open="p-shop", wish={**first["wish"], "insist": True})
-    assert len(again["plan"]["pieces"]) == 2 and all(p["by"] and p["must_not_touch"] and p["done_when"] for p in again["plan"]["pieces"])
+    got = demo("plan", text="改登录", open="p-shop", wish=wish)
+    assert "plan" not in got and [o["key"] for o in got["ask"]["options"]] == options
+    for key in options:
+        plan = demo("plan", text="改登录", open="p-shop", wish=got["wish"], picked=key)["plan"]
+        assert plan["by"]["agent"] != plan.get("reviewer", {}).get("agent")
+        assert plan["by"]["agent"] not in wish["not_these"] or key.endswith(plan["by"]["agent"])
+
+
+def test_a_split_is_not_promised():
+    demo = Demo()
+    got = demo("plan", text="分工做：重构支付模块", open="p-shop")
+    assert got["wish"]["split"] is True and "not_split" in got["plan"]["notes"]
+
+
+def test_its_plan_first_touches_no_file_until_the_person_agrees():
+    demo = Demo()
+    plan = demo("plan", text="改登录，Codex 写，Claude 审", open="p-shop", wish={"tell_first": True})["plan"]
+    assert plan["mode"] == "read" and "says_first" in plan["notes"]
+    job = demo("start", plan=plan["id"])["done"]["job"]["id"]
+    demo.now += 30
+    row = demo.row(job)
+    assert (row["state"], row["proof"]) == ("done", "read_only") and demo("job", id=job)["files"] == [] and demo("job", id=job)["said"]
+    row = demo("go_on", job=job, seen=row["rev"], mode="write")["done"]["job"]
+    assert (row["mode"], row["reviewer"]["agent"], row["lane"]) == ("write", "claude", "doing")
 
 
 def test_what_changed_since_is_told_once():
@@ -202,6 +229,11 @@ def test_the_page_answers_behind_the_same_checks_as_the_others(served, capsys):
     served.chat.api.call = boom
     assert post(served, API + "look", {})[0] == 500
     assert "KeyError" in capsys.readouterr().err                           # said in the window, and the server goes on
+
+
+def test_a_deleted_page_is_not_found_and_not_a_crash(served, monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "STATIC", tmp_path)
+    assert get(served, "/chat.js")[0] == 404 and post(served, API + "look", {})[0] == 200
 
 
 def test_the_command_is_off_by_default_and_says_what_it_needs(capsys):
@@ -268,6 +300,40 @@ def test_said_planned_started_and_stopped_in_a_browser_at_phone_width(served, tm
                    "document.querySelector('[data-f=stopall]')?.click()})()")
         b.wait_for("!document.querySelector('[data-f=stopall]')")
         assert b.evaluate("document.getElementById('words')===window.box && window.box.value") == "half a sen"
+        # what was picked stays: with Next pressed again, and with a click beside an open question
+        settled = "document.getElementById('send').getAttribute('aria-disabled')==='false'"
+        say = "(()=>{const s=document.getElementById('say');s.value=%s;s.dispatchEvent(new Event('input'));document.getElementById('box').requestSubmit()})()"
+        line = "document.querySelector('#reply .line')?.innerText||''"
+        b.evaluate(say % "'Fix the footer'")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        b.evaluate("document.querySelector('[data-f=change_who]').click();document.querySelector('[data-f=to-codex]').click()")
+        b.wait_for(f"({line}).startsWith('Codex') && {settled}")
+        b.evaluate("document.getElementById('box').requestSubmit()")
+        b.wait_for(settled)
+        assert b.evaluate(line).startswith("Codex")
+        b.evaluate(say % "'Kimi writes, Qwen reviews. Fix the footer'")
+        b.wait_for(f"({line}).includes('Kimi') && {settled}")
+        b.evaluate("document.querySelector('#reply [data-f=o1]').click()")
+        b.wait_for(f"({line}).includes('Qwen') && {settled}")
+        b.evaluate("(()=>{const p=document.getElementById('project');p.value='p-docs';p.dispatchEvent(new Event('change'))})()")
+        b.wait_for(settled)
+        assert "Qwen" in b.evaluate(line)
+        b.evaluate("document.querySelector('#reply [data-f=o0]').click()")
+        b.wait_for("!!document.querySelector('[data-f=start]')")
+        said = b.evaluate("document.querySelector('#reply').innerText")
+        assert "Fix the footer" in said and "Codex" in said and "Claude reviews" in said and "docs-site" in said
+        b.evaluate("document.querySelector('[data-f=start]').click()")
+        b.wait_for(f"!!document.querySelector('[data-f=stopall]') && {settled}")
+        b.evaluate(say % "'Fix the header'")
+        b.wait_for(f"!!document.querySelector('[data-f=start]') && {settled}")
+        # a stop that got no answer is not taken for the next one; any other click keeps its number
+        b.evaluate("(()=>{const f=window.fetch;window.ids={stop:[],start:[]};window.fetch=(u,o)=>{const n=u.split('/').pop();if(!ids[n])return f(u,o);"
+                   "ids[n].push(JSON.parse(o.body).request_id);return Promise.reject(new Error('cut'))}})()")
+        for name in ("start", "stop"):
+            for n in (1, 2):
+                b.evaluate(f"document.querySelector('[data-f={'start' if name == 'start' else 'stopall'}]').click()")
+                b.wait_for(f"ids.{name}.length==={n} && {settled}")
+        assert b.evaluate("ids.start[0]===ids.start[1] && ids.stop[0]!==ids.stop[1]")
     finally:
         b.close()
 

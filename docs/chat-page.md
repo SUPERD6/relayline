@@ -16,17 +16,20 @@ ccx ui --chat --demo
 
 ## What it does
 
-- **Say it in your own words.** "Fix the export button, Codex writes, Claude reviews", "分工做" (split it), "这次要快"
-  (fast this time), "tell me the plan first". Who, which model, who reviews, split or not, and fast or cheap are read
-  by fixed rules (`ccx/hear.py`), with no model call. A name counts as an order only where the words around it say so;
-  when that is not clear, the page asks and starts nothing. What is not said is left to ccx.
-- **One line before anything starts:** who does it and why, whether it is split, who reviews, whether files change and
-  can be put back, and a rough cost. Click a name to change it. **Start** takes only the plan that was shown, once.
+- **Say it in your own words.** "Fix the export button, Codex writes, Claude reviews", "这次要快"
+  (fast this time), "tell me the plan first". Who, which model, who reviews, and fast or cheap are read by a few set
+  phrases (`ccx/hear.py`), with no model call. They count only at the beginning of a clause. A name anywhere else is asked
+  about, one question after the other, and nothing starts meanwhile. What is not said is left to ccx.
+- **Before anything starts** you see the task as it was heard, in your own words, and who does it and why, who reviews,
+  whether files change and can be put back, and a rough cost. Asked to split it, it says that ccx cannot do that yet.
+  Click a name to change it. **Start** takes only the plan that was shown, once.
 - **Four lists:** waiting for you, in progress, in review, finished. Above them, what each AI is doing and what is left
   of its quota, and what today cost.
-- **When it is done:** what changed, why, what the reviewer said, and how it was checked. *Checked* means that ccx ran
-  the check itself; *only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
+- **When it is done:** what the AI says it did, which files changed, what the reviewer found, and how it was checked.
+  *Checked* means more than its own word: another company's AI reviewed it, or ccx's own check touched the changed lines.
+  *Only its own word* and *not reviewed yet* are said as plainly. Then accept, ask for more, or undo
   (and bring back what was undone). A result that changed since you looked is not accepted; the page shows it again.
+- **Its plan first:** the AI only says what it would do and touches no file; one click lets it go on and change things.
 - **Stop** one piece, one project or everything.
 - English and Chinese, light and dark, and phone width.
 

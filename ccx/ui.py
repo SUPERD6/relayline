@@ -2590,7 +2590,10 @@ class UI:
                 from .chatdesk import FILES
                 name = "chat.html" if path == "/" else path.lstrip("/")
                 if not write:
-                    return self._send(200, _static(name), FILES[name]) if name in FILES else self._send(404, b'{"error":"not found"}')
+                    try:
+                        return self._send(200, _static(name), FILES[name])
+                    except (KeyError, FileNotFoundError):              # not one of its files, or the page was deleted
+                        return self._send(404, b'{"error":"not found"}')
                 if not self._token_ok():
                     return self._deny("token")
                 if not self._same_origin():
