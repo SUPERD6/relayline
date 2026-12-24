@@ -60,7 +60,7 @@ A feature counts as done when each of these is reported on its own:
 2. **What is left of #904** (compressed Codex sessions): `find_session` reading compressed sessions for hand-offs needs its own plan; the `codex_parent` shape assumption is looked at together with [#1026](https://github.com/SUPERD6/relayline/issues/1026); the other readers of compressed files (`skillstats`, `recover`, `reqstats`). [#919](https://github.com/SUPERD6/relayline/issues/919) stays open: #983 did "each settable key declared in one place"; no go-ahead is recorded here for its other items.
 3. **Waiting for the maintainer to decide:** #888 (the terminal `ccx undo --apply` does not refuse an undo of a running run), #924 (`way` solo total leaves out the first round), #954 (custom provider with no `env` table: `--bare`, Codex apps and plugins), #976 (`config set` range check for number keys).
 
-Dated [ROADMAP](ROADMAP.md) items stand: first real quota event (#526, #541; if none by 12-20 the validation post waits), newcomer walkthrough (#555), validation post 12-22 (#554), signal gate 01-09, public launch 2027-01-19.
+Dated [ROADMAP](ROADMAP.md) items stand: first real quota event (#526, #541; not met by 12-20, so the validation post waits), newcomer walkthrough (#555), validation post 12-22 (#554), signal gate 01-09, public launch 2027-01-19. The quota event is still open: one happened on 2026-12-23 and another vendor finished the job, but no file had been written yet and the review was not independent. It counts when a limit is met in the middle of writing, another vendor finishes the work and the review is independent.
 
 ## How sure we are (short)
 
