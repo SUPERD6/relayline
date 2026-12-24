@@ -92,6 +92,19 @@ def env_hint(record: dict) -> str:
                 f"first a person {gitconfig.way_out(record)}; after that "
                 f"`ccx resume {rid}{' --env-fixed' if gitconfig.not_kept(record) else ''}` goes on and checks it, or "
                 f"`ccx verify {rid} --ok 1|0` says what came of it")
+    if record.get("disk_full"):                 # #1876: found by ccx itself, not said by the sub-agent
+        ran, one_shot = record.get("attempts"), record.get("ephemeral")
+        said = "its own answer is in the summary" if record.get("result") else "its answer never came"
+        files = "" if record.get("mode") != "write" else ", the files it wrote are where it left them"
+        unchecked = ("ccx's check and review of it are not complete" if record.get("check") or record.get("review") else
+                     "nothing checked it")
+        return ((f"the disk was full when the sub-agent ended: {said}{files}, and {unchecked}"
+                 if ran else "the disk was full, and no sub-agent was started") +
+                ". Free space where this folder, the hub and the temp folder are; after that " +
+                ("ask again: a one-shot run is not resumed" if one_shot else
+                 f"`ccx resume {rid} --env-fixed` " + (
+                     f"goes on and checks it, or `ccx verify {rid} --ok 1|0` says what came of it" if ran else
+                     "starts it, with what this run was asked")))
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
