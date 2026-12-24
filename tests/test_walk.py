@@ -444,8 +444,9 @@ def test_a_page_put_in_the_background_is_told(shop):
     shop.playwright(True)
     port = _free()
     later = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time, http.server as h; time.sleep(1); "
-             f"s = h.HTTPServer((\\'127.0.0.1\\', {port}), h.SimpleHTTPRequestHandler); s.timeout = 15; "
-             "s.handle_request()'], cwd=sys.prefix, start_new_session=True, stdout=-3, stderr=-3)")
+             f"s = h.HTTPServer((\\'127.0.0.1\\', {port}), h.SimpleHTTPRequestHandler); s.timeout = 1; end = time.time() + 20; "
+             "[s.handle_request() for _ in iter(lambda: time.time() < end, False)]'], cwd=sys.prefix, start_new_session=True, stdout=-3, stderr=-3)")
+    # a slow computer sees the page answer before it sees the start command end: it has to be told either way
     (shop.work / "later.py").write_text(later, encoding="utf-8")
     git(shop.work, "add", "later.py")
     git(shop.work, "commit", "-qm", "later")
