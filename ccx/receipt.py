@@ -203,6 +203,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["fix_round_not_started"] = record["fix_round_not_started"]
     if record.get("disk_full") and record.get("kind") != "env":     # #1876 (kind env says it in its hint)
         out["disk_full"] = f"{record['disk_full']}: free some space before you go on"
+    if record.get("offline") and record.get("kind") != "env":       # stopped by a limit meanwhile: its own hint stands
+        out["offline"] = f"{record['offline']}: go on once the network is back"
     if record.get("not_saved"):
         out["not_saved"] = record["not_saved"]
     for key in ("credential_guard", "credential_guard_warnings"):
@@ -246,7 +248,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["relay"] = record["relay"]
     if record.get("capacity_recovery"):
         out["capacity_recovery"] = record["capacity_recovery"]
-    for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
+    # #1059: which step wanted what, and why not; who got none of it because this work is read-only
+    for key in ("model_allowlist", "model_allowlist_earlier", "not_read_only"):
         if record.get(key):
             out[key] = record[key]
     chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung

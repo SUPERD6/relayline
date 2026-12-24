@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, gitconfig, handdown, holds, ledger, nested, putoff, runners
+from . import config, diskroom, gitconfig, handdown, holds, ledger, nested, putoff, runners
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
@@ -338,6 +338,11 @@ class Jobs:
         from .delegate import not_installed
         if agent and (gone := not_installed(config.load_config(self.p), agent)):       # before the person is asked anything
             raise Rejected(f"to: {agent} is not installed on this machine: {gone} ccx_show with part agents says who can work")
+        from .delegate import require_space
+        try:
+            require_space(config.load_config(self.p), self.p, Path(last["cwd"]) if last else self.project)
+        except diskroom.DiskFull as e:
+            raise Rejected(str(e)) from None
         if last:
             from . import jobcost
             try:

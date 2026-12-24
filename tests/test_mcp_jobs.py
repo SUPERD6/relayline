@@ -527,6 +527,15 @@ class TestJobs(JobsEnv):
         self.assertIn("gemini is not installed", c.call("run", True, task="look", to="gemini", mode="read")["error"])
         self.assertEqual(self.runs(), [])
 
+    def test_too_little_disk_is_said_before_a_person_is_asked(self):
+        own = Paths(self.hub).user_tiers
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("[run]\nmin_free_mb = 1e12\n", encoding="utf-8")
+        self._waits_for_the_person()
+        c = self.client()
+        self.assertIn("MB more must be free", c.call("run", True, task="add half.py", to="codex")["error"])
+        self.assertEqual(self.runs(), [])
+
     def test_a_start_given_up_for_a_new_one_is_not_told_as_running(self):
         jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
         dead = self._in_env(jobs._reserve, ask, str(self.repo), True)[1]   # the server dies here

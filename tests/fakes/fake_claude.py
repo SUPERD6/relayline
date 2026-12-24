@@ -102,6 +102,12 @@ if mode == "real_quota":
         if line and not line.startswith("#"):
             print(line, flush=True)
     sys.exit(0)
+if mode == "offline":      # as Claude Code 2.1.358 ended with no network (2026-12-24), after about 3 minutes
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": sid, "num_turns": 1,
+                      "total_cost_usd": 0, "usage": {"input_tokens": 0, "output_tokens": 0}, "terminal_reason": "api_error",
+                      "api_error": "connection_failed",
+                      "result": "API Error: No internet route: check your connection or VPN (ENETUNREACH)"}), flush=True)
+    sys.exit(1)
 if "[ccx review" in prompt and os.environ.get("FAKE_REVIEW_HANG"):
     mode = "hang"
 if mode in ("hang", "vanish"):

@@ -89,5 +89,6 @@ ADAPTER = Adapter(
     # from its documentation (hooks and mcpServers in the workspace settings, extensions; folder trust is off by
     # default), not run: asked about like Antigravity's
     repo_files=(".gemini/settings.json", ".gemini/extensions"),
+    services=("https://cloudcode-pa.googleapis.com",),
     label="Gemini CLI", login_files=("oauth_creds.json",), login_how=("gemini", "sign in"),
 )

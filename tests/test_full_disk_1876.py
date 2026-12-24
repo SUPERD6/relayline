@@ -159,7 +159,7 @@ class TestFullDisk(Env):
         with mock.patch.object(diskroom, "os", full):
             rc, out = self.go()
         self.assertEqual((rc, self.calls()), (3, []))
-        self.assertIn("not started, no sub-agent ran", out["error"])
+        self.assertIn("not started, this run sent nothing", out["error"])
 
     def test_even_the_room_is_gone(self):
         """The answer is printed and said to be all there is; a later look closes the run and names the full disk."""
@@ -386,7 +386,7 @@ class TestFullDisk(Env):
         with mock.patch.object(diskroom.Room, "take", take):
             rc, out = self.ccx_here("batch", str(plan), "--from", "user", "--force")
         self.assertEqual((rc, sorted(r["ok"] for r in out["results"])), (2, [False, True]), out)
-        self.assertIn("no sub-agent ran", next(r["skipped"] for r in out["results"] if not r["ok"]))
+        self.assertIn("this run sent nothing", next(r["skipped"] for r in out["results"] if not r["ok"]))
 
     def test_the_end_of_a_long_text_is_kept(self):
         real, seen = Path.write_text, []
