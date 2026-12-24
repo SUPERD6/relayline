@@ -37,7 +37,7 @@ from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, 
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_home, codex_repo_settings_off, subagent_switches)
+                     codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
@@ -1278,6 +1278,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    reach = codex_write_reach(cfg) if req.mode == "write" else ""       # a wrong value stops it here too
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
@@ -1892,6 +1893,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # research runs keep web); apps / plugins too on OpenAI's own server (a provider run has them off above)
             from .agents.codex import LEAN_TOOLS, LEAN_TOOLS_NATIVE
             perm += [*LEAN_TOOLS, *([] if foreign else LEAN_TOOLS_NATIVE)]
+        if cli == "codex" and req.mode == "write":
+            from .agents.codex import write_reach
+            perm = write_reach(reach, cfg, prov_args, record) + perm        # first: what the person wrote outranks it
         if foreign and cli == "claude":
             # --bare: auth is strictly ANTHROPIC_API_KEY, OAuth and keychain are never read (claude 2.1.309 --help),
             # so the caller's Claude login can't reach the provider's server
