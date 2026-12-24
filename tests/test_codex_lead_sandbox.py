@@ -26,12 +26,18 @@ class TestCodexLeadSandbox(unittest.TestCase):
         self.assertEqual(state, "WARN")
         self.assertIn("not a writable root", detail)
         self.assertIn("network_access is off", detail)
-        self.assertIn(self.hub.as_posix(), detail)                   # the exact lines to add
+        # the exact command, for the lead's own session: nothing to open in config.toml for every Codex session
+        self.assertIn(f'codex -s workspace-write --add-dir "{self.hub.as_posix()}" '
+                      "-c sandbox_workspace_write.network_access=true", detail)
+        self.assertNotIn("[sandbox_workspace_write]", detail)
 
     def test_configured_workspace_write_is_fine(self):
         cfg = (f'sandbox_mode = "workspace-write"\n[sandbox_workspace_write]\n'
                f'writable_roots = ["{self.hub.parent.as_posix()}"]\nnetwork_access = true\n')
-        self.assertEqual(codex_lead_sandbox(cfg, self.hub, windows=False)[0], "ok")       # a parent of the hub counts
+        state, detail = codex_lead_sandbox(cfg, self.hub, windows=False)                  # a parent of the hub counts
+        self.assertEqual(state, "ok")
+        self.assertIn("every Codex session", detail)
+        self.assertIn("--add-dir", detail)
 
     def test_unset_and_read_only(self):
         state, detail = codex_lead_sandbox("", self.hub, windows=False)
@@ -44,7 +50,8 @@ class TestCodexLeadSandbox(unittest.TestCase):
                f'writable_roots = ["{self.hub.as_posix()}"]\nnetwork_access = true\n')
         state, detail = codex_lead_sandbox(cfg, self.hub, windows=True)        # roots alone did not work there
         self.assertEqual(state, "WARN")
-        self.assertIn("danger-full-access", detail)
+        self.assertIn("codex -s danger-full-access", detail)
+        self.assertNotIn("[profiles", detail)                        # codex-cli 0.180.0 starts no `-p` with that table
         self.assertEqual(codex_lead_sandbox('sandbox_mode = "danger-full-access"\n', self.hub, windows=True)[0], "ok")
 
     def test_full_access_carries_the_safety_note(self):

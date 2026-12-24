@@ -32,7 +32,7 @@ def operation(p, a, files=None) -> dict:
         payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
     kind = "spend"
     if a.cmd == "q":
-        root = queuerules._root(a)
+        root = queuerules.root_of(a)
     else:
         if files is None:
             files = {}

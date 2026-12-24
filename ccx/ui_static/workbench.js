@@ -142,8 +142,8 @@
                                "The workspace could not be compared at the preview; now it can. Nothing was written: preview again to see the current version."],
     queue_busy:["这个队列正在运行（ccx q run）。等它停下再验收或退回，免得和它同时写。什么也没写。",
                 "This queue is running (ccx q run). Decide after it stops so the two do not write at once. Nothing was written."],
-    queue_unreadable:["队列文件（.ccx/queue/queue.jsonl）现在读不了：有坏掉的行，或者正被别的程序占着，队列命令会拒绝写入。什么也没写。用 ccx q ls 看报的是什么错，修好文件或关掉那个程序后再验收或退回。",
-                      "A queue file (.ccx/queue/queue.jsonl) cannot be read: it has a damaged line, or another program holds it, so queue commands refuse to write. Nothing was written. ccx q ls says what is wrong: repair the file or close that program, then decide."],
+    queue_unreadable:["队列文件现在读不了：有坏掉的行，或者正被别的程序占着，队列命令会拒绝写入。什么也没写。用 ccx q ls 看是哪个文件、什么错，修好它或关掉那个程序后再验收或退回。",
+                      "A queue file cannot be read: it has a damaged line, or another program holds it, so queue commands refuse to write. Nothing was written. ccx q ls says which file it is and what is wrong: repair it or close that program, then decide."],
     expired:["这次确认已过期或已经用过（预览后 2 分钟内有效）。什么也没写，请重新预览。",
              "This confirmation expired or was already used (it lasts 2 minutes). Nothing was written: preview again."],
     stale:["这个预览已失效。它之前可能已经写过：请先看记录（刷新后看这条的状态），需要的话再重新预览。",
@@ -412,15 +412,32 @@
       job_again:t("ccx 之前停在这个仓库，现在已经放行了。只差让 "+who+" 把同一件活再发一次。",
         "ccx had stopped in this repository; that is settled. Have "+who+" send the same job again."),
       job_held:t("先处理写着「ccx 停在这里」的那一条。","First settle the entry that says ccx stopped here."),
+      big_merge:t("它想把干完的活放进项目的分支。同意的话，在终端输入：","It wants to land finished work in the project's branch. If you agree, type in a terminal:"),
+      big_cap:t("它想改能花多少。同意的话，在终端输入：","It wants to change what may be spent. If you agree, type in a terminal:"),
+      big_write:t("它想改 AI 在项目里能做什么。同意的话，在终端输入：","It wants to change what AIs may do in a project. If you agree, type in a terminal:"),
+      big_publish:t("它想把你的东西放上 GitHub。同意的话，在终端输入：","It wants to put something of yours on GitHub. If you agree, type in a terminal:"),
+      big_settings:t("它想改 ccx 的设置。同意的话，在终端输入：","It wants to change ccx's settings. If you agree, type in a terminal:"),
+      big_delete:t("它想把文件或记录清走。同意的话，在终端输入：","It wants to clear files or records away. If you agree, type in a terminal:"),
+      big_other:t("这条命令没法写成一行放心照抄的。同意的话，你自己在 "+a.path+" 里办。",
+        "This command cannot be shown as one line that is safe to copy. If you agree, do it yourself in "+a.path+"."),
       held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
         "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
+      queue_lines:t("这些不是 ccx 写进去的，认下之前不起作用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
+        "ccx did not write this, and it does nothing until you take it over. To see what it is, type in a terminal (that changes nothing yet):"),
+      queue_moved:t("这个文件夹可能是改了名、搬来或重建的，先等你说原来的队列接不接着用。在终端输入下面这行先看清楚，看的时候什么也不会改：",
+        "This folder may have been renamed, moved here or made anew, so its old queue waits for your word. To see it, type in a terminal (that changes nothing yet):"),
+      queue_other:t("在 "+a.path+" 里打开终端，输入 ccx q confirm 先看清楚，看的时候什么也不会改。",
+        "Open a terminal in "+a.path+" and type ccx q confirm to see what it is (that changes nothing yet)."),
       issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
     const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
+      big:t("有个 AI 想做一件只有你能定的事","An AI wants something only you may decide"),
       held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
+      queue:t("这个项目的工作队列里有东西等你认","Something in this project's work queue waits for your word"),
       issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
     box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
       dom("p","small",say[a.need] || a.do));
     if (a.cmd) box.append(dom("code","mono",a.cmd));
+    if (a.kind === "big") box.append(dom("p","small",t("不同意就不用管它，3 天后自己消失。","If not, leave it: it goes from this list after 3 days.")));
     if (a.kind === "job" && say[a.need] && a.need !== "job_again") box.append(dom("p","small",t("做完后（或者已经做过了），让 "+who+" 把同一件活再发一次，它才会开工。",
       "Then, or if you already did, have "+who+" send the same job again: that starts it.")));
     return box;
