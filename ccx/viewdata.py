@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import agents, board, printed, projects, sessions
+from . import agents, board, printed, projects, sessions, tidy
 from .assessment import task_program
 from .gitpaths import _group, worktree_repo
 from .project import _HEAD, _order
@@ -293,7 +293,7 @@ def run_activity(rd: Reader, d: Path, rec: dict, after: int = 0, source: str = "
     key += ":" + (events[0]["id"] if events else "empty")
     reset = source != key or after < 0 or after > len(events)
     return {"events": events[0 if reset else after:], "cursor": len(events), "source": key, "reset": reset,
-            "limit": RUN_EVENTS_MAX}
+            "limit": RUN_EVENTS_MAX, **({"put_away": away} if not files and (away := tidy.away(d)) else {})}
 
 
 def _bare(command: str) -> str:

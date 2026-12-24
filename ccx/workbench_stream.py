@@ -10,7 +10,7 @@ import re
 import socket
 from pathlib import Path
 
-from . import gitpaths, guardrails, ledger
+from . import gitpaths, guardrails, ledger, tidy
 from .agents.codex_log import TURN_DONE
 from .config import Paths, loads_deep_safe
 from .runners import ccx_alive
@@ -274,6 +274,7 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
         "truncated": truncated,
         "eof": eof,
         "chunks": chunks,
+        **({"put_away": away} if not parts and (away := tidy.away(run_dir)) else {}),
     }
 
 

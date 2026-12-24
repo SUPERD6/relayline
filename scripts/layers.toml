@@ -129,6 +129,7 @@ records = [
     "relay_state",
     "repofiles",
     "resources",
+    "tidy",
     "uiactions",
 ]
 # plan, run, check, review, judge, land, undo, hand over
