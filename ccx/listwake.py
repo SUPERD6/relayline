@@ -1,0 +1,255 @@
+"""A queue with the person's yes to the whole list (`ccx q nod`, ccx/nod.py) that goes on by itself: the other half of
+ccx/standby.py, with the same switch (`run.go_on`), alarm and rules. nod.due says when a list can go on, and `ccx q run` does the
+work; this module keeps the alarm for it. Without that yes no queue goes on by itself, and what waits for an answer or a
+yes of its own keeps waiting."""
+from __future__ import annotations
+
+import contextlib
+import os
+import threading
+import time
+from pathlib import Path
+
+from . import nod, oslock, queue as wq, standby, waitlist
+from .config import load_config
+from .gitpaths import canonical
+from .modes import resolve_mode
+from .queueruns import runner
+from .receipt import clock
+from .stop import dispatch_mark
+
+BEAT_S = 60.0                   # a sign of life of the `q run` at work, as delegate's for a run
+WHY = {"limit": "quota"}        # why it waited -> why it was started, for receipt.alone; anything else: tried again
+
+
+class Watch:
+    """While one `ccx q run` works by the yes: the alarm for its list is there."""
+
+    def __init__(self, p, root: Path, how: dict, came: dict | None, once: bool = False):
+        """`how`: {"args", "cwd", "session"} to start it again; `came`: standby.came() of this one, or None; `once`: a person
+        wants no more than this round."""
+        self.p, self.key, self.root, self.once = p, key(root), canonical(root), once
+        self.stop, self.thread, self.begun, self.said = threading.Event(), None, False, False
+        self.entry = {**how, "root": str(self.root), "at": None, "n": (came or {}).get("n", 0)}
+
+    def begin(self) -> None:
+        """This process holds the queue now."""
+        self.begun = True
+        if os.environ.get("CCX_PARENT_RUN"):            # inside a run, which itself does not go on by itself
+            return
+        with contextlib.suppress(OSError, ValueError, oslock.Busy):     # `end` says so when it matters
+            if not standby.on(self.p, load_config(self.p)):
+                return
+            if self.once:                               # not the rest after a power cut either
+                _put(self.p, self.key, None)
+            else:
+                self.thread = threading.Thread(target=self._live, name="ccx-listwake", daemon=True)
+                self.thread.start()
+                _put(self.p, self.key, self.entry)
+
+    def _live(self) -> None:
+        while not self.stop.wait(BEAT_S):
+            with contextlib.suppress(OSError):          # not there: the list was called off
+                os.utime(waitlist.beat(self.p, self.key))
+
+    def end(self, due: dict) -> str | None:
+        """It is over, or was refused before it began; `due`: what nod.ends says of the list. -> when it goes on by itself, or
+        why not, in words; None where there is nothing to say."""
+        self._still()
+        self.said = True
+        if os.environ.get("CCX_PARENT_RUN"):
+            return None
+        at = why = None
+        try:
+            cfg = load_config(self.p)
+            if not standby.on(self.p, cfg):
+                waitlist.clear(self.p, why="it was switched off")
+                return None
+            if not self.once:
+                at, why = _when(self.root, cfg, due)
+            if self.begun or not self.once and not runner(self.root):       # else another `q run` works on it, and sees to it
+                if not _put(self.p, self.key, at and {**self.entry, **at, "since": time.time()}):
+                    at = None
+        except (OSError, ValueError, oslock.Busy) as e:
+            at, why = None, str(e)[:300] if due["next"] == "at" else None       # `ccx doctor` sees an alarm left behind
+        return words(at) if at else f"not by itself: {why}" if why else None
+
+    def over(self) -> None:
+        """This process lets go of the queue. One that ended without a word was interrupted by a person (Ctrl+C), or `end` comes
+        yet."""
+        self._still()
+        self.begun = False                              # the next one may be at work before `end` comes
+        if self.thread and not self.said:
+            with contextlib.suppress(OSError, ValueError, oslock.Busy):
+                _put(self.p, self.key, None)
+
+    def _still(self) -> None:
+        self.stop.set()
+        if self.thread:
+            self.thread.join(10)
+
+
+def key(root: Path) -> str:
+    """The same for a folder however it is written."""
+    return os.path.normcase(canonical(root))
+
+
+def words(e: dict) -> str | None:
+    return f"by itself at {clock(e['at'])}; not wanted: ccx q nod --off" if e.get("at") else None
+
+
+def tidy(p, where) -> None:
+    """After any `ccx q` command: a list with nothing left to go on with (taken back, or a person settled the rest) needs no
+    alarm, nor does one whose window was closed. `where()`: its folder. Never raises."""
+    with contextlib.suppress(Exception):                # what the command itself did and said counts
+        if not (lists := waitlist.lists(p)):
+            return
+        root = where()
+        if (mine := lists.get(key(root))) and not runner(root) and nod.due(p, root, load_config(p))["next"] == "no":
+            _put(p, key(root), None, mine)
+        elif any(standby.list_gone(p, k, e) for k, e in lists.items()):
+            _put(p, "", None)                           # `standby.look` in it takes them off
+
+
+def _put(p, k: str, e: dict | None, seen: dict | None = None) -> bool:
+    """That list as it is now, None: off it; and the alarm that this needs. `seen`: nothing, if it does not stand there
+    like that any more. False: it may not go on by itself now, so it is off."""
+    with waitlist.lock(p):
+        got = waitlist.read(p)
+        if seen is not None and got["lists"].get(k) != seen:
+            return False
+        ok = True
+        if e and e["at"]:                               # called off just now, by whoever waited for this lock or had it before
+            ok = standby.on(p, load_config(p)) and not dispatch_mark(p).exists() and _agreed(Path(e["root"]))
+        if e and ok:
+            got["lists"][k] = e
+            if e["at"] is None:
+                _beat(p, k)
+        else:
+            got["lists"].pop(k, None)
+        standby.look(p, got)
+        try:
+            waitlist.arm(p, got)
+        except OSError:                                 # without this one: nothing may stay behind for it
+            if e and e["at"]:
+                got["lists"].pop(k, None)
+                with contextlib.suppress(OSError):
+                    waitlist.arm(p, got)
+            raise
+        finally:
+            waitlist.write(p, got)
+    return ok
+
+
+def _agreed(root: Path) -> bool:
+    """The yes stands: neither taken back nor ended by `ccx stop`."""
+    yes = nod.standing(wq.load(root))
+    return bool(yes) and not yes.halted
+
+
+def _beat(p, k: str) -> None:
+    f = waitlist.beat(p, k)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.touch()
+
+
+def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
+    """(when that list goes on by itself, for its entry, why not although it could). The computer is woken only for the end of a
+    limit that a tool named; before that the list is tried now and then while the computer is on. One that ended with more to do
+    (Ctrl+C) was ended so by a person."""
+    if due["next"] != "at":
+        return None, None
+    if who := _paid(root, cfg):
+        return None, who
+    back, at = due["named"] + standby.MARGIN_S if due.get("named") else None, due["at"]
+    sure = back and at >= due["named"]                  # it is not tried before that end
+    at = max(at, back) if sure else at
+    if at > time.time() + standby.ALARM_DAYS * 86400:
+        return None, "its limit is back only in more than a week"
+    return {"at": at, "why": due["why"], "quiet": not sure, "wake": None if sure else back}, None
+
+
+def _paid(root: Path, cfg: dict) -> str | None:
+    """Who of the list is, or may be, billed per token."""
+    if (cfg.get("routing") or {}).get("auto_paid") is True:
+        return "ccx may give a piece to a tool that is billed per token (routing.auto_paid)"
+    q = wq.load(root)
+    yes = nod.standing(q)
+    for i in q["order"] if yes else ():
+        it = q["items"][i]
+        if it["status"] not in nod.OPEN or not yes.allows(it):
+            continue
+        mode = resolve_mode(it.get("mode"), it.get("mode_from") or it.get("brief", ""))["mode"]     # as when it runs
+        if who := standby.paid({"to": it.get("to"), "agent": it.get("agent"), "mode": mode}, cfg):
+            return f"{i}: {who}"
+    return None
+
+
+# ---------------------------------------------------------------- the alarm rang
+def due(p, cfg: dict, failed, works, again: float, left_alone) -> list[dict]:
+    """[{"key", "root", "to", "why", "cut", "seen"}] of the lists that go on now, as standby.due; `works`: those go_on.py has started. One
+    that never will is taken off here, and one that has to wait longer is put off: until `again` where somebody works on it.
+    `left_alone(root)`: for nod.due."""
+    now, go = time.time(), []
+    for k, e in waitlist.lists(p).items():
+        if k in works or (e.get("at") or 0) > now:
+            continue
+        with failed(k):
+            if not e.get("cut") and (cut := standby.list_cut(p, k, e)):      # later nobody could tell
+                seen, e = e, {**e, "cut": cut}
+                if not _put(p, k, e, seen):
+                    continue
+            if runner(Path(e["root"])):
+                if e.get("at") or e.get("new") or e.get("cut"):         # a person started one, which does not go by the yes
+                    _put(p, k, {**e, "at": again, "quiet": True, "new": None}, e)
+                continue
+            one = _due(p, cfg, k, e, now, left_alone)
+            if one is None:
+                _put(p, k, None, e)
+            elif one:
+                go.append(one)
+    return go
+
+
+def _due(p, cfg: dict, k: str, e: dict, now: float, left_alone) -> dict | None:
+    """What goes on, {}: it waits, None: it never will."""
+    root = Path(e["root"])
+    cut = e.get("cut")
+    since = cut or e.get("since")
+    if not since or now - since > standby.KEEP_S:
+        return None
+    one = {"key": k, "root": root, "to": None, "why": "restart" if cut else WHY.get(e.get("why"), "again"), "cut": cut, "seen": e}
+    if not root.is_dir():                               # a drive may not be there yet after a restart: go_on.py waits
+        return None if os.path.exists(root.anchor) else one
+    said = nod.due(p, root, cfg, left_alone(root))
+    if said["next"] == "no" or _paid(root, cfg):
+        return None
+    if said["next"] == "at" and said["at"] > now:
+        later = _when(root, cfg, said)[0]
+        _put(p, k, later and {**e, **later, "cut": None, "since": since}, e)
+        return {}
+    items = wq.load(root)["items"]
+    return {**one, "to": next((items[i]["to"] for i in said["ids"] if items[i].get("to")), None)}
+
+
+def starts(p, one: dict) -> tuple[dict, dict] | None:
+    """May its `ccx q run` start now? (how it was started, standby.came() for the new one). `q run` itself looks at all the rest
+    at that moment, and does nothing without the person's yes."""
+    with waitlist.lock(p):                              # a stop meanwhile waits for it
+        got = waitlist.read(p)
+        e = got["lists"].get(one["key"])
+        if (e != one["seen"] or not standby.on(p, load_config(p)) or dispatch_mark(p).exists() or runner(one["root"])
+                or not _agreed(one["root"])):
+            return None
+        _beat(p, one["key"])
+        n = (e.get("n") or 0) + 1
+        got["lists"][one["key"]] = {**e, "at": None, "cut": one["cut"], "new": True, "n": n}
+        waitlist.write(p, got)
+    return e, {"at": time.time(), "why": one["why"], "n": n, "session": e.get("session")}
+
+
+def refused(p, k: str) -> bool:
+    """The `q run` that was started is over: did it end before it could say how the list stands? Not when a person's own was
+    faster."""
+    e = waitlist.lists(p).get(k, {})
+    return bool(e.get("new")) and not runner(Path(e["root"]))

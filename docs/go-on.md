@@ -16,6 +16,12 @@ ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is a
 | A usage limit whose end the tool named, or that ccx reads from its quota (the fullest window) | two minutes after that; a sleeping computer is woken for it |
 | A restart, a shutdown or a power cut while it was at work | when you sign in to Windows |
 
+**A queue goes on too, when you said yes to the whole of it** (`ccx q nod`, [docs/advanced.md](advanced.md)): at the same moments ccx starts
+`ccx q run` for that folder again, which finds out by itself what was cut off and what is left. A tool that did not say when its limit is
+back, or another reason why nothing got further: it is tried again after 10 minutes, then after twice as long each time, six times, and the
+computer is not woken for that. A question a piece asks you, and a piece that needs a yes of its own, keep waiting for you. In a project at
+level L0 your yes to the list does not cover the pieces that change files: raise the level and run `ccx q run` yourself.
+
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
 When several vendors had the job and all are out of quota, it goes on when the first of them is back: ccx asks the one that had it
@@ -31,14 +37,14 @@ woken, and the work goes on once the computer is on. From the alarm until that w
 sleep, whatever `run.keep_awake` says. Without a network, or with too little room on a disk (`run.min_free_mb`), ccx also looks again every half hour.
 
 **Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
-is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a piece of a queue (`ccx q run` goes on with
-those, and what waits there for an answer or a yes keeps waiting); reviews and other runs ccx starts itself; anything billed per token
-(`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is); a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
+is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a queue without that yes, or one you ended yourself (`--once`, Ctrl+C); reviews and other runs ccx starts itself; anything billed per token
+(`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is; for a queue also when `routing.auto_paid` is on); a run in a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
 All of this is looked at when the alarm rings and once more right before the work starts. A limit that is back only in more than a week
 is not waited for.
 
 You see it in three places: the receipt of the stopped run says when it goes on, or why it will not (`go_on`); the receipt of the
 run that went on says when that was, why, and how many times this job has done so (`went_on`), and so does the page's list of what waits for you.
+For a queue, the answer of `ccx q run` and `ccx q ls` say it.
 
 ## What it leaves on your computer
 
@@ -47,7 +53,7 @@ One entry in the Windows Task Scheduler, `\ccx-go-on-...`, and while a run waits
 program that keeps running, no window. They are registered when a run starts or begins to wait, and deleted when none is at work or waiting. If ccx
 itself is gone, Windows deletes them after 8 days. If Windows refuses one, the receipt says so and the work itself goes on as usual.
 
-- Not this one: `ccx stop <run_id>`.
+- Not this one: `ccx stop <run_id>`; for a queue `ccx q nod --off` in its folder.
 - All of it: `ccx config set run.go_on false`. The entries are deleted at once.
 - What there is now: `ccx doctor`, line "goes on by itself".
 
@@ -59,11 +65,12 @@ can still send it to sleep, and nothing is changed in the system's settings.
 - Linux: nothing. macOS: only `run.keep_awake`.
 - The entries start ccx with the variables of your Windows account. One set only in the terminal you gave the work from (a proxy, say) is missing.
 - A computer that is switched off is not switched on, and after a restart nothing goes on before you sign in.
-- A window closed on a run, followed by a power cut before the next ccx command, or by an orderly shutdown within three minutes,
-  looks like a run the computer's going down ended, and goes on.
+- A window closed on a run or a queue, followed by a power cut before the next ccx command, or by an orderly shutdown within three minutes,
+  looks like one the computer's going down ended, and goes on.
 - A run that a power cut ended could not write down how it left its files; there ccx goes by the times of the files.
 
 Evidence: **engineering check**, with fake AI tools. With the real Task Scheduler of GitHub's Windows Server and a fake Claude Code
-(2026-12-24, two runs): the entry was registered, started ccx 62 seconds later, the work went on and ended, and nothing was left; registering takes
+(2026-12-24, two runs): the entry was registered, started ccx 62 seconds later, the work went on and ended, and nothing was left (one run; a queue went
+through this only on Linux, without the Task Scheduler); registering takes
 about 0.08 s, `run.go_on false` 0.15 s. **Unknown:** waking a sleeping computer, going on after a real restart or power cut
 (a restart by Windows Update may end the AI tool first, and the run may then look like an ordinary error), a real tool's limit.

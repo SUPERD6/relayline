@@ -61,7 +61,7 @@ class Ended:
         return 0
 
 
-class GoesOn(Env):
+class Alarmed(Env):
     def setUp(self):
         super().setUp()
         for k in [k for k in os.environ if k not in self.env]:
@@ -106,7 +106,7 @@ class GoesOn(Env):
         self.err = err.getvalue()
         return rc, json.loads(out.getvalue()) if out.getvalue().startswith("{") else out.getvalue()
 
-    def detach(self, args, log, env):
+    def detach(self, args, log, env, cwd=None):
         self.resumed.append(args)
         with mock.patch.dict(os.environ, env):
             try:
@@ -148,6 +148,12 @@ class GoesOn(Env):
         self.assertIsNone(self.refused)
         return max((self.rec(d.name) for d in self.p.runs.iterdir()), key=lambda r: r["ts"])
 
+    def boots(self, up=HOUR, down=99 * HOUR):
+        now = time.time()
+        return mock.patch.multiple(standby, clock_base=lambda: now - up, _last_shutdown=lambda: now - down)
+
+
+class GoesOn(Alarmed):
     # ------------------------------------------------------------ a usage limit
     def test_a_run_its_limit_stopped_goes_on_when_the_limit_is_back(self):
         rid, got = self.stopped()
@@ -661,11 +667,11 @@ class GoesOn(Env):
     def test_work_that_may_be_reviewed_for_money_does_not_go_on(self):
         rid, _ = self.stopped()
         rec, cfg = {**self.rec(rid), "review_mode": "auto"}, standby.load_config(self.p)
-        self.assertIsNone(standby._paid(rec, cfg), "as shipped nothing is")
-        self.assertIn("dsh", standby._paid({**rec, "reviewer": "dsh:x:high"}, cfg))
+        self.assertIsNone(standby.paid(rec, cfg), "as shipped nothing is")
+        self.assertIn("dsh", standby.paid({**rec, "reviewer": "dsh:x:high"}, cfg))
         cfg["review"] = {**cfg["review"], "also": ["dsh:x:high"]}
-        self.assertIn("dsh", standby._paid(rec, cfg))
-        self.assertIsNone(standby._paid({**rec, "review_mode": "off"}, cfg))
+        self.assertIn("dsh", standby.paid(rec, cfg))
+        self.assertIsNone(standby.paid({**rec, "review_mode": "off"}, cfg))
 
     def test_a_verdict_of_something_else_asks_windows_nothing(self):
         """It may be under the queue's lock, which others take over after ten seconds."""
@@ -868,10 +874,6 @@ class GoesOn(Env):
         (self.p.state / "go-on.json").write_text(json.dumps({"fmt": 1, "runs": {rid: {"at": None, "idle": 0}},
                                                              "set": {"at": None, "wake": True, "made": 0}}), encoding="utf-8")
         return rid
-
-    def boots(self, up=HOUR, down=99 * HOUR):
-        now = time.time()
-        return mock.patch.multiple(standby, clock_base=lambda: now - up, _last_shutdown=lambda: now - down)
 
     def test_after_a_power_cut_the_run_goes_on_at_sign_in(self):
         rid = self.cut()

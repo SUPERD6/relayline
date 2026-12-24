@@ -472,12 +472,12 @@ def config_row(p: Paths) -> tuple[str, str]:
 def go_on_row(p: Paths) -> tuple[str, str] | None:
     """What waits for the alarm (ccx/standby.py), and whether Windows has it. None: switched off, and nothing left."""
     from . import alarm, standby, waitlist
-    waits, left = len(waitlist.listed(p)), waitlist.left(p)
+    waits, left = f"{len(waitlist.listed(p))} run(s) and {len(waitlist.lists(p))} queue(s)", waitlist.left(p)
     if not standby.on(p, load_config(p)):
         return ("WARN", "off, but its alarm is still in Windows: run `ccx config set run.go_on false`") if left else None
     if left and (alarm.there(p.hub) is False or left.get("wake") and alarm.there(p.hub, wake=True) is False):
-        return "WARN", f"{waits} run(s) wait, but Windows has no alarm for them: go on with `ccx resume`"
-    return "ok", f"{waits} run(s) at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
+        return "WARN", f"{waits} wait, but Windows has no alarm for them: go on with `ccx resume` or `ccx q run`"
+    return "ok", f"{waits} at work or waiting" + (f", alarm {alarm.name(p.hub)}" if left else "")
 
 
 def worktree_row(p: Paths) -> tuple[str, str]:
