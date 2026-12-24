@@ -977,6 +977,28 @@ def _mark_dismissed(rows_: list[dict]) -> list[dict]:
     return rows_
 
 
+_KINDS = {"run_id": str, "to": str, "start_tier": str, "usage": dict,
+          "sessions": list, "attempts": int, "seconds": (int, float)}
+STATS_NEEDS = ("to", "start_tier", "usage")
+
+
+def lacks(row: dict, *needs: str) -> bool:
+    """A run row (an old one, another ccx's, or one edited by hand) without one of `needs`, or with a list or a count that
+    is none. A table leaves it out and says so; it must not take the other rows with it."""
+    return (any(not isinstance(row.get(k), _KINDS[k]) for k in needs)
+            or any(k in row and not isinstance(row[k], _KINDS[k]) for k in ("sessions", "attempts", "seconds")))
+
+
+def left_out(p: Paths) -> int:
+    """How many lines of the ledger `stats` does not count: damaged ones, and run rows that lack what it needs."""
+    return unreadable_lines(p) + sum(not r.get("type") and lacks(r, *STATS_NEEDS) for r in rows(p))
+
+
+def left_out_note(p: Paths, n: int) -> str:
+    return (f"{n} ledger line(s) not counted here, so runs and spend may be higher: damaged, or without a field every run "
+            f"has. They are left as they are in {p.ledger}")
+
+
 def stats(p: Paths) -> list[dict]:
     billing_config(load_config(p))
     agg: dict[tuple, dict] = defaultdict(lambda: {"runs": 0, "done": 0, "escalated": 0,
@@ -985,7 +1007,7 @@ def stats(p: Paths) -> list[dict]:
                                                  "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0, "unknown": 0,
                                                  "unread": 0})
     for r in rows(p):
-        if r.get("type"):
+        if r.get("type") or lacks(r, *STATS_NEEDS):
             continue
         a = agg[(r["to"], r["start_tier"])]
         a["runs"] += 1

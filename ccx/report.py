@@ -132,16 +132,20 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
     since = time.time() - days * 86400
     cfg = load_config(p)
     billing = ledger.billing_config(cfg)
-    rows = [r for r in ledger.rows(p) if _dated(r.get("ts")) and r["ts"] >= since]
-    runs = [r for r in rows if not r.get("type")]
-    verdicts = {r["run_id"]: r["ok"] for r in rows if r.get("type") == "verify"}      # the last one wins
-    soft = {r["run_id"]: bool(r.get("soft")) for r in rows if r.get("type") == "verify"}
+    every = ledger.rows(p)
+    rows = [r for r in every if _dated(r.get("ts")) and r["ts"] >= since]
+    runs = [r for r in rows if not r.get("type") and not ledger.lacks(r, "run_id", "to")
+            and isinstance(r.get("usage4") or r.get("usage"), dict)]
+    left_out = sum(not r.get("type") and (not _dated(r.get("ts")) or r["ts"] >= since) for r in every) - len(runs)
+    judged = [r for r in rows if r.get("type") == "verify" and r.get("run_id")]
+    verdicts = {r["run_id"]: r.get("ok") for r in judged}                             # the last one wins
+    soft = {r["run_id"]: bool(r.get("soft")) for r in judged}
     reasons: dict[str, int] = {}
     for r in rows:
         if r.get("type") == "verify" and not r.get("ok") and r.get("reason"):
             reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
     selfruns = [r for r in rows if r.get("type") == "selfrun"]
-    sub_sessions = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
+    sub_sessions = {s for r in every if not r.get("type") for s in r.get("sessions") or []}
     unread: list = []          # compressed Codex session files in the window whose usage is not counted in full
     failed: list = []          # (tool, why): a tool whose reader failed, left out of the lead usage (#1199)
     lead_ev, quota = (usage.lead_events(since, sub_sessions, cfg, unread, compressed=compressed, failed=failed)
@@ -187,7 +191,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
             "relay_usage": [r for r in rows if r.get("type") == "relay_usage"],
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
             "lead_seen": include_lead, "billing": {"mode": billing["mode"]},
-            **usage.unread_fields(unread),
+            **usage.unread_fields(unread), **({"ledger_rows_left_out": left_out} if left_out else {}),
             "lead_not_read": [{"agent": a, "why": w} for a, w in failed]}
 
 
@@ -453,7 +457,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
-        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread") if data.get(k)},
+        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread", "ledger_rows_left_out") if data.get(k)},
         **({"lead_not_read": data["lead_not_read"]} if data.get("lead_not_read") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
         "accuracy": accuracy.summary(p, include_evals=bool(data.get("include_evals"))),
@@ -815,6 +819,9 @@ def render_html(s: dict) -> str:
     if n := s.get("codex_format_unread"):
         lead_note += (f'<p class="note">{n:,} Codex session file(s) in this window record {UNKNOWN_FORM} (a newer Codex?): '
                       "lead and built-in sub-agent usage is missing here.</p>")
+    if n := s.get("ledger_rows_left_out"):
+        lead_note += (f'<p class="note">{n:,} run(s) in the ledger lack a field every run has (its agent, tokens or date): '
+                      "they are not counted here, so runs and spend may be higher.</p>")
     for x in s.get("lead_not_read") or []:      # a tool whose reader failed: its lead usage is left out (#1199)
         lead_note += (f'<p class="note">{_esc(x["agent"])} lead usage could not be read ({_esc(x["why"])}): '
                       "it is left out here.</p>")
@@ -862,6 +869,7 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
     for key in ("relay",         # #524: only when a relay was launched in the window
                 "codex_compressed_unread",           # #904: only when there are such files
                 "codex_format_unread",               # #1564: the same
+                "ledger_rows_left_out",              # only when a run's row lacks something
                 "lead_not_read"):                    # #1199: only when a tool's reader failed
         if key in s:
             result[key] = s[key]

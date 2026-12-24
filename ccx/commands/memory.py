@@ -717,7 +717,7 @@ def cmd_mem(a) -> int:
         from .. import sessions
         if agent not in sessions.readable():
             raise ValueError(_whose_session(agent, usage=True))
-        exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
+        exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions") or []}
         f = find_session(agent, Path.cwd(), exclude, a.session) or find_session(agent, root, exclude, a.session)
         if not f:
             raise ValueError(f"no {agent} session file found here (give --session ID)")
