@@ -228,17 +228,8 @@ def clock(at: float) -> str:
 def write(path: Path, obj) -> None:
     """Replace `path` in one step, as tailread.write_json does, but raise OSError when it cannot be written: the
     process's only output must not vanish unseen (#1689)."""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(obj), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    from .jsonfile import atomic_json
+    atomic_json(path, obj, time.monotonic(), cache=True)
 
 
 def compute(p, counts_only: bool = False) -> dict:

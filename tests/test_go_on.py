@@ -146,7 +146,7 @@ class GoesOn(Env):
 
     def last(self):
         self.assertIsNone(self.refused)
-        return max((self.rec(d.name) for d in self.p.runs.iterdir()), key=lambda r: r["ts"])
+        return max((self.rec(f.parent.name) for f in self.p.runs.glob("*/run.json")), key=lambda r: r["ts"])
 
     # ------------------------------------------------------------ a usage limit
     def test_a_run_its_limit_stopped_goes_on_when_the_limit_is_back(self):

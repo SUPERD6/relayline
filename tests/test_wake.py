@@ -239,7 +239,7 @@ class TestQueueWakes(Env):
     def said(self, tries=300):
         f = self.work / ".ccx" / "queue" / "last-wake.json"      # written last, whatever became of the line
         for _ in range(tries):
-            if f.exists() and f.read_text(encoding="utf-8").endswith("}"):
+            if f.exists():                                       # and then it is whole
                 return json.loads(f.read_text(encoding="utf-8"))
             time.sleep(0.1)
         self.fail("no last-wake.json")

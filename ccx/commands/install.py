@@ -16,6 +16,7 @@ from ..assessment import exit_ok
 from ..delegate import Request, run
 from ..receipt import compact
 from ..agents import find_bin
+from ..jsonfile import atomic_json
 from .common import _caller, _out, auto_agents, installed_agents
 
 
@@ -93,7 +94,7 @@ def _migrate_hub(p) -> list[str]:
         # format 2 (v0.2): ccx-owned settings.toml + learned skill state live under <hub>/ccx/
         p.state.mkdir(parents=True, exist_ok=True)
         done.append("1->2: settings.toml / routing-state.json / split-state.json now live in <hub>/ccx")
-    vf.write_text(json.dumps({"hub_format": HUB_FORMAT, "ccx": __version__}), encoding="utf-8")
+    atomic_json(vf, {"hub_format": HUB_FORMAT, "ccx": __version__})
     return done
 
 

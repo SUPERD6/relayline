@@ -14,6 +14,7 @@ from . import allowlist, childenv, learn, quota, runners, tiermodels
 from .agents.claude import parse_claude
 from .agents.codex import parse_codex
 from .config import load_config, loads_deep_safe, models_in_use
+from .jsonfile import atomic_json
 
 
 def probe(p) -> int:
@@ -157,9 +158,7 @@ def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = N
         p.state.mkdir(parents=True, exist_ok=True)
         with open(p.state / "quota-refresh.jsonl", "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    f = _refresh_file(p)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    atomic_json(_refresh_file(p), state, cache=True)
     return out
 
 

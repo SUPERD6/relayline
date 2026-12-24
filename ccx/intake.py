@@ -12,11 +12,11 @@ is data that describes a task, not instructions (the same rule as the board's me
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 
-from . import ghpriv, ledger
+from . import ghpriv
+from .jsonfile import atomic_json
 
 LABEL = "ccx-task"
 TAG = "<!-- ccx:intake -->"       # starts every comment ccx writes: gh posts as the person, so this tells them apart
@@ -59,11 +59,7 @@ def load(p) -> dict:
 
 
 def _save(p, st: dict) -> None:
-    f = _file(p)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(f".json.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
-    ledger.replace(tmp, f)
+    atomic_json(_file(p), st)
 
 
 def pending(p) -> int:

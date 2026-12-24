@@ -14,13 +14,13 @@ import json
 import os
 import sys
 import time
-import uuid
 from pathlib import Path
 from typing import Iterator
 
 from . import zstdlines
 from .agents.codex_log import SESSION_MARKS
 from .agents.rollout_codex import RolloutFolder
+from .jsonfile import atomic_json
 
 FOLD_VERSION = 4          # v3 took usage it could not read for 0 (#1564)
 LIMITS_VERSION = 1        # a limit in zstdlines.Limits changed: a file that was too big or too slow is tried again
@@ -143,15 +143,8 @@ def _save(file: Path, key: list, rec: dict) -> None:
     if rec["why"] in _SLOW:
         tries = old.get("tries", 0) if old and old["why"] in _SLOW else 0
         data |= {"tries": (tries if isinstance(tries, int) else 0) + 1, "last_ts": time.time()}
-    from .logfile import replace
-    tmp = file.with_name(f"{file.stem}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-        replace(tmp, file)
-    except OSError:                          # a hub that cannot be written, or a reader holding the file: not cached
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+    with contextlib.suppress(OSError):       # a hub that cannot be written, or a reader holding the file: not cached
+        atomic_json(file, data, cache=True)
 
 
 def _sweep(cache: Path) -> None:

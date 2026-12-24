@@ -269,7 +269,7 @@ def _keep(p, row: dict, why: str) -> bool:
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
             rec = ledger.read_record(p.runs / run / "run.json")
             agent = rec.get("agent") or rec.get("to")
-    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else ""})
+    write_json(_file(p, row["id"]), {**row, "run": run, "who": agent if isinstance(agent, str) else ""}, cache=False)
     return _file(p, row["id"]).is_file()
 
 

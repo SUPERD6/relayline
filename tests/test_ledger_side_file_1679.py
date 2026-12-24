@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from ccx import ledger, ledger_repair, viewreader, waitcount
+from ccx import jsonfile, ledger, ledger_repair, viewreader, waitcount
 from ccx.config import Paths
 from ccx.logfile import open_append
 from test_ccx import Env
@@ -316,7 +316,7 @@ class TestRaces(SideEnv):
         self.assertTrue(new.exists())                          # a writer may still be about to rename it
 
     def test_side_file_is_put_in_place_with_retries(self):
-        with patch.object(ledger, "replace", wraps=ledger.replace) as rep:
+        with patch.object(jsonfile, "replace", wraps=jsonfile.replace) as rep:
             self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1"})
         self.assertTrue(any(c.args[1].parent.name == ledger.SIDE_DIR for c in rep.call_args_list))
 

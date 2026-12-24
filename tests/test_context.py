@@ -52,11 +52,11 @@ class TestHint(Env):
         notices = ["<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
                    f"  {MARK}: the background ccx run r1 you started has finished] ok"]
         state = p.state / "context-hints.json"
-        for turns, before in ((30, None), (50, '{"s1": 30, "#shown": {"s1": 1}}')):   # before the first, and when due
+        for turns, before in ((30, None), (50, {"s1": 30, "#shown": {"s1": 1}})):   # before the first, and when due
             transcript(f, turns, 400_000)
             for prompt in notices:
                 self.assertEqual(context.hint(p, "claude", {**hook, "prompt": prompt}), "")
-            self.assertEqual(state.read_text(encoding="utf-8") if state.exists() else None, before)
+            self.assertEqual(json.loads(state.read_text(encoding="utf-8")) if state.exists() else None, before)
             self.assertNotEqual(context.hint(p, "claude", {**hook, "prompt": "go on"}), "")
         transcript(f, 90, 400_000)                                            # a mention further in is a person's turn
         self.assertNotEqual(context.hint(p, "claude", {**hook, "prompt": "why <task-notification> here?"}), "")
