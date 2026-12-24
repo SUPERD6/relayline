@@ -207,7 +207,7 @@ class TestDelegatedCodexRun(AdapterEnv):
 
     def test_one_that_ended_early_takes_its_own_way(self):
         n = len(self.calls())
-        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "review z",
+        out = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--no-fallback", "review z",
                      env={"FAKE_STATUS_CODEX": "blocked_then_auth", "FAKE_QUESTION": "need node_repl"}, code=2)
         self.assertFalse([c for c in self.calls()[n:] if "You said you need" in c["prompt"]])
         self.assertNotIn("mcp_retry", out)
