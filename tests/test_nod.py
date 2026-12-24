@@ -158,7 +158,8 @@ class TestWhatTheYesCovers(NodEnv):
         self.assertTrue(yes.allows({**it, "status": "failed", "failures": 1, "run": "r"}))
         wq.update(self.work, one, brief="look at <one> and delete the rest")
         self.assertEqual(self.run_list()["needs_approval"], [one])
-        self.assertEqual((self.asked("one"), self.item(two)["status"]), ([], "done"))
+        self.assertEqual(self.run_list()["needs_approval"], [one])          # also when it is the last one
+        self.assertEqual((self.asked("one"), self.item(two)["status"], self.due()["why"]), ([], "done", "look"))
 
     def test_a_project_that_is_to_be_left_as_it_is(self):
         """L0: that files may be changed at all is a yes of its own, whichever came first."""
@@ -166,15 +167,57 @@ class TestWhatTheYesCovers(NodEnv):
         write, read = self.add("w", mode="write"), self.add("r")
         level = self.work / ".ccx" / "autonomy.toml"
         level.write_text('level = "L0"\n', encoding="utf-8")
-        self.assertIn("ccx autonomy set L1", self.q("nod")["first"])
-        r = self.ccx("q", "run", "--from", "claude")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("ccx autonomy set L1", r.stdout + r.stderr)
-        self.assertEqual((self.asked("w"), self.asked("r"), level.read_text(encoding="utf-8")), ([], [], 'level = "L0"\n'))
-        level.unlink()
-        self.q("nod")
+        self.assertIn(f"L0 (nothing in it is changed) and {write} would", self.q("nod")["first"])
+        out = self.run_list()
+        self.assertEqual((out["needs_approval"], self.asked("w"), self.item(read)["status"]), ([write], [], "done"))
+        self.assertIn("raised the level", out["next"])
+        self.assertNotIn("from before", out["next"])
+        out = self.run_list()                               # nothing left that may start: it does not try for ever
+        self.assertEqual((out["list"]["next"], out["list"]["why"]), ("at", "held up"))
+        self.assertIn("raised the level", out["list"]["say"])
+        level.unlink()                                      # the same yes goes on
         self.run_list()
-        self.assertEqual([self.item(i)["status"] for i in (write, read)], ["unverified", "done"])
+        self.assertEqual(self.item(write)["status"], "unverified")
+
+    def test_a_project_left_alone_while_the_list_is_at_work(self):
+        self.answers(one=[DONE], two=[DONE])
+        one, two = self.add("one"), self.add("two", mode="write")
+        self.q("nod")
+        yes = nod.standing(wq.load(self.work))
+        level = [False]
+        yes.left_alone = lambda: level[0]
+        self.assertEqual([yes.allows(self.item(i)) for i in (one, two)], [True, True])
+        level[0] = True
+        self.assertEqual([yes.allows(self.item(i)) for i in (one, two)], [True, False])
+
+    def test_a_piece_that_only_reads_has_no_part_that_changes_files(self):
+        parts = json.dumps([{"title": "Say what <p1> does", "brief": "explain <p1>"}, {"title": "Implement <p2>", "brief": "implement <p2> in b.py"}])
+        self.answers(big=[{"status": "blocked", "summary": "SPLIT: too big", "next_step": parts}], p1=[DONE], p2=[DONE])
+        big = self.q("add", "big", "--brief", "explain what <big> does", "--to", "claude")["id"]
+        self.q("nod")
+        out = self.run_list()
+        self.assertEqual((self.item(big)["status"], len(self.asked("p1")), self.asked("p2")), ("split", 1, []))
+        self.assertEqual(len(out["needs_approval"]), 1)
+
+    def test_lines_taken_over_from_elsewhere_are_not_covered(self):
+        self.answers(one=[DONE], two=[DONE], part=[DONE])
+        one, two = self.add("one"), self.add("two")
+        self.q("nod")
+
+        def stray(*rows):
+            with (self.work / ".ccx" / "queue" / "queue.jsonl").open("a", encoding="utf-8", newline="") as f:
+                f.writelines(json.dumps({**r, "ts": time.time()}) + "\n" for r in rows)
+            asked = self.q("confirm", "--all")
+            self.q("confirm", "--all", "--ok", "1", "--code", asked["next"].split()[-1])
+        part = {**self.item(one), "id": "q9", "brief": "look at <part>", "parent": two, "part": True}
+        stray({"ev": "update", "id": one, "resume": "answer", "run": "another"}, {"ev": "add", **part})
+        out = self.run_list()
+        self.assertEqual((out["needs_approval"], self.item(two)["status"], self.asked("one"), self.asked("part")),
+                         ([one, "q9"], "done", [], []))
+        self.q("nod")
+        self.assertEqual(self.due()["ids"], [one, "q9"])
+        stray({"ev": "meta", "budget_usd": 50})
+        self.assertEqual(self.due(), {"next": "no", "why": "no nod"})
 
     def test_the_big_things_are_no_part_of_it(self):
         """The person's word for these is asked for on its own, also while the list has a yes. Reached caps: test_a_reached_budget."""

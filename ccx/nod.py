@@ -5,7 +5,10 @@ covers, what a try that came to nothing makes of its piece, and when the list ca
 The yes is kept in the queue itself, so in ccx's own copy of it (queuecopy.py), which no job can write to: {"at", "pieces":
 {id: a hash of what was agreed}, "gate": it was started with --gate, "over": why it no longer counts, "wait": what the last
 `q run` left the list waiting for, with how the list stood then ("seen"): once it stands otherwise, it can go on}.
-A piece added later, or one that says something else now, is not covered."""
+A piece added later, or one that says something else now, is not covered; nor is a part that changes files of a piece that
+only reads, nor any piece that changes files while the project is at L0. Landing work, a higher cap, deleting and the level
+itself have a yes of their own (onlyperson.py). What `ccx q confirm` takes over is not covered either
+("not": those pieces, noted by queue.load)."""
 from __future__ import annotations
 
 import hashlib
@@ -17,15 +20,18 @@ from pathlib import Path
 from . import decisions, queue as wq
 from .fence import block
 from .printed import one_line
+from .queuerules import mode_of
 from .queueruns import runner
 from .transcript import COMMAND_SECRETS, redact
 
-AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "kind", "to", "model", "files", "uses", "minutes",
+AGREED = ("title", "brief", "deps", "check", "check_from", "mode", "mode_from", "kind", "to", "model", "files", "uses", "minutes",
           "budget_usd")
 OPEN = ("todo", "doing", "dep_blocked")
 TRIES = 5                                   # lines kept of what was tried
 WAIT_S, IN_VAIN = 600, 6                    # after a start that brought nothing on: 10 minutes, then twice as long each time,
                                             # so often (the last after 5 h); then a person has to look
+L0 = ("this project is at L0 (nothing in it is changed) and {ids} would change files. A yes to a list does not cover that: "
+      "once the person has raised the level (`ccx autonomy` shows what sets it), `ccx q run` goes on")
 PARTIAL = "partial"                         # a piece's `why`: its sub-agent did only a part of it (#1053)
 SESSION_NOTES = {                           # a piece's `resume`: why it goes on in the same conversation
     "answer": "You asked a question about this piece; the answer is at the end. Go on from where you were.\n\n",
@@ -48,7 +54,8 @@ class Nod:
     ask_more = "the person's yes is from before {ids}: once they agree to those too, `ccx q nod` again"
 
     def __init__(self, q: dict):
-        self.at, self.gate, self.pieces = None, False, {}
+        self.at, self.gate, self.pieces, self.reads = None, False, {}, set()
+        self.left_alone = lambda: False         # is the project at L0? `q run` puts in what tells
         self.shut, self.stops, self.dated = set(), [], True     # tools at a limit; do all of them say until when?
         self._take(q["meta"]["nod"])
         for i in q["order"]:                # a parent comes before its parts
@@ -57,12 +64,26 @@ class Nod:
     def _take(self, rec: dict) -> None:
         self.at, self.gate = rec["at"], bool(rec.get("gate"))
         self.pieces |= rec["pieces"]
+        self.out = set(rec.get("not") or ())
 
     def allows(self, it: dict) -> bool:
-        i = it["id"]
-        if i not in self.pieces and it.get("part") and it.get("parent") in self.pieces:
+        return self.agreed(it) and (it["id"] in self.reads or not self.left_alone())
+
+    def agreed(self, it: dict) -> bool:
+        i, writes = it["id"], mode_of(it)["mode"] == "write"
+        if i not in self.pieces and it.get("part") and it.get("parent") in self.pieces and not (writes and it["parent"] in self.reads):
             self.pieces[i] = _hash(it)
-        return self.pieces.get(i) == _hash(it)
+        if self.pieces.get(i) != _hash(it) or i in self.out:
+            return False
+        if not writes:
+            self.reads.add(i)
+        return True
+
+    def ask(self, items: list[dict]) -> str:
+        """What to tell the person about pieces that wait for more than this yes."""
+        l0 = [it["id"] for it in items if self.agreed(it)]
+        rest = [it["id"] for it in items if it["id"] not in l0]
+        return ". ".join(filter(None, (l0 and L0.format(ids=", ".join(l0)), rest and self.ask_more.format(ids=", ".join(rest)))))
 
     def limited(self, it: dict, stop: dict, itself: bool, dated: bool) -> None:
         """A run met a usage limit or a missing login: that holds up the pieces for the same tool, not the whole list. One
@@ -109,11 +130,13 @@ def _record(q: dict) -> dict | None:
 
 
 def standing(q: dict) -> Nod | None:
-    """The yes this queue goes by now: None when there is none, or when everything it covered is settled."""
+    """The yes this queue goes by now: None when there is none, or when everything it was about is settled. A piece that was
+    changed since is not covered, and still waits for a new yes."""
     if not _record(q):
         return None
     nod = Nod(q)
-    return nod if any(it["status"] in OPEN and nod.allows(it) for it in q["items"].values()) else None
+    about = {i for i, it in q["items"].items() if nod.agreed(it)} | {*nod.pieces} | nod.out
+    return nod if any(it["status"] in OPEN and i in about for i, it in q["items"].items()) else None
 
 
 def give(root: Path) -> dict:
@@ -324,6 +347,7 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
         else:
             until = max(now + WAIT_S * 2 ** (n - 1), named if named and dated and stop.get("kind") == "quota" else 0)
         why = "limit" if stop.get("kind") == "quota" else "held up"
-        return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why, "say": one_line(_safe(say or "it could not be started"), 300)}}
+        return {**rec, "wait": {"seen": stands, "n": n, "until": until, "named": named, "why": why,
+                                "say": one_line(_safe(say or "it could not be started"), 300)}}
     wq.set_meta(root, "nod", make)
     return due(p, root, cfg, mine=True)

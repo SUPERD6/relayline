@@ -18,7 +18,7 @@ from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..queuerules import _check_retry, _check_retry_options, _mode, _run_record, done_notes, finish_done, root_of, settlement
+from ..queuerules import _check_retry, _check_retry_options, mode_of, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact, stop_note
 from ..stop import DispatchStopped, asked, queue_runner, stop_check_state, stopped_hint
@@ -151,10 +151,7 @@ def _start(a, root: Path) -> int:
     from .delegation import dispatch_grant, dispatch_op, plain_l0
     from .. import autonomy
     info = plain_l0(p, load_config(p), root)
-    standing = getattr(a, "nod", None)
-    if info and standing and (why := _writes_at_l0(standing, wq.load(root))):
-        raise ValueError(why)
-    approved = a.grant is not None or a.approved or bool(standing)
+    approved = a.grant is not None or a.approved or bool(getattr(a, "nod", None))
     if a.grant is not None or (info and a.approved):
         from ..grant_dispatch import prepare
         if why := _none_here(a, p, root):
@@ -182,10 +179,24 @@ def _start(a, root: Path) -> int:
     return _run(a, root)
 
 
+def _level(yes: nod.Nod, root: Path) -> nod.Nod:
+    """The yes, with the project's level as it is each time a piece is to start (read again after a second)."""
+    from .delegation import plain_l0
+    seen = [0.0, False]
+
+    def left_alone() -> bool:
+        if time.monotonic() - seen[0] > 1:
+            seen[1] = bool(plain_l0(paths(), load_config(paths()), root))
+            seen[0] = time.monotonic()
+        return seen[1]
+    yes.left_alone = left_alone
+    return yes
+
+
 def _with_nod(a, root: Path, yes: nod.Nod) -> int:
     """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
     p = paths()
-    a.nod, a.gate, a.ended = yes, bool(getattr(a, "gate", False)) or yes.gate, False
+    a.nod, a.gate, a.ended = _level(yes, root), bool(getattr(a, "gate", False)) or yes.gate, False
     a.before = nod.begins(p, root, load_config(p), a.gate)
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
@@ -200,14 +211,6 @@ def _with_nod(a, root: Path, yes: nod.Nod) -> int:
     return code
 
 
-def _writes_at_l0(yes: nod.Nod, q: dict) -> str | None:
-    """Why the yes to a list does not count in a project that is to be left as it is: that it may be changed at all is a yes
-    of its own."""
-    ids = [i for i in q["order"] if (it := q["items"][i])["status"] in nod.OPEN and yes.allows(it) and _writer(it)]
-    return ids and (f"this project is at L0 (nothing in it is changed), and {', '.join(ids[:8])} would change files. The yes to "
-                    "a list does not cover that: the person says it once with `ccx autonomy set L1`, then `ccx q run` goes on") or None
-
-
 def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
     if a.off:
@@ -216,10 +219,10 @@ def _nod(a, root: Path) -> int:
     from ..nested import inside_job
     if why := inside_job(paths()):
         raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, not a job of ccx: {why}")
-    from .delegation import plain_l0
     said = nod.give(root)
-    if (yes := nod.standing(q := wq.load(root))) and plain_l0(paths(), load_config(paths()), root) and (why := _writes_at_l0(yes, q)):
-        said["first"] = why
+    q = wq.load(root)
+    if (yes := nod.standing(q)) and (held := [it for i in said["nod"] if not _level(yes, root).allows(it := q["items"][i])]):
+        said["first"] = yes.ask(held)
     if waits := wq.to_confirm(root):
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
     limit = wq.failure_limit(load_config(paths()))
@@ -770,7 +773,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if it.get("budget_usd") is not None and float(it.get("cost_usd") or 0) >= float(it["budget_usd"]):
             wq.update(root, it["id"], status="blocked", summary="its budget is used up")
             return {"id": it["id"], "status": "blocked", "why": "budget"}
-        m = _mode(it)                                      # before SPLIT_HINT is added (see _mode)
+        m = mode_of(it)                                      # before SPLIT_HINT is added (see mode_of)
         spec = {"brief": it["brief"] + ("\n\n" + wq.SPLIT_HINT if it.get("depth", 0) < wq.MAX_DEPTH else ""),
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
                 "mode_source": m["source"], "mode_why": m["why"], "cwd": str(root), "force": True,
@@ -1067,7 +1070,7 @@ def _limit(q, batch=None) -> float | None:
 
 
 def _holds(p, batch) -> Holds:
-    return Holds(p, lambda q: _limit(q, batch), lambda it: _mode(it)["mode"])
+    return Holds(p, lambda q: _limit(q, batch), lambda it: mode_of(it)["mode"])
 
 
 def _budget_stop(q, batch):
@@ -1119,7 +1122,7 @@ def _limited(standing: nod.Nod | None, it: dict, rec: dict | None) -> dict | Non
 
 
 def _writer(it: dict) -> bool:
-    return _mode(it)["mode"] == "write"
+    return mode_of(it)["mode"] == "write"
 
 
 def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, waiting: int = 0) -> dict[str, bool]:
@@ -1586,7 +1589,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
                 need.add(i)
         if need:
             out["needs_approval"] = [i for i in q["order"] if i in need]
-            actions.append(batch.ask_more.format(ids=", ".join(out["needs_approval"])))
+            actions.append(batch.ask([q["items"][i] for i in out["needs_approval"]]) if isinstance(batch, nod.Nod) else
+                           batch.ask_more.format(ids=", ".join(out["needs_approval"])))
     again = False
     if pending:
         again = not out.get("waiting") and any(
@@ -1644,7 +1648,7 @@ def _run(a, root: Path) -> int:
             if getattr(a, "nod", None):
                 if out.get("stopped") == "ccx stop":
                     nod.end(root, "ccx stop")
-                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, dated=a.nod.dated)
+                out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, out.get("next") if out.get("needs_approval") else None, dated=a.nod.dated)
                 a.ended = True
     except grants.Refused as exc:
         out, code = _grant_refusal(paths(), a, exc), 0

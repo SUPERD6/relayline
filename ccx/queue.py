@@ -610,6 +610,11 @@ def from_events(root: Path, events) -> dict:
             it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
             it["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
+            if isinstance(said := ev.get("confirmed"), dict) and said.get("ok") and isinstance(nod := meta.get("nod"), dict):
+                # lines that ccx did not write came in: the yes to the list was not to these pieces (ccx/nod.py), and to
+                # none when it is about the budget or the whole queue
+                ids = said.get("ids") or [None]
+                meta["nod"] = {**nod, "not": [*nod.get("not", []), *ids]} if items.keys() >= {*ids} else None
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
 
