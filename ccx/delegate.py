@@ -32,12 +32,12 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import handover, jobcost, metering, plan_check, quota, readwatch, recover, repofiles, subagents
+from . import handover, jobcost, metering, plan_check, queuecopy, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     codex_home, codex_repo_settings_off, subagent_switches)
+                     codex_home, codex_repo_settings_off, codex_write_reach, subagent_switches)
 from .cliparts import Outcome, usage_dict
 from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_start, wall_now, without_launcher_vars
 from .rungs import split_rung
@@ -1203,14 +1203,34 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
     return closed
 
 
+def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provider: list[str], record: dict, *, lean: bool,
+                      foreign: bool) -> list[str]:
+    """`perm` for a Codex attempt that may write: fewer tools, and no further than [codex_subagent] write_reach."""
+    from .agents.codex import LEAN_TOOLS, LEAN_TOOLS_NATIVE, write_reach
+    if lean:
+        # [subagent] codex_lean_tools: a write piece without web search, image generation and goals (read and
+        # research runs keep web); apps / plugins too on OpenAI's own server (a provider run has them off already)
+        perm = [*perm, *LEAN_TOOLS, *([] if foreign else LEAN_TOOLS_NATIVE)]
+    if mode == "write":
+        perm = write_reach(reach, cfg, provider, record) + perm         # first: what the person wrote outranks it
+    return perm
+
+
+def _before_anything(p: Paths, cfg: dict, parent: str | None, cwd: str) -> None:
+    """The stops that hold for every run, then a look at the project's queue."""
+    from .stop import dispatch_guard
+    dispatch_guard(p, parent)
+    depth_guard(cfg)
+    queuecopy.begin(p, cwd=cwd)              # before an agent can write in a project: what its queue holds now is known
+
+
 @quota.reading_scope()
 @_with_beat
 def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     from .stop import DispatchStopped, dispatch_guard
     cfg = load_config(p)
     parent = req.queue_run or os.environ.get("CCX_PARENT_RUN")
-    dispatch_guard(p, parent)
-    depth_guard(cfg)
+    _before_anything(p, cfg, parent, req.cwd)
     if req.subagents == "off":
         req.allow_subagents = False
     timeout = int(cfg["defaults"].get("timeout_sec", 1800))
@@ -1309,6 +1329,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    reach = codex_write_reach(cfg) if req.mode == "write" else ""       # a wrong value stops it here too
     carried = ((req.route or {}).get("carried_on") or {}).get("session")
     jobcost.usual(req, cfg)
     if not told and not cont:
@@ -1928,11 +1949,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 perm += ["-c", f"agents.max_concurrent_threads_per_session={sp['threads']}"]
             if sp["model"]:
                 perm += ["-c", f'agents.default_subagent_model="{sp["model"]}"']
-        if cli == "codex" and switches["codex_lean_tools"] and req.mode != "read":
-            # [subagent] codex_lean_tools: a write piece without web search, image generation and goals (read and
-            # research runs keep web); apps / plugins too on OpenAI's own server (a provider run has them off above)
-            from .agents.codex import LEAN_TOOLS, LEAN_TOOLS_NATIVE
-            perm += [*LEAN_TOOLS, *([] if foreign else LEAN_TOOLS_NATIVE)]
+        if cli == "codex" and req.mode != "read":
+            perm = _codex_write_args(perm, req.mode, cfg, reach, prov_args, record,
+                                     lean=switches["codex_lean_tools"], foreign=foreign)
         if foreign and cli == "claude":
             # --bare: auth is strictly ANTHROPIC_API_KEY, OAuth and keychain are never read (claude 2.1.309 --help),
             # so the caller's Claude login can't reach the provider's server

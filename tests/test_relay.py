@@ -15,9 +15,10 @@ from ccx.relay import continue_packet, sync_hook
 
 @contextmanager
 def no_git_config():
-    """For a test that replaces subprocess.Popen for the whole process: git's settings (#1656) and tree (#774) are not read."""
+    """For a test that replaces subprocess.Popen for the whole process: git's settings (#1656) and tree (#774) are not read,
+    nor is git asked which project's queue ccx may have to take over."""
     with (patch.multiple("ccx.gitconfig", state=lambda *a, **k: {}, settle=lambda *a, **k: False),
-          patch("ccx.workspace.full_tree", return_value=None)):
+          patch("ccx.workspace.full_tree", return_value=None), patch("ccx.queuecopy.begin")):
         yield
 
 
@@ -336,6 +337,7 @@ class TestRelay(Env):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         call = json.loads((self.work / "relay-fake-call.json").read_text(encoding="utf-8"))
         self.assertEqual(call["argv"][:2], ["exec", "--json"])
+        self.assertIn("sandbox_workspace_write.network_access=false", call["argv"])         # [codex_subagent] write_reach
         self.assertIn("git diff --cached", call["prompt"])
         self.assertEqual((self.git("diff", "--cached"), self.git("diff")), (staged, diff))
         self.assertEqual(self.ccx(*args, "--launch").returncode, 3)  # no duplicate writer

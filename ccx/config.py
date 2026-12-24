@@ -386,6 +386,19 @@ def codex_repo_settings_off(cfg: dict) -> bool:
     return (cfg.get("codex_subagent") or {}).get("read_ignore_repo_settings", True) is not False
 
 
+WRITE_REACHES = ("project", "network", "config")
+
+
+def codex_write_reach(cfg: dict) -> str:
+    """[codex_subagent] write_reach: what a write-mode Codex run may reach besides reading. "project" (default): it writes
+    in the task's folder and the temporary folder, its commands have no network; "network": the same with network;
+    "config": what ~/.codex/config.toml opens."""
+    reach = (cfg.get("codex_subagent") or {}).get("write_reach", "project")
+    if reach not in WRITE_REACHES:
+        raise ValueError(f"codex_subagent.write_reach must be one of {', '.join(WRITE_REACHES)}")
+    return reach
+
+
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 

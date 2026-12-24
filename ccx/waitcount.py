@@ -5,6 +5,7 @@ email, ssl, the console panels); counting again still goes through `needsyou.wai
 and `waiting.asks`, imported only then."""
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 
@@ -31,7 +32,7 @@ def book(p: Paths) -> list | None:
     side = side_stamp(p)                         # #1679: rows kept in side files (rare) change it as well
     from .holds import FOLDERS
     asked = []
-    for f in (p.state / "put-off", *(p.state / x for x in FOLDERS), p.state / "intake.json"):
+    for f in (p.state / "put-off", p.state / "only-person", *(p.state / x for x in FOLDERS), p.state / "intake.json"):
         try:
             asked.append(f.stat().st_mtime_ns)
         except OSError:
@@ -54,6 +55,14 @@ def cached(p: Paths, ttl: float | None) -> tuple[int, float] | None:
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         pass
     return None
+
+
+def outdated(p: Paths) -> None:
+    """Something that `book` does not see was settled (`ccx q confirm`): the next start counts again, and a hook that has
+    no time for it still has the last count."""
+    from .tailread import write_json
+    with contextlib.suppress(OSError, ValueError, TypeError, RecursionError):
+        write_json(p.state / FILE, {**json.loads((p.state / FILE).read_text(encoding="utf-8")), "ledger": "outdated"})
 
 
 def recount(p: Paths, write=None) -> tuple[int, float]:
@@ -79,7 +88,7 @@ def waiting_count(p: Paths, ttl: float = WAITING_TTL_S, share: float | None = No
     sessions starting at once on a cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again
     when it is older, or when anything `book` looks at changed (the ledger: a run ended, a verdict or a dismissal
     was recorded; a job put off, a hold, the issues). Other changes show up at most `ttl` late: a put-off job
-    started or withdrawn since, a run folder deleted or edited by hand, a project root removed, a run passing 7
+    started or withdrawn since, a line in a work queue that ccx did not write, a run folder deleted or edited by hand, a project root removed, a run passing 7
     days, a resume just started (its run.json is written at once, the ledger line only when it ends). The start
     summary's process (#1689) counts again after every start, so the cache is usually a few seconds old.
     `share` (in a hook): counting on the spot may take this long; past it, the last count and its time, whatever its

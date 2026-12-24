@@ -33,9 +33,9 @@ Read 使用官方说明的 `//c/...` 盘符归一化；不能据此声称所有�
 需要所有进程都不可读取时，应使用外部操作系统隔离。
 
 Codex（#289 起）改用 **permission profile** 运行，不再用旧的沙箱模式：ccx 把自己传的
-`-c sandbox_mode="read-only"` / `"workspace-write"` 换成 `-c default_permissions="ccx-credential-guard"` 和内联的
-`-c permissions.ccx-credential-guard={extends=":read-only"|":workspace", filesystem={<目标>="deny", ...}}`，
-禁读目标与 Claude 相同（Windows 上的 ssh 钥匙除外，见上），并加 `--ignore-rules`：execpolicy 的 `allow` 规则会让命令在沙箱外运行，deny 管不到（这也让本次运行的 `forbidden` 规则失效）。不写用户的 Codex 配置文件；`exec resume` 用同样的参数。
+`-c sandbox_mode="read-only"` / `"workspace-write"` 换成 `-c default_permissions="ccx-credential-guard-<run>"` 和内联的
+`-c permissions.ccx-credential-guard-<run>={extends=":read-only"|":workspace", filesystem={<目标>="deny", ...}}`，
+禁读目标与 Claude 相同（Windows 上的 ssh 钥匙除外，见上），并加 `--ignore-rules`：execpolicy 的 `allow` 规则会让命令在沙箱外运行，deny 管不到（这也让本次运行的 `forbidden` 规则失效）。ccx 自己的 `write_reach` 参数也去掉：这个 profile 只能改任务所在的文件夹和临时文件夹，并写明 `network={enabled=false}`，`write_reach = "network"` 时是 `true`。`<run>` 每次运行都不一样。不写用户的 Codex 配置文件；`exec resume` 用同样的参数。
 参数无法检查或会让 profile 失效时，启动前拒绝（配置错误，不产生尝试）：`--sandbox`/`-s`、
 `--dangerously-bypass-approvals-and-sandbox`、`--approve-for-me`、`-p/--profile`、`--full-auto`、`--yolo`（含 `--参数=值` 和连写的 `-s值`）、
 `sandbox_mode="danger-full-access"`、已有 `default_permissions`/`permissions*`/`profile`/`profiles*`/`sandbox_workspace_write` 覆盖、
