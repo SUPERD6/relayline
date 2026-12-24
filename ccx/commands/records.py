@@ -206,11 +206,14 @@ def _doing(p, rec, rid) -> dict:
 
 def _happened(p, rec: dict) -> list[str]:
     """What happened in the whole job of this run, from its first run on (ccx/happened.py)."""
-    try:
-        found, before = jobcost.runs(p, rec)
-    except (AttributeError, TypeError, KeyError, ValueError, RecursionError):       # an odd old record somewhere
-        found, before = {rec["run_id"]: rec}, {rec["run_id"]: happened.after(p.runs / rec["run_id"])}
-    found = jobcost.past_damaged(p, found, [Path(x).name for x in before.values() if x])
+    found = {rec["run_id"]: rec}
+    for look in lambda: jobcost.runs(p, rec), lambda: (found, {rec["run_id"]: happened.after(p.runs / rec["run_id"])}):
+        try:
+            of_it, before = look()
+            found = jobcost.past_damaged(p, of_it, [Path(x).name for x in before.values() if x])
+            break
+        except (AttributeError, TypeError, KeyError, ValueError, RecursionError):   # an odd old record somewhere
+            continue
     out = ["what happened:"]
     for rid, one in sorted(found.items(), key=lambda x: (x[0][:15], happened.number((x[1] or {}).get("ts")))):
         rows = [f"{when}  {what}" for when, what in happened.lines(p.runs / rid, one)]

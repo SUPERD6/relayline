@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import events, hookbudget
+from .assessment import in_words, review_shown
 from .jsonfile import read_json
 from .printed import one_line
 
@@ -73,9 +74,10 @@ def facts(run_dir: Path, rec: dict) -> list[tuple[str, str, dict]]:
         if not checks or row != _check(checks[-1]):
             out.append(("check", "ccx", {**row[2], "counts": True}))
     if review := _dict(rec.get("review")):
-        found = review.get("issues")
+        found, shown = review.get("issues"), review_shown(review)
         out.append(("review", "ccx", _data(run=review.get("run_id"), verdict=review.get("verdict"), by=review.get("by"),
-                                           owed=review.get("owed") or None, issues=len(found) if isinstance(found, list) else found)))
+                                           shown=shown if shown != review.get("verdict") else None, late=review.get("late") or None,
+                                           issues=len(found) if isinstance(found, list) else found)))
     asked, why = read_json(run_dir / "stop.request")
     if asked or why:
         who, more = _by(asked or {})
@@ -105,7 +107,11 @@ def missing(rows: list[dict], said: list[tuple[str, str, dict]]) -> list[tuple[s
     """Those of `said` that are not the last word of `rows` on the same thing. What was said and is not any more is no
     event: an older copy of the record may have been written over it."""
     last = {_which(r["kind"], _dict(r.get("data"))): (r.get("who"), r.get("data")) for r in rows}
-    return [(kind, who, data) for kind, who, data in said if last.get(_which(kind, data)) != (who, data)]
+    out = [(kind, who, data) for kind, who, data in said if last.get(_which(kind, data)) != (who, data)]
+    ended = _dict(last.get(_which("end", {}), (None, None))[1]).get("state")
+    if any(kind == "review" and data.get("late") for kind, _, data in said):    # what it found is the record's kind now: no second end
+        out = [x for x in out if x[0] != "end" or x[2].get("state") != ended]
+    return out
 
 
 def job(rec: dict, run_dir: Path) -> str:
@@ -199,10 +205,14 @@ def _words(kind: str, who, d: dict) -> str:
     if kind == "check":
         said = "stopped" if d.get("stopped") else "does not count" if d.get("broken") else "passed" if d.get("passed") else "failed"
         return f"check{'' if d.get('counts') else ' ' + str(d.get('n'))}: {said}{took}" + (" (the one that counts)" if d.get("counts") else "")
-    if kind == "review" and d.get("verdict") == "not-run":
-        return "not reviewed" + (" yet: nobody could" if d.get("owed") else "")
+    if kind == "review" and d.get("verdict") in ("not-run", "skipped"):
+        return ("not reviewed yet" if d.get("shown") == "owed" else "not reviewed" if d["verdict"] == "not-run"
+                else "not reviewed: the settings let it go without")
     if kind == "review":
-        return f"reviewed by {d.get('by') or '?'}: {d.get('verdict')}" + (f", {d['issues']} found" if d.get("issues") else "")
+        said = in_words(d.get("verdict"), d.get("shown") or str(d.get("verdict")))
+        if d.get("shown") == "mutual":
+            return f"{said}: {d.get('by') or '?'}"
+        return f"reviewed {'later ' if d.get('late') else ''}by {d.get('by') or '?'}: {said}" + (f", {d['issues']} found" if d.get("issues") else "")
     if kind == "stop":
         return f"{'given up, without stopping it,' if d.get('abandoned') else 'stop asked for'} by {by}"
     if kind == "end":

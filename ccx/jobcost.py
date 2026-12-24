@@ -103,15 +103,20 @@ def _when(r: dict) -> tuple:
 
 def last_in(p, session: str | None, until: dict | None = None) -> dict | None:
     """The last run of ccx's in this conversation, begun before the run `until`: what `--carry-on` goes on with."""
+    last = _last_id(p, session, until)
+    return _load(p, last) if last else None
+
+
+def _last_id(p, session: str | None, until: dict | None = None) -> str | None:
     rows = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id") and session in (r.get("sessions") or ())
             and (until is None or _when(r) < _when(until))] if session else []
-    return _load(p, max(rows, key=_when)["run_id"]) if rows else None
+    return max(rows, key=_when)["run_id"] if rows else None
 
 
 def _before(p, rec: dict) -> tuple[str | None, dict | None]:
     """(the run this one is said to go on from, its record when there is one)."""
-    up = _up(rec)
-    return up, _load(p, up) if up else last_in(p, _carried(rec), rec)
+    up = _up(rec) or _last_id(p, _carried(rec), rec)
+    return up, _load(p, up) if up else None
 
 
 def _on_the_job(rec: dict) -> bool:
@@ -120,11 +125,11 @@ def _on_the_job(rec: dict) -> bool:
 
 
 def _from(p, rid: str, rec: dict | None) -> str | None:
-    """The run this one went on from: by its record, or by events.jsonl when that is gone or cannot be read."""
-    if rec is None:
-        return happened.after(p.runs / rid)
-    up, old = _before(p, rec)
-    return up or (old or {}).get("run_id")
+    """The run this one went on from: by its record, or by events.jsonl and its row when that is gone or cannot be read."""
+    if rec is not None:
+        return _before(p, rec)[0]
+    row = next((r for r in ledger.rows(p) if r.get("run_id") == rid and not r.get("type")), {})
+    return happened.after(p.runs / rid) or _last_id(p, row.get("carried_on"), {"run_id": rid, "ts": row.get("ts")})
 
 
 def root(p, rec: dict) -> str | None:
@@ -177,7 +182,7 @@ def past_damaged(p, found: dict, up: list[str]) -> dict:
             up += [x for x in [_from(p, rid, found[rid])] if x]
     first, rows = min(found)[:15], {r.get("run_id"): r for r in ledger.rows(p) if not r.get("type")}
     recs = {d.name: _load(p, d.name) for d in p.runs.iterdir() if d.name[:15] >= first and d.name not in found
-            and (d.name not in rows or rows[d.name].get("resume_chain"))}
+            and (d.name not in rows or rows[d.name].get("resume_chain") or rows[d.name].get("carried_on"))}
     later = {rid: _from(p, rid, rec) for rid, rec in recs.items() if rec is None or _on_the_job(rec)}
     while more := [rid for rid, came in later.items() if came in found and rid not in found]:
         found.update({rid: recs[rid] for rid in more})

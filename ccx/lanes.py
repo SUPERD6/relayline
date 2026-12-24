@@ -137,7 +137,17 @@ def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
 
 def run_lanes(lanes: list[list], step: Callable, lim: dict, threads: int) -> list[dict]:
     """Lanes side by side (at most `threads` at once), each one in order; results lane by lane."""
+    broke = []
+
+    def one(ctx, n: int, lane: list) -> list[dict]:
+        if broke:                                # nor when any of them raised: `map` tells of that one when its turn comes
+            return []
+        try:
+            return ctx.run(walk, lane, step, lim, n)
+        except BaseException:
+            broke.append(n)
+            raise
     with ThreadPoolExecutor(max_workers=max(1, min(threads, len(lanes)))) as ex:
-        # map, not submit: once one raises or the wait is cut off, the lanes that have not begun do not begin
-        done = ex.map(lambda ctx, n, lane: ctx.run(walk, lane, step, lim, n), [copy_context() for _ in lanes], range(len(lanes)), lanes)
+        # map, not submit: when the wait is cut off, the lanes that have not begun do not begin
+        done = ex.map(one, [copy_context() for _ in lanes], range(len(lanes)), lanes)
         return [r for lane in done for r in lane]

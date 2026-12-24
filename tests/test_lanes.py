@@ -148,16 +148,17 @@ class TestQueueLanes(AdapterEnv):
 
     def test_a_lane_that_breaks_off_starts_no_waiting_one(self):
         from ccx import lanes
-        begun, gate = [], threading.Event()
+        for breaks in "first", "second":                 # `map` waits for the first one's answer before it looks at the second's
+            begun, gate = [], threading.Event()
 
-        def step(piece, *_a, **_k):
-            begun.append(piece)
-            if piece == "first":
-                raise KeyboardInterrupt
-            gate.wait(5)
+            def step(piece, *_a, **_k):
+                begun.append(piece)
+                if piece == breaks:
+                    raise KeyboardInterrupt
+                gate.wait(5)
 
-        with mock.patch.object(lanes, "walk", lambda lane, step, lim, n: [step(x) for x in lane]):
-            threading.Timer(1, gate.set).start()
-            with self.assertRaises(KeyboardInterrupt):
-                lanes.run_lanes([["first"], ["second"], ["third"], ["fourth"]], step, {}, 2)
-        self.assertNotIn("fourth", begun)
+            with mock.patch.object(lanes, "walk", lambda lane, step, lim, n: [step(x) for x in lane]):
+                threading.Timer(1, gate.set).start()
+                with self.assertRaises(KeyboardInterrupt):
+                    lanes.run_lanes([["first"], ["second"], ["third"], ["fourth"]], step, {}, 2)
+            self.assertNotIn("fourth", begun)

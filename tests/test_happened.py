@@ -14,6 +14,7 @@ import pytest
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
 from ccx import events, happened, lead, ledger, oslock, recover, stop, ui, verdicts, workbench_actions  # noqa: E402
+from ccx.commands import records  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_accept_run import proj  # noqa: E402,F401
 
@@ -79,7 +80,29 @@ def test_a_review_that_comes_later_is_a_line_of_its_own(run, rec):
                    {"verdict": "not-run", "owed": True, "error": "not reviewed yet: y"},
                    {"verdict": "pass", "by": "claude", "late": True}):
         ledger.write_record(run, {**rec, "review": review})
-    assert [x for _, x in happened.lines(run, None) if "review" in x] == ["not reviewed yet: nobody could", "reviewed by claude: pass"]
+    assert [x for _, x in happened.lines(run, None) if "review" in x] == ["not reviewed yet", "reviewed later by claude: pass"]
+
+
+def test_what_a_late_review_finds_is_no_second_end(run, rec):
+    rec.update(state="finished", ok=True, kind="ok", review={"verdict": "not-run", "owed": True})
+    ledger.write_record(run, rec)
+    rec.update(kind="review_issues", review={"verdict": "issues", "by": "claude", "issues": ["x"], "late": True})
+    ledger.write_record(run, rec)
+    assert told(run, "end") == [("end", "ccx", {"state": "finished", "ok": True, "kind": "ok"})]
+    said = [x for _, x in happened.lines(run, rec)]
+    assert "reviewed later by claude: issues, 1 found" in said and not any("review_issues" in x for x in said)
+
+
+@pytest.mark.parametrize("review, words", [
+    ({"verdict": "pass", "by": "codex", "independent": True}, "reviewed by codex: pass"),
+    ({"verdict": "pass", "by": "a + b", "independent": False, "mutual": True}, "reviewed by each other: a + b"),
+    ({"verdict": "pass", "by": "codex", "independent": False}, "reviewed by codex: pass (not independent: counts as not reviewed)"),
+    ({"verdict": "pass", "by": "codex", "issues": ["x"]}, "reviewed by codex: pass (it lists problems: not counted as passed), 1 found"),
+    ({"verdict": "not-run", "error": "x"}, "not reviewed"),
+    ({"verdict": "skipped", "reason": "x"}, "not reviewed: the settings let it go without")])
+def test_a_review_reads_as_it_does_everywhere(run, rec, review, words):
+    ledger.write_record(run, {**rec, "review": review})
+    assert [x for _, x in happened.lines(run, None) if "review" in x] == [words]
 
 
 def test_the_second_yes_is_a_line_of_its_own(run, rec):
@@ -405,3 +428,29 @@ def test_a_damaged_record_of_the_job_hides_no_other(proj, bad):  # noqa: F811
     (proj.runs / ids[1] / "events.jsonl").unlink()                  # written by an older ccx: its record says where it came from
     for asked in ids[0], ids[3]:
         assert [x for x in story(proj, asked) if x in ids] == ids
+
+
+def test_a_leg_that_carried_the_conversation_on_is_told_whichever_record_is_damaged(tmp_path):
+    """The leg's row says which conversation it took over, and the rows which run was the last in it."""
+    p = Paths(tmp_path / "hub")
+    ids = [f"20260101-12000{n}-aaaa" for n in range(3)]
+    for n, rid in enumerate(ids):
+        (p.runs / rid).mkdir(parents=True)
+        rec = {"run_id": rid, "ts": 1000.0 + n, "attempts": [], "state": "finished", "sessions": ["s" if n < 2 else "t"],
+               **({"resumed_from": ids[0], "resume_chain": 1} if n == 1 else {}), **({"route": {"carried_on": {"session": "s"}}} if n == 2 else {}),
+               "started_by": {"who": "line"}}
+        ledger.write_record(p.runs / rid, rec)
+        p.ledger.parent.mkdir(parents=True, exist_ok=True)
+        with p.ledger.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({**rec, **({"carried_on": "s"} if n == 2 else {})}) + "\n")
+    whole = {rid: ledger.load_run(p, rid) for rid in ids}
+    for damaged in ids:
+        (p.runs / damaged / "run.json").write_text("{", encoding="utf-8")
+        for asked in ids:
+            if asked != damaged:
+                said = [x.strip() for x in records._happened(p, whole[asked])]
+                assert [x for x in said if x in ids] == ids and sum("cannot be read" in x for x in said) == 1, (damaged, asked, said)
+        (p.runs / damaged / "run.json").write_text(json.dumps(whole[damaged]), encoding="utf-8")
+    with p.ledger.open("a", encoding="utf-8") as f:                 # an odd old row: the run that was asked for is still told
+        f.write(json.dumps({"run_id": "20250101-000000-aaaa", "sessions": 5}) + "\n")
+    assert f"  {ids[2]}" in records._happened(p, whole[ids[2]])
