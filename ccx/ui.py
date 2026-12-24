@@ -385,6 +385,9 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError(dry["git_error"])
     if dry.get("in_project"):
         raise LookupError(f"{dry['in_project']}. `ccx undo {run_id}` in a terminal has it all")
+    if some := dry.get("still_in_project"):   # the confirm box has no place to say it: terminal
+        raise LookupError(f"undo would put back only the run's own copy, and the project has some of its files as it left them "
+                          f"({', '.join(some[:5])}). `ccx undo {run_id}` in a terminal lists them first")
     if dry.get("nothing_to_undo"):
         raise LookupError(dry["nothing_to_undo"])
     if dry.get("also_undone"):                # #890: the page would undo more than the run it shows

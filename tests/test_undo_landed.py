@@ -199,6 +199,69 @@ def test_what_only_puts_back_is_not_in_the_project(proj):  # noqa: F811
     assert code == 0 and out["applied"] and not (Path(rec["cwd"]) / "c.txt").exists(), out
 
 
+@pytest.mark.parametrize("who", ["the run", "nobody"])
+def test_puts_back_what_was_committed_in_the_copy(proj, who):  # noqa: F811
+    rec = proj.give("open('a.txt','w').write('two\\n')", "change a")
+    proj.git("commit", "-qam", "theirs", cwd=rec["cwd"])
+    commit = "; import subprocess as s; s.run(['git','-c','user.name=t','-c','user.email=t@t','commit','-qam','back'])" if who == "the run" else ""
+    two = proj.give("open('a.txt','w').write('one\\n')" + commit, "not a", after=rec["run_id"])["run_id"]
+    assert not {"in_project", "still_in_project"} & set(undo(proj, two)[1])               # the project had a.txt like that all along
+    code, out = undo(proj, two, "--apply")
+    assert code == 0 and out["applied"] and "still_in_project" not in out, out
+
+
+@pytest.mark.parametrize("end", [True, False])
+def test_the_copy_took_in_a_commit_that_shares_a_file_with_it(proj, end):  # noqa: F811
+    rec = proj.give(DO, "change a")
+    proj.commit({"new.txt": "n", "mine.txt": "x"})                                      # one of its two files is like that there
+    (Path(rec["cwd"]) / "new.txt").unlink()
+    proj.git("merge", "-q", "work", cwd=rec["cwd"])                                      # a fast-forward: the project's own commit
+    if not end:
+        f = proj.runs / rec["run_id"] / "undo.json"
+        f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text(encoding="utf-8")).items() if k not in ("after", "end_blobs")}))
+    out = undo(proj, rec["run_id"])[1]
+    assert "in_project" not in out and out.get("still_in_project") == (["new.txt"] if end else None), out
+    if end:
+        with pytest.raises(LookupError, match="put back only the run's own copy"):
+            ui.undo_preview(Paths(proj.hub), rec["run_id"])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no executable bit there")
+def test_only_the_mode_of_a_file(proj):  # noqa: F811
+    run = proj.give("import os; os.chmod('a.txt', 0o755)", "make a executable")["run_id"]
+    assert not {"in_project", "still_in_project"} & set(undo(proj, run)[1])
+    code, out = undo(proj, run, "--apply")
+    assert code == 0 and out["applied"], out
+
+
+def test_an_earlier_run_that_it_takes_back_too_was_put_in(proj):  # noqa: F811
+    commit = "; import subprocess as s; s.run(['git','add','-A']); s.run(['git','-c','user.name=t','-c','user.email=t@t','commit','-qm','a'])"
+    one = proj.give(DO + commit, "change a and commit")["run_id"]
+    proj.accept(one)
+    two = proj.give("open('b.txt','w').write('b')", "and b", after=one)["run_id"]
+    said = refused(proj, two)["in_project"]
+    assert f"the work of run {one}, which an undo of run {two} takes back too, was put into work" in said
+
+
+def test_merged_by_hand_and_reverted(proj):  # noqa: F811
+    proj.git("config", "user.name", "t"), proj.git("config", "user.email", "t@t")
+    rec = proj.give(DO, "change a")
+    proj.git("add", "a.txt", "new.txt", cwd=rec["cwd"]), proj.git("commit", "-qm", "theirs", cwd=rec["cwd"])
+    proj.git("merge", "-q", "--no-ff", f"ccx/{rec['run_id']}")
+    assert "in_project" in undo(proj, rec["run_id"])[1]
+    proj.git("revert", "--no-edit", "-m", "1", "HEAD")
+    assert not {"in_project", "still_in_project"} & set(undo(proj, rec["run_id"])[1])
+
+
+def test_a_later_run_that_only_its_merge_record_tells_of(proj):  # noqa: F811
+    one = proj.give(DO, "change a")["run_id"]
+    two = proj.give("open('a.txt','w').write('three\\n')", "a again", after=one)["run_id"]
+    proj.accept(two)
+    for name in ("run.json", "undo.json"):
+        (proj.runs / two / name).write_text("{", encoding="utf-8")
+    assert f"with run {two}" in undo(proj, one)[1]["in_project"]
+
+
 def test_took_over_what_the_project_had_since(proj):  # noqa: F811
     import os
     was = dict(os.environ, GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")

@@ -3,6 +3,7 @@ copy, which takes nothing out of the project: so when its work was put there, th
 out, and nothing is changed. Every `ccx undo` goes through here: the command, a grant and the page."""
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .stillthere import merge_tree
 
 PUT = ("merged", "by_hand")
 COMMITS_MAX = 100               # of a copy, looked through for the run's change when no record says that it was put in
+MADE_HERE = re.compile(r"commit|cherry-pick|revert|am\b|rebase.*\((?!start|finish)|.*: Merge made")      # in git's log of a copy
 
 
 def _git(cwd: Path, *args: str) -> tuple[int, str]:
@@ -53,11 +55,18 @@ def _copy(folder: object) -> str:
 
 def copies(p) -> dict[str, str]:
     """{run: the copy of its own it worked in, "" for one that worked in the project itself}, for every run that says where
-    it worked."""
-    out = {}
+    it worked: by its undo.json or run.json, else by the branch that its merge.json names."""
+    out, rest = {}, []
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         if folder := notin.snapshot(d).get("repo") or _record(p, d.name).get("cwd"):
             out[d.name] = _copy(folder)
+        elif (d / "merge.json").is_file():
+            rest.append(d)
+    names = {(canonical(worktree_repo(x)), f"ccx/{Path(x).name}"): x for x in set(out.values()) if x} if rest else {}
+    for d in rest:
+        x = read_json(d / "merge.json")[0] or {}
+        if isinstance(x.get("repo"), str) and (at := names.get((canonical(x["repo"]), x.get("branch")))):
+            out[d.name] = at
     return out
 
 
@@ -135,46 +144,65 @@ def _branches(project: Path, sha: str, copy: Path) -> list[str]:
 
 
 def _changed(project: Path, a: object, b: object) -> dict[str, str]:
-    """{file: its id in `b`, zeros when it is gone} of what differs between two commits or trees."""
+    """{file: its mode and id in `b`, zeros when it is gone} of what differs between two commits or trees."""
     rc, out = _git(project, "diff-tree", "-r", "-z", "--no-renames", str(a), str(b)) if a and b else (1, "")
     parts = out.split("\0") if rc == 0 else []
-    return {name: meta.split()[3] for meta, name in zip(parts[::2], parts[1::2]) if len(meta.split()) == 5}
+    return {name: f"{m[1]} {m[3]}" for meta, name in zip(parts[::2], parts[1::2]) if len(m := meta.split()) == 5}
+
+
+def _same(project: Path, files: dict[str, str], commit: str) -> list[str]:
+    """Those of `files` ({file: mode and id, or the id alone}) that are like that in the commit."""
+    rc, out = _git(project, "ls-tree", "-r", "-z", commit) if files else (1, "")
+    has = {n: m.split() for m, _, n in (x.partition("\t") for x in out.split("\0")) if n}
+    return [n for n, x in files.items() if rc == 0 and (
+        [y.strip("0") for y in x.split()] == ["", ""] if n not in has else x in (has[n][2], f"{has[n][0]} {has[n][2]}"))]
+
+
+def _committed_here(project: Path, copy: Path) -> set[str] | None:
+    """The commits made in the copy, by git's own log of it: not the project's, which a `git merge` or a reset brought. None
+    when there is no such log."""
+    rc, out = _git(copy, "log", "-g", "--format=%H %gs", "HEAD") if copy.is_dir() else \
+        _git(project, "log", "-g", "--format=%H %gs", f"refs/heads/ccx/{copy.name}")
+    return {x.split()[0] for x in out.splitlines() if MADE_HERE.match(x.partition(" ")[2])} if rc == 0 and out else None
 
 
 def _by_git(p, project: Path, copy: Path, run_id: str) -> tuple[list[str], list[str]]:
     """What git shows of this run's change being in the project, though no record says so (merged by hand, say): (the branches
     that have it, []), or ([], the files that are there as the run left them, when only some of them are). A commit counts
-    that the run made, or that somebody made of its files in the copy afterwards; so does its text, for a squash."""
+    that was made in the copy during the run, or one with all of its files as it left them; so does their text, for a squash."""
     snap = notin.snapshot(p.runs / run_id)
     after = snap.get("after") if isinstance(snap.get("after"), dict) else {}
     start, end, base = snap.get("head"), after.get("head"), workspace.git_base(snap) if snap else None
     rc, tip = _git(copy, "rev-parse", "HEAD") if copy.is_dir() else _git(project, "rev-parse", "-q", "--verify", f"refs/heads/ccx/{copy.name}")
-    began = int(_began(p, notin.undo_group(p.runs / run_id)))
+    began, here = int(_began(p, notin.undo_group(p.runs / run_id))), _committed_here(project, copy)
+    before = _changed(project, after.get("tree"), base)         # its files as they were when it began
 
     def commits(a: object, b: object, since: int = 0) -> list[str]:
         rc, out = _git(project, "rev-list", "--timestamp", f"--max-count={COMMITS_MAX}", f"{a}..{b}") if a and b else (1, "")
         return [x.split()[1] for x in reversed(out.splitlines()) if int(x.split()[0]) >= since] if rc == 0 else []
 
-    def same(files: dict[str, str], commit: str) -> list[str]:
-        rc, out = _git(project, "ls-tree", "-r", "-z", commit) if files else (1, "")
-        has = {n: m.split()[2] for m, _, n in (x.partition("\t") for x in out.split("\0")) if n} if rc == 0 else {}
-        return [n for n, b in files.items() if rc == 0 and has.get(n, "0" * len(b)) == b]
-    made = commits(start, end or (tip if rc == 0 else None), began)
+    def have(sha: str) -> list[str]:                            # not a branch where all of it was reverted
+        return [b for b in _branches(project, sha, copy) if not before or len(_same(project, before, b)) < len(before)]
+    made = [x for x in commits(start, end or (tip if rc == 0 else None), began) if here is None or x in here]
     for sha in made:
-        if has := _branches(project, sha, copy):
+        if has := have(sha):
             return has, []
     ours = _changed(project, base, after.get("tree"))           # what it left without a commit: without what it only put back
     if not made:                                                # to the last commit, or took over from the project
         left = _changed(project, end, after.get("tree"))
-        ours = {n: b for n, b in ours.items() if left.get(n) == b}
+        ours = {n: x for n, x in ours.items() if left.get(n) == x}
+    rc_, fork = _git(project, "merge-base", str(start), "HEAD")
+    if rc_ == 0:                                                # and without what the project had like that all along
+        apart = _changed(project, fork, after.get("tree"))
+        ours = {n: x for n, x in ours.items() if n in apart}
     new = snap.get("end_blobs")
-    ours |= {n: b for n, b in new.items() if n not in (snap.get("untracked") or [])} if isinstance(new, dict) else {}
-    for sha in commits(end, tip if rc == 0 else None):
-        if same(ours, sha):
-            if has := _branches(project, sha, copy):
+    ours |= {n: x for n, x in new.items() if n not in (snap.get("untracked") or [])} if isinstance(new, dict) else {}
+    for sha in commits(end, tip if rc == 0 else None) if ours else ():
+        if len(_same(project, ours, sha)) == len(ours):
+            if has := have(sha):
                 return has, []
             break
-    there = same(ours, "HEAD")
+    there = _same(project, ours, "HEAD")
     return (["HEAD"], []) if ours and len(there) == len(ours) else ([], there)
 
 
@@ -229,9 +257,12 @@ def look(p, run_id: str) -> tuple[dict | None, list[str]]:
     states = [(x, _merge_of(project, x)) for x in puts]
     x, state = next((s for s in states if s[1] == "in"), states[0])
     into, head = autonomy.shown(x["into"]) if x.get("into") else "the project", str(x.get("head") or "")[:12]
-    along = ("" if who == run_id else f" with run {who}, which went on in the same copy and took it along" if who in later else
-             f": that of run {who}, which this undo takes back too")
-    why = f"the work of run {run_id} was put into {into}{along} (它的改动已经收进 {into} 了)"
+    if who in (run_id, *later):
+        along = "" if who == run_id else f" with run {who}, which went on in the same copy and took it along"
+        why = f"the work of run {run_id} was put into {into}{along} (它的改动已经收进 {into} 了)"
+    else:
+        why = (f"the work of run {who}, which an undo of run {run_id} takes back too, was put into {into} "
+               f"({who} 的改动已经收进 {into} 了，撤 {run_id} 会连它一起撤)")
     out |= {**({"into": x["into"]} if x.get("into") else {}), **({"merge": x["head"]} if state else {})}
     if state == "in":
         more = len([s for s in states if s[1] == "in"]) - 1
