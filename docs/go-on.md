@@ -59,6 +59,6 @@ can still send it to sleep, and nothing is changed in the system's settings.
 - A run that a power cut ended could not write down how it left its files; there ccx goes by the times of the files.
 
 Evidence: **engineering check**, with fake AI tools. With the real Task Scheduler of GitHub's Windows Server and a fake Claude Code
-(2026-12-24, one run): the entry was registered, started ccx 62 seconds later, the work went on and ended, and nothing was left; registering takes
+(2026-12-24, two runs): the entry was registered, started ccx 62 seconds later, the work went on and ended, and nothing was left; registering takes
 about 0.08 s, `run.go_on false` 0.15 s. **Unknown:** waking a sleeping computer, going on after a real restart or power cut
 (a restart by Windows Update may end the AI tool first, and the run may then look like an ordinary error), a real tool's limit.
