@@ -1105,7 +1105,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if reset:
             out["resets_at"] = _when(reset)
         return end("failed", name, stop.replace("the previous step", f"the {name} stage")
-                   + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else "")
+                   + (f" (kind {kind_})" if kind_ else "")
+                   + (f"; {login}" if (login := (rec.get("check") or {}).get("login_hint")) else "")
+                   + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
     def marked(build: dict, v: dict, rec: dict) -> dict:
@@ -1357,7 +1359,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         elif chk.get("git_held"):
             end("failed", "docs", gitconfig.said_held(chk["git_held"]))
         elif said == "failed":
-            end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). {undo}")
+            end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). "
+                                  + (f"{chk['login_hint']}. " if chk.get("login_hint") else "") + undo)
         else:
             passed("docs check")
 

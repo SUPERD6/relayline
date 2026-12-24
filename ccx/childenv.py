@@ -293,7 +293,7 @@ def check_hint(names: list[str], output: str, cfg: dict | None, passed: bool = F
                "sub-agents get what is on it too)")
     else:
         how = _pass_advice(set(said or names), cfg)
-    how = f"If you know this check needs one: {how.removeprefix('if the task needs one: ')}"
+    how = "If you know this check needs one: " + re.sub(r"^if the task needs one[:,] ", "", how)
     if passed:
         return "", f"this check passed without {took}, and its output names it: a test may have been skipped. {how}"
     if not said:

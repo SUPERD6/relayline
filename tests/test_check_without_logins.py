@@ -60,6 +60,8 @@ def test_the_switch_restores_the_old_way(place):
 def test_settings_that_cannot_be_read_let_no_login_through(place):
     place(SHOW, "[security\n")
     assert place.seen() == KEPT
+    # no ready command: it would replace a list ccx could not read
+    assert "ccx config set security.env_pass" not in place("import os\nos.environ['ZAI_API_KEY']\n", "[security\n")["login_hint"]
 
 
 def test_a_check_that_misses_its_key_says_so_and_how_to_pass_it(place):
@@ -112,6 +114,7 @@ def test_a_run_says_it_in_its_receipt(box):  # noqa: F811
     (box.work / "needs.py").write_text("import os\nos.environ['DEEPSEEK_API_KEY']\n", encoding="utf-8")
     r, out = native_run(box, "claude", "--mode", "write", "--check", f'"{sys.executable}" needs.py', "--no-escalate")
     assert "failed without DEEPSEEK_API_KEY" in out["check"]["login_hint"], r.stdout + r.stderr
+    assert out["hint"].index("failed without DEEPSEEK_API_KEY") < out["hint"].index("ccx resume")
     assert record(box, out["run_id"])["check"]["env_withheld"]
 
 

@@ -739,6 +739,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
+        if login := (rec.get("check") or {}).get("login_hint"):
+            out["login_hint"] = login
         if res.get("for_the_person"):
             out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):

@@ -2221,9 +2221,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
 - The acceptance command (`--check`) gets no AI login at all, the sub-agent's own neither: it runs code the sub-agent
   wrote. Addresses, `GH_TOKEN` and everything else not on the list stay. When a check fails and its output is about a
   login, or passes and names one of these variables, the receipt says so and how to pass one (`check.login_hint`), so
-  that it is not taken for a fault in the code; the check's record names what was taken out (`env_withheld`). A check
-  that really calls an AI service needs its variable in `security.env_pass`; tests that skip without a key now skip here
-  too, and the check can pass without them. Checked on made-up keys only.
+  that it is not taken for a fault in the code; the check's record names what was taken out (`env_withheld`), and
+  output that names one is kept with a line that ccx took it out. A check that really calls an AI service needs its
+  variable in `security.env_pass`; tests that skip without a key now skip here too, and the check can pass without them. Checked on made-up keys only.
 - Native Codex also gets what `env_key` / `env_http_headers` of any provider in your Codex `config.toml` (in
   `CODEX_HOME`, else `~/.codex`) or on its command line point to, and `AWS_BEARER_TOKEN_BEDROCK` when the selected
   provider is Amazon Bedrock. Not read: the task directory's `.codex/config.toml`, a relative `CODEX_HOME`, profile

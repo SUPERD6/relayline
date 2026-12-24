@@ -254,7 +254,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
                            f"re-runs it); fix them: ccx resume {record['run_id']} \"fix the undefined names\"")
         elif record["kind"] == "check_failed":
-            out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); "
+            login = record["check"].get("login_hint")
+            out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); " +
+                           (f"first: {login}. If it is the code after all: " if login else "") +
                            f"see `ccx show {record['run_id']} --full`, or continue: ccx resume {record['run_id']} "
                            f"\"the check fails: fix it\"")
         if record["kind"] == BASELINE_FAILED:

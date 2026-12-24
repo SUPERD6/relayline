@@ -836,12 +836,13 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     check_env = without_launcher_vars(os.environ if env is None else env)
     from .plan_check import env_for
     check_env = env_for(log_dir, check_env, cmd)   # a plan's file checks: git's path, where changes count from
+    unread = False
     try:
         cfg = load_config()
     except (OSError, ValueError):                  # settings that cannot be read: the names that ship with ccx
         if os.name == "nt":
             raise
-        cfg = {}
+        cfg, unread = {}, True
     check_env, withheld = childenv.for_check(check_env, cfg)
     no_cwd_exe = os.name == "nt" and check_no_cwd_exe(cfg)
     if no_cwd_exe:
@@ -891,7 +892,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
                             f".\\{planted.skip[0]} in --check")
                 if hint:
                     stderr = (stderr + "\n" if stderr and not stderr.endswith("\n") else stderr) + hint + "\n"
-            hint, login_hint = childenv.check_hint(withheld, stdout + stderr, cfg, code == 0)
+            hint, login_hint = childenv.check_hint(withheld, stdout + stderr, None if unread else cfg, code == 0)
             tail = (stdout + stderr)[-tail_chars:]
             if hint:                    # above what it printed: whoever keeps only the end keeps the error itself
                 tail = f"{hint}\n{tail}"
