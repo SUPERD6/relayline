@@ -147,6 +147,20 @@ class TestDelegatedCodexRun(AdapterEnv):
         self.j("resume", out["run_id"], "and the next one")              # the session keeps them: not off, not asked
         self.assertEqual(_off(self.calls()[-1]["argv"]), [])
 
+    def test_the_go_on_of_a_write_run_keeps_it_in_its_folder(self):
+        # write_reach (batch 20): the go-on turns the servers on, not the network or other folders. Codex starts its MCP
+        # servers itself, outside the sandbox of the sub-agent's commands: with network_access=false a stdio server
+        # started, reached 127.0.0.1 and was offered to the model (codex-cli 0.177.3, a stand-in model, Windows,
+        # 2026-12-24; a host outside the machine not tried)
+        self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "fix the cites",
+               env={"FAKE_STATUS_CODEX": "blocked_then_done", "FAKE_QUESTION": "need node_repl"})
+        first, second = self.calls()[-2:]
+        self.assertEqual(len(_off(first["argv"])), 2)
+        self.assertEqual(_off(second["argv"]), [])
+        for c in (first, second):
+            self.assertIn("sandbox_workspace_write.network_access=false", c["argv"])
+            self.assertIn("sandbox_workspace_write.writable_roots=[]", c["argv"])
+
     def test_the_next_leg_of_a_job_goes_by_its_own_mcp(self):
         one = self.j("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "read", "--mcp", "look it up")
         self.assertEqual(_off(self.calls()[-1]["argv"]), [])

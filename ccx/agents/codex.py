@@ -234,6 +234,8 @@ def reach_note(reach: str) -> str:
             + (f"For a task that installs or downloads something: {ask}network` (project files and network). " * (
                 reach == "project")) + f"For all that config.toml opens: {ask}config` "
             "(not with security.credential_guard on: it never uses these settings)")
+
+
 def user_mcp_servers() -> list[str]:
     """The MCP servers ~/.codex/config.toml starts (an `enabled = false` one is left out). Only these: `-c
     mcp_servers.<name>.enabled=false` for a server no loaded config defines stops Codex with "invalid transport"
