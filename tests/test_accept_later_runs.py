@@ -1,6 +1,7 @@
 """Several runs of one work, an older version of a queue's piece, and work merged by hand: `ccx q accept` takes the run it
 was given or says why not, and what was judged right stays in every list until it is in. Real git, a fake sub-agent."""
 import json
+import os
 
 import pytest
 
@@ -154,14 +155,32 @@ def test_a_resume_that_stopped_before_it_changed_anything(proj):  # noqa: F811
     assert proj.accept(a)["accepted"][0]["run"] == a and (proj.work / "a.txt").read_text() == "two\n"
 
 
-def test_a_run_that_put_the_files_of_an_older_one_back_did_change_something(proj):  # noqa: F811
-    one = proj.give(TWO, "change a")["run_id"]
-    two = go_on(proj, one, "open('a.txt','w').write('three\\n')")
-    verify(proj, two, "--ok", "1")
-    back = go_on(proj, one, TWO)                            # from the first run again: its files are the first one's
-    verify(proj, back, "--ok", "0", "--reason", "wrong")
+@pytest.mark.parametrize("name", ["a.txt", "new.txt"])
+@pytest.mark.parametrize("back", ["to an older run", "to the start"])
+def test_a_later_run_that_put_files_back_did_change_something(proj, name, back):  # noqa: F811
+    def put(text):
+        return f"open('{name}','w').write('{text}\\n')"
+    if back == "to an older run":
+        one = proj.give(put("two"), "change it")["run_id"]
+        good = go_on(proj, one, put("three"))
+        verify(proj, good, "--ok", "1")
+        last = go_on(proj, one, put("two"))                 # from the first run again: its files are the first one's
+    else:
+        good = proj.give(put("two"), "change it")["run_id"]
+        verify(proj, good, "--ok", "1")
+        last = go_on(proj, good, put("one") if name == "a.txt" else "os.remove('new.txt')")
     before = proj.state()
-    assert back in why(proj.accept(two, code=2)) and proj.state() == before
+    assert last in why(proj.accept(good, code=2)) and proj.state() == before
+    verify(proj, last, "--ok", "0", "--reason", "wrong")
+    assert last in why(proj.accept(good, code=2)) and proj.state() == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="files have no such bit there")
+def test_a_new_file_made_runnable_later_is_a_change(proj):  # noqa: F811
+    good = proj.give("open('new.sh','w').write('ls')", "add it")["run_id"]
+    verify(proj, good, "--ok", "1")
+    last = go_on(proj, good, "os.chmod('new.sh', 0o755)")
+    assert last in why(proj.accept(good, code=2))
 
 
 def test_a_question_about_a_good_run_does_not_stand_for_it(proj):  # noqa: F811

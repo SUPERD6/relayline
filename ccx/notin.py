@@ -32,7 +32,8 @@ def waits(run_dir: Path, rec: dict, verdict: dict | None = None) -> Path | None:
     return None if any((run_dir / x).exists() for x in ("merge.json", "undone.json")) else project
 
 
-def _snapshot(run_dir: Path) -> dict:
+def snapshot(run_dir: Path) -> dict:
+    """The run's undo.json (workspace.keep_snapshot); {} without a usable one."""
     try:
         snap = json.loads((run_dir / "undo.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -42,7 +43,7 @@ def _snapshot(run_dir: Path) -> dict:
 
 def _end(run_dir: Path) -> tuple | None:
     """How the run left the files (workspace.mark_run_end); None when that is not known of every one of them."""
-    snap = _snapshot(run_dir)
+    snap = snapshot(run_dir)
     try:
         after, new = snap["after"], snap.get("end_blobs") or {}
         whole = after["tree"] and not after.get("big") and len(new) == len(after["untracked"])
@@ -64,7 +65,7 @@ def _undone(run_dir: Path) -> dict | None:
 
 def stands(run_dir: Path, rec: dict) -> bool:
     """Did this run leave a change of its own in its files? Not when it changed nothing (stopped on a quota, say) or was
-    taken back whole; when its records cannot tell, it did."""
+    taken back whole; when its records cannot tell, it did. For what the lists show: `ccx q accept` looks at the files."""
     if rec.get("mode") != "write":
         return False
     if rec.get("state") == "running":
@@ -82,7 +83,7 @@ def stands(run_dir: Path, rec: dict) -> bool:
 
 def undo_group(run_dir: Path) -> str:
     """`ccx undo` of a run takes back all the runs of its chain at once: the first of them (workspace.chain_snapshot)."""
-    first = _snapshot(run_dir).get("chain_from")
+    first = snapshot(run_dir).get("chain_from")
     return first if isinstance(first, str) else run_dir.name
 
 
