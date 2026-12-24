@@ -89,7 +89,7 @@ def test_a_damaged_levels_file_is_the_strictest_and_says_so(tmp_path, text):
 def test_a_damaged_catalog_leaves_no_project_without_its_level(tmp_path, capsys, text):
     """Which folder is which project is not known then, so an L0 of one of them could be anybody's."""
     from ccx import projects
-    from ccx.commands.delegation import plain_l0
+    from ccx.autonomy import plain_l0
     catalog(tmp_path)
     p, pet, env = paths(), str(tmp_path / "ws" / "group" / "desk-pet"), run_env(tmp_path)
     set_setting(p, "autonomy.level", "L2")
