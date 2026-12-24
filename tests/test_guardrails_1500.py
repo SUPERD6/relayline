@@ -464,7 +464,7 @@ def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project
         arch_reports.unlink()
 
     # 3. Project root itself being a reparse point (e.g. OneDrive root) must NOT cause false positives,
-    #    while a dangling symlink at `.ccx/handoffs` or `.ccx/archives/handoffs` must still error in dry-run.
+    #    while a dangling symlink at `.ccx/handoffs` or `.ccx/archives` must still error in dry-run.
     real_is_link = gitpaths._is_link_or_reparse
     repo_norm = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo)))))
     dangling_hdir = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo) / ".ccx" / "handoffs"))))

@@ -14,8 +14,9 @@ import time
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
+from typing import Callable
 
-from . import gitpaths, logfile
+from . import gitpaths
 from .jsonfile import utc_now
 
 SCHEMA = "ccx.pack.v1"
@@ -31,8 +32,11 @@ class BadPack(ValueError):
 
 
 def packable(name: str) -> bool:
-    """A name that stays under the root on every system: `a/b.txt`, not `/a`, `../a`, `C:a`, `a\\b` or `a:stream`."""
+    """A name that stays under the root on every system: `a/b.txt`, not `/a`, `../a`, `C:a`, `a\\b` or `a:stream`;
+    nor one no zip can hold (bytes that are no text, as Linux allows)."""
     parts = name.split("/")
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in name):
+        return False
     return bool(name) and not any(p in ("", ".", "..") or p != p.rstrip(". ") for p in parts) \
         and not re.search(r'[\x00-\x1f\\:*?"<>|]', name)
 
@@ -68,7 +72,10 @@ def _place(tmp: Path, dest: Path) -> bool:
     except OSError:                             # a disk without hard links (exFAT, some network folders)
         if os.path.lexists(dest):
             return False
-        logfile.replace(tmp, dest)
+        try:
+            os.rename(tmp, dest)                # Windows refuses a taken name here too; POSIX has only the look above
+        except FileExistsError:
+            return False
         return True
     _drop(tmp)
     return True
@@ -156,12 +163,15 @@ def _read_list(z: zipfile.ZipFile) -> dict:
     seen = set()
     for r in rows:
         if not (isinstance(r, dict) and isinstance(r.get("name"), str) and packable(r["name"])
-                and all(type(r.get(k)) is int and r[k] >= 0 for k in ("size", "mode", "mtime_ns"))
+                and all(type(r.get(k)) is int and low <= r[k] < 2 ** 63          # (a date before 1970 is below 0)
+                        for k, low in (("size", 0), ("mode", 0), ("mtime_ns", -2 ** 63)))
                 and isinstance(r.get("sha256"), str)) or r["name"].casefold() in seen:
             raise BadPack("its list has an entry that cannot be right")
         seen.add(r["name"].casefold())
     if sorted(i.filename for i in z.infolist()) != sorted([LIST, *(_FILES + r["name"] for r in rows)]):
         raise BadPack("it holds other files than its list says")
+    if any(i.compress_type != zipfile.ZIP_DEFLATED for i in z.infolist()):
+        raise BadPack("it is packed in a way ccx does not write")
     return made
 
 
@@ -206,14 +216,17 @@ def _same(path: Path, row: dict) -> bool:
         return _copy(f, limit=row["size"]) == (row["size"], row["sha256"])
 
 
-def drop_packed(root: Path, path: Path) -> dict:
+def drop_packed(root: Path, path: Path, only: Callable[[str], bool] | None = None) -> dict:
     """Remove the originals of the pack at `path` that are still equal to their packed copy, after reading the pack
-    whole. {"removed": [names], "kept": [{name, why}]}: `changed`, `in_use` or `gone`."""
+    whole. `only`: asked about each name right before. {"removed": [names], "kept": [{name, why}]}: `changed` (or `only`
+    said no), `in_use` or `gone`."""
     removed, kept = [], []
     for r in check(path)["files"]:
         f = root / r["name"]
         try:
-            if not os.path.lexists(f):
+            if only is not None and not only(r["name"]):
+                why = "changed"
+            elif not os.path.lexists(f):
                 why = "gone"
             elif not gitpaths._path_stays_inside(f, root) or not _same(f, r):
                 why = "changed"
@@ -249,7 +262,7 @@ def restore(path: Path, root: Path, names: list[str] | None = None, *, keep_time
                     out["there"].append(name)
                 else:
                     out["kept"].append({"name": name, "why": "different"})
-            except (OSError, *_UNREADABLE) as e:
+            except (OSError, OverflowError, *_UNREADABLE) as e:
                 out["kept"].append({"name": name, "why": "failed", "error": str(e) or type(e).__name__})
     return out
 
@@ -266,7 +279,7 @@ def _write_back(z: zipfile.ZipFile, r: dict, f: Path, keep_times: bool) -> bool:
             dst.flush()
             os.fsync(dst.fileno())
         if os.name != "nt":
-            os.chmod(tmp, r["mode"])
+            os.chmod(tmp, r["mode"] & 0o666)        # what is given back is text: nothing out of a pack may be run
         if keep_times:
             os.utime(tmp, ns=(r["mtime_ns"], r["mtime_ns"]))
         return _place(tmp, f)

@@ -30,13 +30,19 @@ brings it back.
 
 - A pack is written under another name, read back and compared with the originals, then named. Only then are the
   originals removed, each one only if it still equals its copy. Cut off at any point, the files are there or in the pack.
-- A file that is in use or changed meanwhile stays, and is listed under `errors`.
-- `--restore` never writes over a file, and the pack stays. A handoff or report brought back is left alone for 30 days.
-- A damaged pack is refused as a whole; nothing is removed or written.
-- Two at the same time: the second one stops with `busy` and changes nothing.
+- A file that is in use, changed meanwhile, or has a name no pack can hold stays, and is listed under `errors`; the
+  others go. So does a handoff that was answered `blocked` while the pack was being written.
+- `--restore` never writes over a file, and the pack stays. A handoff or report brought back is left alone for 30 days,
+  and a handoff that had been shown is not shown again as a new one. A run id works in any folder.
+- A damaged pack is refused as a whole; nothing is removed or written. The same for one that holds anything but
+  handoffs and reports (or, in a run's folder, printed output): it did not come from ccx.
+- Two at the same time: the second one packs nothing and says `busy` under `errors`. Worktrees are looked at all the same.
 - A pack can hold what a handoff or report says, a key someone pasted too. On Linux and macOS only you can read it; on
   Windows whoever may read the project folder can, as with the originals. `.ccx/archives/` has its own `.gitignore`, so packs do not get into git
   unless someone adds them by force.
+
+**Do not use `--run-output` on a hub for evaluations**: the scripts in `scripts/eval/` and `scripts/research/` read
+the printed output of old runs. `ccx quota --backfill` also reads it, and passes over what is in a pack. Bring a run back first where you need it.
 
 Files an older version moved to `.ccx/archives/handoffs/` and `.ccx/archives/reports/` stay there as they are.
 

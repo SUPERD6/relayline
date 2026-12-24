@@ -827,7 +827,8 @@ def cmd_project(a) -> int:
     if a.cwd is not None and (not a.cwd or not start.is_dir()):
         raise ValueError(f"not a directory: {a.cwd}")
     root = project.find_root(start)
-    if not root:
+    back = getattr(a, "restore", None)
+    if not root and back is None:
         raise ValueError("no project here: run `ccx project init` first")
     if a.project_cmd == "status":
         pp = project.ProjectPaths(root)
@@ -843,10 +844,10 @@ def cmd_project(a) -> int:
         _out(memory.compact(project.ProjectPaths(root)))
     elif a.project_cmd == "prune":
         from .. import guardrails, tidy
-        if a.restore:
+        if back is not None:
             if a.apply or a.run_output:
                 raise ValueError("--restore brings a pack back; it takes no --apply and no --run-output")
-            _out({"project": str(root), **tidy.bring_back(root, paths().runs, a.restore)})
+            _out({**({"project": str(root)} if root else {}), **tidy.bring_back(root, paths().runs, back)})
             return 0
         _out(guardrails.prune_project(
             root,

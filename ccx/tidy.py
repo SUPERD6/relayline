@@ -3,18 +3,24 @@ anything: a pack is read back whole before an original goes (ccx/packs.py), and 
 (ccx/guardrails.py)."""
 from __future__ import annotations
 
+import os
 import re
+import socket
 import time
 from pathlib import Path
+from typing import Callable
 
-from . import gitpaths, jsonfile, ledger, oslock, packs, tailread
+from . import gitpaths, jsonfile, ledger, oslock, packs, project, tailread
 from .runners import ccx_alive
 
 RAW_PACK = "raw-output.zip"                 # in the run's own folder
+_PACK = re.compile(r"tidy-[0-9-]{1,40}\.zip")
 _RAW = re.compile(r"(?:events|stderr)\.\d{1,6}\.log")       # not bg.log: that it is there means something (mcp_jobs)
+_OVER = ("finished", "stopped", "interrupted", "abandoned")     # any other, and a new one: left alone
 RAW_MIN_BYTES = 64 * 1024                   # below this a pack saves nothing worth a step to bring it back
 RAW_MIN_QUIET_DAYS = 2.0                    # over the size limit too: a run just done is still looked at
 RESTORED_DAYS = 30.0                        # what was brought back is left alone this long
+_OURS = re.compile(r"\.ccx/(?:handoffs/[^/]+|reports/.+)")    # nothing else goes into a pack or comes out of one
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
@@ -38,27 +44,34 @@ def _lock(d: Path):
     return oslock.hold(d / "tidy.os.lock", 0.0, "tidying this project")
 
 
-def put_away(root: Path, names: list[str], about: dict) -> dict:
-    """`names` (under `root`) into one new pack. {"pack": path or None, "bytes", "removed": [names], "kept": [{name, why}]}.
-    Raises OSError / ValueError / oslock.Busy with nothing removed when no good pack could be written."""
-    odd = [n for n in names if not packs.packable(n)]
-    good = [n for n in names if packs.packable(n)]
-    out: dict = {"pack": None, "bytes": 0, "removed": [], "kept": [{"name": n, "why": "odd_name"} for n in odd]}
+def put_away(root: Path, names: list[str], about: dict, still: Callable[[], set[str]] | None = None) -> dict:
+    """`names` (under `root`) into one new pack. `still`: asked once the pack is ready, which of them may go; what
+    changed its state meanwhile (a handoff answered `blocked`) stays. {"pack": path or None, "bytes", "removed": [names],
+    "kept": [{name, why}]}. Raises OSError / ValueError / oslock.Busy with nothing removed when no good pack could be
+    written."""
+    out: dict = {"pack": None, "bytes": 0, "removed": [], "kept": []}
+    good: dict[str, str] = {}                   # one name in capitals only: a pack that Windows could not unpack
+    for n in names:
+        why = "odd_name" if not (packs.packable(n) and _OURS.match(n)) else "same_name" if n.casefold() in good else None
+        if why:
+            out["kept"].append({"name": n, "why": why})
+        else:
+            good[n.casefold()] = n
     if not good:
         return out
     d = _ready(root)
     with _lock(d):
         ready = []
-        for n in good:
+        for n in good.values():
             if why := _unready(root, n):
                 out["kept"].append({"name": n, "why": why})
             else:
                 ready.append(n)
         if not ready:
             return out
-        packs.sweep(d)
+        _sweep(root, ready)
         made = packs.pack(root, ready, d / f"tidy-{time.strftime('%Y%m%d-%H%M%S')}.zip", about=about)
-        gone = _drop(root, made)
+        gone = _drop(root, made, still)
     return {**out, **gone, "kept": out["kept"] + gone["kept"]}
 
 
@@ -77,11 +90,18 @@ def _unready(root: Path, name: str) -> str | None:
     return None
 
 
-def _drop(root: Path, made: dict) -> dict:
+def _sweep(root: Path, names: list[str]) -> None:
+    """What a run cut off left half written, beside the packs and where files were being brought back."""
+    for d in {folder(root), *((root / n).parent for n in names)}:
+        if gitpaths._path_stays_inside(d, root):
+            packs.sweep(d)
+
+
+def _drop(root: Path, made: dict, still: Callable[[], set[str]] | None = None) -> dict:
     """Remove what is in the pack just made. When every original is still there, the pack goes again: one that could not
     be removed would else leave another copy each time."""
     pack = Path(made["pack"])
-    gone = packs.drop_packed(root, pack)
+    gone = packs.drop_packed(root, pack, still().__contains__ if still else None)
     out = {"pack": made["pack"], "bytes": made["bytes"], "removed": gone["removed"], "kept": gone["kept"]}
     if not gone["removed"] and not any(k["why"] == "gone" for k in gone["kept"]):
         try:
@@ -103,9 +123,10 @@ def raw_files(run_dir: Path) -> list[Path]:
 
 def raw_state(run_dir: Path, rec: dict) -> dict | None:
     """{"run_id", "bytes", "quiet_since"} of a run that is over and has raw output worth a pack; None for any other."""
-    state = rec.get("state")
-    if not isinstance(state, str) or not state or state == "running" or (state == "abandoned" and ccx_alive(rec)):
+    if rec.get("state") not in _OVER:
         return None
+    if rec["state"] == "abandoned" and (rec.get("host") not in (None, socket.gethostname()) or ccx_alive(rec)):
+        return None                             # closed by `ccx stop --abandon`: it may still be writing
     try:
         stats = [f.stat() for f in raw_files(run_dir)]
     except OSError:
@@ -128,15 +149,18 @@ def old_output(rows: list[dict], *, keep_days: float, max_bytes: int, now_ts: fl
     return out
 
 
-def put_run_away(runs: Path, run_id: str) -> dict:
-    """The raw output of one run into a pack in its own folder. The run's record is read again first."""
+def put_run_away(runs: Path, row: dict) -> dict:
+    """The raw output of one run (a row of `old_output`) into a pack in its own folder. Its record and its files are
+    looked at again first: nothing happens when either is not as it was."""
+    run_id = row["run_id"]
     d = runs / run_id
     out: dict = {"run_id": run_id, "pack": None, "bytes": 0, "removed": [], "kept": []}
     if not gitpaths._path_stays_inside(d, runs):
         return out
     with oslock.hold(d / "tidy.os.lock", 0.0, f"the output of {run_id}"):
         rec = ledger.read_record(d / "run.json")
-        if not isinstance(rec, dict) or raw_state(d, rec) is None:
+        now = raw_state(d, rec) if isinstance(rec, dict) else None
+        if now is None or any(now[k] != row[k] for k in now):
             return out
         packs.sweep(d)
         if (old := d / RAW_PACK).is_file():         # brought back before: what is still the same is in there already
@@ -162,28 +186,41 @@ def _raw_packs(run_dir: Path) -> list[Path]:
 
 
 def away(run_dir: Path) -> dict | None:
-    """For a page that shows what a run's tools printed: it was put away, and the command that brings it back."""
-    if raw_files(run_dir) or not _raw_packs(run_dir):
-        return None
-    return {"bring_back": f"ccx project prune --restore {run_dir.name}"}
+    """For a page that shows what a run's tools printed: some of it was put away, and the command that brings it back."""
+    here = {f.name for f in raw_files(run_dir)}
+    for pack in _raw_packs(run_dir):
+        try:
+            missing = any(r["name"] not in here for r in _checked(packs.listing(pack), _RAW)["files"])
+        except (OSError, packs.BadPack):
+            missing = not here
+        if missing:
+            return {"bring_back": f"ccx project prune --restore {run_dir.name}"}
+    return None
+
+
+def _checked(made: dict, ours: re.Pattern) -> dict:
+    """A pack may come with someone else's repository: one that would write anything but what ccx packs is refused."""
+    if odd := [r["name"] for r in made["files"] if not ours.fullmatch(r["name"])]:
+        raise packs.BadPack(f"it holds {odd[0]!r}, which ccx never packs")
+    return made
 
 
 # ------------------------------------------------------------------ bringing back
-def packs_of(root: Path) -> list[dict]:
-    """The packs of a project, newest first: name, bytes, when, what for, how many files. One that cannot be read says so."""
-    out = []
+def packs_of(root: Path, limit: int) -> dict:
+    """{"packs": the newest `limit` of a project (name, bytes, when, how many files), "packs_total"}. One that cannot be
+    read says so."""
+    out: list[dict] = []
     d = folder(root)
-    if not gitpaths._path_stays_inside(d, root) or not d.is_dir():
-        return out
-    for f in sorted(d.glob("tidy-*.zip"), reverse=True):
+    found = sorted((f for f in d.glob("tidy-*.zip") if _PACK.fullmatch(f.name)), reverse=True) \
+        if gitpaths._path_stays_inside(d, root) and d.is_dir() else []
+    for f in found[:limit]:
         try:
-            row = {"name": f.name, "bytes": f.stat().st_size}
-            made = packs.listing(f)
-            row.update(made_at=made["made_at"], about=made.get("about") or {}, files=len(made["files"]))
-        except (OSError, packs.BadPack, KeyError) as e:
-            row = {"name": f.name, "error": str(e)}
-        out.append(row)
-    return out
+            made = _checked(packs.listing(f), _OURS)
+            out.append({"name": f.name, "bytes": f.stat().st_size, "made_at": made.get("made_at"),
+                        "files": len(made["files"])})
+        except (OSError, packs.BadPack) as e:
+            out.append({"name": f.name, "error": str(e)})
+    return {"packs": out, "packs_total": len(found)}
 
 
 def _restored_file(root: Path) -> Path:
@@ -191,39 +228,69 @@ def _restored_file(root: Path) -> Path:
 
 
 def _recent(root: Path, now: float) -> dict[str, float]:
-    try:
-        got = tailread.read_json(_restored_file(root))
-    except (OSError, ValueError):
-        return {}
+    got = tailread.read_json(_restored_file(root))
     return {n: ts for n, ts in got.items() if ledger._is_finite_num(ts) and now - ts < RESTORED_DAYS * 86400.0}
 
 
 def restored(root: Path) -> set[str]:
     """Names (under `root`) brought back in the last 30 days: not put away again at once."""
-    return set(_recent(root, time.time()))
+    try:
+        return set(_recent(root, time.time()))
+    except (OSError, ValueError):
+        return set()
 
 
-def bring_back(root: Path, runs: Path, what: str) -> dict:
-    """Give the files of a pack back: `what` is a pack's name (`ccx project prune` lists them) or a run id. The pack
-    stays, and no file that is there is written over."""
+def bring_back(root: Path | None, runs: Path, what: str) -> dict:
+    """Give the files of a pack back: `what` is a pack's name (`ccx project prune` lists them) or a run id, which needs
+    no project. The pack stays, and no file that is there is written over."""
     name = what if what.endswith(".zip") else what + ".zip"
-    f = folder(root) / name
-    if re.fullmatch(r"tidy-[0-9-]+\.zip", name) and gitpaths._path_stays_inside(f, root) and f.is_file():
-        with _lock(_ready(root)):
-            got = packs.restore(f, root)
-            now = time.time()
-            jsonfile.atomic_json(_restored_file(root), {**_recent(root, now), **dict.fromkeys(
-                (*got["restored"], *got["there"]), now)})
-        return {"pack": str(f), **got}
+    if root and _PACK.fullmatch(name):
+        f = folder(root) / name
+        if gitpaths._path_stays_inside(f, root) and f.is_file():
+            return _bring_pack_back(root, f)
     d = runs / what
     if _RUN_ID.fullmatch(what) and gitpaths._path_stays_inside(d, runs) and (found := _raw_packs(d)):
-        out: dict = {"pack": [str(x) for x in found], "restored": [], "there": [], "kept": []}
-        with oslock.hold(d / "tidy.os.lock", 0.0, f"the output of {what}"):
-            for x in found:                         # dated now: it is left alone for as long as fresh output is
-                got = packs.restore(x, d, keep_times=False)
-                for k in ("restored", "there", "kept"):
-                    out[k] += got[k]
-        return out
-    names = [p["name"] for p in packs_of(root)]
-    raise ValueError(f"no pack {what!r} here" + (f"; there are: {', '.join(names[:10])}" if names else
+        return _bring_output_back(d, found)
+    if not root:
+        raise ValueError(f"no output of a run {what!r} was put away, and no project here: for a pack of a project run "
+                         "this in its folder, or add --cwd")
+    names = [p["name"] for p in packs_of(root, 10)["packs"]]
+    raise ValueError(f"no pack {what!r} here" + (f"; there are: {', '.join(names)}" if names else
                      f"; this project has none in {folder(root)}") + "; for a run's output give its run id")
+
+
+def _bring_pack_back(root: Path, f: Path) -> dict:
+    with _lock(_ready(root)):
+        made = _checked(packs.listing(f), _OURS)
+        names = [r["name"] for r in made["files"]]
+        _sweep(root, names)
+        now = time.time()
+        before = _recent(root, now)             # raises when it cannot be read: writing it anew would lose the rest
+        # Only what is not there now: a mark for another file of that name would hide it from its reader.
+        coming = {Path(n).name for n in names if n.startswith(".ccx/handoffs/") and not os.path.lexists(root / n)}
+        shown = (made.get("about") or {}).get("shown") if isinstance(made.get("about"), dict) else None
+        marks = {who: hit for who, had in (shown.items() if isinstance(shown, dict) else ())
+                 if isinstance(had, list) and (hit := [n for n in had if isinstance(n, str) and n in coming])}
+        with project.shown_before(root, marks):
+            got = packs.restore(f, root)
+        jsonfile.atomic_json(_restored_file(root), {**before, **dict.fromkeys((*got["restored"], *got["there"]), now)})
+    return {"pack": str(f), **got}
+
+
+def _bring_output_back(d: Path, found: list[Path]) -> dict:
+    out: dict = {"pack": [], "restored": [], "there": [], "kept": [], "errors": []}
+    with oslock.hold(d / "tidy.os.lock", 0.0, f"the output of {d.name}"):
+        packs.sweep(d)
+        for x in found:                         # dated now: it is left alone for as long as fresh output is
+            try:
+                _checked(packs.listing(x), _RAW)
+                got = packs.restore(x, d, keep_times=False)
+            except (OSError, packs.BadPack) as e:           # another pack may hold the same, or the rest
+                out["errors"].append({"name": x.name, "error": str(e)})
+                continue
+            out["pack"].append(str(x))
+            for k in ("restored", "there", "kept"):
+                out[k] += got[k]
+    if not out["pack"]:
+        raise packs.BadPack("; ".join(e["error"] for e in out["errors"]))
+    return out

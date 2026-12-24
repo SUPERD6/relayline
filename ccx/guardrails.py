@@ -7,6 +7,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from typing import Callable
 
 from . import gitpaths, handoff_receipt, handoff_receipt_store, ledger, oslock, project, runners, tidy, workspace
 from .config import Paths
@@ -147,6 +148,7 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int) -> dict:
     kept: list[dict] = []
     archived: list[dict] = []
     errors: list[dict] = []
+    shown: dict[str, list[str]] = {}
     try:
         receipts = handoff_receipt_store.by_filename(root)
     except (OSError, ValueError, RecursionError) as exc:
@@ -184,8 +186,11 @@ def _prune_handoffs(root: Path, *, keep_handoffs: int) -> dict:
             kept.append({"name": f.name, "reason": "brought_back"})
             continue
         candidates.append(f.name)
+        for who in project.shown_to(seen, f.name, stamp):
+            shown.setdefault(who, []).append(f.name)
 
     return {
+        "shown": shown,                 # for the pack (prune_project takes it out)
         "total": len(files),
         "total_bytes": total_bytes,
         "keep_handoffs": keep_handoffs,
@@ -276,18 +281,26 @@ def _prune_reports(root: Path, *, keep_days: float, now_ts: float) -> dict:
     }
 
 
-def _put_away(root: Path, handoffs: dict, reports: dict) -> dict:
-    """The candidates of both into one pack; what went and what did not is written into both. The pack, for the report."""
+def _put_away(root: Path, handoffs: dict, reports: dict, look: Callable[[], tuple[dict, dict]]) -> dict:
+    """The candidates of both into one pack; what went and what did not is written into both. The pack, for the report.
+    `look` finds the candidates again: only what still is one when the pack is ready is removed."""
     hdir = root / ".ccx" / "handoffs"
     sides = {n: n[:-len(".md")] + ".items.json" for n in handoffs["candidates"]}
     sides = {n: s for n, s in sides.items() if (hdir / s).is_file() and not gitpaths._is_link_or_reparse(hdir / s)}
-    names = [_HANDOFFS + x for n in handoffs["candidates"] for x in (n, sides.get(n)) if x]
+    # a handoff's items first: they are made again from its text, so it is the one to stay when only one can go
+    names = [_HANDOFFS + x for n in handoffs["candidates"] for x in (sides.get(n), n) if x]
     names += [_REPORTS + r["rel"] for r in reports["candidates"]]
     if not names:
         return {}
+
+    def still() -> set[str]:
+        h, r = look()
+        return {_HANDOFFS + x for n in h["candidates"] for x in (sides.get(n), n) if x} \
+            | {_REPORTS + x["rel"] for x in r["candidates"]}
     try:
-        got = tidy.put_away(root, names, {"kind": "prune", "handoffs": len(handoffs["candidates"]),
-                                          "reports": len(reports["candidates"])})
+        got = tidy.put_away(root, names, {
+            "kind": "prune", "handoffs": len(handoffs["candidates"]), "reports": len(reports["candidates"]),
+            "shown": handoffs.get("shown") or {}}, still)
     except (OSError, ValueError, oslock.Busy) as exc:       # nothing was removed
         for part, key in ((handoffs, "name"), (reports, "rel")):
             if part["candidates"]:
@@ -320,7 +333,7 @@ def _run_output(p: Paths, rows: list[dict], *, apply: bool, keep_days: float, ma
                  "candidates": [{k: r[k] for k in ("run_id", "bytes", "why")} for r in old], "packed": [], "errors": []}
     for r in old if apply else ():
         try:
-            got = tidy.put_run_away(p.runs, r["run_id"])
+            got = tidy.put_run_away(p.runs, r)
         except (OSError, ValueError, oslock.Busy) as exc:
             out["errors"].append({"run_id": r["run_id"], "error": str(exc) or type(exc).__name__})
             continue
@@ -779,9 +792,13 @@ def prune_project(
 
     root_can = workspace.canonical(root)
     now_ts = time.time()
-    handoffs = _prune_handoffs(root_can, keep_handoffs=keep_handoffs)
-    reports = _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts)
-    pack = _put_away(root_can, handoffs, reports) if apply else {}
+
+    def look() -> tuple[dict, dict]:
+        return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs),
+                _prune_reports(root_can, keep_days=keep_reports_days, now_ts=now_ts))
+    handoffs, reports = look()
+    pack = _put_away(root_can, handoffs, reports, look) if apply else {}
+    handoffs.pop("shown", None)
     if prune_worktrees:
         runs, worktrees = _prune_worktrees(
             root_can, p, keep_runs_days=keep_runs_days, now_ts=now_ts, apply=apply, current_cwd=current_cwd,
@@ -797,7 +814,7 @@ def prune_project(
         "handoffs": handoffs,
         "reports": reports,
         **pack,
-        "packs": tidy.packs_of(root_can)[:_NAMED_MAX],
+        **tidy.packs_of(root_can, _NAMED_MAX),
         "runs": runs,
         "run_output": output,
         "worktrees": worktrees,

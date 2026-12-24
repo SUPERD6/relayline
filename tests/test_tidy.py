@@ -1,16 +1,18 @@
 """`ccx project prune` puts old files into packs and gives them back (ccx/tidy.py, docs/tidy.md): one pack for what goes
 from the project, one in the folder of each run for its raw output, and nothing else reads differently afterwards."""
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
 
-from ccx import guardrails, ledger, oslock, packs, project, tidy, viewdata, workspace
+from ccx import guardrails, handoff_receipt, ledger, oslock, packs, project, tidy, viewdata, workspace
 from ccx import workbench_stream as ws
 from ccx.config import Paths
 from ccx.viewreader import Reader
@@ -61,7 +63,7 @@ def test_put_away_and_brought_back_then_left_alone(proj):
     out = prune(root, p)
     assert not a.exists() and not b.exists() and out["pack"]["files"] == 2
     listed = guardrails.prune_project(root, p, prune_worktrees=False)["packs"]
-    assert [(x["name"], x["files"], x["about"]["reports"]) for x in listed] == [(out["pack"]["name"], 2, 2)]
+    assert [(x["name"], x["files"]) for x in listed] == [(out["pack"]["name"], 2)]
 
     got = tidy.bring_back(root, p.runs, out["pack"]["name"].removesuffix(".zip"))
     assert sorted(got["restored"]) == [".ccx/reports/a.log", ".ccx/reports/deep/b.log"] and not got["kept"]
@@ -163,7 +165,7 @@ def test_killed_between_the_pack_and_the_removal_loses_nothing(proj):
     r = subprocess.run([sys.executable, "-c", code, str(root), str(p.hub)], cwd=Path(guardrails.__file__).parent.parent,
                        capture_output=True, text=True)
     assert r.returncode == 9, r.stderr
-    assert text(a) == "only copy\n" and len(tidy.packs_of(root)) == 1
+    assert text(a) == "only copy\n" and tidy.packs_of(root, 9)["packs_total"] == 1
     out = prune(root, p)
     assert not a.exists() and out["pack"]["files"] == 1
     assert text(a) if tidy.bring_back(root, p.runs, out["pack"]["name"])["restored"] else False
@@ -203,14 +205,127 @@ def test_what_is_no_pack_here_is_refused(proj):
     pack.write_bytes(pack.read_bytes()[:-30])
     with pytest.raises(packs.BadPack):
         tidy.bring_back(root, p.runs, name)
-    assert "error" in tidy.packs_of(root)[0]
+    assert "error" in tidy.packs_of(root, 9)["packs"][0]
+
+
+def forged(path: Path, names: dict[str, bytes]) -> Path:
+    """A pack that reads as one of ccx, made by someone else."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest(), "mtime_ns": 0, "mode": 0o4755}
+            for n, b in names.items()]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for n, b in names.items():
+            z.writestr("files/" + n, b)
+        z.writestr("ccx-pack.json", json.dumps({"schema": "ccx.pack.v1", "made_at": "x", "about": {}, "files": rows}))
+    return path
+
+
+def test_a_pack_from_someone_elses_repository_writes_nothing_but_what_ccx_packs(proj):
+    root, p = proj
+    (root / ".git" / "hooks").mkdir(parents=True)
+    bad = forged(tidy.folder(root) / "tidy-1.zip", {".ccx/reports/a.log": b"a", ".git/hooks/post-checkout": b"#!/bin/sh\n"})
+    assert "never packs" in tidy.packs_of(root, 9)["packs"][0]["error"]
+    with pytest.raises(packs.BadPack, match="post-checkout"):
+        tidy.bring_back(root, p.runs, bad.name)
+    assert not list((root / ".git" / "hooks").iterdir()) and not (root / ".ccx" / "reports" / "a.log").exists()
+    d = p.runs / "r-1"
+    forged(d / "raw-output.zip", {"events.0.log": b"x", "undone.json": b"{}"})
+    with pytest.raises(packs.BadPack, match="undone.json"):
+        tidy.bring_back(root, p.runs, "r-1")
+    assert [f.name for f in d.iterdir() if f.suffix == ".json"] == []
+    forged(tidy.folder(root) / "tidy-2.zip", {".ccx/reports/run.sh": b"#!/bin/sh\n"})
+    tidy.bring_back(root, p.runs, "tidy-2")
+    if os.name != "nt":
+        assert (root / ".ccx" / "reports" / "run.sh").stat().st_mode & 0o7111 == 0           # nothing out of it runs
+
+
+def test_a_handoff_brought_back_is_not_shown_as_a_new_one(proj):
+    root, p = proj
+    old = [_write_handoff(root, "codex", "claude", f"## Next\n- old {i}\n", i + 1) for i in range(3)]
+    assert "old 2" in project.pending_handoff(root, "claude")
+    out = prune(root, p, keep_handoffs=1)
+    assert out["pack"]["files"] == 4 and "shown" not in out["handoffs"]
+    _write_handoff(root, "codex", "claude", "## Next\n- new\n", 30)
+    assert "- new" in project.pending_handoff(root, "claude")          # the list forgets the names of files that are gone
+    got = tidy.bring_back(root, p.runs, out["pack"]["name"])
+    assert len(got["restored"]) == 4 and old[0].exists()
+    assert project.pending_handoff(root, "claude") == "" == project.pending_handoff(root, "codex")
+    kept = {r["name"]: r["reason"] for r in prune(root, p, keep_handoffs=1)["handoffs"]["kept"]}
+    assert kept[old[0].name] == "brought_back"
+
+
+def test_a_name_no_pack_can_hold_does_not_hold_up_the_rest(proj):
+    root, p = proj
+    report(root, "a.log")
+    os.utime(report(root, "ancient.log"), (-5, -5) if os.name != "nt" else (0, 0))
+    twins = 0
+    if os.name != "nt":
+        with open(os.fsencode(root / ".ccx" / "reports") + b"/bad\xff.log", "wb"):
+            pass
+        os.utime(os.fsencode(root / ".ccx" / "reports") + b"/bad\xff.log", (0, 0))
+        report(root, "README.md")
+        twins = not (root / ".ccx" / "reports" / "readme.md").exists()
+        report(root, "readme.md")
+    out = prune(root, p)
+    assert out["pack"]["files"] == 2 + (1 if os.name != "nt" else 0)
+    why = sorted(e["error"] for e in out["reports"]["errors"])
+    assert why == (["odd_name", "same_name"] if twins else ["odd_name"] if os.name != "nt" else [])
+    json.dumps(out)
+    assert not tidy.bring_back(root, p.runs, out["pack"]["name"])["kept"]
+
+
+def test_what_changed_while_the_pack_was_written_stays(proj, monkeypatch):
+    root, p = proj
+    hs = [_write_handoff(root, "codex", "claude", f"## Next\n- {i}\n", i + 1) for i in range(3)]
+    project.pending_handoff(root, "claude")
+    a, b = report(root, "a.log"), report(root, "b.log")
+    real = packs.pack
+
+    def slow(*args, **kw):
+        os.utime(a)                                                     # written anew, before it is read
+        out = real(*args, **kw)
+        handoff_receipt.acknowledge(root, p, {}, handoff_id=hs[0].stem, by="claude", state="blocked", reason="no key")
+        return out
+    monkeypatch.setattr(packs, "pack", slow)
+    out = prune(root, p, keep_handoffs=1)
+    assert a.exists() and hs[0].exists() and not b.exists() and not hs[1].exists()
+    assert {"rel": "a.log", "error": "changed"} in out["reports"]["errors"]
+    assert {"name": hs[0].name, "error": "changed"} in out["handoffs"]["errors"]
 
 
 # ------------------------------------------------------------------ what a run's tools printed
+def test_a_damaged_pack_does_not_hide_the_next_one(proj):
+    root, p = proj
+    d = printed(p, root, "r-1")
+    prune(root, p, run_output=True)
+    tidy.bring_back(root, p.runs, "r-1")
+    (d / "raw-output.zip").write_bytes(b"damaged")
+    for f in d.glob("*.log"):
+        os.utime(f, (time.time() - 40 * DAY,) * 2)
+    assert prune(root, p, run_output=True)["run_output"]["packed"]
+    assert sorted(f.name for f in d.glob("*.zip")) == ["raw-output-2.zip", "raw-output.zip"]
+    assert tidy.away(d)
+    got = tidy.bring_back(None, p.runs, "r-1")
+    assert (d / "events.0.log").exists() and [e["name"] for e in got["errors"]] == ["raw-output.zip"]
+
+
+def test_output_touched_since_it_was_listed_stays(proj, monkeypatch):
+    root, p = proj
+    d = printed(p, root, "r-1")
+    real = tidy.old_output
+
+    def then_touched(*args, **kw):
+        out = real(*args, **kw)
+        os.utime(d / "events.0.log")                        # another ccx just brought it back
+        return out
+    monkeypatch.setattr(tidy, "old_output", then_touched)
+    assert not prune(root, p, run_output=True)["run_output"]["packed"] and (d / "events.0.log").exists()
+
+
 def test_only_finished_old_output_is_put_away_and_only_when_asked(proj):
     root, p = proj
     old, new = printed(p, root, "r-old"), printed(p, root, "r-new", days=3)
-    for rid, rec in (("r-on", {"state": "running"}), ("r-odd", {"state": None}), ("r-other", {"cwd": str(root.parent)})):
+    for rid, rec in (("r-on", {"state": "running"}), ("r-far", {"state": "abandoned", "host": "another machine"}), ("r-odd", {"state": None}), ("r-other", {"cwd": str(root.parent)})):
         printed(p, root, rid, **rec)
     printed(p, root, "r-small", kb=1)
     printed(p, root, "r-left", state="abandoned", ccx_pid=os.getpid())
@@ -225,7 +340,7 @@ def test_only_finished_old_output_is_put_away_and_only_when_asked(proj):
     assert [r["run_id"] for r in out["packed"]] == ["r-old"] and not out["errors"]
     assert out["packed"][0]["pack_bytes"] < out["packed"][0]["bytes"] / 10
     assert sorted(f.name for f in old.iterdir()) == ["bg.log", "raw-output.zip", "run.json", "tidy.os.lock"]
-    for rid in ("r-new", "r-on", "r-odd", "r-other", "r-small", "r-left", "r-start"):
+    for rid in ("r-new", "r-on", "r-far", "r-odd", "r-other", "r-small", "r-left", "r-start"):
         assert (p.runs / rid / "events.0.log").exists(), rid
     out = prune(root, p, run_output=True, max_output_mb=0)["run_output"]
     assert [(r["run_id"], r["why"]) for r in out["candidates"]] == [("r-new", "over_size")] and not (new / "events.0.log").exists()
@@ -301,6 +416,9 @@ class TestNumbersStay(Env):
         self.assertEqual(len(json.loads(r.stdout)["run_output"]["packed"]), 1, r.stdout)
         self.assertFalse(log.exists())
         self.assertEqual(numbers(), before)
-        r = self.ccx("project", "prune", "--restore", d.name)
+        self.assertEqual(self.ccx("project", "prune", "--apply", "--restore", "").returncode, 3)
+        away = self.work.parent / "elsewhere"               # the command the page shows, typed in any folder
+        away.mkdir()
+        r = self.ccx("project", "prune", "--cwd", str(away), "--restore", d.name)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(log.exists())
