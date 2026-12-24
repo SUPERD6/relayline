@@ -269,6 +269,17 @@ def test_a_job_that_goes_on_in_a_repository_inside_waits_for_that_ones_stop(repo
     assert {x["need"] for x in asks()} == {"job_again"}
 
 
+def test_a_job_that_goes_on_in_a_removed_worktree_waits_for_its_repositorys_stop(repo, state):
+    inner = repo / "vendor" / "inner"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(inner)], check=True)
+    hold(inner)
+    put_off(state, repo)
+    putoff.keep(paths(), state, "one", "20261224-080000-ab12", repo, "codex", "Go on",
+                {"why": "held: a run changed it", "only_the_person": "look"}, inner.parent / ".ccx-worktrees" / "inner" / "r1")
+    assert {x["need"] for x in asks() if x["kind"] == "job"} == {"job_held"}
+
+
 def test_an_entry_too_long_for_the_card_is_still_named(repo, state):
     rid = put_off(state, repo, refusal={"why": "w", "only_the_person": "run: ccx autonomy set L2 --project " + "x" * 2000})
     text = now.render(now.collect(paths(), repo, offline=True))

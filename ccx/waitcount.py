@@ -1,7 +1,7 @@
 """The session-start line's count of runs that wait for the person, from a small cache in the hub (#1520).
 
 Moved out of ccx/ui.py (#1686) so a session start whose cache is fresh does not import the web UI (http.server,
-email, ssl, the console panels); counting again still goes through `needsyou.waiting`, imported only then."""
+email, ssl, the console panels); counting again still goes through `needsyou.waiting_runs` and `waiting.asks`, imported only then."""
 from __future__ import annotations
 
 import json
@@ -73,7 +73,7 @@ def recount(p: Paths, write=None) -> tuple[int, float]:
 
 
 def waiting_count(p: Paths, ttl: float = WAITING_TTL_S, share: float | None = None) -> tuple[int, float]:
-    """(n, when it was counted): `waiting(p)` for the session-start line, from a small cache in the hub when it is
+    """(n, when it was counted): `needsyou.waiting_runs` and `waiting.asks` for the session-start line, from a small cache in the hub when it is
     younger than `ttl`. Counting reads every run record of the last 7 days; several sessions starting at once on a
     cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the
     ledger changed (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the
