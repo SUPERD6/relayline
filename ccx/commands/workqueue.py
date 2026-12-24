@@ -8,19 +8,22 @@ import sys
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import suppress
 from pathlib import Path
 
-from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, nod, own_files, plan_check, printed, \
-    queue as wq, resources, verdicts, waitcount
+from .. import decisions, diskroom, gitconfig, grants, handdown, holds, lanes, ledger, listwake, nod, oslock, own_files, \
+    plan_check, printed, queue as wq, resources, standby, verdicts, waitcount, waitlist
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
 from ..delegate import NotInstalled, Request, not_installed, require_space, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
+from ..lead import lead_session_id
 from ..learn import SkillError, _no_price, cost_unknown
 from ..queuerules import _check_retry, _check_retry_options, _mode, _run_record, done_notes, finish_done, root_of, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
-from ..receipt import compact, stop_note
+from ..receipt import alone, compact, stop_note
+from ..runners import proc_start
 from ..stop import DispatchStopped, asked, queue_runner, stop_check_state, stopped_hint
 from ..verdicts import check_not_counted, receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
@@ -68,7 +71,8 @@ def cmd_q(a) -> int:
         sweep(paths())                  # as `ccx stats` does: a run whose ccx was killed shows as interrupted
         q = wq.view(wq.judged(paths(), wq.load(root)), wq.failure_limit(load_config(paths())))
         yes = nod.standing(wq.load(root))
-        strange = [*_strange(root), *([yes.line()] if yes else [])]
+        on = listwake.words(waitlist.lists(paths()).get(str(root), {}))
+        strange = [*_strange(root), *([yes.line()] if yes else []), *([f"goes on {on}"] if on else [])]
         if a.q_cmd == "tree":
             print("\n".join([*(wq.tree(q) or ["(queue empty)"]), *strange]))
         elif not getattr(a, "long", False):
@@ -81,6 +85,8 @@ def cmd_q(a) -> int:
                 out["held"] = questions
             if yes:
                 out["nod"] = list(yes.pieces)
+            if on:
+                out["go_on"] = on
             if waits := wq.to_confirm(root):
                 out["to_confirm"] = {"items": waits, "next": "ccx q confirm"}
             held = runner(root)
@@ -139,7 +145,11 @@ def cmd_q(a) -> int:
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
         # a yes for this call is asked first; without one, the yes to the whole list, if there is one
         yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root))
-        return _with_nod(a, root, yes) if yes else _start(a, root)
+        came = standby.came().get("went_on")    # not kept in `a`: a grant holds for all that is in there
+        if came and not yes:                  # started by the alarm, and taken back meanwhile
+            _out({"stopped": "the yes is gone", "ask": "nothing was started: only a list with the person's yes goes on by itself"})
+            return 2
+        return _with_nod(a, root, yes, came) if yes else _start(a, root)
     return 0
 
 
@@ -183,15 +193,18 @@ def _start(a, root: Path) -> int:
     return _run(a, root)
 
 
-def _with_nod(a, root: Path, yes: nod.Nod) -> int:
+def _with_nod(a, root: Path, yes: nod.Nod, came: dict | None) -> int:
     """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
     p = paths()
-    a.nod, a.gate, a.ended = yes, bool(getattr(a, "gate", False)) or yes.gate, False
+    a.nod, a.gate, a.ended, a.came = yes, bool(getattr(a, "gate", False)) or yes.gate, False, came
     a.before = nod.begins(p, root, load_config(p), a.gate)
+    lead = _caller(a.caller)
+    how = [x for k, v in (("--from", lead), ("--max", a.max), ("--lanes", a.lanes)) if v is not None for x in (k, str(v))]
+    a.watch = listwake.Watch(p, root, {"args": how, "cwd": os.getcwd(), "session": lead_session_id(lead)}, came)
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
         if not a.ended:
-            nod.ends(p, root, load_config(p), a.before, {}, why)
+            a.watch.end(nod.ends(p, root, load_config(p), a.before, {}, why))
     try:
         code = _start(a, root)
     except Exception as e:
@@ -205,6 +218,8 @@ def _nod(a, root: Path) -> int:
     """`ccx q nod`: the person's yes to the whole list, or (--off) that it no longer counts."""
     if a.off:
         _out({"nod_off": nod.end(root, "taken back")})
+        with suppress(OSError, ValueError, oslock.Busy):    # when the alarm rings, nothing starts without the yes
+            waitlist.clear(paths(), str(root))
         return 0
     from ..nested import inside_job
     if why := inside_job(paths()):
@@ -1418,7 +1433,7 @@ def _claim(root: Path, run_id: str | None = None) -> dict | None:
                 return {"pid": None, "unknown": f"{f} is left over and cannot be removed ({e.strerror or e})"}
             continue
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump({"pid": os.getpid(), "started": time.time(), "run_id": run_id}, fh)
+            json.dump({"pid": os.getpid(), "pid_start": proc_start(os.getpid()), "started": time.time(), "run_id": run_id}, fh)
         return None
     return runner(root) or {"pid": None}
 
@@ -1442,7 +1457,6 @@ BG = "CCX_QUEUE_BG"                     # set for the detached child of `q run -
 def _tell_lead(a, root: Path, out: dict | None, crash: BaseException | None = None) -> None:
     """The end of a `--bg` batch, as one line to the lead that started it (ccx/wake.py). Never fails the batch."""
     from .. import wake
-    from .common import lead_session_id
     try:
         p, lead = paths(), _caller(a.caller)
         wake.queue_ended(p, load_config(p), out, lead, lead_session_id(lead), os.getcwd(), crash=crash,
@@ -1630,6 +1644,9 @@ def _run(a, root: Path) -> int:
             _tell_lead(a, root, _busy(held))
         return 2
     crash: BaseException | None = None
+    watch = getattr(a, "watch", None)
+    if watch:
+        watch.begin()
     try:
         with queue_runner(paths(), a.queue_run) as a.stop_request:
             if getattr(a, "admission", None):
@@ -1641,6 +1658,9 @@ def _run(a, root: Path) -> int:
                 if out.get("stopped") == "ccx stop":
                     nod.end(root, "ccx stop")
                 out["list"] = nod.ends(paths(), root, load_config(paths()), a.before, out, dated=a.nod.dated)
+                out |= alone({"went_on": a.came})
+                if on := a.watch.end(out["list"]):
+                    out["go_on"] = on
                 a.ended = True
     except grants.Refused as exc:
         out, code = _grant_refusal(paths(), a, exc), 0
@@ -1648,6 +1668,8 @@ def _run(a, root: Path) -> int:
         crash = e
         raise
     finally:
+        if watch:
+            watch.over()
         _release(root)
         if bg and crash is not None:        # after the release: the lead may start the next batch at once
             _tell_lead(a, root, None, crash)
@@ -1657,7 +1679,7 @@ def _run(a, root: Path) -> int:
         (wq.qdir(root) / LAST).write_text(json.dumps(
             {"ended": time.time(), "code": code, "stopped": out.get("stopped"), "kind": out.get("kind"),
              "open": out.get("open"), "ask": out.get("ask"),
-             **{k: out[k] for k in ("held", "unverified", "list") if out.get(k)}}, ensure_ascii=False), encoding="utf-8")
+             **{k: out[k] for k in ("held", "unverified", "list", "went_on") if out.get(k)}}, ensure_ascii=False), encoding="utf-8")
     except OSError:
         pass
     _out(out)

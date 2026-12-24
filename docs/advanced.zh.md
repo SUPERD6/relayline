@@ -109,7 +109,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 连着两次同一个错就停。缺了只有你知道的东西，它会问：问题和别的问题显示在同样的地方，其他块照做；你用 `ccx q decide` 回答、
 再运行 `ccx q run`，它在原来的对话里接着做。额度用完不算一次。`ccx q run` 的输出里 `list` 写明什么时候再运行
 （`next`：`now` 现在、`at` 到某个时间、`no` 不用，`why` 是原因）。之后新加或改过的块要再点一次。对这一批 `ccx stop`，
-或 `ccx q nod --off`，就不再算数。实验性：只用假 CLI 跑过。
+或 `ccx q nod --off`，就不再算数。开着 `run.go_on` 时，ccx 会自己再跑 `ccx q run`（[go-on.zh.md](go-on.zh.md)，Windows）。实验性：只用假 CLI 跑过。
 
 ### 维护（`ccx -h --all` 只列名字）
 

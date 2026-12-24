@@ -1,6 +1,6 @@
 """What the alarm starts (ccx/alarm.py): go on with the work whose time has come, then set the next alarm or none. Windows
-starts it without a window; it is no command to type. Each piece goes on through an ordinary `ccx resume`, with nobody
-there to say yes: the caps, permissions and approvals of that moment hold, and what needs a person is refused."""
+starts it without a window; it is no command to type. A run goes on through an ordinary `ccx resume`, a queue through `ccx q run`, with nobody there to
+say yes: the caps, permissions and approvals of that moment hold, and what needs a person is refused."""
 from __future__ import annotations
 
 import contextlib
@@ -40,15 +40,31 @@ def _start(p, one: dict):
         raise
 
 
-def _not_now(p, rec: dict) -> str | None:
+def _start_list(p, one: dict):
+    """The same for the queue of a folder: its `ccx q run`, as `--bg` starts it."""
+    import json
+
+    from ccx import listwake, queue as wq, standby
+    from ccx.commands.common import detach
+    from ccx.commands.workqueue import BG
+    if not (got := listwake.starts(p, one)):
+        return None
+    e, came = got
+    env = {BG: "1", "CCX_HUB": str(p.hub), standby.WENT_ON: json.dumps(came),
+           **({"CCX_LEAD_SESSION": e["session"]} if e.get("session") else {})}
+    log = wq.qdir(one["root"]) / f"run-bg-{time.strftime('%Y%m%d-%H%M%S')}-by-itself.log"
+    here = e["cwd"] if e.get("cwd") and Path(e["cwd"]).is_dir() else one["key"]
+    return str(log), detach(["q", "run", "--cwd", one["key"], *e.get("args", [])], log, env, cwd=here)
+
+
+def _not_now(p, tool: str, cwd: Path) -> str | None:
     """Why it waits a little longer. The network, which may take minutes, comes first: the rest holds right before it starts."""
     from ccx import awake, folderhold, netlook
     end = time.monotonic() + NET_S
-    while awake.on_mains() and netlook.offline(rec.get("agent") or rec["to"], os.environ):
+    while awake.on_mains() and netlook.offline(tool, os.environ):
         if time.monotonic() > end:
             return "no network"
         time.sleep(5)
-    cwd = Path(rec["cwd"])
     return ("on battery" if not awake.on_mains() else f"there is no {cwd.anchor}" if not cwd.exists() else
             "somebody is at work there" if folderhold.at_work(p, cwd) else None)
 
@@ -59,7 +75,8 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 
 
 def go(p) -> None:
-    from ccx import folderhold, recover, standby, waitlist
+    from ccx import folderhold, listwake, recover, standby, waitlist
+    from ccx.agents import NAMES
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
     broke: list[str] = []
@@ -73,7 +90,8 @@ def go(p) -> None:
             _keep(p)
             broke.append(rid)
     recover.sweep(p)
-    works, later, looked = {}, [], 0.0       # run id -> (its working tree, the id of the run that goes on with it, process)
+    works, later, looked = {}, [], 0.0       # run id or queue folder -> (its working tree, the id of the run that goes on
+                                             # with it or the log, process)
     while True:
         for rid, (_, new, proc) in list(works.items()):
             if proc.poll() is None:
@@ -83,25 +101,30 @@ def go(p) -> None:
             if rid in waitlist.listed(p):                   # taken over by the new run otherwise, as its first act
                 waitlist.tell(p, rid, f"ccx tried and was refused: see ccx show {new}")
                 standby.settle(p, [rid])
+            elif listwake.refused(p, rid):
+                standby.settle(p, [rid])
         if not looked or time.monotonic() - looked >= LOOK_S:
             looked, cfg = time.monotonic(), load_config(p)
             if not standby.on(p, cfg) or dispatch_mark(p).exists():
                 waitlist.clear(p, why="it was switched off")
                 return
             go_now, never = standby.due(p, cfg, failed)
+            lists, over = listwake.due(p, cfg, failed)
             later = []
-            for one in go_now:
-                rec, rid = one["rec"], one["rec"]["run_id"]
+            for one in go_now + lists:
+                rec, rid = one.get("rec"), one["key"]
                 if rid in works:
                     continue
                 with failed(rid):
-                    here = folderhold.tree(Path(rec["cwd"]))
-                    if no := _never(p, cfg, rec):
+                    cwd = Path(rec["cwd"] if rec else rid)
+                    here = folderhold.tree(cwd)
+                    if rec and (no := _never(p, cfg, rec)):
                         never[rid] = no
                     elif (len(works) >= int(cfg["defaults"].get("max_parallel", 3))
-                          or any(folderhold.shared(here, tree) for tree, *_ in works.values()) or _not_now(p, rec)):
+                          or any(folderhold.shared(here, tree) for tree, *_ in works.values())
+                          or _not_now(p, rec.get("agent") or rec["to"] if rec else one["to"] or NAMES[0], cwd)):
                         later.append(one)
-                    elif started := _start(p, one):
+                    elif started := _start(p, one) if rec else _start_list(p, one):
                         works[rid] = here, *started
                     else:
                         looked = 0.0                        # `due` says why not
@@ -111,8 +134,8 @@ def go(p) -> None:
             for rid, why in never.items():
                 if why:
                     waitlist.tell(p, rid, why)
-            if never:
-                standby.settle(p, never)
+            if never or over:
+                standby.settle(p, [*never, *over])
         if not works and looked:
             standby.settle(p, later=later, again=time.time() + AGAIN_S)
             return

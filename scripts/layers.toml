@@ -177,6 +177,7 @@ work = [
     "lanes",
     "leadmodel",
     "leadview",
+    "listwake",
     "livecap",
     "jobcost",
     "merge",

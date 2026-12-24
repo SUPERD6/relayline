@@ -70,7 +70,8 @@ def alone(record: dict) -> dict:
     """What ccx/standby.py did, or will do, with this run while nobody was there, in words."""
     out, came, on = {}, record.get("went_on"), record.get("go_on")
     if isinstance(came, dict):
-        why = "a usage limit was back" if came.get("why") == "quota" else "the computer had gone down under it"
+        why = {"quota": "a usage limit was back", "again": "the last start brought nothing on, so it was tried again"}.get(
+            came.get("why"), "the computer had gone down under it")
         n = f", for the {came['n']}. time in this job" if (came.get("n") or 0) > 1 else ""
         out["went_on"] = f"started by itself at {clock(came.get('at'))}: {why}{n}"
     if isinstance(on, dict):

@@ -48,7 +48,7 @@ def human_tail(lines: list[str], stream=None) -> None:
         print("\n" + "\n".join(lines), file=stream)
 
 
-def detach(args: list[str], log: Path, env: dict):
+def detach(args: list[str], log: Path, env: dict, cwd: str | None = None):
     """Start `ccx <args>` detached (hidden console), its output into `log`: `ccx run --bg`, `ccx discuss --bg`.
     Returns the Popen, for a caller that waits on it in the same call (`ccx run --bg --wait N`)."""
     import subprocess
@@ -58,7 +58,7 @@ def detach(args: list[str], log: Path, env: dict):
     with open(log, "w", encoding="utf-8") as lf:
         return subprocess.Popen([*ccx_argv(), *[x for x in args if x != "--bg"]], stdout=lf,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, **env},
-                                cwd=os.getcwd(), **kw)
+                                cwd=cwd or os.getcwd(), **kw)
 
 
 def _caller(explicit: str | None) -> str:

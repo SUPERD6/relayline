@@ -244,7 +244,7 @@ def given_up(q: dict) -> dict[str, dict]:
 # ---------------------------------------------------------------- when the list goes on
 def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
     """When a list with a standing yes can go on, for whoever would wake the computer or start `ccx q run`. Reads only.
-    {"next": "now" | "at" (with "at", seconds) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
+    {"next": "now" | "at" (with "at", seconds, and "named": the end of its limit that a tool said, if it did) | "no", "why": "cut off" | "ready" | "limit" | "held up" (the last start
     brought nothing on, "say" why) | "running" | "no nod" | "budget" | "question" | "look" (something a person has to put
     right or judge) | "done", "ids": the pieces it is about}.
     `mine`: asked by the `q run` that works on it."""
@@ -265,7 +265,8 @@ def due(p, root: Path, cfg: dict, *, mine: bool = False) -> dict:
         return {"next": "no", "why": "budget", "ids": go}
     wait = _record(q).get("wait") or {}
     if go and not wait.get("over") and wait.get("seen") == _stands(view):      # one could not go on with these, and nothing is new
-        when = {"next": "at", "at": wait["until"], "why": wait["why"]} if wait["until"] else {"next": "no", "why": "look"}
+        named = {"named": wait["named"]} if wait.get("named") else {}
+        when = {"next": "at", "at": wait["until"], "why": wait["why"], **named} if wait["until"] else {"next": "no", "why": "look"}
         return {**when, "ids": go, "say": wait["say"]}
     if go:
         return {"next": "now", "why": "cut off" if cut_off else "ready", "ids": go}
@@ -304,7 +305,7 @@ def ends(p, root: Path, cfg: dict, before: str, stop: dict, say: str | None = No
     at a limit named its end; else another may be back sooner."""
     now = due(p, root, cfg, mine=True)
     stands = _stands(_view(p, wq.load(root), cfg))
-    if now["next"] != "now" or stands != before:
+    if now["next"] != "now" or stands != before and not stop.get("kind"):       # it got further before a limit: that holds
         return now
     say = say or stop.get("ask") or stop.get("stopped") or next(
         (r["skipped"] for r in stop.get("results") or [] if r.get("skipped") and r["id"] in now["ids"]), None)
