@@ -81,13 +81,13 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
 ### 只有你能定的事
 
 四件事归你：把活放进项目的分支、调高能花多少、让 AI 能改一个项目的文件、清走文件或记录（`ccx/onlyperson.py`）。
-这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给已经开始的活改上限的 `--max-usd`、`--max-tokens`（`ccx q run`、`ccx resume`、`ccx run --after`）；`ccx discuss --confirmed`（等于替你
+这些也算：`ccx config set`、`ccx setup` 和换一个 hub 的 `ccx init`（上限就存在那里）；给排队的活（`ccx q run`）或接着跑的流水线（`ccx resume w-...`）写 `--max-usd`；`ccx discuss --confirmed`（等于替你
 答应花费）；`ccx relay continue --launch`；`ccx report --publish`；`ccx undo --apply`。
 
 - **ccx 派出去的 AI** 能敲任何 ccx 命令。这几件不替它办：ccx 回 `only the person`（退出码 2），记下它想做什么，列进
   `ccx now`、两个网页和开工那一行的「等你处理」，附上你同意时要敲的那一行。不同意就不用管，3 天后自己消失。
   ccx 分不清命令是不是从活里面来的时候，只拦下面会告诉你的那几种，除非你本人坐在终端前。
-- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少、AI 能做
+- **你用来主导的那个 AI** 就在你自己的终端里敲命令，ccx 没法确定地把它和你分开，所以不拦。它改了能花多少（接着做的活调高上限也算）、AI 能做
   什么或能自己开什么、安全设置、什么会发到 GitHub，或把活放进受保护的分支，下次开工会说一次。
 - **管不到的：** 存心绕开 ccx 的程序，比如直接改 ccx 自己的文件，或自己跑 `git`；它们都用你的权限运行。
 

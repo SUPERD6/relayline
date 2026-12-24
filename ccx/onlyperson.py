@@ -52,8 +52,7 @@ TABLE = {
     ("q", "budget"): (lambda a: not a.lower_only and "cap", lambda a: _raises(a)),
     ("q", "run"): (lambda a: a.max_usd is not None and "cap", lambda a: _lifts(a)),         # the piece keeps the amount
     ("q", "resume"): (lambda a: a.max_usd is not None and "cap", lambda a: _lifts(a)),
-    ("resume", None): (lambda a: (a.max_usd, a.max_tokens) != (None, None) and "cap", lambda a: _lifts(a)),
-    ("run", None): (lambda a: a.after and (a.max_usd, a.max_tokens) != (None, None) and "cap", lambda a: _lifts(a)),
+    ("resume", None): (lambda a: a.run_id.startswith("w-") and a.max_usd is not None and "cap", True),     # a pipeline: the same
     ("relay", "continue"): (lambda a: a.launch and "write", False),         # a lead of its own, that may write
     ("report", None): (lambda a: a.publish and "publish", False),
     ("discuss", None): (lambda a: a.confirmed and not (a.dry_run or a.show or a.list) and "cap", False),
@@ -80,23 +79,26 @@ def _raises(a) -> bool:
 
 
 def _lifts(a) -> bool:
-    """Is a cap typed here (0: none) above the one its piece or job has now?"""
-    from . import jobcost, ledger, queue, queuerules
+    """Is the cap typed here (0: none) above the one that a piece it may start has now?"""
+    from . import queue, queuerules
     from .config import load_config, paths
     try:
-        p = paths()
-        usual = {"max_usd_cap": jobcost.from_settings(load_config(p))}
-        if a.cmd == "q":
-            items = queue.load(queuerules.root_of(a))["items"]
-            one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
-            have = [{"max_usd_cap": it["max_usd"]} if it.get("max_usd") is not None else usual
-                    for it in ([one] if one else [x for x in items.values() if x["status"] not in queue.TERMINAL])]
-        else:
-            have = [usual | ledger.read_record(p.runs / (a.after if a.cmd == "run" else a.run_id) / "run.json")]
-        return any(row.get(f"{k}_cap") and not 0 < new <= row[f"{k}_cap"] for k in jobcost.CAPS for row in have
-                   if (new := getattr(a, k, None)) is not None)
+        items = queue.load(queuerules.root_of(a))["items"]
+        one = items.get(queue.norm_id(a.retry, items)) if getattr(a, "retry", None) is not None else None
+        usual = (load_config(paths()).get("run") or {}).get("max_usd")
+        have = [usual if it.get("max_usd") is None else it["max_usd"]
+                for it in ([one] if one else [x for x in items.values() if x["status"] not in queue.TERMINAL])]
+        return any(cap and not 0 < a.max_usd <= cap for cap in have)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
-        return True                                         # as above; also a pipeline (w-...), which has no such record
+        return True                                         # as above
+
+
+def raised_cap(p, line: str) -> None:
+    """A job goes on with a higher cap than it had (jobcost.take_over): told as the commands above are. A sub-agent never
+    gets there, it can start no work."""
+    from .lead import lead_identity
+    if (who := lead_identity()) != "user":
+        _note(p, {"what": "cap", "short": line}, who, True)
 
 
 def asked(a) -> tuple[str, bool] | None:
@@ -125,7 +127,8 @@ def through(a, argv: list[str], run) -> int:
     row = _request(a, argv, what)
     why = nested.inside_job(p) if p else None
     unclear = bool(why) and why.startswith("ccx cannot tell")       # a damaged record of any job is enough for that
-    if why and not (unclear and (not tell or a_person())):
+    again = "CCX_QUEUE_BG" in os.environ                    # the detached half of `q run --bg`: the first one came through here
+    if why and not (unclear and (again or not tell or a_person())):
         kept = _keep(p, row, why)
         print(json.dumps({
             "ok": False, "refused": "only the person", "why": f"only the person may {WORDS[what]}, and {why}",
@@ -141,7 +144,7 @@ def through(a, argv: list[str], run) -> int:
         if code == 0 and p:
             with contextlib.suppress(OSError):              # what waited for the person's own hand is done now
                 _file(p, row["id"]).unlink(missing_ok=True)
-        if tell and (who := lead_identity()) != "user":
+        if tell and not again and (who := lead_identity()) != "user":
             with contextlib.suppress(OSError, ValueError):
                 p = paths()                                 # another hub now, after `ccx init --hub`: starts read that one
             if p:

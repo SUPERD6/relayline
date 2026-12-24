@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import sys
 
-from . import daymoney, ledger, livecap
+from . import daymoney, ledger, livecap, onlyperson
 from .receipt import _spent, _tokens, _unknown, _unread
 from .request import Request
 
@@ -220,15 +220,19 @@ def take_over(p, req, prev: dict | None) -> None:
     given = prev.get("caps_given")
     if given is None:                      # a record from before it said so: a cap it had is kept
         given = [k for k in CAPS[:1] if prev.get("max_usd_cap") is not None]
+    raised = []
     for k in CAPS:
         named = named_last(job[0], k) if job else None
+        had, now = (named or prev).get(k + "_cap"), getattr(req, k)
+        if k in req.caps_named and had and (not now or now > had):
+            raised.append(f"--{k.replace('_', '-')} {now or 0}")
         if (named or k in given) and k not in req.caps_given:
             setattr(req, k, (named or prev).get(k + "_cap"))
             req.caps_given = (*req.caps_given, k)
             if k == "max_usd":
                 req.usual_cap = bool((named or prev).get("usual_cap"))
     if req.max_usd is None and req.max_tokens is None:
-        return
+        return _tell(p, req, prev, raised)
     try:
         cost = before(p, prev, job)
     except Exception as e:  # noqa: BLE001 — an odd old record never fails the run; its receipt says the cap may not hold
@@ -244,6 +248,15 @@ def take_over(p, req, prev: dict | None) -> None:
             f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
             "on it.", name, hit)
+    _tell(p, req, prev, raised)
+
+
+def _tell(p, req, prev: dict, raised: list[str]) -> None:
+    """The next session's start says that the AI in the lead raised a cap. Not for a look (no `to`), for what an MCP connection
+    gives every job, nor for a queue's piece, whose command was told of itself."""
+    if raised and req.to and not req.usual_cap and not (req.label or "").startswith("q:"):
+        how = "run --carry-on" if not req.resume_run else f"{'run --after' if req.handover else 'resume'} {prev['run_id']}"
+        onlyperson.raised_cap(p, " ".join(["ccx", how, *raised]))
 
 
 def more(spent: float, cap: float) -> float:
