@@ -2,7 +2,7 @@
 
 [English](advanced.md) · 中文 · 回到 [README](../README.zh.md) · 只看日常用的：[settings](settings.zh.md)
 
-README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx show`、`ccx verify`。其余都在这一页。**一个都没删**：
+README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx show`。其余都在这一页。**一个都没删**：
 下面每个命令、选项和配置项都照常能用，只是不放在默认路径里。本页内容以 `python ccx.py -h`、各命令的 `-h` 和
 `config/tiers.toml`（ccx 0.8.2）为准；和本页不一致时，以它们为准。
 
@@ -39,20 +39,18 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `doctor --self-check [AGENT]` | 让 Claude Code 和 Codex 对着本机的假服务各跑一遍：参数、回答、只读限制；不用登录，不花额度 | 实验性 |
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
+| `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
 | `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--no-fallback`、`--budget`、`--max-usd`、`--max-tokens`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait`。只有确认进程已经退出才算停了；确认不了就返回 `status: stop_unknown`、退出码 2，并写明下一步查什么（#1340）。`--abandon`：不再管这个运行，不结束它的进程，记成 `abandoned`（实验性，只用假 CLI 测过） | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，`--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
-| `verify` | 记录你的判定（`--ok 1/0`、`--note`、`--reason`、`--dismiss`）；抽查和扫描选项见下 | 普通功能 |
-| `show` | 查看一次运行：`--full`、`--wait [秒]`、`--any`（多个 id） | 普通功能 |
 | `ui` | 实时页面：`--project`、`--no-open`、`--port`、`--days`、`--export FILE`、`--demo`、`--keep`；`--workbench` 改开[工作台](workbench.zh.md)，回复、验收、退回先预览、第二次点击才写（实验性） | 普通功能（`--workbench` 为实验性） |
-| `mem` | 共享记忆：`add`、`verify`、`search`、`stale`、`delta`、`show`、`status`、`compact`、`kinds`、`report`、`suggest`、`suggestions`、`accept`、`reject` | 普通功能；“照项目笔记做”的效果有实测（[seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1：9/9 对 0/9，3 个任务；经启动钩子的 hub 记忆未测） |
-| `handoff` | 把接力棒交给另一个主导：`--to`（必填）、`--by`、`--file`、`--next`、`--title`、`--from-transcript`（从旧会话文件拼出来；配 `--session`、`--skip-session`、`--no-model`、`--max-chars`）、`--unfinished`（只读：列出这个文件夹 72 小时内断在半路的全部活）、`--cwd`；`--minutes`、`--difficulty`、`--risk` 只在开了 `lead.model_by_task` 时有用 | 普通功能 |
-| `demo` | 用虚构数据看 `ccx ui`，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep`、`--workbench`（实验性） | 普通功能 |
 
 ### 记忆和上下文
 
 | 命令 | 做什么 | 标签 |
 |---|---|---|
+| `mem` | 共享记忆：`add`、`verify`、`search`、`stale`、`delta`、`show`、`status`、`compact`、`kinds`、`report`、`suggest`、`suggestions`、`accept`、`reject` | 普通功能；“照项目笔记做”的效果有实测（[seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1：9/9 对 0/9，3 个任务；经启动钩子的 hub 记忆未测） |
+| `handoff` | 把接力棒交给另一个主导：`--to`（必填）、`--by`、`--file`、`--next`、`--title`、`--from-transcript`（从旧会话文件拼出来；配 `--session`、`--skip-session`、`--no-model`、`--max-chars`）、`--unfinished`（只读：列出这个文件夹 72 小时内断在半路的全部活）、`--cwd`；`--minutes`、`--difficulty`、`--risk` 只在开了 `lead.model_by_task` 时有用 | 普通功能 |
 | `ctx` | 每个子智能体都读的项目上下文文件：`show`、`add`；新建用 `project init`（`ctx init` 效果相同，不推荐） | 普通功能 |
 | `project` | 项目层（`.ccx/`）：`init`、`status`、`compact` | 普通功能 |
 | `fresh` | 把一段很长的对话交给同一工具的新对话：`--as`、`--session`、`--note`、`--no-model`、`--max-chars`、`--launch`；`--minutes`、`--b`、`--risk` 只在开了 `lead.model_by_task` 时才有用 | 普通功能；按任务选模型那部分是已测不推荐（Unknown） |
@@ -63,6 +61,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 命令 | 做什么 | 标签 |
 |---|---|---|
+| `verify` | 记录你的判定（`--ok 1/0`、`--note`、`--reason`、`--dismiss`）；抽查和扫描选项见下 | 普通功能 |
 | `stats` | 按智能体和档位看 token 与用时：`--summary`、`--days` | 普通功能 |
 | `report` | 静态 HTML 看板；`--days`、`--out`、`--no-lead`、`--publish`、`--include-evals`；`--daily [日期]`（加 `--tz`、`--quota-events`、`--quota-workspace`、`--quota-split`、`--real-use`）写某一天的一页 Markdown | 普通功能；只有 `ccx trial` 量出来了才显示节省 |
 | `quota` | 按节奏看订阅额度：`--probe`、`--refresh`、`--backfill` | 普通功能（探测显示）；按读数路由为实验性（只有假 CLI 和回放样本） |
@@ -99,6 +98,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `now` | 只读显示本项目未完成的事 | 实验性 |
 | `held` | 列出 ccx 停下来等本人看一眼的事，以及该看哪个文件；`--ok`：看过了，可以继续（留给本人在终端里输入，[能认到什么程度](threat-model.zh.md#仓库自带的设置)）。`--kind`、文件夹：只管那一类、那一处；`--lang zh\|en`：用哪种语言问 | 普通功能 |
 | `walk` | 审查之前把改过的网页照步骤点一遍，每步留一张截图：`set --start 命令 --url 地址`（留给本人在终端里设）、`off`、`show 运行编号`；什么都不写：看这个项目设了没有。要在 ccx 旁边装 Playwright（[walk.zh.md](walk.zh.md)） | 实验性，不设置就不开 |
+| `demo` | 用虚构数据看 `ccx ui`，不需要账号：`--no-open`、`--port`、`--export`、`--dir`、`--keep`、`--workbench`（实验性） | 普通功能 |
 
 `ccx q hold q1 --question "保留旧解析器吗？" --options yes,no` 让这一块等到有人回答再派发。
 不限制选项就省略 `--options`。`q ls`、`q run` 和 `ccx ui` 都能看到问题。用问题编号回答，例如
@@ -209,10 +209,11 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 |---|---|---|
 | `review.mode`（`read`） | `tests`：独立写任务衍生的测试；旧的 `auto`、`on`、`off` 仍有效 | `read`：普通功能；`tests`：已测不推荐（Fail：确认抓到 0/15；[测试审查](test-review.zh.md)） |
 | `review.tests_model`、`review.tests_effort`（空） | 测试审查员的模型和强度；只在 `mode = "tests"` 时有用 | 已测不推荐（同 `tests`） |
+| `review.late`（`false`） | 该审、但别家现在都审不了的活标「还没审」，之后自动补审（`ccx owed`，[补审](late-review.zh.md)） | 实验性（只用假 AI 测过） |
 | `review.contract_diag`（`false`） | 离线契约诊断；不改任何判定（[诊断](review-contract-diag.zh.md)） | 实验性 |
 | `review.skip_when_clean`（`false`）、`review.skip_max_files`（3）、`review.skip_max_lines`（49） | 运行干净时跳过自动审查 | 实验性（效果 Unknown，#427，见[功能详解](features.zh.md)） |
 | `escalate.on_self_checked`（`review`） | `--check` 只在子智能体自己写的测试上通过时：`review`、`rung` 或 `off` | 普通功能。默认 `review` 的理由是 pg1 里 check 在全部 18 个隐藏测试失败里都通过；之后 pg3b 回放显示 review 没抓住这些（见[实测](measured.zh.md)），所以不能证明默认值有效 |
-| `check.baseline`（`off`）、`check.sensitivity`（`off`） | 在干净的派活树上重跑失败的检查（`on_fail`）；也比较通过的检查（`warn`、`escalate`）（[check baseline](check-baseline.zh.md)） | 实验性 |
+| `check.baseline`（`off`）、`check.sensitivity`（`off`） | 在干净的派活树上重跑失败的检查（`on_fail`）；也比较通过的检查（`warn`、`escalate`）；检查过了再拿掉改动跑一遍（`reach`）（[check baseline](check-baseline.zh.md)） | 实验性 |
 | `check.plan_commands`（`[]`） | 写在计划里或由智能体写的检查（`ccx q add --plan`、`ccx batch`、`ccx q accept` 跑的块自己的检查；子智能体 SPLIT 拆出的块自带的检查一律丢掉，改用父块的检查）能跑的命令，`ccx config set` 里用 `;` 分隔（整张表替换；去掉首尾空格后逐字比较；含 `;` 的命令手写进 `tiers.toml`）。`[]` = 一条都不跑：这类检查只能查文件：`{"file_exists": "路径"}`、`{"file_contains": {"path": ..., "text": ...}}`、`{"changed_only": ["src/*"]}`（路径不能出检查所在的目录）；里面的命令不跑，这一块记为没有检查（没验证），`check_not_run` 写明原因；`ccx q add --plan` 加进来时就提醒。你自己敲的 `--check` 不受限（[威胁模型](threat-model.zh.md)、`ccx/plan_check.py`） | 默认开（用假 CLI 做过工程检查，没接真 CLI 跑过） |
 | `check.no_cwd_exe`（`false`） | 只在 Windows：cmd.exe 运行的 `--check` 不再先从任务目录取裸程序名（`git`、`ruff`）；不可信仓库上打开，仓库根目录里的程序要写成 `.\名字`（[check shell](check-shell.zh.md)、[威胁模型](threat-model.zh.md)） | 实验性（engineering check，用假程序测过；没有实测效果；默认关；对验收下面的整棵子进程树生效） |
 | `check.skip_new_programs`（`true`） | 只在 Windows：运行期间新出现、又和 PATH 上某个程序同名的程序文件（`.exe`、`.com`、`.bat`、`.cmd`），`--check` 不会找到它；`false`：只标注（[check shell](check-shell.zh.md)、[威胁模型](threat-model.zh.md)） | 默认开（安全修复，#774；用假程序做过工程检查） |
@@ -254,6 +255,7 @@ L0 的项目里改文件，都不算在里面。开着 `run.go_on` 时，ccx 会
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `handoff.auto_wake`（`false`） | `ccx handoff` 投递时写入目标端下一轮定向唤醒提示（默认关闭；拒绝广播 `--to any`、自唤醒与回执循环；#1499） | 实验性（仅自动化测试，真实两端会话实测待补） |
+| `tidy.auto`（`false`） | 打开 AI 开工后，后台一天一次，把旧交接、旧报告和打印的东西收进能取回的压缩包（[收拾旧文件](tidy.zh.md)）；环境变量 `CCX_NO_START_ARCHIVE=1` 也会停掉它 | 实验性（只跑过测试，没在真实电脑上跑） |
 | `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果 | 普通功能 |
 | `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 | `hooks.antigravity_start`（`false`） | `ccx sync` 往 Antigravity 的 `~/.gemini/config/hooks.json` 里加 ccx 自己的开工钩子组，新开的 Antigravity 对话会被告知哪里的活停在半路（设回 `false` 再同步或 `ccx uninstall` 就拿掉；#610） | 实验性（没在真的 Antigravity 上跑过） |

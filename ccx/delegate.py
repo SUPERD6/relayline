@@ -33,8 +33,8 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, daymoney, diskroom, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import handover, jobcost, metering, netlook, own_files, plan_check, queuecopy, quota, readmcp, readwatch, recover, repofiles, standby
-from . import subagents, unattended, walk
+from . import handover, jobcost, metering, netlook, owed, own_files, plan_check, queuecopy, quota, readmcp, readwatch, recover, repofiles
+from . import standby, subagents, unattended, walk
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -56,17 +56,19 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, for_no_shell_read, with_project_notes,
                       is_policy_line, review_permission)
-from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_self_checked
+from . import check_reach, coverage
+from .coverage import SELF_CHECKED, on_self_checked
 from .assessment import assess, positive_self_report, review_status
-from .fixrounds import FIX_ROUND_STEP
-from .relaypack import _task_text
+from .fixrounds import FIX_ROUND_STEP, fix_brief
+from .relaypack import task_text
 from .request import Request
 from .review import review_run as _review
+from .review_task import rules_from
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
 from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
-                        handoff_content_matches, handoff_visible, keep_snapshot, make_worktree, mark_run_end,
+                        handoff_content_matches, handoff_visible, handover_border, keep_snapshot, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
@@ -430,7 +432,7 @@ def _keep_brief(req: Request, run_dir: Path, begins: bool, brief: str) -> None:
         # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
         # (#1215: and `ccx resume`; a restart keeps what its new session was sent, so a restart of it finds the task)
         (run_dir / "brief.md").write_text(brief, encoding="utf-8")
-    elif not req.side_message:             # for an agent of another vendor that has to go on with the task (_since_then)
+    elif not req.side_message:             # for an agent of another vendor that has to go on with the task (since_then)
         (run_dir / "follow-up.md").write_text(req.brief, encoding="utf-8")
 
 
@@ -1177,17 +1179,21 @@ def _starts(record: dict, spec: dict, first: bool, guard: dict | None, current: 
         takeover_run.held_to(record, spec, first)           # now, not when it stops: the run after this one goes by it too
 
 
-def _since_then(p: Paths, prev: dict, report: bool = True, words: str = "") -> str:
+FOUND = "What a review of it had found by then, given to the agent of that time to fix:"
+
+
+def since_then(p: Paths, prev: dict, report: bool = True, fixes: bool = True, words: str = "") -> str:
     """What happened to a task between its first text and now, for an agent that never saw it: each follow-up as it was
-    asked (follow-up.md; not one that says what `words`, sent as well, say) and (`report`) what the last run reported. "" when
-    there is nothing. Without the report it is for the same agent starting over: nothing is cut."""
+    asked (follow-up.md; `fixes`: also what a review found, given to a fix round; not one that says what `words`, sent as
+    well, say) and (`report`) what the last run reported. "" when there is nothing. Without the report nothing is cut."""
     asked, rec, seen = [], prev, set()
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
         try:
             f = p.runs / str(rec["run_id"]) / "follow-up.md"
             said = f.read_text(encoding="utf-8").strip()
-            asked += [(said, f)] if said != words else []
+            if said != words and (fixes or not rec.get("review_round")) and not rec.get("went_on"):     # there ccx itself said it
+                asked.append((said, f, rec.get("review_round")))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
         if rec.get("went_on_from") or rec.get("fresh_session"):
@@ -1198,10 +1204,10 @@ def _since_then(p: Paths, prev: dict, report: bool = True, words: str = "") -> s
             break
     said = str((prev.get("result") or {}).get("summary") or "").strip() if report else ""
     parts, room = [], 12000                 # the newest first; what does not fit is named, never dropped in silence
-    for x, where in asked:
+    for x, where, found in asked:
         take = min(room, 4000) if report else len(x)
         room -= min(len(x), take)
-        parts.append(f"\n\nAsked after that:\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
+        parts.append(f"\n\n{FOUND if found else 'Asked after that:'}\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
     return ("".join(reversed(parts))
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
@@ -1280,10 +1286,16 @@ def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     return None
 
 
+def all_asked(p: Paths, rec: dict) -> str:
+    """What a review goes by: the task and what people asked since, nothing that ccx or a review said."""
+    task = task_text(p, rec) or rec.get("user_task") or "[ccx: the task as first given cannot be read]"
+    return task + since_then(p, rec, report=False, fixes=False)
+
+
 def task_so_far(p: Paths, prev: dict, words: str = "") -> str | None:
     """The task as first given with what was asked since; None when its text cannot be read."""
-    task = _task_text(p, prev)
-    return task and task + _since_then(p, prev, report=False, words=words)
+    task = task_text(p, prev)
+    return task and task + since_then(p, prev, report=False, words=words)
 
 
 def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) -> str:
@@ -1302,7 +1314,7 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
             f"run {rid} never had a session, and run {again} already started its task anew in a new session: continue "
             f"that one instead, `ccx resume {again} --brief-file FILE` (starting it anew once more would do the work twice)")
     words = (words or "").strip()
-    task, first = task or task_so_far(p, prev, words), _task_text(p, prev) or ""
+    task, first = task or task_so_far(p, prev, words), task_text(p, prev) or ""
     if not (task or "").startswith(first):
         first = ""                              # the file changed since that was approved: what was approved is sent
     if not task:
@@ -1361,6 +1373,50 @@ def _closed_by_another(p: Paths, run_id: str, run_dir: Path) -> dict:
                       + (held[0].read_text(encoding="utf-8", errors="replace")[:200]))
     board_run(closed, "finished")
     return closed
+
+
+def fix_request(req: Request, record: dict, git_config: dict | None = None, walk_setup: dict | None = None) -> Request:
+    """The request that hands a review's problems back to the sub-session that wrote the change (`record`, run on `req`)."""
+    return Request(to=req.to, brief=fix_brief(record["review"], bool(req.check)) + (REVIEW_LINE if req.finish_note else ""),
+                   resume_run=record["run_id"], caller=req.caller, cwd=req.cwd, review="on", reviewer=req.reviewer, risk=req.risk,
+                   review_round=req.review_round + 1, check=req.check, fallback=req.fallback, stays=req.stays, task=req.task,
+                   check_not_run=req.check_not_run, check_origin=req.check_origin,
+                   check_spec=req.check_spec,
+                   escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
+                   # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
+                   # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
+                   allow_subagents=req.allow_subagents, subagents=req.subagents,
+                   budget_usd=req.budget_usd, mcp=req.mcp,
+                   step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress, whole_task=req.whole_task,
+                   queue_run=req.queue_run,
+                   prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
+                                     or []),
+                   merge_of=req.merge_of or (record["run_id"] if req.finish_note else None),
+                   finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given, usual_cap=req.usual_cap,
+                   chain_usd=req.chain_usd + _spent(record),
+                   max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
+                   chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
+                   chain_unknown=req.chain_unknown + _unknown(record),
+                   chain_unread=(req.chain_unread + _unread(record)
+                                 + int((record.get("review") or {}).get("used_unknown") or 0)),
+                   git_config_before=git_config, walk_setup=walk_setup)
+
+
+def link_fix(p: Paths, record: dict, fix: dict) -> dict:
+    """Write on the fix round `fix` which run it belongs to and what the two cost together."""
+    run_id = record["run_id"]
+    fix["review_of"], fix["first_review"] = run_id, record["review"]
+    try:                               # the lead sees what the whole chain cost, not only its last run
+        fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")
+                                                             or [fix["run_id"]])])
+    except Exception as e:  # noqa: BLE001 — accounting only; never fails the run, but says why it is missing
+        fix["cost_chain_error"] = repr(e)[:300]
+    try:
+        _write_record(p.runs / fix["run_id"], fix)
+    except OSError as e:                # #1876: its receipt is the answer
+        if not diskroom.is_full(e):
+            raise
+    return fix
 
 
 def _codex_write_args(perm: list[str], mode: str, cfg: dict, reach: str, provider: list[str], record: dict, *, lean: bool,
@@ -1599,7 +1655,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     chome = clean_home(p, run_id) if switches["clean"] else None    # one empty HOME for the whole run's attempts
     asked = req.brief
     if next_leg:                  # from here on its task is the whole job's: its review and whoever comes after read that
-        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, _since_then(p, prev, report=False))
+        restart_brief, req.brief = handover.texts(p, prev, cwd, asked, since_then(p, prev, report=False))
     brief = (restart_brief or req.brief).strip()
     fork_turns = None                  # [subagents] fork_turns this --parallel native Codex run went with (B3 M3)
     if req.allow_subagents and req.parallel:
@@ -1748,6 +1804,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     }
     if prev:
         takeover.take_along(record, prev, req.review_round)
+        if record.get("went_on"):                           # its words are ccx's: they say nothing of the task
+            req.whole_task = all_asked(p, prev)
     from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1812,7 +1870,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
                 # followed back past a run that ended before it had an undo.json
                 snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
-            keep_snapshot(run_dir, snap)
+            keep_snapshot(run_dir, snap := rules_from(p, snap, record))
             if prev and not cont:
                 try:
                     record["files_before"] = _left_by_the_ones_before(p, prev, snap) or {}
@@ -1823,6 +1881,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 except OSError:                         # Windows may refuse one write; a later one has it too
                     pass
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
+        if prev and snap and snap.get("chain_from") and owed.on(cfg):
+            record["began_tree"] = _seen_tree(cwd, timeout=60)   # is it what the one before left? (owed.parts)
         if prev and (not snap or not (cont or req.side_message)):
             try:
                 inherit_writers(p, record, prev, snap)
@@ -1836,9 +1896,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         return gitconfig.settle(git_config, cwd, run_id, record)
 
     def check_and_look(*args, **kwargs) -> dict:
-        out = run_check(*args, **kwargs, watch_git=False)
-        look_at_git_config()
-        return out
+        try:
+            return run_check(*args, **kwargs, watch_git=False)
+        finally:
+            look_at_git_config()
 
     def write_on_the_way(write=lambda: _write_record(run_dir, record)) -> None:
         """Something the run can do without: a full disk (#1876) does not end it. The next write has the record's news."""
@@ -1867,7 +1928,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, check_and_look,
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
                     stop_file=stop_file,
-                    snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
+                    snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None,
+                    reach=(lambda: check_reach.before(checks, cwd, run_snapshot(p, record))) if req.mode == "write" else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
     fix_round = bool(prev and req.review_round and not cont)
     follow_up = bool(prev and not cont and not restart and not next_leg)       # its agent knows the task from before
@@ -1899,10 +1961,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         packet (what changed so far, the last check, the last words). None: a follow-up whose first task text is gone,
         which nobody else can go on with."""
         from . import relaypack
-        first_task = _task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()
+        first_task = task_text(p, prev) if follow_up else (restart_brief or req.brief).strip()
         if not first_task:
             return None
-        body = brief if not follow_up else first_task + _since_then(p, prev)
+        body = brief if not follow_up else first_task + since_then(p, prev)
         if req.mode == "write":
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
             pack = relaypack.build(p, record, cwd, task=first_task, check=chk, said=takeover.last_words(oc, words_before),
@@ -2014,7 +2076,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if held:
             record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held.why}
             if words := repofiles.for_the_person(
-                    cli, cwd, held, lang.of_task(cfg, prev and not cont and _task_text(p, prev) or req.user_task or req.brief),
+                    cli, cwd, held, lang.of_task(cfg, prev and not cont and task_text(p, prev) or req.user_task or req.brief),
                     first=not record["attempts"] and not req.review_round):
                 record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:
@@ -2229,7 +2291,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         inv.receipt = {"task_id": task_id, "dispatch_id": record["dispatch_id"]}
         # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
         # the next attempt with what it actually inherited, including new files. Unknown counts as written.
-        before_handoff = None
+        before_handoff, border = None, {}
         vendor = agents.vendor(to, cfg)
         vendor_change = req.mode == "write" and any(
             w.vendor != vendor for w in implementation_writers(req, record, cfg))
@@ -2245,6 +2307,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                         attempt.update(contributed=False, contribution_check=BASE_CONTENT_CHECK)
             else:
                 before_handoff = _handoff_state(cwd)
+                border = {"handover_tree": before_handoff[1]} if before_handoff else {}
+        elif vendor_change and owed.on(cfg):
+            border = handover_border(cwd, HANDOFF_TIMEOUT)
         t0 = time.time()
         # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
         beat.before = record["to"], record.get("session_id"), moving, record.get("takeover")
@@ -2489,6 +2554,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                                                                    t0), fresh_session=not resume_id))
         except Exception:  # noqa: BLE001 — a ruler, never a reason to fail the run
             pass
+        if oc.started_at and owed.on(cfg):          # who wrote which part, for a review of the parts (ccx/owed.py)
+            record["attempts"][-1].update(border)
         record["session_id"] = session
         record["tier"] = spec.get("tier", "rung")
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
@@ -2927,6 +2994,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         check_passed = None if record.get("kind") == "check_broken" else check_passed
     if record.get("git_held") and oc.ok:          # the check did it
         oc, check_passed = _git_stop(oc, record), None
+    if req.mode == "write" and owed.on(cfg):
+        record["written_end"] = _seen_tree(cwd, timeout=60)      # before the review that follows: somebody may edit during it
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -3045,21 +3114,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001 — weak evidence only
                 pass
             if want_cov and diff is not None:
-                try:
-                    from . import coverage
-                    chk["covers"] = coverage.summarize(chk["cmd"], cwd, Path(snap.get("repo") or cwd), ed,
-                                                       coverage.new_tests(diff), coverage.added_to_tests(diff),
-                                                       coverage.rewritten_tests(diff),
-                                                       coverage.named_in(chk["cmd"], diff))
-                except Exception:  # noqa: BLE001 — display only; the run's result stands without it
-                    pass
-                if (coverage_self_checked(chk.get("covers")) and chk.get("passed") and not chk.get("unchanged_tree")
-                        and record.get("kind") in (None, "ok")):
-                    # P0-8: a pass on tests this run wrote or changed is not called plain ok (pg1: 18/18 hidden-test
-                    # failures; audit: 7 of 8 false "ok"s). Still a pass (exit 0), labelled for the lead to check
-                    record["kind"] = SELF_CHECKED
+                coverage.of_run(record, cwd, snap, ed, diff)
             if ed:
                 record["edited_tests"] = ed
+        if owed.is_owed(record) or owed.on(cfg):
+            owed.keep(p, record, cwd, prev, req)
     record.pop("current", None)
     beat.decided = True
     if not ledger.claim_final(run_dir, "run"):
@@ -3099,42 +3158,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # hand the problems back to the same sub-session once; its fix is reviewed again, against the same task
         # the reviewer's own text, up to review.ISSUE_FULL_CHARS an item: its fix and test notes reach the fixer
         # (r5: about 2 in 3 [must] items were cut at 300 characters here); compact / needs_lead keep the short form
-        rv = record["review"]
-        issues = ("\n".join(f"- {x}" for x in (rv.get("issues_full") or rv["issues"]))
-                  or rv.get("summary_full") or rv["summary"])
         from .review import fix_rereview
         if fix_rereview(cfg.get("review") or {}) == "focus":
             write_end_tree(run_dir, cwd)       # the tree before the fix, so its review can show the fix alone
         try:
-            fix = run(Request(to=req.to, brief=f"An independent review of your change found problems:\n{issues}\n"
-                              "Fix the real ones (say which you think are wrong and why), then re-run only the tests touching "
-                              "your fix (-k NAME / one test id)"
-                              + ("; not the whole check, ccx runs that itself. " if req.check else ". ") +
-                              "Change only what the task needs; do not add checks or hardening it did not ask for."
-                              + (REVIEW_LINE if req.finish_note else ""),
-                              resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", reviewer=req.reviewer, risk=req.risk,
-                              review_round=req.review_round + 1, check=req.check, fallback=req.fallback, stays=req.stays, task=req.task,
-                              check_not_run=req.check_not_run, check_origin=req.check_origin,
-                              check_spec=req.check_spec,
-                              escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
-                              # #1068: so do the settings that decide what the sub-agent may start and spend. `parallel`
-                              # is left out on purpose: it only adds "use sub-agents for the parts" to a brief
-                              allow_subagents=req.allow_subagents, subagents=req.subagents,
-                              budget_usd=req.budget_usd, mcp=req.mcp,
-                              step=req.step, label=req.label, namecheck=req.namecheck, progress=req.progress,
-                              queue_run=req.queue_run,
-                              prior_issues=list(record["review"].get("issues_full") or record["review"].get("issues")
-                                                or []),
-                              merge_of=req.merge_of or (run_id if req.finish_note else None),
-                              finish_note=req.finish_note, max_usd=req.max_usd, caps_given=req.caps_given, usual_cap=req.usual_cap,
-                              chain_usd=req.chain_usd + _spent(record),
-                              max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
-                              chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
-                              chain_unknown=req.chain_unknown + _unknown(record),
-                              chain_unread=(req.chain_unread + _unread(record)
-                                            + int((record.get("review") or {}).get("used_unknown") or 0)),
-                              git_config_before=git_config,
-                              walk_setup=walking.setup), p)
+            fix = run(fix_request(req, record, git_config, walking.setup), p)
         except DispatchStopped:
             record["stop_requested"] = True
             _write_record(run_dir, record)
@@ -3154,14 +3182,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["fix_round_not_started"] = str(e)
             _write_record(run_dir, record)
             return record
-        fix["review_of"], fix["first_review"] = run_id, record["review"]
-        try:                               # the lead sees what the whole chain cost, not only its last run
-            fix["cost_chain"] = ledger.chain_cost(p, [run_id, *((fix.get("cost_chain") or {}).get("runs")
-                                                                 or [fix["run_id"]])])
-        except Exception as e:  # noqa: BLE001 — accounting only; never fails the run, but says why it is missing
-            fix["cost_chain_error"] = repr(e)[:300]
-        write_on_the_way(lambda: _write_record(p.runs / fix["run_id"], fix))      # #1876: its receipt is the answer
-        return fix
+        return link_fix(p, record, fix)
     return record
 
 
@@ -3261,7 +3282,6 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
     """Whether every test file the check just ran is one this run wrote or changed (coverage.summarize, P0-8);
     Unknown is conservative for cheap dispatch; the ordinary path retains its prior behavior."""
     try:
-        from . import coverage
         from .review import changes, edited_tests
         snap = run_snapshot(p, record)
         if not snap or not chk.get("cmd") or chk.get("reason") == "namecheck":

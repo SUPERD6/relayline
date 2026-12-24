@@ -151,7 +151,8 @@ def _find_run(p: Paths, wid: str, stage: str, rs: dict, *, open_only: bool, scan
             rec = ledger.read_record(d / "run.json")
         except (OSError, ValueError):
             continue
-        if not isinstance(rec, dict) or rec.get("pipeline") != {"id": wid, "stage": stage}:
+        of = rec.get("pipeline") if isinstance(rec, dict) else None
+        if not isinstance(of, dict) or (of.get("id"), of.get("stage")) != (wid, stage):
             continue
         if open_only and rec.get("state") == "running":
             return d.name

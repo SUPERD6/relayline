@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_ccx import Env  # noqa: E402
 
-from ccx import alarm, awake, cli, doctor, folderhold, ledger, needsyou, netlook, oslock, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
+from ccx import alarm, awake, cli, doctor, folderhold, latereview, ledger, needsyou, netlook, oslock, owed, standby, stop, sync, unattended, waitlist, wake  # noqa: E402
 from ccx.commands import common, go_on  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
@@ -913,6 +913,73 @@ class GoesOn(Alarmed):
             go_on.main(str(self.hub))
         self.assertIn("got nowhere", self.rec(rid)["go_on"]["why"])
         self.assertEqual(self.waits(), {})
+
+    def test_work_that_only_waits_for_its_review_is_done(self):
+        """[review] late (ccx/latereview.py): its reviewer is at a limit, not the work. Also when the power went just then."""
+        self.ccx("config", "set", "review.late", "true")
+        with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="done", FAKE_STATUS_CODEX="quota", FAKE_WRITE="b.py=b = 1",
+                             CCX_NO_LATE_REVIEW="1"):
+            got = self.ccx("run", "--from", "user", "--to", "claude", "--mode", "write", "--review", "on", "--no-worktree", "add b.py")[1]
+            rec = self.rec(got["run_id"])
+            self.assertTrue(owed.is_owed(rec), rec["review"])
+            self.assertEqual((self.waits(), self.windows.none(), rec.get("go_on")), ({}, True, None))
+            as_it_ended = {k: rec.get(k) for k in ("state", "kind", "ok", "result")}
+            for what, again in (as_it_ended, []), ({"review": None}, [1]):          # the second: cut off before its review
+                self.went_down(rec["run_id"], **what)
+                with self.subTest(what), self.boots():
+                    go_on.main(str(self.hub))
+                    self.assertEqual((self.waits(), self.windows.none(), [1 for _ in self.resumed]), ({}, True, again))
+
+    def test_a_review_that_comes_later_waits_for_the_run_that_goes_on_with_the_work(self):
+        self.ccx("config", "set", "review.late", "true")
+        with mock.patch.dict(os.environ, FAKE_WRITE="b.py=b = 1", CCX_NO_LATE_REVIEW="1"):
+            with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="done", FAKE_STATUS_CODEX="quota"):
+                first = self.ccx("run", "--from", "user", "--to", "claude", "--mode", "write", "--review", "on", "--no-worktree",
+                                 "add b.py")[1]["run_id"]
+            with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
+                then = self.ccx("resume", first, "and c.py")[1]["run_id"]
+            self.assertEqual(set(self.waits()), {then})
+            with mock.patch.object(waitlist, "listed", lambda p: {then: {"at": None}}):          # its window was closed
+                with mock.patch.object(standby, "cut_at", lambda d: 1.0), self.assertRaises(latereview.NotNow):    # the power
+                    latereview._said_there(self.p, self.rec(then))
+                self.assertNotIn("took this work on", str(self.ccx("owed", "--run", first)[1]["reviewed"][0]))
+            self.assertIn(f"run {then} took this work on", self.ccx("owed", "--run", first)[1]["reviewed"][0]["why"])
+            self.assertTrue(owed.is_owed(self.rec(first)))
+            self.rings()
+            self.assertEqual(self.last()["resumed_from"], then)
+            self.assertIn(f"run {self.last()['run_id']} went on with this work", self.ccx("owed", "--run", first)[1]["reviewed"][0]["why"])
+
+    def test_its_review_goes_by_the_task_and_not_by_the_words_that_started_it_again(self):
+        def reviewed():
+            return {r["run_id"] for r in map(self.rec, os.listdir(self.p.runs)) if str(r.get("label")).startswith("review:")}
+        for starts_over, unread in (False, False), (True, False), (False, True):
+            with self.subTest(starts_over=starts_over, unread=unread):
+                rid, _ = self.stopped("--review", "on")
+                with mock.patch.dict(os.environ, FAKE_STATUS_CLAUDE="quota"):
+                    more = self.ccx("resume", rid, "and name it exactly c.py")[1]["run_id"]
+                self.assertEqual(set(self.waits()), {more})
+                self.rings("quota")                             # once in vain: those words are ccx's as well
+                (more,) = self.waits()
+                if starts_over:
+                    ledger.write_record(self.p.runs / more, {**self.rec(more), "session_id": None})
+                if unread:
+                    (self.p.runs / rid / "brief.md").unlink()
+                before = reviewed()
+                with mock.patch.dict(os.environ, FAKE_WRITE=f"b.py=b = {len(before)}"):
+                    self.rings()
+                (its,) = reviewed() - before
+                said = (self.p.runs / its / "brief.md").read_text(encoding="utf-8").split("## The task it was given")[1]
+                self.assertEqual("add b.py" in said, not unread, said[:900])
+                self.assertEqual(("and name it exactly c.py" in said, "Go on with this task" in said, "cannot be read" in said),
+                                 (True, False, unread))
+
+    def test_a_fix_round_after_it_is_reviewed_against_the_same_task(self):
+        from ccx.delegate import fix_request
+        from ccx.request import Request
+        from ccx.review_task import find_task
+        req = Request(to="claude", brief="Go on with this task ...", whole_task="add b.py\n\nAsked after that:\nc.py")
+        fix = fix_request(req, {"run_id": "r1", "review": {"issues": ["[must] x"]}})
+        self.assertEqual(find_task(self.p, fix), (req.whole_task, None))
 
     def test_what_waits_for_an_answer_or_a_yes_is_not_touched(self):
         """A piece of a queue has the queue's own states; ccx's own runs and those billed per token do not come back either."""

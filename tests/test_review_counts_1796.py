@@ -33,6 +33,7 @@ NOT_COUNTED = {
                        "pass (it lists problems: not counted as passed)"),
     "downgraded": ({"downgraded": True}, "unknown", DOUBT),
     "partial": ({"status": "partial"}, "unknown", DOUBT),
+    "each other": ({"mutual": True, "independent": False}, "mutual", "reviewed by each other"),
 }
 
 
@@ -105,7 +106,7 @@ def test_a_real_pass_reads_as_before(tmp_path):
 def test_the_page_has_words_in_both_languages_for_all_it_can_be_told():
     shown = {assessment.review_shown({"verdict": v, **extra}) for extra in ({}, *(x[0] for x in NOT_COUNTED.values()))
              for v in ("pass", "issues", "unknown")}
-    assert shown == {"pass", "issues", "unknown", "not-independent"}
+    assert shown == {"pass", "issues", "unknown", "not-independent", "mutual"}
     for lang in ("zh", "en"):
         assert [k for v in sorted(shown) for k in (f"rv_{v}", f"h_review_{v}", f"map_rv_{v}") if not STRINGS[lang].get(k)] == []
 

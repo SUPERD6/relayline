@@ -306,13 +306,13 @@ def reviewers(prev: dict | None) -> tuple[str, ...]:
     review = review if isinstance(review, dict) else {}
     found = []
     for key in ("by", "first_by"):            # "<agent>:<model>:<effort>"; first_by: a second look replaced it
-        rung = review.get(key)
-        if key == "first_by" and rung is None:
+        rungs = review.get(key)
+        if key == "first_by" and rungs is None:
             continue
-        name = rung.split(":", 1)[0].strip() if isinstance(rung, str) else ""
-        name = name or NOT_KNOWN
-        if name not in found:
-            found.append(name)
+        for rung in rungs.split(" + ") if isinstance(rungs, str) else [""]:       # several reviewed a part each
+            name = rung.split(":", 1)[0].strip() or NOT_KNOWN
+            if name not in found:
+                found.append(name)
     return tuple(found)
 
 

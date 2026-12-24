@@ -37,7 +37,7 @@ woken, and the work goes on once the computer is on. From the alarm until that w
 sleep, whatever `run.keep_awake` says. Without a network, or with too little room on a disk (`run.min_free_mb`), ccx also looks again every half hour.
 
 **Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
-is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a queue without that yes, or one you ended yourself (`--once`, Ctrl+C); reviews and other runs ccx starts itself; anything billed per token
+is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a queue without that yes, or one you ended yourself (`--once`, Ctrl+C); work that is done and only waits for its review (`review.late`), and reviews and other runs ccx starts itself; anything billed per token
 (`--to deepseek`, `--to dsh` and the like, also when only its reviewer, named in the work or in `[review]`, is; for a queue also when `routing.auto_paid` is on); a run in a project at level L0; after `ccx stop --all`; after a week; after three times in a row that got nowhere.
 All of this is looked at when the alarm rings and once more right before the work starts. A limit that is back only in more than a week
 is not waited for.

@@ -67,7 +67,7 @@ def _safe_existing_file(root: Path, rel: str) -> tuple[str, bool]:
     if not rel or not isinstance(rel, str):
         return "", True
     candidate = root / rel
-    if not gitpaths._path_stays_inside(candidate, root):
+    if not gitpaths.path_stays_inside(candidate, root):
         raise ValueError(f"unsafe stored handoff path {rel!r} escapes project root")
     return str(candidate), not candidate.is_file()
 
@@ -287,7 +287,7 @@ def deliver(
 def _adopt_from_history(root: Path, hid: str) -> dict | None:
     """Allow acknowledging a pre-existing `.ccx/handoffs/<hid>.md` that predates `handoff.receipts.json`."""
     hpath = root / ".ccx" / "handoffs" / f"{hid}.md"
-    if not gitpaths._path_stays_inside(hpath, root) or not hpath.is_file():
+    if not gitpaths.path_stays_inside(hpath, root) or not hpath.is_file():
         return None
     try:
         doc = hpath.read_text(encoding="utf-8", errors="replace")
@@ -439,7 +439,7 @@ def acknowledge(
         rel_target = entry.get("file") or ""
         if rel_target:
             target_file = root / rel_target
-            if gitpaths._path_stays_inside(target_file, root) and target_file.is_file():
+            if gitpaths.path_stays_inside(target_file, root) and target_file.is_file():
                 try:
                     if RECEIPT_MARKER_RE.search(target_file.read_text(encoding="utf-8", errors="replace")):
                         raise ValueError(f"cannot acknowledge receipt {hid!r}: receipts do not accept follow-up acks")
