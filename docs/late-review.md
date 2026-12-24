@@ -33,8 +33,8 @@ ccx owed --run [ID]   # make the reviews that can be made now
 ```
 
 An agent billed per token gives late reviews only where you wrote it as a reviewer in `[review]`, and within its
-`daily_usd`, like any review by it. When that is used up for today and nobody else can, the work waits for tomorrow. A late review that runs into its
-share of the day's money is tried again the next day, not before.
+`daily_usd`, like any review by it. When that is used up for today and nobody else can, the work waits for tomorrow. When a late review runs into
+its share of the day's money, that agent is not asked again before the next day; another one that can work again is.
 
 **What is reviewed.** The files as the run left them, in a temporary copy: work that goes on in the folder is neither
 stopped nor mixed in. The mark, the files, the run's record, its session and its worktree are kept until then, over a
@@ -71,7 +71,7 @@ something in the end, the other reviews that once both can work again, and it st
   gc`). A review that comes later than that cannot be made; the work stays marked. Outside git nothing can be kept.
 - `review.mode tests` is not covered.
 - What somebody else edits in the same folder while a run works, or while its check runs, counts as the run's own.
-- Ignored files the agent added by force, files above the folder it worked in, and large untracked files that changed are not in the
+- Ignored files the agent added by force, files outside the folder it worked in, and large untracked files that changed are not in the
   diff of a late review. The reviewer is told their names. Of more than 5000 untracked files only the first 5000 are compared.
 - An ignored file that the second company moves or copies into the work under another name counts as written by that one.
 - While it is on, every run that may write files has git store the new and changed ones at least twice, and once more

@@ -15,7 +15,7 @@ import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from . import ledger
+from . import daymoney, ledger
 from .assessment import given_up, review_status
 from .config import Paths
 from .jsonfile import atomic_json
@@ -52,12 +52,31 @@ def waits(p: Paths, record: dict) -> bool:
     return is_owed(record) and not given_up(record) and not undone(p, record["run_id"])
 
 
+def day_over(p: Paths, day: dict | None = None) -> dict:
+    """{agent billed per token: {"until", "daily_usd"}}: a late review by it used up its share of this day's money
+    (`day`: the run's record of that), so the next one waits for tomorrow; the shares that are left today are smaller."""
+    f = p.state / FOLDER / "day-over"
+    try:
+        have = json.loads(f.read_text(encoding="utf-8"))
+        have = {a: x for a, x in have.items() if x["until"] > time.time()}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        have = {}
+    if day:                                               # 25 hours: tomorrow, also on the day the clocks change
+        have.update(dict.fromkeys(day.get("with") or [], {"until": int(ledger.midnight() + 25 * 3600), "daily_usd": day.get("daily_usd")}))
+        atomic_json(f, have)
+    return have
+
+
 def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[dict]]:
     """(those of `cands` that can work now as far as is known here, the others as [{who, why, until}]). Asks no company
     for a reading; `until` (seconds) only when it is known."""
     from . import available
-    can, out = [], {}
+    can, out, over = [], {}, day_over(p)
     for agent, model, effort in cands:
+        if agent in over and over[agent]["daily_usd"] in [cap for cap, *_ in daymoney.limits(cfg, agent)]:     # not raised since
+            out.setdefault(agent, {"who": agent, "why": f"{agent}: its share of today's money was not enough for a review",
+                                   "until": over[agent]["until"]})
+            continue
         try:
             row = available.row_for(p, cfg, agent, model)
         except Exception:  # noqa: BLE001 — a file it cannot read: ask, the tool's own answer tells

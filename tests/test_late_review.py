@@ -175,13 +175,21 @@ class TestOneCompanyWroteIt(Late):
         self.quota("codex", 0.1)
 
         def ran_out(asked, hub):
-            return {"run_id": "r", "ok": False, "kind": "max_usd", "error": "enough", "max_usd": {"day": {"daily_usd": 1}},
+            return {"run_id": "r", "ok": False, "kind": "max_usd", "error": "enough", "max_usd": {"day": {"daily_usd": 1.0, "with": ["codex"]}},
                     "attempts": [{"agent": "codex", "ae_usd": 0.5}]}
-        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", ran_out):
-            self.assertEqual(latereview.pay_all(self.p, load_config(self.p))[0]["review"], "not reviewed yet")
-        note = owed.read(self.p, rec["run_id"])
-        self.assertGreater(note["next_try"], ledger.midnight() + 86400)
-        self.assertEqual(note["tries"], 1)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", side_effect=ran_out):
+            cfg = load_config(self.p)
+            cfg["pay_per_token"] = {"codex": {"daily_usd": 1.0}}
+            self.assertEqual(latereview.pay_all(self.p, cfg)[0]["review"], "not reviewed yet")
+            self.assertEqual(owed.read(self.p, rec["run_id"])["tries"], 1)
+            asked = delegate.run.call_count
+            got = latereview.pay_all(self.p, cfg)[0]                      # the next piece, or the next look
+            self.assertIn("its share of today's money was not enough", got["why"])
+            self.assertEqual((delegate.run.call_count, owed.read(self.p, rec["run_id"])["tries"]), (asked, 1))
+            self.assertGreater(self.rec(rec["run_id"])["review"]["until"], ledger.midnight() + 86400)
+            self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high"), ("gemini", "m", "high")])[0][0][0], "gemini")
+            cfg["pay_per_token"]["codex"]["daily_usd"] = 2.0                     # the person allows more
+            self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high")])[1], [])
 
     def test_a_project_cannot_switch_it_on(self):
         """It spends the person's quota: only the person's own settings count, not what is in a repository."""
