@@ -230,7 +230,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `defaults.timeout_reminder`（`false`） | 告诉做的人时限，接近时先写阶段结果 | 实验性 |
 | `run.stall_minutes`（0） | 这么久没有任何事件就结束这次尝试，标 `stalled` | 实验性 |
 | `run.preflight_files`（`false`） | 简报或 `git diff -- 路径` 检查点名的文件不存在就在启动子 agent 前停下（额外的窄规则；关闭时与以前完全一样）；`--no-preflight-files` 跳过（[简报检查](brief-check.zh.md)） | 实验性 |
-| `run.max_usd`（0） | 默认的 `--max-usd`；0 = 不限 | 普通功能 |
+| `run.max_usd`（0） | 每件活的上限，不管从哪条命令或连接派的；按官方 API 价折算成美元，包月订阅不会因此另外扣钱；写了 `--max-usd` 以它为准；0 = 不限 | 普通功能 |
+| `run.paid_daily_usd`（0） | 真花的钱：所有按 token 付费的合起来每天最多花多少，各账号自己的 `daily_usd` 照样管；0 = 不设总数 | 实验性（只用假 CLI 测过） |
 | `run.max_tokens`（0） | 默认的 `--max-tokens`；0 = 不限 | 实验性（只用假 CLI 测过） |
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
 | `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |

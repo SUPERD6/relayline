@@ -298,11 +298,15 @@ SETTINGS = {
     "run.stall_minutes": (float, "experimental: stop an attempt whose CLI printed no event (stdout line) for this "
                                  "many minutes, as a timeout marked stalled (default 0 = off; keep it above the longest "
                                  "quiet stretch: a long model step or a long tool command prints nothing)"),
-    "run.max_usd": Setting(float, "default --max-usd of ccx run / resume / way --preset: stop the delegation (its attempts, review "
-                                  "and fix round together) once it has spent this many API-equivalent $ (0 = no limit, "
-                                  "the default; `ccx way --preset` reads it as the whole pipeline's cap, which its own --max-usd "
-                                  "overrides; batch, q run, way without --preset and task resume do not read it)",
+    "run.max_usd": Setting(float, "default --max-usd of every job, whichever command starts it: stop the job (its attempts, review and fix "
+                                  "rounds, whoever goes on with it) once its tokens come to this many $ at API prices, which a "
+                                  "subscription does not charge (0 = no limit, the default; for `ccx way --preset` the whole "
+                                  "pipeline is the job)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
+    "run.paid_daily_usd": Setting(float, "real money: what all agents billed per token ([providers.*], dsh) may cost together "
+                                         "per day; at the cap they are stopped, their work kept (0 = no total, the default; "
+                                         "each account's own daily_usd holds as well)",
+                                  before=partial(_not_negative, float, "0 (no total) or a positive amount")),
     "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "
                                    "writes, cache reads and output), so it also holds for a model without a price (0 = no "
                                    "limit, the default; ccx way, batch, q run and task resume do not read it)",

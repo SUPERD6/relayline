@@ -778,7 +778,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      ledger says it succeeded. Only the sweep takes over another machine's run. Plain `ccx stop` never closes a run of
      another machine (it asks that machine's ccx to stop it).
    - You want a spending limit: `ccx run --max-usd 0.5` (or `ccx resume --max-usd`; default `[run] max_usd`, 0 = no
-     limit) stops the whole delegation once its attempts, review and fix round together have spent that much
+     limit, which holds every job, whichever command starts it) stops the whole delegation once its attempts, review and fix round together have spent that much
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
      and the result says `max_usd: {cap, spent, stopped_before, note: "budget cap reached"}` with a `needs_lead`
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
@@ -796,13 +796,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      comes from the settings is read anew each time. When the job has used it up, nothing is started, and the message says
      how much was used: go on with a higher `--max-usd` (0 = no limit). `ccx task resume` keeps a cap that was
      named for the step it goes on with. Another task given to a session that had finished
-     (without `--new`), a message (`ccx send`) and the pieces of a queue start at zero.
+     (without `--new`) and a message (`ccx send`) start at zero. A queue piece is a job: all its runs count, also those that failed. At its cap it
+     is `blocked`, no `ccx q run` starts it by itself, and `ccx q run --retry ID --max-usd N` goes on with it (`ccx q run --max-usd` caps
+     each piece that run starts; the piece keeps it, and when it is split its parts share what is left of it).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
-     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price, and `unknown_attempts` (when there are any) says how many attempts' tokens could not all be read and are missing from it (#1769). `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
+     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price, and `unknown_attempts` (when there are any) says how many attempts' tokens could not all be read and are missing from it (#1769). `ccx run` and `ccx resume` take `--max-tokens` (else `[run] max_tokens`); `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, holds what each of these starts: every piece, step, version or turn is a job. `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
-     (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+     (`way` without `--preset` refuses `--max-usd`). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
      each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
      the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
@@ -1554,10 +1556,12 @@ DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, dee
 `daily_usd` together (with different ones, each stops at its own). ccx tells by the name of the key's variable and the
 address it goes to, never by the key; `account = "a name"` in the agent's table says otherwise, and `ccx agents` shows
 `daily_usd_shared_with`. A run takes its part before it starts, so that several at once stay within the cap: what its own
-`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection puts on every job is not its own). It
+`--max-usd` asks for, else at most half of what is left that day (a cap that an MCP connection or `ccx q run --max-usd` without `--retry` puts on every job is not its own). It
 is stopped after the request that uses the part up, with its changes kept; `ccx resume` takes a new part. What it did not
 use is free again when it ends, or when its ccx process is gone. When an attempt's cost cannot be told, or its agent worked
 on after ccx was gone or `ccx stop --abandon`, its whole part counts until midnight. Not covered: what is spent with that key outside ccx, and the request that goes over the line.
+`[run] paid_daily_usd` (0 = none) is one amount a day for all of them together, whatever their keys; each account's own cap holds beside it.
+Subscriptions do not count here: `[run] max_usd` caps each job at what its tokens would cost at API prices, which is not what you pay.
 A provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
 a quota fallback or as a reviewer on their own; automatic routing leaves them out

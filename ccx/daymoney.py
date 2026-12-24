@@ -62,6 +62,16 @@ def account(cfg: dict, agent: str) -> list[str]:
     return sorted(same)
 
 
+def limits(cfg: dict, agent: str) -> list[tuple[float, list[str], str]]:
+    """What holds `agent` to an amount a day: [(USD, whose money counts, the setting)]; [] for a subscription."""
+    out, total = [], (cfg.get("run") or {}).get("paid_daily_usd")
+    if (cap := daily_cap(cfg, agent)) is not None:
+        out.append((cap, account(cfg, agent), "daily_usd"))
+    if total and agent in (everyone := paid(cfg)):
+        out.append((float(total), sorted(everyone), "run.paid_daily_usd"))
+    return out
+
+
 def _died(rec: dict, run_dir) -> bool:
     """Is the ccx process of a `running` record gone? Before its agent starts only `started_by` names that process."""
     from .recover import _gone
@@ -76,6 +86,11 @@ def _shares(x, names: list[str]) -> bool:
     return isinstance(x, dict) and isinstance(x.get("with"), list) and any(a in names for a in x["with"])
 
 
+def _lost(parts, names: list[str]) -> float:
+    """What of them (metering.day_lost) was this account's money."""
+    return sum(amount(x.get("usd")) for x in parts if _shares(x, names)) if isinstance(parts, list) else 0.0
+
+
 def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, float], list[str], list]:
     """(USD spent today, {run at work: what it holds}, runs with a cost nobody knows, folders of dead ones not closed)."""
     from .recover import seen_last
@@ -83,13 +98,12 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
     rows, midnight = [r for r in ledger.rows(p) if not r.get("type")], ledger.midnight()
     spent, held, unknown, dead = ledger.spent_today(p, *names, among=rows), {}, [], []
     for r in rows:
-        lost = r.get("day_lost")
-        if _shares(lost, names) and ledger.day_of(r) >= midnight:
-            spent += amount(lost.get("usd"))
+        if (lost := _lost(r.get("day_lost"), names)) and ledger.day_of(r) >= midnight:
+            spent += lost
             unknown.append(r["run_id"])
     done, own = {r.get("run_id") for r in rows}, (mine or {}).get("run_id")
     if mine and own not in done:
-        lost = day_lost(mine) if _shares(day_part(mine), names) else 0.0
+        lost = _lost(day_lost(mine), names)
         spent += day_known(mine, names) + lost
         unknown += [own or "this run"] if lost else []
     first = time.strftime("%Y%m%d", time.localtime(midnight - 2 * 86400))
@@ -102,8 +116,8 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
             _warn_once(f"{ledger.cannot_read(rid)}: if it works for {', '.join(names)}, its cost is not in today's")
         rec = rec or {}
         part = day_part(rec)
-        part = part if _shares(part, names) else {}
-        if not part and not any(a.get("agent") in names for a in ledger.attempts_of(rec)):
+        part, lost = part if _shares(part, names) else {}, _lost(part.get("lost"), names)
+        if not part and not lost and not any(a.get("agent") in names for a in ledger.attempts_of(rec)):
             continue
         working, when = rec.get("state") == "running", ledger.day_of({"day_ts": part.get("till") or part.get("since"), "ts": rec.get("ts")})
         cut = working and _died(rec, f.parent)
@@ -113,7 +127,7 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
         holds = working and part.get("held")
         if not holds and when < midnight:
             continue
-        lost = day_lost(rec, at_work=cut and bool(rec.get("ccx_pid"))) if part else 0.0
+        lost = _lost(day_lost(rec, at_work=cut and bool(rec.get("ccx_pid"))), names)
         spent += day_known(rec, names) + lost
         if lost:
             unknown.append(rid)
@@ -122,13 +136,20 @@ def _count(p, names: list[str], mine: dict | None) -> tuple[float, dict[str, flo
     return spent, held, unknown, dead
 
 
-def _rest(p, cap: float, agent: str, names: list[str], mine: dict | None) -> tuple[float, str, list]:
+def _least(p, held_to: list[tuple], agent: str, mine: dict | None) -> tuple[float, str, list, tuple]:
+    """(USD the tightest of `held_to` leaves, why there is nothing, dead runs not closed, that limit)."""
+    found = [(*_rest(p, *x, agent, mine), x) for x in held_to]
+    rest, why, _, tightest = min(found, key=lambda x: x[0])
+    return rest, why, [d for x in found for d in x[2]], tightest
+
+
+def _rest(p, cap: float, names: list[str], key: str, agent: str, mine: dict | None) -> tuple[float, str, list]:
     spent, held, unknown, dead = _count(p, names, mine)
     rest = cap - spent - sum(held.values())
     if rest > 0:
         return rest, "", dead
     others = f", shared by {', '.join(names)}" if len(names) > 1 else ""
-    why = f"{agent}: today's budget is used up (daily_usd = {cap:g}{others}; ${spent:.4f} spent"
+    why = f"{agent}: today's budget is used up ({key} = {cap:g}{others}; ${spent:.4f} spent"
     if held:
         why += f", ${sum(held.values()):.4f} held by {', '.join(sorted(held))} until it ends"
     if unknown:
@@ -137,45 +158,45 @@ def _rest(p, cap: float, agent: str, names: list[str], mine: dict | None) -> tup
 
 
 def left(p, cfg: dict, agent: str, mine: dict | None = None) -> tuple[float | None, str]:
-    """(USD of the day `agent` may still take, why there is nothing). None: no daily_usd. `mine`: the record of the run
+    """(USD of the day `agent` may still take, why there is nothing). None: nothing limits it. `mine`: the record of the run
     that asks, counted as it is now and without what it holds."""
-    cap = daily_cap(cfg, agent)
-    if cap is None:
+    held_to = limits(cfg, agent)
+    if not held_to:
         return None, ""
-    names = account(cfg, agent)
-    rest, why, dead = _rest(p, cap, agent, names, mine)
+    rest, why, dead, _ = _least(p, held_to, agent, mine)
     if dead:                                      # what it cost can be read back, and the rest of its part is free again
         from .recover import being_closed, sweep
         sweep(p)
-        rest, why, dead = _rest(p, cap, agent, names, mine)
+        rest, why, dead, _ = _least(p, held_to, agent, mine)
         end = time.monotonic() + CLOSING
         while any(map(being_closed, dead)) and time.monotonic() < end:         # another ccx reads back what it cost
             time.sleep(0.2)
-            rest, why, dead = _rest(p, cap, agent, names, mine)
+            rest, why, dead, _ = _least(p, held_to, agent, mine)
     return rest, why
 
 
 def take(p, cfg: dict, agent: str, record: dict, write, most: float | None = None, named: bool = False) -> tuple[dict | None, dict | None]:
     """Before an attempt by `agent`: (the limit livecap.Cap holds it to, None), or (None, why it may not start: what
-    record["max_usd"] says, or {"busy": ...}); (None, None) without a daily_usd. The first attempt sets the part of the
+    record["max_usd"] says, or {"busy": ...}); (None, None) when nothing limits it. The first attempt sets the part of the
     whole run: `most`, what is left of its own cap, when that was `named` for this job; else no more than half of what is left
     of the day, so that others can start beside it. Looked up and written down (`write`) under one lock."""
-    cap = daily_cap(cfg, agent)
-    if cap is None:
+    held_to = limits(cfg, agent)
+    if not held_to:
         return None, None
-    names = account(cfg, agent)
+    names = account(cfg, agent)                   # the part is this account's, also when only the total holds it
     left(p, cfg, agent, record)                   # closes what died, which can take a while: not under the lock
     try:
         with oslock.hold(p.state / LOCK, WAIT, "today's spending"):
-            rest, why, _ = _rest(p, cap, agent, names, record)
+            rest, why, _, (cap, whose, key) = _least(p, held_to, agent, record)
             if rest <= 0:
-                return None, {"cap": cap, "spent": round(cap - rest, 4), "day": {"with": names, "daily_usd": cap, "why": why}}
+                return None, {"cap": cap, "spent": round(cap - rest, 4),
+                              "day": {"with": whose, "daily_usd": cap, "setting": key, "why": why}}
             part, known = day_part(record), day_known(record, names)
             if part.get("over") or not _shares(part, names):
                 usd = min(rest if named else rest / 2, most if most and most > 0 else rest)
-                part = {"usd": round(usd, 6), "with": names, "daily_usd": cap, "since": time.time(), "base": round(known, 6),
+                part = {"usd": round(usd, 6), "with": names, "daily_usd": cap, "setting": key, "since": time.time(), "base": round(known, 6),
                         **({"lost": part["lost"]} if part.get("lost") else {})}
-            day, used = {k: part[k] for k in ("usd", "with", "daily_usd")}, round(known - amount(part.get("base")), 6)
+            day, used = {k: part[k] for k in ("usd", "with", "daily_usd", "setting") if k in part}, round(known - amount(part.get("base")), 6)
             if part["usd"] <= used:
                 return None, {"cap": part["usd"], "spent": used, "day": day}
             record["day_part"] = {**part, "held": True, "n": len(ledger.attempts_of(record))}

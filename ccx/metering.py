@@ -216,14 +216,14 @@ def day_rest(record: dict) -> float:
     return max(0.0, amount(part.get("usd")) + amount(part.get("base")) - day_known(record, part["with"])) if part else 0.0
 
 
-def day_lost(record: dict, at_work: bool = False) -> float:
-    """What of a run's parts counts as spent though no attempt says so: all that was left of one when an attempt ended
-    whose cost is unknown, or when the run was closed with its agent still `at_work`."""
-    part = day_part(record)
-    lost, atts = amount(part.get("lost")), attempts_of(record)
+def day_lost(record: dict, at_work: bool = False) -> list[dict]:
+    """What of a run's parts counts as spent though no attempt says so, each for the account it was of ({"with", "usd"}): all
+    that was left of one when an attempt ended whose cost is unknown, or when the run was closed with its agent still `at_work`."""
+    part, atts = day_part(record), attempts_of(record)
+    lost = part["lost"] if isinstance(part.get("lost"), list) else []
     if part.get("held") and (at_work or len(atts) > amount(part.get("n")) and cost_unknown(atts[-1])
-                             and atts[-1].get("agent") in part["with"]):
-        lost += day_rest(record)
+                             and atts[-1].get("agent") in part["with"]) and (rest := day_rest(record)):
+        return [*lost, {"with": part["with"], "usd": round(rest, 6)}]
     return lost
 
 
@@ -232,4 +232,4 @@ def day_settle(record: dict, at: float, at_work: bool = False) -> None:
     part = day_part(record)
     if part.get("held"):
         lost = day_lost(record, at_work)
-        part.update(held=False, till=at, **({"lost": round(lost, 6), "over": True} if lost > amount(part.get("lost")) else {}))
+        part.update(held=False, till=at, **({"lost": lost, "over": True} if lost and lost is not part.get("lost") else {}))

@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import daymoney, ledger, needsyou, recover  # noqa: E402
+from ccx import daymoney, ledger, metering, needsyou, recover  # noqa: E402
 from ccx.config import Paths, load_config  # noqa: E402
 from test_live_cap_1616 import OTHERS  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -162,7 +162,7 @@ class TestTogether(Day):
                 self.assertIn(f"ccx resume {out['run_id']}", out["hint"])
                 rec = self.rec(out["run_id"])
                 self.assertEqual((len(rec["attempts"]), rec["day_part"]["usd"], rec.get("max_usd_cap")), (1, 0.0001, None))
-                self.assertEqual(needsyou._act(rec, None, time.time(), None)["why"], ["w_day_money", {}])
+                self.assertEqual(needsyou._act(rec, None, time.time(), None)["why"], ["w_day_money", {"cap": "daily_usd = 0.0002"}])
                 self.cap(1)                          # the next day, or more money: the old part does not hold it
                 on = self.go("resume", out["run_id"], "go on")
                 self.assertTrue(on["ok"], on)
@@ -187,7 +187,7 @@ class TestTogether(Day):
         rec["day_part"]["held"] = True                 # as it was when the attempt ended
         daymoney.give(rec)
         row = ledger._slim(rec)
-        self.assertEqual(row["day_lost"], {"with": THREE, "usd": 0.5})
+        self.assertEqual(row["day_lost"], [{"with": THREE, "usd": 0.5}])
         self.p.ledger.write_text(json.dumps(row) + "\n", encoding="utf-8")
         self.assertAlmostEqual(self.left()[0], 0.5)
         self.assertEqual(self.rec(self.run_by("dsh")["run_id"])["day_part"]["usd"], 0.25)
@@ -203,11 +203,11 @@ class TestTogether(Day):
         self.assertEqual(took()[0]["cap"], 0.5)
         rec["attempts"].append({"agent": "dsh", "ae_usd": None, "usage_partial": True})
         daymoney.give(rec)
-        self.assertEqual((rec["day_part"]["lost"], took()[0]["cap"]), (0.5, 0.25))
+        self.assertEqual((rec["day_part"]["lost"][0]["usd"], took()[0]["cap"]), (0.5, 0.25))
         rec["attempts"].append({"agent": "dsh", "ae_usd": 0.05})
         daymoney.give(rec)
         got, _ = took()                                    # the same part again, less what that one cost
-        self.assertEqual((got["cap"], got["spent"], rec["day_part"]["lost"]), (0.25, 0.05, 0.5))
+        self.assertEqual((got["cap"], got["spent"], rec["day_part"]["lost"][0]["usd"]), (0.25, 0.05, 0.5))
         rec["attempts"].append({"agent": "dsh", "ae_usd": 0.2})
         daymoney.give(rec)
         got, no = took()
@@ -249,7 +249,7 @@ class TestTogether(Day):
         beat.record = {**rec, "attempts": [], "state": "running", "current": {
             "n": 0, "agent": "dsh", "model": "deepseek-flash", "t0": time.time()}}
         got = delegate._full_disk_end(self.p, beat, OSError(28, "full"))
-        self.assertEqual((got["day_part"]["held"], got["day_part"]["lost"]), (False, 0.5))
+        self.assertEqual((got["day_part"]["held"], got["day_part"]["lost"][0]["usd"]), (False, 0.5))
         self.assertAlmostEqual(self.left()[0], 0.5)
 
     def test_across_midnight_it_counts_for_the_day_it_was_spent_on(self):
@@ -386,6 +386,12 @@ class TestHeld(Day):
         self.assertEqual(len(self.calls()), before)
         self.assertAlmostEqual(self.left()[0], 1)
 
+    def test_an_odd_loss_does_not_keep_a_run_open(self):
+        for odd in (0.5, "x", {}, None):
+            rec = {"attempts": [], "day_part": {"with": ["dsh"], "usd": 1, "held": True, "lost": odd}}
+            metering.day_settle(rec, 1.0, at_work=True)
+            self.assertEqual((rec["day_part"]["held"], rec["day_part"]["lost"]), (False, [{"with": ["dsh"], "usd": 1.0}]))
+
     def test_an_odd_part_stops_nobody(self):
         self.cap(1)
         rec = self.rec(self.run_by("dsh")["run_id"])
@@ -393,7 +399,7 @@ class TestHeld(Day):
             self.fresh()
             rec["day_part"] = {"with": odd, "usd": 0.5, "held": True}
             self.put(rec)
-            self.p.ledger.write_text(json.dumps({"run_id": "r", "ts": time.time(), "day_lost": {"with": odd, "usd": 1}}) + "\n",
+            self.p.ledger.write_text(json.dumps({"run_id": "r", "ts": time.time(), "day_lost": [{"with": odd, "usd": 1}]}) + "\n",
                                      encoding="utf-8")
             self.assertGreater(self.left()[0], 0.9)
 
@@ -464,7 +470,7 @@ class TestConnection(Day):
         from ccx import mcp_jobs
         jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
         (self.work / "tasks").mkdir()
-        jobs.where, jobs.checks, jobs.max_usd, jobs.program, jobs.actor = (self.work,), {}, 2.0, False, "x"
+        jobs.where, jobs.checks, jobs._max_usd, jobs.program, jobs.actor = (self.work,), {}, 2.0, False, "x"
         for cap, there in ((2.0, True), (0.5, False)):        # the lower one was named by the person, on the command line
             with mock.patch.object(jobs, "_cap_for", return_value=cap), mock.patch.object(jobs, "_place", return_value=[]):
                 self.assertEqual("--usual-cap" in jobs._argv({"task": "t", "to": "claude"}, "read", None), there)

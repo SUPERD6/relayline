@@ -16,10 +16,33 @@ NEXT = "give a higher cap for the whole job, or do the rest yourself"
 
 class JobSpent(ValueError):
     """The job has used up its cap: nothing is started. The text says how much and how to go on; `used` is that without
-    the way on, for a caller with another one, `flag` the cap's."""
-    def __init__(self, used: str, flag: str):
+    the way on, for a caller with another one, `flag` the cap's, `hit` what livecap.reached says of it."""
+    def __init__(self, used: str, flag: str, hit: dict):
         super().__init__(f"{used} To go on, give more than it has used: {flag} N (0 = no limit)")
-        self.used, self.flag = used, flag
+        self.used, self.flag, self.hit = used, flag, hit
+
+
+def usual(req, cfg: dict) -> None:
+    """The one place where a job nobody gave a cap gets `[run] max_usd`, whichever command or connection started it. A
+    review is held by the run it belongs to."""
+    if "max_usd" not in req.caps_given and req.max_usd is None and req.caller not in ("ccx-review", "ccx-test-review"):
+        req.max_usd = from_settings(cfg)
+
+
+def from_settings(cfg: dict) -> float | None:
+    """`[run] max_usd`; None: no limit."""
+    return usd((cfg.get("run") or {}).get("max_usd"))
+
+
+def usd(v) -> float | None:
+    """A cap as typed or set: 0 = no limit (None). A negative or an infinite one is an error."""
+    try:
+        v = float(v) if v is not None else None
+    except (TypeError, ValueError):
+        v = None
+    if v is not None and not 0 <= v < float("inf"):     # nan too; inf is no amount, and no JSON in the run record
+        raise ValueError("--max-usd / [run] max_usd must be 0 (no limit) or a positive amount")
+    return v or None
 
 
 def _up(rec: dict) -> str | None:
@@ -191,7 +214,12 @@ def take_over(p, req, prev: dict | None) -> None:
         raise JobSpent(
             f"nothing was started: this job has used {livecap.amount(hit, 'spent', '.4f')}{more}, and its cap is "
             f"{livecap.amount(hit)}. The cap ({name}, or [run] {name[2:].replace('-', '_')}) counts the whole job, whoever works "
-            "on it.", name)
+            "on it.", name, hit)
+
+
+def more(spent: float, cap: float) -> float:
+    """What to name so that a job at its cap can go on: as much again on top, and no step too small to get anywhere."""
+    return math.ceil(round((spent + max(cap, 0.5)) * 100, 6)) / 100
 
 
 def raised(rec: dict) -> list[str]:
@@ -203,5 +231,5 @@ def raised(rec: dict) -> list[str]:
     out = []
     for flag, cap, spent in (("--max-usd", rec.get("max_usd_cap"), usd), ("--max-tokens", rec.get("max_tokens_cap"), tokens)):
         if cap and spent >= cap:
-            out += [flag, str(math.ceil(round((spent + cap) * 100, 6)) / 100 if flag == "--max-usd" else spent + cap)]
+            out += [flag, str(more(spent, cap) if flag == "--max-usd" else spent + cap)]
     return out

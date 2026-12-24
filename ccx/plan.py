@@ -7,7 +7,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from . import daymoney, learn, ledger, modeltable
-from .config import Paths, daily_cap, next_tier, provider_env, provider_of
+from .config import Paths, next_tier, provider_env, provider_of
 from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
 
@@ -127,13 +127,17 @@ class NoRungLeft(ValueError):
     """Every rung of the plan was taken out before anything started (today's budget; the reviewer in a fix round)."""
 
 
+class DayUsedUp(NoRungLeft):
+    """One of them only for today: its account has no money left until tomorrow."""
+
+
 def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
-    """Drop pay-per-token rungs once today's spend reached the agent's daily_usd cap, and rungs whose model has
+    """Drop pay-per-token rungs once today's money for them is used up (ccx/daymoney.py), and rungs whose model has
     no price: ccx could not count what they spend, so the cap could not hold."""
-    keep, why = [], ""
+    keep, why, today = [], "", False
     for spec in plan:
-        ag, cap = spec["agent"], daily_cap(cfg, spec["agent"])
-        if cap is None:
+        ag = spec["agent"]
+        if not daymoney.limits(cfg, ag):
             keep.append(spec)
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
@@ -143,11 +147,12 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
             why = why or (f"{ag}: the routing table in use has the old model's price for {spec['model']!r}, so its "
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
         elif used_up := daymoney.left(p, cfg, ag)[1]:
+            today = True
             why = why or f"{used_up}; raise it, wait until tomorrow, or pick another agent"
         else:
             keep.append(spec)
     if not keep:
-        raise NoRungLeft(why)
+        raise (DayUsedUp if today else NoRungLeft)(why)
     return keep
 
 

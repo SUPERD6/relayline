@@ -895,9 +895,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    allow_subagents=False, label=label, pipeline={"id": wid, "stage": name}, user_task=task, **kw)
         if prior:
             req["resume_run"] = prior                       # the same run's session, model and effort go on
+        req["caps_given"] = ("max_usd",)                    # none is the pipeline's to say, too, not a stage's to look up
         if max_usd:
-            req.update(max_usd=max_usd, caps_given=("max_usd",),
-                       usual_cap=not str(rs.get("max_usd_from")).startswith("--max-usd"), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
+            req.update(max_usd=max_usd, usual_cap=not str(rs.get("max_usd_from")).startswith("--max-usd"), chain_usd=spent["usd"], chain_unknown=spent["unknown"])
         req["run_id"] = rid = ledger.new_run_id(p)   # named here: an error on the way can tell whether it started
         if s.mode == "write":
             # each run of a write stage, from the tree it started on to the one it left (#1265): what changed in a
