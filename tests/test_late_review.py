@@ -175,7 +175,7 @@ class TestOneCompanyWroteIt(Late):
         self.quota("codex", 0.1)
 
         def ran_out(asked, hub):
-            return {"run_id": "r", "ok": False, "kind": "max_usd", "error": "enough", "max_usd": {"day": {"daily_usd": 1.0, "with": ["codex"]}},
+            return {"run_id": "r", "ok": False, "kind": "max_usd", "error": "enough", "max_usd": {"day": {"daily_usd": 1.0, "setting": "run.paid_daily_usd", "with": ["codex"]}},
                     "attempts": [{"agent": "codex", "ae_usd": 0.5}]}
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", side_effect=ran_out):
             cfg = load_config(self.p)
@@ -185,11 +185,20 @@ class TestOneCompanyWroteIt(Late):
             asked = delegate.run.call_count
             got = latereview.pay_all(self.p, cfg)[0]                      # the next piece, or the next look
             self.assertIn("its share of today's money was not enough", got["why"])
+            self.assertIn("a higher run.paid_daily_usd counts at once", got["why"])
             self.assertEqual((delegate.run.call_count, owed.read(self.p, rec["run_id"])["tries"]), (asked, 1))
             self.assertGreater(self.rec(rec["run_id"])["review"]["until"], ledger.midnight() + 86400)
             self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high"), ("claude", "m", "high")])[0][0][0], "claude")
             cfg["pay_per_token"]["codex"]["daily_usd"] = 2.0                     # the person allows more
             self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high")])[1], [])
+
+    def test_a_review_that_ran_over_midnight_leaves_the_agent_out_of_the_old_day_only(self):
+        midnight = ledger.midnight()
+        for day, began in (("today", midnight), ("yesterday", midnight - 86400)):
+            owed.day_over(self.p, {"daily_usd": 1.0, "with": [day]}, began)
+        self.assertEqual(owed.day_over(self.p)["today"]["until"], int(midnight) + 25 * 3600)
+        with mock.patch.object(owed.time, "time", return_value=midnight + 2 * 3600):
+            self.assertEqual(list(owed.day_over(self.p)), ["today"])
 
     def test_a_project_cannot_switch_it_on(self):
         """It spends the person's quota: only the person's own settings count, not what is in a repository."""
