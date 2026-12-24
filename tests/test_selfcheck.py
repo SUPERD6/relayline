@@ -84,6 +84,14 @@ def test_one_that_hangs_is_stopped_and_not_called_broken(tool, monkeypatch):
     assert time.monotonic() - began < 30 and agents.broken(p, cfg, "claude") is None
 
 
+def test_an_answer_lost_on_a_full_disk_says_nothing_about_the_tool(tool, monkeypatch):
+    real = selfcheck.look_record
+    monkeypatch.setattr(selfcheck, "look_record", lambda f: ({**(real(f)[0] or {}), "disk_full": "full"},))
+    p, cfg = switched()
+    tool("newformat")
+    assert selfcheck.look(p, cfg, "claude")["claude"]["result"] == "unknown"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="there taskkill ends the whole tree")
 def test_when_ccx_itself_does_not_end_the_tool_is_stopped_too(tool, monkeypatch):
     monkeypatch.setattr(selfcheck, "RUN_S", 6)
@@ -285,6 +293,12 @@ def test_what_does_not_count(tool, change):
         f.write_text('{"fmt": 1, "agents": [', encoding="utf-8")
     assert agents.broken(p, cfg, "claude") is None
     assert "claude" in plan.quota_candidates(p, cfg, ["claude", "codex"])["eligible"]
+
+
+@pytest.mark.parametrize("said, on", [(True, True), ("on", True), ("ture", True), (False, False), ("off", False), (0, False)])
+def test_only_a_word_for_off_switches_it_off(said, on):
+    assert agents.self_check_on({"routing": {"self_check": said}}) is on
+    assert agents.self_check_on({}) is False
 
 
 def ccx(*args):

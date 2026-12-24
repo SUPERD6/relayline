@@ -233,12 +233,13 @@ def _run(p, cfg: dict, agent: str, tool, mode: str) -> dict:
                         project, env)
         records = [look_record(f)[0] or {} for f in (box / "hub" / "ccx" / "runs").glob("*/run.json")]
         tried = ([a for rec in records for a in rec.get("attempts") or []] or [{}])[-1]
+        machine = tried.get("kind") == "env" or any(rec.get("disk_full") for rec in records)
         if not tried:
             said = f"ccx itself did not get to start it: {said.strip()[-240:]}"
         for log in (box / "hub" / "ccx" / "runs").glob("*/stderr.*.log"):
             said += "\n" + log.read_text(encoding="utf-8", errors="replace")
         old = OLD_OPTION.search(said)
-        return {"ok": tried.get("ok") is True and service.answered > 0, "exit": tried.get("exit_code"), "said": str(tried.get("error") or said[-300:]).strip(),
+        return {"ok": tried.get("ok") is True and service.answered > 0, "exit": None if machine else tried.get("exit_code"), "said": str(tried.get("error") or said[-300:]).strip(),
                 "asked": service.asked, "answered": service.answered, "wrote": leave.exists(),
                 "saw": any(MARK in x for x in service.read), "got": " ".join(service.read),
                 "outside": service.outside, "old": old[0].strip() if old else ""}

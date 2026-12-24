@@ -277,7 +277,9 @@ BROKEN = {"args": "it does not accept the options ccx starts it with", "output":
 
 
 def self_check_on(cfg: dict | None) -> bool:
-    return str(((cfg or {}).get("routing") or {}).get("self_check", False)).strip().lower() in ("true", "on", "yes", "1")
+    """On as shipped, so only a word for off is off; no setting at all is a caller that has none."""
+    said = ((cfg or {}).get("routing") or {}).get("self_check", False)
+    return str(said).strip().lower() not in ("false", "off", "no", "0")
 
 
 def self_checks_kept(p) -> dict:

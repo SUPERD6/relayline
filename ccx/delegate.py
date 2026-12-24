@@ -966,7 +966,7 @@ def _full_disk_end(p: Paths, beat: _Beat, e: OSError) -> dict:
                                        "kind": oc.kind if oc else "error", "seconds": round(time.time() - cur["t0"], 1),
                                        "usage": (oc and oc.usage) or {}, "usage_partial": True, "cost_usd": None,
                                        "ae_usd": None, "error": (oc and oc.error) or why, "auth_problem": False,
-                                       "retry_after": oc and oc.retry_after,
+                                       "retry_after": oc and oc.retry_after, "exit_code": oc and oc.exit_code,
                                        "session_id": (oc and oc.session_id) or record.get("session_id")})
             record.update(who, tier=cur.get("tier") or "rung")
         elif cur.get("n") == len(record["attempts"]):      # it never started: a resume goes on with the one before it
