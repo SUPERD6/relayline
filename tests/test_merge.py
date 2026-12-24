@@ -373,6 +373,15 @@ def test_a_piece_reported_failed_stays_failed_when_the_follow_up_does_not_mentio
     assert fake.started[1][1].label == "b"
 
 
+def test_no_network_in_a_piece_done_again_starts_no_other(monkeypatch):
+    fake = _Fake(monkeypatch, [False] * 6, [(None, ""), ("env", "")])
+    usual = fake._run
+    monkeypatch.setattr("ccx.delegate.run", lambda r, p: {**usual(r, p), **({} if r.resume_run else {"offline": "no network"})})
+    reqs = [req("a", check="c"), req("b", check="c")]
+    out = merge.finish(rec("M", None, ""), reqs, [{}, {}], Path("."), CFG)
+    assert [rid for rid, _ in fake.started] == ["R1", "R2"] and out["offline"] == "R2"
+
+
 def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
     out, fake = _finish(monkeypatch, rec("M", None, ""), [req("a", check="c"), req("b", check="c")],
                         checks=[True, False, True, False, True], runs=[(None, "")])

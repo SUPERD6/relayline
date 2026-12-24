@@ -312,6 +312,10 @@ class TestFaults(_Disk):
         with self.net():
             self.assertFalse(delegate._offline_stop(oc, {}, {}, None, {}))
             self.assertEqual((self.asked, oc.kind), ([], "error"))
+        _, out = self.go_("--to", "deepseek", "--model", "deepseek-flash", "--review", "off", DEEPSEEK_API_KEY="sk-test",
+                          FAKE_STATUS_CLAUDE="offline")
+        self.assertEqual(self.record(out)["attempts"][0]["agent"], "deepseek")
+        self.assertEqual([cli for cli, _ in self.asked if cli != "codex"], [])
 
     def test_a_batch_starts_nothing_more(self):
         plan = self.work / "plan.json"

@@ -1881,6 +1881,8 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
             rec = ran(merge.merged_request(rs, ts))
             got = merge.finish(rec, rs, ts, p, cfg)
             jobs_merged.append(got["merged"])
+            if got["offline"]:
+                no_net.append(got["offline"])
             return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
         except Exception as e:  # noqa: BLE001 — one group's error must not hide the others' results
             why = _why(e)
