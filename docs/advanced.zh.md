@@ -74,8 +74,8 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | `peek` | 只读查看本项目里另一个工具的开着的会话（`--session`、`--turns`、`--max-chars`、`--json`、`--cwd`） | 普通功能 |
 | `board` | 看未读的对话板消息：`--as`、`--thread`、`--all`、`--limit`、`--peek`、`--init`、`--sync`、`--force`、`--cwd` | 普通功能 |
-| `say` | 给其他开着的会话留言：`--to`、`--thread`、`--from`、`--now`、`--codex-thread`、`--wait`、`--resume`、`--cwd` | 普通功能；Codex 桌面应用里的 `--now` 实验性（没实际跑过） |
-| `reply` | 回复一条对话板消息：`--from`、`--cwd` | 普通功能 |
+| `say` | 给其他开着的会话留言：`--to`、`--file`、`--thread`、`--from`、`--now`、`--codex-thread`、`--wait`、`--resume`、`--cwd` | 普通功能；Codex 桌面应用里的 `--now` 实验性（没实际跑过） |
+| `reply` | 回复一条对话板消息：`--file`、`--from`、`--cwd` | 普通功能 |
 
 ### 进阶（工作队列、hub、多个项目、接线）
 

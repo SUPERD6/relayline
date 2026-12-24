@@ -661,7 +661,12 @@ class Jobs:
             pid = 0
             if not d.exists():
                 return "its record is gone"
-        gone = age > STARTING if not pid else not runners.pid_alive(pid) or runners.unreaped(pid) or age > 10 * STARTING
+        try:                                               # another process may have the number by now (#1866)
+            start = (d / "bg.start").read_text(encoding="ascii")
+        except (OSError, ValueError):
+            start = None
+        gone = age > STARTING if not pid else (not runners.pid_alive(pid) or runners.unreaped(pid)
+                                               or not runners.same_process(pid, start) or age > 10 * STARTING)
         if not gone or (d / "run.json").exists():
             return None
         try:
@@ -815,12 +820,15 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
+        from .autonomy import UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
                     os.environ.get("CCX_PRACTICE") or (          # set by practice.py: there it is another command
                         "change the level in the project's own .ccx/autonomy.toml"
-                        if own.get("source") == "project .ccx/autonomy.toml" else "run: ccx autonomy set L2"
+                        if own.get("source") == "project .ccx/autonomy.toml" else
+                        "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
+                        else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here

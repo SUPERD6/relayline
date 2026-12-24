@@ -497,6 +497,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             f"{side} row(s) in {ledger.side_dir(p)} not merged into the ledger yet (ccx reads them already); the next "
             f"ledger write merges them" + ("" if not (p.state / "ledger.lock").is_dir()
                                             else f"; {p.state / 'ledger.lock'} is a folder: remove it, or they never are"))
+    from . import autonomy, grants
+    if bad := autonomy.problem(p):
+        add("autonomy levels", "WARN", bad)
+    if bad := grants.problem(p):
+        add("grants", "WARN", bad)
     add("worktree location", *worktree_row(p))
     try:                                   # a broken layout.toml: keep the table, skip the rows that read it
         lay = p.layout

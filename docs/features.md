@@ -622,6 +622,21 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      already have recorded `stopped` for its child while descendants listed in `left_running.others` still run.
      The same checks apply to the active stage of `ccx stop w-<id>`.
 
+     On Windows a sub-agent and what it starts are held in a Job Object (#1885), as a check is (#911). Every way ccx stops
+     it (`ccx stop`, a time limit, a spending cap, no output for `run.stall_minutes`, Ctrl-C) then also ends a program
+     whose parent has already exited, and ccx waits up to 5 seconds until they are gone, so that nothing keeps the
+     folder's files open. That includes a background service it started and a delegation it began with `ccx run --bg`.
+     `ccx stop` on the parent closes that one's record as `stopped`; after any other stop the next
+     `ccx show <run_id> --wait` or session start closes it as `interrupted`, and `ccx resume` goes on with it. One that
+     was still preparing is closed only after 10 minutes, and until then `ccx stop` says `stop_unknown` (exit 2) for it;
+     one that had no record yet stays without one. A sub-agent that ends by itself leaves what it started running. If such a service still holds the sub-agent's output, though,
+     ccx waits for it until the time limit, as before, and then ends it. The job lets no process leave it: a program that
+     asks to break away (`CREATE_BREAKAWAY_FROM_JOB`) and does not fall back fails to start (error 5). Not covered: a run
+     whose own ccx has died (the job is gone with it, the process tree is still ended), a program another service starts
+     for the sub-agent, and one that left the process tree in the moment before the job held it. If the job cannot be made
+     or joined, or something in it is not gone after 5 seconds, `tree_job` in that attempt of the run record says why
+     (not after Ctrl-C, which leaves no such note).
+
      `ccx stop <run_id> --abandon` (experimental, run IDs only) records `abandoned` without asking the agent
      to stop or checking for exit. Its own ccx can still enforce timeout and cost limits. You can later use
      plain `ccx stop <run_id>` to end an identified surviving agent. The record stays `abandoned`.
@@ -2036,7 +2051,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into.
     The folder is looked up in every working tree of the repository the run is in and in their submodules: a relative
     `core.hooksPath` is another one in each (the one of your global config counts even where a repository has its own). A hook that one of these folders of the same repository had before the run,
-    word for word, does not count: `npm install` with husky in a new worktree stops nothing. husky's hooks only call the
+    word for word, does not count: `npm install` with husky in a new worktree stops nothing. It has to be the same file,
+    too, or the one in the same place of its own working tree: a link in place of a hook, or of a hooks folder, counts
+    although the text there is the same, and so does a link that leads elsewhere now. A folder that became one is named
+    `hooks`; for a folder among the project's own files, the hooks in it are named instead. A link both have, to what a new
+    working tree has not installed yet, does not. husky's hooks only call the
     scripts in `.husky/`, which each working tree has its own of: those are files of the project, so look at them in the
     diff (another working tree's: with `git status` there). Where the hooks are files of the
     project (`core.hooksPath = .githooks`), another version of one, by a change of branch in any of these working trees or in a new one, stops a run too. Installing hooks

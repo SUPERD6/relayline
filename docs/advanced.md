@@ -76,8 +76,8 @@ and [Measured](measured.md). They are historical results on older code, not a te
 |---|---|---|
 | `peek` | read-only look at another tool's open session in this project (`--session`, `--turns`, `--max-chars`, `--json`, `--cwd`) | Shipped |
 | `board` | unread board messages: `--as`, `--thread`, `--all`, `--limit`, `--peek`, `--init`, `--sync`, `--force`, `--cwd` | Shipped |
-| `say` | write to other open sessions: `--to`, `--thread`, `--from`, `--now`, `--codex-thread`, `--wait`, `--resume`, `--cwd` | Shipped; `--now` in the Codex desktop app Experimental (not run live) |
-| `reply` | answer one board message: `--from`, `--cwd` | Shipped |
+| `say` | write to other open sessions: `--to`, `--file`, `--thread`, `--from`, `--now`, `--codex-thread`, `--wait`, `--resume`, `--cwd` | Shipped; `--now` in the Codex desktop app Experimental (not run live) |
+| `reply` | answer one board message: `--file`, `--from`, `--cwd` | Shipped |
 
 ### Advanced (work queue, hub, several projects, wiring)
 

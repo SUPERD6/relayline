@@ -24,6 +24,7 @@ from .assessment import review_word
 from .config import Paths, provider_env, provider_of
 from .metering import cost_words
 from .pipeline_lock import _Lock
+from .printed import file_name
 from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
@@ -745,6 +746,11 @@ def _few(names, n: int = FEW) -> list[str]:
     return names[:n] + ([f"(and {len(names) - n} more)"] if len(names) > n else [])
 
 
+def _said(names) -> str:
+    """`_few` of these files, in a sentence of a brief."""
+    return ", ".join(map(file_name, _few(sorted(names))))
+
+
 def _tree_diff(cwd: Path, before: str, after: str, leave_out=()) -> str | None:
     """The text change from tree `before` to tree `after` (both from full_tree), or None when git cannot give it.
     `leave_out`: paths from the repository's top (as the listings name them) kept out of it. No pathspec: the two
@@ -882,7 +888,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             if s.kind == "review" and last.get("from") == name and last.get("accepted_changes"):
                 # #1265: the person edited files while the review was stopped: not the builder's
                 brief += ("\n\nWhile you were stopped, these files were edited by hand, not by the builder (review "
-                          f"the builder's change, not these): {', '.join(_few(last['accepted_changes']))}")
+                          f"the builder's change, not these): {_said(last['accepted_changes'])}")
             (folder / f"{slug}.continued.brief.md").write_text(brief, encoding="utf-8")
         else:
             (folder / f"{slug}.brief.md").write_text(brief, encoding="utf-8")
@@ -1156,14 +1162,14 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             return end("failed", name, f"git could not give the change to review: {failed[0]}")
         if only_hand:
             said += ("(edited by hand while the pipeline was stopped, not by the builder, and left out of the diff: "
-                     f"{', '.join(_few(sorted(only_hand)))})\n")
+                     f"{_said(only_hand)})\n")
         if both:
             said += ("(changed by the builder and also edited by hand while the pipeline was stopped: in the diff, "
-                     f"both together: {', '.join(_few(sorted(both)))})\n")
+                     f"both together: {_said(both)})\n")
         if unclear:
             said += ("(changed while the build's ccx was cut off or had stopped: by the builder or by hand, "
                      "nobody can tell: "
-                     f"{', '.join(_few(sorted(unclear)))})\n")
+                     f"{_said(unclear)})\n")
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),
                         diff, max_diff, as_judged(build).get("check"), covers=(build.get("check") or {}).get("covers"),

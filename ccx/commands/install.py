@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .. import __version__, memory
 from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths
+from ..inplace import read, rewrite
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..delegate import Request, run
@@ -269,7 +270,7 @@ def init_hub(hub: str | None = None, snapshot: str | None = None, external_sync:
     lay = p.state / "layout.toml"
     if text:
         p.state.mkdir(parents=True, exist_ok=True)
-        lay.write_text(text, encoding="utf-8")
+        rewrite(lay, text.encode("utf-8"), read(lay))
     memory.ensure(p)
     seed = data_dir("hub-seed")
     reg = p.mcp_registry
