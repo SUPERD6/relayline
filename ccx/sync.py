@@ -29,7 +29,7 @@ from pathlib import Path
 if sys.version_info >= (3, 11):
     import tomllib
 
-from . import memory, standby
+from . import memory, waitlist
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
 from .marked import BEGIN, END, upsert_block
 from .agents import bin_argv, find_bin
@@ -850,8 +850,8 @@ def uninstall(p: Paths, apply: bool) -> Plan:
             # hub sync made to the hub's own (restored) folders stay
             if _is_link(link) and (_norm(_target(link).parent) == _norm(bridge) or _norm(_target(link)) in gone):
                 plan.do(f"remove skill link {link}", lambda link=link: _unlink(link))
-    if standby.left(p):
-        plan.do("remove the Windows alarm for work that goes on by itself", lambda: standby.clear(p))
+    if waitlist.left(p):
+        plan.do("remove the Windows alarm for work that goes on by itself", lambda: waitlist.clear(p))
     if not plan.actions:
         plan.actions.append("nothing to remove")
     return plan

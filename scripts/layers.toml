@@ -136,6 +136,7 @@ records = [
     "repofiles",
     "resources",
     "uiactions",
+    "waitlist",
 ]
 # plan, run, check, review, judge, land, undo, hand over
 work = [

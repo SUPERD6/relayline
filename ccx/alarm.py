@@ -1,11 +1,12 @@
-"""One entry in the Windows Task Scheduler that starts ccx again: at a time, waking the computer for it, and when this
-person signs in (a restart, a power cut). An ordinary account may register both for itself: no administrator, no
+"""An entry in the Windows Task Scheduler that starts ccx again: when this person signs in (a restart, a power cut) and, if
+wanted, at a time; and a second one for a time the computer is woken for, because Windows keeps that wish for a whole entry,
+not for each of its times. An ordinary account may register both for itself: no administrator, no
 password, no window. ccx keeps no program running for it; what is to be done is not in the entry but in ccx's run records
-(ccx/standby.py), so it only says "look again".
+(ccx/standby.py), so they only say "look again".
 
-Nothing is to stay behind: whoever finds nothing left to wait for drops the entry, and Windows deletes it by itself after
-DAYS, also when ccx was removed meanwhile. It lies at the top of the scheduler's library, because a folder of its own
-would stay when the entry goes (schtasks makes folders and deletes none)."""
+Nothing is to stay behind: whoever finds nothing left to wait for drops them, and Windows deletes them by itself after
+DAYS, also when ccx was removed meanwhile. They lie at the top of the scheduler's library, because a folder of their own
+would stay when they go (schtasks makes folders and deletes none)."""
 from __future__ import annotations
 
 import hashlib
@@ -25,8 +26,7 @@ _XML = """<?xml version="1.0" encoding="UTF-16"?>
 <RegistrationInfo><Description>ccx goes on with work that waits for a usage limit or was cut off by a restart. ccx \
 deletes this entry when nothing waits; off: ccx config set run.go_on false</Description></RegistrationInfo>
 <Triggers>
-<LogonTrigger><EndBoundary>{end}</EndBoundary><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>
-{at}</Triggers>
+{when}</Triggers>
 <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType>\
 <RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\
@@ -42,9 +42,10 @@ def here() -> bool:
     return os.name == "nt"
 
 
-def name(hub: Path) -> str:
-    """One entry for each ccx folder."""
-    return f"\\ccx-go-on-{hashlib.sha256(os.path.normcase(str(hub)).encode('utf-8')).hexdigest()[:8]}"
+def name(hub: Path, wake: bool = False) -> str:
+    """Each ccx folder has its own."""
+    return (f"\\ccx-go-on-{hashlib.sha256(os.path.normcase(str(hub)).encode('utf-8')).hexdigest()[:8]}"
+            + ("-wake" if wake else ""))
 
 
 def _utc(ts: float) -> str:
@@ -61,11 +62,13 @@ def _user() -> str:
 
 
 def entry(command: list[str], user: str, at: float | None, wake: bool, now: float) -> str:
-    """The entry as Windows takes it. `at`: None = at sign-in only."""
+    """The entry as Windows takes it: with `wake` for `at` alone, else for sign-in and, unless it is None, `at`."""
     end = _utc(now + DAYS * 86400)
-    when = ("" if at is None else f"<TimeTrigger><StartBoundary>{_utc(max(at, now + SOONEST))}</StartBoundary>"
+    when = ("" if wake else f"<LogonTrigger><EndBoundary>{end}</EndBoundary><Enabled>true</Enabled>"
+            f"<UserId>{escape(user)}</UserId></LogonTrigger>\n")
+    when += ("" if at is None else f"<TimeTrigger><StartBoundary>{_utc(max(at, now + SOONEST))}</StartBoundary>"
             f"<EndBoundary>{end}</EndBoundary><Enabled>true</Enabled></TimeTrigger>\n")
-    return _XML.format(end=end, user=escape(user), at=when, wake="true" if wake and at is not None else "false",
+    return _XML.format(user=escape(user), when=when, wake="true" if wake else "false",
                        exe=escape(command[0]), args=escape(subprocess.list2cmdline(command[1:])))
 
 
@@ -83,14 +86,15 @@ def _windowless() -> str:
     return str(exe)
 
 
-def put(hub: Path, args: list[str], at: float | None, wake: bool) -> None:
-    """Register the entry, or replace the one there is: it starts this Python with `args`. OSError says why not."""
+def put(hub: Path, args: list[str], at: float | None, wake: bool = False) -> None:
+    """Register that entry (see `entry`), or replace the one there is: it starts this Python with `args`. OSError says why
+    not."""
     text = entry([_windowless(), *args], _user(), at, wake, time.time())
     fd, file = tempfile.mkstemp(suffix=".xml")
     try:
         with os.fdopen(fd, "w", encoding="utf-16") as f:
             f.write(text)
-        done = _schtasks("/Create", "/TN", name(hub), "/XML", file, "/F")
+        done = _schtasks("/Create", "/TN", name(hub, wake), "/XML", file, "/F")
     except subprocess.TimeoutExpired as e:
         raise OSError("the Task Scheduler did not answer") from e
     finally:
@@ -100,17 +104,19 @@ def put(hub: Path, args: list[str], at: float | None, wake: bool) -> None:
         raise OSError(f"Windows refused the alarm: {said[:200] or done.returncode}")
 
 
-def there(hub: Path) -> bool | None:
+def there(hub: Path, wake: bool = False) -> bool | None:
     """Is it registered? None: cannot tell."""
     try:
-        return _schtasks("/Query", "/TN", name(hub)).returncode == 0
+        return _schtasks("/Query", "/TN", name(hub, wake)).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return None
 
 
-def drop(hub: Path) -> bool:
-    """Delete it; True when it is not there afterwards. One that is at work goes on."""
+def drop(hub: Path, wake: bool | None = None) -> bool:
+    """Delete that entry (None: both); True when it is not there afterwards. What one started goes on."""
+    if wake is None:
+        return all([drop(hub, True), drop(hub, False)])
     try:
-        return _schtasks("/Delete", "/TN", name(hub), "/F").returncode == 0 or there(hub) is False
+        return _schtasks("/Delete", "/TN", name(hub, wake), "/F").returncode == 0 or there(hub, wake) is False
     except (OSError, subprocess.TimeoutExpired):
         return False

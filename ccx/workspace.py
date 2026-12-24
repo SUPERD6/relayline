@@ -20,7 +20,7 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import childenv, diskroom, holds, ledger, own_files, printed
+from . import childenv, diskroom, holds, ledger, own_files, printed, waitlist
 from .awake import Awake
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, hub_dir, load_config, worktree_location
@@ -3459,6 +3459,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                                        ("not_restored", not_restored), ("new_left", new_left),
                                        ("left_untracked", kept_as_is), ("left_ignored", ignored_then)) if v})
         (p.runs / run_id / "undone.json").write_text(json.dumps(done), encoding="utf-8")
+        waitlist.settled(p, run_id)
         ledger.append_event(p, {"type": "undo", "run_id": run_id, "reason": "undone", "wrong": wrong,
                                 "ts": time.time()})
         for other in sorted(joined):             # #890: undone with this one: recorded as undone, never as wrong. What
@@ -3471,6 +3472,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             (p.runs / other / "undone.json").write_text(
                 json.dumps({"ts": time.time(), "wrong": False, "undone_with": run_id, **kept,
                             **({"lists_scope": "group"} if kept else {})}), encoding="utf-8")
+            waitlist.settled(p, other)
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):

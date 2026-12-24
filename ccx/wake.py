@@ -307,7 +307,10 @@ def after_bg(p, run_id: str):
             from . import ledger
             from .config import load_config
             try:
-                lead = ledger.load_run(p, run_id).get("caller") or lead     # `--from` names it, when given
+                rec = ledger.load_run(p, run_id)
+                lead = rec.get("caller") or lead                 # `--from` names it, when given
+                if rec.get("went_on"):                           # no lead started it: the one that gave the work is told
+                    session, cwd = rec.get("lead_session"), rec["cwd"]
             except Exception:  # noqa: BLE001 — no record: the environment's guess
                 pass
             crash = None if isinstance(err, SystemExit) else err
