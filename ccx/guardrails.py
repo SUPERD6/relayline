@@ -446,7 +446,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         try:
             cwd_path = workspace.canonical(Path(raw_cwd))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):     # RuntimeError: links in a circle (Python 3.12 and older)
             continue
         if cwd_path not in ours:
             ours[cwd_path] = belongs(cwd_path, root_can)
@@ -502,7 +502,7 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
         git_exe = runners.git_exe(cwd) or "git"
         # Without what names another repository or folder (git sets it for a hook): with GIT_WORK_TREE there, git answers
         # for that folder whatever -C says, and a worktree with work in it looks clean.
-        env = {**runners.real_objects({k: v for k, v in os.environ.items() if k not in workspace._REPO_VARS}),
+        env = {**runners.real_objects({k: v for k, v in os.environ.items() if k not in (*workspace._REPO_VARS, "GIT_GRAFT_FILE")}),
                "GIT_OPTIONAL_LOCKS": "0"}
         return subprocess.run(
             [git_exe, "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
@@ -694,7 +694,7 @@ def _has_concurrent_run_for_worktree(
             continue
         try:
             cwd_path = workspace.canonical(Path(raw_cwd))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             if is_new:
                 return True
             continue
@@ -935,13 +935,13 @@ def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = froze
             continue
     # ccx's own, of this checkout and of any other: those are for `ccx project prune` there
     # (`root` by itself: for a submodule git names its git folder as the first one)
-    ccxs = [workspace.canonical(d) for c in ([root, *(c for c, _ in items)] if top == root else ())
-            for d in (c.parent / workspace.SIBLING_WORKTREE_DIR / c.name, c / ".ccx" / "worktrees")]
+    ccxs = {workspace.canonical(d) for c in ([root, *(c for c, _ in items)] if top == root else ())
+            for d in (c.parent / workspace.SIBLING_WORKTREE_DIR / c.name, c / ".ccx" / "worktrees")}
     found = []
     # The first one is the main checkout, also when the project is a linked worktree itself.
     for wt, item in items[1:]:
         branch = (item.get("branch") or "").removeprefix("refs/heads/")
-        ours = any(_strictly_inside(wt, d) for d in ccxs) and (item.get("detached") or branch.startswith("ccx/"))
+        ours = not ccxs.isdisjoint(wt.parents) and (item.get("detached") or branch.startswith("ccx/"))
         if not ours and wt != top and os.path.lexists(wt):
             found.append((wt, branch, item))
     if not found:
@@ -952,7 +952,7 @@ def not_ccxs(root: Path, cwd: Path | None = None, leave: frozenset[Path] = froze
         wt, branch, item = one
         state = ("current_working_directory" if cwd and _same_or_inside(workspace.canonical(cwd), wt)
                  else "locked" if item.get("locked")
-                 else "has_nested_worktree" if any(_strictly_inside(other, wt) for other, _ in items)
+                 else "has_nested_worktree" if any(wt in other.parents for other, _ in items)
                  else _work_in(top, wt, base))
         if state == "merged" and any(_same_or_inside(x, wt) for x in leave):
             state = "unfinished"
@@ -989,22 +989,22 @@ def checkouts(root: Path) -> list[Path]:
     return list(dict.fromkeys(out))
 
 
-def runs_places(p: Paths) -> tuple[list[Path], list[Path]]:
-    """Over the runs of all projects: (where they worked; where one is at work, or was cut off and nobody went on with it
-    or set it aside)."""
+def runs_places(p: Paths) -> list[tuple[str, Path, bool, str]]:
+    """The runs of all projects: (id, where it worked, is it open: at work, or cut off and nobody went on with it or set it
+    aside; the piece of a queue it was for, or "")."""
     seen, gone_on = [], set()
     for d in p.runs.iterdir() if p.runs.is_dir() else ():
         try:
             rec = ledger.read_record(d / "run.json")
             cwd = workspace.canonical(Path(rec["cwd"]))
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):        # RuntimeError: too deep, or links in a circle
             continue
         if isinstance(rec.get("resumed_from"), str):
             gone_on.add(rec["resumed_from"])
         cut_off = rec.get("state") in ("running", "interrupted") and not (rec.get("verdict") or rec.get("dismissed"))
-        seen.append((d.name, cwd, cut_off, recover.may_be_at_work(rec, d)))
-    return ([cwd for _, cwd, _, _ in seen],
-            [cwd for rid, cwd, cut_off, at_work in seen if at_work or (cut_off and rid not in gone_on)])
+        label = str(rec.get("label") or "")
+        seen.append((d.name, cwd, cut_off, recover.may_be_at_work(rec, d), label[2:] if label.startswith("q:") else ""))
+    return [(rid, cwd, at_work or (cut_off and rid not in gone_on), piece) for rid, cwd, cut_off, at_work, piece in seen]
 
 
 def as_typed(path: Path | str) -> str | None:

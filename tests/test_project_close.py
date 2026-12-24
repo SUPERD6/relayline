@@ -777,3 +777,25 @@ def test_the_way_back_of_a_pack_names_the_project_when_typed_elsewhere(proj):
     assert json.loads(r.stdout)["pack"]["bring_back"].endswith(f' --cwd "{root}"')
     report(root, "b.log", days=0)
     assert closing.close(root, p, cwd=root)["pack"]["bring_back"].endswith(".zip")
+
+
+@pytest.mark.parametrize("command", ["prune", "close", "reopen"])
+def test_the_folder_named_is_the_one_whatever_a_git_hook_set(proj, command):
+    root, p = proj
+    a, other = report(root, "a.log"), root.parent / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    wt = worktree(root, "r-1")
+    env = {**os.environ, "CCX_HUB": str(p.hub), "GIT_DIR": git(wt, "rev-parse", "--absolute-git-dir").strip()}
+    r = subprocess.run([sys.executable, str(REPO / "ccx.py"), "project", command, *(["--apply"] if command != "reopen" else []),
+                        "--cwd", str(other)], capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+    assert r.returncode != 0 and "no project here" in r.stdout and a.exists() and wt.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a right there")
+def test_a_run_in_a_circle_of_links_stops_nothing(proj):
+    root, p = proj
+    (root.parent / "loop").symlink_to(root.parent / "loop")         # Python 3.12 and older raise RuntimeError for it
+    record(p, root.parent / "loop", "r-loop", state="running")
+    free = worktree(root, "r-free")
+    r = cli(p, "project", "prune", "--apply", "--cwd", str(root))
+    assert r.returncode == 0 and not free.exists(), r.stdout + r.stderr

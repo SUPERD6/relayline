@@ -56,8 +56,9 @@ ccx project reopen                   # gives it back
   a place, that ccx did not make, so also those another program made. ccx clears none of them. It says how big each is and what is in
   it, and gives the git command for those that hold nothing which is not in git elsewhere and that no run and no piece of the queue
   needs. For a project that is a folder inside a repository all worktrees are listed here: they belong to the whole repository.
-  "Needs" goes by the runs of all your projects and the queue of every project in the repository; when one of those queues cannot be
-  read, all worktrees stay and no command is given. `--no-worktrees` leaves the list out. (On Windows, where a path has `%`, `$` or a backtick in it, no command is given.)
+  "Needs" goes by the runs of all your projects and by this project's queue. A worktree made for a piece of another project's queue
+  stays and gets no command: whether that piece was accepted is not known here. When the queue cannot be read, all worktrees
+  stay. `--no-worktrees` leaves the list out. (On Windows, where a path has `%`, `$` or a backtick in it, no command is given.)
 - **A project inside this one** (a folder below it with its own `.ccx/context.md`) is left alone; close it by itself.
 - **What is not touched**: your own files, your git, `.ccx/context.md`, the records and costs of runs, what `ccx undo` needs
   (`.ccx/undo/` and the snapshots in git are only listed with their size). `reminders` says what in your git is not committed or not pushed.

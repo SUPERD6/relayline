@@ -117,13 +117,31 @@ def test_the_queue_of_every_project_in_the_repository_counts(proj, way):  # noqa
     piece(sub, of_sub)
     piece(root, of_root)
     piece(lead, of_lead)
-    for wt, cwd in ((of_sub, of_sub / "tools"), (of_root, of_root), (of_lead, of_lead), (free, free)):
-        record(p, cwd, wt.name)
+    for wt in (of_sub, of_root, of_lead):
+        record(p, wt, wt.name, label="q:q1", parent_run="q-1")      # its record names no subfolder: all say q1, each of its own
+    record(p, free, free.name)
     listed = closing.preview(sub, p)["worktrees_you_decide"]["list"]
     assert {os.path.basename(w["path"]): "next" in w for w in listed} == {
         "r-sub": False, "r-root": False, "r-its": False, "r-lead": False, "r-free": True}    # r-lead: its queue is only there
     put_away(root, p, way)
     assert [d.exists() for d in (of_sub, of_root, of_lead, free)] == [True, True, True, False]
+    queue.update(root, "q1", verdict=True)                          # accepted: its own goes, of the others it cannot tell
+    put_away(root, p, way)
+    assert [d.exists() for d in (of_sub, of_root, of_lead)] == [True, False, True]
+
+
+@pytest.mark.parametrize("way", ["prune", "close"])
+def test_a_piece_whose_run_was_never_written_back_keeps_its_folder(proj, way):  # noqa: F811
+    root, p = proj
+    a, b = worktree(root, "r-1"), worktree(root, "r-2")
+    for wt in (a, b):
+        it = queue.add(root, "paint", "blue")
+        queue.update(root, it["id"], status="doing", live=wt.name)          # `ccx q run` died before it could say more
+        record(p, wt, wt.name, label=f"q:{it['id']}", parent_run="q-1")
+    with open(queue.journal(root), "a", encoding="utf-8") as f:
+        f.write('{"ev": "update", "id": "q2", "status": "do\\n')            # half a line: the disk was full
+    put_away(root, p, way)
+    assert a.exists() and b.exists()
 
 
 @pytest.mark.parametrize("way", ["prune", "close"])
@@ -157,3 +175,13 @@ def test_a_repository_named_in_the_environment_is_not_the_one_looked_at(proj, wa
     out = put_away(root, p, way, **{n: str(here[n]) for n in names})
     assert (a / "work.py").exists() and (b / ".env").exists() and (c / "new.py").exists()
     assert [w["state"] for w in out["worktrees_you_decide"]["list"]] == ["ignored_files"]
+
+
+def test_nor_by_the_page_of_a_project(proj, monkeypatch):  # noqa: F811
+    root, p = proj
+    (root / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    wt = worktree(root, "r-1")
+    (wt / ".env").write_text("KEY=only here\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_WORK_TREE", str(root))
+    guardrails.prune_project(root, p, apply=True)                   # as ccx/workbench_stream.py calls it, not the command
+    assert (wt / ".env").exists()

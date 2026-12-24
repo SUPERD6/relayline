@@ -77,7 +77,7 @@ def closed(p: Paths, entries: list[dict]) -> dict[str, float]:
                 continue
             rec = ledger.read_record(d / "run.json") or {}
             cwd, ts = workspace.canonical(rec["cwd"]), float(rec["ts"])
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             continue
         for path, at in list(out.items()):
             if ts > at and guardrails.belongs(cwd, workspace.canonical(path)):
@@ -263,10 +263,7 @@ def _look(root: Path, p: Paths, worktrees: bool, cwd: Path | None) -> tuple[dict
     here = _runs(root, p)
     unfinished, leave, going_on = _open_work(root, p, here, cwd)
     if worktrees:
-        others, unread = needed(root, p)
-        leave |= others
-        unfinished += [{"kind": "queue", "id": x["path"], "text": f"{x['path']}: {x['error']}", "next": "ccx q ls, typed there"}
-                       for x in unread if x["path"] != str(workspace.canonical(root))]
+        leave |= needed(root, p)[0]
     got = guardrails.prune_project(root, p, current_cwd=cwd, leave=leave, **_ALL)
     theirs = guardrails.not_ccxs(root, cwd, leave) if worktrees else []      # (all stay then; looking takes a while)
     unfinished += _left_over(root, cwd, got, theirs)
@@ -329,22 +326,22 @@ def command(root: Path, cwd: Path | None, words: str, note: str = "") -> str:
 
 
 def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict]]:
-    """(the worktrees of this repository that something unfinished needs, whatever is in them; the queues that could not
-    be read, when all worktrees count as needed). Asked are the runs of all projects and the queue of every project in this
-    repository: ccx puts the worktrees of a project in a folder of it, or in a worktree, beside those of the whole."""
-    trees, errors = guardrails.checkouts(root), []
-    worked, places = guardrails.runs_places(p)
-    folders, tops = {Path()}, set(trees)
-    for at in set(worked):
-        for tree in tops.intersection((at, *at.parents)):
-            folders |= {at.relative_to(tree), *at.relative_to(tree).parents}
-    for q in {workspace.canonical(root), *(tree / f for tree in trees for f in folders)}:
-        try:
-            places += _pieces(q, p)[1]
-        except (OSError, ValueError) as e:
-            errors.append({"path": str(q), "error": f"its queue cannot be read, so all worktrees stay: {e}"})
-            places += trees
-    return frozenset(places), errors
+    """(the worktrees that something unfinished needs, whatever is in them; why all of them count as needed, when the
+    queue of this project cannot be read). Runs count of any project. A piece of a queue is known by its number alone, and
+    ccx puts the worktrees of all projects in a repository into one place: a run for a piece this queue does not know is
+    another project's, and whether it was accepted is not known here."""
+    runs = guardrails.runs_places(p)
+    places = [cwd for _, cwd, open_, _ in runs if open_]
+    try:
+        pieces, its, _ = _pieces(root, p)
+        said = queue.journal(root).read_text(encoding="utf-8", errors="replace") if queue.journal(root).exists() else ""
+    except (OSError, ValueError) as e:
+        return (frozenset((*places, *guardrails.checkouts(root))),
+                [{"path": str(queue.journal(root)), "error": f"the queue cannot be read, so all worktrees stay: {e}"}])
+    unfinished = {i for i, _, _ in pieces}
+    known = {cwd for rid, cwd, _, _ in runs if rid in said}                          # (a later `ccx resume` works there too)
+    places += [cwd for _, cwd, _, piece in runs if piece and (piece in unfinished or cwd not in known)]
+    return frozenset((*places, *its)), []
 
 
 def with_way_back(pack: dict, root: Path, cwd: Path | None) -> dict:
