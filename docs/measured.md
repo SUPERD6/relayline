@@ -472,7 +472,8 @@ CLIs work on your machine.** Run `ccx selftest` there; the acceptance list is in
   - model aliases `flash-lite / flash / pro`.
 - **DeepSeek docs:** Claude Code uses `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` and the key; ccx passes
   it as `ANTHROPIC_API_KEY` with `--bare`, so the caller's own Claude login never reaches DeepSeek (2026-10-24).
-  Peak prices per 1M tokens (input / cache hit / output), off-peak half:
+  Peak prices per 1M tokens (input / cache hit / output), off-peak half (read again 2026-12-23: the same; peak is
+  01:00-04:00 and 06:00-10:00 UTC, Monday to Friday):
   - deepseek-flash $0.30 / $0.006 / $1.20;
   - deepseek-v4-pro $1.32 / $0.044 / $3.96.
 - **DeepSeek Harness** (`dsh`, github.com/deepseek-ai/deepseek-harness, tag dsh-v0.2.1-rc.3, source read 2026-10-24,

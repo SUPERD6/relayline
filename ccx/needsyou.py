@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import leadview, ledger
+from . import leadview, ledger, own_files
 from .config import Paths
 from .ledger import is_eval
 from .pagebuttons import _btn, _diff_cmd
@@ -80,9 +80,14 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                                               "handled by hand"])]}
     if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
         c = rec.get("check") or {}
+        if c.get("own_files_changed"):
+            ok, *then = own_files.accept_with(rec)
+            why = {"files": ", ".join(c["own_files_changed"]), "cmd": c.get("cmd") or "", "ok": ok}
+            return {"kind": "decide", "what": "a_own_files", "buttons": [show],
+                    "why": ["w_own_files_q", {**why, "then": then[0]}] if then else ["w_own_files", why]}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
                                                                                          "why": c.get("broken") or ""}],
-                "buttons": [show, _btn("b_new_check", f'ccx resume {rid} "what to test" --check "..."', "primary")]}
+                "buttons": [show, _btn("b_new_check", f'ccx resume {rid} --brief-file FILE --check "..."', "primary")]}
     if kind == "no_changes":                         # said done/partial, changed nothing: met already, or not done
         return {"kind": "decide", "what": "a_no_changes", "why": ["w_no_changes", {}],
                 "buttons": [show, _btn("b_make_change", ["ccx", "resume", rid, "nothing was changed: make the change"],

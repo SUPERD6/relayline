@@ -71,9 +71,10 @@ def _first_session_id(agent: str, line: str) -> str | None:
     return None
 
 
-# #911: a Windows Job Object around a check's process tree, so a timeout or `ccx stop` also ends the orphans that
-# `taskkill /T` cannot find (their parent already exited). No limit is set: not kill-on-close (what a check that ended
-# normally leaves running keeps running) and not breakaway-OK (Git Bash would take every child out of the job).
+# #911: a Windows Job Object around the process tree of a check, and of a sub-agent (_AgentJob, #1885), so a timeout or
+# `ccx stop` also ends the orphans that `taskkill /T` cannot find (their parent already exited). No limit is set: not
+# kill-on-close (what one that ended normally leaves running keeps running) and not breakaway-OK (Git Bash would take
+# every child out of the job).
 # Each helper returns a reason instead of raising, so a machine without jobs falls back to kill_tree alone.
 _JOB_API = None                 # (kernel32, ctypes) once prepared, or the exception that stopped it
 
@@ -92,6 +93,11 @@ def _job_api():
             k.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
             k.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
             k.CloseHandle.argtypes = (wintypes.HANDLE,)
+            k.QueryInformationJobObject.restype = wintypes.BOOL
+            k.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                    ctypes.c_void_p)
+            k.WaitForSingleObject.restype = wintypes.DWORD
+            k.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
             _JOB_API = (k, ctypes)
         except Exception as e:  # noqa: BLE001 — no job, today's kill
             _JOB_API = e
@@ -158,6 +164,85 @@ def _tree_job_close(job) -> None:
         _JOB_API[0].CloseHandle(job)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _tree_job_hold(job) -> dict:
+    """{number: a handle to wait on} for every process in the job now. A process has let go of its files only when such a
+    handle says it has ended: its number and the job's own count may be gone earlier."""
+    k, ct = _JOB_API
+    buf = ct.create_string_buffer(8 + 8 * 4096)              # JOBOBJECT_BASIC_PROCESS_ID_LIST: two counts, then the numbers
+    if not k.QueryInformationJobObject(job, 3, buf, len(buf), None) and ct.get_last_error() != 234:     # MORE_DATA
+        raise OSError(f"QueryInformationJobObject failed (winerror {ct.get_last_error()})")
+    n = ct.cast(buf, ct.POINTER(ct.c_uint32))[1]
+    pids = (ct.c_size_t * n).from_buffer(buf, 8)
+    return {pid: h for pid in pids if (h := k.OpenProcess(0x00100000, False, pid))}                     # SYNCHRONIZE
+
+
+JOB_END_SEC = 5.0               # the most a stop waits for the processes it ended to be gone
+
+
+class _AgentJob:
+    """The Windows Job Object around a sub-agent's process tree (`execute`), the one a check has (#911); it does nothing
+    on other systems, where killing the process group reaches such an orphan (#1885). `why`: why it is not there, or did
+    not end everything; "" otherwise. The threads that stop a run share it with the one that closes it, hence the lock."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.job, self.why = _tree_job_new() if os.name == "nt" else (None, "")
+
+    def add(self, proc) -> None:
+        if self.job is None:
+            return
+        why = _tree_job_add(self.job, proc.pid)
+        if why:
+            self.close()
+            self.why = "" if proc.poll() is not None else why       # one that already ended cannot join: no fallback
+
+    def end(self, tree=lambda: None) -> None:
+        """End the process tree (`tree`: what started before the job held it is found only that way), then everything in
+        the job, and wait until those processes are gone, so that nothing holds their files any more."""
+        import time
+        with self.lock:
+            if self.job is None:
+                tree()
+                return
+            held: dict = {}
+            try:
+                held = _tree_job_hold(self.job)
+            except Exception as e:  # noqa: BLE001 — not waited for, but ended
+                self.why = f"{type(e).__name__}: {e}"
+            try:
+                try:
+                    tree()
+                finally:                            # also on a second Ctrl-C while taskkill runs
+                    _tree_job_end(self.job)
+                late = time.monotonic() + JOB_END_SEC
+                while held:
+                    left = [pid for pid, h in held.items() if _JOB_API[0].WaitForSingleObject(
+                        h, max(0, int((late - time.monotonic()) * 1000)))]
+                    if left:
+                        self.why = f"{len(left)} of the processes it ended were not gone after {JOB_END_SEC:g} s: {left}"
+                        return
+                    _drop(held)
+                    held = _tree_job_hold(self.job)             # one that was just starting
+                    _tree_job_end(self.job)
+            except OSError as e:
+                self.why = f"{type(e).__name__}: {e}"
+            finally:
+                _drop(held)
+
+    def close(self) -> None:
+        with self.lock:
+            job, self.job = self.job, None
+            if job is not None:
+                _tree_job_close(job)
+
+
+def _drop(held: dict) -> None:
+    while held:
+        _JOB_API[0].CloseHandle(held.popitem()[1])
+
 
 # #959, Linux only: a process in a check that moved to a session or process group of its own is not reached by
 # kill_tree (killpg). ccx does not end it (the maintainer chose "report only", 2026-12-11), but says it is left: the
@@ -864,6 +949,10 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     or (kind, text) for another kind than over_budget.
     `on_line(line)` gets each stdout line as it arrives.
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
+    Windows: the sub-agent and what it starts are held in a Job Object, so every way of stopping it also ends a program
+    whose parent has already exited, which `taskkill /T` cannot find. One that ends by itself leaves what it started
+    running. `Outcome.tree_job` says why a stop may have missed one: the job could not be made or joined (the kill is
+    then the tree alone), or a process in it was not gone in time. Ctrl-C is passed on, without an outcome.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
     process: the outcome is user_stopped at once (#1046)."""
@@ -886,83 +975,89 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
     except ValueError as e:
         return Outcome(ok=False, error=f"could not start {agent} (ccx launch refused): {e}", kind="error"), "", ""
+    job = _AgentJob()                    # before Popen: only the join is left between the start and the job
     try:
         # bytes, decoded line by line with decode_output (#335): a text-mode pipe with errors="replace" turned any
         # non-UTF-8 byte into U+FFFD for good
         proc = subprocess.Popen(argv, cwd=str(inv.cwd), env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **group_flags())
     except OSError as e:
+        job.close()
         oc = Outcome(ok=False, error=f"could not start {agent} (ccx launch failed): {e}", kind="error")
         return oc, "", ""
-    started_at, t_launch = wall_now(), time.perf_counter()       # #392: launch moment
-    first_event: list = []                                         # [(wall, monotonic)] of the first stdout line
-    if on_start:
-        try:
-            on_start(proc.pid)
-        except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
-            pass
     err_chunks: list[str] = []
-    t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
-                             daemon=True)
-    t_err.start()
-    try:
-        # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
-        proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
-        proc.stdin.close()
-    except (BrokenPipeError, OSError):
-        pass
     out_lines: list[str] = []
     seen = False
     fired: list[bool] = []
-
-    def _stop():
-        if not kill_tree(proc.pid):       # the whole tree: a .cmd shim's child would otherwise run on
-            proc.kill()
-
-    def _kill():
-        fired.append(True)
-        _stop()
-
-    timer = threading.Timer(timeout, _kill)
-    timer.start()
     stopped: list[tuple[str, str]] = []      # (kind, why)
     done_ev = threading.Event()
-
-    def _watch():
-        import time
-        nxt = time.monotonic() + watch_every
-        while not done_ev.wait(min(1.0, watch_every) if stop_file else watch_every):
-            if stop_file and stop_file.exists():
-                stopped.append(("user_stopped", "stopped by `ccx stop`"))
-                _stop()
-                return
-            if not watch or time.monotonic() < nxt:
-                continue
-            nxt = time.monotonic() + watch_every
-            try:
-                why = watch()
-            except Exception:  # noqa: BLE001 — a failing check never stops the run
-                why = None
-            if why:
-                stopped.append(why if isinstance(why, tuple) else ("over_budget", why))
-                _stop()
-                return
-    if watch or stop_file:
-        threading.Thread(target=_watch, daemon=True).start()
-    last_event = [time.monotonic()]          # the last stdout line (each is one event of the CLI's JSON stream)
-
-    def _stall():
-        while not done_ev.wait(min(1.0, stall_sec / 4)):
-            quiet = time.monotonic() - last_event[0]
-            if quiet >= stall_sec and not fired and not stopped and not (stop_file and stop_file.exists()):
-                stopped.append(("stalled", f"stalled: no event from {agent} for {quiet:.0f}s "
-                                           f"(run.stall_minutes = {stall_sec / 60:g})"))
-                _stop()
-                return
-    if stall_sec and stall_sec > 0:
-        threading.Thread(target=_stall, daemon=True).start()
+    timer = None
     rc = -1
-    try:
+
+    def _stop():
+        def tree():
+            if not kill_tree(proc.pid):       # the whole tree: a .cmd shim's child would otherwise run on
+                proc.kill()
+        job.end(tree)
+    try:                        # from here on Ctrl-C ends the sub-agent, also while it is still starting
+        job.add(proc)
+        started_at, t_launch = wall_now(), time.perf_counter()       # #392: launch moment
+        first_event: list = []                                         # [(wall, monotonic)] of the first stdout line
+        if on_start:
+            try:
+                on_start(proc.pid)
+            except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
+                pass
+        t_err = threading.Thread(target=lambda: err_chunks.extend(decode_output(raw) for raw in proc.stderr),
+                                 daemon=True)
+        t_err.start()
+        try:
+            # UTF-8 with the platform's line ending, as the former text-mode pipe wrote it
+            proc.stdin.write(inv.stdin.replace("\n", os.linesep).encode("utf-8"))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+        def _kill():
+            fired.append(True)
+            _stop()
+
+        timer = threading.Timer(timeout, _kill)
+        timer.start()
+
+        def _watch():
+            import time
+            nxt = time.monotonic() + watch_every
+            while not done_ev.wait(min(1.0, watch_every) if stop_file else watch_every):
+                if stop_file and stop_file.exists():
+                    stopped.append(("user_stopped", "stopped by `ccx stop`"))
+                    _stop()
+                    return
+                if not watch or time.monotonic() < nxt:
+                    continue
+                nxt = time.monotonic() + watch_every
+                try:
+                    why = watch()
+                except Exception:  # noqa: BLE001 — a failing check never stops the run
+                    why = None
+                if why:
+                    stopped.append(why if isinstance(why, tuple) else ("over_budget", why))
+                    _stop()
+                    return
+        if watch or stop_file:
+            threading.Thread(target=_watch, daemon=True).start()
+        last_event = [time.monotonic()]          # the last stdout line (each is one event of the CLI's JSON stream)
+
+        def _stall():
+            while not done_ev.wait(min(1.0, stall_sec / 4)):
+                quiet = time.monotonic() - last_event[0]
+                if quiet >= stall_sec and not fired and not stopped and not (stop_file and stop_file.exists()):
+                    stopped.append(("stalled", f"stalled: no event from {agent} for {quiet:.0f}s "
+                                               f"(run.stall_minutes = {stall_sec / 60:g})"))
+                    _stop()
+                    return
+        if stall_sec and stall_sec > 0:
+            threading.Thread(target=_stall, daemon=True).start()
         for raw in proc.stdout:
             last_event[0] = time.monotonic()
             if not first_event:
@@ -983,12 +1078,16 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                     except Exception:  # noqa: BLE001 — bookkeeping must never kill the run
                         pass
         rc = proc.wait()
+        if fired or stopped or stop_file and stop_file.exists():
+            job.end()           # `ccx stop` may have ended the tree itself, before the thread above saw its file
     except BaseException:
         _stop()                 # Ctrl+C or a crash in ccx: its own process group no longer gets the signal
         raise
     finally:
-        timer.cancel()
+        if timer:
+            timer.cancel()
         done_ev.set()
+        job.close()
     timed_out = bool(fired)
     t_err.join(timeout=5)
     so, se = "".join(out_lines), "".join(err_chunks)
@@ -997,7 +1096,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
-    oc.started_at, oc.exit_code = started_at, rc
+    oc.started_at, oc.exit_code, oc.tree_job = started_at, rc, job.why
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)

@@ -32,7 +32,7 @@ class SameFileEnv(QEnv):
         self.assertIn(a, out["open"])
         run = self.items()[a]["run"]
         self.assertIn(f"ccx q done {a} --ok 1", out["next"])
-        self.assertIn(f'ccx resume {run} "what is left"', out["next"])          # a run id and the task text
+        self.assertIn(f'ccx resume {run} --brief-file FILE', out["next"])          # a run id and the task text
         self.assertNotIn("<run>", out["next"])
         self.assertNotIn("ccx q accept", out["next"])                          # a is in the project folder
         self.assertNotIn("they wait for your verdict", out["next"])            # nothing is done-but-unaccepted

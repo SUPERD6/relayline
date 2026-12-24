@@ -529,6 +529,8 @@ def hist_of_run(rec: dict, title: str) -> list[dict]:
         key = ("h_" + k) if k in ("needs_write", "check_failed", "check_broken", "review_failed", "quota", "capacity", "timeout",
                                   "over_budget", "no_changes", "env", "ok_self_checked") \
             else "h_done" if rec.get("ok") and st in ("done", "partial") else "h_failed"
+        if key == "h_check_broken" and (rec.get("check") or {}).get("own_files_changed"):
+            key = "h_own_files"
         if key == "h_timeout" and rec.get("stalled"):
             key = "h_stalled"
         out.append({"ts": t, "k": key, "p": {"t": title},
@@ -1946,7 +1948,8 @@ def handoff_argv(p: Paths, argv: list[str], by: str) -> tuple[list[str], str | N
 
 def handoff_result(argv: list[str], out: str) -> dict | None:
     """What the page shows after the handoff ran: the file and the one line to give the incoming lead (`paste`, from
-    `ccx handoff`'s JSON; else the project's newest handoff file and the same line)."""
+    `ccx handoff`'s JSON or, when that says nothing has to be pasted, made here for who wants it; else the project's newest
+    handoff file and the same line)."""
     to = argv[argv.index("--to") + 1] if "--to" in argv else ""
     root = Path(argv[argv.index("--cwd") + 1]) if "--cwd" in argv else None
     try:
@@ -1955,8 +1958,11 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
         got = None
     from .handoff_files import SHOWN_AT_START, paste_line
     if isinstance(got, dict) and got.get("handoff"):
+        file = Path(str(got["handoff"]))
+        inside = root is not None and file.is_relative_to(root)
         # `note` is set when no text went in: a blank template the person must fill in before giving the line
-        return {"file": str(got["handoff"]), "paste": str(got.get("paste") or ""), "to": to,
+        return {"file": str(got["handoff"]), "to": to,
+                "paste": str(got.get("paste") or paste_line(to, (file.relative_to(root) if inside else file).as_posix())),
                 "root": str(root or ""), "from_transcript": got.get("from_transcript"),
                 "blank": bool(got.get("note")), "shown_at_start": to in SHOWN_AT_START}
     if root is None:

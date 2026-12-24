@@ -377,7 +377,7 @@ def _how(choice: dict, b: float) -> str:
         return (f"use {tool} and give it the brief; check its result, then: "
                 f"ccx verify --builtin {rung} --b {b:g} --ok 1|0 --agent-id <its id>")
     agent, model, effort = split_rung(rung)
-    return f'ccx run --to {agent} --model {model} --effort {effort} "<brief>"  (then ccx verify <run_id> --ok 1|0)'
+    return f'ccx run --to {agent} --model {model} --effort {effort} --brief-file FILE  (then ccx verify <run_id> --ok 1|0)'
 
 
 def refresh_benchmarks_later(p: Paths) -> bool:

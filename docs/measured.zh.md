@@ -393,5 +393,5 @@ python -m pytest -q tests        # 或 python -m unittest discover -s tests
   - Qwen（阿里云百炼按量付费）：地址是 `https://{WorkspaceId}.<地域>.maas.aliyuncs.com/apps/anthropic`，所以 ccx 从 `DASHSCOPE_ANTHROPIC_BASE_URL` 读；qwen3.7-plus $0.4 / $1.6，qwen3.7-max $2.5 / $7.5（新加坡，没给缓存价，按输入价算）；
   - OpenRouter：`https://openrouter.ai/api`；没有默认模型，要给 `--model` 和它的价格。
   - 各家文档把密钥放在 `ANTHROPIC_AUTH_TOKEN`；ccx 用 `--bare` 跑 Claude Code，只认 `ANTHROPIC_API_KEY`（以 `x-api-key` 发送）。DeepSeek 接受这种方式，其他几家还没确认。
-- DeepSeek 文档：Claude Code 用 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` 加密钥；ccx 用 `ANTHROPIC_API_KEY` 加 `--bare` 传入，调用方自己的 Claude 登录不会被发到 DeepSeek（2026-10-24）；闲时半价；价格（高峰）deepseek-flash 输入 $0.30 / 缓存 $0.006 / 输出 $1.20，deepseek-v4-pro $1.32 / $0.044 / $3.96（每百万 token）
+- DeepSeek 文档：Claude Code 用 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic` 加密钥；ccx 用 `ANTHROPIC_API_KEY` 加 `--bare` 传入，调用方自己的 Claude 登录不会被发到 DeepSeek（2026-10-24）；闲时半价；价格（高峰，2026-12-23 再读没变；高峰是周一到周五 UTC 1–4 点和 6–10 点）deepseek-flash 输入 $0.30 / 缓存 $0.006 / 输出 $1.20，deepseek-v4-pro $1.32 / $0.044 / $3.96（每百万 token）
 - Gemini 价格（ai.google.dev/pricing）：3.5-flash-lite $0.30 / $0.03 / $2.50，3.8-flash $0.75 / $0.075 / $3.75（到 2026-12-31），3.1-pro-preview $2.00 / $0.20 / $12.00

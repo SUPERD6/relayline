@@ -16,7 +16,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
-from . import ledger
+from . import diskroom, ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
 from .osproc import _same_image
@@ -192,6 +192,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     from . import learn
     from .agents.codex import _checked_total, _codex_seen
     run_dir = p.runs / run_id
+    diskroom.drop(run_dir)                 # #1876: what the dead one kept free for this very record
     taken_over = False
     # --abandon serializes the claim with live writes. Once final.lock exists the
     # owner skips them, so reading transcripts and writing the ledger need no guard.
@@ -514,7 +515,10 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
     cutoff = time.strftime("%Y%m%d", time.localtime(now - SWEEP_DAYS * 86400))
     out, ledger_busy = [], False
     for d in p.runs.iterdir():
-        if d.name in done or d.name[:8] < cutoff or not (d / "run.json").exists():
+        if d.name in done or d.name[:8] < cutoff:
+            continue
+        if not (d / "run.json").exists():
+            diskroom.drop_old(d, now)      # #1876: its ccx was killed before the record was there
             continue
         try:
             rec = ledger.read_record(d / "run.json")
@@ -537,7 +541,9 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
             continue
         left = _guarded(left_running, rec, d)       # #1213: say so when the sub-agent outlived its ccx
         if _guarded(close_dead, p, d.name, "interrupted", "interrupted",
-                    "its ccx process ended before the run finished (closed window, crash or kill); "
+                    (f"the disk was full when it ended ({diskroom.FULL}): what the sub-agent answered could not be written "
+                     "down, its files are where it left them; " if diskroom.marked(d) else
+                     "its ccx process ended before the run finished (closed window, crash or kill); ")
                     + (left_note(left, d.name) if left else f"continue with `ccx resume {d.name}`"),
                     "sweep", attempt_kind="killed"):
             out.append(d.name)

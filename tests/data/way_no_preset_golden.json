@@ -21,7 +21,7 @@
  },
  "no_task": {
   "code": 3,
-  "stdout": "{\n  \"ok\": false,\n  \"error\": \"give the task: ccx way \\\"...\\\" (or --brief-file)\"\n}\n"
+  "stdout": "{\n  \"ok\": false,\n  \"error\": \"give the task: ccx way --brief-file FILE, or one line in quotes\"\n}\n"
  },
  "run_low": {
   "code": 0,
