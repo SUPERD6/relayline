@@ -1088,7 +1088,7 @@ when:
 Ordinary `ccx run`s do not take the folder (several at once stay the lead's choice), and a window you open yourself is
 not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
 repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
-`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Run for real once, on Windows on 2026-12-23: Claude Code cut off on purpose, Antigravity went on.
+`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Run for real once, in a small practice project on Windows on 2026-12-23: Claude Code cut off on purpose, Antigravity went on.
 The other way round (Antigravity cut off, Claude Code goes on) stopped at finding the folder; that is fixed, but not run for real again. Everything else, Codex on either side included,
 and a quota that really ran out in your own conversation: fake CLIs only.
 

@@ -514,7 +514,7 @@ Codex 当任务。任务由代码拼：先是你在那边提过的要求（密�
 
 普通的 `ccx run` 不占文件夹（同时开几个仍由主导决定），你自己打开的窗口 ccx 也不知道：旧窗口请关着，有的工具额度一恢复会自己接着跑。
 不在仓库里时，在一个文件夹和它的下级文件夹里同一瞬间各开一个，分辨不出来。它不能和 `--worktree`、`--role`、`--seat`、`--fork`、
-`--proposal`、`--grant` 一起用。真跑过一次（2026-12-23，Windows）：故意掐断 Claude Code，由 Antigravity 接着做完。
+`--proposal`、`--grant` 一起用。真跑过一次（2026-12-23，Windows，小练习项目）：故意掐断 Claude Code，由 Antigravity 接着做完。
 反过来（掐断 Antigravity，由 Claude Code 接）停在认文件夹那一步，已经修好，还没再真跑过。其余的，包括任何一头是 Codex、你自己的对话真的用完额度，都只用假 CLI 试过。
 
 **钩子里吞掉的错误有计数。** `ccx turn`、`ccx mem delta`、`ccx lead --hint` 里某一步出错被跳过，或跳过了坏记录，
