@@ -188,6 +188,27 @@ class TestOneCompanyWroteIt(Late):
             got = latereview.pay_all(self.p, load_config(self.p))
         self.assertEqual([x["review"] for x in got], ["pass", "pass"])            # it had answered before the disk was full
 
+    def test_a_second_look_that_could_not_start_makes_no_pass_of_what_the_first_found(self):
+        rid = self.one_vendor()[1]["run_id"]
+        self.quota("codex", 0.1)
+        real, asked = delegate.run, []
+
+        def run(*a):
+            out = real(*a)
+            asked.append(out["run_id"])
+            return out if len(asked) == 1 else {**out, "ok": False, ended: "nothing works"}
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
+            f.write('also = ["codex:gpt-6-astra:high"]\n')
+        for ended, tries in (("offline", 0), ("disk_full", 1)):
+            asked.clear()
+            self.says("codex", "issues", "pass")
+            with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", run), \
+                    mock.patch.object(review, "repro_for", return_value="confirm"), \
+                    mock.patch.object(review, "_musts", lambda v: ["[must] two.py is wrong"] if v["verdict"] == "issues" else []):
+                got = latereview.pay_all(self.p, load_config(self.p))
+            self.assertEqual((len(asked), got[0]["review"], got[0]["why"][-13:]), (2, "not reviewed yet", "nothing works"), got)
+            self.assertEqual((owed.is_owed(self.rec(rid)), owed.read(self.p, rid).get("tries", 0)), (True, tries))
+
     def test_a_reviewer_whose_read_only_limit_leaks_is_waited_for(self):
         def found(result):
             with mock.patch.dict(os.environ, self.env):
@@ -208,7 +229,16 @@ class TestOneCompanyWroteIt(Late):
         with mock.patch.dict(os.environ, self.env, clear=True):
             who = [[x["who"] for x in paidreview.not_today(self.p, load_config(self.p), {"gemini:x:high": "gone"}, (Writer("claude", "anthropic"),),
                                                            named)] for named in (False, True)]
+            with mock.patch.object(review, "named_reviewer", side_effect=ValueError("gemini is gone")), \
+                    self.assertRaises(latereview.NotNow) as no:
+                latereview._plan(self.p, load_config(self.p), {**rec, "reviewer": "gemini:x:high"})
+            shadow = {k: v for k, v in rec.items() if k != "review"}
+            with mock.patch.object(review, "named_reviewer", side_effect=ValueError("gemini is gone")):
+                review.review_run(Request(to="claude", brief="x", cwd=self.repo, review="on", reviewer="gemini:x:high"), self.p,
+                                  load_config(self.p), shadow, self.repo, self.p.runs / rec["run_id"], run_agent=mock.Mock(side_effect=AssertionError))
         self.assertEqual(who, [["codex"], []])                                    # asked for by name: nobody else will do
+        self.assertEqual((no.exception.waiting, "look at the change yourself" in no.exception.by_hand), ([], True))
+        self.assertEqual((shadow["review"]["verdict"], "owed" in shadow["review"]), ("not-run", False))
         found("ok")
         self.assertEqual(self.pay()[0]["review"], "pass")
         self.assertEqual([x["who"] for x in self.reviews()], ["codex"])

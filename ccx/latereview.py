@@ -226,7 +226,9 @@ def _plan(p: Paths, cfg: dict, rec: dict) -> tuple[list[dict] | None, list[dict]
         try:
             can, waiting = owed.able(p, cfg, [named_reviewer(cfg, rec["reviewer"], find_bin)])
         except ValueError as e:
-            raise NotNow(str(e), not_today(p, cfg, {rec["reviewer"]: str(e)}, writers, named=True)) from None
+            only = {rec["reviewer"]: str(e)}
+            raise NotNow(str(e), not_today(p, cfg, only, writers, named=True), "" if may_come_back(p, cfg, only, writers) else
+                         "the reviewer named for this work cannot be asked: look at the change yourself") from None
         if can:
             return None, [], ""
         raise NotNow(waiting[0]["why"], waiting)
@@ -354,10 +356,8 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
     jobcost.later(p, req, rec, shadow)
     started, t0 = utc_now(), time.perf_counter()
     capped = req.max_usd is not None or req.max_tokens is not None
-    answered = False
 
     def reviewer(asked: Request, hub: Paths) -> dict:
-        nonlocal answered
         if owed.asked_to_stop(p, rec["run_id"]):
             raise Stopped
         today, out = ledger.midnight(), run(asked, hub)
@@ -367,10 +367,11 @@ def _ask(p: Paths, cfg: dict, rec: dict, at: _Copy, part: dict | None, cost: lis
             owed.day_over(p, day, today)
         if out.get("kind") == "user_stopped":
             raise Stopped                                 # nor is the next one asked
-        if out.get("ok"):
-            answered = True                               # what one said stands, whatever became of a second look
-        elif not answered and (why := out.get("offline") or out.get("disk_full")):
-            raise NotHere(str(why))
+        if not out.get("ok"):                             # nor of a second look: review_run would drop what asked for it
+            if out.get("offline"):
+                raise NotHere(str(out["offline"]))
+            if out.get("disk_full"):                      # there was room before the copy: the trouble of this one
+                raise RuntimeError(str(out["disk_full"]))
         return out
     said = PART_NOTE.format(writer=part["agent"], where=part["where"]) if part and part["where"] else ""
     if hidden:
@@ -539,7 +540,7 @@ def _again(p: Paths, rec: dict) -> dict | None:
 
 
 def _failed(p: Paths, rid: str, note: dict, *, count: bool = True) -> None:
-    """Not again before a while. `count`: as one of its MAX_TRIES; not a used-up quota, no network or a full disk."""
+    """Not again before a while. `count`: as one of its MAX_TRIES; not a used-up quota, nor a computer without network or space."""
     now = owed.read(p, rid) or note
     tries = now.get("tries", 0) + count
     owed.write(p, rid, {**now, "tries": tries, "next_try": time.time() + AGAIN_S * (2 ** min(tries, 5) if count else 1)})

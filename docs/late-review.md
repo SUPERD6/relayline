@@ -26,7 +26,7 @@ hooks, and an open `ccx ui` each look whether a review is owed, at most every tw
 background. If you do none of these, nothing happens until you do. It asks no company for its quota: it goes by what is
 on record on this machine, and after a refusal it waits at least ten minutes. When this computer
 has no network or too little space, ccx stops looking for that moment and tries again later; that is no failure. One that
-fails five times for another reason waits for you, and says so.
+fails five times for another reason (its own copy fills the disk, say) waits for you, and says so.
 
 ```bash
 ccx owed              # what is not reviewed yet, why, and whom it waits for
