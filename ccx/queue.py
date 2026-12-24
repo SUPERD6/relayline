@@ -414,9 +414,10 @@ MUST = {"title": str, "brief": str, "deps": [str], "status": str, "failures": in
 MAY = {**dict.fromkeys(("parent", "run", "live", "latest_run", "verdict_run", "verified_run", "worktree", "branch",
                         "check_from", "mode", "mode_from", "kind", "to", "agent", "why", "summary", "request_id",
                         "request_digest"), str),
-       **dict.fromkeys(("budget_usd", "cost_usd"), float), "verdict": bool, "files": [str], "uses": [str],
+       **dict.fromkeys(("budget_usd", "cost_usd", "max_usd"), float), "verdict": bool, "files": [str], "uses": [str],
        "blocked_by": [str], "check": (str, dict), "questions": [{"id": str, "question": str, "options": [str],
                                                                                     "answer?": str}],
+       "cap_hit": {"said": str, "day?": bool, "usd?": float},
        "left_branches": [{"id": str, "status": str, "worktree": str, "run?": str}]}
 STATUSES = ("todo", "doing", "blocked", "needs_write", "dep_blocked", "split", *TERMINAL)
 
@@ -1405,6 +1406,25 @@ def parse_split(result: dict | None) -> list[dict] | None:
     return out or None
 
 
+LEAST_CAP = 0.000001
+
+
+def _share(amount, spent, n: int) -> float | None:
+    """What each of a piece's `n` parts gets of a budget or a cap: an equal share of what the piece has left of it."""
+    if amount is None:
+        return None
+    amount = Decimal(str(amount))
+    with localcontext() as ctx:
+        # Keep space for the integer digits plus six decimal places, including large finite budgets.
+        ctx.prec = max(ctx.prec, amount.adjusted() + 8)
+        ctx.rounding = ROUND_DOWN
+        per_part = max(Decimal(0), amount - Decimal(str(spent or 0))) / max(1, n)
+        each = per_part.quantize(Decimal("0.000001")) if per_part.is_finite() else per_part
+        share = float(each)
+        # The queue stores JSON numbers. Conversion to float can round a large share back up.
+        return math.nextafter(share, 0.0) if Decimal(str(share)) > each else share
+
+
 def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields) -> list[str] | None:
     """Children of `parent`, their deps given as indexes into the pieces list; the parent waits on them. Each part
     takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
@@ -1412,20 +1432,9 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
     The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
     parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
-    share = None
-    if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
-        budget = Decimal(str(parent["budget_usd"]))
-        with localcontext() as ctx:
-            # Keep space for the integer digits plus six decimal places, including large finite budgets.
-            ctx.prec = max(ctx.prec, budget.adjusted() + 8)
-            ctx.rounding = ROUND_DOWN
-            left = budget - Decimal(str(parent.get("cost_usd") or 0))
-            per_part = max(Decimal(0), left) / max(1, len(pieces))
-            cap = per_part.quantize(Decimal("0.000001")) if per_part.is_finite() else per_part
-            share = float(cap)
-            # The queue stores JSON numbers. Conversion to float can round a large share back up.
-            if Decimal(str(share)) > cap:
-                share = math.nextafter(share, 0.0)
+    share, cap = (_share(parent.get(k), parent.get("cost_usd"), len(pieces)) for k in ("budget_usd", "max_usd"))
+    if cap == 0 and parent["max_usd"]:             # all of it is used: 0 would be no limit
+        cap = LEAST_CAP
     with _lock(root):
         q = load(root)
         if still and not still(q["items"][parent["id"]]):
@@ -1436,6 +1445,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields
             it = new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                            check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
                            to=parent.get("to"), budget_usd=share)
+            it |= {} if cap is None else {"max_usd": cap}
             ids.append(it["id"])
             rows.append({"ev": "add", **it})
         _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",

@@ -490,7 +490,7 @@ def worktree_row(p: Paths) -> tuple[str, str]:
 # their state is not ok (then they say what to do). Walkthrough 2026-10-29: a new user asked what "routing prior"
 # and "tier policy" meant and whether to do something about them.
 INTERNAL_ROWS = ("python", "tiers.toml", "ccx config", "hub format", "hub layout", "routing prior", "tier policy",
-                 "hook timeouts", "hook errors", "run events")
+                 "hook timeouts", "hook errors", "run events", "state files")
 
 
 def events_row(p: Paths, last: int = 200) -> tuple[str, str]:
@@ -546,12 +546,15 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             f"{side} row(s) in {ledger.side_dir(p)} not merged into the ledger yet (ccx reads them already); the next "
             f"ledger write merges them" + ("" if not (p.state / "ledger.lock").is_dir()
                                             else f"; {p.state / 'ledger.lock'} is a folder: remove it, or they never are"))
-    from . import autonomy, grants
+    from . import autonomy, grants, projects, statefiles
+    if bad := projects.problem(p):
+        add("projects", "WARN", bad)
     if bad := autonomy.problem(p):
         add("autonomy levels", "WARN", bad)
     if bad := grants.problem(p):
         add("grants", "WARN", bad)
     add("run events", *events_row(p))
+    add("state files", *statefiles.row(p))
     add("worktree location", *worktree_row(p))
     try:                                   # a broken layout.toml: keep the table, skip the rows that read it
         lay = p.layout

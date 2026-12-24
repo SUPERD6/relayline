@@ -45,11 +45,16 @@ def state(argv: list[str], cfg: dict) -> tuple[str, str | None]:
 
 def kept(req, prev: dict | None) -> bool | None:
     """req.mcp for a run that goes on: a session that had its MCP tools keeps them (a resume, and a new task on that
-    session too: its history calls them). The next leg of a job (--after, ccx/handover.py) has no history: its own
-    --mcp holds."""
+    session too: its history calls them), as True or as the name of the one that asked (`go_on`). The next leg of a
+    job (--after, ccx/handover.py) has no history: its own --mcp holds."""
     if prev and req.mcp is None and prev.get("mcp_asked") and not (req.handover and not req.continued):
-        return True
+        return prev["mcp_asked"]
     return req.mcp
+
+
+def own(mcp: bool | str | None) -> bool | None:
+    """req.mcp as a Claude reads it: what a Codex asked for is not said about a Claude's own servers."""
+    return None if isinstance(mcp, str) else mcp
 
 
 def launched(record: dict, inv, cli: str, mode: str, cfg: dict, warned: bool) -> bool:
@@ -71,14 +76,22 @@ def launched(record: dict, inv, cli: str, mode: str, cfg: dict, warned: bool) ->
 def go_on(record: dict, result, status, ended: bool, rung) -> list[str]:
     """The servers this attempt went without that the sub-agent names in open_questions (mcp_off_note asks it to), when
     it is not done and did not end early (quota, capacity, login, model, timeout, a spend cap, a stop: each takes its
-    own way). Then the run goes on once with them: `mcp_asked` (as --mcp from here on, so a resume keeps them and asks
-    no more), the attempt's kind "mcp" (a missing tool, not the model's ability: learn, ways) and `mcp_retry`. Once a
-    run: from then on no attempt has an mcp_off to name (agents.codex.launch_kw)."""
+    own way). Then the run goes on once with them: `mcp_asked` (its name: as --mcp for a Codex from here on, so a
+    resume keeps them and asks no more; not for a Claude, which was never given its own), the attempt's kind "mcp" (a
+    missing tool, not the model's ability: learn, ways) and `mcp_retry`. Once a run: from then on no attempt has an
+    mcp_off to name (agents.codex.launch_kw)."""
     from .agents.codex import mcp_asked_for
     wanted = [] if status == "done" or ended else mcp_asked_for(record.get("mcp_off"), result)
     if wanted:
-        record["mcp_asked"] = True
+        record["mcp_asked"] = record["attempts"][-1].get("agent") or True
         record["attempts"][-1]["kind"] = "mcp"
         record["mcp_retry"] = {"servers": wanted, "off": list(record["mcp_off"]), "from": rung,
                                "attempt": len(record["attempts"])}
     return wanted
+
+
+def not_gone_on(record: dict) -> None:
+    """The one that asked for the servers was to go on with them and did not (a stop, a spending cap, the day's money:
+    the run ended or went to an agent that has none of them): `mcp_retry` says so, agents.codex.launch_kw that it did."""
+    if retry := record.get("mcp_retry"):
+        retry.setdefault("started", False)

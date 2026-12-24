@@ -5,9 +5,16 @@ import os
 import sys
 from pathlib import Path
 
-from .. import projects
+from .. import autonomy, projects
 from ..config import load_config, paths
 from .common import _out
+
+
+def _catalog(p) -> dict:
+    """The catalog, {} when there is none yet. ValueError for one that is there and cannot be read."""
+    if wrong := projects.problem(p):
+        raise ValueError(wrong)
+    return projects.load(p)
 
 
 def cmd_projects(a) -> int:
@@ -21,9 +28,15 @@ def cmd_projects(a) -> int:
         if cat.get("ignored_exclude"):
             out["ignored_exclude"] = cat["ignored_exclude"]
             out["note"] = "projects.exclude takes absolute paths (or ~/...): these entries were not used"
+        names = {e["name"] for e in cat["projects"]}
+        if gone := [n for n in autonomy.hub_levels(p)[0].get("projects") or {} if n not in names]:
+            out["levels_of_no_project"] = gone
+            out["levels_next"] = ("a level is set for each of these names and no project here has it: when one is called "
+                                  "something else now, set its level again (`ccx autonomy set LEVEL --project NAME`)"
+                                  "; one that is gone needs nothing (这些名字设过级别，但目录里没有：改了名的要重设一次，删掉了的不用管)")
         _out(out)
         return 0
-    cat = projects.load(p)
+    cat = _catalog(p)
     if not cat:
         _out({"projects": [], "next": 'set the folders your projects live in: `ccx config set projects.roots '
                                       '"DIR;DIR"`, then `ccx projects scan`'})
@@ -48,7 +61,7 @@ def cmd_projects(a) -> int:
 
 def cmd_where(a) -> int:
     p = paths()
-    cat = projects.load(p)
+    cat = _catalog(p)
     if not cat:
         raise ValueError('no project catalog yet: `ccx config set projects.roots "DIR;DIR"`, then `ccx projects scan`')
     cat = projects.fold(cat)                  # once: where and find both read it
@@ -73,7 +86,7 @@ def for_run(a) -> tuple[dict | None, dict | None]:
     the lead) when the project's rules speak of approval and the lead has not said it read them (--rules-ok)."""
     if a.cwd:
         raise ValueError("give --project or --cwd, not both")
-    cat = projects.load(paths())
+    cat = _catalog(paths())
     if not cat:
         raise ValueError('--project needs the project catalog: `ccx config set projects.roots "DIR;DIR"`, then '
                          "`ccx projects scan`")

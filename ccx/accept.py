@@ -458,9 +458,12 @@ def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str
         return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
     if not landing.landing_busy(p, top):
         items = wq.load(root)["items"]
-        cut = [i for i in ids if i in items and unfinished.of_piece(p, root, top, items[i])]
+        left = {i: found for i in ids if i in items and (found := unfinished.of_piece(p, root, top, items[i]))}
+        cut = list(left)
         if not cut:
             return None, []
+        if blind := next((x for x in left.values() if not x["id"]), None):       # whose merge it was is not known
+            return f"your verdict is written, but it does not count as merged yet: {blind['why']}. {blind['next']}", cut
         return (f"an accept of {', '.join(cut)} was cut off after its merge, before the check on it ended: your "
                 "verdict is written, but it does not count as merged and what waits on it does not start until "
                 f"`ccx q accept {named(cut)}` has run that check (上次验收在检查途中断了：你的结论已记下，但要再运行一次"

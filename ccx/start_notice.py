@@ -55,10 +55,8 @@ def _write_seen(p, me: str, cid: str) -> None:
     d = dict(sorted(d.items(), key=lambda kv: kv[1])[-SEEN_MAX:])
     f = _seen_file(p)
     try:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(d), encoding="utf-8")
-        os.replace(tmp, f)
+        from .jsonfile import atomic_json
+        atomic_json(f, d, time.monotonic(), cache=True)          # in a hook: one try, no waiting for a reader
     except OSError:
         pass
 

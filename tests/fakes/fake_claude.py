@@ -1,7 +1,7 @@
 """Stand-in for `claude -p` used by tests (Claude Code 2.1.309 shapes).
 
 --output-format stream-json (+ --verbose): system/init event first, then a final type=result event.
-FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | vanish (exits mid-run, no result event) |
+FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | auth | hang | vanish (exits mid-run, no result event) |
              trickle | gone (a resume finds no conversation)
 FAKE_TRANSCRIPT_OUT (hang / vanish): also write the transcript, whose final row has this output count.
 FAKE_HANG_WRITE (hang / vanish): "path=content", a file it writes before that.
@@ -161,6 +161,10 @@ if mode == "gone" and resuming:     # the shape seen on a real resume of a sessi
     print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": sid,
                       "errors": [f"No conversation found with session ID: {sid}"],
                       "usage": {"input_tokens": 0, "output_tokens": 0}, "total_cost_usd": 0.0}))
+    sys.exit(1)
+if mode == "auth":
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login",
+                      "session_id": sid, "usage": {"input_tokens": 0, "output_tokens": 0}, "total_cost_usd": 0.0}))
     sys.exit(1)
 if mode == "quota":
     if stream:

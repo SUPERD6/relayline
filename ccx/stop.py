@@ -18,7 +18,6 @@ the run's final record without sending a request or touching the process.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import socket
@@ -136,8 +135,7 @@ def _fix_round_pending(p: Paths, rec: dict) -> bool:
 
 
 def _request(run_dir, host: str) -> None:
-    (run_dir / "stop.request").write_text(json.dumps({"ts": time.time(), "pid": os.getpid(), "host": host}),
-                                          encoding="utf-8")
+    atomic_json(run_dir / "stop.request", {"ts": time.time(), "pid": os.getpid(), "host": host})
 
 
 def _no_record_yet(p: Paths, run_id: str) -> bool:
@@ -558,7 +556,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
     # on_start writes them. That says nothing about its ccx being gone, so the heartbeat decides (the sweep's rule):
     # a recent one means it is there. Only a record nothing has touched for recover.STALE_SEC is closed as dead
     preparing = (not parent and not rec.get("ccx_pid") and not rec.get("pid")
-                 and not recover._gone(rec, run_dir, time.time()))
+                 and not recover.gone(rec, run_dir, time.time()))
     parent = parent or preparing
     maybe, maybe_pid, maybe_left = None, None, None
     if parent:

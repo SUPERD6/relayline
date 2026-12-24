@@ -5,7 +5,6 @@ routing can be tuned from real numbers instead of guesses.
 """
 from __future__ import annotations
 
-import errno
 import hashlib
 import itertools
 import json
@@ -22,9 +21,10 @@ from pathlib import Path
 from . import hookbudget, oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
-from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
+from .jsonfile import atomic_text
+from .logfile import loads_line, log_lines, open_append, read_log_text, replace, to_disk, write_log_text
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
-                       attempts_of, billing_config, cost_unknown, quota_units, usage_unread)
+                       attempts_of, billing_config, cost_unknown, day_lost, day_part, quota_units, usage_unread)
 from .rungs import model_of
 
 
@@ -279,16 +279,12 @@ def _write_side(p: Paths, row: dict) -> Path:
     ledger stood, so readers and the merge put the row where it was written, not after rows the lock's holder wrote
     later. Raises OSError when even this cannot be written."""
     d = side_dir(p)
-    d.mkdir(parents=True, exist_ok=True)
     after, anchor = _side_mark(p)
     # Sorted by name = written order: the clock first (Windows' can repeat for a few writes), then this process's count.
     sid = f"{time.time_ns():020d}-{os.getpid()}-{next(_SIDE_SEQ):08d}-{secrets.token_hex(4)}"
     f = d / f"{sid}.jsonl"
-    tmp = d / f"{sid}.tmp"
     # Strict, as an append to the ledger is: a row the ledger refuses is refused here too, not kept as a damaged line.
-    tmp.write_bytes((_dumps({**row, "side_id": sid, "side_after": after, "side_anchor": anchor}, strict=True) + "\n")
-                    .encode("utf-8"))
-    replace(tmp, f)                    # waits a moment for a reader, as every replace here does
+    atomic_text(f, _dumps({**row, "side_id": sid, "side_after": after, "side_anchor": anchor}, strict=True) + "\n")
     return f
 
 
@@ -332,7 +328,7 @@ def _merge_side(p: Paths) -> int:
         with open_append(p.ledger) as out:
             out.flush()                 # the separator open_append may have written; then bytes, as they were read
             out.buffer.write(("\n".join(line for _, line in placed) + "\n").encode("utf-8", "surrogateescape"))
-            _to_disk(out)
+            to_disk(out)
     elif placed:
         write_log_text(p.ledger.with_name("ledger.jsonl.bak-merge"), "\n".join(main) + "\n")
         new = _in_place(main, placed)
@@ -344,30 +340,17 @@ def _merge_side(p: Paths) -> int:
         tmp = p.ledger.with_name("ledger.jsonl.merge.tmp")
         write_log_text(tmp, "\n".join(new) + "\n")
         with open(tmp, "ab") as out:
-            _to_disk(out)
+            to_disk(out)
         replace(tmp, p.ledger)
     elif done and p.ledger.exists():        # merged by an earlier try that could not delete them, or not reach the disk
         with open(p.ledger, "ab") as out:
-            _to_disk(out)
+            to_disk(out)
     for f in done:
         try:
             f.unlink()
         except OSError:
             pass
     return len(placed)
-
-
-def _to_disk(f) -> None:
-    """The rows are on the disk before the files they came from are deleted (a power cut). OSError when they may not be
-    (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`. A file system
-    that has no such call is not waited for. (After an input/output error the next call may succeed all the same on
-    Linux; ccx cannot see that.)"""
-    f.flush()
-    try:
-        os.fsync(f.fileno())
-    except OSError as e:
-        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", None)):
-            raise
 
 
 def _merge_soon(p: Paths) -> None:
@@ -536,6 +519,10 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     unknown = sum(1 for a in atts if cost_unknown(a))
     if unknown:              # #1214: attempts whose cost is unknown (ae_usd above leaves them out: a floor, not the sum)
         slim["ae_unknown"] = unknown
+    if part := day_part(record):          # ccx/daymoney.py: the day it counts for, and what counts beside `ae_by_agent`
+        slim["day_ts"] = part.get("till") or part.get("since")
+        if lost := day_lost(record):
+            slim["day_lost"] = lost
     if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
         slim["usage_unread"] = unread
     by: dict[str, float] = {}
@@ -728,14 +715,24 @@ def cannot_read(run_id: str) -> str:
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
-def spent_today(p: Paths, agent: str) -> float:
-    """USD this agent's attempts cost since local midnight (for a daily cap on pay-per-token providers)."""
+def midnight() -> float:
     t = time.localtime()
-    midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def day_of(row: dict) -> float:
+    """When a run counts for the day's money: its last paid attempt's end, for one that took no part of it its start."""
+    return next((float(t) for t in (row.get("day_ts"), row.get("ts")) if _is_finite_num(t)), 0.0)
+
+
+def spent_today(p: Paths, *agents: str, among: list[dict] | None = None) -> float:
+    """USD the attempts of these agents cost since local midnight, as the ledger (or `among`, its rows) has it. What a
+    daily cap still leaves: ccx/daymoney.py."""
+    since = midnight()
     # A row whose `ts` is not a finite number (it cannot be dated: `inf` would count as today) and an amount that is
     # `inf` / `NaN` / too large for a float (it would make the sum `inf` / `NaN`, or raise) are left out (#1151).
-    amounts = ((r.get("ae_by_agent") or {}).get(agent, 0.0) for r in rows(p)
-               if _is_finite_num(r.get("ts")) and r["ts"] >= midnight)
+    amounts = ((r.get("ae_by_agent") or {}).get(a, 0.0) for r in (rows(p) if among is None else among)
+               if day_of(r) >= since for a in agents)
     return sum(v for v in amounts if _is_finite_num(v))
 
 
@@ -1133,9 +1130,8 @@ def takeovers_used_up(run_dir: Path) -> bool:
 
 def write_record(run_dir: Path, record: dict) -> None:
     record["role"] = record.get("role") or (record.get("route") or {}).get("role")
-    tmp = run_dir / "run.json.tmp"
-    tmp.write_text(_dumps(record, indent=2), encoding="utf-8")      # a part too deep to write is a note: the run keeps its final record (#1037)
-    replace(tmp, run_dir / "run.json")      # ccx's own file: atomic replace is fine here
+    # a part too deep to write is a note: the run keeps its final record (#1037)
+    atomic_text(run_dir / "run.json", _dumps(record, indent=2))
 
 
 @contextmanager

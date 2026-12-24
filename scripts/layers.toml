@@ -142,6 +142,7 @@ records = [
     "relay_state",
     "repofiles",
     "resources",
+    "statefiles",
     "uiactions",
 ]
 # plan, run, check, review, judge, land, undo, hand over
@@ -163,6 +164,7 @@ work = [
     "context_share",
     "contract_semantic",
     "coverage",
+    "daymoney",
     "delegate",
     "dispatch",
     "envfail",

@@ -24,7 +24,9 @@ from . import config, diskroom, gitconfig, handdown, holds, ledger, nested, puto
 from .agents.claude_start import not_checked
 from .fixrounds import NOTHING_RAN
 from .handoff_store import BODY, KEY, Mailbox, Rejected
+from .jsonfile import atomic_json
 from .leadview import waits_for_the_person
+from .takeover_run import last_move, went_through
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -112,10 +114,18 @@ def _capacity(rec: dict) -> list[dict]:
 
 def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
+    if move := last_move(rec):
+        return move
+    had = [a.get("agent") for a in ledger.attempts_of(rec)]
     for m in reversed(_capacity(rec)):                     # a model at capacity; by rung
-        if m.get("to") and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
+        if m.get("to") and (not had or m["to"].split(":")[0] in had) and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
             return {"from": m["from"].split(":")[0], "to": m["to"].split(":")[0]}
     return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
+
+
+def _path(rec: dict, moved: dict) -> str | None:
+    """Who had the job, in order, with why each of them stopped once there were more than two."""
+    return " -> ".join(went_through(rec)) or (f"{moved.get('from')} -> {moved['to']}" if moved else None)
 
 
 def _kept(d: dict) -> dict:
@@ -159,7 +169,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        from .livecap import amount                   # in tokens when it was the project's `[run] max_tokens`
+        from .livecap import GO_ON, amount, said       # in tokens when it was the project's `[run] max_tokens`
+        if hit.get("day"):
+            return f"{said(hit)}; the {hit['stopped_before']} did not run. Going on with the job {GO_ON}"
         return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
@@ -167,13 +179,16 @@ def _cap(d: dict) -> str | None:
         "it leaves out what has no known price" if free else ""))) or None
 
 
+USD = 2.0          # of a job, where neither the entry nor `[run] max_usd` says
+
+
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
-                 max_usd: float = 2.0, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
+                 max_usd: float | None = None, wait_limit: int = SHORT_WAIT, rules_ok: bool = False):
         if actor in OURS:
             raise Rejected("this name stands for the person or ccx in the records; give the program a name of its own")
         self.where = (state.resolve(), room, actor, True)
-        self.actor, self.checks, self.max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
+        self.actor, self.checks, self._max_usd, self.rules_ok = actor, dict(checks or {}), max_usd, rules_ok
         self.wait_limit = wait_limit
         self.program = actor not in config.DELEGATE_AGENTS         # not an AI tool of ccx but a program of the person's
         self.p, self.closing = config.paths(), threading.Event()        # closing: the client is gone, wait no longer
@@ -494,7 +509,7 @@ class Jobs:
             yield given_up
         for rid, request in given_up.items():
             with contextlib.suppress(OSError):             # only the words change with it; the new job has its place
-                (self.p.runs / rid / REPLACED).write_text(json.dumps(request), encoding="ascii")
+                atomic_json(self.p.runs / rid / REPLACED, request)
 
     def _give_up(self, db, rid: str, began: bool, given_up: dict[str, list]) -> None:
         """The request goes to a new job. Within `_writing`."""
@@ -792,7 +807,15 @@ class Jobs:
                 pass
         brief = folder / f"{uuid.uuid4().hex}.md"
         brief.write_text(task, encoding="utf-8", newline="")
-        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(self._cap_for(last)), "--brief-file", str(brief)]
+        cap = self._cap_for(last)
+        return [*argv, "--from", "user" if self.program else self.actor, "--max-usd", str(cap),
+                *(["--usual-cap"] if cap == self.max_usd else []), "--brief-file", str(brief)]
+
+    @property
+    def max_usd(self) -> float:
+        """The cap of a job: the entry's own, else the one every way of giving work has. An AI's jobs always have one."""
+        from . import jobcost
+        return self._max_usd if self._max_usd is not None else jobcost.from_settings(config.load_config(self.p)) or USD
 
     def _cap_for(self, last: dict | None) -> float:
         """The cap of the whole job: this connection's, or the lower one last given to it outside of here."""
@@ -839,14 +862,14 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "decide": "may jobs from this connection start without asking about these rules each time?",
                     "only_the_person": "add --rules-ok to this connection and restart it (docs/mcp-jobs.md)", "next": AGAIN}
-        from .autonomy import UNREADABLE
+        from .autonomy import NO_CATALOG, UNREADABLE
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
                     os.environ.get("CCX_PRACTICE") or (          # set by practice.py: there it is another command
                         "change the level in the project's own .ccx/autonomy.toml"
                         if own.get("source") == "project .ccx/autonomy.toml" else
-                        "run `ccx doctor` and put the file it names right" if own.get("source") == UNREADABLE
+                        "run `ccx doctor` and put the file it names right" if own.get("source") in (UNREADABLE, NO_CATALOG)
                         else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
@@ -1030,7 +1053,7 @@ class Jobs:
     def _instead(self, rid: str) -> str | None:
         """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
         try:
-            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="ascii"))
+            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):           # none, or one from before it said whose
             return None
         named, db = not AUTO.fullmatch(request), self._db()
@@ -1233,7 +1256,7 @@ class Jobs:
             by = now.get("rung") if moved.get("to") == now.get("agent") else None
             return _kept({"id": rid, "state": state, "by": by or rec.get("actual_first_rung") or rec.get("first_rung"),
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
-                          "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
+                          "moved": _path(rec, moved),
                           "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
                           "usd_whole_job": self._whole(rec) if was[0] else None,
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
@@ -1248,7 +1271,7 @@ class Jobs:
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = handdown.files_of(self.p, rec, self.project)
-        moved = _moved(res)
+        moved = _moved(rec)
         took = rec.get("takeover") or {}
         stayed = took.get("then") or took
         full = (_capacity(rec) or [{}])[-1]                  # its model at capacity, and nobody went on
@@ -1266,9 +1289,10 @@ class Jobs:
             "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
-            "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
+            "moved": _path(rec, moved),
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
                               or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
+            "needs_login": res.get("needs_login"),
             "not_confirmed": not_checked(rec["read_guard_unchecked"]) if rec.get("read_guard_unchecked") else None,
             "before_it": self._before(res),
             "usd": round(self._usd(rec), 4) if self._usd(rec) or not self._no_price(rec) else None,     # left out: unknown
