@@ -1111,10 +1111,11 @@ class TestTheReceiptOfOneThatDied(Case):
         self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd))["began"], start)
         now = self.rules("Every function has a test.")
         f = self.hub / "ccx" / "runs" / died["run_id"]
-        shutil.copytree(f, f.with_name("20200101-000000-0000"))
+        before = f"{f.name[:8]}-000000-0000"
+        shutil.copytree(f, f.with_name(before))
         old = json.loads((f / "run.json").read_text(encoding="utf-8"))
-        (f.with_name("20200101-000000-0000") / "run.json").write_text(json.dumps({**old, "run_id": "20200101-000000-0000"}), encoding="utf-8")
-        (f / "run.json").write_text(json.dumps({**old, "continued": True, "resumed_from": "20200101-000000-0000"}), encoding="utf-8")
+        (f.with_name(before) / "run.json").write_text(json.dumps({**old, "run_id": before}), encoding="utf-8")
+        (f / "run.json").write_text(json.dumps({**old, "continued": True, "resumed_from": before}), encoding="utf-8")
         undo = json.loads((f / "undo.json").read_text(encoding="utf-8"))
         (f / "undo.json").write_text(json.dumps({**undo, "head": now}), encoding="utf-8")
         self.assertEqual(carry_on._began(Paths(self.hub), SID, Path(self.cwd)), {"began": now, "began_unsure": ""})
