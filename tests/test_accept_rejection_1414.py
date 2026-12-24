@@ -66,6 +66,19 @@ class TestConcurrentDecision(RejectEnv):
         self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
         self.assertNotIn("verdict", self.rec(self.item(i)["run"]))
 
+    def test_so_does_one_that_ends_after_the_yes(self):
+        i = self.piece("first", {"a": "a"})
+        f = self.p.runs / self.item(i)["run"] / "run.json"
+        said = {"ok": True, "note": "looked", "ts": time.time() - 60}
+
+        def write(**more):
+            f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "verdict": said, **more}), encoding="utf-8")
+        write()
+        out, _ = self.during([i], 1, lambda: write(fix_round_not_started="x", review={
+            "verdict": "issues", "late": True, "issues": ["wrong"], "at": time.time()}))
+        self.assertIn("ended during acceptance found issues", json.dumps(out))
+        self.assertFalse((self.work / "a").exists() or self.item(i).get("merged"))
+
     def test_a_later_rejection_skips_the_piece_but_not_unrelated_work(self):
         a = self.piece("first", {"a": "a"})
         b = self.piece("second", {"b": "b"})
