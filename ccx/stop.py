@@ -452,13 +452,9 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
         out = rows.pop()
     else:
         late = owed.ask_to_stop(p, run_id)         # a finished run whose late review is being made: that is ended
-        rows = _stop_members(p, run_id, wait) if late else []
+        if late and not _running_fix_round(p, ledger.load_run(p, run_id)):
+            return _stop_late(p, run_id, wait)
         out = _single(p, run_id, wait)
-        if late and "followed_from" not in out:
-            gone = not owed.being_made(p, run_id)
-            return {**out, "stopped": gone, **({} if gone else {"requested": True}), **({"children": rows} if rows else {}),
-                    "why": "the work had ended and is as it was; its late review " + (
-                        "was stopped" if gone else "was told to stop and starts nothing more")}
         # a followed fix round (#847) is `out` itself, not also one of its children: asked twice, a check that takes
         # longer than a moment to end made the same accepted request `stop_unknown`, exit 2 (#1864)
         rows = _stop_members(p, run_id, wait, done=out["run_id"] if "followed_from" in out else None)
@@ -471,6 +467,27 @@ def stop_for_cli(p: Paths, run_id: str, wait: float, *, abandon: bool = False) -
         elif out.get("why") == "not running: nothing to stop":
             out.update(stopped=True, why="The parent had already ended. Its active descendants stopped.")
     return out
+
+
+def _stop_late(p: Paths, run_id: str, wait: float) -> dict:
+    """The reviewer first, then a look at whether the fix came all the same: that one may have changed files."""
+    rows = _stop_members(p, run_id, wait)
+    out = _single(p, run_id, wait)
+    fix = next((r for r in rows if ledger.load_run(p, r["run_id"]).get("review_round")), None)
+    if fix and "followed_from" not in out:
+        out = {**fix, "followed_from": run_id, "why": f"{run_id} had already ended; the fix after its late review, "
+                                                      f"{fix['run_id']}, had just begun and was told to stop"}
+    rows = [r for r in rows if r is not fix]
+    unknown = next((r for r in rows if not r["stopped"]), None)
+    if "followed_from" not in out:
+        gone = not unknown and not owed.being_made(p, run_id)
+        out.update({"stopped": gone, **({} if gone else {"requested": True}),
+                    "why": "the work had ended and is as it was; its late review " + (
+                        "was stopped" if gone else "was told to stop and starts nothing more")})
+    if unknown:
+        out.setdefault("status", "stop_unknown")
+        out.setdefault("hint", unknown["hint"])
+    return {**out, **({"children": rows} if rows else {})}
 
 
 def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,

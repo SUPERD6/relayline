@@ -218,6 +218,7 @@ def _review(p: Paths, cfg: dict, rec: dict, note: dict, cost: list[dict]) -> tup
     """(the review, the run's kind when it found problems)."""
     from .workspace import run_snapshot
     if (later := _went_on(p, rec["run_id"], whole=True)) and (said := _said_there(p, later)):
+        said.update(_together(list((note.get("parts_done") or {}).values())))
         return said, "review_failed" if said["verdict"] == "issues" else None          # its fix round is over
     parts = _plan(p, cfg, rec)
     snap = run_snapshot(p, rec)
@@ -467,6 +468,7 @@ def _still_owed(p: Paths, rid: str, why: str, waiting: list[dict], tried: dict |
         if new != old:
             rec["review"] = new
             ledger.write_record(p.runs / rid, rec)
+    _count(rec, (tried or {}).get("usd") or 0)
 
 
 def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
@@ -485,6 +487,7 @@ def _settle(p: Paths, rid: str, review: dict, kind: str | None) -> dict | None:
         ledger.write_record(p.runs / rid, rec)
     ledger.append_event(p, {"type": "late_review", "run_id": rid, "review": review_shown(rec["review"]),
                             "by": review.get("by"), "usd": review.get("usd"), "ts": time.time()})
+    _count(rec, review.get("usd") or 0)
     if not kind:                                          # else _fix still needs the note
         owed.drop(p, rid)
         try:
@@ -564,8 +567,9 @@ def _fix(p: Paths, cfg: dict, rec: dict, note: dict) -> str:
             try:
                 asked = replace(delegate.fix_request(req, rec), before_start=last_look)
                 fix = delegate.link_fix(p, rec, delegate.run(asked, p))
-                owed.drop(p, rid)
                 _take_over(p, rec, fix)
+                with suppress(OSError):                       # somebody reads it just now: `owed.owing` drops it later
+                    owed.drop(p, rid)
                 return f"fixed in run {fix['run_id']}" if _ended(fix) else f"run {fix['run_id']} did not fix it"
             except Exception as e:  # noqa: BLE001 — nothing started, or it broke off: the problems go to the person
                 why = str(e)[:300] or type(e).__name__
@@ -584,6 +588,12 @@ def _change(p: Paths, rid: str, **fields) -> None:
         ledger.write_record(p.runs / rid, {k: v for k, v in rec.items() if v is not None or k not in fields})
 
 
+def _count(rec: dict, usd: float) -> None:
+    from . import queuerules
+    with suppress(Exception):                             # accounting only
+        queuerules.late_cost(rec, usd)
+
+
 def _ended(run: dict) -> bool:
     return bool(run.get("ok")) and (run.get("result") or {}).get("status") == "done"
 
@@ -598,7 +608,8 @@ def _take_over(p: Paths, rec: dict, fix: dict) -> None:
         if review is not fix.get("review") and review:
             fix["review"] = review
             _change(p, fix["run_id"], review=review)
+    _count(rec, _spent(fix))
     with suppress(Exception):
         if (_ended(fix) or told) and queuerules.piece_of(rec):
             lanes.commit_block(fix)                       # as `ccx q run` does: a merge of the piece takes commits only
-            queuerules.late_fix(rec, fix, (rec["review"].get("usd") or 0) + _spent(fix))
+            queuerules.late_fix(rec, fix)

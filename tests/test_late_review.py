@@ -16,7 +16,7 @@ from ccx import archive, assessment, automerge, guardrails, latereview, owed, qu
 from ccx.config import Paths, load_config
 from ccx.mcp_jobs import Jobs
 from ccx.needsyou import _act
-from ccx.receipt import compact
+from ccx.receipt import _spent, compact
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 
@@ -361,7 +361,8 @@ class TestOneCompanyWroteIt(Late):
         note = owed.read(self.p, rid)
         found = {"verdict": "issues", "issues": ["[must] x"], "by": "codex:x"}
 
-        def looked(*_):                                       # the stop comes after the last of the ordinary checks
+        def looked(*_):                                       # `ccx owed` or a page looks, then the stop comes after the last of the ordinary checks
+            self.assertEqual(owed.owing(self.p), [])
             self.assertTrue(owed.ask_to_stop(self.p, rid))
         with mock.patch.dict(os.environ, self.env), owed.making(self.p, rid, me), \
                 mock.patch.object(latereview, "_why_no_fix", looked):
@@ -406,11 +407,14 @@ class TestOneCompanyWroteIt(Late):
 
     def fixed_piece(self):
         i, it = self.queued()
-        first = it()["run"]
+        first, cost = it()["run"], it()["cost_usd"]
         self.quota("codex", 0.1)
         self.says("codex", "issues", "pass")
         self.assertIn("fixed in run ", self.pay()[0]["fix"])
         self.assertNotEqual(it()["run"], first)
+        old, new = self.rec(first), self.rec(it()["run"])
+        self.assertAlmostEqual(it()["cost_usd"], cost + sum(_spent(r) for r in (old, new)) - sum(
+            a.get("ae_usd") or 0 for a in old["attempts"]), 5)
         fix = self.rec(it()["run"])
         self.assertEqual((fix["resumed_from"], self.pay()), (first, []))
         return i, it, fix
@@ -475,6 +479,29 @@ class TestOneCompanyWroteIt(Late):
         self.assertEqual((it()["status"], self.accept_all()), ("unverified", []))
         self.assertEqual([x["id"] for x in self.j("q", "--cwd", str(self.repo), "accept", i)["accepted"]], [i])
 
+    def paying(self):
+        return subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "owed", "--run"], env=self.env,
+                                stdout=subprocess.PIPE, text=True, cwd=self.repo)
+
+    def test_stopping_the_fix_does_not_say_the_files_are_as_they_were(self):
+        _, rec = self.one_vendor(more=({"files": {"two.py": "half = 1\n"}, "hang": True},))
+        self.quota("codex", 0.1)
+        self.says("codex", "issues")
+        paying = self.paying()
+        try:
+            end = time.monotonic() + 40
+            while "half" not in (self.repo / "two.py").read_text(encoding="utf-8") and time.monotonic() < end:
+                time.sleep(0.1)
+            out = self.j("stop", rec["run_id"])
+            said = json.loads(paying.communicate(timeout=30)[0])["reviewed"][0]
+        finally:
+            paying.kill()
+            paying.wait()
+            paying.stdout.close()
+        self.assertEqual((out["stopped"], out["followed_from"]), (True, rec["run_id"]))
+        self.assertNotIn("as it was", out["why"])
+        self.assertEqual(said["fix"], f"run {out['run_id']} did not fix it")
+
     def test_stopping_the_review_leaves_the_work_as_it_is(self):
         self.there("gemini")
         self.quota("gemini", 1.0)
@@ -483,8 +510,7 @@ class TestOneCompanyWroteIt(Late):
         for agent in ("codex", "gemini"):
             self.quota(agent, 0.1)
             self.says(agent, "hang")
-        paying = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), "owed", "--run"], env=self.env, stdout=subprocess.PIPE, text=True,
-                                  cwd=self.repo)
+        paying = self.paying()
         try:
             end = time.monotonic() + 40
             while not self.reviews() and time.monotonic() < end:

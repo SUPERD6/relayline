@@ -230,7 +230,16 @@ def late_review(record: dict) -> None:
         wq.settle(root)
 
 
-def late_fix(record: dict, fix: dict, usd: float) -> None:
+def late_cost(record: dict, usd: float) -> None:
+    """What a late review of this piece, or the fix after it, cost: the piece's budget counts it too."""
+    for root, item_id in _verdict_queues(record) if usd else []:
+        with wq._lock(root):
+            it = wq.load(root)["items"].get(item_id, {})
+            if it.get("run") == record.get("run_id"):
+                wq._append(root, {"ev": "update", "id": item_id, "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6)})
+
+
+def late_fix(record: dict, fix: dict) -> None:
     """`fix` put right what a late review found in the piece of `record`: from now it is what the piece is. Done when
     its own review passed, else it goes on waiting for that or for the person."""
     for root, item_id in _verdict_queues(record):
@@ -239,8 +248,7 @@ def late_fix(record: dict, fix: dict, usd: float) -> None:
             if it.get("run") != record["run_id"] or it.get("status") != "unverified":
                 continue
             wq._append(root, {"ev": "update", "id": item_id, "run": fix["run_id"], "agent": fix.get("to"),
-                              "summary": str((fix.get("result") or {}).get("summary") or "")[:300],
-                              "cost_usd": round(float(it.get("cost_usd") or 0) + usd, 6)})
+                              "summary": str((fix.get("result") or {}).get("summary") or "")[:300]})
     late_review(fix)
 
 

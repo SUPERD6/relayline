@@ -198,7 +198,7 @@ def owing(p: Paths) -> list[tuple[dict, dict]]:
             continue                                    # it is just being closed
         if waits(p, rec):
             out.append((rec, read(p, rid)))
-        else:
+        elif not being_made(p, rid):                    # its fix may be starting, and `ccx stop` looks here
             drop(p, rid)
     return out
 
