@@ -1,0 +1,3 @@
+### Changed
+- A Codex sub-agent starts without the MCP servers of the person's `~/.codex/config.toml` unless the run asks (`--mcp`, `[codex_subagent] mcp = true`), as a Claude one already does; its first message names the servers left out and asks it to say in `open_questions` which one it lacked. About 3.4k fewer input tokens a start; none of 272 measured runs used them. Kept: every command and option; `--mcp` now also covers Codex (checked by `tests/test_codex_mcp_off.py`).
+  / Codex 子智能体默认不带你 `~/.codex/config.toml` 里的 MCP 服务器，除非这次要（`--mcp`、`[codex_subagent] mcp = true`），和 Claude 子智能体一样；第一条消息写明关了哪些，缺了就在 `open_questions` 里说。每次启动约少 3.4k 输入 token；量过的 272 次运行没有一次用到。保留：所有命令和选项；`--mcp` 现在对 Codex 也管用（`tests/test_codex_mcp_off.py` 检查）。

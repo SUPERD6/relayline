@@ -2455,7 +2455,7 @@ def register(sub) -> None:
     adv.add_argument("--force", action="store_true", help="delegate even when routing says do it yourself/split, or routing.mode is off")
     adv.add_argument("--no-ab", action="store_true", help="never pick this task as an A/B self-run sample")
     adv.add_argument("--proposal", help="the `ccx propose` id the person said yes to (H12)")
-    adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
+    adv.add_argument("--mcp", action="store_true", help="also load MCP tools (bigger start-up): a Claude sub-agent gets its MCP schemas, a Codex one keeps the MCP servers of ~/.codex/config.toml. Add it when the work needs a tool only an MCP server gives (looking up papers, reverse engineering a program, driving a browser or the desktop), not because the code mentions one")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
     adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going, or "
