@@ -925,6 +925,33 @@ class TestJobs(AdapterEnv):
         self.assertNotEqual(again["id"], rid)
         self.done(c, again["id"])
 
+    def test_the_person_sees_a_waiting_job_without_the_ai_until_it_is_settled(self):
+        """`ccx now` and the pages (ccx/waiting.py), with real connections."""
+        from ccx import waiting
+
+        def card_of(*args):
+            return subprocess.run([sys.executable, str(self.ccx_entrypoint), "now", "--offline", *args], cwd=self.repo, env=self.env,
+                                  capture_output=True, text=True, encoding="utf-8", check=True).stdout
+
+        def seen():
+            card = json.loads(card_of("--json"))
+            told = [(i["ask"], i["title"]) for i in card["items"] if i["source"] == "ask" and i["group"] == "waiting"]
+            self.assertEqual([x["id"] for x in waiting.asks(Paths(self.hub))[0]], [rid for rid, _ in told])
+            return told
+        self._waits_for_the_person()
+        c = self.client()
+        self.assertEqual(seen(), [])
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        gone = c.call("run", task="add other.py", to="codex")["id"]
+        self.assertEqual(sorted(seen()), sorted([(rid, "add half.py"), (gone, "add other.py")]))
+        self.assertIn(f"job {rid}", card_of())
+        c.call("decide", id=gone, decision="stop")
+        self.assertEqual(seen(), [(rid, "add half.py")])
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+        self.assertEqual(c.call("run", task="add half.py", to="codex")["id"], rid)
+        self.assertEqual(seen(), [])
+        self.done(c, rid)
+
     def test_the_person_is_not_asked_about_a_job_that_would_be_turned_down(self):
         self._waits_for_the_person()
         c = self.client(CCX_GEMINI_BIN="none")
@@ -1430,6 +1457,7 @@ class TestJobs(AdapterEnv):
         for words in ("run no git here", "`ccx held --kind git --ok`"):
             self.assertIn(words, out["git_settings"])
         self.assertNotIn("problem", out)
+        self.assertTrue([j for j in c.call("show")["jobs"] if out["id"] in str(j)])          # still among its jobs (#1894)
         self.assertRegex(c.call("show", id=out["id"], part="diff")["diff"], "^not read. held: .*ccx held .* --kind git --ok")
         asked = c.call("run", task="add third.py", to="codex")               # and the next one, before it starts
         self.assertEqual(asked["state"], "needs the person", asked)
@@ -1455,7 +1483,7 @@ class TestJobs(AdapterEnv):
             answers = [jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)]
         jobs._apart_from = mock.Mock(side_effect=holds.Held(why))
         jobs._detached, jobs._forget = lambda rid: False, mock.Mock()
-        jobs._put_off = lambda a, mode, refusal: {"id": "r1"} | refusal
+        jobs._put_off = lambda a, mode, refusal, last: {"id": "r1"} | refusal
         answers.append(jobs._begin({"task": "x"}, threading.Event(), 1, "r1", str(self.repo), "write", "asked", None))
         jobs._forget.assert_called_once()
         for out in answers:
