@@ -747,6 +747,9 @@ class TestTheNextStart(NodEnv):
         self.assertEqual(self.due()["next"], "no")
         self.assertEqual(self.ccx("config", "set", "run.paid_daily_usd", "5").returncode, 0)
         self.assertEqual(self.due()["next"], "now")         # more money a day: that is news
+        f = self.hub / "ccx" / "tiers.toml"                 # one that makes no sense, of a tool nobody asked for, holds up nothing
+        f.write_text(f.read_text(encoding="utf-8") + '[providers.other]\nagent = "claude"\ndaily_usd = "1,0"\n', encoding="utf-8")
+        self.assertEqual(self.due()["next"], "now")
 
     def test_starts_by_hand_do_not_use_up_a_named_end(self):
         end = self.start + 5 * 3600
