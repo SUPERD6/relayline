@@ -114,6 +114,13 @@ def _work(entries, reader=None):
         yield dict(out, group=group)
 
 
+def _asked(asks):
+    """What waits for the person and is no run or piece (ccx/waiting.py)."""
+    for x in asks:
+        yield {"source": "ask", "status": x["kind"], "group": "waiting", "ask": x["id"], "title": x["title"], "why": x["why"],
+               "do": x["do"], "at": x["at"]}
+
+
 def _checkpoints(root, items, reader):
     """Use the bundled checkpoint reader, with an explicit project (no Git or hub skill invocation)."""
     base = root / ".ccx" / "tasks"
@@ -176,7 +183,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None,
     index, entries = workbench.collect(reader, root, days=None)
     for row in reader.ledger_rows():
         reader._exclude(row)
-    items = list(_work(entries, reader))
+    items = [*_asked(index["asks"]), *_work(entries, reader)]
     project = viewdata.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
@@ -242,6 +249,8 @@ def _line(row):
         edit = row["facts"]["edit_call"]
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
+    if row["source"] == "ask":     # what to type is not cut: half a line is of no use
+        return f"- {row['status']} {_short(row['ask'], 64)} · {_short(row['title'])} · you: {_short(row['do'], 500)}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
     if row.get("worker"):

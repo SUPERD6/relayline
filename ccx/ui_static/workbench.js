@@ -249,7 +249,7 @@
     $("filters").replaceChildren(...Object.entries(filters).map(([id,[title,symbol]]) => {
       const b = button(title,"",() => choose(project,id),symbol);
       b.setAttribute("aria-pressed",filter === id);
-      b.append(dom("strong","",rows.filter(r => matches(r,id)).length)); return b;
+      b.append(dom("strong","",rows.filter(r => matches(r,id)).length + (id === "attention" ? asksHere().length : 0))); return b;
     }));
     $("projectSearch").hidden=data.projects.length<9;
     const query=$("projectSearch").hidden?"":$("projectQuery").value.trim().toLowerCase();
@@ -400,6 +400,26 @@
     }
     renderHealthBar();
   }
+  const asksHere = () => (data.asks || []).filter(a => !project || !a.project || a.project === project);
+  // What waits for the person and is no task (ccx/waiting.py): shown above the list, with what to do or type.
+  function askBox(a) {
+    const box = dom("div","task ask"), who = name(a.who), say = {
+      job_level:t("同意的话，在终端输入：","If you agree, type in a terminal:"),
+      job_rules:t("这个项目写了自己的审批规矩。同意的话，给 "+who+" 的这条连接加上 --rules-ok，再重启它。",
+        "This project has its own rules on approval. If you agree, add --rules-ok to "+who+"'s connection and restart it."),
+      job_held:t("先处理写着「ccx 停在这里」的那一条。","First settle the entry that says ccx stopped here."),
+      held:t("先打开 "+a.look_at+"，把不该有的改掉，再在终端输入：",
+        "First open "+a.look_at+" and put right what is not wanted, then type in a terminal:"),
+      issue:t("在这个 issue 里回复，之后 ccx intake pull 会取回来："+a.url,"Answer in this issue; ccx intake pull brings it back later: "+a.url)};
+    const titles = {job:t(who+" 想派出去一件活，要你先同意",who+" wants to hand on a job and needs your yes first"),
+      held:t("ccx 停在这里，等你看过再继续","ccx stopped here until you have looked"),
+      issue:t("有个问题在 GitHub 上等你回答","A question waits for you on GitHub")};
+    box.append(span(titles[a.kind],"pill warm"),dom("b","",a.title),span(projectOf(a.project)?.name || a.path || "","small"),
+      dom("p","small",say[a.need] || a.do));
+    if (a.cmd) box.append(dom("code","mono",a.cmd));
+    if (a.kind === "job" && say[a.need]) box.append(dom("p","small",t("做完后，让 "+who+" 把同一件活再发一次。","Then have "+who+" send the same job again.")));
+    return box;
+  }
   function renderList() {
     if (!data) return;
     const rows = data.tasks.filter(r => !project || r.project === project);
@@ -408,17 +428,21 @@
     const q = $("query").value.trim().toLowerCase();
     const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
       projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
+    const asks = ["all","attention"].includes(filter) && !q ? asksHere() : [];
     const title = filterNames()[filter][0];
     $("heading").textContent = projectOf(project)?.name || title;
     $("summary").textContent = [project ? title : null,shown.length + t(" 项"," items"),
       project ? null : new Set(shown.map(r=>r.project)).size + t(" 个项目"," projects"),t("近 ","Last ") + data.days + t(" 天"," days")].filter(Boolean).join(" · ");
     const existing = shown.find(r=>r.key===selected);
     const active = existing || shown[0];
-    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,data.projects]);
+    const signature = JSON.stringify([lang,project,filter,q,active?.key,shown,asks,data.projects]);
     if (lastList !== signature) {
       lastList = signature;
       sidebar(rows);
       const list = [];
+      if (asks.length) {
+        const h = dom("div","group",t("等你拍板","Needs your decision")); h.append(span(asks.length)); list.push(h,...asks.map(askBox));
+      }
       for (const [key,label,test] of [
         ["wait",t("需要你","Needs you"), r => matches(r,"attention")],
         ["live",t("正在进行","In progress"), r => ["running","queued"].includes(r.status)],
@@ -955,7 +979,7 @@
         if (initial && next.tasks.some(r=>r.key===initial[1])) body.classList.add("showItem");
         else if (initial) toast(t("未找到该任务，已显示当前列表。","That task is unavailable. Showing the current list."));
       }
-      const sig=JSON.stringify([next.projects,next.tasks,next.seen]);
+      const sig=JSON.stringify([next.projects,next.tasks,next.seen,next.asks]);
       const redraw=manual || !online || sig!==lastIndex;
       data=next; lastIndex=sig;
       if (redraw) shell();

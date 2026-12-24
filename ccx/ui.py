@@ -1343,7 +1343,12 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
                                     linked.get(pr["id"], [])))
         except Exception:  # noqa: BLE001 — the page still shows the rest
             continue
-    from . import memsuggest
+    from . import memsuggest, waiting as asked
+    asks, unread = asked.asks(p, proj, scratch)               # jobs, stops and questions that are no run or piece
+    at_run = {pc.get("run_id") for pr in projects for t in pr["tasks"] for pc in _walk(t["pieces"])
+              if str((pc.get("act") or {}).get("what")).startswith("a_git_held")}
+    asks = [{**x, "project": top_of(root_of({"cwd": x["path"]})).name if x["path"] else ""}
+            for x in asks if not (x["of"] == "git" and x["id"] in at_run)]        # told once, where the run is
     try:                                                      # H5: notes that wait for the person's yes or no
         ranked = memsuggest.ranked(p)              # the first few only: the rules sift, the person judges
         sugs = [{k: s.get(k) for k in ("id", "kind", "text", "by", "source", "ts")} for s in ranked[:memsuggest.SHOW]]
@@ -1352,7 +1357,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         sugs, n_sugs = [], 0
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
-        "unreadable_lines": sum(rd.skipped.values()),
+        "unreadable_lines": sum(rd.skipped.values()) + unread,
+        "asks": asks,
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,

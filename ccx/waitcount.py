@@ -53,7 +53,8 @@ def recount(p: Paths, write=None) -> tuple[int, float]:
         from .tailread import write_json as write
     ledger = book(p)              # before counting: a change while it counts is seen by the next start
     from . import needsyou        # only to count again: the cache answered every other start
-    n = needsyou.waiting(p)
+    from . import viewdata, waiting
+    n = needsyou.waiting(p) + sum(not x["test"] for x in waiting.asks(p, scratch=viewdata.scratch_roots(p))[0])
     at = time.time()
     write(p.state / FILE, {"n": n, "at": at, "ledger": ledger})
     return n, at

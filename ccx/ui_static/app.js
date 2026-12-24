@@ -152,7 +152,7 @@
   function renderSide(route) {
     const all = [];
     for (const pr of (D && D.projects) || []) for (const tk of pr.tasks) all.push(...acts(tk.pieces));
-    all.push(...convTodos());
+    all.push(...convTodos(), ...asks());
     let state = SNAP ? `<span class="dot snap"></span>${t("snapshot")}` : OFFLINE ? `<span class="dot off"></span>${t("offline")}` :
       `<span class="dot"></span>${D ? t("updated", {a: raw(ago(D.generated))}) : "…"}`;
     let h = `<div class="brand"><b>ccx</b><span style="color:var(--muted)">${t("now")}</span>${D && D.demo ? `<span class="demo-tag">${t("demo_tag")}</span>` : ""}<span class="live">${state}</span></div>
@@ -219,22 +219,22 @@
       tasks++;
       walk(tk.pieces, (p, ch) => { if (p.status === "run") running++; if (p.act) todos.push({pr, tk, p, ch}); });
     }
-    const ct = convTodos();
+    const ct = convTodos(), as = asks();
     let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML() + unreadHTML();
     if (!tasks) {
-      h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length ? `<h2>${t("todo_all")}</h2><div class="todo">${convTodoHTML(ct)}</div>` : "")
+      h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length + as.length ? `<h2>${t("todo_all")}</h2><div class="todo">${askHTML(as)}${convTodoHTML(ct)}</div>` : "")
         + sugHTML() + leadsHTML() + discRecentHTML() + othersHTML() + weekHTML();
       return h;
     }
     const parts = [t("ov_running", {n: running})], nsug = (D && D.suggestions_total) || ((D && D.suggestions) || []).length;
-    const nwait = todos.length + ct.length;
+    const nwait = todos.length + ct.length + as.length;
     parts.push(nwait ? `<span class="warn">${t("ov_waiting", {n: nwait})}</span>` : `<span class="good">${t("ov_nothing")}</span>`);
     if (nsug) parts.push(`<span class="warn">${t("ov_sug", {n: nsug})}</span>`);
     const qw = quotaWarn(); if (qw) parts.push(qw);
     if (D.inbox) parts.push(`<span class="warn">${t("ov_inbox", {n: D.inbox})}</span>`);
     h += `<p class="lead">${parts.join(" · ")}</p>`;
     if (nwait) {
-      h += `<h2>${t("todo_all")}</h2><div class="todo">` + convTodoHTML(ct);
+      h += `<h2>${t("todo_all")}</h2><div class="todo">` + askHTML(as) + convTodoHTML(ct);
       todos.sort((a, b) => (a.p.act.kind === "review") - (b.p.act.kind === "review"));
       for (const x of todos) h += todoRow(x.p.act.kind === "review" ? "review" : "decide", href([x.pr.id, x.tk.id].concat(x.ch.map(c => c.id)), x.p.id),
         t(x.p.act.what), esc(x.p.title), esc(x.pr.name) + " › " + esc(cut(taskTitle(x.tk), 40)));
@@ -258,6 +258,18 @@
   function todoRow(kind, link, action, said, place) {
     return `<a class="${KCLS[kind]}" href="${link}"><span class="kchip k-${kind}">${t("k_" + kind)}</span><b>${action}</b>`
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
+  }
+  /* what waits for the person and is no piece or message (ccx/waiting.py): a job an AI wants to start, a stop until they
+     have looked, a question on a GitHub issue. Nothing here can be answered on the page, so each says what to do or type */
+  function asks() { return ((D && D.asks) || []).filter(a => TESTS || !a.test); }
+  function askHTML(list) {
+    return list.map(a => {
+      const p = {w: agentName(a.who), look: a.look_at || "", do: a.do};
+      return `<div class="askrow"><span class="kchip k-decide">${t("k_decide")}</span><b>${t("ask_t_" + a.kind, p)}</b><span class="where">${esc(a.project)}</span>`
+        + `<span class="said">${esc(a.title)}</span><span class="do">${t("ask_" + a.need, p)}${a.cmd ? ` <code class="mono">${esc(a.cmd)}</code>` : ""}`
+        + (a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.id)}</a>` : "")
+        + `${a.kind === "job" && a.need !== "job_other" ? " " + t("ask_again", p) : ""}</span></div>`;
+    }).join("");
   }
   /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */
   function unreadHTML() { return D.unreadable_lines ? `<p class="stat"><span class="warn">${t("unreadable_lines", {n: D.unreadable_lines})}</span></p>` : ""; }
@@ -403,7 +415,7 @@
   }
   /* what waits for the person anywhere, and what runs: the overview keeps the buttons */
   function mapWaitHTML() {
-    let n = convTodos().length, running = 0;
+    let n = convTodos().length + asks().length, running = 0;
     for (const pr of D.projects) for (const tk of pr.tasks) walk(tk.pieces, p => { if (p.act) n++; if (p.status === "run") running++; });
     return `<p class="stat">${n ? `<span class="warn">${t("map_wait", {n})}</span>` : `<span class="good">${t("ov_nothing")}</span>`} · ${t("map_running", {n: running})} · <a href="#/all">${t("map_all")}</a></p>`;
   }

@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, gitconfig, handdown, holds, ledger, nested, runners
+from . import config, gitconfig, handdown, holds, ledger, nested, putoff, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -571,6 +571,7 @@ class Jobs:
                     self._saw(db, job, "needs the person", _cut(a["task"], 70))
         finally:
             db.close()
+        putoff.keep(self.p, self.where[0], self.room, job, self.project, self.actor, _cut(a["task"], 70), refusal)
         return {"id": job} | refusal
 
     def _meanwhile(self, db, request_id: str | None) -> dict | None:

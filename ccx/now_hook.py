@@ -79,6 +79,8 @@ def _ref(row):
         return f"PR #{row['number']}"
     if row["source"] == "session":
         return f"{row['worker']} session {row['session_id']}"
+    if row["source"] == "ask":
+        return f"{row['status']} {_short(row['ask'], 64)}"
     key = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     return f"{row['source']} {_short(key, 64)}"
 
@@ -92,6 +94,8 @@ def _line(row):
         edit = row["facts"]["edit_call"]   # None: not read (Antigravity), never "no edit call seen"
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"{label} · {edits} · {row['status']}"     # "not linked", or "not linked, busy" for Antigravity
+    if row["source"] == "ask":
+        return f"{label} · {_short(row['title'])} · the person: {_short(row['do'], 500)}"
     label += f" · {_short(row['title'])} · {row['status']}"
     if row["source"] == "github":
         return f"{label} · CI {row['facts']['ci']} · review {_short(row['facts']['review'] or 'none')}"

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, runroot, viewdata, viewreader
-from . import workbench_history, workspace
+from . import waiting, workbench_history, workspace
 from .assessment import assess
 from .gitpaths import _group
 from .workbench_history import parent as _parent
@@ -492,9 +492,13 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
     projects = [{**one, "counts": dict(one["counts"])} for one in shown.values()]
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
+    asks, unread = waiting.asks(rd.p, scope, scratch)
+    incomplete += unread
+    asks = [{**x, "project": _project(group(Path(x["path"]))) if x["path"] else None}
+            for x in asks if scope or demo or not x["test"]]
     return {"version": 1, "generated": now, "demo": demo, "lang": viewdata.ui_lang(cfg), "days": days,
             "attention": ATTENTION, "incomplete": incomplete + sum(rd.skipped.values()), "projects": projects,
-            "tasks": tasks}, entries
+            "tasks": tasks, "asks": asks}, entries
 
 
 class Desk:

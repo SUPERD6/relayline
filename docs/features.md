@@ -182,8 +182,11 @@ provides the same data for UI work; this change adds no page or frontend control
 
 ## Open work in this project: `ccx now` (experimental)
 
-Run `ccx now` inside a project for a short, read-only card. It puts questions for you first, then stuck,
-running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
+Run `ccx now` inside a project for a short, read-only card. It puts what waits for you first, then stuck,
+running and queued work, then deliveries awaiting acceptance. What waits for you: questions agents ask on the board; jobs an AI
+asked for over MCP that need your yes ([docs](mcp-jobs.md)); a repository or an AI tool's settings ccx stopped at until you have
+looked (`ccx held`); and questions put on a GitHub issue (`ccx intake`; shown in every project). The last three are one
+list that the pages of `ccx ui` and the start's "N wait" line read too. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
 one per tool whose session list could not be read in full. A running job's line ends with the command its AI
@@ -313,7 +316,8 @@ judged. Every page below stays where it was: the overview with every to-do and b
 
 <img alt="ccx ui home page: one project on one map — spend on top, shared memory, the agents and their conversation, receipts (demo data)" src="assets/ui/map-en.png" width="100%">
 
-`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you),
+`ccx ui` opens a page on this machine: what waits for you (red = your call, amber = check the result, teal = a question for you; also
+jobs, stops and issues that belong to no run, each with what to do or type, since the page cannot answer those),
 who works on what (one column per agent, new agents get their own), and how the quota windows are going. Click a
 block for the reason, the evidence and its buttons (a run stopped by the machine itself, `kind: env`, shows its fix
 hint and `ccx doctor` instead of "Try again"; an empty hub says what to run first). It is also the manager's board: every project in the `ccx projects`
