@@ -83,7 +83,7 @@ class Client:
             self.proc.stderr.close()
 
 
-class TestJobs(AdapterEnv):
+class JobsEnv(AdapterEnv):
     def setUp(self):
         super().setUp()
         self.env.pop("CCX_GEMINI_BIN")
@@ -139,6 +139,8 @@ class TestJobs(AdapterEnv):
     def runs(self):
         return [r for r in ledger.rows(Paths(self.hub)) if not r.get("type") and not str(r.get("label")).startswith("review:")]
 
+
+class TestJobs(JobsEnv):
     def test_a_whole_job_from_plan_to_the_view_of_the_one_who_asked(self):
         c = self.client("write", "--check", 'small=python -c "import half; assert half.x == 1"')
         plan = c.call("run", task="add half.py", to="codex", reviewer="claude:opus:high", check="small", plan_only=True)
@@ -828,7 +830,8 @@ class TestJobs(AdapterEnv):
         other = c.call("run", task="finish it", after=first, to="claude")
         self.done(c, other["id"])
         self.assertEqual(self.rec(same["id"])["mode"], "write")
-        prompt = next(x["prompt"] for x in reversed(self.calls()) if "finish it" in (x.get("prompt") or ""))
+        prompt = next(x["prompt"] for x in reversed(self.calls()) if "finish it" in (x.get("prompt") or "")
+                      and "[ccx review of" not in x["prompt"])        # its reviewer reads the whole of what was asked
         self.assertIn("[ccx relay: you go on from a job another agent finished", prompt)
         self.assertIn("Done by: codex", prompt)
         self.assertNotIn("did not finish", prompt)
