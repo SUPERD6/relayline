@@ -35,15 +35,16 @@ class TestNeverStarted(_Unit):
         self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build (fix)"), out)
         self.resume(out["pipeline"], yes=True)                                # kept out once more
         self.write("b.py", "by hand\n")
+        self.write("c`.py", "by hand\n")
         got = self.resume(out["pipeline"], yes=True)
         self.assertEqual(got["state"], "done", got)
         self.assertEqual([x for x in self.asked if x[0] == "build (fix)"], [("build (fix)", "build-1")] * 3)
         self.assertIn(FOUND, self.last("build (fix)"))
         self.assertNotIn("You were stopped", self.last("build (fix)"))
         (row,) = [r for r in got["stages"] if r["run_id"] == self.ids["build (fix)-3"]]
-        self.assertEqual(row.get("hand_edits"), ["b.py"], row)
+        self.assertEqual(row.get("hand_edits"), ["b.py", "c`.py"], row)
         self.assertNotIn("unclear", row)
-        self.assertIn("left out of the diff: b.py", self.last("review (again)"))
+        self.assertIn("left out of the diff: b.py, c'.py)", self.last("review (again)"))
 
     def test_one_that_had_worked_goes_on_in_its_own_session(self):
         self.reviewed_with_issues()

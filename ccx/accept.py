@@ -127,7 +127,7 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     v = now.get("verdict") or {}
     if v.get("ok") is False and not v.get("soft"):
         return (f"you rejected this run (`ccx verify {now['run_id']} --ok 0`): send it back "
-                f"(`ccx resume {now['run_id']} \"...\"`) or verify it ok first")
+                f"(`ccx resume {now['run_id']} --brief-file FILE`) or verify it ok first")
     if now.get("state") == "running":
         return "its run is still running"
     if review_running(p, now["run_id"]):

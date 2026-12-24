@@ -82,7 +82,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         c = rec.get("check") or {}
         return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
                                                                                          "why": c.get("broken") or ""}],
-                "buttons": [show, _btn("b_new_check", f'ccx resume {rid} "what to test" --check "..."', "primary")]}
+                "buttons": [show, _btn("b_new_check", f'ccx resume {rid} --brief-file FILE --check "..."', "primary")]}
     if kind == "no_changes":                         # said done/partial, changed nothing: met already, or not done
         return {"kind": "decide", "what": "a_no_changes", "why": ["w_no_changes", {}],
                 "buttons": [show, _btn("b_make_change", ["ccx", "resume", rid, "nothing was changed: make the change"],
