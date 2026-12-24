@@ -16,8 +16,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, runroot, viewdata, viewreader
-from . import workbench_history, workspace
+from . import board, decisions as queue_decisions, desk_seen, holds, ledger, needsyou, queue, runners, runroot, viewdata, viewreader
+from . import waiting, workbench_history, workspace
 from .assessment import assess
 from .gitpaths import _group
 from .workbench_history import parent as _parent
@@ -370,7 +370,10 @@ def _writable(rd, root, q):
     `queue.load` skips a half-written line and refuses others; then a verdict would reach the run and not its queue
     item, so none is offered. No wait, unless the reader has one: a page or `ccx now` asks again soon."""
     try:
-        return queue.journal(root) not in [f for f, n in rd.skipped.items() if n] or queue.load(root, rd.patience * 0.05) == q
+        if queue.journal(root, rd.p) not in [f for f, n in rd.skipped.items() if n]:
+            return True
+        now = queue.load(root, rd.patience * 0.05)
+        return {k: now[k] for k in q} == q
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 
@@ -425,13 +428,13 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
                 runs[found[0]][d.name] = found[1]
         except (FileNotFoundError, NotADirectoryError):
             continue
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError):      # RuntimeError: also a symlink loop
             incomplete += 1
     entries, shown, visible = {}, {}, {}
     for root in sorted(roots):
         rows = []
         try:
-            q = queue.from_events(root, rd.records(queue.journal(root), queue.read_event))
+            q = queue.from_events(root, rd.records(queue.journal(root, rd.p), queue.read_event))
             held = not _writable(rd, root, q)
             items = queue.view(q, queue.failure_limit(cfg))["items"] if q["items"] else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
@@ -489,12 +492,24 @@ def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now
             e.row["project"], e.row["home"] = one["key"], str(root)        # home: where its queue and board are
             e.row["marks"] = desk_seen.marks(e.row, e.record, e.end)       # #1257: what "seen since" compares
         entries.update((e.row["key"], e) for e in rows)
+    tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
+    asks, unread = waiting.asks(rd.p, scope, scratch)
+    incomplete += unread
+    stopped = {e.row["run_id"] for e in entries.values() if e.record and e.row["status"] in ATTENTION and needsyou.git_stop(e.record)}
+    asks = [x for x in asks if scope or demo or not x["test"]]
+    for x in asks:
+        home = group(root) if (root := x.pop("root")) else None
+        if home and home not in shown and scope:             # a repository in or around the one project shown here
+            home = group(scope)
+        x |= {"project": _project(home) if home else None, "told": waiting.told(x, stopped)}
+        if home and home not in shown and not scope:         # a project with no work yet can have something that waits
+            shown[home] = {"key": x["project"], "name": holds.plain(home.name or str(home)), "path": str(home),
+                           "last": x["at"] or 0, "counts": Counter(), "progress": {"total": 0, "accepted": 0}}
     projects = [{**one, "counts": dict(one["counts"])} for one in shown.values()]
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
-    tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
     return {"version": 1, "generated": now, "demo": demo, "lang": viewdata.ui_lang(cfg), "days": days,
             "attention": ATTENTION, "incomplete": incomplete + sum(rd.skipped.values()), "projects": projects,
-            "tasks": tasks}, entries
+            "tasks": tasks, "asks": asks}, entries
 
 
 class Desk:

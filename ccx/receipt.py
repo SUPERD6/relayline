@@ -423,7 +423,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["base"] = record["base_note"]
     if record.get("subagent_tools") == "told only":   # #1880: no hard block on this run, only the brief's rule
         out["subagent_tools"] = "told only"
-    for key in ("fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
+    for key in ("went_on_from", "fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):
@@ -436,7 +436,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
                        f"`ccx resume {record['run_id']}{env_ok} --brief-file FILE {livecap.flag(m)} "
-                       f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
+                       f"<a higher cap in {'tokens' if m.get('unit') else 'USD'}: it counts the whole job, what is spent included>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in

@@ -25,7 +25,7 @@ def operation(p, a, files=None) -> dict:
     """Snapshot parsed arguments before role defaults, routing or background bookkeeping change them."""
     cmd = f"q {a.q_cmd}" if a.cmd == "q" else a.cmd
     payload = {k: v for k, v in vars(a).items() if k not in _TRANSPORT}
-    for key in ("reviewer", "max_tokens"):
+    for key in ("reviewer", "max_tokens", "after"):
         if payload.get(key) is None:
             payload.pop(key, None)           # not given: the same operation as before the option existed
     if not payload.get("no_copy"):

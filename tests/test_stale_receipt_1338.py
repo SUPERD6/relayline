@@ -209,7 +209,7 @@ class TestReceipts(QEnv):
         old["ts"] = current["ts"] + 1  # a stale record wins any newest-by-time lookup
         ledger.write_record(self.p.runs / old["run_id"], old)
         # Put both folders in the recovery scan even on a slow machine.
-        with queue._file(self.work).open("a", encoding="utf-8", newline="") as events:
+        with queue.journal(self.work).open("a", encoding="utf-8", newline="") as events:
             events.write(json.dumps({"ev": "update", "id": self.qid, "status": "doing", "cost_usd": 0,
                                      "live": current["run_id"], "ts": since}) + "\n")
         self.q("resume")

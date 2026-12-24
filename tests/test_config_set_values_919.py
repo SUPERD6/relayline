@@ -78,6 +78,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {v: f"security.env_pass needs a list of variable names: security.env_pass: {bad!r} is not a variable name "
             "(no wildcards)" for v, bad in (("X*", "X*"), ("A;1B", "1B"), ("A B", "A B"), ("A,B", "A,B"))}),
     "security.credential_guard": on_off("security.credential_guard"),
+    "codex_subagent.write_reach": choice("codex_subagent.write_reach", "project, network or config", "project", "network",
+                                         "config"),
     "security.credential_dirs": folders(),
     "security.allowed_models": (
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},

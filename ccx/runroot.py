@@ -16,9 +16,12 @@ def project_root(cwd: str | None) -> Path | None:
         return None
     try:
         c = Path(cwd).resolve()                     # one spelling per folder (Windows short names, symlinks)
+        c = worktree_repo(c) or c
+    except RuntimeError:                            # a symlink loop (3.11, 3.12): the folder as it was written down
+        return Path(cwd)
     except OSError:
         c = Path(cwd)
-    c = worktree_repo(c) or c
+        c = worktree_repo(c) or c
     home = Path.home().resolve()
     for d in (c, *c.parents):
         if d == home and c != home:                 # ~/.ccx is ccx's own settings, not a project
