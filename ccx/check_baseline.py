@@ -150,6 +150,8 @@ def show_file(cwd: Path, commit: str, name: str) -> str | None:
 
 
 def _put_back(tree: Path, base: str, files: dict[str, bool]) -> None:
+    for compiled in list(tree.rglob("__pycache__")):          # else the folder of a new package stays, and imports
+        remove_tree(compiled)
     for name in (n for n, had in files.items() if not had):
         (tree / name).unlink(missing_ok=True)
         folder = (tree / name).parent

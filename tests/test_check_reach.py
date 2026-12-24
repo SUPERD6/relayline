@@ -271,6 +271,15 @@ def test_compiled_files_are_no_change(repo):
     write(repo, {".gitignore": ""})
     check, _ = looked(repo, {"__pycache__/calc.cpython-313.pyc": "x", "tests/test_new.py": "import calc\n"})
     assert check["reached"] == "unknown" and "nothing but tests" in check["reached_why"], check
+    check, _ = looked(repo, {"__pycache__/calc.cpython-313.pyc": "y", "calc.py": FIXED, "tests/test_new.py": TEST.format(3, 5)})
+    assert check["reached"] == "yes", check                                    # there before, untracked, and written again
+    check, _ = looked(repo, {"tool/__init__.py": "", "tool/__pycache__/x.cpython-313.pyc": "x", "tests/test_new.py": "import tool\n"})
+    assert check["reached"] == "yes", check
+
+
+def test_a_name_that_only_ends_like_tests_is_code(repo):
+    check, _ = looked(repo, {"contests.py": "A = 1\n", "tests/test_new.py": "import contests\n"})
+    assert check["reached"] == "yes", check
 
 
 def test_before_the_first_commit(tmp_path):

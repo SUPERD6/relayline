@@ -91,6 +91,7 @@ This uses the snapshot, isolated clone and per-command cache above; retries do n
 | `off` (default) | Existing baseline/check policy, no sensitivity work |
 | `warn` | Record sensitivity and tell the lead when the check did not verify the requirement; no retry-policy change |
 | `escalate` | Also treat an insensitive cheap-first result as unverified and advance once to the originally requested rung, within existing pin, budget, authentication and escalation limits |
+| `reach` | Asks something else, and compares nothing here: [below](#did-the-check-test-this-change-experimental-default-off) |
 
 `--no-escalate` keeps the original starting rung and returns the insensitive hint in `needs_lead`.
 Outside cheap-first dispatch, `escalate` has the same behavior as `warn`. A sensitive or unknown result does not
@@ -133,7 +134,7 @@ For identical failures, the prompt explicitly says they existed before the chang
 it does not send the raw failure tail or use focused "fix only the failures" instructions. The lead's request
 to add a requirement test stays in the lead receipt, not in the worker retry prompt.
 `run.json.checks` retains sensitivity for every actual attempt, and the final
-`run.json.check` / `ccx show` receipt exposes it. With this setting enabled, top-level `check_sensitivity`
+`run.json.check` / `ccx show` receipt exposes it. With `warn` or `escalate`, top-level `check_sensitivity`
 defaults to `unknown` when no check ran, and `check_sensitivity_mode` records the mode.
 `check.sensitivity_seconds` records the extra baseline wall time, including clone, execution and cleanup
 (zero when a cached baseline is reused); `check_baseline_seconds` exposes the total in run and ledger, and in
@@ -181,7 +182,8 @@ another company's review said stays a field of its own: one is about who looked,
 What `yes` does not say: that every changed line is tested, or that the tests ask for the right thing. A new file is not
 there at all without the change, so a test that only imports it is enough for `yes`; `reached_why` then says how many
 files were new. Where ccx does not recognise a test as one (an unusual name or place), it is taken out with the change,
-and the answer can be wrong either way. A check that asks a server or container which was running already sees the
-changed folder both times: `no` is then wrong, where ccx does not see it in the command. A command that fails now and
-then can give a wrong answer. The checks of single pieces in a merged batch are not looked at.
+and the answer can be wrong either way; code whose name ends like a test's (`latest.py`) stays in. A check that asks a
+server or container which was running already sees the changed folder both times: `no` is then wrong, where ccx does not
+see it in the command. A command that fails now and then can give a wrong answer. The checks of single pieces in a
+merged batch are not looked at.
 Evidence so far: engineering checks with fake agent CLIs and real Git; **not run** with real models.
