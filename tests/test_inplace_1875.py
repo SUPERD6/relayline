@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_ccx import Env
-from ccx import board, inplace, memory
+from ccx import board, inplace, memory, roles
 from ccx.config import paths
 
 REAL_OPEN = open
@@ -62,7 +62,7 @@ class EveryPlace(unittest.TestCase):
                 with mock.patch.object(inplace, "open", disk.open, create=True), \
                         mock.patch.object(inplace.os, "fdopen", disk.fdopen):
                     try:
-                        inplace.rewrite(f, new)
+                        inplace.rewrite(f, new, old)
                     except (inplace.NotRewritten, KeyboardInterrupt) as e:
                         said = e
                 yield room, f, said
@@ -116,7 +116,7 @@ class AfterACut(unittest.TestCase):
         self.f.write_bytes(b"half of the n")
         self.kept.write_bytes(b"all of mine")
         with self.assertRaises(inplace.NotRewritten) as e:
-            inplace.rewrite(self.f, b"new")
+            inplace.rewrite(self.f, b"new", self.f.read_bytes())
         self.assertIn(str(self.kept), str(e.exception))
         self.assertEqual((self.f.read_bytes(), self.kept.read_bytes()), (b"half of the n", b"all of mine"))
 
@@ -124,13 +124,86 @@ class AfterACut(unittest.TestCase):
         self.f.write_bytes(b"all of mine")
         self.kept.write_bytes(b"all of mine")
         self.f.with_name(self.kept.name + ".part").write_bytes(b"all o")
-        inplace.rewrite(self.f, b"new")
+        inplace.rewrite(self.f, b"new", self.f.read_bytes())
         self.assertEqual((self.f.read_bytes(), self.kept.exists()), (b"new", False))
 
     def test_a_new_file_and_an_unchanged_one(self):
-        inplace.rewrite(self.f, b"one")
-        inplace.rewrite(self.f, b"one")
+        self.assertIsNone(inplace.read(self.f))
+        inplace.rewrite(self.f, b"one", None)
+        inplace.rewrite(self.f, b"one", b"one")
         self.assertEqual((self.f.read_bytes(), self.kept.exists()), (b"one", False))
+        with self.assertRaises(FileExistsError):                    # it came after the caller had looked
+            inplace.rewrite(self.f, b"two", None)
+        self.assertEqual(self.f.read_bytes(), b"one")
+
+    def test_a_save_by_somebody_else_in_the_meantime_is_kept(self):
+        self.f.write_bytes(b"mine")
+        real = os.replace
+
+        def saves(a, b):
+            real(a, b)
+            self.f.write_bytes(b"mine, and one more line")
+        for hook in (saves, real):                                  # while the copy is made; before `rewrite` began
+            with mock.patch.object(inplace.os, "replace", hook), self.assertRaises(inplace.NotRewritten) as e:
+                inplace.rewrite(self.f, b"new", b"mine")
+            self.assertIn("somebody else", str(e.exception))
+            self.assertEqual((self.f.read_bytes(), self.kept.exists()), (b"mine, and one more line", False))
+
+    def test_a_failing_flush_or_cut_puts_the_old_text_back(self):
+        for name in ("fsync", "truncate"):
+            for fails_at in range(1, 5):
+                self.f.write_bytes(b"a long text of mine")
+                n = [0]
+
+                def once(real, *a):
+                    n[0] += 1
+                    if n[0] == fails_at:
+                        raise OSError(errno.EIO, "Input/output error")
+                    return real(*a)
+                if name == "fsync":
+                    real = os.fsync
+                    patch = mock.patch.object(inplace.os, "fsync", lambda fd: once(real, fd))
+                else:
+                    patch = mock.patch.object(File, "truncate", lambda me, size: once(me.f.truncate, size), create=True)
+                disk = Disk(10 ** 6, grow=False)
+                with self.subTest(name=name, fails_at=fails_at), patch, \
+                        mock.patch.object(inplace, "open", disk.open, create=True):
+                    try:
+                        inplace.rewrite(self.f, b"short", b"a long text of mine")
+                        self.assertEqual(self.f.read_bytes(), b"short")
+                    except inplace.NotRewritten:
+                        self.assertEqual(self.f.read_bytes(), b"a long text of mine")
+                    self.assertFalse(self.kept.exists())
+
+    def test_a_second_ctrl_c_still_says_where_the_text_is(self):
+        self.f.write_bytes(b"mine")
+        disk = Disk(5, grow=False, error=KeyboardInterrupt())       # room for the copy and one byte more
+        with mock.patch.object(inplace, "open", disk.open, create=True), \
+                mock.patch.object(inplace.os, "fdopen", disk.fdopen), self.assertRaises(inplace.NotRewritten) as e:
+            inplace.rewrite(self.f, b"new!", b"mine")
+        self.assertIn(str(self.kept), str(e.exception))
+        self.assertEqual(self.kept.read_bytes(), b"mine")
+
+    def test_a_folder_that_cannot_be_flushed_is_no_error(self):
+        self.f.write_bytes(b"mine")
+        real = os.open
+
+        def no_folder(path, *a, **kw):
+            if Path(path).is_dir():
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return real(path, *a, **kw)
+        with mock.patch.object(inplace.os, "open", no_folder):
+            inplace.rewrite(self.f, b"new", b"mine")
+        self.assertEqual((self.f.read_bytes(), self.kept.exists()), (b"new", False))
+
+    @unittest.skipIf(os.name == "nt", "symlinks need a right on Windows")
+    def test_a_symlink_stays_one(self):
+        real = self.f.with_name("real.md")
+        real.write_bytes(b"mine")
+        self.f.symlink_to(real)
+        inplace.rewrite(self.f, b"new", b"mine")
+        self.assertTrue(self.f.is_symlink())
+        self.assertEqual(real.read_bytes(), b"new")
 
     @unittest.skipIf(os.name == "nt", "POSIX modes")
     def test_the_copy_is_only_for_this_user(self):
@@ -139,7 +212,7 @@ class AfterACut(unittest.TestCase):
         real = os.replace
         with mock.patch.object(inplace.os, "replace",
                                lambda a, b: (modes.append(os.stat(a).st_mode & 0o777), real(a, b))):
-            inplace.rewrite(self.f, b"new")
+            inplace.rewrite(self.f, b"new", self.f.read_bytes())
         self.assertEqual(modes, [0o600])
 
 
@@ -172,6 +245,30 @@ class Memory(Env):
         self.assertIn("- second note", now)
         self.assertIn(self.MINE.strip(), now)
 
+    def test_compact_cut_off_half_way_at_any_step_can_be_run_again(self):
+        p, before = self.snapshot()
+        memory.add(p, "second note", "claude")
+        left = '{"seq": "damaged"}'
+        with open(p.memory / "journal.jsonl", "a", encoding="utf-8") as f:
+            f.write(left + "\n")
+        for room in (len(before) + 5, len(before) + len(before) // 2):       # the copy fits, the new text does not
+            a, b = self.full(room)
+            with a, b, self.assertRaises(inplace.NotRewritten):
+                memory.compact(p)
+            now, kept = p.memory_index.read_bytes(), p.memory_index.with_name(p.memory_index.name + inplace.KEPT)
+            self.assertEqual(kept.read_bytes() if kept.exists() else now, before)
+            if kept.exists():
+                os.replace(kept, p.memory_index)                    # what the error asks the person to do
+        with mock.patch.object(memory, "replace", side_effect=OSError(errno.ENOSPC, "full")), self.assertRaises(OSError):
+            memory.compact(p)                                       # the snapshot has it, the journal could not be cut
+        self.assertEqual([e["text"] for e in memory.entries(p)], ["second note"])
+        memory.compact(p)
+        now = p.memory_index.read_text(encoding="utf-8")
+        self.assertEqual((now.count("- second note"), memory.entries(p)), (1, []))
+        self.assertIn(self.MINE.strip(), now)
+        self.assertEqual((p.memory / "journal.jsonl").read_text(encoding="utf-8"), left + "\n")
+        self.assertEqual([f.name for f in p.memory.glob("*.tmp")], [])
+
     def test_a_replacement_that_cannot_take_the_old_line_out_is_saved_once(self):
         p, before = self.snapshot()
         a, b = self.full()
@@ -183,6 +280,25 @@ class Memory(Env):
         now = p.memory_index.read_text(encoding="utf-8")
         self.assertNotIn("- first note", now)
         self.assertEqual(now.count("- better note"), 1)
+
+    def test_a_replacement_when_the_snapshot_may_not_be_written(self):
+        p, before = self.snapshot()
+        with mock.patch.object(inplace, "open", side_effect=PermissionError(13, "denied"), create=True):
+            e = memory.add(p, "better note", "claude", supersedes=1)
+        self.assertIn("denied", e["not_replaced"])
+        self.assertEqual([x["text"] for x in memory.entries(p)], ["better note"])
+
+    def test_roles_keep_the_persons_own_lines(self):
+        p = paths()
+        f = p.user_tiers
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"# mine\r\n[defaults]\r\n")
+        a, b = self.full(3)
+        with a, b, self.assertRaises(inplace.NotRewritten):
+            roles.set_role(p, self.work, "writer", "claude:auto:auto")
+        self.assertEqual(f.read_bytes(), b"# mine\r\n[defaults]\r\n")
+        roles.set_role(p, self.work, "writer", "claude:auto:auto")
+        self.assertTrue(f.read_bytes().startswith(b"# mine\r\n[defaults]\r\n"))
 
     def test_board_rules_keep_the_projects_own_file(self):
         f = self.work / "AGENTS.md"

@@ -82,14 +82,15 @@ RULES = rules()
 def init_rules(root: Path) -> dict:
     """Put the board's rules in the project's AGENTS.md (read by Codex and DeepSeek; Claude Code reads it through
     CLAUDE.md `@AGENTS.md`), inside ccx's marked block only."""
-    from .inplace import rewrite
+    from .inplace import read, rewrite, text_of
     from .marked import upsert_block
     f = root / "AGENTS.md"
-    old = f.read_text(encoding="utf-8") if f.exists() else ""
+    was = read(f)
+    old = text_of(was or b"")
     new = upsert_block(old, "board", rules())
     if new != old:
-        crlf = f.exists() and b"\r\n" in f.read_bytes()       # the line endings the project's file has
-        rewrite(f, (new.replace("\n", "\r\n") if crlf else new).encode("utf-8"))
+        crlf = b"\r\n" in (was or b"")          # the line endings the project's file has
+        rewrite(f, (new.replace("\n", "\r\n") if crlf else new).encode("utf-8"), was)
     return {"file": str(f), "changed": new != old}
 
 
