@@ -45,7 +45,7 @@ import time
 import tokenize
 from pathlib import Path
 
-from .printed import spaced
+from .printed import file_name
 
 MODES = ("warn", "fail", "off")
 
@@ -477,14 +477,15 @@ def brief_note(nc: dict | None) -> str:
     note = ""
     if nc and nc.get("hits"):
         note = ("\nA static check (`ccx namecheck`, weak evidence: confirm by reading the code) found names that no "
-                "scope defines in the changed functions:\n" + "".join(f"- {line(h)}\n" for h in nc["hits"][:8]))
+                "scope defines in the changed functions:\n" + "".join(
+                    f"- {line({**h, 'file': file_name(h['file'])})}\n" for h in nc["hits"][:8]))
     missed = unchecked(nc)
     if not missed:
         return note
     if "reason" in missed:
         return (f"{note}\nThe static check (`ccx namecheck`) could not run on this change "
-                f"({spaced(missed['reason'])}), so it says nothing about it.\n")
+                f"({file_name(missed['reason'])}), so it says nothing about it.\n")
     more = missed["count"] - len(missed["files"])
     return (f"{note}\nThe static check (`ccx namecheck`) could not check {missed['count']} changed file(s); it says "
-            "nothing about these, so read them:\n" + "".join(f"- {spaced(x)}\n" for x in missed["files"])
+            "nothing about these, so read them:\n" + "".join(f"- {file_name(x, 400)}\n" for x in missed["files"])
             + (f"({more} more)\n" if more else ""))

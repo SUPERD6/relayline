@@ -97,11 +97,13 @@ class TestDsh(DeepSeekEnv):
         self.assertFalse(rows["kimi"]["ready"])                            # no key: takes no part
         self.assertEqual(rows["kimi"]["needs_env"], ["MOONSHOT_API_KEY"])
 
-    def test_never_a_quota_fallback_or_reviewer(self):
+    def test_never_a_quota_fallback_and_a_reviewer_only_where_it_is_written(self):
         from ccx import agents, review
         self.assertNotIn("dsh", agents.others("claude", {}, only_installed=False))
-        cfg = {"review": {"by": {}, "also": ["dsh:deepseek-flash:low", "codex:gpt-6-luna:low"]}}
-        self.assertEqual([a for a, _, _ in review.reviewers(cfg, "claude", lambda a: True)], ["codex"])
+        self.assertNotIn("dsh", [a for a, _, _ in review.reviewers({"review": {}}, "claude", lambda a: True)])
+        cfg = {"review": {"by": {}, "also": ["codex:gpt-6-luna:low", "dsh:deepseek-flash:low"]},
+               "pay_per_token": {"dsh": {"daily_usd": 1.0}}}
+        self.assertEqual([a for a, _, _ in review.reviewers(cfg, "claude", lambda a: True)], ["codex", "dsh"])
         self.assertTrue(agents.same_vendor("dsh", "deepseek", {"providers": {"deepseek": {"agent": "claude"}}}))
         from ccx import discuss                                       # nor a default discussion participant
         self.assertEqual(discuss.participants({}, None, lambda: ["codex", "claude", "dsh"]), ["codex", "claude"])

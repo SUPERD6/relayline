@@ -1091,7 +1091,7 @@ class TestThereAndBack(Base):
             r = self.ccx("handoff", "--from-transcript", "claude", "--session", CSID, "--to", to, "--print")
             self.assertEqual(r.returncode, 0, r.stderr)
             return r.stdout
-        self.assertIn("`ccx handoff --by antigravity --to claude \"what is done;", page("antigravity"))
+        self.assertIn("`ccx handoff --by antigravity --to claude --file FILE`", page("antigravity"))
         for to in ("claude", "any"):
             self.assertNotIn("hand it back", page(to))
 

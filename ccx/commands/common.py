@@ -215,7 +215,10 @@ def parse_quota(items: list[str] | None) -> dict:
 
 def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
     """Pay-per-token agents that may take work now: key set and under today's cap. Whether they win is the total
-    cost's call (their money against the subscriptions' quota at its shadow price), not a quota threshold."""
+    cost's call (their money against the subscriptions' quota at its shadow price), not a quota threshold. None unless
+    routing.auto_paid is on: they work only when a person names them, or as a reviewer in [review]."""
+    if not (cfg.get("routing") or {}).get("auto_paid", False):
+        return []
     try:
         cash = learn.module(p, "routing").load_priors().get("cash") or {}
     except Exception:  # noqa: BLE001

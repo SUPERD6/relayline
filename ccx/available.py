@@ -730,7 +730,10 @@ def rows(p, cfg: dict, names=None, **how) -> list[dict]:
 
 def row_for(p, cfg: dict, agent: str, model: str) -> dict:
     """Its row for this one model: judged by the quota that model uses, not by all those its tiers use."""
-    return rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
+    cfg = {**cfg, "tiers": {"T1": {agent: {"model": model}}}}
+    if (pv := (cfg.get("providers") or {}).get(agent)) is not None:            # its models are listed there, or nowhere
+        cfg["providers"] = {**cfg["providers"], agent: {**pv, "models": [model]}}
+    return rows(p, cfg, [agent])[0]
 
 
 def by_preference(rows_: list[dict], cfg: dict) -> list[list[dict]]:

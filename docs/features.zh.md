@@ -855,7 +855,7 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
-**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
+**按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型出厂也不选它们；`ccx config set routing.auto_paid true` 之后只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
 **Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上跑过旧接法的只读审查（#613），和几件可写的小活（派给它的和它接手的）；ACP 接法还没用真账号跑过。
 也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
@@ -1070,8 +1070,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 所有候选都紧时，建议自己做或等最早已知可用的重置时间；没有重置时间就写 Unknown。
 显式指定的目标或模型保持原选择；`--quota` 优先于文件读数。关闭新增排序不影响原成本模型已有的
 配额影子定价。
-配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选及
-已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
+配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选；打开
+`routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，只向另一家可用候选改派一次；
 `--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
@@ -1092,8 +1092,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
   （`["claude", "antigravity"]`），`true` 是都换，`false` 是不换。额度用完时，除了 Claude、Codex，也问这几家里现在能接活的；
   `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮，写的那家写了名字才换：突然断掉时只换给另一家写了名字的，额度用完时换给上面说的会问的任何一家。
   Antigravity 要 `tiers.toml` 里有它的型号（和这件活同一档或更高）才接得了；出厂没有填，所以在你填上之前，只能从 Antigravity
-  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 从不接手
-  （它按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
+  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 和 `[providers.*]`
+  里的各家从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。某一家的程序做到一半断掉、又没人自动接手时（出厂设置下 Codex 就是这样），
   它改到一半的文件按 git 看到的列进 `files_changed`（#1860），失败回执的 `next` 里给出整条 `ccx run --carry-on ...` 命令，让现在能接活的另一家从断的地方接着做，`hint` 里写接之前先确认什么；
   派活时给的验收命令、上限、审查者都带上（上限从头算）；各家 shell 读法不一或含密钥的不写进去，在 `hint` 里点名让你再给一次。
   给不出命令时 `hint` 写明原因：没有谁能接、读不到它的对话、是队列里的块（用 `ccx q run` 重新开始）、派活时要求只留在这一家（#1853；只用假 CLI 试过）。
@@ -1175,7 +1175,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 
 - 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`（Codex 的是沙箱；Claude 的是允许清单，加执行前的命令检查（#706）和部分禁止规则（#672），仍不是写入屏障，见 #650、#682）。多个并行写任务自动放进不同 git worktree。
 - `.git/config` 仍然写得进去：`git push -u`、`git checkout --track`、`git branch -m` 都要写它，所以 ccx 不拦（Codex 的 `workspace-write` 沙箱自己就把 `.git` 设成只读）。每次运行（只读的也一样）改成前后各读一次，除这几条命令、`git submodule` 和编辑器平常会写的以外，别的键变了就在回执里写出键名（`git_config_changed`，并写进 `needs_lead`）：它不在任何 diff 里，`ccx undo` 也不会还原。只写键名，不写值（#1656）。同一段时间里别人改的、验收命令改的（比如安装依赖时顺带装钩子）也会列出来，当时在这里干活的每个运行各算一次，本人放行之后才结束的那个也算；配置引用的其他文件变了也算（用 `includeIf` 按条件引用的不算）。不比较的有：你的全局 git 配置、钩子调用的、不直接放在钩子文件夹里的脚本，下面这些地方由 `core.hooksPath` 指的钩子文件夹：运行所在仓库外面的那层仓库、子模块的其他工作树、运行从其他工作树开始时裸仓库自己或 git 文件夹放在别处的仓库的主文件夹、手动挪走的工作树（`.git/worktrees` 里的登记对不上它）、除运行所在处以外用 `includeIf` 设的或带 git 自己的前缀（`%(prefix)`）的，以及 ccx 被强行结束、用 `--abandon` 关掉、或在验收和审查时按 Ctrl+C 打断的运行。
-- 其中有些设置会让 git **自己去跑程序**，或去别处读东西：`core.hooksPath`、`core.fsmonitor`、`core.sshCommand`、`credential.helper`、别名、filter/diff/merge 的外部命令、`include.path`、`url.*.insteadOf`，以及 git 官方文档里其余同类的（完整清单是 `ccx/gitconfig.py` 里的 `RISKY`）。这类设置被加上、改掉或去掉之后，在那里再跑一条 git 命令，就可能跑起子 agent 写进去的东西。所以运行就停在那里，类型是 `env`，并带 `git_held`：不验收、不审查、不换人接手、不算通过也不合并；在本人看过之前，ccx **不在这个仓库里跑 git，也不派子 agent**（同一仓库的其他工作树也一样）。git 不用任何设置就会跑的**钩子**也一样（#1674）：`.git/hooks` 或 `core.hooksPath` 指的文件夹里，除示例以外的文件被加上、改掉或去掉，回执里写成 `hooks/<名字>`；子模块（不管它的 git 文件夹放在 `.git/modules` 里还是别处）和暂存区里记着的其他仓库，自己的设置和钩子也算，因为在外层跑 `git status` 会进到子模块里。这个文件夹在运行所在仓库的每个工作树和它们的子模块里各查各的：`core.hooksPath` 写相对路径时，每处都是另一个文件夹；全局配置里设的那个，就算仓库自己另设了也一起比。同一仓库的这些文件夹里，有一个在运行前就有的、内容一字不差的钩子不算：在新工作树里跑 `npm install` 装 husky 不会停。husky 的钩子只是去调用 `.husky/` 里的脚本，每个工作树各有一份：那些是项目自己的文件，要在 diff 里看；别的工作树里的，到那边看 `git status`。钩子本身是项目文件时（`core.hooksPath = .githooks`），这些工作树里有一个切了分支、或新建的工作树里，钩子是另一个版本，也会停。装钩子（`pre-commit install`、`git lfs install`）会停一次。用编辑器打开 `ccx held` 指出的文件，多半是 `.git/config`（先别在那里跑 git），把不要的改回去，再在终端里输入 `ccx held --kind git --ok`；之后 `ccx resume <运行编号>` 会接着做并验收。agent 不能替你放行：这条命令只认外面没有 agent 的终端。如果 ccx 在自己的文件夹里哪儿都写不进「已停手」（例如硬盘满了），它会当场说、也写在回执上：出事的那个进程照样不再跑 git，但下一个进程不会知道。ccx 不会自动把文件改回去。带 husky 的项目第一次 `npm install` 会设 `core.hooksPath`，也会停一次。你自己、主导 agent 或已经在跑的子 agent 直接敲的 git，ccx 拦不住；验收命令还在跑时就开始的审查，它的第一条 git 也拦不住。某个子 agent 刚改了设置、它这一轮还没结束时，ccx 正好为同一仓库里另一个运行跑的 git，同样拦不住。运行中新建的仓库也算在内；外面一层的仓库里这类设置变了也算，因为 git 可能会接着用到它。不是派活跑起来的验收（流水线、合并派活、`ccx q accept`、`ccx relay continue`）和 relay 接手的会话也这样比对：改了这类设置的验收不算通过。那时在同一个仓库里干活的别的运行也这样结束：回执留着，放行之前不验收、不算通过。
+- 其中有些设置会让 git **自己去跑程序**，或去别处读东西：`core.hooksPath`、`core.fsmonitor`、`core.sshCommand`、`credential.helper`、别名、filter/diff/merge 的外部命令、`include.path`、`url.*.insteadOf`，以及 git 官方文档里其余同类的（完整清单是 `ccx/gitconfig.py` 里的 `RISKY`）。这类设置被加上、改掉或去掉之后，在那里再跑一条 git 命令，就可能跑起子 agent 写进去的东西。所以运行就停在那里，类型是 `env`，并带 `git_held`：不验收、不审查、不换人接手、不算通过也不合并；在本人看过之前，ccx **不在这个仓库里跑 git，也不派子 agent**（同一仓库的其他工作树也一样）。git 不用任何设置就会跑的**钩子**也一样（#1674）：`.git/hooks` 或 `core.hooksPath` 指的文件夹里，除示例以外的文件被加上、改掉或去掉，回执里写成 `hooks/<名字>`；子模块（不管它的 git 文件夹放在 `.git/modules` 里还是别处）和暂存区里记着的其他仓库，自己的设置和钩子也算，因为在外层跑 `git status` 会进到子模块里。这个文件夹在运行所在仓库的每个工作树和它们的子模块里各查各的：`core.hooksPath` 写相对路径时，每处都是另一个文件夹；全局配置里设的那个，就算仓库自己另设了也一起比。同一仓库的这些文件夹里，有一个在运行前就有的、内容一字不差的钩子不算：在新工作树里跑 `npm install` 装 husky 不会停。还要是同一个文件，或各自工作树里同一个位置的那个：钩子或钩子文件夹被换成了链接，就算那里的文字一样也算改了；链接改指别处也算。整个文件夹成了链接时，回执里写成 `hooks`；是项目自己的文件夹时，改为写出里面的钩子。两边都有、指向新工作树里还没装好的东西的链接不算。husky 的钩子只是去调用 `.husky/` 里的脚本，每个工作树各有一份：那些是项目自己的文件，要在 diff 里看；别的工作树里的，到那边看 `git status`。钩子本身是项目文件时（`core.hooksPath = .githooks`），这些工作树里有一个切了分支、或新建的工作树里，钩子是另一个版本，也会停。装钩子（`pre-commit install`、`git lfs install`）会停一次。用编辑器打开 `ccx held` 指出的文件，多半是 `.git/config`（先别在那里跑 git），把不要的改回去，再在终端里输入 `ccx held --kind git --ok`；之后 `ccx resume <运行编号>` 会接着做并验收。agent 不能替你放行：这条命令只认外面没有 agent 的终端。如果 ccx 在自己的文件夹里哪儿都写不进「已停手」（例如硬盘满了），它会当场说、也写在回执上：出事的那个进程照样不再跑 git，但下一个进程不会知道。ccx 不会自动把文件改回去。带 husky 的项目第一次 `npm install` 会设 `core.hooksPath`，也会停一次。你自己、主导 agent 或已经在跑的子 agent 直接敲的 git，ccx 拦不住；验收命令还在跑时就开始的审查，它的第一条 git 也拦不住。某个子 agent 刚改了设置、它这一轮还没结束时，ccx 正好为同一仓库里另一个运行跑的 git，同样拦不住。运行中新建的仓库也算在内；外面一层的仓库里这类设置变了也算，因为 git 可能会接着用到它。不是派活跑起来的验收（流水线、合并派活、`ccx q accept`、`ccx relay continue`）和 relay 接手的会话也这样比对：改了这类设置的验收不算通过。那时在同一个仓库里干活的别的运行也这样结束：回执留着，放行之前不验收、不算通过。
 - **仓库自带的设置**（hooks、MCP 服务器、命令规则）能启动程序。Claude 和 Codex 的只读任务不加载它们。Antigravity 和 Gemini
   做不到，所以在这种仓库里，你看过那些文件并输入 `ccx held . --kind <工具> --ok` 之前，ccx 不用它们跑只读任务；文件变了重新问。
   写任务会打印一行，说明里面写了要启动什么；上一次 ccx 运行改过的设置要先等你看过。详见[威胁模型](threat-model.zh.md#仓库自带的设置)。
