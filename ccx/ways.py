@@ -18,8 +18,9 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import gitconfig, own_files
+from . import diskroom, gitconfig, jobcost, own_files
 from .jsonfile import atomic_json
+from .plan import DayUsedUp
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -521,11 +522,23 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
             # the planner's [must] items whole (review.ISSUE_FULL_CHARS each), as delegate's fix round gets them
             issues = "\n".join(f"- {x}" for x in (v.get("issues_full") or v["issues"]))
             first = build
-            build = step("fix", runner(to=roles["builder"], resume_run=build["run_id"], mode="write", check=check,
-                                       review="off", fallback=False, label=label,
-                                       brief=f"The planner checked your change against the plan and found:\n{issues}\n"
-                                             "Fix the real ones (say which you think are wrong and why).",
-                                       **common))
+            try:
+                fixed = runner(to=roles["builder"], resume_run=build["run_id"], mode="write", check=check,
+                               review="off", fallback=False, label=label,
+                               brief=f"The planner checked your change against the plan and found:\n{issues}\n"
+                                     "Fix the real ones (say which you think are wrong and why).",
+                               **common)
+            except jobcost.JobSpent as e:           # the build and its acceptance stand; only the fix is not made
+                build["max_usd"] = {**e.hit, "stopped_before": "fix round"}
+                _save_record(p, build)
+                out.update(state="failed", error=f"the plan's builder has used up its cap, so what the planner found is not fixed: {e.used}",
+                           next=f"ccx resume {build['run_id']} {' '.join(jobcost.raised(build)) or e.flag + ' N'} --brief-file FILE")
+                break
+            except (diskroom.DiskFull, DayUsedUp) as e:           # the same: no space, or no money left today
+                out.update(state="failed", error=f"what the planner found is not fixed: {e}",
+                           next=f"ccx resume {build['run_id']} --brief-file FILE")
+                break
+            build = step("fix", fixed)
             build["review_of"], build["first_review"] = first["run_id"], first["review"]
             _save_record(p, build)
         out.update(result=_brief_result(build), run_id=build["run_id"])

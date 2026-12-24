@@ -168,7 +168,13 @@ class TestJobs(JobsEnv):
         self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
         c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
         out = self.done(c, c.call("run", task=long, to="claude")["id"])
-        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
+        self.assertEqual(out["moved"], "claude -> codex", out)
+        for said in ("claude: out of quota", "codex: out of quota", "no other tool is set up and allowed"):
+            self.assertIn(said, out["not_moved"])
+        c = self.client("read", FAKE_STATUS_CODEX="auth", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="codex")["id"])
+        self.assertEqual((out["state"], out["moved"]), ("done", "codex -> claude"), out)
+        self.assertEqual(out["needs_login"], ["codex looks logged out: log in once with `codex login`"])
 
     def test_a_record_with_a_damaged_list_of_moves_is_still_shown(self):
         jobs = self._jobs()
