@@ -11,6 +11,7 @@ import pytest
 
 from _own_procs import end_own
 from ccx import ledger, nod, queue as wq
+from ccx.commands import workqueue
 from ccx.commands.workqueue import left_alone
 from ccx.queueruns import runner as wq_runner
 from ccx.config import load_config, paths
@@ -576,17 +577,41 @@ class TestItNeverStallsOrSpins(NodEnv):
         self.assertEqual([self.item(i)["status"] for i in (one, two)], ["done", "done"])
 
     def without_a_login(self, *args):
+        """Nobody is logged in: no piece is given up. Then one tool is: it does the pieces of the other, too."""
         self.answers(mine=[DONE], more=[DONE])
-        self.env["FAKE_STATUS_CODEX"] = "auth"
+        self.env |= {"FAKE_STATUS_CODEX": "auth", "FAKE_STATUS_CLAUDE": "auth"}
         out = [self.q("add", f"c{n}", "--brief", "look", "--to", "codex", "--mode", "read")["id"] for n in range(3)]
-        mine, more = self.add("mine"), self.add("more")
+        ids = [*out, self.add("mine"), self.add("more")]
         self.q("nod")
         for _ in range(2):
             got = json.loads(self.ccx("q", "run", "--from", "claude", *args).stdout)
-            self.assertEqual([self.item(i)["status"] for i in (*out, mine, more)], ["todo"] * 3 + ["done"] * 2)
-        self.assertEqual((got["list"]["next"], got["list"]["why"], got["list"]["ids"]), ("at", "held up", out))
+            self.assertEqual([(self.item(i)["status"], self.item(i).get("failures")) for i in ids], [("todo", 0)] * 5)
+        self.assertEqual((got["list"]["next"], got["list"]["why"], got["list"]["ids"]), ("at", "held up", ids))
+        del self.env["FAKE_STATUS_CLAUDE"]
+        self.run_list(0, *args)
+        self.assertEqual([self.item(i)["status"] for i in ids], ["done"] * 5)
 
-    def test_a_tool_without_a_login_holds_up_only_its_own_pieces(self):
+    def test_a_tool_at_its_limit_holds_up_only_its_own_pieces(self):
+        self.q("add", "c", "--brief", "look", "--to", "codex", "--mode", "read")
+        self.add("mine")
+        self.q("nod")
+        q = wq.load(self.work)
+        yes, (c, mine) = nod.standing(q), q["items"].values()
+        yes.limited(c, {"stopped": "backpressure", "kind": "quota", "resets_at": 5}, False, True)
+        self.assertFalse(yes.closed(c))                     # another tool did that piece: the next one may go the same way
+        yes.limited(c, {"stopped": "backpressure", "kind": "auth"}, True, False)
+        self.assertEqual((yes.closed(c), yes.closed(mine), yes.stop()["kind"], yes.dated), (True, False, "quota", False))
+
+    def test_a_lost_network_is_no_try_and_stops_the_list(self):
+        """Codex waits for the network until its time limit: the run ends as `timeout`."""
+        c = [self.q("add", f"c{n}", "--brief", "look", "--to", "codex", "--mode", "read")["id"] for n in range(2)]
+        self.q("nod")
+        rec = {"run_id": "r", "kind": "timeout", "offline": "no network", "attempts": [{"kind": "timeout"}], "result": None}
+        yes, it = nod.standing(wq.load(self.work)), self.item(c[0])
+        self.assertIn("no network", workqueue._limited(yes, it, rec)["ask"])
+        self.assertEqual(nod.after(yes, it, rec, "failed", None, {}, pressure=workqueue._held_up(rec))["status"], "todo")
+
+    def test_nobody_logged_in_loses_no_piece(self):
         self.without_a_login("--max", "1")
 
     def test_a_piece_that_names_no_tool_holds_up_no_other(self):
