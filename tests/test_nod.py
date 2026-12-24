@@ -186,8 +186,10 @@ class TestWhatTheYesCovers(NodEnv):
         yes = nod.standing(wq.load(self.work))
         level = [False]
         yes.left_alone = lambda: level[0]
+        yes.over(wq.load(self.work))
         self.assertEqual([yes.allows(self.item(i)) for i in (one, two)], [True, True])
         level[0] = True
+        yes.over(wq.load(self.work))                        # asked before each start
         self.assertEqual([yes.allows(self.item(i)) for i in (one, two)], [True, False])
 
     def test_a_piece_that_only_reads_has_no_part_that_changes_files(self):
@@ -198,6 +200,8 @@ class TestWhatTheYesCovers(NodEnv):
         out = self.run_list()
         self.assertEqual((self.item(big)["status"], len(self.asked("p1")), self.asked("p2")), ("split", 1, []))
         self.assertEqual(len(out["needs_approval"]), 1)
+        self.assertEqual(self.run_list()["needs_approval"], out["needs_approval"])          # nor when it is the last one
+        self.assertEqual(self.asked("p2"), [])
 
     def test_lines_taken_over_from_elsewhere_are_not_covered(self):
         self.answers(one=[DONE], two=[DONE], part=[DONE])

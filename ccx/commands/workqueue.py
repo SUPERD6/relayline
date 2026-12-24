@@ -80,7 +80,7 @@ def cmd_q(a) -> int:
             if questions := decisions.held(q):
                 out["held"] = questions
             if yes:
-                out["nod"] = list(yes.pieces)
+                out["nod"] = list(yes.covered)
             if waits := wq.to_confirm(root):
                 out["to_confirm"] = {"items": waits, "next": "ccx q confirm"}
             held = runner(root)
@@ -138,7 +138,7 @@ def cmd_q(a) -> int:
     elif a.q_cmd in ("run", "resume"):
         _check_retry_options(getattr(a, "retry", None), a.force, getattr(a, "reason", None), wq.load(root))
         # a yes for this call is asked first; without one, the yes to the whole list, if there is one
-        yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root))
+        yes = None if a.grant is not None or a.approved or getattr(a, "retry", None) is not None else nod.standing(wq.load(root), _left_alone(root))
         return _with_nod(a, root, yes) if yes else _start(a, root)
     return 0
 
@@ -179,24 +179,15 @@ def _start(a, root: Path) -> int:
     return _run(a, root)
 
 
-def _level(yes: nod.Nod, root: Path) -> nod.Nod:
-    """The yes, with the project's level as it is each time a piece is to start (read again after a second)."""
+def _left_alone(root: Path):
     from .delegation import plain_l0
-    seen = [0.0, False]
-
-    def left_alone() -> bool:
-        if time.monotonic() - seen[0] > 1:
-            seen[1] = bool(plain_l0(paths(), load_config(paths()), root))
-            seen[0] = time.monotonic()
-        return seen[1]
-    yes.left_alone = left_alone
-    return yes
+    return lambda: bool(plain_l0(paths(), load_config(paths()), root))
 
 
 def _with_nod(a, root: Path, yes: nod.Nod) -> int:
     """`q run` that goes by the yes to the whole list. However it ends, it leaves word when the list can go on."""
     p = paths()
-    a.nod, a.gate, a.ended = _level(yes, root), bool(getattr(a, "gate", False)) or yes.gate, False
+    a.nod, a.gate, a.ended = yes, bool(getattr(a, "gate", False)) or yes.gate, False
     a.before = nod.begins(p, root, load_config(p), a.gate)
 
     def refused(why: str) -> None:              # before it began: `_run` leaves word itself
@@ -221,7 +212,7 @@ def _nod(a, root: Path) -> int:
         raise ValueError(f"only the person, or the lead they said yes to, can say yes to a list, not a job of ccx: {why}")
     said = nod.give(root)
     q = wq.load(root)
-    if (yes := nod.standing(q)) and (held := [it for i in said["nod"] if not _level(yes, root).allows(it := q["items"][i])]):
+    if (yes := nod.standing(q, _left_alone(root))) and (held := [it for i in said["nod"] if not yes.allows(it := q["items"][i])]):
         said["first"] = yes.ask(held)
     if waits := wq.to_confirm(root):
         said["to_confirm"] = {"items": [w["id"] for w in waits], "next": "ccx q confirm, then `ccx q nod` again"}
@@ -816,11 +807,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             def can_start(q, current):
                 if current["status"] != it["status"]:
                     raise wq.StartRefused("piece status changed, check ccx q ls")
-                if not batch.allows(current):
-                    return False
-                if stop := _budget_stop(q, batch):
+                if stop := _budget_stop(q, batch):              # it also looks at a standing yes anew
                     got["stop"] = stop
                     raise wq.StartRefused(stop["stopped"])
+                if not batch.allows(current):
+                    return False
                 return True
 
             note["can_start"] = can_start
