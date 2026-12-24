@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import autonomy, nod, oslock, queue as wq, standby, waitlist
+from . import nod, oslock, queue as wq, standby, waitlist
 from .config import load_config
 from .gitpaths import canonical
 from .modes import resolve_mode
@@ -66,14 +66,12 @@ class Watch:
                 waitlist.clear(self.p, why="it was switched off")
                 return None
             if not self.once:
-                at, why = _when(self.p, self.root, cfg, due)
-            if self.begun or not self.once and not runner(self.root):
+                at, why = _when(self.root, cfg, due)
+            if self.begun or not self.once and not runner(self.root):       # else another `q run` works on it, and sees to it
                 if not _put(self.p, self.key, at and {**self.entry, **at, "since": time.time()}):
                     at = None
-            elif due["next"] == "now":                  # another `q run` works on it, and sees to it
-                at = None
         except (OSError, ValueError, oslock.Busy) as e:
-            at, why = None, str(e)[:300] if due["next"] == "at" else None       # `ccx doctor` sees an alarm left behind
+            at, why = None, str(e)[:300] if due["next"] != "no" else None       # `ccx doctor` sees an alarm left behind
         return words(at) if at else f"not by itself: {why}" if why else None
 
     def over(self) -> None:
@@ -107,7 +105,7 @@ def tidy(p, where) -> None:
         if not (lists := waitlist.lists(p)):
             return
         root = where()
-        if (mine := lists.get(key(root))) and not runner(root) and nod.due(p, root, cfg := load_config(p), _left_alone(p, cfg, root))["next"] == "no":
+        if (mine := lists.get(key(root))) and not runner(root) and nod.due(p, root, load_config(p))["next"] == "no":
             _put(p, key(root), None, mine)
         elif any(standby.list_gone(p, k, e) for k, e in lists.items()):
             _put(p, "", None)                           # `standby.look` in it takes them off
@@ -155,12 +153,7 @@ def _beat(p, k: str) -> None:
     f.touch()
 
 
-def _left_alone(p, cfg: dict, root: Path):
-    """For nod.py: asks whether the project is at L0 now."""
-    return lambda: bool(autonomy.plain_l0(p, cfg, root))
-
-
-def _when(p, root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
+def _when(root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]:
     """(when that list goes on by itself, for its entry, why not although it could). The computer is woken only for the end of a
     limit that a tool named; before that the list is tried now and then while the computer is on. One that got further and then
     could not go on (a full disk, say) is tried again as one that got nowhere is for the first time."""
@@ -168,7 +161,7 @@ def _when(p, root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]
         due = {"at": time.time() + nod.WAIT_S, "why": "held up"}
     elif due["next"] != "at":
         return None, None
-    if who := _paid(p, root, cfg):
+    if who := _paid(root, cfg):
         return None, who
     back, at = due["named"] + standby.MARGIN_S if due.get("named") else None, due["at"]
     sure = back and at >= due["named"]                  # it is not tried before that end
@@ -178,12 +171,12 @@ def _when(p, root: Path, cfg: dict, due: dict) -> tuple[dict | None, str | None]
     return {"at": at, "why": due["why"], "quiet": not sure, "wake": None if sure else back}, None
 
 
-def _paid(p, root: Path, cfg: dict) -> str | None:
+def _paid(root: Path, cfg: dict) -> str | None:
     """Who of the list is, or may be, billed per token."""
     if (cfg.get("routing") or {}).get("auto_paid") is True:
         return "ccx may give a piece to a tool that is billed per token (routing.auto_paid)"
     q = wq.load(root)
-    yes = nod.standing(q, _left_alone(p, cfg, root))
+    yes = nod.standing(q)
     for i in q["order"] if yes else ():
         it = q["items"][i]
         if it["status"] not in nod.OPEN or not yes.allows(it):
@@ -195,9 +188,10 @@ def _paid(p, root: Path, cfg: dict) -> str | None:
 
 
 # ---------------------------------------------------------------- the alarm rang
-def due(p, cfg: dict, failed, works, again: float) -> list[dict]:
+def due(p, cfg: dict, failed, works, again: float, left_alone) -> list[dict]:
     """[{"key", "root", "to", "why", "cut", "seen"}] of the lists that go on now, as standby.due; `works`: those go_on.py has started. One
-    that never will is taken off here, and one that has to wait longer is put off: until `again` where somebody works on it."""
+    that never will is taken off here, and one that has to wait longer is put off: until `again` where somebody works on it.
+    `left_alone(root)`: for nod.due."""
     now, go = time.time(), []
     for k, e in waitlist.lists(p).items():
         if k in works or (e.get("at") or 0) > now:
@@ -211,7 +205,7 @@ def due(p, cfg: dict, failed, works, again: float) -> list[dict]:
                 if e.get("at") or e.get("new") or e.get("cut"):         # a person started one, which does not go by the yes
                     _put(p, k, {**e, "at": again, "quiet": True, "new": None}, e)
                 continue
-            one = _due(p, cfg, k, e, now)
+            one = _due(p, cfg, k, e, now, left_alone)
             if one is None:
                 _put(p, k, None, e)
             elif one:
@@ -219,7 +213,7 @@ def due(p, cfg: dict, failed, works, again: float) -> list[dict]:
     return go
 
 
-def _due(p, cfg: dict, k: str, e: dict, now: float) -> dict | None:
+def _due(p, cfg: dict, k: str, e: dict, now: float, left_alone) -> dict | None:
     """What goes on, {}: it waits, None: it never will."""
     root = Path(e["root"])
     cut = e.get("cut")
@@ -229,11 +223,11 @@ def _due(p, cfg: dict, k: str, e: dict, now: float) -> dict | None:
     one = {"key": k, "root": root, "to": None, "why": "restart" if cut else WHY.get(e.get("why"), "again"), "cut": cut, "seen": e}
     if not root.is_dir():                               # a drive may not be there yet after a restart: go_on.py waits
         return None if os.path.exists(root.anchor) else one
-    said = nod.due(p, root, cfg, _left_alone(p, cfg, root))
-    if said["next"] == "no" or _paid(p, root, cfg):
+    said = nod.due(p, root, cfg, left_alone(root))
+    if said["next"] == "no" or _paid(root, cfg):
         return None
     if said["next"] == "at" and said["at"] > now:
-        later = _when(p, root, cfg, said)[0]
+        later = _when(root, cfg, said)[0]
         _put(p, k, later and {**e, **later, "cut": None, "since": since}, e)
         return {}
     items = wq.load(root)["items"]

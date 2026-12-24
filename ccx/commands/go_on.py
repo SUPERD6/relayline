@@ -81,6 +81,7 @@ def _never(p, cfg: dict, rec: dict) -> str | None:
 def go(p) -> None:
     from ccx import folderhold, listwake, recover, standby, waitlist
     from ccx.agents import NAMES
+    from ccx.commands.workqueue import left_alone
     from ccx.config import load_config
     from ccx.stop import dispatch_mark
     broke: list[str] = []
@@ -113,7 +114,7 @@ def go(p) -> None:
                 waitlist.clear(p, why="it was switched off")
                 return
             go_now, never = standby.due(p, cfg, failed)
-            lists = listwake.due(p, cfg, failed, works, time.time() + AGAIN_S)
+            lists = listwake.due(p, cfg, failed, works, time.time() + AGAIN_S, left_alone)
             later = []
             for one in go_now + lists:
                 rec, rid = one.get("rec"), one["key"]

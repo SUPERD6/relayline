@@ -16,6 +16,7 @@ from test_go_on import HOUR, Alarmed  # noqa: E402
 
 from ccx import diskroom, doctor, folderhold, gitpaths, listwake, netlook, nod, owed, queue as wq, queueruns, standby, waitlist  # noqa: E402
 from ccx.commands import go_on, workqueue  # noqa: E402
+from ccx.commands.workqueue import left_alone  # noqa: E402
 from ccx.config import load_config  # noqa: E402
 
 DONE = {"status": "done", "summary": "Read it: load() has three callers, all in api.py."}
@@ -243,24 +244,6 @@ class TheList(Alarmed):
         self.alarm()
         self.assertEqual((self.resumed, self.asked("one"), self.status(i), self.lists(), self.windows.none()), ([], 1, "todo", {}, True))
 
-    def test_at_l0_the_alarm_is_taken_off_at_once_and_what_only_reads_goes_on(self):
-        level = self.work / ".ccx" / "autonomy.toml"
-        self.answers(one=[LIMIT, DONE])
-        self.ccx("q", "add", "one", "--brief", "change <one>", "--to", "claude", "--mode", "write")
-        self.ccx("q", "nod")
-        self.ccx("q", "run", "--from", "codex")
-        level.write_text('level = "L0"\n', encoding="utf-8")
-        self.ccx("q", "ls")
-        self.assertEqual((self.lists(), self.windows.none()), ({}, True))
-        self.ccx("q", "add", "dear", "--brief", "change <dear>", "--to", "deepseek", "--mode", "write")
-        self.answers(two=[LIMIT, DONE])
-        two = self.add("two")
-        self.ccx("q", "nod")
-        self.assertIn("by itself at", self.ccx("q", "run", "--from", "codex")[1]["go_on"])
-        self.limit_is_back()
-        self.alarm()
-        self.assertEqual((self.status(two), self.asked("dear"), self.lists()), ("done", 0, {}))
-
     def test_one_that_got_further_and_then_could_not_go_on_is_tried_again(self):
         self.answers(one=[DONE], two=[DONE])
         one, two = self.add("one"), self.add("two")
@@ -280,6 +263,16 @@ class TheList(Alarmed):
         self.change(at=time.time() - 60)
         self.alarm()
         self.assertEqual((self.status(two), self.asked("one"), self.windows.none()), ("done", 1, True))
+
+    def test_an_alarm_that_cannot_be_set_is_said_also_for_one_that_got_further(self):
+        self.answers(one=[LIMIT])
+        self.add("one")
+        self.ccx("q", "nod")
+        watch = listwake.Watch(self.p, self.work, {"args": []}, None)
+        watch.begin()
+        with mock.patch.object(waitlist, "arm", side_effect=OSError("access denied")):
+            self.assertEqual(watch.end({"next": "now", "why": "ready"}), "not by itself: access denied")
+        self.assertEqual(self.lists(), {})
 
     def test_a_folder_that_is_gone_is_forgotten(self):
         self.waiting(one=[LIMIT, DONE])
@@ -387,10 +380,10 @@ class TheList(Alarmed):
         """Not in the list of those that are due either, as one that was cut has no time of its own."""
         self.cut()
         with self.boots():
-            one, = listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), {}, 0)
+            one, = listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), {}, 0, left_alone)
             self.assertIsNotNone(listwake.starts(self.p, one))
             for works, n in (({self.key: 1}, 0), ({}, 1)):
-                self.assertEqual(len(listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), works, 0)), n)
+                self.assertEqual(len(listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), works, 0, left_alone)), n)
 
     def test_a_list_whose_window_was_closed_does_not_come_back(self):
         self.cut()
@@ -434,7 +427,7 @@ class TheList(Alarmed):
         self.assertGreater(got["list"]["at"], got["list"]["named"] + standby.MARGIN_S)
         for hours, goes in ((0.05, []), (0.18, [self.key])):
             clock = self.hours_later(hours)
-            due = listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), {}, time.time() + 60)
+            due = listwake.due(self.p, load_config(self.p), lambda key: contextlib.nullcontext(), {}, time.time() + 60, left_alone)
             clock.stop()
             self.assertEqual([one["key"] for one in due], goes)
         self.assertEqual(self.lists()[self.key]["at"], got["list"]["at"])
