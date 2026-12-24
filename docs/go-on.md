@@ -18,12 +18,13 @@ ccx config set run.keep_awake true   # Windows, macOS: no sleep while a run is a
 
 It goes on through an ordinary `ccx resume` in the same conversation. The caps, permissions, approvals and allowed models are
 those of that moment, and nobody is there to say yes: what needs a yes is refused and waits for you.
+What you held the run to stays (`--no-subagents`, `--subagents`, `--budget`, `--no-escalate`, `--no-fallback`, `--review`, `--context off`).
 
 **Only while plugged in.** On battery nothing is woken, started or kept awake; ccx looks again every half hour while the
 computer is on. Whether an alarm may wake the computer is decided when it is set. Plugged in then and unplugged while asleep: Windows' own
 setting for wake timers on battery decides whether it wakes; no work starts then. On battery then and plugged in later: it is not
 woken, and the work goes on once the computer is on. From the alarm until that work ends the computer is kept from going back to
-sleep, whatever `run.keep_awake` says.
+sleep, whatever `run.keep_awake` says. Without a network, or with too little room on a disk (`run.min_free_mb`), ccx also looks again every half hour.
 
 **Never by itself:** a run you stopped, judged or went on with yourself; one whose window you closed; one whose folder
 is not as it left it (a file, a commit, `ccx undo`), or where somebody is at work; a piece of a queue (`ccx q run` goes on with

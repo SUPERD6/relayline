@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .plan import NOT_KNOWN, who
 from .printed import SINGLE_MARKS, one_line, word
+from .standby import keep_limits
 
 PROMPT = "prompt-takeover.md"
 MOVED = "it has already moved to another vendor once"
@@ -202,6 +203,7 @@ def inherit(req, prev: dict) -> None:
                      "the run it goes on from was started to stay with this agent (--no-fallback, or a step of ccx that keeps "
                      "its agent)" if prev.get("no_fallback")
                      else "the run it goes on from is older than this rule and does not say whether another vendor may take over")
+    keep_limits(req, prev)
 
 
 def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,
