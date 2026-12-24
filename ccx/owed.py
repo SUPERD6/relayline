@@ -75,10 +75,11 @@ def able(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, 
     from . import available
     can, out, over = [], {}, day_over(p)
     for agent, model, effort in cands:
-        if agent in over and over[agent]["daily_usd"] in [cap for cap, *_ in daymoney.limits(cfg, agent)]:     # not raised since
+        held = over.get(agent) or {}
+        by = held.get("setting") or "daily_usd"
+        if held and any(key == by and cap <= (held.get("daily_usd") or 0) for cap, _, key in daymoney.limits(cfg, agent)):    # not raised since
             out.setdefault(agent, {"who": agent, "why": f"{agent}: its share of today's money was not enough for a review (a higher "
-                                   f"{over[agent]['setting']} counts at once)",
-                                   "until": over[agent]["until"]})
+                                   f"{by} counts at once)", "until": held["until"]})
             continue
         try:
             row = available.row_for(p, cfg, agent, model)

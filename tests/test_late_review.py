@@ -177,9 +177,11 @@ class TestOneCompanyWroteIt(Late):
         def ran_out(asked, hub):
             return {"run_id": "r", "ok": False, "kind": "max_usd", "error": "enough", "max_usd": {"day": {"daily_usd": 1.0, "setting": "run.paid_daily_usd", "with": ["codex"]}},
                     "attempts": [{"agent": "codex", "ae_usd": 0.5}]}
-        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", side_effect=ran_out):
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(delegate, "run", side_effect=ran_out), \
+                mock.patch("ccx.daymoney.paid", return_value=["codex"]):
             cfg = load_config(self.p)
             cfg["pay_per_token"] = {"codex": {"daily_usd": 1.0}}
+            cfg.setdefault("run", {})["paid_daily_usd"] = 1.0                    # the same amount, and the one that held it
             self.assertEqual(latereview.pay_all(self.p, cfg)[0]["review"], "not reviewed yet")
             self.assertEqual(owed.read(self.p, rec["run_id"])["tries"], 1)
             asked = delegate.run.call_count
@@ -189,8 +191,9 @@ class TestOneCompanyWroteIt(Late):
             self.assertEqual((delegate.run.call_count, owed.read(self.p, rec["run_id"])["tries"]), (asked, 1))
             self.assertGreater(self.rec(rec["run_id"])["review"]["until"], ledger.midnight() + 86400)
             self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high"), ("claude", "m", "high")])[0][0][0], "claude")
-            cfg["pay_per_token"]["codex"]["daily_usd"] = 2.0                     # the person allows more
-            self.assertEqual(owed.able(self.p, cfg, [("codex", "m", "high")])[1], [])
+            for own, total, waits in ((2.0, 1.0, True), (2.0, 0.5, True), (1.0, 2.0, False)):    # only more of what held it helps
+                cfg["pay_per_token"]["codex"]["daily_usd"], cfg["run"]["paid_daily_usd"] = own, total
+                self.assertEqual(bool(owed.able(self.p, cfg, [("codex", "m", "high")])[1]), waits, (own, total))
 
     def test_a_review_that_ran_over_midnight_leaves_the_agent_out_of_the_old_day_only(self):
         midnight = ledger.midnight()
