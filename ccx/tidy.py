@@ -298,6 +298,20 @@ def restored(root: Path) -> set[str]:
         return set()
 
 
+def restored_unknown(root: Path) -> str:
+    """Why it is not known what was brought back in the last 30 days, "" when it is: the list was damaged. What a list
+    names came back before the list was written, so one that is older says nothing any more."""
+    for f in tailread.damaged(_restored_file(root)):
+        try:
+            old = time.time() - f.stat().st_mtime >= RESTORED_DAYS * 86400.0
+        except OSError:
+            old = False
+        if not old:
+            return (f"the list of what was brought back lately is damaged ({f}), so `ccx project prune` cannot leave that "
+                    "alone. Nothing is put away by itself until this file is 30 days old, or you remove it")
+    return ""
+
+
 def bring_back(root: Path | None, runs: Path, what: str) -> dict:
     """Give the files of a pack back: `what` is a pack's name (`ccx project prune` lists them) or a run id, which needs
     no project. The pack stays, and no file that is there is written over."""
@@ -331,7 +345,7 @@ def _bring_pack_back(root: Path, f: Path) -> dict:
                  if isinstance(had, list) and (hit := [n for n in had if isinstance(n, str) and n in coming])}
         with project.shown_before(root, marks):
             got = packs.restore(f, root)
-        jsonfile.atomic_json(_restored_file(root), {**before, **dict.fromkeys((*got["restored"], *got["there"]), now)})
+        tailread.save_json(_restored_file(root), {**before, **dict.fromkeys((*got["restored"], *got["there"]), now)})
     return {"pack": str(f), **got}
 
 

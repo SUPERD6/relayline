@@ -213,6 +213,34 @@ def test_the_worker_of_a_session_start_does_it_for_the_folder_it_started_in(proj
     assert auto["on"] is on and (auto["last"]["reports"] == 1 if on else "last" not in auto)
 
 
+@pytest.mark.parametrize("bad", ["{", "", "[]"])
+def test_what_came_back_is_not_taken_again_when_the_list_of_it_is_damaged(proj, bad):  # noqa: F811
+    root, p = proj
+    a, b = report(root, "a.log"), report(root, "b.log")
+    name = guardrails.tidy_now(p, root, ON)["pack"]
+    tidy.bring_back(root, p.runs, name)
+    d = printed(p, root, "r-1")
+    listed = tidy.folder(root) / "restored.json"
+    listed.write_text(bad, encoding="utf-8")
+
+    def next_day():
+        (tidy.folder(root) / "auto.json").unlink()
+        return guardrails.tidy_now(p, root, ON)
+    out = next_day()
+    assert out["state"] == "failed" and str(listed) in out["error"] and "remove it" in out["error"], out
+    assert a.exists() and b.exists() and (d / "events.0.log").exists() and text(listed) == bad
+    looked = guardrails.prune_project(root, p, prune_worktrees=False)       # by hand: said, and the list is there to look at
+    assert [e["name"] for e in looked["handoffs"]["errors"]] == ["restored.json"] and len(looked["reports"]["candidates"]) == 2
+    # Bringing something back writes the list anew: the damaged one is kept, and what it named is still not known.
+    tidy.bring_back(root, p.runs, name)
+    (kept,) = tidy.folder(root).glob("restored.json.bad-*")
+    assert text(kept) == bad and len(json.loads(text(listed))) == 2
+    listed.write_text("{}", encoding="utf-8")
+    assert next_day()["state"] == "failed" and a.exists()
+    os.utime(kept, (time.time() - 31 * DAY,) * 2)                           # all it can name came back before that
+    assert next_day()["state"] == "done" and not a.exists()
+
+
 def test_the_list_is_there_when_the_settings_cannot_be_read(proj):  # noqa: F811
     root, p = proj
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)

@@ -209,6 +209,16 @@ def damage(path: Path) -> str:
     return why
 
 
+def damaged(path: Path) -> list[Path]:
+    """`path` when it is damaged or cannot be read, and the damaged ones that `save_json` moved aside. While there is one,
+    "it is not in there" is no answer."""
+    try:
+        bad = [path] if damage(path) else []
+    except OSError:
+        bad = [path]
+    return bad + sorted(f for f in path.parent.glob(f"{path.name}.bad-*") if f.is_file())
+
+
 def _keep_bad(path: Path) -> None:
     """Move `path` aside when it is damaged."""
     why = damage(path)

@@ -369,7 +369,8 @@ def needed(root: Path, p: Paths) -> tuple[frozenset[Path], list[dict], list[tupl
     # The record of the run it was made for, whose name it has, and at that place: in a project that was moved with its
     # worktrees the records name the places they had; that some other run looked in there says nothing.
     known = {(r.run_id, tree(r)) for r in runs}
-    places += [t for t in trees if workspace.made_by_ccx(t) and (t.name, t) not in known]
+    here = workspace.worktree_path(root, "x").parent         # (elsewhere when `.ccx-worktrees` is a link)
+    places += [t for t in trees if (workspace.made_by_ccx(t) or t.parent == here) and (t.name, t) not in known]
     return frozenset(places), [], [(r, sorted(ours[tree(r)])) for r in later
                                    if tree(r) in linked and not r.open and r.piece not in unfinished]
 
@@ -437,6 +438,11 @@ def reopen(root: Path, p: Paths, *, anyway: bool = False) -> dict:
     with _lock(root):
         mark = marks(p).get(_key(root))
         if not mark:
+            if bad := tailread.damaged(_marks_file(p)):
+                raise ValueError(f"the list of closed projects was damaged ({bad[0]}), so whether {root} was closed is not "
+                                 "known. What was put away is still there: `ccx project prune` lists its packs, "
+                                 "`ccx project prune --restore NAME` gives one back (a run id: that run's output), "
+                                 "`ccx archive --restore RUN_ID` a run's conversations")
             raise ValueError(f"{root} was not closed with `ccx project close`; `ccx project prune` lists its packs")
         errors: list[dict] = []
         out = {"files": _files_back(root, p, mark["since"], errors, anyway), "run_output": _output_back(p, mark["runs"], errors),

@@ -802,3 +802,21 @@ def test_a_run_in_a_circle_of_links_stops_nothing(proj, monkeypatch):
     monkeypatch.setattr(workspace, "canonical", canonical)
     out = guardrails.prune_project(root, p, apply=True, leave=closing.needed(root, p)[0])
     assert [w["path"] for w in out["worktrees"]["removed"]] == [str(real(free))] and closing.preview(root, p)["project"]
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_reopen_says_so_when_the_list_of_closed_projects_was_damaged(proj, later):  # noqa: F811
+    root, p = proj
+    report(root, "a.log")
+    closing.close(root, p)
+    listed = p.state / "closed-projects.json"
+    listed.write_text("{", encoding="utf-8")
+    if later:                                       # another project was closed since: the damaged one is kept beside it
+        closing._set_mark(p, root.parent / "other", {"at": time.time(), "since": time.time(), "runs": [], "chats": []})
+        (listed,) = p.state.glob("closed-projects.json.bad-*")
+    with pytest.raises(ValueError, match="damaged") as e:
+        closing.reopen(root, p)
+    said = str(e.value)
+    assert str(listed) in said and "was not closed" not in said and "project prune --restore" in said
+    (name,) = [x["name"] for x in tidy.packs_of(root, 5)["packs"]]
+    assert tidy.bring_back(root, p.runs, name)["restored"] == [".ccx/reports/a.log"]

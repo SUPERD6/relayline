@@ -59,7 +59,7 @@ ccx project reopen                   # gives it back
   "Needs" goes by the runs of all your projects and by this project's queue. A piece still needs its worktree until it is accepted
   (also one judged wrong that is to be put right) or given up, and so does any later run that worked in that worktree
   and could change files (`ccx resume`, `ccx run --after`), whatever its label, until someone says yes to it, sets it aside or says yes to the run that took it over. A worktree made for a piece of another project's queue stays: whether that piece was accepted is not known here. So does one whose run has no record that can be read.
-  When the queue cannot be read, all worktrees stay. A run that was not for a queue needs no yes: merged and pushed is enough. `--no-worktrees` leaves the list out.
+  When the queue cannot be read, all worktrees stay. After you moved the project and its worktrees to another folder, those made before stay for good, because the records name the old place: remove them yourself with `git worktree remove` once you need them no more. A run that was not for a queue needs no yes: merged and pushed is enough. `--no-worktrees` leaves the list out.
 - **A project inside this one** (a folder below it with its own `.ccx/context.md`) is left alone; close it by itself.
 - **What is not touched**: your own files, your git, `.ccx/context.md`, the records and costs of runs, what `ccx undo` needs
   (`.ccx/undo/` and the snapshots in git are only listed with their size). `reminders` says what in your git is not committed or not pushed.
@@ -81,7 +81,8 @@ ccx project reopen                   # gives it back
 - A file that is in use, changed meanwhile, or has a name no pack can hold (one with `:`, `?` or a backslash, or in a `.git` folder: Windows could not write it, or git would run what it says) stays, and is listed under `errors`; the
   others go. So does a handoff that was answered `blocked` while the pack was being written.
 - `--restore` never writes over a file, and the pack stays. What comes back is a plain file: a script loses its execute bit. A handoff or report brought back is left alone for 30 days,
-  and a handoff that had been shown is not shown again as a new one. A run id works in any folder.
+  and a handoff that had been shown is not shown again as a new one. When the list of what came back (`.ccx/archives/restored.json`) is damaged,
+  `tidy.auto` puts nothing away until that file is 30 days old or you remove it, and says so in `ccx project prune`; the command itself names it under `errors` and goes on. A run id works in any folder.
 - A damaged pack is refused as a whole; nothing is removed or written. The same for one that holds anything but
   handoffs and reports (or, in a run's folder, printed output): it did not come from ccx.
 - Two at the same time: the second one packs no handoff and no report and says `busy` under `errors`. Printed output has a

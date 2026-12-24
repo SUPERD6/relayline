@@ -884,6 +884,9 @@ def prune_project(
 
     root_can = workspace.canonical(root)
     now_ts = time.time()
+    unknown = "" if closing else tidy.restored_unknown(root_can)
+    if unknown and auto:
+        raise ValueError(unknown)
 
     def look() -> tuple[dict, dict]:
         return (_prune_handoffs(root_can, keep_handoffs=keep_handoffs, auto=auto, closing=closing),
@@ -893,6 +896,8 @@ def prune_project(
         handoffs.update(candidates=[], waiting_for_more=few)
     pack = _put_away(root_can, handoffs, reports, look) if apply else {}
     handoffs.pop("shown", None)
+    if unknown:                                 # by hand the list is looked at first: said there, and it goes on
+        handoffs["errors"].append({"name": "restored.json", "error": unknown})
     if prune_worktrees:
         runs, worktrees = _prune_worktrees(
             root_can, p, keep_runs_days=keep_runs_days, now_ts=now_ts, apply=apply, current_cwd=current_cwd,
